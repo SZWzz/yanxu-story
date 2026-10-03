@@ -185,6 +185,16 @@ def _without_markdown_comments(content: str) -> str:
     retain their stable identity for reverse synchronization.
     """
 
+    return _strip_markdown_comments(content, keep_line_breaks=False)
+
+
+def _strip_markdown_comments(content: str, *, keep_line_breaks: bool) -> str:
+    """`keep_line_breaks=True` 时只去掉注释**文本**、保留它占用的换行。
+
+    行数保持不变 ⇒ 剥离后的行下标就等于原正文行号 —— 补 marker 的计划要按原正文行插入，
+    所以位置计算需要这一份；剥离注释的既有语义（连换行一起删）保持给其它调用方用。
+    """
+
     placeholders: dict[str, str] = {}
 
     def protect(match: re.Match[str]) -> str:
@@ -201,7 +211,16 @@ def _without_markdown_comments(content: str) -> str:
         return token
 
     protected = STORY_MARKER_RE.sub(protect, content)
-    stripped = re.sub(r"<!--.*?-->", "", protected, flags=re.DOTALL)
+    if keep_line_breaks:
+        # 只去文本、保留注释占用的换行：行数不变 ⇒ 下标就是原正文行号。
+        stripped = re.sub(
+            r"<!--.*?-->",
+            lambda match: "\n" * match.group(0).count("\n"),
+            protected,
+            flags=re.DOTALL,
+        )
+    else:
+        stripped = re.sub(r"<!--.*?-->", "", protected, flags=re.DOTALL)
     for token, marker in placeholders.items():
         stripped = stripped.replace(token, marker)
     return stripped
@@ -233,12 +252,34 @@ def _frontmatter_values(content: str) -> dict[str, str]:
     return values
 
 
-def _section_lines(
+def _raw_line_numbers(content: str) -> list[int]:
+    """剥离注释后的第 i 行 ↔ **原正文**行号；对不上就返回空表（调用方退回剥离行号）。
+
+    剥离注释会**连它占用的换行一起删**，所以剥离行下标不能直接当行号：补 marker 的计划要按原
+    正文行插入，错位就会插错地方。这里拿"保留换行"的那一份做基准：它与原正文行数一致，且剥离后
+    的每一行都能在其中按顺序找到。纯顺序对齐，不做子串/标题猜测；对不上就回空表，宁可保守。
+    """
+
+    aligned = _strip_markdown_comments(content, keep_line_breaks=True).splitlines()
+    stripped = _without_markdown_comments(content).splitlines()
+    numbers: list[int] = []
+    cursor = 0
+    for line in stripped:
+        while cursor < len(aligned) and aligned[cursor] != line:
+            cursor += 1
+        if cursor >= len(aligned):
+            return []
+        numbers.append(cursor)
+        cursor += 1
+    return numbers
+
+
+def _section_lines_with_offset(
     content: str,
     names: set[str],
     *,
     retain_unknown_level_two: bool = False,
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], list[int]]:
     """Return the first explicit level-2 rule section and its body.
 
     A level-2 heading normally starts a sibling rule section.  Older project
@@ -252,8 +293,12 @@ def _section_lines(
     wanted = {_normalized_rule_key(name) for name in names}
     active_title = ""
     collected: list[str] = []
+    offsets: list[int] = []
     active = False
-    for raw_line in _without_markdown_comments(content).splitlines():
+    raw_numbers = _raw_line_numbers(content)
+    for stripped_index, raw_line in enumerate(_without_markdown_comments(content).splitlines()):
+        # 行号必须指向**原正文**：剥离注释会丢行，所以这里换回原始下标。
+        line_index = raw_numbers[stripped_index] if stripped_index < len(raw_numbers) else stripped_index
         line = _strip_markdown_comment(raw_line)
         heading = HEADING_RE.match(line)
         if heading:
@@ -274,6 +319,7 @@ def _section_lines(
                         # A non-section level-two heading can be an entry
                         # title; retain it for `_named_rule_blocks` to
                         # interpret.
+                        offsets.append(line_index)
                         collected.append(line)
                         continue
                     break
@@ -281,8 +327,23 @@ def _section_lines(
                 active_title = title if active else ""
                 continue
         if active:
+            offsets.append(line_index)
             collected.append(line)
-    return active_title, collected
+    return active_title, collected, offsets
+
+
+def _section_lines(
+    content: str,
+    names: set[str],
+    *,
+    retain_unknown_level_two: bool = False,
+) -> tuple[str, list[str]]:
+    """兼容包装：行偏移由 `_section_lines_with_offset` 提供（补 marker 的计划要用它）。"""
+
+    title, lines, _offsets = _section_lines_with_offset(
+        content, names, retain_unknown_level_two=retain_unknown_level_two
+    )
+    return title, lines
 
 
 def _field_map(lines: Iterable[str]) -> dict[str, str]:
@@ -295,17 +356,22 @@ def _field_map(lines: Iterable[str]) -> dict[str, str]:
 
 
 def _named_rule_blocks(content: str, names: set[str]) -> tuple[str, list[dict[str, Any]]]:
-    section_title, lines = _section_lines(content, names, retain_unknown_level_two=True)
+    section_title, lines, line_offsets = _section_lines_with_offset(
+        content, names, retain_unknown_level_two=True
+    )
     blocks: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     pending_marker: dict[str, str] | None = None
-    for raw_line in lines:
+    pending_marker_line: int | None = None
+    for raw_index, raw_line in enumerate(lines):
+        line_index = line_offsets[raw_index] if raw_index < len(line_offsets) else raw_index
         line = _strip_markdown_comment(raw_line)
         marker = _story_marker(line)
         if marker:
             # Markers are emitted immediately before a heading.  Keeping the
             # pending value separate also handles a blank line between them.
             pending_marker = marker
+            pending_marker_line = line_index
             continue
         heading = HEADING_RE.match(line)
         is_level_three_entry = heading and len(heading.group("marks")) == 3
@@ -322,10 +388,13 @@ def _named_rule_blocks(content: str, names: set[str]) -> tuple[str, list[dict[st
                 "title": heading.group("title").strip(),
                 "heading_level": len(heading.group("marks")),
                 "lines": [],
+                "start_line": line_index,
             }
             if pending_marker:
                 current["marker"] = pending_marker
+                current["marker_line"] = pending_marker_line
                 pending_marker = None
+                pending_marker_line = None
         elif current is not None:
             current["lines"].append(line)
     if current is not None:
@@ -403,13 +472,18 @@ def _rule_source(project_id: str, path: str, module: str) -> dict[str, str]:
 
 
 def _parse_world_rules(content: str) -> list[dict[str, str]]:
-    _section, lines = _section_lines(content, {"规则", "世界规则", "约束", "rules", "world rules"})
+    _section, lines, line_offsets = _section_lines_with_offset(
+        content, {"规则", "世界规则", "约束", "rules", "world rules"}
+    )
     rules: list[dict[str, str]] = []
     pending_marker: dict[str, str] | None = None
-    for raw_line in lines:
+    pending_marker_line: int | None = None
+    for raw_index, raw_line in enumerate(lines):
+        line_index = line_offsets[raw_index] if raw_index < len(line_offsets) else raw_index
         marker = _story_marker(raw_line)
         if marker:
             pending_marker = marker
+            pending_marker_line = line_index
             continue
         line = raw_line.strip()
         if not line.startswith(("-", "*")):
@@ -419,9 +493,11 @@ def _parse_world_rules(content: str) -> list[dict[str, str]]:
             continue
         if ":" in text or "：" in text:
             key, value = re.split(r"[:：]", text, maxsplit=1)
-            rule = {"name": key.strip(), "value": value.strip(), "text": text}
+            rule = {"name": key.strip(), "value": value.strip(), "text": text,
+                    "source_line": line_index}
         else:
-            rule = {"name": "规则", "value": text, "text": text}
+            rule = {"name": "规则", "value": text, "text": text,
+                    "source_line": line_index}
         if is_owner_world_field(rule.get("name")):
             if not rules:
                 raise StoryStateError("所属世界字段必须跟在一条世界规则后")
@@ -429,7 +505,9 @@ def _parse_world_rules(content: str) -> list[dict[str, str]]:
             continue
         if pending_marker:
             rule["marker"] = pending_marker
+            rule["marker_line"] = pending_marker_line
             pending_marker = None
+            pending_marker_line = None
         rules.append(rule)
     return rules
 
@@ -466,6 +544,9 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
                 "id": public_id,
                 "source_entry_key": source_key,
                 "marker": block.get("marker"),
+                "source_line": block.get("start_line"),
+                "marker_line": block.get("marker_line"),
+                "heading_level": block.get("heading_level"),
                 "name": name,
                 "kind": _first_field(fields, "类型", "kind") or "character",
                 "aliases": _split_rule_values(_first_field(fields, "别名", "aliases")),
@@ -499,6 +580,9 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
             "id": public_id,
             "source_entry_key": source_key,
             "marker": block.get("marker"),
+            "source_line": block.get("start_line"),
+            "marker_line": block.get("marker_line"),
+            "heading_level": block.get("heading_level"),
             "title": block.get("title", ""),
             "subject_name": subject,
             "predicate": predicate,
@@ -521,7 +605,13 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
         add_relation(block, index, is_fact=True)
 
     compact_identities: dict[str, int] = {}
-    for raw_line in _section_lines(content, {"关系", "关系设定", "relations", "relationships"})[1]:
+    _compact_section, compact_lines, compact_offsets = _section_lines_with_offset(
+        content, {"关系", "关系设定", "relations", "relationships"}
+    )
+    for raw_index, raw_line in enumerate(compact_lines):
+        compact_line_index = (
+            compact_offsets[raw_index] if raw_index < len(compact_offsets) else raw_index
+        )
         match = COMPACT_RELATION_RE.match(raw_line)
         if not match:
             continue
@@ -538,6 +628,9 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
                 **source,
                 "id": _stable_rule_id(project_id, module, path, compact_source_key),
                 "source_entry_key": compact_source_key,
+                "source_line": compact_line_index,
+                "marker_line": None,
+                "heading_level": None,
                 "source_text": compact_text,
                 "source_name": source_name,
                 "target_name": target_name,
@@ -573,6 +666,9 @@ def _parse_story_threads(content: str, project_id: str, path: str) -> list[dict[
             "id": public_id,
             "source_entry_key": source_key,
             "marker": block.get("marker"),
+            "source_line": block.get("start_line"),
+            "marker_line": block.get("marker_line"),
+            "heading_level": block.get("heading_level"),
             "title": title,
             "summary": _first_field(fields, "摘要", "简介", "描述", "summary", "description"),
             "status": _first_field(fields, "状态", "status") or "open",
@@ -580,6 +676,21 @@ def _parse_story_threads(content: str, project_id: str, path: str) -> list[dict[
             "chapter_names": _split_rule_values(_first_field(fields, "章节", "chapters")),
         })
     return entries
+
+
+def parse_story_rule_content(
+    content: str, project_id: str, module: str, path: str
+) -> dict[str, Any]:
+    """无文件 I/O 的正文解析入口：读文件那条路与它共用同一份实现。
+
+    每条条目都带 `source_line`（0 基原正文行）和 `marker_line`（该条目所属 marker 行，没有则
+    `None`）：补 marker 的计划要靠它们算出"插在哪一行"，并在返回计划前用**同一个**解析器重解析自检。
+    """
+
+    if module == "threads":
+        entries = _parse_story_threads(content, project_id, path)
+        return {"entries": entries, "entry_count": len(entries)}
+    return _parse_rule_document_content(content, project_id, module, path)
 
 
 def parse_story_rule_document(notes_root: str | Path, project_id: str, module: str) -> dict[str, Any]:
