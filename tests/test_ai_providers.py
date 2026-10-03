@@ -13,8 +13,10 @@ from backend.ai import (
     PROVIDERS,
     get_model_settings,
     list_provider_models,
+    list_provider_options,
     normalize_reasoning_effort,
     provider_for,
+    test_provider as run_provider_test,
     update_model_settings,
 )
 from backend.story_state import StoryStateStore
@@ -71,6 +73,28 @@ def test_command_code_is_a_first_class_provider_and_accepts_legacy_alias(tmp_pat
     assert provider_for(store).name == "command-code"
 
 
+def test_provider_options_include_safe_profile_defaults_without_credentials(monkeypatch):
+    def profile(provider):
+        if provider == "deepseek":
+            return {
+                "base_url": "https://saved.deepseek.example/v1",
+                "model": "deepseek-v4-pro",
+                "api_key": "must-never-be-returned",
+            }
+        return {}
+
+    monkeypatch.setattr("backend.model_settings.get_provider_profile", profile)
+    options = {row["id"]: row for row in list_provider_options()}
+
+    assert options["deepseek"] == {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "base_url": "https://saved.deepseek.example/v1",
+        "model": "deepseek-v4-pro",
+    }
+    assert "api_key" not in options["deepseek"]
+
+
 def test_command_code_uses_openai_compatible_chat_and_models_endpoints(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     update_model_settings(
@@ -111,8 +135,12 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
         return_value=_Response(
             {
                 "data": [
-                    {"id": "deepseek/deepseek-v4-flash", "context_length": 1000000},
-                    {"id": "claude-sonnet-4-6"},
+                    {
+                        "id": "deepseek/deepseek-v4-flash",
+                        "context_length": 1000000,
+                        "supported_endpoints": ["/provider/v1/chat/completions", "/provider/v1/responses"],
+                    },
+                    {"id": "claude-sonnet-4-6", "supported_endpoints": ["/provider/v1/messages"]},
                 ]
             }
         ),
@@ -127,9 +155,124 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
     assert result["status"] == "succeeded"
     assert result["provider"] == "command-code"
     assert result["source"] == "remote"
-    assert result["models"] == ["deepseek/deepseek-v4-flash", "claude-sonnet-4-6"]
+    assert result["models"] == ["deepseek/deepseek-v4-flash"]
     assert result["model_metadata"]["deepseek/deepseek-v4-flash"]["context_window"] == 1000000
     assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
+    assert get_model_settings(store)["has_api_key"] is False
+
+
+def test_command_code_catalog_uses_models_endpoint_when_base_url_includes_chat_endpoint(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="command-code",
+        base_url="https://api.commandcode.ai/provider/v1/chat/completions",
+        model="deepseek/deepseek-v4-flash",
+        api_key="command-code-secret",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {
+                "data": [
+                    {
+                        "id": "deepseek/deepseek-v4-flash",
+                        "supported_endpoints": ["/provider/v1/chat/completions"],
+                    }
+                ]
+            }
+        ),
+    ) as urlopen:
+        result = list_provider_models(store, provider="command-code")
+
+    assert result["models"] == ["deepseek/deepseek-v4-flash"]
+    assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
+
+
+def test_command_code_model_catalog_returns_reasoning_options_per_chat_model(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {
+                "data": [
+                    {
+                        "id": "deepseek/deepseek-v4-flash",
+                        "supported_endpoints": ["/provider/v1/chat/completions"],
+                        "reasoning_efforts": ["low", "high", "not-a-real-effort"],
+                    },
+                    {
+                        "id": "openai/gpt-5.5",
+                        "supported_endpoints": ["/provider/v1/chat/completions"],
+                    },
+                    {
+                        "id": "claude-sonnet-5",
+                        "supported_endpoints": ["/provider/v1/messages"],
+                    },
+                ]
+            }
+        ),
+    ):
+        result = list_provider_models(
+            store,
+            provider="command-code",
+            model="deepseek/deepseek-v4-flash",
+            api_key="draft-command-code-key",
+        )
+
+    assert result["models"] == ["deepseek/deepseek-v4-flash", "openai/gpt-5.5"]
+    assert result["reasoning_effort_options_by_model"] == {
+        "deepseek/deepseek-v4-flash": [
+            {"value": "none"}, {"value": "low"}, {"value": "high"},
+        ],
+        "openai/gpt-5.5": [
+            {"value": "none"}, {"value": "low"}, {"value": "medium"},
+            {"value": "high"}, {"value": "xhigh"}, {"value": "max"},
+        ],
+    }
+
+
+def test_connection_test_uses_unsaved_provider_fields_without_persisting_them(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    request = ModelRequest(
+        task="direction",
+        prompt="连接测试",
+        project_id="alpha",
+        output_mode="text",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {"choices": [{"message": {"content": "connected"}}], "usage": {"total_tokens": 2}}
+        ),
+    ) as urlopen:
+        result = run_provider_test(
+            store,
+            request,
+            settings_override={
+                "provider": "command-code",
+                "base_url": "https://api.commandcode.ai/provider/v1",
+                "model": "deepseek/deepseek-v4-flash",
+                "api_key": "cmd-draft-key",
+                "reasoning_effort": "none",
+            },
+        )
+
+    assert result == {
+        "status": "succeeded",
+        "provider": "command-code",
+        "model": "deepseek/deepseek-v4-flash",
+        "output_mode": "text",
+        "input_fingerprint": "",
+        "simulated": False,
+    }
+    sent = urlopen.call_args.args[0]
+    assert sent.full_url == "https://api.commandcode.ai/provider/v1/chat/completions"
+    assert sent.get_header("Authorization") == "Bearer cmd-draft-key"
+    assert json.loads(sent.data.decode("utf-8"))["model"] == "deepseek/deepseek-v4-flash"
+    assert get_model_settings(store)["provider"] == "offline"
     assert get_model_settings(store)["has_api_key"] is False
 
 
@@ -155,6 +298,20 @@ def test_opencode_go_reasoning_capabilities_follow_the_selected_model():
     assert [item["value"] for item in reasoning_effort_options("opencode-go", "glm-5")] == [
         "none", "high", "max"
     ]
+
+
+def test_command_code_reasoning_efforts_use_provider_supported_vocabulary():
+    from backend.ai import reasoning_effort_options
+
+    assert [item["value"] for item in reasoning_effort_options("command-code", "deepseek/deepseek-v4-flash")] == [
+        "none", "low", "medium", "high", "xhigh", "max",
+    ]
+    assert normalize_reasoning_effort("command-code", "deepseek/deepseek-v4-flash", "high") == (
+        "high", None,
+    )
+    effective, fallback = normalize_reasoning_effort("command-code", "deepseek/deepseek-v4-flash", "ultra")
+    assert effective == "none"
+    assert fallback and "ultra" in fallback
 
 
 def test_opencode_go_sends_required_client_and_session_headers(tmp_path):

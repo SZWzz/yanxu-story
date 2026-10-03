@@ -26,6 +26,8 @@ export interface ChapterTaskPanelProps {
   onOpenDocument: (path: string) => void;
   onSessionCreated: (sessionId: string) => void;
   modelSummary: ModelSummary;
+  /** `false` = 调用方自己管开合（Figma 101 的「＋」菜单里那一项），这里只负责画内容。 */
+  showToggle?: boolean;
 }
 
 type ChapterGoal = { id: string; text: string };
@@ -64,8 +66,10 @@ function ChapterTaskPanelView({
   onOpenDocument,
   onSessionCreated,
   modelSummary,
+  showToggle = true,
 }: ChapterTaskPanelProps) {
   const [open, setOpen] = useState(false);
+  const expanded = showToggle ? open : true;
   const [selectedChapterId, setSelectedChapterId] = useState(chapterId);
   const [chapters, setChapters] = useState<StoryChapterRow[]>([]);
   const [chaptersState, setChaptersState] = useState<LoadState>('idle');
@@ -83,7 +87,7 @@ function ChapterTaskPanelView({
   }, [sessionId, chapterId]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!expanded) return;
     const request = ++listRequest.current;
     let active = true;
     setChaptersState('loading');
@@ -99,10 +103,10 @@ function ChapterTaskPanelView({
     return () => {
       active = false;
     };
-  }, [open, projectId, sessionId]);
+  }, [expanded, projectId, sessionId]);
 
   useEffect(() => {
-    if (!open || !selectedChapterId) {
+    if (!expanded || !selectedChapterId) {
       setChapterDetail(null);
       setDetailState('idle');
       setPeople({});
@@ -140,7 +144,7 @@ function ChapterTaskPanelView({
     return () => {
       active = false;
     };
-  }, [open, projectId, selectedChapterId]);
+  }, [expanded, projectId, selectedChapterId]);
 
   const selectedDetail = chapterDetail?.id === selectedChapterId ? chapterDetail : null;
   const chapterRow = useMemo(
@@ -193,16 +197,20 @@ function ChapterTaskPanelView({
 
   return (
     <div className="min-w-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls="chapter-task-panel"
-        onClick={togglePanel}
-        className="rounded-full px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-      >
-        本章任务{chapterRow ? ` · ${chapterRow.title}` : ''}
-      </button>
-      {open ? (
+      {/* 调用方管开合时（Figma 101 的「＋」菜单），这里不再画一颗自己的开关 ——
+          两颗开关同名是读屏的重复入口，而且其中一颗会落在输入卡片里，跟设计不符。 */}
+      {showToggle ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="chapter-task-panel"
+          onClick={togglePanel}
+          className="rounded-full px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          本章任务{chapterRow ? ` · ${chapterRow.title}` : ''}
+        </button>
+      ) : null}
+      {expanded ? (
         <section
           id="chapter-task-panel"
           aria-label="本章任务详情"

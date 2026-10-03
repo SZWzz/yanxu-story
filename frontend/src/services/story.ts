@@ -12,7 +12,7 @@
 export type Failure = { kind: 'failed'; detail: string };
 export type Unauthorized = { kind: 'unauthorized' };
 /** The server understood us and said no: the author must see the reason, not a spinner. */
-export type Refused = { kind: 'refused'; message: string };
+export type Refused = { kind: 'refused'; message: string; /** 服务端拒收时给的机器码（有就带上）。 */ code?: string };
 export type NotFound = { kind: 'not-found' };
 /** A write may have landed, but its response was lost or unusable; reconcile before retrying. */
 export type UnknownOutcome = { kind: 'unknown-outcome'; detail: string };
@@ -56,6 +56,70 @@ export interface StoryEntityOption {
   label: string;
   matched_by?: string;
 }
+
+export interface StoryWorldRuleOwner {
+  rule_id: string;
+  owner_world_id: string | null;
+  owner_world: { id: string; kind: 'world'; name: string } | null;
+  revision_id: string;
+  document_sync?: StoryDocumentSync;
+}
+
+export type StoryWorldRuleOwnerResult =
+  | { kind: 'ok'; owner: StoryWorldRuleOwner }
+  | NotFound
+  | Unauthorized
+  | Failure;
+export type StoryWorldRuleOwnerWriteResult =
+  | { kind: 'ok'; owner: StoryWorldRuleOwner }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type CharacterProfileField = 'gender' | 'appearance' | 'personality' | 'preferences' | 'goals' | 'background';
+export type StoryCharacterProfileData = Partial<Record<CharacterProfileField, string>>;
+export interface StoryCharacterProfile {
+  entity_id: string;
+  profile: StoryCharacterProfileData;
+  revision_id: string;
+  document_sync?: StoryDocumentSync;
+}
+export type StoryCharacterProfileResult =
+  | { kind: 'ok'; profile: StoryCharacterProfile }
+  | NotFound
+  | Unauthorized
+  | Failure;
+export type StoryCharacterProfileWriteResult =
+  | { kind: 'ok'; profile: StoryCharacterProfile }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export interface StoryRelationTypeOption {
+  id: string;
+  label: string;
+  aliases?: string[];
+  direction?: 'directed' | 'symmetric' | string;
+  source_kinds?: string[];
+  target_kinds?: string[];
+  active?: boolean;
+  custom?: boolean;
+  revision_id?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type StoryRelationTypeWriteResult =
+  | { kind: 'ok'; relationType: StoryRelationTypeOption & { revision_id: string } }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 
 export interface StoryRelationshipRow {
   id: string;
@@ -108,6 +172,225 @@ export interface StoryPositionRow {
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+}
+
+export interface StoryEntityTimelineEvent {
+  event: StoryEventRow;
+  storyline_refs: Array<{
+    thread_id: string;
+    thread_title: string;
+    node_id: string;
+    stage: 'plant' | 'progress' | 'payoff';
+    position_id: string | null;
+    occurrence: 'occurred' | 'planned';
+    evidence: unknown[];
+  }>;
+}
+
+export interface StoryEntityTimelineRelationship {
+  relationship: StoryRelationshipRow;
+  at_position: {
+    relationship_id: string;
+    at_position_id: string;
+    status: string;
+    episode: StoryRelationshipEpisodeRow | null;
+    candidates: StoryRelationshipEpisodeRow[];
+    occurrence: string | null;
+    reason: string;
+  };
+  episodes: StoryRelationshipEpisodeRow[];
+  episodes_truncated: boolean;
+}
+
+export interface StoryEntityTimelineProjection {
+  entity: StoryEntityRow;
+  position: StoryPositionRow & {
+    chapter: { id: string; title: string; note_path: string } | null;
+  };
+  relationships: StoryEntityTimelineRelationship[];
+  unplaced_relationships: Array<{
+    relationship: StoryRelationshipRow;
+    episodes: StoryRelationshipEpisodeRow[];
+  }>;
+  events: StoryEntityTimelineEvent[];
+  untimed_events: StoryEntityTimelineEvent[];
+  untimed_facts: StoryFactRow[];
+  coverage: {
+    relationship_count: number;
+    unplaced_relationship_count: number;
+    event_count: number;
+    untimed_event_count: number;
+    fact_count: number;
+    truncated: Record<string, boolean>;
+  };
+}
+
+export type StoryEntityTimelineResult =
+  | { kind: 'ok'; timeline: StoryEntityTimelineProjection }
+  | NotFound
+  | Unauthorized
+  | Refused
+  | Failure;
+
+export interface StoryAssetRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** 槽：portrait / scene / illustration / emblem —— 比例由它决定。 */
+  role: string;
+  /** `POST /upload-media` 回来的相对路径；像素文件不在库里。 */
+  media_path: string;
+  label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type StoryAssetsResult =
+  | { kind: 'ok'; assets: StoryAssetRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryAssetWriteResult =
+  | { kind: 'ok'; asset: StoryAssetRow }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export async function fetchStoryAssets(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryAssetsResult> {
+  const result = await send('GET', `${ENDPOINT}/assets?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryAssetRow>(result.payload, 'assets');
+  if (page === null) return { kind: 'failed', detail: 'assets 响应缺少列表或 has_more' };
+  return { kind: 'ok', assets: page.rows, hasMore: page.hasMore };
+}
+
+function assetWriteResult(
+  result: { response: Response; payload: unknown } | Failure | Unauthorized,
+): StoryAssetWriteResult {
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const asset = result.payload as Partial<StoryAssetRow> | null;
+  if (typeof asset?.id !== 'string') return { kind: 'failed', detail: 'asset 响应缺少 id' };
+  return { kind: 'ok', asset: asset as StoryAssetRow };
+}
+
+/** 把已上传的图片挂到某个槽；同一个槽再挂一次是换图。 */
+export async function attachStoryAsset(
+  projectId: string,
+  args: { recordType: string; recordId: string; role: string; mediaPath: string; label?: string },
+): Promise<StoryAssetWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/assets?${query(projectId, {})}`, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    role: args.role,
+    media_path: args.mediaPath,
+    label: args.label ?? '',
+  });
+  return assetWriteResult(result);
+}
+
+export async function removeStoryAsset(projectId: string, assetId: string): Promise<StoryAssetWriteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/assets/${encodeURIComponent(assetId)}?${query(projectId, {})}`,
+  );
+  return assetWriteResult(result);
+}
+
+/**
+ * 上传一张图片拿回相对路径。挂靠是另一件事（`attachStoryAsset`）：
+ * 上传成功而挂靠失败时，文件在，槽还空着 —— 这两步不能塌成一个动作。
+ */
+export async function uploadStoryMedia(
+  projectId: string,
+  file: File,
+): Promise<{ kind: 'ok'; path: string; mediaType: string } | Refused | Unauthorized | Failure> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(`/api/upload-media?project_id=${encodeURIComponent(projectId)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (response.status >= 400) {
+    return { kind: 'refused', message: detailOf(payload), code: `http_${response.status}` };
+  }
+  const path = typeof payload?.path === 'string' ? payload.path : '';
+  if (path === '') return { kind: 'failed', detail: 'upload-media 响应缺少 path' };
+  return { kind: 'ok', path, mediaType: typeof payload?.type === 'string' ? payload.type : '' };
+}
+
+export interface StoryVisibilityGrantRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** 作者点名的那个视角人物；名单是作者侧数据，名字不进模型输入。 */
+  entity_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 一条披露：谁（读者或某人物）在第几幕被告知。与「事情发生在第几幕」分开存。 */
+export interface StoryDisclosureRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** `reader` 或某个 entity_id。 */
+  audience: string;
+  position_id: string | null;
+  evidence: unknown[];
+  metadata: Record<string, unknown>;
+  revision_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * 一处范围判定的答复（`GET /story/scope`）。
+ *
+ * `visibility` 只有关系那一类记录才有这一列，别的类型服务端回空串——空串的意思是
+ * “这一类资料没有逐条可见性，按两轴判”，不是“公开”。
+ */
+export interface StoryRecordScope {
+  record_type: string;
+  record_id: string;
+  viewer_entity_id: string | null;
+  purpose: string;
+  visibility: string;
+  /** 名单上有几个人。模型只拿这个数，拿不到名字。 */
+  pov_grant_count: number;
+  occurred_at_position_id: string | null;
+  disclosed_at_position_id: string | null;
+  evidence_state: string;
+  degraded: boolean;
+  allowed?: boolean;
+  reasons?: string[];
+  reason?: string;
 }
 
 export interface ChapterGoalEvidence {
@@ -298,26 +581,40 @@ export interface StoryGraphEdge {
   phase?: { status: string; occurrence: string | null; reason: string };
   scope?: Record<string, unknown>;
 }
+/** POV 读法里被判出范围的记录：只有类型/id/理由，没有名字也没有正文。 */
+export interface StoryGraphWithheld {
+  record_type: string;
+  record_id: string;
+  reason?: string;
+  graph_kind?: 'node' | 'edge';
+}
+export interface StoryGraphPage {
+  depth: number;
+  node_limit: number | null;
+  edge_limit: number | null;
+  truncated: boolean;
+  can_continue: boolean;
+  continuation: string | null;
+}
 export interface StoryGraphProjection {
-  project_id: string;
+  project_id: string | null;
   nodes: StoryGraphNode[];
   edges: StoryGraphEdge[];
   scope: {
-    purpose: string;
+    purpose?: string;
     viewer_entity_id: string | null;
     at_position_id: string | null;
     reader_position_id: string | null;
     filtered: boolean;
     limited: boolean;
   };
-  page: {
-    depth: number;
-    node_limit: number;
-    edge_limit: number;
-    truncated: boolean;
-    can_continue: boolean;
-    continuation: string | null;
-  };
+  /**
+   * 只有焦点邻域有 page。全量图与 POV 图后端不分页，这里就是 null ——
+   * null 说的是“这一读法没有分页”，不是“上限是 100/200”。
+   */
+  page: StoryGraphPage | null;
+  /** POV 读法的不透明排除清单；为空不代表“已核过”，只能说明这一次没有排除项。 */
+  withheld: StoryGraphWithheld[];
 }
 
 export interface StoryEventRow {
@@ -487,8 +784,31 @@ export type ThreadNodeWriteResult =
 export type ChaptersResult = { kind: 'ok'; chapters: StoryChapterRow[] } | Unauthorized | Failure;
 export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type ThreadResult = { kind: 'ok'; thread: StoryThreadRow } | NotFound | Unauthorized | Failure;
 export type WriteResult<T> = { kind: 'ok'; row: T; sync: StoryDocumentSync | null } | Refused | NotFound | Unauthorized | Failure | UnknownOutcome;
 export type EntityWriteResult = WriteResult<StoryEntityRow> | UnknownOutcome;
+export interface StoryEntityDeleteReceipt {
+  record_type: 'entity';
+  record_id: string;
+  deleted: true;
+  document_sync: {
+    changed: boolean;
+    removed_blocks: number;
+    results: unknown[];
+  };
+  cascaded: {
+    relationships: number;
+    facts: number;
+    detached_threads: number;
+  };
+}
+export type EntityDeleteResult =
+  | { kind: 'ok'; receipt: StoryEntityDeleteReceipt }
+  | Refused
+  | NotFound
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 export type RelationshipWriteResult = WriteResult<StoryRelationshipRow> | UnknownOutcome;
 export type ThreadPatchResult =
   | { kind: 'ok'; row: StoryThreadRow; storyCommit: StoryCommitSummary }
@@ -920,12 +1240,88 @@ export async function fetchEntityTypes(projectId: string): Promise<EntityTypesRe
  */
 export async function fetchRelationTypes(
   projectId: string,
-): Promise<{ kind: 'ok'; types: { id: string; label?: string; direction?: string }[] } | Unauthorized | Failure> {
+): Promise<{ kind: 'ok'; types: StoryRelationTypeOption[] } | Unauthorized | Failure> {
   const result = await send('GET', `${ENDPOINT}/relation-types?${query(projectId, {})}`);
   if (isTransport(result)) return result;
-  const types = rowsOf<{ id: string; label?: string; direction?: string }>(result.payload, 'relation_types');
-  if (types === null) return { kind: 'failed', detail: 'relation_types 不是一行列表' };
+  const types = rowsOf<StoryRelationTypeOption>(result.payload, 'relation_types');
+  if (types === null || types.some((type) =>
+    typeof type.id !== 'string' || typeof type.label !== 'string' || (type.direction !== undefined && typeof type.direction !== 'string')
+    || (type.aliases !== undefined && (!Array.isArray(type.aliases) || type.aliases.some((value) => typeof value !== 'string')))
+    || (type.source_kinds !== undefined && (!Array.isArray(type.source_kinds) || type.source_kinds.some((value) => typeof value !== 'string')))
+    || (type.target_kinds !== undefined && (!Array.isArray(type.target_kinds) || type.target_kinds.some((value) => typeof value !== 'string')))
+    || (type.active !== undefined && typeof type.active !== 'boolean')
+  )) return { kind: 'failed', detail: 'relation_types 含有无效类型项' };
   return { kind: 'ok', types };
+}
+
+function relationTypeWriteResult(
+  result: { response: Response; payload: unknown } | Failure | Unauthorized,
+): StoryRelationTypeWriteResult {
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryRelationTypeOption> | null;
+  if (typeof payload?.id !== 'string' || typeof payload.label !== 'string' || typeof payload.revision_id !== 'string') {
+    return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  }
+  return { kind: 'ok', relationType: payload as StoryRelationTypeOption & { revision_id: string } };
+}
+
+export async function createRelationType(
+  projectId: string,
+  definition: { label: string; direction: 'directed' | 'symmetric' } & {
+    aliases?: string[]; source_kinds?: string[]; target_kinds?: string[];
+  },
+): Promise<StoryRelationTypeWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/relation-types?${query(projectId, {})}`, {
+    label: definition.label,
+    aliases: definition.aliases ?? [],
+    direction: definition.direction,
+    source_kinds: definition.source_kinds ?? [],
+    target_kinds: definition.target_kinds ?? [],
+  });
+  return relationTypeWriteResult(result);
+}
+
+export async function patchRelationType(
+  projectId: string,
+  relationTypeId: string,
+  patch: Partial<Pick<StoryRelationTypeOption, 'label' | 'direction' | 'aliases' | 'source_kinds' | 'target_kinds' | 'active'>> & {
+    expectedRevisionId: string;
+  },
+): Promise<StoryRelationTypeWriteResult> {
+  const { expectedRevisionId, ...changes } = patch;
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/relation-types/${encodeURIComponent(relationTypeId)}?${query(projectId, {})}`,
+    { ...changes, expected_revision_id: expectedRevisionId },
+  );
+  return relationTypeWriteResult(result);
+}
+
+export async function deleteRelationType(
+  projectId: string,
+  relationTypeId: string,
+  expectedRevisionId: string,
+): Promise<{ kind: 'ok' } | NotFound | Refused | Unauthorized | Failure | UnknownOutcome> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/relation-types/${encodeURIComponent(relationTypeId)}?${query(projectId, {})}`,
+    { expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as { deleted?: unknown } | null;
+  return payload?.deleted === true ? { kind: 'ok' } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
 }
 
 export async function fetchEntities(
@@ -1037,6 +1433,52 @@ export async function updateEntity(
   return { kind: 'ok', row: payload as StoryEntityRow, sync: syncOf(payload) };
 }
 
+function entityDeleteReceipt(value: unknown): StoryEntityDeleteReceipt | null {
+  if (!isObjectRecord(value) || value.record_type !== 'entity' || typeof value.record_id !== 'string' || value.deleted !== true) {
+    return null;
+  }
+  const documentSync = value.document_sync;
+  const cascaded = value.cascaded;
+  if (!isObjectRecord(documentSync) || typeof documentSync.changed !== 'boolean'
+    || !Number.isInteger(documentSync.removed_blocks) || !Array.isArray(documentSync.results)
+    || !isObjectRecord(cascaded)
+    || !Number.isInteger(cascaded.relationships)
+    || !Number.isInteger(cascaded.facts)
+    || !Number.isInteger(cascaded.detached_threads)) return null;
+  return value as unknown as StoryEntityDeleteReceipt;
+}
+
+/** Delete a story entity after the author confirms and supplies its current revision. */
+export async function deleteStoryEntity(
+  projectId: string,
+  entityId: string,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<EntityDeleteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}?${query(projectId, {})}`,
+    {
+      confirm: true,
+      expected_revision_id: expectedRevisionId,
+      expected_updated_at: expectedUpdatedAt,
+    },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 422]);
+  if (refusal) {
+    const detail = (result.payload as { detail?: unknown } | null)?.detail;
+    const code = isObjectRecord(detail) && typeof detail.code === 'string' ? detail.code : undefined;
+    return code ? { ...refusal, code } : refusal;
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const receipt = entityDeleteReceipt(result.payload);
+  return receipt ? { kind: 'ok', receipt } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
 export async function fetchRelationships(
   projectId: string,
   args: { entityId?: string; relationType?: string; status?: string; limit?: number; offset?: number },
@@ -1108,23 +1550,308 @@ export async function fetchStoryPositions(
   return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
 }
 
-export async function fetchStoryGraph(
+export async function fetchEntityTimeline(
   projectId: string,
-  args: {
-    focusType: StoryGraphNode['type'];
-    focusId: string;
-    relationshipType?: string;
-    atPositionId?: string;
-    readerPositionId?: string;
-    viewerEntityId?: string;
-    depth?: number;
-    nodeLimit?: number;
-    edgeLimit?: number;
-  },
-): Promise<StoryGraphResult> {
+  entityId: string,
+  positionId: string,
+): Promise<StoryEntityTimelineResult> {
   const result = await send(
     'GET',
-    `${ENDPOINT}/graph?${query(projectId, {
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/timeline?${query(projectId, {
+      position_id: positionId,
+    })}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryEntityTimelineProjection> | null;
+  if (
+    payload?.entity?.id !== entityId || payload.entity.project_id !== projectId ||
+    payload?.position?.id !== positionId || payload.position.project_id !== projectId ||
+    !Array.isArray(payload.relationships) || !Array.isArray(payload.events) ||
+    !Array.isArray(payload.untimed_events) || !Array.isArray(payload.untimed_facts) ||
+    typeof payload.coverage !== 'object' || payload.coverage === null
+  ) {
+    return { kind: 'failed', detail: '故事时点响应缺少必要字段或项目范围错误' };
+  }
+  return { kind: 'ok', timeline: payload as StoryEntityTimelineProjection };
+}
+
+export type StoryVisibilityGrantsResult =
+  | { kind: 'ok'; grants: StoryVisibilityGrantRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryDisclosuresResult =
+  | { kind: 'ok'; disclosures: StoryDisclosureRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryRecordScopeResult = { kind: 'ok'; scope: StoryRecordScope } | NotFound | Unauthorized | Failure;
+
+export async function fetchStoryVisibilityGrants(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryVisibilityGrantsResult> {
+  const result = await send('GET', `${ENDPOINT}/visibility-grants?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryVisibilityGrantRow>(result.payload, 'grants');
+  if (page === null) return { kind: 'failed', detail: 'visibility-grants 响应缺少列表或 has_more' };
+  return { kind: 'ok', grants: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryDisclosures(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryDisclosuresResult> {
+  const result = await send('GET', `${ENDPOINT}/disclosures?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryDisclosureRow>(result.payload, 'disclosures');
+  if (page === null) return { kind: 'failed', detail: 'disclosures 响应缺少列表或 has_more' };
+  return { kind: 'ok', disclosures: page.rows, hasMore: page.hasMore };
+}
+
+function worldRuleOwnerFromPayload(payload: unknown): StoryWorldRuleOwner | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const owner = payload as Partial<StoryWorldRuleOwner>;
+  if (
+    typeof owner.rule_id !== 'string' ||
+    (owner.owner_world_id !== null && typeof owner.owner_world_id !== 'string') ||
+    typeof owner.revision_id !== 'string'
+  ) return null;
+  if (owner.owner_world !== null && (
+    typeof owner.owner_world !== 'object' || typeof owner.owner_world.id !== 'string' ||
+    owner.owner_world.kind !== 'world' || typeof owner.owner_world.name !== 'string'
+  )) return null;
+  return owner as StoryWorldRuleOwner;
+}
+
+export async function fetchWorldRuleOwner(
+  projectId: string,
+  ruleId: string,
+): Promise<StoryWorldRuleOwnerResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(ruleId)}/world-owner?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const owner = worldRuleOwnerFromPayload(result.payload);
+  return owner ? { kind: 'ok', owner } : { kind: 'failed', detail: 'world-owner 响应格式无效' };
+}
+
+export async function patchWorldRuleOwner(
+  projectId: string,
+  ruleId: string,
+  ownerWorldId: string | null,
+  expectedRevisionId: string,
+): Promise<StoryWorldRuleOwnerWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/entities/${encodeURIComponent(ruleId)}/world-owner?${query(projectId, {})}`,
+    { owner_world_id: ownerWorldId, expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const owner = worldRuleOwnerFromPayload(result.payload);
+  return owner ? { kind: 'ok', owner } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
+function characterProfileFromPayload(payload: unknown): StoryCharacterProfile | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const profile = payload as Partial<StoryCharacterProfile>;
+  if (
+    typeof profile.entity_id !== 'string' ||
+    typeof profile.revision_id !== 'string' ||
+    !profile.profile || typeof profile.profile !== 'object' || Array.isArray(profile.profile)
+  ) return null;
+  const keys: CharacterProfileField[] = ['gender', 'appearance', 'personality', 'preferences', 'goals', 'background'];
+  for (const key of Object.keys(profile.profile)) {
+    if (!keys.includes(key as CharacterProfileField) || typeof profile.profile[key as CharacterProfileField] !== 'string') return null;
+  }
+  return profile as StoryCharacterProfile;
+}
+
+export async function fetchCharacterProfile(
+  projectId: string,
+  entityId: string,
+): Promise<StoryCharacterProfileResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/profile?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const profile = characterProfileFromPayload(result.payload);
+  return profile ? { kind: 'ok', profile } : { kind: 'failed', detail: '人物档案响应格式无效' };
+}
+
+export async function patchCharacterProfile(
+  projectId: string,
+  entityId: string,
+  profile: StoryCharacterProfileData,
+  expectedRevisionId: string,
+): Promise<StoryCharacterProfileWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/profile?${query(projectId, {})}`,
+    { profile, expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const saved = characterProfileFromPayload(result.payload);
+  return saved ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
+export async function createStoryDisclosure(
+  projectId: string,
+  args: Pick<StoryDisclosureRow, 'record_type' | 'record_id' | 'audience' | 'position_id'>,
+): Promise<WriteResult<StoryDisclosureRow>> {
+  const result = await send('POST', `${ENDPOINT}/disclosures?${query(projectId, {})}`, args);
+  return rowResult<StoryDisclosureRow>(result, '披露');
+}
+
+export async function patchStoryDisclosure(
+  projectId: string,
+  disclosureId: string,
+  patch: Partial<Pick<StoryDisclosureRow, 'record_type' | 'record_id' | 'audience' | 'position_id'>>,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<WriteResult<StoryDisclosureRow>> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/disclosures/${encodeURIComponent(disclosureId)}?${query(projectId, {})}`,
+    { ...patch, expected_revision_id: expectedRevisionId, expected_updated_at: expectedUpdatedAt },
+  );
+  return rowResult<StoryDisclosureRow>(result, '披露');
+}
+
+export type StoryGrantWriteResult =
+  | { kind: 'ok'; grant: StoryVisibilityGrantRow }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+/** 名单是作者侧数据，只有作者改得动：给这条资料点名一个人。 */
+export async function addStoryVisibilityGrant(
+  projectId: string,
+  args: { recordType: string; recordId: string; entityId: string },
+): Promise<StoryGrantWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/visibility-grants?${query(projectId, {})}`, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    entity_id: args.entityId,
+  });
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const grant = result.payload as Partial<StoryVisibilityGrantRow> | null;
+  if (typeof grant?.id !== 'string') return { kind: 'failed', detail: 'visibility-grants 响应缺少 id' };
+  return { kind: 'ok', grant: grant as StoryVisibilityGrantRow };
+}
+
+/** 撤名是"作者改了主意"：找不到那一条要报出来，不能静默当成功。 */
+export async function removeStoryVisibilityGrant(
+  projectId: string,
+  grantId: string,
+): Promise<StoryGrantWriteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/visibility-grants/${encodeURIComponent(grantId)}?${query(projectId, {})}`,
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const grant = result.payload as Partial<StoryVisibilityGrantRow> | null;
+  if (typeof grant?.id !== 'string') return { kind: 'failed', detail: 'visibility-grants 响应缺少 id' };
+  return { kind: 'ok', grant: grant as StoryVisibilityGrantRow };
+}
+
+/** 一处范围判定；详情卡只读它，不在前端另写一套可见性判断。 */
+export async function fetchStoryRecordScope(
+  projectId: string,
+  args: { recordType: string; recordId: string },
+): Promise<StoryRecordScopeResult> {
+  const result = await send('GET', `${ENDPOINT}/scope?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+  })}`);
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryRecordScope> | null;
+  if (typeof payload?.record_id !== 'string') return { kind: 'failed', detail: 'scope 响应缺少 record_id' };
+  return {
+    kind: 'ok',
+    scope: {
+      ...(payload as StoryRecordScope),
+      visibility: typeof payload.visibility === 'string' ? payload.visibility : '',
+      pov_grant_count: typeof payload.pov_grant_count === 'number' ? payload.pov_grant_count : 0,
+      evidence_state: typeof payload.evidence_state === 'string' ? payload.evidence_state : '',
+      degraded: payload.degraded === true,
+    },
+  };
+}
+
+/**
+ * 图谱有三种读法，参数形状不是同一种东西：
+ * - `full`：全项目，无参。后端对全量图不分页，也不接受 depth/limit 的非默认值。
+ * - `pov`：按视角人物（`story_graph_for_scope`），`scope.limited` 表示节点在图上但名字不下发。
+ * - `focus`：从某条资料看邻域，只有这一种才吃 depth / node_limit / edge_limit。
+ * 省略 `mode` 时按历史调用形状推断：有 focusId 就是邻域，否则有 viewerEntityId 就是 POV。
+ */
+export type StoryGraphArgs = {
+  mode?: 'full' | 'pov' | 'focus';
+  focusType?: StoryGraphNode['type'];
+  focusId?: string;
+  relationshipType?: string;
+  atPositionId?: string;
+  readerPositionId?: string;
+  viewerEntityId?: string;
+  depth?: number;
+  nodeLimit?: number;
+  edgeLimit?: number;
+};
+
+export async function fetchStoryGraph(
+  projectId: string,
+  args: StoryGraphArgs,
+): Promise<StoryGraphResult> {
+  const focus = args.mode === 'focus' || (args.mode === undefined && args.focusId !== undefined);
+  const url = focus
+    ? `${ENDPOINT}/graph?${query(projectId, {
       focus_type: args.focusType,
       focus_id: args.focusId,
       relationship_type: args.relationshipType,
@@ -1134,20 +1861,82 @@ export async function fetchStoryGraph(
       depth: args.depth ?? 1,
       node_limit: args.nodeLimit ?? 100,
       edge_limit: args.edgeLimit ?? 200,
-    })}`,
-  );
+    })}`
+    : args.mode === 'pov' || args.viewerEntityId !== undefined
+      ? `${ENDPOINT}/graph?${query(projectId, {
+        viewer_entity_id: args.viewerEntityId,
+        at_position_id: args.atPositionId,
+        reader_position_id: args.readerPositionId,
+      })}`
+      : `${ENDPOINT}/graph?${query(projectId, {})}`;
+  const result = await send('GET', url);
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   const refusal = refused(result, [400]);
   if (refusal) return refusal;
   if (result.response.status >= 500) return { kind: 'failed', detail: `http_${result.response.status}` };
   const payload = result.payload as Partial<StoryGraphProjection> | null;
-  if (!Array.isArray(payload?.nodes) || !Array.isArray(payload?.edges)
-    || typeof payload.page !== 'object' || payload.page === null
-    || typeof payload.scope !== 'object' || payload.scope === null) {
-    return { kind: 'failed', detail: 'story graph 响应缺少 nodes、edges、scope 或 page' };
+  if (!Array.isArray(payload?.nodes) || !Array.isArray(payload?.edges)) {
+    return { kind: 'failed', detail: 'story graph 响应缺少 nodes 或 edges' };
   }
-  return { kind: 'ok', graph: payload as StoryGraphProjection };
+  const scope = (payload.scope ?? null) as Partial<StoryGraphProjection['scope']> | null;
+  const page = (payload.page ?? null) as Partial<StoryGraphPage> | null;
+  // 焦点图必须带 page/scope：那是后端已经承诺的形状，缺了要说读不到，不能默认成“不分页”。
+  if (focus && (scope === null || page === null)) {
+    return { kind: 'failed', detail: 'story graph 焦点响应缺少 scope 或 page' };
+  }
+  const withheld = Array.isArray(payload.withheld)
+    ? (payload.withheld as StoryGraphWithheld[]).filter((row) => typeof row?.record_id === 'string')
+    : [];
+  // 服务端的边只带 `source` / `target`（实测），端点类型要从节点表推。
+  // 之前这里照抄 `edge.source_type` —— 于是"undefined:ent_x"永远不在可见键集合里，
+  // **全量图的每一条边都被筛掉了**（画面只剩孤立的点），而用 mock 写的单测看不出这件事。
+  const typeById = new Map((payload.nodes as StoryGraphNode[]).map((node) => [node.id, node.type]));
+  const edges = (payload.edges as Partial<StoryGraphEdge>[]).map((edge) => ({
+    id: String(edge.id ?? ''),
+    source: String(edge.source ?? ''),
+    target: String(edge.target ?? ''),
+    source_type: (edge.source_type ?? typeById.get(String(edge.source))) as StoryGraphEdge['source_type'],
+    target_type: (edge.target_type ?? typeById.get(String(edge.target))) as StoryGraphEdge['target_type'],
+    family: edge.family ?? 'relationship',
+    type: String(edge.type ?? ''),
+    label: String(edge.label ?? ''),
+    status: String(edge.status ?? 'active'),
+    level: typeof edge.level === 'number' ? edge.level : 0,
+    ...(edge.phase ? { phase: edge.phase } : {}),
+    ...(edge.scope ? { scope: edge.scope } : {}),
+  }));
+  const viewer = typeof scope?.viewer_entity_id === 'string' && scope.viewer_entity_id !== ''
+    ? scope.viewer_entity_id
+    : null;
+  return {
+    kind: 'ok',
+    graph: {
+      project_id: typeof payload.project_id === 'string' ? payload.project_id : null,
+      nodes: payload.nodes as StoryGraphNode[],
+      edges,
+      scope: {
+        purpose: typeof scope?.purpose === 'string' ? scope.purpose : undefined,
+        viewer_entity_id: viewer,
+        at_position_id: typeof scope?.at_position_id === 'string' ? scope.at_position_id : null,
+        reader_position_id: typeof scope?.reader_position_id === 'string' ? scope.reader_position_id : null,
+        // POV 响应不带 filtered/limited：filtered 按视角在场推，limited 只能从排除清单推。
+        filtered: typeof scope?.filtered === 'boolean' ? scope.filtered : viewer !== null,
+        limited: typeof scope?.limited === 'boolean' ? scope.limited : withheld.length > 0,
+      },
+      page: page === null
+        ? null
+        : {
+          depth: typeof page.depth === 'number' ? page.depth : 1,
+          node_limit: typeof page.node_limit === 'number' ? page.node_limit : null,
+          edge_limit: typeof page.edge_limit === 'number' ? page.edge_limit : null,
+          truncated: page.truncated === true,
+          can_continue: page.can_continue === true,
+          continuation: typeof page.continuation === 'string' ? page.continuation : null,
+        },
+      withheld,
+    },
+  };
 }
 
 export async function fetchStoryEvents(
@@ -1545,6 +2334,33 @@ export async function fetchCognitions(
   return { kind: 'ok', cognitions, hasMore: payload.has_more };
 }
 
+export async function createStoryCognition(
+  projectId: string,
+  args: Pick<StoryCognitionRow,
+    'knower_entity_id' | 'record_type' | 'record_id' | 'stance' | 'content' | 'from_position_id' | 'until_position_id'
+  >,
+): Promise<WriteResult<StoryCognitionRow>> {
+  const result = await send('POST', `${ENDPOINT}/cognitions?${query(projectId, {})}`, args);
+  return rowResult<StoryCognitionRow>(result, '人物认知');
+}
+
+export async function patchStoryCognition(
+  projectId: string,
+  cognitionId: string,
+  patch: Partial<Pick<StoryCognitionRow,
+    'knower_entity_id' | 'record_type' | 'record_id' | 'stance' | 'content' | 'from_position_id' | 'until_position_id'
+  >>,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<WriteResult<StoryCognitionRow>> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/cognitions/${encodeURIComponent(cognitionId)}?${query(projectId, {})}`,
+    { ...patch, expected_revision_id: expectedRevisionId, expected_updated_at: expectedUpdatedAt },
+  );
+  return rowResult<StoryCognitionRow>(result, '人物认知');
+}
+
 /** Register a fact. Empty fields are not sent: the server decides its own defaults. */
 export async function createFact(
   projectId: string,
@@ -1554,6 +2370,8 @@ export async function createFact(
     object_entity_id?: string | null;
     object_value?: string;
     status?: string;
+    confidence?: string;
+    notes?: string;
   },
 ): Promise<WriteResult<StoryFactRow>> {
   const result = await send('POST', `${ENDPOINT}/facts?${query(projectId, {})}`, {
@@ -1562,6 +2380,8 @@ export async function createFact(
     ...(args.object_entity_id ? { object_entity_id: args.object_entity_id } : {}),
     ...(args.object_value ? { object_value: args.object_value } : {}),
     ...(args.status === undefined ? {} : { status: args.status }),
+    ...(args.confidence === undefined ? {} : { confidence: args.confidence }),
+    ...(args.notes === undefined ? {} : { notes: args.notes }),
   });
   return rowResult<StoryFactRow>(result, 'fact');
 }
@@ -1570,7 +2390,10 @@ export async function createFact(
 export async function patchFact(
   projectId: string,
   factId: string,
-  patch: { status?: string },
+  patch: Partial<Pick<StoryFactRow,
+    | 'subject_entity_id' | 'predicate' | 'object_entity_id' | 'object_value' | 'status'
+    | 'confidence' | 'source' | 'evidence' | 'notes' | 'source_stamp' | 'metadata'
+  >>,
   expectedRevisionId: string,
 ): Promise<WriteResult<StoryFactRow>> {
   const result = await send(
@@ -1684,4 +2507,19 @@ export async function fetchThreads(
   const page = pageRowsOf<StoryThreadRow>(result.payload, 'threads');
   if (page === null) return { kind: 'failed', detail: 'threads 响应缺少列表或 has_more' };
   return { kind: 'ok', threads: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryThread(projectId: string, threadId: string): Promise<ThreadResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/threads/${encodeURIComponent(threadId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const thread = result.payload as Partial<StoryThreadRow> | null;
+  if (typeof thread?.id !== 'string' || thread.project_id !== projectId) {
+    return { kind: 'failed', detail: 'thread 响应缺少 id 或项目范围错误' };
+  }
+  return { kind: 'ok', thread: thread as StoryThreadRow };
 }

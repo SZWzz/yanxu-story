@@ -70,9 +70,49 @@ test('390px 的长任务名：名字收着，输入区与发送键仍然点得�
 
   // 名字本身收着而不是撑破：标题那一行不许把视口撑宽（上面那条横溢判据已证），
   // 也不许把发送键顶出视野 —— 量的就是上面那三行几何数字。
-  const row = page.getByRole('button', { name: new RegExp(title.slice(0, 12)) }).first();
-  const rowWidth = await row.evaluate((node) => Math.round(node.getBoundingClientRect().width));
-  expect(rowWidth).toBeLessThanOrEqual(390);
+  // 390px 那一档轨道已经折成 36px 图标条（Figma 201/202），长名字这一屏出现在**中栏标题**上，
+  // 所以量的是它；轨道里的截断由桌面宽度的用例覆盖。
+  const heading = page.getByRole('heading', { name: new RegExp(title.slice(0, 12)) });
+  const headingWidth = await heading.evaluate((node) => Math.round(node.getBoundingClientRect().width));
+  expect(headingWidth).toBeLessThanOrEqual(390);
+});
+
+test('控制行在 386px 宽的阅读列里是一行，到 390 视口才折成两行（Figma 201/203）', async ({ page, request }) => {
+  const created = await request.post(`/api/agent/sessions?project_id=${project}`, {
+    data: { title: `控制行验收-${stamp}` },
+  });
+  const title = (await created.json()).title as string;
+
+  const geometry = () =>
+    page.evaluate(() => {
+      const box = (selector: string) => {
+        const node = document.querySelector(selector) as HTMLElement | null;
+        if (!node) return null;
+        const rect = node.getBoundingClientRect();
+        return { width: Math.round(rect.width), top: Math.round(rect.top) };
+      };
+      return {
+        workflow: box('select[aria-label="任务类型"]'),
+        send: box('[data-testid="composer"] button[aria-busy]'),
+        scroll: document.documentElement.scrollWidth,
+        viewport: window.innerWidth,
+      };
+    });
+
+  // 201：折叠轨道 + 仍分栏，阅读列 386px —— 这一行放得下，不折。
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openTask(page, title);
+  const wide = await geometry();
+  expect(wide.workflow, '1024 下找不到任务类型菜单').not.toBeNull();
+  expect(wide.send, '1024 下找不到发送键').not.toBeNull();
+  expect(wide.send!.top, '1024 下控制行折了行').toBe(wide.workflow!.top);
+
+  // 203：390 视口 —— 折成两行（控制行 / 模型与发送），页面级横溢仍然是 0。
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(400);
+  const narrow = await geometry();
+  expect(narrow.send!.top, '390 下控制行没有折行').toBeGreaterThan(narrow.workflow!.top);
+  expect(narrow.scroll, `390 下页面级横溢 ${narrow.scroll - narrow.viewport}px`).toBeLessThanOrEqual(narrow.viewport);
 });
 
 test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ page, request }) => {

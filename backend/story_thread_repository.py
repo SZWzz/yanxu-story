@@ -1,0 +1,248 @@
+"""Story-state thread write-side repository (step 6b).
+
+The store owns the connection/transaction; these functions receive it as
+``store`` (duck-typed) and perform the domain reads/writes. ``story_state.py``
+keeps same-signature facades, so no caller changes.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+
+from .story_state_base import (
+    CHAPTER_STATUSES,
+    COGNITION_BEARING_RECORD_TYPES,
+    COGNITION_STANCES,
+    COGNITION_STANCE_ALIASES,
+    COGNITION_STANCE_EPISTEMICS,
+    ENTITY_KINDS,
+    ENTITY_STATUSES,
+    FACT_STATUSES,
+    PROJECT_ID_RE,
+    PROPOSAL_STATUSES,
+    RELATION_CONFIDENCES,
+    RELATION_SOURCES,
+    RELATION_STATUSES,
+    RELATION_TYPES,
+    RELATION_TYPE_ALIASES,
+    RELATION_VISIBILITIES,
+    SCOPE_RECORD_TYPES,
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    STORY_ENTITY_NAME_MAX_CHARS,
+    STORY_ENTITY_SUMMARY_MAX_CHARS,
+    STORY_QUERY_MAX_CHARS,
+    THREAD_STATUSES,
+    VISIBILITY_CARRIER_TABLES,
+    StoryRevisionError,
+    StoryStateError,
+    _json_value,
+    _now,
+    _pagination_window,
+    canonical_relation_type,
+)
+from .story_timeline_rules import (
+    EPISODE_OCCURRENCES,
+    EPISODE_ORIGINS,
+    POSITION_EDGE_KINDS,
+    THREAD_NODE_STAGES,
+    THREAD_NODE_STAGE_ALIASES,
+    THREAD_NODE_STAGE_LABELS,
+    StoryTimelineRuleError,
+    interval_for_episode,
+    intervals_conflict,
+    resolve_thread_node_stage,
+)
+
+
+def create_thread(store: Any, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
+        if revision_id is not None:
+            raise StoryRevisionError(
+                "revision_id_is_server_managed", "revision_id is assigned by the server"
+            )
+        title = store._required_text(title, "title")
+        if status not in THREAD_STATUSES:
+            raise StoryStateError(f"unsupported thread status: {status}")
+        entity_ids = store._normalize_entity_ids(entity_ids, "entity_id")
+        chapter_ids = store._normalize_entity_ids(chapter_ids, "chapter_id")
+        store._validate_chapter_ids(chapter_ids)
+        for entity_id in entity_ids:
+            store._validate_entity_reference(entity_id, "entity_id")
+        revision_id = store._new_id("rev")
+        thread_id = store._new_id("thread")
+        now = _now()
+        with store._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO threads
+                (id, project_id, title, summary, status, entity_ids_json,
+                 chapter_ids_json, revision_id, source_stamp, metadata_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    thread_id, store.project_id, title, str(summary or "").strip(), status,
+                    json.dumps(entity_ids, ensure_ascii=False),
+                    json.dumps(chapter_ids, ensure_ascii=False), revision_id, source_stamp,
+                    json.dumps(dict(metadata or {}), ensure_ascii=False), now, now,
+                ),
+            )
+        return store.get_thread(thread_id)  # type: ignore[return-value]
+
+
+def get_thread(store: Any, thread_id: str) -> dict[str, Any] | None:
+        with store._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM threads WHERE id = ? AND project_id = ?",
+                (thread_id, store.project_id),
+            ).fetchone()
+        return store._thread(row) if row else None
+
+
+def list_threads(store: Any, *, status: str | None=None, limit: int | None=None, offset: int=0) -> list[dict[str, Any]]:
+        clauses = ["project_id = ?"]
+        params: list[Any] = [store.project_id]
+        if status:
+            if status not in THREAD_STATUSES:
+                raise StoryStateError(f"unsupported thread status: {status}")
+            clauses.append("status = ?")
+            params.append(status)
+        window, window_params = _pagination_window(limit, offset)
+        with store._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM threads WHERE {' AND '.join(clauses)} ORDER BY updated_at, id{window}",
+                (*params, *window_params),
+            ).fetchall()
+        return [store._thread(row) for row in rows]
+
+
+def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | None=None, expected_updated_at: str | None=None, **changes: Any) -> dict[str, Any]:
+        """Update a story line with a required opaque revision compare-and-swap."""
+
+        if "revision_id" in changes:
+            raise StoryRevisionError(
+                "revision_id_is_server_managed", "revision_id is assigned by the server"
+            )
+        if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+            raise StoryRevisionError(
+                "expected_revision_required", "expected_revision_id is required"
+            )
+        if not changes:
+            raise StoryRevisionError("empty_patch", "PATCH must contain at least one change")
+
+        allowed = {
+            "title",
+            "summary",
+            "status",
+            "entity_ids",
+            "chapter_ids",
+            "source_stamp",
+            "metadata",
+        }
+        unknown = set(changes) - allowed
+        if unknown:
+            raise StoryStateError(f"unsupported thread fields: {', '.join(sorted(unknown))}")
+        current = store.get_thread(thread_id)
+        if current is None:
+            raise StoryStateError("thread not found")
+        if expected_revision_id != current["revision_id"]:
+            raise StoryRevisionError(
+                "revision_conflict", "revision conflict: the thread version is stale", status=409
+            )
+        if expected_updated_at is not None and expected_updated_at != current["updated_at"]:
+            raise StoryRevisionError(
+                "revision_conflict", "revision conflict: the relationship row is stale", status=409
+            )
+
+        merged = {
+            "title": current["title"],
+            "summary": current["summary"],
+            "status": current["status"],
+            "entity_ids": current["entity_ids"],
+            "chapter_ids": current["chapter_ids"],
+            "source_stamp": current["source_stamp"],
+            "metadata": current["metadata"],
+        }
+        merged.update(changes)
+        title = store._required_text(merged["title"], "title")
+        summary = str(merged["summary"] or "").strip()
+        status = merged["status"]
+        if status not in THREAD_STATUSES:
+            raise StoryStateError(f"unsupported thread status: {status}")
+        entity_ids = store._normalize_entity_ids(merged["entity_ids"], "entity_id")
+        chapter_ids = store._normalize_entity_ids(merged["chapter_ids"], "chapter_id")
+        store._validate_chapter_ids(chapter_ids)
+        for entity_id in entity_ids:
+            store._validate_entity_reference(entity_id, "entity_id")
+        revision_id = store._new_id("rev")
+
+        with store._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE threads SET title = ?, summary = ?, status = ?,
+                    entity_ids_json = ?, chapter_ids_json = ?, revision_id = ?, source_stamp = ?,
+                    metadata_json = ?,
+                    updated_at = ?
+                WHERE id = ? AND project_id = ?
+                  AND revision_id = ?
+                  AND (? IS NULL OR updated_at = ?)
+                """,
+                (
+                    title,
+                    summary,
+                    status,
+                    json.dumps(entity_ids, ensure_ascii=False),
+                    json.dumps(chapter_ids, ensure_ascii=False),
+                    revision_id,
+                    merged["source_stamp"],
+                    json.dumps(dict(merged.get("metadata") or {}), ensure_ascii=False),
+                    _now(),
+                    thread_id,
+                    store.project_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
+                ),
+            )
+            if cursor.rowcount != 1:
+                # 读后预检挡不住"预检之后、写入之前"这一段的并发写，守卫在 SQL 这一层，
+                # 没命中就是冲突 —— 不能把没写进去当成成功返回。
+                raise StoryRevisionError(
+                    "revision_conflict", "revision conflict: story line changed before it was saved", status=409
+                )
+        return store.get_thread(thread_id)  # type: ignore[return-value]
+
+
+def delete_thread(store: Any, thread_id: str, *, expected_revision_id: str | None=None, expected_updated_at: str | None=None) -> dict[str, Any]:
+        """Delete one story line after a required opaque revision compare-and-swap."""
+        if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+            raise StoryRevisionError(
+                "expected_revision_required", "expected_revision_id is required"
+            )
+        current = store.get_thread(thread_id)
+        if current is None:
+            raise StoryStateError("thread not found")
+        if expected_revision_id != current["revision_id"]:
+            raise StoryRevisionError("revision_conflict", "revision conflict: the thread version is stale", status=409)
+        with store._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM threads
+                WHERE id = ? AND project_id = ?
+                  AND revision_id = ?
+                  AND (? IS NULL OR updated_at = ?)
+                """,
+                (
+                    thread_id,
+                    store.project_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
+                ),
+            )
+        if cursor.rowcount != 1:
+            raise StoryRevisionError(
+                "revision_conflict", "revision conflict: story line changed before it was deleted", status=409
+            )
+        return current

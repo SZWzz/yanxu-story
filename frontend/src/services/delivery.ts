@@ -47,6 +47,9 @@ export interface DeliveryArtifact {
   hasFile: boolean;
   chapterCount: number;
   createdAt: string;
+  /** 作者看得懂的两格（Figma 205）：文件名与字节数；路径本身不出接口。 */
+  fileName: string;
+  byteSize: number | null;
 }
 
 export type PreviewResult = { kind: 'ok'; preview: DeliveryPreview } | Refused | Unauthorized | Failure;
@@ -108,6 +111,8 @@ function artifactOf(value: unknown): DeliveryArtifact | null {
     hasFile: typeof body.artifact_path === 'string' && body.artifact_path.length > 0,
     chapterCount: Array.isArray(manifest.chapter_order) ? manifest.chapter_order.length : 0,
     createdAt: typeof body.created_at === 'string' ? body.created_at : '',
+    fileName: typeof body.file_name === 'string' ? body.file_name : '',
+    byteSize: typeof body.byte_size === 'number' ? body.byte_size : null,
   };
 }
 

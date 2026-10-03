@@ -99,6 +99,7 @@ def test_pure_story_rule_modules_have_no_io_imports_or_calls():
     pure_modules = (
         REPO_ROOT / "backend" / "story_graph_rules.py",
         REPO_ROOT / "backend" / "story_timeline_rules.py",
+        REPO_ROOT / "backend" / "story_graph_projection.py",
     )
     forbidden_imports = {
         "builtins", "io", "os", "pathlib", "shutil", "sqlite3", "socket", "subprocess",

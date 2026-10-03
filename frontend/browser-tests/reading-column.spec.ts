@@ -196,7 +196,7 @@ test.describe('单面模式下的草稿存活', () => {
     // 切回任务面：切换条自己有名字，按它的作用域点，别用裸「任务」二字（会连新建任务一起命中）。
     await page
       .getByRole('navigation', { name: '工作面切换' })
-      .getByRole('button', { name: '任务', exact: true })
+      .getByRole('tab', { name: '对话', exact: true })
       .click();
     await page.waitForTimeout(700);
     await expect(box).toHaveValue('这一段要在两面之间活下来');

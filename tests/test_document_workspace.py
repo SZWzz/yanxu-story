@@ -2299,6 +2299,104 @@ def test_the_document_route_saves_a_chapter_and_moves_its_revision(monkeypatch, 
     assert len(again) == 2
 
 
+def test_the_editor_save_of_a_root_rule_document_reaches_story_materials(monkeypatch, tmp_path):
+    """编辑器唯一的写路径也要反向同步，否则手改 `人物.md` 故事资料永远不变。
+
+    0.3.3 把 markdown → 索引 的同步挂在 `/api/notes/{path}` 上；0.4.0 把编辑器保存搬到
+    `PUT /api/documents/{id}/content` 时没有带过来。于是作者在文稿里改 `人物.md`：盘上和
+    `GET /api/story/rules` 都是新的一版，故事资料读的索引却停在旧数据 —— 面板上那颗
+    「重新读取」怎么按都没用，因为它只是把那份旧索引再读一遍。
+    """
+    client, project_id, notes = _notes_client(monkeypatch, tmp_path, "rule-doc-save")
+    write(notes, "人物.md", "# 人物设定\n\n## 人物\n\n### 顾宁\n- 类型：character\n- 状态：active\n")
+    write(notes, "资料/人物.md", "# 资料夹里的人物\n")
+    client.post("/api/documents/scan", params={"project_id": project_id})
+    document_ids = {
+        row["path"]: row["document_id"]
+        for row in client.get(
+            "/api/documents", params={"project_id": project_id, "limit": 500}
+        ).json()["documents"]
+    }
+
+    def entity_names() -> set[str]:
+        rows = client.get(
+            "/api/story/entities", params={"project_id": project_id, "status": ""}
+        ).json()["entities"]
+        return {row["name"] for row in rows}
+
+    def save(path: str, content: str, operation_id: str):
+        return client.put(
+            f"/api/documents/{document_ids[path]}/content?project_id={project_id}",
+            json={
+                "content": content,
+                "expected_fingerprint": hashlib.sha256((notes / path).read_bytes()).hexdigest(),
+                "operation_id": operation_id,
+            },
+        )
+
+    assert entity_names() == set()
+    saved = save(
+        "人物.md",
+        "# 人物设定\n\n## 人物\n\n### 顾宁\n- 类型：character\n- 状态：active\n\n"
+        "### 紫月\n- 类型：character\n- 状态：active\n",
+        "rule-doc-save-1",
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["story_sync"]["created"]["entities"] == 2
+    assert entity_names() == {"顾宁", "紫月"}
+    # 同步不许回头改这份文件：编辑器把回执里的指纹当下一版的底，同步要是往文件里补了
+    # 什么（例如给手写条目插 marker），下一次自动保存就会拿旧指纹撞 409。
+    assert saved.json()["content_fingerprint"] == hashlib.sha256(
+        (notes / "人物.md").read_bytes()
+    ).hexdigest()
+
+    # 同名的嵌套文件是普通正文（只有项目根那四份参与反同步），普通文稿也不带这份回执。
+    quiet = save("资料/人物.md", "# 资料夹里的人物\n\n### 不是设定\n- 类型：character\n", "rule-doc-save-2")
+    assert quiet.status_code == 200, quiet.text
+    assert "story_sync" not in quiet.json()
+    assert entity_names() == {"顾宁", "紫月"}
+
+
+def test_a_failed_rule_sync_does_not_fail_the_editor_save(monkeypatch, tmp_path):
+    """同步是保存的附加值，不是它的前置条件：索引同步炸了，作者刚写的字也要留下。
+
+    `/api/notes` 那条路径一直有这个性质（`sync_saved_story_rule_document` 吞掉异常并
+    在 `story_sync.errors` 里说明）。编辑器这条路现在也要有，否则以后同步里任何一个
+    解析异常都会让作者在编辑器里按下的 Ctrl+S 变成"保存失败"。
+    """
+    from backend.http.routers import documents as documents_router
+
+    client, project_id, notes = _notes_client(monkeypatch, tmp_path, "rule-doc-sync-error")
+    write(notes, "人物.md", "# 人物设定\n\n## 人物\n\n### 顾宁\n- 类型：character\n- 状态：active\n")
+    client.post("/api/documents/scan", params={"project_id": project_id})
+    document_id = next(
+        row["document_id"]
+        for row in client.get(
+            "/api/documents", params={"project_id": project_id, "limit": 500}
+        ).json()["documents"]
+        if row["path"] == "人物.md"
+    )
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("rule index is on fire")
+
+    monkeypatch.setattr(documents_router, "sync_story_rule_documents", explode)
+    saved = client.put(
+        f"/api/documents/{document_id}/content?project_id={project_id}",
+        json={
+            "content": "# 人物设定\n\n## 人物\n\n### 顾宁\n- 类型：character\n- 状态：active\n\n### 紫月\n",
+            "expected_fingerprint": hashlib.sha256((notes / "人物.md").read_bytes()).hexdigest(),
+            "operation_id": "rule-doc-sync-error-1",
+        },
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["story_sync"]["status"] == "error"
+    assert saved.json()["story_sync"]["errors"]
+    assert "紫月" in (notes / "人物.md").read_text(encoding="utf-8")
+
+
 def test_a_lost_chapter_chain_race_answers_conflict_revision(monkeypatch, tmp_path):
     """并发抢下章节版本时，路由要给机器可读的 409，不是含糊的 400。"""
     import hashlib

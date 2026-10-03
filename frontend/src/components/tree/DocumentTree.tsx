@@ -62,6 +62,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
   const rename = useTreeStore((state) => state.rename);
   const move = useTreeStore((state) => state.move);
   const addFolder = useTreeStore((state) => state.addFolder);
+  const createNote = useTreeStore((state) => state.createNote);
   const runImport = useTreeStore((state) => state.runImport);
   const runExport = useTreeStore((state) => state.runExport);
   const search = useTreeStore((state) => state.search);
@@ -70,6 +71,9 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
 
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** 工具栏那个「＋」：Figma 016 要求它展开成菜单，而不是一颗写死“新建目录”的按钮。 */
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const menuOpener = useRef<string | null>(null);
@@ -193,6 +197,22 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
     }
   }
 
+  /**
+   * 新建文稿（Figma 016）：算一个没被占用的名字 → 真的建出来 → **立刻进入重命名态**，
+   * 复用树里已有的那个输入框。设计里那句“不落一个「未命名文稿.md」再让作者去找”，
+   * 说的就是最后这一步：建完必须把光标放进名字里。
+   */
+  async function addNote() {
+    setNewMenuOpen(false);
+    const target = selectedFolder(rows, selectedPath);
+    const path = nextNotePath(rows, target);
+    const created = await createNote(path, `# ${baseName(path).replace(/\.md$/i, '')}
+
+`);
+    if (!created) return;
+    setRenaming(path);
+  }
+
   function commitRename(from: string, name: string) {
     setRenaming(null);
     const trimmed = name.trim();
@@ -223,9 +243,57 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           placeholder="查找文件"
           className="h-6 min-w-[96px] flex-1 rounded border border-line bg-canvas px-1.5 text-[12px] outline-none focus:border-accent"
         />
-        <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" onClick={() => void addFolder(nextFolderName(rows))}>
-          新建目录
-        </Button>
+        <div className="relative shrink-0">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="whitespace-nowrap"
+            aria-label="新建文稿或目录"
+            aria-expanded={newMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setNewMenuOpen((open) => !open)}
+          >
+            ＋
+          </Button>
+          {newMenuOpen ? (
+            <div
+              role="menu"
+              aria-label="新建文稿或目录"
+              className="absolute top-8 left-0 z-30 w-40 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void addNote()}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                新建文稿
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  void addFolder(nextFolderName(rows));
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                新建目录
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNewMenuOpen(false);
+                  importInput.current?.click();
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                导入文件…
+              </button>
+            </div>
+          ) : null}
+        </div>
         <Button
           size="sm"
           variant="ghost"
@@ -235,7 +303,25 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         >
           刷新
         </Button>
-        <ImportButton onFiles={(items) => void runImport(nextOperation('import'), items)} />
+        <input
+          ref={importInput}
+          type="file"
+          accept=".md,text/markdown"
+          multiple
+          aria-label="导入 Markdown 文件"
+          className="hidden"
+          onChange={async (event) => {
+            const files = [...(event.target.files ?? [])];
+            const items = await Promise.all(
+              files.map(async (file) => ({
+                path: file.webkitRelativePath || file.name,
+                content: await file.text(),
+              })),
+            );
+            if (items.length) void runImport(nextOperation('import'), items);
+            event.target.value = '';
+          }}
+        />
         <Button
           size="sm"
           variant="ghost"
@@ -653,37 +739,6 @@ function TrashPanel() {
   );
 }
 
-function ImportButton({ onFiles }: { onFiles: (items: Array<{ path: string; content: string }>) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <>
-      <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" onClick={() => input.current?.click()}>
-        导入
-      </Button>
-      <input
-        ref={input}
-        type="file"
-        accept=".md,text/markdown"
-        multiple
-        aria-label="导入 Markdown 文件"
-        className="hidden"
-        onChange={async (event) => {
-          const files = [...(event.target.files ?? [])];
-          const items = await Promise.all(
-            files.map(async (file) => ({
-              // webkitRelativePath keeps a dropped folder's structure; a plain pick
-              // falls back to the file name.
-              path: file.webkitRelativePath || file.name,
-              content: await file.text(),
-            })),
-          );
-          if (items.length) onFiles(items);
-          event.target.value = '';
-        }}
-      />
-    </>
-  );
-}
 
 /** Renaming `第一章.md` to `第一章` is the same file with a typo, and the tree only
  * lists `.md`: keep the extension the original had. */
@@ -722,6 +777,25 @@ function nextFolderName(rows: TreeEntry[]): string {
     if (!taken.has(candidate)) return candidate;
   }
   return `新文件夹 ${Date.now()}`;
+}
+
+/** 新建时落在哪一层：选中的目录、选中文稿所在的那一层，否则项目根。 */
+function selectedFolder(rows: TreeEntry[], selectedPath: string | null): string {
+  if (!selectedPath) return '';
+  const entry = rows.find((row) => row.path === selectedPath);
+  if (entry?.kind === 'folder') return `${entry.path}/`;
+  return parentOf(selectedPath);
+}
+
+/** `未命名文稿.md`，撞名就 `未命名文稿 2.md` —— 后端会拒同名，界面不能递一个必被拒的名字。 */
+function nextNotePath(rows: TreeEntry[], folder: string): string {
+  const taken = new Set(rows.map((row) => row.path));
+  for (let index = 1; index < 1000; index += 1) {
+    const name = index === 1 ? '未命名文稿.md' : `未命名文稿 ${index}.md`;
+    const path = `${folder}${name}`;
+    if (!taken.has(path)) return path;
+  }
+  return `${folder}未命名文稿 ${Date.now()}.md`;
 }
 
 function baseName(path: string): string {

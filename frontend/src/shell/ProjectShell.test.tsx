@@ -4,6 +4,7 @@ import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
 import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
+import { LAYOUT } from '../domain/layout';
 import { useDocumentsStore } from '../state/documents';
 import { useAgentStore } from '../state/agent';
 import { useTreeStore } from '../state/tree';
@@ -120,6 +121,12 @@ beforeEach(() => {
 });
 
 describe('ProjectShell', () => {
+  it('keeps an 8px gutter between the sidebar rail and the main workspace', () => {
+    renderShell();
+    const root = document.querySelector('[data-resizing]');
+    expect(root?.classList.contains('gap-2')).toBe(true);
+  });
+
   it('refreshes a clean open document before locating fresh review evidence', async () => {
     const restoreRangeMeasurements = stubRangeMeasurements();
     const path = '章节/第一章.md';
@@ -238,6 +245,13 @@ describe('ProjectShell', () => {
     expect(useLayoutStore.getState().dockOpen).toBe(false);
   });
 
+  it('uses the Figma surface background and window radius for the conversation workspace', () => {
+    renderShell();
+    const conversation = screen.getByRole('region', { name: '当前任务对话' });
+    expect(conversation.className).toContain('bg-surface');
+    expect(conversation.className).toContain('rounded-window');
+  });
+
   it('opens the dock from the conversation header', () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
@@ -250,8 +264,7 @@ describe('ProjectShell', () => {
       selectedTaskId: 's1',
     });
 
-    const workspaceNav = screen.getByRole('navigation', { name: '创作工作区' });
-    const sidebar = screen.getByRole('complementary', { name: '项目与创作任务' });
+    const workspaceNav = screen.getByRole('navigation', { name: '项目内容' });
     const conversation = screen.getByRole('region', { name: '当前任务对话' });
     const storyButton = within(workspaceNav).getByRole('button', { name: '故事资料' });
     const deliveryButton = within(workspaceNav).getByRole('button', { name: '交付' });
@@ -259,7 +272,8 @@ describe('ProjectShell', () => {
     expect(within(conversation).queryByRole('button', { name: '故事资料' })).toBeNull();
     expect(within(conversation).queryByRole('button', { name: '交付' })).toBeNull();
     expect(within(conversation).getByRole('button', { name: '打开文稿' })).toBeTruthy();
-    expect(within(sidebar).getByRole('button', { name: '文稿工作区' })).toBeTruthy();
+    // 首屏 101 把「文稿」也收进「项目内容」四格，跟故事资料/图谱/交付 并列。
+    expect(within(workspaceNav).getByRole('button', { name: '文稿' })).toBeTruthy();
 
     fireEvent.click(storyButton);
     expect(storyButton.getAttribute('aria-pressed')).toBe('true');
@@ -274,7 +288,7 @@ describe('ProjectShell', () => {
     expect(deliveryButton.getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByTestId('delivery-workspace-content')).toBeNull();
 
-    fireEvent.click(within(sidebar).getByRole('button', { name: '文稿工作区' }));
+    fireEvent.click(within(workspaceNav).getByRole('button', { name: '文稿' }));
     expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
   });
 
@@ -369,6 +383,52 @@ describe('ProjectShell', () => {
     expect(useLayoutStore.getState().dockWidthPx).toBe(1600 - 240 - 24 - 360);
   });
 
+  it('follows the separator’s geometry when the writing side is on the left', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setDockWidth(700);
+    useLayoutStore.getState().setDockSide('left');
+    renderShell();
+
+    const separator = screen.getByRole('separator', { name: '调整文稿工作区宽度' });
+    // 靠左时向右拉才是变宽（靠右时正好相反）；Home / End 仍然是“最窄 / 最宽”。
+    fireEvent.keyDown(separator, { key: 'ArrowRight' });
+    expect(useLayoutStore.getState().dockWidthPx).toBe(740);
+    fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+    expect(useLayoutStore.getState().dockWidthPx).toBe(700);
+    fireEvent.keyDown(separator, { key: 'Home' });
+    expect(useLayoutStore.getState().dockWidthPx).toBe(LAYOUT.dockMinPx);
+  });
+
+  it('draws the dock on the side the author picked, without moving the separator off it', () => {
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    const conversation = screen.getByRole('region', { name: '当前任务对话' });
+    const rightDock = screen.getByRole('region', { name: '文稿工作区' });
+    // 默认靠右：会话在前、文稿在后。
+    expect(conversation.compareDocumentPosition(rightDock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '文稿栏停靠方向' }));
+    expect(useLayoutStore.getState().dockSide).toBe('left');
+
+    const leftDock = screen.getByRole('region', { name: '文稿工作区' });
+    expect(leftDock.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('greys the dock-side control and says why while only one pane is on screen', () => {
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    const control = screen.getByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
+    expect(control.disabled).toBe(false);
+    expect(control.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: '放大' }));
+    const locked = screen.getByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
+    expect(locked.disabled).toBe(true);
+    expect(screen.getByTestId('dock-side-locked').textContent).toContain('只显示文稿');
+  });
+
   it('maximizes and returns without losing the chosen width', () => {
     useLayoutStore.getState().openDock();
     useLayoutStore.getState().setDockWidth(700);
@@ -392,11 +452,12 @@ describe('ProjectShell', () => {
     const switcher = screen.getByRole('navigation', { name: '工作面切换' });
     expect(switcher).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '任务' }));
+    // Figma 203：底栏里的分段控件是 对话 / 文稿（不再是浮着的小药丸）。
+    fireEvent.click(within(switcher).getByRole('tab', { name: '对话' }));
     expect(useLayoutStore.getState().pane).toBe('task');
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '文稿' }));
+    fireEvent.click(within(switcher).getByRole('tab', { name: '文稿' }));
     expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
   });
 
@@ -435,7 +496,9 @@ describe('ProjectShell', () => {
 
     const composer = await screen.findByLabelText('创作要求');
     fireEvent.change(composer, { target: { value: '还没提交的段落线索' } });
-    fireEvent.click(screen.getByRole('button', { name: '多目标任务' }));
+    // 「多目标任务」收进了页头的「更多」菜单（Figma 101/102 页头只有 文稿 与 ⋯）。
+    fireEvent.click(screen.getByRole('button', { name: '更多' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '多目标任务' }));
     const selector = await screen.findByRole('combobox', { name: '选择多目标任务' });
     await waitFor(() => expect(selector.querySelectorAll('option')).toHaveLength(2));
     fireEvent.change(selector, { target: { value: 'long-2' } });
@@ -494,33 +557,33 @@ describe('ProjectShell', () => {
 describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正文', () => {
   const aTask = [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }];
 
-  it('设置弹层是 aria-modal，打开时焦点进去、Esc 关掉并回到打开它的控件', () => {
+  it('设置是一整块工作面：打开时焦点进去、Esc 关掉并回到打开它的控件', () => {
     renderShell({ tasks: aTask });
     const opener = screen.getByRole('button', { name: '设置' });
     opener.focus();
     fireEvent.click(opener);
 
-    const dialog = screen.getByRole('dialog', { name: '模型与连接设置' });
-    expect(dialog.getAttribute('aria-modal')).toBe('true');
-    // 焦点进去了才算"作者知道弹层出现了"；读屏用户靠这一条知道该往哪儿听。
-    expect(dialog.contains(document.activeElement)).toBe(true);
+    const page = screen.getByTestId('settings-page');
+    // 它不是弹层了：不再报 aria-modal，但焦点还是得进去。
+    expect(page.getAttribute('aria-modal')).toBeNull();
+    expect(page.contains(document.activeElement)).toBe(true);
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: '模型与连接设置' })).toBeNull();
+    expect(screen.queryByTestId('settings-page')).toBeNull();
     // 关掉之后焦点回到原处，而不是掉回 body —— 否则键盘作者要从头 Tab 一遍。
     expect(document.activeElement).toBe(opener);
   });
 
-  it('点遮罩关掉，点面板里面不误关', () => {
+  it('设置页自己带出口，点面板里面不会误关', () => {
     renderShell({ tasks: aTask });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    const dialog = screen.getByRole('dialog', { name: '模型与连接设置' });
+    const page = screen.getByTestId('settings-page');
 
-    fireEvent.click(dialog);
-    expect(screen.getByRole('dialog', { name: '模型与连接设置' })).toBeTruthy();
+    fireEvent.click(page);
+    expect(screen.getByTestId('settings-page')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('settings-backdrop'));
-    expect(screen.queryByRole('dialog', { name: '模型与连接设置' })).toBeNull();
+    fireEvent.click(within(page).getByRole('button', { name: '返回工作区' }));
+    expect(screen.queryByTestId('settings-page')).toBeNull();
   });
 
   it('抽屉里选中一格之后抽屉收起，正文不被自己的列表盖住', () => {

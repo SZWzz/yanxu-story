@@ -60,7 +60,7 @@ async function createSession(
  * counting rows other cases may have created in this vault.
  */
 async function selectSession(page: Page, title: string) {
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();
@@ -194,7 +194,7 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   const listed = page.waitForRequest(
     (req) => req.url().includes('/api/agent/sessions?') && req.url().includes('search='),
   );
-  await page.getByLabel('搜索任务').fill(tag);
+  await page.getByLabel('搜索对话').fill(tag);
   const sent = await listed;
   expect(decodeURIComponent(sent.url())).toContain(`search=${tag}`);
   await expect(page.locator('#sidebar-task-list li')).toHaveCount(2);
@@ -207,7 +207,8 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   expect(archived.status()).toBe(200);
 
   const scoped = page.waitForRequest((req) => req.url().includes('archive=archived'));
-  await page.getByRole('tab', { name: '已归档' }).click();
+  // 首屏 101 把归档筛选收成 62px 的下拉（搜索 150 + 筛选 62 = 216）。
+  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('archived');
   expect(decodeURIComponent((await scoped).url())).toContain(`search=${tag}`);
   await expect(page.locator('#sidebar-task-list li')).toHaveCount(1);
   await expect(

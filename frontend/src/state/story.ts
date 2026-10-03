@@ -17,6 +17,7 @@ import {
   storyDocumentPath,
   updateEntity,
   type EntityTypeOption,
+  type StoryRelationTypeOption,
   type StoryEntityRow,
   type StoryFactRow,
   type StoryRelationshipRow,
@@ -46,13 +47,22 @@ export interface StoryFilters {
   q: string;
 }
 
+/**
+ * “打开这条资料”的跨栏请求。图谱这类别的面只能提出请求，选中与读取仍归故事资料面所有：
+ * 它已经有“列表里没有就去服务端取一次”的路径，不在这里重写第二份。
+ */
+export interface EntityOpenRequest {
+  entityId: string;
+  token: number;
+}
+
 interface StoryState {
   projectId: string | null;
   generation: number;
   face: StoryFace;
   filters: StoryFilters;
   entityTypes: EntityTypeOption[];
-  relationTypes: { id: string; label?: string }[];
+  relationTypes: StoryRelationTypeOption[];
   entities: StoryEntityRow[];
   entitiesHasMore: boolean;
   entityOffset: number;
@@ -72,6 +82,10 @@ interface StoryState {
   detail: string;
   /** The last thing the author did here, in their terms — including where it landed. */
   notice: string | null;
+  /** 别的面（如图谱）说“打开这条资料”；由故事资料面消费，消费后立即清空。 */
+  entityOpenRequest: EntityOpenRequest | null;
+  requestEntityOpen: (entityId: string) => void;
+  clearEntityOpenRequest: (token: number) => void;
   setFace: (face: StoryFace) => void;
   setFilters: (patch: Partial<StoryFilters>) => void;
   load: (projectId: string) => Promise<void>;
@@ -154,6 +168,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
     patchingThread: null,
     detail: '',
     notice: null,
+    entityOpenRequest: null,
 
     // A face's receipt belongs to that face: leaving it on screen would put 设定's
     // "已写入 人物.md" under the author's feet while they are reading 历史.
@@ -586,6 +601,13 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       get().reset();
     },
 
+    requestEntityOpen: (entityId) =>
+      set((state) => ({ entityOpenRequest: { entityId, token: (state.entityOpenRequest?.token ?? 0) + 1 } })),
+
+    // 先消费再打开：作者连点两次是一次打开，也不允许同一个请求反复触发读取。
+    clearEntityOpenRequest: (token) =>
+      set((state) => (state.entityOpenRequest?.token === token ? { entityOpenRequest: null } : {})),
+
     reset: () =>
       set((state) => ({
         projectId: null,
@@ -606,6 +628,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         patchingThread: null,
         detail: '',
         notice: null,
+        entityOpenRequest: null,
       })),
   };
 });

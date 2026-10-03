@@ -8,7 +8,8 @@ def test_story_record_routes_live_in_a_main_independent_router():
     from backend.http.routers.story_records import api_router
 
     routes = api_router.routes
-    assert len(routes) == 69
+    # V08 新增三条形象图路由（GET/POST /story/assets、DELETE /story/assets/{id}）：69 → 72。
+    assert len(routes) == 72
     assert routes[0].path == "/story/entity-types"
     assert routes[-1].path == "/story/proposals/{proposal_id}"
     assert all(route.path.startswith("/story/") for route in routes)

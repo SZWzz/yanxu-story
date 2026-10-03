@@ -103,7 +103,8 @@ test.describe('T20 §10.1 必跑链路', () => {
     const folderList = async () =>
       new Set<string>((await (await backend.api.get(`/api/notes?project_id=${project}`)).json()).folders ?? []);
     const beforeFolders = await folderList();
-    await page.getByRole('button', { name: '新建目录', exact: true }).click();
+    await page.getByRole('button', { name: '新建文稿或目录' }).click();
+    await page.getByRole('menuitem', { name: '新建目录' }).click();
     let createdFolder = '';
     await expect(async () => {
       const added = [...(await folderList())].filter((item) => !beforeFolders.has(item));
@@ -163,7 +164,7 @@ test.describe('T20 §10.1 必跑链路', () => {
     });
 
     // ⑤ 新建任务 + 选「局部重写」+ 发送。会话 id 从这一笔请求上取，不靠"侧栏最新一条"猜。
-    await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
+    await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
     await page.getByLabel('任务类型').selectOption('rewrite_selection');
     await page.getByLabel('创作要求').fill('把这一段改紧一点，只留动作和声音。');
     const sent = page.waitForRequest(

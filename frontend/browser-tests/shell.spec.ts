@@ -15,7 +15,9 @@ test('the built bundle boots against the real backend', async ({ page, request }
 
   // The status line can only come from a real /api/config round trip.
   await expect(page.getByTestId('workspace-status')).toContainText('项目', { timeout: 10_000 });
-  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('无法连接后端');
+  // 首屏 101 之后，没选任务时页头没有 h1（任务名就是标题），所以这里量的是
+  // “没有落到失败页”，而不是“有一个 h1 且它不是某句话”。
+  await expect(page.getByRole('heading', { level: 1, name: '无法连接后端' })).toHaveCount(0);
 
   // The task rail is fed by GET /api/agent/sessions: whatever the server lists is
   // what shows, and nothing invented is in the difference. (T14 superseded the

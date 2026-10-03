@@ -234,7 +234,9 @@ def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
         }
     assert tables, "没读到任何 agent_v2 表"
     backed_up = set(_string_list("backend/story_backup.py"))
-    deleted = set(_string_list("backend/story_state.py"))
+    # Step 6b (DEV-20261002-020) moved ``delete_project``'s table list into the
+    # project repository, so the deletion side is read from its new owner.
+    deleted = set(_string_list("backend/story_project_repository.py"))
     project_tables = tables - global_metadata
 
     assert project_tables - backed_up == set(), f"这些表不在备份清单里，恢复后会静默丢：{sorted(project_tables - backed_up)}"

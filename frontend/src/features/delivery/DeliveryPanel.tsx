@@ -1,8 +1,12 @@
 import { useEffect } from 'react';
 
+import { TextSquare, WarningTriangle } from 'iconoir-react';
+
 import { Button } from '../../components/ui/Button';
+import { cn } from '../../lib/utils';
 import { deliveryDownloadHref } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
+import { updatedLabel } from '../../lib/time';
 
 /**
  * 交付入口 (T18 第 4 步): preflight, the author's own 生成 action, and the list of
@@ -19,6 +23,14 @@ const ISSUE_TEXT: Record<string, string> = {
   chapter_not_completed: '有章节还没标成已完成',
   chapter_content_missing: '有章节的正文文件读不到',
 };
+
+/** `41 KB`：作者看的是"这份有多大"，不是"有多少字节"。 */
+function byteSizeLabel(bytes: number | null): string {
+  if (bytes === null) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function DeliveryPanel({
   projectId,
@@ -44,18 +56,35 @@ export function DeliveryPanel({
     return () => forgetProject(projectId);
   }, [projectId, load, forgetProject]);
 
+  const blocked = preview !== null && preview !== undefined && preview.status !== 'ready';
+  const verdictText =
+    loading && !preview
+      ? '预检中'
+      : preview?.status === 'ready'
+        ? `可以交付：${preview.chapterCount} 章`
+        : preview
+          ? `预检未通过：${preview.issues.length} 项`
+          : '还没有预检结果';
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-[13px]" data-testid="delivery-panel">
-      <div className="flex items-center gap-2 text-[12px]">
-        <label className="flex items-center gap-1">
-          格式
+    // Figma 205：整面是**一张卡**（标题＋格式菜单＋预检结论＋生成按钮在卡头，
+    // 问题块与产物列表在卡里），不是"一行控件 + 一个列表"。
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-frame-page p-3" data-testid="delivery-panel">
+      <section className="min-h-0 rounded-window bg-surface p-3 text-[13px] shadow-card">
+        <header className="flex flex-wrap items-center gap-x-2 gap-y-2">
+          <h1 className="text-[17px] font-semibold">交付</h1>
+          <label className="sr-only" htmlFor="delivery-format">
+            交付格式
+          </label>
           <select
+            id="delivery-format"
             aria-label="交付格式"
             value={format}
             onChange={(event) => {
               setFormat(event.target.value);
               void load(projectId);
             }}
+            className="h-7 rounded-full bg-field px-2.5 text-[12px] text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {FORMATS.map((item) => (
               <option key={item} value={item}>
@@ -63,89 +92,93 @@ export function DeliveryPanel({
               </option>
             ))}
           </select>
-        </label>
-        <span data-testid="delivery-preflight" className="text-ink-2">
-          {loading && !preview
-            ? '预检中'
-            : preview?.status === 'ready'
-              ? `可以交付：${preview.chapterCount} 章`
-              : preview
-                ? `预检未通过：${preview.issues.length} 项`
-                : '还没有预检结果'}
-        </span>
-        <Button
-          size="sm"
-          className="ml-auto"
-          onClick={() => void create()}
-          disabled={preview?.status !== 'ready' || creating}
-        >
-          生成交付文件
-        </Button>
-      </div>
+          <span
+            data-testid="delivery-preflight"
+            role="status"
+            className={cn('text-[12px]', blocked ? 'text-red' : preview?.status === 'ready' ? 'text-green' : 'text-ink-2')}
+          >
+            {verdictText}
+          </span>
+          <Button
+            className="ml-auto"
+            size="sm"
+            onClick={() => void create()}
+            disabled={preview?.status !== 'ready' || creating}
+          >
+            生成交付文件
+          </Button>
+        </header>
 
-      {detail ? (
-        <p role="alert" className="text-orange">
-          读不到交付面：{detail}
-        </p>
-      ) : null}
-      {notice ? (
-        <p role="status" data-testid="delivery-notice" className="text-ink-2">
-          {notice}
-        </p>
-      ) : null}
+        {detail ? (
+          <p role="alert" className="mt-3 text-[12px] text-orange">
+            读不到交付面：{detail}
+          </p>
+        ) : null}
+        {notice ? (
+          <p role="status" data-testid="delivery-notice" className="mt-3 text-[12px] text-ink-2">
+            {notice}
+          </p>
+        ) : null}
 
-      {preview && preview.status !== 'ready' ? (
-        <ul className="rounded border border-line bg-inset p-2 text-[12px]" data-testid="delivery-issues">
-          {preview.issues.map((issue, index) => {
-            const chapter = issue.chapter_id
-              ? preview.chapters?.find((row) => row.id === issue.chapter_id)
-              : undefined;
-            const notePath = issue.note_path ?? chapter?.note_path;
-            return (
-              <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex flex-wrap items-center justify-between gap-2 py-1">
-                <span>
-                  {ISSUE_TEXT[issue.code] ?? issue.code}
-                  {chapter ? `（${chapter.title} · ${chapter.note_path}）` : issue.note_path ? `（${issue.note_path}）` : ''}
-                </span>
-                {notePath && onOpenDocument ? (
-                  <Button
-                    size="xs"
-                    variant="quiet"
-                    aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
-                    onClick={() => onOpenDocument(notePath)}
-                  >
-                    打开对应文稿
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+        {/* 预检问题：一条一行，警示底整块（设计里的粉底块），每条都能跳到对应的那一章。 */}
+        {blocked && preview ? (
+          <ul className="mt-3 space-y-1 rounded-[10px] bg-red-tint p-3 text-[12px]" data-testid="delivery-issues">
+            {preview.issues.map((issue, index) => {
+              const chapter = issue.chapter_id
+                ? preview.chapters?.find((row) => row.id === issue.chapter_id)
+                : undefined;
+              const notePath = issue.note_path ?? chapter?.note_path;
+              return (
+                <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex flex-wrap items-center gap-2">
+                  <WarningTriangle className="size-3.5 shrink-0 text-red" aria-hidden />
+                  <span className="min-w-0 flex-1">
+                    {ISSUE_TEXT[issue.code] ?? issue.code}
+                    {chapter ? `（${chapter.title} · ${chapter.note_path}）` : issue.note_path ? `（${issue.note_path}）` : ''}
+                  </span>
+                  {notePath && onOpenDocument ? (
+                    <Button
+                      size="xs"
+                      variant="quiet"
+                      aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
+                      onClick={() => onOpenDocument(notePath)}
+                    >
+                      打开对应文稿
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
 
-      <section aria-label="已生成的交付文件" className="min-h-0 flex-1">
-        <h2 className="text-[12px] font-semibold text-ink-2">已生成的交付文件</h2>
-        <ul>
-          {artifacts.length === 0 ? <li className="py-2 text-ink-3">还没有生成过交付文件。</li> : null}
+        <section aria-label="已生成的交付文件" className="mt-3">
+          <h2 className="text-[12px] text-ink-2">已生成的交付文件</h2>
+          <ul>
+          {artifacts.length === 0 ? <li className="py-2 text-[12px] text-ink-3">还没有生成过交付文件。</li> : null}
           {artifacts.map((artifact) => (
             <li
               key={artifact.id}
               data-testid="delivery-artifact-row"
-              className="flex items-center gap-2 border-b border-line py-1.5"
+              className="flex items-center gap-2 border-b border-line py-2"
             >
-              <span className="font-medium">{artifact.format}</span>
-              <span className="text-ink-3">{artifact.chapterCount} 章</span>
-              <span className="truncate text-ink-3">{artifact.id}</span>
+              <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+              <span className="min-w-0 flex-1 truncate" title={artifact.fileName || artifact.id}>
+                {artifact.fileName || `${artifact.id}.${artifact.format}`}
+              </span>
+              <span className="shrink-0 text-[11px] text-ink-3">{artifact.format}</span>
+              <span className="shrink-0 text-[11px] text-ink-3">{byteSizeLabel(artifact.byteSize)}</span>
+              <span className="ml-auto shrink-0 text-[11px] text-ink-3">{updatedLabel(artifact.createdAt)}</span>
               <a
-                className="ml-auto shrink-0 underline"
+                className="shrink-0 text-[12px] text-accent-ink underline"
                 href={deliveryDownloadHref(projectId, artifact.id)}
                 download
               >
                 下载
               </a>
             </li>
-          ))}
-        </ul>
+            ))}
+          </ul>
+        </section>
       </section>
     </div>
   );

@@ -5,6 +5,7 @@ import { MarkdownPreview } from '../components/editor/MarkdownPreview';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button } from '../components/ui/Button';
+import { SidebarCollapse, SidebarExpand } from 'iconoir-react';
 import { mediaUrl } from '../domain/preview';
 import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
@@ -36,7 +37,10 @@ export function DocumentDock({
   maximized,
   onToggleMaximize,
   onClose,
-  treeCollapsed = false,
+  dockSide = 'right',
+  treeWidthPx = 200,
+  onToggleDockSide,
+  dockSideLockedReason = null,
 }: {
   projectId: string;
   /** Idle time before a draft is written; `GET /api/config` → autosaveDelayMs. */
@@ -44,7 +48,13 @@ export function DocumentDock({
   maximized: boolean;
   onToggleMaximize: () => void;
   onClose: () => void;
-  treeCollapsed?: boolean;
+  /** 草稿树那一栏的宽度（`domain/layout.dockTreeWidth(dockWidthPx)`）。 */
+  treeWidthPx?: number;
+  /** 写作区在会话栏的哪一边（`state/layout`，跟项目存在本地）。 */
+  dockSide?: 'right' | 'left';
+  onToggleDockSide?: () => void;
+  /** 只显示一栏时停靠方向没意义：按钮灰着，并把这个理由写在旁边。 */
+  dockSideLockedReason?: string | null;
 }) {
   const openDocuments = useDocumentsStore((state) => state.openDocuments);
   const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
@@ -67,6 +77,8 @@ export function DocumentDock({
   );
   const conflictFor = useDocumentsStore((state) => state.conflictFor);
   const [preview, setPreview] = useState(false);
+  /** 草稿树开合（Figma 017）：这是这一栏自己的摆法，跟文稿栏宽度无关。 */
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const active = openDocuments.find((document) => document.documentId === activeDocumentId);
 
@@ -223,6 +235,34 @@ export function DocumentDock({
       className="flex h-full min-w-0 flex-col gap-2 rounded-window bg-surface p-3 shadow-card"
     >
       <header className="flex items-center gap-2">
+        <Button
+          variant="quiet"
+          size="xs"
+          aria-label="文稿栏停靠方向"
+          aria-pressed={dockSide === 'left'}
+          title={dockSideLockedReason ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`}
+          disabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
+          onClick={() => onToggleDockSide?.()}
+        >
+          {dockSide === 'left' ? '靠左' : '靠右'}
+        </Button>
+        {dockSideLockedReason ? (
+          <span role="status" data-testid="dock-side-locked" className="text-[11px] text-ink-3">
+            {dockSideLockedReason}
+          </span>
+        ) : null}
+        <Button
+          variant="quiet"
+          size="xs"
+          aria-label={treeCollapsed ? '展开草稿树' : '收起草稿树'}
+          aria-pressed={treeCollapsed}
+          title={treeCollapsed ? '展开草稿树（作者嫌正文太窄时收着）' : '收起草稿树，把宽度还给正文'}
+          onClick={() => setTreeCollapsed((collapsed) => !collapsed)}
+          className="shrink-0"
+        >
+          <SidebarExpand className={treeCollapsed ? 'size-4' : 'size-4 hidden'} aria-hidden />
+          <SidebarCollapse className={treeCollapsed ? 'size-4 hidden' : 'size-4'} aria-hidden />
+        </Button>
         <h2 className="text-[14px] font-semibold">文稿</h2>
         <span className="ml-auto flex items-center gap-1">
           <Button
@@ -273,7 +313,11 @@ export function DocumentDock({
           // file, and hiding it left a narrow-window author with a document workspace
           // they could not open anything in. The header's collapse button is the
           // affordance for making room.
-          <div className="flex min-h-0 w-[200px] shrink-0 overflow-hidden">
+          <div
+            data-testid="dock-tree"
+            className="flex min-h-0 shrink-0 overflow-hidden"
+            style={{ width: treeWidthPx }}
+          >
             <DocumentTree projectId={projectId} onOpenDocument={openFromTree} />
           </div>
         )}

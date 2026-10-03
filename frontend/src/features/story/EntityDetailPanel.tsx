@@ -1,32 +1,76 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, MoreHoriz, TextSquare } from 'iconoir-react';
 
+import { EntityScopeSections } from './EntityScopeSections';
+import { EntityAssetSlot } from './EntityAssetSlot';
 import { Button } from '../../components/ui/Button';
 import { StoryGraphPanel } from './StoryGraphPanel';
 import { EntityEditorFields } from './EntityEditorFields';
 import { StoryResultPagination } from './StoryResultPagination';
+import { STORY_SECTION_ACTION_CLASS } from './storyActionStyles';
+import { RelationTypeManager } from './relation-types/RelationTypeManager';
+import { availableRelationTypes } from './relation-types/relationTypeAvailability';
+import { WorldRuleBindingSection } from './world-rule/WorldRuleBindingSection';
+import { CharacterProfileEditor } from './character-profile/CharacterProfileEditor';
+import { EntityTimelineSection } from './entity-timeline/EntityTimelineSection';
+import { EntityDeletionAction } from './entity-deletion/EntityDeletionAction';
 import {
+  createFact,
+  createStoryCognition,
+  FACT_STATUSES,
   fetchCognitions,
   fetchEntities,
   fetchEntity,
+  fetchStoryPositions,
+  fetchStoryGraph,
   fetchRelationship,
   fetchFacts,
   fetchRelationshipEpisodes,
   fetchRelationships,
-  fetchStoryPositions,
+  patchFact,
+  patchStoryCognition,
   type StoryEntityRow,
   type StoryCognitionRow,
   type StoryFactRow,
   type StoryPositionRow,
   type StoryRelationshipRow,
   type StoryRelationshipEpisodeRow,
+  type StoryRelationTypeOption,
 } from '../../services/story';
 import type { StoryWriteOutcome } from '../../state/story';
+import {
+  storyConfidenceLabel,
+  storyEntityStatusLabel,
+  storyFactStatusLabel,
+  storyEntityKindLabel,
+  storyRelationTypeLabel,
+  storyRelationshipStatusLabel,
+  storyThreadStatusLabel,
+} from './storyLabels';
 
 type Listing<T> = { kind: 'idle' | 'loading' } | { kind: 'ok'; rows: T[]; hasMore?: boolean } | { kind: 'failed'; detail: string };
 type PagedListing<T> =
   | { kind: 'idle' | 'loading' }
   | { kind: 'ok'; rows: T[]; hasMore: boolean; offset: number }
   | { kind: 'failed'; detail: string };
+type FactDraft = {
+  subjectEntityId: string;
+  predicate: string;
+  objectMode: 'entity' | 'literal';
+  objectEntityId: string;
+  objectValue: string;
+  status: string;
+  confidence: string;
+  notes: string;
+};
+type CognitionDraft = {
+  knowerEntityId: string;
+  target: string;
+  stance: string;
+  content: string;
+  fromPositionId: string;
+  untilPositionId: string;
+};
 const ENTITY_DETAIL_RESULT_PAGE_SIZE = 16;
 const RELATIONSHIP_EPISODE_PAGE_SIZE = 49;
 
@@ -38,9 +82,44 @@ const COGNITION_STANCE_LABELS: Record<string, string> = {
   unaware: '明确不知情',
 };
 
+const COGNITION_RECORD_TYPE_LABELS: Record<string, string> = {
+  entity: '资料',
+  fact: '事实',
+  relationship: '关系',
+  thread: '故事线',
+  chapter: '章节',
+};
+
+const COGNITION_STANCES = ['knows', 'believes', 'misbelieves', 'doubts', 'unaware'] as const;
+const FACT_CONFIDENCE_OPTIONS = ['confirmed', 'probable', 'uncertain'] as const;
+
 function failureText(result: { kind: string; detail?: string }) {
   if (result.kind === 'unauthorized') return '登录状态已失效';
   return result.detail || '读取失败';
+}
+
+function storyWriteFailureText(result: { kind: string; message?: string; detail?: string }): string {
+  if (result.kind === 'refused') return result.message || '服务端拒绝了这次修改。';
+  if (result.kind === 'not-found') return '这条记录已经不存在。';
+  if (result.kind === 'unauthorized') return '登录状态已失效。';
+  if (result.kind === 'unknown-outcome') return '保存结果未知。';
+  return result.detail || '保存失败。';
+}
+
+function cognitionTargetKey(recordType: string, recordId: string): string {
+  return JSON.stringify([recordType, recordId]);
+}
+
+function parseCognitionTarget(value: string): { recordType: string; recordId: string } | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.length === 2
+      && typeof parsed[0] === 'string' && typeof parsed[1] === 'string'
+      ? { recordType: parsed[0], recordId: parsed[1] }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function evidenceText(value: unknown): string {
@@ -203,7 +282,7 @@ function RelationshipPhases({
           <ul className="space-y-2">
             {episodeRows.map((episode) => (
               <li key={episode.id} className="rounded-md border border-line bg-surface p-2" data-story-result-card>
-                <p className="font-medium">{episode.status} · {episode.occurrence === 'planned' ? '计划中' : '已发生'}</p>
+                <p className="font-medium">{storyRelationshipStatusLabel(episode.status)} · {episode.occurrence === 'planned' ? '计划中' : '已发生'}</p>
                 <p className="mt-1 break-words text-[11px] text-ink-3">
                   故事位置（故事内顺序）：{episode.start_position_id ? positionLabel(episode.start_position_id) : '起点未标'}
                   {' → '}{episode.end_position_id ? positionLabel(episode.end_position_id) : '未标终点（持续）'}
@@ -237,31 +316,45 @@ function RelationshipPhases({
 function RelationshipCard({
   projectId,
   relationship,
+  relationTypes,
   refreshToken,
   phasesExpanded,
   onPhasesExpandedChange,
   otherName,
+  namesById,
+  entityOptions,
   onSave,
   onSaved,
 }: {
   projectId: string;
   relationship: StoryRelationshipRow;
+  relationTypes: readonly StoryRelationTypeOption[];
   refreshToken: number;
   phasesExpanded: boolean;
   onPhasesExpandedChange: (expanded: boolean) => void;
   otherName: string;
+  namesById: ReadonlyMap<string, string>;
+  entityOptions: ReadonlyArray<{ id: string; label: string }>;
   onSave: (
     row: StoryRelationshipRow,
-    patch: Partial<Pick<StoryRelationshipRow, 'status' | 'notes'>>,
+    patch: Partial<Pick<StoryRelationshipRow, 'relation_type' | 'status' | 'confidence' | 'visibility' | 'notes'>>,
   ) => Promise<StoryWriteOutcome>;
   onSaved: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rowAtEdit, setRowAtEdit] = useState(relationship);
-  const [base, setBase] = useState({ status: relationship.status, notes: relationship.notes });
-  const [draft, setDraft] = useState({ status: relationship.status, notes: relationship.notes });
+  const initialDraft = {
+    relation_type: relationship.relation_type,
+    status: relationship.status,
+    confidence: relationship.confidence,
+    visibility: relationship.visibility,
+    notes: relationship.notes,
+  };
+  const [base, setBase] = useState(initialDraft);
+  const [draft, setDraft] = useState(initialDraft);
   const [conflict, setConflict] = useState(false);
+  const [scopeExpanded, setScopeExpanded] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [latest, setLatest] = useState<
     | { kind: 'idle' | 'loading' }
@@ -271,8 +364,15 @@ function RelationshipCard({
 
   const beginEdit = () => {
     setRowAtEdit(relationship);
-    setBase({ status: relationship.status, notes: relationship.notes });
-    setDraft({ status: relationship.status, notes: relationship.notes });
+    const current = {
+      relation_type: relationship.relation_type,
+      status: relationship.status,
+      confidence: relationship.confidence,
+      visibility: relationship.visibility,
+      notes: relationship.notes,
+    };
+    setBase(current);
+    setDraft(current);
     setConflict(false);
     setLatest({ kind: 'idle' });
     setMessage(null);
@@ -289,9 +389,10 @@ function RelationshipCard({
 
   const save = async () => {
     if (saving || conflict) return;
-    const patch: Partial<Pick<StoryRelationshipRow, 'status' | 'notes'>> = {};
-    if (draft.status !== base.status) patch.status = draft.status;
-    if (draft.notes !== base.notes) patch.notes = draft.notes;
+    const patch: Partial<Pick<StoryRelationshipRow, 'relation_type' | 'status' | 'confidence' | 'visibility' | 'notes'>> = {};
+    for (const key of ['relation_type', 'status', 'confidence', 'visibility', 'notes'] as const) {
+      if (draft[key] !== base[key]) patch[key] = draft[key];
+    }
     if (!Object.keys(patch).length) {
       setEditing(false);
       return;
@@ -326,9 +427,18 @@ function RelationshipCard({
 
   const rebaseDraft = () => {
     if (latest.kind !== 'ready') return;
-    const fresh = { status: latest.row.status, notes: latest.row.notes };
+    const fresh = {
+      relation_type: latest.row.relation_type,
+      status: latest.row.status,
+      confidence: latest.row.confidence,
+      visibility: latest.row.visibility,
+      notes: latest.row.notes,
+    };
     setDraft((current) => ({
+      relation_type: current.relation_type === base.relation_type ? fresh.relation_type : current.relation_type,
       status: current.status === base.status ? fresh.status : current.status,
+      confidence: current.confidence === base.confidence ? fresh.confidence : current.confidence,
+      visibility: current.visibility === base.visibility ? fresh.visibility : current.visibility,
       notes: current.notes === base.notes ? fresh.notes : current.notes,
     }));
     setBase(fresh);
@@ -342,13 +452,27 @@ function RelationshipCard({
     <li className="rounded-md border border-line bg-surface p-2" data-story-result-card>
       <p className="break-words">
         <span className="font-medium">{otherName}</span>
-        <span className="mx-1 text-ink-2">· {relationship.relation_type}</span>
-        <span className="text-ink-3">{relationship.status}</span>
+        <span className="mx-1 text-ink-2">· {storyRelationTypeLabel(relationship.relation_type, relationTypes)}</span>
+        <span className="text-ink-3">{storyRelationshipStatusLabel(relationship.status)}</span>
       </p>
       {relationship.notes ? <p className="mt-1 break-words text-[12px] text-ink-2">{relationship.notes}</p> : null}
       <EvidenceList items={relationship.evidence} />
       {editing ? (
-        <div className="mt-2 space-y-2 rounded-md border border-line p-2">
+        <div className="mt-2 grid gap-2 rounded-md border border-line p-2 sm:grid-cols-2">
+          <label className="block text-[11px] text-ink-3">
+            关系类型
+            <select
+              aria-label="编辑关系类型"
+              className="mt-1 block w-full rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
+              value={draft.relation_type}
+              disabled={saving || conflict}
+              onChange={(event) => setDraft((current) => ({ ...current, relation_type: event.target.value }))}
+            >
+              {relationTypes.map((type) => (
+                <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, relationTypes)}</option>
+              ))}
+            </select>
+          </label>
           <label className="block text-[11px] text-ink-3">
             关系状态
             <select
@@ -359,15 +483,41 @@ function RelationshipCard({
               onChange={(event) => setDraft((current) => ({ ...current, status: event.target.value }))}
             >
               {['active', 'ended', 'rumored', 'secret', 'disputed', 'unknown'].map((status) => (
-                <option key={status} value={status}>{status}</option>
+                <option key={status} value={status}>{storyRelationshipStatusLabel(status)}</option>
               ))}
+            </select>
+          </label>
+          <label className="block text-[11px] text-ink-3">
+            置信度
+            <select
+              aria-label="关系置信度"
+              className="mt-1 block w-full rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
+              value={draft.confidence}
+              disabled={saving || conflict}
+              onChange={(event) => setDraft((current) => ({ ...current, confidence: event.target.value }))}
+            >
+              {FACT_CONFIDENCE_OPTIONS.map((confidence) => <option key={confidence} value={confidence}>{storyConfidenceLabel(confidence)}</option>)}
+            </select>
+          </label>
+          <label className="block text-[11px] text-ink-3">
+            可见性
+            <select
+              aria-label="关系可见性"
+              className="mt-1 block w-full rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
+              value={draft.visibility}
+              disabled={saving || conflict}
+              onChange={(event) => setDraft((current) => ({ ...current, visibility: event.target.value }))}
+            >
+              <option value="public">公开</option>
+              <option value="pov-limited">仅指名</option>
+              <option value="private">不公开</option>
             </select>
           </label>
           <label className="block text-[11px] text-ink-3">
             关系说明
             <textarea
               aria-label="关系说明"
-              className="mt-1 min-h-16 w-full resize-y rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
+              className="mt-1 min-h-16 w-full resize-y rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink sm:col-span-2"
               value={draft.notes}
               disabled={saving || conflict}
               onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))}
@@ -378,13 +528,13 @@ function RelationshipCard({
           {latest.kind === 'failed' ? <p role="alert" className="text-[12px] text-red">关系读不到：{latest.detail}</p> : null}
           {latest.kind === 'ready' ? (
             <div className="rounded bg-inset p-2 text-[12px] text-ink-2">
-              <p>服务器最新版：{latest.row.status}{latest.row.notes ? ` · ${latest.row.notes}` : ''}</p>
+              <p>服务器最新版：{storyRelationTypeLabel(latest.row.relation_type, relationTypes)} · {storyRelationshipStatusLabel(latest.row.status)}{latest.row.notes ? ` · ${latest.row.notes}` : ''}</p>
               <Button size="sm" variant="ghost" className="mt-1" onClick={rebaseDraft}>
                 保留草稿并基于最新版继续
               </Button>
             </div>
           ) : null}
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 sm:col-span-2">
             <Button size="sm" disabled={saving || conflict} onClick={() => void save()}>
               {saving ? '正在保存…' : '保存关系'}
             </Button>
@@ -399,6 +549,27 @@ function RelationshipCard({
       ) : (
         <Button size="xs" variant="quiet" className="mt-1" onClick={beginEdit}>编辑关系</Button>
       )}
+      <Button
+        size="xs"
+        variant="quiet"
+        className="mt-1"
+        aria-expanded={scopeExpanded}
+        onClick={() => setScopeExpanded((expanded) => !expanded)}
+      >
+        {scopeExpanded ? '收起可见性与披露' : '管理可见性与披露'}
+      </Button>
+      {scopeExpanded ? (
+        <div className="mt-2 border-t border-line pt-2">
+          <EntityScopeSections
+            projectId={projectId}
+            recordType="relationship"
+            recordId={relationship.id}
+            namesById={namesById}
+            entityOptions={entityOptions}
+            refreshToken={refreshToken}
+          />
+        </div>
+      ) : null}
       <RelationshipPhases
         projectId={projectId}
         relationshipId={relationship.id}
@@ -413,27 +584,38 @@ function RelationshipCard({
 export function EntityDetailPanel({
   projectId,
   entity,
+  kindLabel,
   namesById,
+  entityOptions,
+  entitySummaries = {},
   relationTypes,
   sourcePath,
   refreshToken,
   onOpenSource,
   onOpenEntity,
+  onEditStoryline,
   onUpdate,
   onUpdateRelationship,
   onEntityReloaded,
+  onDeleteEntity,
   onCreateRelationship,
   onRelationshipCreated,
-  onBack,
 }: {
   projectId: string;
   entity: StoryEntityRow;
+  /** 这一类的作者可读名（服务端 `entity-types` 给的 label），卡片头上那枚徽章用它。 */
+  kindLabel?: string;
   namesById: ReadonlyMap<string, string>;
-  relationTypes: { id: string; label?: string }[];
+  /** 「可见性 · 管理」里能点名的人（作者侧数据）。 */
+  entityOptions?: ReadonlyArray<{ id: string; label: string }>;
+  /** 列表里已经加载过的那些资料的简介：关联行写「与X（简介）」时先看这里。 */
+  entitySummaries?: Record<string, string>;
+  relationTypes: StoryRelationTypeOption[];
   sourcePath: string | null;
   refreshToken: number;
   onOpenSource: (path: string) => void;
   onOpenEntity: (entityId: string) => void;
+  onEditStoryline: (threadId?: string) => void;
   onUpdate: (
     entityId: string,
     patch: { name?: string; summary?: string },
@@ -441,19 +623,20 @@ export function EntityDetailPanel({
   ) => Promise<StoryWriteOutcome>;
   onUpdateRelationship: (
     relationship: StoryRelationshipRow,
-    patch: Partial<Pick<StoryRelationshipRow, 'status' | 'notes'>>,
+    patch: Partial<Pick<StoryRelationshipRow, 'relation_type' | 'status' | 'confidence' | 'visibility' | 'notes'>>,
   ) => Promise<StoryWriteOutcome>;
   onEntityReloaded: (entity: StoryEntityRow) => void;
+  onDeleteEntity: () => void;
   onCreateRelationship: (args: {
     source_entity_id: string;
     target_entity_id: string;
     relation_type: string;
   }) => Promise<StoryWriteOutcome>;
   onRelationshipCreated: () => void;
-  onBack: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const cognitionRequest = useRef(0);
+  const cognitionPositionRequest = useRef(0);
   const counterpartRequest = useRef(0);
   const [relationships, setRelationships] = useState<PagedListing<StoryRelationshipRow>>({ kind: 'loading' });
   const [facts, setFacts] = useState<PagedListing<StoryFactRow>>({ kind: 'loading' });
@@ -467,6 +650,24 @@ export function EntityDetailPanel({
   const [loadingMoreFacts, setLoadingMoreFacts] = useState(false);
   const [relationshipPageError, setRelationshipPageError] = useState<string | null>(null);
   const [factPageError, setFactPageError] = useState<string | null>(null);
+  const [factEditorId, setFactEditorId] = useState<string | null | 'new'>(null);
+  const [factDraft, setFactDraft] = useState<FactDraft>({
+    subjectEntityId: entity.id, predicate: '', objectMode: 'literal', objectEntityId: '', objectValue: '',
+    status: 'active', confidence: 'confirmed', notes: '',
+  });
+  const [factSaving, setFactSaving] = useState(false);
+  const [factEditorError, setFactEditorError] = useState<string | null>(null);
+  const [factEditorNotice, setFactEditorNotice] = useState<string | null>(null);
+  const [cognitionEditorId, setCognitionEditorId] = useState<string | null | 'new'>(null);
+  const [cognitionDraft, setCognitionDraft] = useState<CognitionDraft>({
+    knowerEntityId: entity.id, target: '', stance: 'knows', content: '', fromPositionId: '', untilPositionId: '',
+  });
+  const [cognitionPositions, setCognitionPositions] = useState<Listing<StoryPositionRow>>({ kind: 'idle' });
+  const [loadingMoreCognitionPositions, setLoadingMoreCognitionPositions] = useState(false);
+  const [cognitionPositionsPageError, setCognitionPositionsPageError] = useState<string | null>(null);
+  const [cognitionSaving, setCognitionSaving] = useState(false);
+  const [cognitionEditorError, setCognitionEditorError] = useState<string | null>(null);
+  const [cognitionEditorNotice, setCognitionEditorNotice] = useState<string | null>(null);
   const relationshipRequest = useRef(0);
   const factRequest = useRef(0);
   const [graphOpen, setGraphOpen] = useState(false);
@@ -484,13 +685,51 @@ export function EntityDetailPanel({
   const [relationshipFormOpen, setRelationshipFormOpen] = useState(false);
   const [relationshipDirection, setRelationshipDirection] = useState<'source' | 'target'>('source');
   const [relationshipType, setRelationshipType] = useState('');
+  const [catalogRelationTypes, setCatalogRelationTypes] = useState(relationTypes);
   const [counterpartQuery, setCounterpartQuery] = useState('');
   const [counterparts, setCounterparts] = useState<PagedListing<StoryEntityRow>>({ kind: 'idle' });
   const [counterpartId, setCounterpartId] = useState('');
   const [counterpartNames, setCounterpartNames] = useState<Record<string, string>>({});
+  /** 对端的简介：设计里那一行写的是「与李元朗（守城人）」，括号里是它的简介。 */
+  const [counterpartSummaries, setCounterpartSummaries] = useState<Record<string, string>>({});
   const [counterpartLoadingMore, setCounterpartLoadingMore] = useState(false);
   const [relationshipSaving, setRelationshipSaving] = useState(false);
   const [relationshipMessage, setRelationshipMessage] = useState<string | null>(null);
+  const selectedCounterpartKind = counterparts.kind === 'ok'
+    ? counterparts.rows.find((row) => row.id === counterpartId)?.kind
+    : undefined;
+  const relationSourceKind = relationshipDirection === 'source' ? entity.kind : selectedCounterpartKind;
+  const relationTargetKind = relationshipDirection === 'source' ? selectedCounterpartKind : entity.kind;
+  const availableRelationshipTypes = availableRelationTypes(
+    catalogRelationTypes,
+    relationSourceKind,
+    relationTargetKind,
+  );
+
+  useEffect(() => setCatalogRelationTypes(relationTypes), [relationTypes]);
+  useEffect(() => {
+    if (relationshipType && !availableRelationshipTypes.some((type) => type.id === relationshipType)) {
+      setRelationshipType('');
+    }
+  }, [availableRelationshipTypes, relationshipType]);
+  /**
+   * 「关联章节 / 故事线」这两格的数据（Figma 204 的四行式）。
+   * 图上一次读回这个资料的邻域就够了 —— 不为了两个数字再开第二条接口。
+   */
+  const [neighbours, setNeighbours] = useState<{
+    chapters: string[];
+    threads: Array<{ id: string; label: string; status: string }>;
+  } | null>(null);
+  /** 常用设定那一块的行：资料自己的 metadata。 */
+  const metadataRows = Object.entries(entity.metadata ?? {}).flatMap(([key, value]) =>
+    typeof value === 'string' || typeof value === 'number'
+      ? [[key, String(value)] as [string, string]]
+      : value === null || value === undefined || typeof value === 'object'
+        ? []
+        : [[key, String(value)] as [string, string]],
+  );
+  /** 卡片头那两个动作之外的都收进「⋯」（Figma 204）。 */
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const beginEdit = () => {
     setDraft({ name: entity.name, summary: entity.summary });
@@ -774,6 +1013,218 @@ export function EntityDetailPanel({
     return namesById.get(otherId) ?? counterpartNames[otherId] ?? otherId;
   };
 
+  /** 「与X（简介）」：简介读不到就只写名字，不编一句话。 */
+  const otherEntityLabel = (relationship: StoryRelationshipRow) => {
+    const otherId = relationship.source_entity_id === entity.id
+      ? relationship.target_entity_id
+      : relationship.source_entity_id;
+    const name = otherEntityName(relationship);
+    const summary = entitySummaries[otherId] ?? counterpartSummaries[otherId];
+    return summary ? `${name}（${summary}）` : name;
+  };
+
+  const authorEntityOptions = [...new Map([
+    ...(entityOptions ?? []).map((option) => [option.id, option.label] as const),
+    [entity.id, entity.name] as const,
+  ])].map(([id, label]) => ({ id, label }));
+
+  const cognitionTargetOptions = [
+    ...(facts.kind === 'ok' ? facts.rows.map((row) => {
+      const subject = namesById.get(row.subject_entity_id) ?? row.subject_entity_id;
+      const object = row.object_entity_id
+        ? namesById.get(row.object_entity_id) ?? row.object_entity_id
+        : row.object_value || '（无对象）';
+      return {
+        value: cognitionTargetKey('fact', row.id),
+        label: `事实 · ${subject} ${row.predicate} ${object}`,
+      };
+    }) : []),
+    ...(relationships.kind === 'ok' ? relationships.rows.map((row) => ({
+      value: cognitionTargetKey('relationship', row.id),
+      label: `关系 · ${otherEntityName(row)} · ${storyRelationTypeLabel(row.relation_type, catalogRelationTypes)}`,
+    })) : []),
+    ...(neighbours?.threads ?? []).map((row) => ({
+      value: cognitionTargetKey('thread', row.id),
+      label: `故事线 · ${row.label}`,
+    })),
+  ];
+  const editingCognitionRow = cognitionEditorId !== null && cognitionEditorId !== 'new' && cognitions.kind === 'ok'
+    ? cognitions.rows.find((row) => row.id === cognitionEditorId) ?? null
+    : null;
+  const cognitionTargetChoices = editingCognitionRow
+    && !cognitionTargetOptions.some((option) => option.value === cognitionTargetKey(editingCognitionRow.record_type, editingCognitionRow.record_id))
+    ? [
+      ...cognitionTargetOptions,
+      {
+        value: cognitionTargetKey(editingCognitionRow.record_type, editingCognitionRow.record_id),
+        label: `当前记录 · ${COGNITION_RECORD_TYPE_LABELS[editingCognitionRow.record_type] ?? '相关资料'}`,
+      },
+    ]
+    : cognitionTargetOptions;
+  const factEntityOptionsById = new Map([
+    ...authorEntityOptions.map((option) => [option.id, option.label] as const),
+    ...[factDraft.subjectEntityId, factDraft.objectEntityId]
+      .filter((id) => id !== '' && !authorEntityOptions.some((option) => option.id === id))
+      .map((id) => [id, namesById.get(id) ?? `资料 ${id}`] as const),
+  ]);
+  const cognitionPositionOptions = cognitionPositions.kind === 'ok'
+    ? cognitionPositions.rows
+    : [];
+  const selectedCognitionPositionIds = [cognitionDraft.fromPositionId, cognitionDraft.untilPositionId]
+    .filter((id) => id !== '' && !cognitionPositionOptions.some((position) => position.id === id));
+  const cognitionKnowerOptions = [...new Map([
+    ...authorEntityOptions.map((option) => [option.id, option.label] as const),
+    ...(cognitionDraft.knowerEntityId !== '' && !authorEntityOptions.some((option) => option.id === cognitionDraft.knowerEntityId)
+      ? [[cognitionDraft.knowerEntityId, namesById.get(cognitionDraft.knowerEntityId) ?? `人物 ${cognitionDraft.knowerEntityId}`] as const]
+      : []),
+  ])];
+
+  const beginFactCreate = () => {
+    setFactDraft({
+      subjectEntityId: entity.id, predicate: '', objectMode: 'literal', objectEntityId: '', objectValue: '',
+      status: 'active', confidence: 'confirmed', notes: '',
+    });
+    setFactEditorError(null);
+    setFactEditorNotice(null);
+    setFactEditorId('new');
+  };
+
+  const beginFactEdit = (row: StoryFactRow) => {
+    setFactDraft({
+      subjectEntityId: row.subject_entity_id,
+      predicate: row.predicate,
+      objectMode: row.object_entity_id ? 'entity' : 'literal',
+      objectEntityId: row.object_entity_id ?? '',
+      objectValue: row.object_value ?? '',
+      status: row.status,
+      confidence: row.confidence,
+      notes: row.notes,
+    });
+    setFactEditorError(null);
+    setFactEditorNotice(null);
+    setFactEditorId(row.id);
+  };
+
+  const submitFactEdit = async () => {
+    if (factEditorId === null || factSaving) return;
+    const predicate = factDraft.predicate.trim();
+    const objectEntityId = factDraft.objectMode === 'entity' ? factDraft.objectEntityId : '';
+    const objectValue = factDraft.objectMode === 'literal' ? factDraft.objectValue.trim() : '';
+    if (!factDraft.subjectEntityId || !predicate || (!objectEntityId && !objectValue)) return;
+    const existing = factEditorId === 'new' || facts.kind !== 'ok'
+      ? null
+      : facts.rows.find((row) => row.id === factEditorId) ?? null;
+    if (factEditorId !== 'new' && !existing) {
+      setFactEditorError('这条事实已经不在当前列表中，请重新读取后再编辑。');
+      return;
+    }
+    setFactSaving(true);
+    setFactEditorError(null);
+    const result = existing
+      ? await patchFact(projectId, existing.id, {
+        subject_entity_id: factDraft.subjectEntityId,
+        predicate,
+        object_entity_id: objectEntityId || null,
+        object_value: objectValue || null,
+        status: factDraft.status,
+        confidence: factDraft.confidence,
+        notes: factDraft.notes,
+      }, existing.revision_id)
+      : await createFact(projectId, {
+        subject_entity_id: factDraft.subjectEntityId,
+        predicate,
+        ...(objectEntityId ? { object_entity_id: objectEntityId } : {}),
+        ...(objectValue ? { object_value: objectValue } : {}),
+        status: factDraft.status,
+        confidence: factDraft.confidence,
+        notes: factDraft.notes,
+      });
+    setFactSaving(false);
+    if (result.kind === 'ok') {
+      setFactEditorId(null);
+      setFactEditorNotice('事实已保存，正在重新读取。');
+      onRelationshipCreated();
+      return;
+    }
+    setFactEditorError(`事实未保存：${storyWriteFailureText(result)}`);
+    if (result.kind === 'unknown-outcome' || result.kind === 'not-found'
+      || (result.kind === 'refused' && result.code === 'revision_conflict')) {
+      setFactEditorId(null);
+      setFactEditorNotice(result.kind === 'unknown-outcome'
+        ? '保存结果未知，已重新读取；核对结果后再继续。'
+        : '事实版本已变化，已重新读取；请核对后再继续。');
+      onRelationshipCreated();
+    }
+  };
+
+  const beginCognitionCreate = () => {
+    const firstTarget = cognitionTargetOptions[0]?.value ?? '';
+    setCognitionDraft({
+      knowerEntityId: entity.id, target: firstTarget, stance: 'knows', content: '',
+      fromPositionId: '', untilPositionId: '',
+    });
+    setCognitionEditorError(null);
+    setCognitionEditorNotice(null);
+    setCognitionEditorId('new');
+  };
+
+  const beginCognitionEdit = (row: StoryCognitionRow) => {
+    setCognitionDraft({
+      knowerEntityId: row.knower_entity_id,
+      target: cognitionTargetKey(row.record_type, row.record_id),
+      stance: row.stance,
+      content: row.content,
+      fromPositionId: row.from_position_id ?? '',
+      untilPositionId: row.until_position_id ?? '',
+    });
+    setCognitionEditorError(null);
+    setCognitionEditorNotice(null);
+    setCognitionEditorId(row.id);
+  };
+
+  const submitCognitionEdit = async () => {
+    if (cognitionEditorId === null || cognitionSaving) return;
+    const target = parseCognitionTarget(cognitionDraft.target);
+    if (!target || !cognitionDraft.stance) return;
+    const existing = cognitionEditorId === 'new' || cognitions.kind !== 'ok'
+      ? null
+      : cognitions.rows.find((row) => row.id === cognitionEditorId) ?? null;
+    if (cognitionEditorId !== 'new' && !existing) {
+      setCognitionEditorError('这条认知已经不在当前列表中，请重新读取后再编辑。');
+      return;
+    }
+    setCognitionSaving(true);
+    setCognitionEditorError(null);
+    const values = {
+      knower_entity_id: entity.kind === 'character' ? entity.id : cognitionDraft.knowerEntityId,
+      record_type: target.recordType,
+      record_id: target.recordId,
+      stance: cognitionDraft.stance,
+      content: cognitionDraft.content.trim(),
+      from_position_id: cognitionDraft.fromPositionId || null,
+      until_position_id: cognitionDraft.untilPositionId || null,
+    };
+    const result = existing
+      ? await patchStoryCognition(projectId, existing.id, values, existing.revision_id, existing.updated_at)
+      : await createStoryCognition(projectId, values);
+    setCognitionSaving(false);
+    if (result.kind === 'ok') {
+      setCognitionEditorId(null);
+      setCognitionEditorNotice('人物认知已保存，正在重新读取。');
+      onRelationshipCreated();
+      return;
+    }
+    setCognitionEditorError(`人物认知未保存：${storyWriteFailureText(result)}`);
+    if (result.kind === 'unknown-outcome' || result.kind === 'not-found'
+      || (result.kind === 'refused' && result.code === 'revision_conflict')) {
+      setCognitionEditorId(null);
+      setCognitionEditorNotice(result.kind === 'unknown-outcome'
+        ? '保存结果未知，已重新读取；核对结果后再继续。'
+        : '认知版本已变化，已重新读取；请核对后再继续。');
+      onRelationshipCreated();
+    }
+  };
+
   const relationshipRows = relationships.kind === 'ok' ? relationships.rows : [];
   const visibleRelationships = activeRelationshipPhaseId
     ? relationshipRows.filter((row) => row.id === activeRelationshipPhaseId)
@@ -785,16 +1236,126 @@ export function EntityDetailPanel({
     ? facts.rows.slice(factPageStart, factPageStart + ENTITY_DETAIL_RESULT_PAGE_SIZE)
     : [];
 
+  useEffect(() => {
+    if (relationships.kind !== 'ok') return;
+    const known = new Set(namesById.keys());
+    const unknown = [
+      ...new Set(relationships.rows.flatMap((row) => [row.source_entity_id, row.target_entity_id])),
+    ]
+      .filter((id) => !known.has(id) && counterpartNames[id] === undefined)
+      .slice(0, 20);
+    if (unknown.length === 0) return;
+    let live = true;
+    void Promise.all(
+      unknown.map(async (id) => {
+        const result = await fetchEntity(projectId, id);
+        return result.kind === 'ok' ? ([id, result.entity.name, result.entity.summary] as const) : null;
+      }),
+    ).then((rows) => {
+      if (!live) return;
+      const found = rows.filter((row): row is readonly [string, string, string] => row !== null);
+      if (found.length === 0) return;
+      setCounterpartNames((current) => ({ ...current, ...Object.fromEntries(found.map(([id, name]) => [id, name])) }));
+      setCounterpartSummaries((current) => ({
+        ...current,
+        ...Object.fromEntries(found.filter(([, , summary]) => summary !== '').map(([id, , summary]) => [id, summary])),
+      }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [relationships, namesById, counterpartNames, projectId]);
+
+  useEffect(() => {
+    let live = true;
+    setNeighbours(null);
+    void fetchStoryGraph(projectId, { mode: 'focus', focusType: 'entity', focusId: entity.id, depth: 1 }).then(
+      (result) => {
+        if (!live || result.kind !== 'ok') return;
+        const chapters = result.graph.nodes.filter((node) => node.type === 'chapter').map((node) => node.label);
+        const threads = result.graph.nodes
+          .filter((node) => node.type === 'thread')
+          .map((node) => ({ id: node.id, label: node.label, status: node.status }));
+        setNeighbours({ chapters, threads });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, entity.id, refreshToken]);
+
+  useEffect(() => {
+    if (cognitionEditorId === null) return;
+    let live = true;
+    const generation = ++cognitionPositionRequest.current;
+    setCognitionPositions({ kind: 'loading' });
+    setLoadingMoreCognitionPositions(false);
+    setCognitionPositionsPageError(null);
+    void fetchStoryPositions(projectId, { limit: 100, offset: 0 }).then((result) => {
+      if (!live) return;
+      setCognitionPositions(result.kind === 'ok'
+        ? { kind: 'ok', rows: result.positions, hasMore: result.hasMore ?? false }
+        : { kind: 'failed', detail: failureText(result) });
+    });
+    return () => {
+      live = false;
+      if (cognitionPositionRequest.current === generation) cognitionPositionRequest.current += 1;
+    };
+  }, [projectId, cognitionEditorId]);
+
+  const loadMoreCognitionPositions = async () => {
+    if (cognitionPositions.kind !== 'ok' || !cognitionPositions.hasMore || loadingMoreCognitionPositions) return;
+    const generation = cognitionPositionRequest.current;
+    setLoadingMoreCognitionPositions(true);
+    const result = await fetchStoryPositions(projectId, {
+      limit: 100, offset: cognitionPositions.rows.length,
+    });
+    if (cognitionPositionRequest.current !== generation) return;
+    setLoadingMoreCognitionPositions(false);
+    if (result.kind === 'ok') {
+      setCognitionPositions((current) => current.kind === 'ok'
+        ? { kind: 'ok', rows: [...current.rows, ...result.positions], hasMore: result.hasMore ?? false }
+        : current);
+      setCognitionPositionsPageError(null);
+    } else {
+      setCognitionPositionsPageError(failureText(result));
+    }
+  };
+
+  /** 原文证据汇总：关系与事实两边登记的 evidence 合起来，按"有来源的在前"取最近一条。 */
+  const evidenceRows = [
+    ...(relationships.kind === 'ok' ? relationships.rows : []),
+    ...(facts.kind === 'ok' ? facts.rows : []),
+  ].flatMap((row) =>
+    (Array.isArray(row.evidence) ? row.evidence : []).flatMap((item) => {
+      const evidence = (item ?? {}) as Record<string, unknown>;
+      const source = typeof evidence.source === 'string' ? evidence.source : '';
+      if (source === '') return [];
+      return [{
+        source,
+        locator: typeof evidence.locator === 'string' ? evidence.locator : '',
+        quote: typeof evidence.quote === 'string' ? evidence.quote : '',
+      }];
+    }),
+  );
+
   return (
     <aside
       aria-label={`${entity.name}详情`}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-line bg-inset p-3"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-window bg-surface shadow-card"
       data-testid="story-entity-detail"
     >
-      <header className="flex items-start gap-2 border-b border-line pb-2">
-        <Button size="sm" variant="ghost" className="shrink-0" onClick={onBack}>
-          返回人物与地点
-        </Button>
+      {/* 卡头（Figma 204）：形象图槽位在左，名字与两枚徽章同一行，简介在下一行，
+          右侧只留两个动作 —— 编辑 与 ⋯。来源文档与局部图都收进 ⋯ 里。 */}
+      <header className="flex items-start gap-4 border-b border-line p-4">
+        <EntityAssetSlot
+          initial={entity.name.slice(0, 1)}
+          projectId={projectId}
+          recordType="entity"
+          recordId={entity.id}
+          entityKind={entity.kind}
+          refreshToken={refreshToken}
+        />
         <div className="min-w-0 flex-1">
           {editing ? (
             <EntityEditorFields
@@ -806,39 +1367,113 @@ export function EntityDetailPanel({
             />
           ) : (
             <>
-              <h2 ref={headingRef} tabIndex={-1} className="truncate text-[15px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" title={entity.name}>{entity.name}</h2>
-              <p className="mt-1 break-words text-[12px] text-ink-2">{entity.summary || '暂无简介'}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="truncate text-[17px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  title={entity.name}
+                >
+                  {entity.name}
+                </h2>
+                <span
+                  data-testid="entity-kind-badge"
+                  className="inline-flex h-[22px] items-center rounded-chip bg-accent-tint px-2 text-[11px] leading-[16.5px] text-accent-ink"
+                >
+                  {kindLabel ?? entity.kind}
+                </span>
+                <span
+                  data-testid="entity-status-badge"
+                  className={`inline-flex h-[22px] items-center rounded-chip px-2 text-[11px] leading-[16.5px] ${
+                    entity.status === 'active' ? 'bg-green-tint text-green' : 'bg-inset text-ink-2'
+                  }`}
+                >
+                  {storyEntityStatusLabel(entity.status)}
+                </span>
+              </div>
+              <p className="mt-1.5 break-words text-[13px] text-ink-2">{entity.summary || '暂无简介'}</p>
             </>
           )}
-          <p className="mt-1 text-[11px] text-ink-3">{entity.kind} · {entity.status}</p>
         </div>
-        {sourcePath ? (
-          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => onOpenSource(sourcePath)}>
-            打开 {sourcePath}
-          </Button>
-        ) : <span className="shrink-0 text-[11px] text-ink-3">暂无对应文档</span>}
-        {editing ? (
-          <div className="flex shrink-0 flex-wrap gap-1">
-            <Button size="sm" variant="ghost" disabled={saving} onClick={cancelEdit}>取消编辑</Button>
-            <Button size="sm" disabled={saving || !draft.name.trim()} onClick={() => void saveEdit()}>
-              {saving ? '正在保存…' : '保存资料'}
-            </Button>
-          </div>
-        ) : (
-          <Button size="sm" variant="quiet" onClick={beginEdit}>编辑资料</Button>
-        )}
-        <Button
-          size="sm"
-          variant="quiet"
-          aria-expanded={graphOpen}
-          aria-controls={`story-graph-${entity.id}`}
-          onClick={() => setGraphOpen((open) => !open)}
-        >
-          {graphOpen ? '收起局部图' : '查看局部图'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {editing ? null : (
+            <>
+              <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
+                编辑
+              </Button>
+              <div className="relative">
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  aria-label="更多"
+                  aria-expanded={moreOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreOpen((open) => !open)}
+                >
+                  <MoreHoriz className="size-4" aria-hidden />
+                </Button>
+                {moreOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="更多"
+                    className="absolute top-8 right-0 z-30 w-48 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-expanded={graphOpen}
+                      aria-controls={`story-graph-${entity.id}`}
+                      onClick={() => {
+                        setGraphOpen((open) => !open);
+                        setMoreOpen(false);
+                      }}
+                      className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                    >
+                      {graphOpen ? '收起局部图' : '查看局部图'}
+                    </button>
+                    {sourcePath ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onOpenSource(sourcePath);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                      >
+                        打开 {sourcePath}
+                      </button>
+                    ) : null}
+                    <div role="separator" className="my-1 border-t border-line" />
+                    <EntityDeletionAction
+                      projectId={projectId}
+                      entity={entity}
+                      onEntityReloaded={onEntityReloaded}
+                      onDeleted={onDeleteEntity}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </>
+          )}
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-auto py-3 text-[13px]">
+        {entity.kind === 'world_rule' && activeRelationshipPhaseId === null ? (
+          <WorldRuleBindingSection
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {entity.kind === 'character' && activeRelationshipPhaseId === null ? (
+          <CharacterProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
         {editing && reconcileRequired ? (
           <section aria-label="资料版本冲突处理" className="rounded-md border border-line-strong bg-surface p-2">
             <p className="text-[12px] text-ink-2">保存未确认。草稿仍保留；先读取服务器版本，再明确选择是否用它作为新版本基础。</p>
@@ -862,6 +1497,21 @@ export function EntityDetailPanel({
             </Button>
           </section>
         ) : null}
+        {/* 常用设定（Figma 204）：这一条资料自己写着的键值行。没有就不画这一块。 */}
+        {metadataRows.length > 0 && activeRelationshipPhaseId === null ? (
+          <section aria-label="常用设定" data-testid="entity-settings-rows">
+            <h3 className="text-[12px] text-ink-3">常用设定</h3>
+            <dl className="mt-2 space-y-1.5 text-[13px]">
+              {metadataRows.map(([key, value]) => (
+                <div key={key} className="flex gap-3">
+                  <dt className="w-12 shrink-0 text-ink-3">{key}</dt>
+                  <dd className="min-w-0 flex-1 break-words">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ) : null}
+
         {graphOpen ? (
           <div id={`story-graph-${entity.id}`}>
             <StoryGraphPanel
@@ -872,8 +1522,152 @@ export function EntityDetailPanel({
             />
           </div>
         ) : null}
-        <section aria-label="关联人物与地点">
-          <h3 className="font-medium">关联人物与地点</h3>
+        {/* 关联四行式（Figma 204）：关系 / 关联章节 / 事实 / 故事线。
+            下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
+       <section aria-label="关联" data-testid="entity-relations-summary">
+         <h3 className="text-[12px] text-ink-3">关联</h3>
+          <dl className="mt-2 grid grid-cols-1 gap-x-3 text-[13px] sm:grid-cols-2 2xl:grid-cols-4">
+            <div className="min-w-0 flex items-start gap-2 border-b border-line py-2.5 2xl:border-b-0">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink">关系</dt>
+              <dd className="min-w-0 flex-1 text-[11px] text-ink-3">
+                {relationships.kind === 'ok' ? relationships.rows.length : '—'} 条
+                {relationships.kind === 'ok' && relationships.rows.length > 0 ? (
+                  <span>
+                    {' 与'}
+                    {[...new Set(relationships.rows.map((row) => otherEntityLabel(row)))].slice(0, 4).join('、')}
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="min-w-0 flex items-start gap-2 border-b border-line py-2.5 2xl:border-b-0">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink">关联章节</dt>
+              <dd className="flex min-w-0 flex-1 items-center gap-2 text-[11px] text-ink-3">
+                <span className="min-w-0 flex-1">
+                  {neighbours === null ? '读取中…' : `${neighbours.chapters.length} 处`}
+                  {neighbours && neighbours.chapters.length > 0 ? (
+                    <span> 最近：{neighbours.chapters.slice(0, 2).join('、')}</span>
+                  ) : null}
+                </span>
+                <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} onClick={() => onEditStoryline()}>
+                  在故事线中管理章节关联
+                </Button>
+              </dd>
+            </div>
+            <div className="min-w-0 flex items-start gap-2 border-b border-line py-2.5 2xl:border-b-0">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink">事实</dt>
+              <dd className="min-w-0 flex-1 text-[11px] text-ink-3">
+                {facts.kind === 'ok' ? `${facts.rows.length} 条` : '—'}
+                {facts.kind === 'ok' && facts.rows.length > 0 ? (
+                  <span>
+                    {' '}
+                    {facts.rows.filter((row) => row.status === 'active').length} 条已确认、
+                    {facts.rows.filter((row) => row.status !== 'active').length} 条待核实
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="min-w-0 flex items-start gap-2 border-b border-line py-2.5 2xl:border-b-0">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink">故事线</dt>
+              <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                <span className="min-w-0 flex-1">
+                  {neighbours === null ? '读取中…' : `${neighbours.threads.length} 条`}
+                  {neighbours && neighbours.threads.length > 0 ? (
+                    <span>
+                      {' '}
+                      {neighbours.threads
+                        .slice(0, 3)
+                        .map((thread) => `${thread.label} · ${storyThreadStatusLabel(thread.status)}`)
+                        .join('、')}
+                    </span>
+                  ) : null}
+                </span>
+                {neighbours?.threads.slice(0, 3).length ? (
+                  <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+                    {neighbours.threads.slice(0, 3).map((thread) => (
+                      <Button
+                        key={thread.id}
+                        size="xs"
+                        variant="quiet"
+                        className={STORY_SECTION_ACTION_CLASS}
+                        aria-label={`编辑故事线 ${thread.label}`}
+                        onClick={() => onEditStoryline(thread.id)}
+                      >
+                        编辑「{thread.label}」
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                {neighbours?.threads.length === 0 ? (
+                  <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} onClick={() => onEditStoryline()}>
+                    打开故事线
+                  </Button>
+                ) : null}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* 原文证据（Figma 204）：一条汇总行 —— 有几条、最近一条在哪，以及跳过去的入口。 */}
+        <section aria-label="原文证据" data-testid="entity-evidence-row" className="border-t border-line py-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-[13px]">
+            <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+            <span>{evidenceRows.length} 条原文证据</span>
+            <span className="text-ink-3">
+              {evidenceRows.length > 0
+                ? `最近 ${evidenceRows[0].source}${evidenceRows[0].locator ? ` ${evidenceRows[0].locator}` : ''}`
+                : '还没有登记原文证据'}
+            </span>
+            {evidenceRows.length > 0 && evidenceRows[0].source ? (
+              <button
+                type="button"
+                onClick={() => onOpenSource(evidenceRows[0].source)}
+                className="ml-auto shrink-0 text-accent-ink underline"
+              >
+                定位到原文
+              </button>
+            ) : null}
+          </div>
+        </section>
+
+        {activeRelationshipPhaseId === null ? (
+          <EntityTimelineSection
+            key={`${projectId}:${entity.id}`}
+            projectId={projectId}
+            entity={entity}
+            relationTypes={catalogRelationTypes}
+            namesById={namesById}
+            refreshToken={refreshToken}
+            onOpenSource={onOpenSource}
+          />
+        ) : null}
+
+        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
+        {activeRelationshipPhaseId === null ? (
+          <EntityScopeSections
+            projectId={projectId}
+            recordType="entity"
+            recordId={entity.id}
+            namesById={namesById}
+            entityOptions={entityOptions}
+            refreshToken={refreshToken}
+          />
+        ) : null}
+
+        {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
+            摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
+        <section aria-label="关联人物与地点" className="border-t border-line pt-3">
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 font-medium">关联人物与地点</h3>
+            {!relationshipFormOpen ? (
+              <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} onClick={beginRelationship}>
+                登记一条关系
+              </Button>
+            ) : null}
+          </div>
           {relationships.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">读取关系中…</p> : null}
           {relationships.kind === 'failed' ? <p role="status" className="mt-1 text-[12px] text-red">关系读不到：{relationships.detail}</p> : null}
           {relationships.kind === 'ok' && relationships.rows.length === 0 ? (
@@ -886,10 +1680,13 @@ export function EntityDetailPanel({
                   key={`${row.id}:${refreshToken}`}
                   projectId={projectId}
                   relationship={row}
+                  relationTypes={catalogRelationTypes}
                   refreshToken={refreshToken}
                   phasesExpanded={activeRelationshipPhaseId === row.id}
                   onPhasesExpandedChange={(expanded) => setActiveRelationshipPhaseId(expanded ? row.id : null)}
                   otherName={otherEntityName(row)}
+                  namesById={namesById}
+                  entityOptions={authorEntityOptions}
                   onSave={onUpdateRelationship}
                   onSaved={onRelationshipCreated}
                 />
@@ -945,22 +1742,36 @@ export function EntityDetailPanel({
                   >
                     <option value="">选择另一端</option>
                     {counterparts.kind === 'ok' ? counterparts.rows.map((row) => (
-                      <option key={row.id} value={row.id}>{row.name} · {row.kind}</option>
+                      <option key={row.id} value={row.id}>{row.name} · {storyEntityKindLabel(row.kind)}</option>
                     )) : null}
                   </select>
                 </label>
-                <label className="text-[11px] text-ink-3">
-                  关系类型
-                  <select
-                    aria-label="关系类型"
-                    className="mt-1 block w-full rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
-                    value={relationshipType}
-                    onChange={(event) => setRelationshipType(event.target.value)}
-                  >
-                    <option value="">选择类型</option>
-                    {relationTypes.map((type) => <option key={type.id} value={type.id}>{type.label ?? type.id}</option>)}
-                  </select>
-                </label>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-end gap-1.5">
+                    <label className="min-w-[140px] flex-1 text-[11px] text-ink-3">
+                      关系类型
+                      <select
+                        aria-label="关系类型"
+                        className="mt-1 block w-full rounded border border-line bg-inset px-2 py-1 text-[13px] text-ink"
+                        value={relationshipType}
+                        onChange={(event) => setRelationshipType(event.target.value)}
+                      >
+                        <option value="">选择类型</option>
+                        {availableRelationshipTypes.map((type) => (
+                          <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, catalogRelationTypes)}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <RelationTypeManager
+                      projectId={projectId}
+                      types={catalogRelationTypes}
+                      onTypesChange={setCatalogRelationTypes}
+                    />
+                  </div>
+                  {counterpartId && !availableRelationshipTypes.length ? (
+                    <p className="mt-1 text-[11px] text-ink-3">当前两个端点没有可用关系类型；可以调整目录或端点位置。</p>
+                  ) : null}
+                </div>
                 <label className="text-[11px] text-ink-3">
                   当前资料在关系中的位置
                   <select
@@ -994,16 +1805,28 @@ export function EntityDetailPanel({
                 </Button>
                 <Button size="sm" variant="ghost" disabled={relationshipSaving} onClick={() => setRelationshipFormOpen(false)}>取消</Button>
                 {relationshipMessage ? <p role="status" className="text-[12px] text-ink-2">{relationshipMessage}</p> : null}
-                {!relationTypes.length ? <p role="alert" className="text-[12px] text-red">关系类型清单不可用，暂时不能登记。</p> : null}
+                {!catalogRelationTypes.length ? <p role="alert" className="text-[12px] text-red">关系类型清单不可用，暂时不能登记。</p> : null}
               </div>
             </div>
-          ) : (
-            <Button size="sm" variant="ghost" className="mt-2" onClick={beginRelationship}>登记一条关系</Button>
-          )}
+          ) : null}
         </section>
 
         {activeRelationshipPhaseId === null ? <section aria-label={entity.kind === 'character' ? '人物认知摘要' : '相关人物认知摘要'}>
-          <h3 className="font-medium">{entity.kind === 'character' ? '人物认知摘要' : '相关人物认知摘要'}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 font-medium">{entity.kind === 'character' ? '人物认知摘要' : '相关人物认知摘要'}</h3>
+            {entity.kind === 'character' ? (
+              <Button
+                size="xs"
+                variant="quiet"
+                className={STORY_SECTION_ACTION_CLASS}
+                disabled={cognitionEditorId !== null || cognitionTargetOptions.length === 0}
+                onClick={beginCognitionCreate}
+              >
+                登记人物认知
+              </Button>
+            ) : null}
+          </div>
+          {cognitionEditorNotice ? <p role="status" className="mt-1 text-[12px] text-ink-2">{cognitionEditorNotice}</p> : null}
           {cognitions.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">读取认知摘要中…</p> : null}
           {cognitions.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">认知摘要读不到：{cognitions.detail}</p> : null}
           {cognitions.kind === 'ok' && cognitions.rows.length === 0 ? (
@@ -1022,11 +1845,24 @@ export function EntityDetailPanel({
                     </span>
                     {row.content || '未填写认知内容'}
                   </p>
+                  <p className="mt-1 break-words text-[11px] text-ink-3">
+                    对象：{cognitionTargetOptions.find((option) => option.value === cognitionTargetKey(row.record_type, row.record_id))?.label
+                      ?? `当前记录 · ${COGNITION_RECORD_TYPE_LABELS[row.record_type] ?? '相关资料'}`}
+                  </p>
                   {row.from_position_id || row.until_position_id ? (
                     <p className="mt-1 text-[11px] text-ink-3">
                       故事位置范围：{row.from_position_id ?? '未标起点'} → {row.until_position_id ?? '持续'}
                     </p>
                   ) : null}
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    className="mt-1"
+                    disabled={cognitionEditorId !== null}
+                    onClick={() => beginCognitionEdit(row)}
+                  >
+                    编辑认知
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -1044,10 +1880,122 @@ export function EntityDetailPanel({
               return nextStart === null ? null : Math.floor(nextStart / ENTITY_DETAIL_RESULT_PAGE_SIZE) * ENTITY_DETAIL_RESULT_PAGE_SIZE;
             }}
           /> : null}
+          {cognitionEditorId !== null ? (
+            <div className="mt-2 grid gap-2 rounded-md border border-line bg-inset p-2 sm:grid-cols-2" aria-label={cognitionEditorId === 'new' ? '登记人物认知表单' : '编辑人物认知表单'}>
+              {entity.kind !== 'character' ? (
+                <label className="grid gap-1 text-[11px] text-ink-2">
+                  认知人物
+                  <select
+                    aria-label="认知人物"
+                    className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                    value={cognitionDraft.knowerEntityId}
+                    disabled={cognitionSaving}
+                    onChange={(event) => setCognitionDraft((current) => ({ ...current, knowerEntityId: event.target.value }))}
+                  >
+                    {cognitionKnowerOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>
+              ) : null}
+              <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+                认知对象
+                <select
+                  aria-label="认知对象"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={cognitionDraft.target}
+                  disabled={cognitionSaving}
+                  onChange={(event) => setCognitionDraft((current) => ({ ...current, target: event.target.value }))}
+                >
+                  <option value="">选择事实、关系或故事线</option>
+                  {cognitionTargetChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                认知状态
+                <select
+                  aria-label="认知状态"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={cognitionDraft.stance}
+                  disabled={cognitionSaving}
+                  onChange={(event) => setCognitionDraft((current) => ({ ...current, stance: event.target.value }))}
+                >
+                  {COGNITION_STANCES.map((stance) => <option key={stance} value={stance}>{COGNITION_STANCE_LABELS[stance]}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+                认知内容
+                <textarea
+                  aria-label="认知内容"
+                  className="min-h-16 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={cognitionDraft.content}
+                  disabled={cognitionSaving}
+                  onChange={(event) => setCognitionDraft((current) => ({ ...current, content: event.target.value }))}
+                />
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                起始故事位置
+                <select
+                  aria-label="认知起始故事位置"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={cognitionDraft.fromPositionId}
+                  disabled={cognitionSaving}
+                  onChange={(event) => setCognitionDraft((current) => ({ ...current, fromPositionId: event.target.value }))}
+                >
+                  <option value="">未标起点</option>
+                  {cognitionPositionOptions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
+                  {selectedCognitionPositionIds.map((id) => <option key={id} value={id}>{id}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                结束故事位置
+                <select
+                  aria-label="认知结束故事位置"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={cognitionDraft.untilPositionId}
+                  disabled={cognitionSaving}
+                  onChange={(event) => setCognitionDraft((current) => ({ ...current, untilPositionId: event.target.value }))}
+                >
+                  <option value="">持续</option>
+                  {cognitionPositionOptions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
+                  {selectedCognitionPositionIds.map((id) => <option key={id} value={id}>{id}</option>)}
+                </select>
+              </label>
+              {cognitionPositions.kind === 'ok' && cognitionPositions.hasMore ? (
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  className="justify-self-start sm:col-span-2"
+                  disabled={loadingMoreCognitionPositions}
+                  onClick={() => void loadMoreCognitionPositions()}
+                >
+                  {loadingMoreCognitionPositions ? '正在读取故事位置…' : '加载更多故事位置'}
+                </Button>
+              ) : null}
+              {cognitionPositions.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3 sm:col-span-2">正在读取故事位置…</p> : null}
+              {cognitionPositions.kind === 'failed' ? <p role="alert" className="text-[11px] text-red sm:col-span-2">故事位置读不到：{cognitionPositions.detail}</p> : null}
+              {cognitionPositionsPageError ? <p role="alert" className="text-[11px] text-red sm:col-span-2">后续故事位置读不到：{cognitionPositionsPageError}</p> : null}
+              {cognitionEditorError ? <p role="alert" className="text-[12px] text-red sm:col-span-2">{cognitionEditorError}</p> : null}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <Button
+                  size="sm"
+                  disabled={cognitionSaving || !cognitionDraft.knowerEntityId || !parseCognitionTarget(cognitionDraft.target)}
+                  onClick={() => void submitCognitionEdit()}
+                >
+                  {cognitionSaving ? '正在保存…' : '保存认知'}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={cognitionSaving} onClick={() => { setCognitionEditorId(null); setCognitionEditorError(null); }}>取消</Button>
+              </div>
+            </div>
+          ) : null}
         </section> : null}
 
         {activeRelationshipPhaseId === null ? <section aria-label="相关事实">
-          <h3 className="font-medium">相关事实</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 font-medium">相关事实</h3>
+            <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={factEditorId !== null || authorEntityOptions.length === 0} onClick={beginFactCreate}>
+              登记事实
+            </Button>
+          </div>
+          {factEditorNotice ? <p role="status" className="mt-1 text-[12px] text-ink-2">{factEditorNotice}</p> : null}
           {facts.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">读取事实中…</p> : null}
           {facts.kind === 'failed' ? <p role="status" className="mt-1 text-[12px] text-red">事实读不到：{facts.detail}</p> : null}
           {facts.kind === 'ok' && facts.rows.length === 0 ? (
@@ -1063,8 +2011,11 @@ export function EntityDetailPanel({
                 return (
                   <li key={row.id} className="rounded-md border border-line bg-surface p-2" data-story-result-card>
                     <p className="break-words"><span className="font-medium">{subject}</span> {row.predicate} <span className="font-medium">{object}</span></p>
-                    <p className="mt-1 text-[11px] text-ink-3">{row.status} · {row.confidence}</p>
+                    <p className="mt-1 text-[11px] text-ink-3">{storyFactStatusLabel(row.status)} · {storyConfidenceLabel(row.confidence)}</p>
                     <EvidenceList items={row.evidence} />
+                    <Button size="xs" variant="quiet" className="mt-1" disabled={factEditorId !== null} onClick={() => beginFactEdit(row)}>
+                      编辑事实
+                    </Button>
                   </li>
                 );
               })}
@@ -1084,8 +2035,145 @@ export function EntityDetailPanel({
               return nextStart === null ? null : Math.floor(nextStart / ENTITY_DETAIL_RESULT_PAGE_SIZE) * ENTITY_DETAIL_RESULT_PAGE_SIZE;
             }}
           /> : null}
+          {factEditorId !== null ? (
+            <div className="mt-2 grid gap-2 rounded-md border border-line bg-inset p-2 sm:grid-cols-2" aria-label={factEditorId === 'new' ? '登记事实表单' : '编辑事实表单'}>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                主体
+                <select
+                  aria-label="事实主体"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.subjectEntityId}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, subjectEntityId: event.target.value }))}
+                >
+                  {Array.from(factEntityOptionsById, ([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                谓词
+                <input
+                  aria-label="事实谓词"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.predicate}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, predicate: event.target.value }))}
+                />
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                对象形式
+                <select
+                  aria-label="事实对象形式"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.objectMode}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, objectMode: event.target.value as FactDraft['objectMode'] }))}
+                >
+                  <option value="literal">文字</option>
+                  <option value="entity">另一条资料</option>
+                </select>
+              </label>
+              {factDraft.objectMode === 'entity' ? (
+                <label className="grid gap-1 text-[11px] text-ink-2">
+                  对象资料
+                  <select
+                    aria-label="事实对象资料"
+                    className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                    value={factDraft.objectEntityId}
+                    disabled={factSaving}
+                    onChange={(event) => setFactDraft((current) => ({ ...current, objectEntityId: event.target.value }))}
+                  >
+                    <option value="">选择资料</option>
+                    {Array.from(factEntityOptionsById, ([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <label className="grid gap-1 text-[11px] text-ink-2">
+                  对象文字
+                  <input
+                    aria-label="事实对象文字"
+                    className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                    value={factDraft.objectValue}
+                    disabled={factSaving}
+                    onChange={(event) => setFactDraft((current) => ({ ...current, objectValue: event.target.value }))}
+                  />
+                </label>
+              )}
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                事实状态
+                <select
+                  aria-label="事实状态"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.status}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, status: event.target.value }))}
+                >
+                  {FACT_STATUSES.map((status) => <option key={status} value={status}>{storyFactStatusLabel(status)}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2">
+                置信度
+                <select
+                  aria-label="事实置信度"
+                  className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.confidence}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, confidence: event.target.value }))}
+                >
+                  {FACT_CONFIDENCE_OPTIONS.map((confidence) => <option key={confidence} value={confidence}>{storyConfidenceLabel(confidence)}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+                说明
+                <textarea
+                  aria-label="事实说明"
+                  className="min-h-14 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                  value={factDraft.notes}
+                  disabled={factSaving}
+                  onChange={(event) => setFactDraft((current) => ({ ...current, notes: event.target.value }))}
+                />
+              </label>
+              {factEditorError ? <p role="alert" className="text-[12px] text-red sm:col-span-2">{factEditorError}</p> : null}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <Button
+                  size="sm"
+                  disabled={factSaving || !factDraft.subjectEntityId || !factDraft.predicate.trim()
+                    || (factDraft.objectMode === 'entity' ? !factDraft.objectEntityId : !factDraft.objectValue.trim())}
+                  onClick={() => void submitFactEdit()}
+                >
+                  {factSaving ? '正在保存…' : '保存事实'}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={factSaving} onClick={() => { setFactEditorId(null); setFactEditorError(null); }}>取消</Button>
+              </div>
+            </div>
+          ) : null}
         </section> : null}
+
       </div>
+
+      {/* 卡脚（Figma 204）：来源与修订次数是只读事实；写操作的按钮在卡头。 */}
+      <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-ink-3">
+        <span>
+          来源 · {sourcePath ? sourcePath : '手工录入'}
+        </span>
+        {/* 设计写的是「修订 N 次」，服务端只给当前版本号 —— 报版本号，不编一个次数。 */}
+        <span>版本 {entity.revision_id.slice(0, 12)}</span>
+        {editing ? (
+          <span className="ml-auto flex items-center gap-1">
+            <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              aria-label="保存资料"
+              disabled={saving || !draft.name.trim()}
+              onClick={() => void saveEdit()}
+            >
+              {saving ? '正在保存…' : '保存'}
+            </Button>
+          </span>
+        ) : null}
+      </footer>
     </aside>
   );
 }
@@ -1120,9 +2208,6 @@ export function EntityCreatePanel({
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-line bg-inset p-3"
     >
       <header className="flex items-start gap-2 border-b border-line pb-2">
-        <Button size="sm" variant="ghost" className="shrink-0" onClick={onBack}>
-          返回人物与地点
-        </Button>
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold">新建资料</h2>
           <p className="mt-1 text-[12px] text-ink-2">先填名称和简介；保存后可在同一张资料卡继续完善。</p>
@@ -1142,7 +2227,9 @@ export function EntityCreatePanel({
             value={kind}
             onChange={(event) => onKindChange(event.target.value)}
           >
-            {entityTypes.map((type) => <option key={type.id} value={type.id}>{type.label}</option>)}
+            {entityTypes.map((type) => (
+              <option key={type.id} value={type.id}>{storyEntityKindLabel(type.id, type.label)}</option>
+            ))}
           </select>
         </label>
         <EntityEditorFields
