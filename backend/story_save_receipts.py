@@ -102,6 +102,7 @@ PROMOTION_PENDING = "pending"
 PROMOTION_OUTCOME_UNKNOWN = "outcome_unknown"
 PROMOTION_SOURCE_MISMATCH = "source_mismatch"
 PROMOTION_RECEIPT_TOO_LARGE = "receipt_too_large"
+PROMOTION_LEGACY_RECEIPT_UNAVAILABLE = "legacy_receipt_unavailable"
 
 
 def promotion_decision(
@@ -113,6 +114,7 @@ def promotion_decision(
     budget_bytes: int,
     child_operation_state: str = "none",
     child_result_complete: bool = False,
+    receipt_protocol_version: int | None = 1,
 ) -> str:
     """由「父回执状态 + 子操作状态 + 当前正文 + 计划大小」决定下一步（§1.3 规则 3/5/6/7 的纯函数形态）。
 
@@ -121,6 +123,10 @@ def promotion_decision(
     receipt repository 完成，这里只把规则钉死，便于单测与复核。
     """
 
+    if receipt_protocol_version is None:
+        # 旧 operation 没有新式 receipt：这是"协议不存在"，不是"回执丢了"。明确告知，由客户端重新
+        # 读取磁盘版本走既有差异处理；**不合成历史 promotion**，也不为旧操作伪造版本声明。
+        return PROMOTION_LEGACY_RECEIPT_UNAVAILABLE
     if receipt_state == "applied":
         # 已完成的父操作只许**重放**已持久化的回执，绝不按最新正文重算行号。
         return PROMOTION_REPLAY
