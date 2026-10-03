@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .story_documents import content_fingerprint
+from .story_entry_identity import (
+    AppliedRuleEntry,
+    EntryDecision,
+    assign_entries_to_records,
+)
 from .story_rule_documents import (
     HEADING_RE,
     RULE_FIELD_RE,
@@ -592,6 +598,12 @@ def _sync_result(project_id: str) -> dict[str, Any]:
         "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
         "errors": [],
         "warnings": [],
+        # 内部回执（§1.1/§1.3）：每条**真的写进数据库**的条目换成一个 AppliedRuleEntry，
+        # 供 Plan B 的 promotion 使用。关系与事实分别编号，不能共用一个局部下标。
+        "applied_entries": {
+            key: [] for key in ("entities", "relationships", "facts", "world", "threads")
+        },
+        "needs_decision": [],
         "documents": {},
     }
 
@@ -693,7 +705,21 @@ def mark_skipped(module: str, record_type: str, message: str, *, warning: bool=F
 
 
 # Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
-def process_entity(module: str, entry: Mapping[str, Any], *, result: Any, store: Any) -> None:
+_UNASSIGNED = object()
+"""哨兵：调用方**没有**给分配结果 ⇒ 处理器沿用既有查表。
+
+明确传 `None` 表示分配算法批准新建，处理器不得再做一次独立查表（§1.3）。
+"""
+
+
+def process_entity(
+    module: str,
+    entry: Mapping[str, Any],
+    *,
+    result: Any,
+    store: Any,
+    assigned: Any = _UNASSIGNED,
+) -> tuple[str, str] | None:
     try:
         if module == "world":
             candidate = _world_rule_entity(entry)
@@ -719,12 +745,16 @@ def process_entity(module: str, entry: Mapping[str, Any], *, result: Any, store:
             owner_world_id = story_world_rule_sync.resolve_markdown_owner_world_id(
                 store, entry.get("owner_world_name")
             )
-        existing, _matched_by_source = _find_entity_for_rule(
-            store.list_entities(status=None),
-            entry,
-            kind=candidate["kind"],
-            name=name,
-        )
+        if assigned is _UNASSIGNED:
+            existing, _matched_by_source = _find_entity_for_rule(
+                store.list_entities(status=None),
+                entry,
+                kind=candidate["kind"],
+                name=name,
+            )
+        else:
+            # 分配已经定好了身份：不许再按名字/位置查一次（那正是错位的来源）。
+            existing = assigned
         source_metadata = _story_rule_entity_metadata(entry)
         source_stamp = _story_rule_source_stamp(entry, f"{module}:{candidate['kind']}:{name}")
         if existing is None:
@@ -740,7 +770,7 @@ def process_entity(module: str, entry: Mapping[str, Any], *, result: Any, store:
                     entry.get("profile") or {},
                 )
             mark_created(module, "entities", result=result)
-            return
+            return str(created["id"]), "created"
         if candidate["kind"] == "world_rule":
             if story_world_rule_sync.apply_markdown_world_rule_owner(
                 store, existing["id"], owner_world_id
@@ -771,10 +801,12 @@ def process_entity(module: str, entry: Mapping[str, Any], *, result: Any, store:
             )
         if entity_changed or profile_changed:
             mark_updated(module, "entities", result=result)
-        else:
-            result["documents"][module]["applied"] += 1
+            return str(existing["id"]), "updated"
+        result["documents"][module]["applied"] += 1
+        return str(existing["id"]), "unchanged"
     except StoryStateError as exc:
         mark_skipped(module, "entities", f"{entry.get('name') or entry.get('title')}: {exc}", result=result)
+        return None
 
 
 # Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
@@ -1003,6 +1035,198 @@ def remove_stale_record(record_type: str, record: Mapping[str, Any], *, notes_ro
     )
     mark_deleted("threads", "threads", result=result)
 
+@dataclass(frozen=True)
+class PreparedEntry:
+    """一条通过预检的条目：原始条目 + 预检算好的候选（名字/类型）。"""
+
+    entry: Mapping[str, Any]
+    candidate: Mapping[str, Any]
+
+
+@dataclass
+class PreparedDocumentEntries:
+    """一个模块的条目预检结果：任何 mutation 之前算好，供执行门消费。"""
+
+    entries: list[PreparedEntry] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _prepare_entity_entries(
+    module: str, entries: Sequence[Mapping[str, Any]]
+) -> PreparedDocumentEntries:
+    """世界/人物条目的模块预检（§1.3）。
+
+    解析不了的条目（未知类型、缺名字）进 `errors` ⇒ **整个模块冻结**：不猜 kind、不猜名字、
+    不写任何一行。这是修订设计比原稿更严的地方（§0.2），也是"安全阀在写入之前"的一部分。
+    """
+
+    prepared = PreparedDocumentEntries()
+    for entry in entries:
+        try:
+            if module == "world":
+                candidate = _world_rule_entity(entry)
+                if not str(candidate.get("name") or "").strip():
+                    raise StoryStateError("world rule name is required")
+            else:
+                name = str(entry.get("name") or "").strip()
+                if not name:
+                    raise StoryStateError("entity name is required")
+                candidate = {
+                    "name": name,
+                    "kind": _canonical_rule_entity_kind(entry.get("kind")),
+                }
+            prepared.entries.append(PreparedEntry(entry=entry, candidate=candidate))
+        except StoryStateError as exc:
+            prepared.errors.append(f"{entry.get('name') or entry.get('title') or '?'}: {exc}")
+    return prepared
+
+
+def _report_module_blocked(
+    module: str,
+    decision: EntryDecision,
+    prepared: PreparedDocumentEntries,
+    *,
+    result: dict[str, Any],
+) -> None:
+    """把"本轮不动这一模块"的原因与**有界**候选报出去（§1.3、§1.1 的公开投影）。"""
+
+    for error in prepared.errors:
+        result["errors"].append(f"{module}: {error}")
+    for item in decision.needs_decision:
+        entry = item.get("entry") or {}
+        result["needs_decision"].append(
+            {
+                "module": module,
+                "reason": item.get("reason"),
+                "entry": {
+                    "name": entry.get("name"),
+                    "source_entry_key": entry.get("source_entry_key"),
+                    "source_line": entry.get("source_line"),
+                },
+                "candidates": [
+                    {
+                        "id": row.get("id"),
+                        "name": row.get("name"),
+                        "source_entry_key": row.get("source_entry_key"),
+                    }
+                    for row in (item.get("records") or [])
+                ],
+            }
+        )
+    document = result["documents"].setdefault(module, {})
+    # 只在真的发生时加这两格：既有 GOLDEN 投影对 module 字典是**逐键**比较，稳定顺序的夹具
+    # 不该因为"多了一个恒为 0 的字段"而变化。
+    if decision.needs_decision or prepared.errors:
+        document["needs_decision"] = len(decision.needs_decision) + len(prepared.errors)
+        document["sync_status"] = "needs_author_decision"
+        if result["status"] == "synced":
+            result["status"] = "needs_author_decision"
+
+
+def _module_has_application_error(module: str, *, result: Mapping[str, Any]) -> bool:
+    """本轮这个模块有没有"没写成功"的记录：有就不清场（§1.3 的后置门）。"""
+
+    document = (result.get("documents") or {}).get(module) or {}
+    if document.get("skipped"):
+        return True
+    prefix = f"{module}:"
+    return any(str(item).startswith(prefix) for item in (result.get("errors") or []))
+
+
+def apply_document_decision(
+    module: str,
+    entries: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    decision: EntryDecision,
+    prepared: PreparedDocumentEntries,
+    *,
+    result: dict[str, Any],
+    view: Any,
+    report_module_blocked: Callable[..., None],
+    apply_prepared_entry: Callable[..., tuple[str, str, str] | None],
+    module_has_application_error: Callable[..., bool],
+    can_reconcile: Callable[..., bool],
+    reconcile_stale_candidates: Callable[[], None],
+) -> list[AppliedRuleEntry]:
+    """§1.3 的模块执行门：裁决与预检错误必须在**任何写入之前**生效。
+
+    裁决 ⇒ 本模块本轮不更新、不创建、不删除（§0.2 的文档模块冻结），连 `decision.matched`
+    里那些"看起来安全"的认领也不执行 —— 整模块冻结才是可解释的语义，部分执行会让下一次
+    同步面对一个半新半旧的状态。
+
+    `apply_prepared_entry` 返回 `(record_type, record_id, action)`，且**只有真的写进数据库**
+    才返回；写失败（含被 CAS 挡下）返回 `None`，于是 promotion 回执里不会出现一个假 ID。
+    """
+
+    if decision.needs_decision or prepared.errors:
+        report_module_blocked(module, decision, prepared, result=result)
+        return []
+
+    applied_entries: list[AppliedRuleEntry] = []
+    allowed = set(decision.matched) | set(decision.created)
+    for entry_index in range(len(entries)):
+        if entry_index not in allowed:
+            continue
+        existing_index = decision.matched.get(entry_index)
+        existing = records[existing_index] if existing_index is not None else None
+        applied = apply_prepared_entry(
+            prepared.entries[entry_index], existing=existing, entry_index=entry_index
+        )
+        if applied is None:
+            continue
+        record_type, record_id, action = applied
+        applied_entries.append(
+            AppliedRuleEntry(
+                entry_index=entry_index,
+                record_type=record_type,
+                record_id=record_id,
+                action=action,
+            )
+        )
+
+    # can_reconcile 必须在执行后的 skipped/errors 已知时再检查（§1.3）。
+    if not module_has_application_error(module, result=result) and can_reconcile(
+        module, result=result, view=view
+    ):
+        reconcile_stale_candidates()
+    return applied_entries
+
+
+def _reconcile_stale_candidates_incumbent(
+    module: str, *, store: Any, notes_root: Any, view: Any, result: dict[str, Any]
+) -> None:
+    """清场：**沿用既有判据**（位置键在场或自然键在场就保留），只是现在被模块执行门挡住。
+
+    为什么不在这里换成"按分配结果判"（§1.3 里的 `decision.stale`）：删除语义 —— 立即清场，
+    还是保留跨保存"剪下再粘回"的恢复能力 —— 是**作者尚未裁定**的决策门（设计 §4.2、
+    修订 Plan A §0.1）。换成按认领判定等于替作者选了"立即清场"，并且会立刻改变作者数据的
+    可恢复性。判据替换属 Task 4，且以该裁定为前提。因此本任务只把这条路挡在门外，不动判据。
+    """
+
+    document = view["documents"][module]
+    current_source_keys = {
+        str(entry.get("source_entry_key") or "").strip()
+        for entry in document.get("entries", [])
+        if str(entry.get("source_entry_key") or "").strip()
+    }
+    current_natural_keys = {
+        key
+        for entry in document.get("entries", [])
+        if (key := entity_natural_key(module, entry)) is not None
+    }
+    for entity in list(store.list_entities(status=None)):
+        if not source_belongs_to(entity, module):
+            continue
+        source_key = _record_source_key(entity)
+        natural_key = (entity.get("kind", ""), entity.get("name", ""))
+        if source_key in current_source_keys or natural_key in current_natural_keys:
+            continue
+        try:
+            remove_stale_record("entity", entity, notes_root=notes_root, result=result, store=store)
+        except StoryStateError as exc:
+            mark_skipped(module, "entities", f"delete {entity.get('name')}: {exc}", result=result)
+
+
 def sync_story_rule_documents(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1047,28 +1271,109 @@ def sync_story_rule_documents(
 
 
 
+        claimed_in_other_documents: set[str] = set()
+        # 清场延后到它原来的位置执行（见 `_reconcile_stale` 的注释），这里登记本轮通过后置门的模块。
+        cleared_for_cleanup: list[str] = []
         for module in ("world", "entities"):
             document = view["documents"][module]
-            if module in invalid_modules or not document.get("exists") or not document.get("entry_count"):
+            # 注意**不**用 entry_count 做门槛：显式存在、但作者刚把最后一条删掉的规则 section
+            # 仍然要跑这一趟 —— 清场正是为这一幕存在的（缺失文件/空正文/无规则 section 由
+            # can_reconcile 挡住，不受这条影响）。
+            if module in invalid_modules or not document.get("exists"):
                 continue
-            seen: set[tuple[str, str]] = set()
-            for entry in document.get("entries", []):
-                if module == "world":
-                    candidate = _world_rule_entity(entry)
-                else:
-                    try:
-                        candidate = {
-                            "name": str(entry.get("name") or "").strip(),
-                            "kind": _canonical_rule_entity_kind(entry.get("kind")),
+            entries = list(document.get("entries", []))
+            # §1.1：显式 marker 在**整个项目快照**里找记录（来源 metadata 被作者替换也要认领，
+            # 否则会新建第二条），而自然键兼容匹配与清场只作用于本模块 own 的记录。
+            records = list(store.list_entities(status=None))
+            owned_record_ids = frozenset(
+                str(row.get("id") or "")
+                for row in records
+                if source_belongs_to(row, module)
+            )
+            prepared = _prepare_entity_entries(module, entries)
+            decision = assign_entries_to_records(
+                entries,
+                records,
+                owned_record_ids=owned_record_ids,
+                record_type="entity",
+                stored_key=_record_source_key,
+                entry_natural_key=lambda item, module=module: entity_natural_key(module, item),
+                record_natural_key=lambda item: (item.get("kind", ""), item.get("name", "")),
+            )
+            for warning in decision.warnings:
+                result["warnings"].append(f"{module}: {warning}")
+
+            # §1.2 规则 1 的后半：同一个真实记录不能在两个文档里各被认领一次。
+            crossed = {
+                str(records[index].get("id") or "")
+                for index in decision.matched.values()
+                if str(records[index].get("id") or "") in claimed_in_other_documents
+            }
+            if crossed:
+                decision = EntryDecision(
+                    matched=decision.matched,
+                    created=[],
+                    stale=[],
+                    needs_decision=[
+                        {
+                            "reason": "record_claimed_by_another_document",
+                            "entry": None,
+                            "records": [
+                                {
+                                    "id": record_id,
+                                    "name": "",
+                                    "source_entry_key": "",
+                                }
+                                for record_id in sorted(crossed)
+                            ],
                         }
-                    except StoryStateError:
-                        candidate = {"name": str(entry.get("name") or "").strip(), "kind": ""}
-                key = (candidate["kind"], candidate["name"])
-                if key in seen:
-                    mark_skipped(module, "entities", f"duplicate entity block: {candidate['name']}", warning=True, result=result)
-                    continue
-                seen.add(key)
-                process_entity(module, entry, result=result, store=store)
+                    ],
+                    warnings=decision.warnings,
+                )
+
+            def _apply_entity_entry(
+                prepared_entry: PreparedEntry,
+                *,
+                existing: Mapping[str, Any] | None,
+                entry_index: int,
+                _module: str = module,
+            ) -> tuple[str, str, str] | None:
+                # `existing` 直接来自分配：处理器的哨兵语义保证它不会再按名字查一次。
+                applied = process_entity(
+                    _module,
+                    prepared_entry.entry,
+                    result=result,
+                    store=store,
+                    assigned=existing,
+                )
+                if applied is None:
+                    return None
+                record_id, action = applied
+                return "entity", record_id, action
+
+            def _reconcile_stale(_module: str = module) -> None:
+                # 清场的**判据与时机**都保持原样（见 `_reconcile_stale_candidates_incumbent`）：
+                # 这里只登记"这个模块通过了后置门"，真正的删除仍在原来的位置执行。提前到模块内
+                # 会改变与关系/故事线写入的先后次序 —— 实测那样会让并发加进故事线的成员被抹掉
+                # （tests/test_story_knowledge_cas.py#test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_added_thread_member）。
+                cleared_for_cleanup.append(_module)
+
+            applied = apply_document_decision(
+                module,
+                entries,
+                records,
+                decision,
+                prepared,
+                result=result,
+                view=view,
+                report_module_blocked=_report_module_blocked,
+                apply_prepared_entry=_apply_entity_entry,
+                module_has_application_error=_module_has_application_error,
+                can_reconcile=can_reconcile,
+                reconcile_stale_candidates=_reconcile_stale,
+            )
+            result["applied_entries"][module] = applied
+            claimed_in_other_documents.update(item.record_id for item in applied)
 
         entities = store.list_entities(status=None)
 
@@ -1195,32 +1500,18 @@ def sync_story_rule_documents(
 
 
 
-        if can_reconcile("world", result=result, view=view) or can_reconcile("entities", result=result, view=view):
-            for module in ("world", "entities"):
-                if not can_reconcile(module, result=result, view=view):
-                    continue
-                document = view["documents"][module]
-                current_source_keys = {
-                    str(entry.get("source_entry_key") or "").strip()
-                    for entry in document.get("entries", [])
-                    if str(entry.get("source_entry_key") or "").strip()
-                }
-                current_natural_keys = {
-                    key
-                    for entry in document.get("entries", [])
-                    if (key := entity_natural_key(module, entry)) is not None
-                }
-                for entity in list(store.list_entities(status=None)):
-                    if not source_belongs_to(entity, module):
-                        continue
-                    source_key = _record_source_key(entity)
-                    natural_key = (entity.get("kind", ""), entity.get("name", ""))
-                    if source_key in current_source_keys or natural_key in current_natural_keys:
-                        continue
-                    try:
-                        remove_stale_record("entity", entity, notes_root=notes_root, result=result, store=store)
-                    except StoryStateError as exc:
-                        mark_skipped(module, "entities", f"delete {entity.get('name')}: {exc}", result=result)
+        # 实体/世界的清场：仍在**原来的位置**执行（关系与故事线写完之后），但只对通过了模块
+        # 执行门的模块放行 —— 冻结或写入出错的模块连清场都不许发生（§0.2）。判据仍是既有的那一条。
+        for module in ("world", "entities"):
+            if module not in cleared_for_cleanup:
+                continue
+            if _module_has_application_error(module, result=result):
+                continue
+            if not can_reconcile(module, result=result, view=view):
+                continue
+            _reconcile_stale_candidates_incumbent(
+                module, store=store, notes_root=notes_root, view=view, result=result
+            )
 
         if can_reconcile("relations", result=result, view=view):
             entities = store.list_entities(status=None)
