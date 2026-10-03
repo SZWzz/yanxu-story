@@ -6758,6 +6758,18 @@ $env:PYTHONPATH = 'tests'
 提交或未提交状态：所有本轮改动均未暂存、提交或推送；与共享工作树既有改动共同留在 `main`。
 下一步：独立处理上述全量前端失败和 Windows HTTP/TestClient 挂起；其余世界规则 profile 实施步骤完成。
 
+### DEV-20261003-022 — 门 2 裁定（保留跨保存剪切恢复）与可恢复删除设计
+
+日期 / 实施者：2026-10-03 / DeepSeek Harness agent
+依据 / 决策 ID：作者 2026-10-03 直接裁定「**保留跨保存"剪下再粘回"的恢复能力**」，关闭 `DEV-20261003-016`/`-017`/`-018`/`-020` 一直登记的"门 2 待定"；执行口径见修订 Plan A §0.1 与 §3 Task 4 Step 1。
+改动范围与原因：**未动一行运行时代码**（可恢复删除的实现与验收完成前不得物理清场）。① 稳定身份设计按已裁定口径改写承诺：§2 目标 2（删除必须可恢复）、§3 决策表「删除语义」行（待定 → 已裁定并列出十一项验收面）、§4.2（标题与执行口径三条）、§6 测试计划第 3 条、§7 落地顺序（插入"可恢复删除是先行件"一步）。② 修订 Plan A §0.1 第二行标注为**已选**，勾掉"实施前向作者确认"与"若尚未裁定"两项并写明证据，§3 Task 4 Step 1 标注"§0.1 已裁定、实现验收未完成"。③ 新增独立设计 `docs/superpowers/specs/2026-10-03-recoverable-entry-deletion-design.md`：按 §0.1 的十一项（tombstone、原 ID、附件、关系/事实、认知/披露、档案、世界归属、故事线成员、备份/项目删除、恢复冲突、保留期限）逐项给出落点与判据，并显式写出**只改反向同步清场这一条删除路径**的边界（作者显式删除 / AI 提案落地 / `#restore_commit` / 项目删除一律不变）。
+实测依据（只读勘察 + 临时库实测）：`backend/story_state.py#_open_connection` 每个连接都 `PRAGMA foreign_keys = ON`；删一行 `entities` 会**级联**清掉 `facts`/`relationships`/`story_cognitions`(knower)/`story_entity_profiles`/`story_visibility_grants`(entity_id)/`story_world_rule_profiles` 六张子表；非外键的显式清理在 `backend/story_entity_reference_repository.py#delete_record_references`（4 张表，含 `story_assets` 立绘**行**；磁盘像素文件不删）；世界规则删除由 `backend/story_world_rule_ownership.py#entity_deleted` 顺手删世界归属，而世界仍绑定规则时 `#assert_entity_delete_allowed` 抛 `world_has_rules` 的保护**不因可恢复而放宽**。`list_entities(status=None)` 是全仓通用写法（11 处，含 `backend/context_builder.py` 第 200/565 行两处模型输入）⇒ **不能**用 `status` 软删（会把已删记录送进模型输入与检索）；又因为所有 `create_*` 都自铸新 id，复活必须是**显式按原 id INSERT**，仓库里已有的同形先例是 `backend/story_commit_repository.py#restore_commit`；从属行必须在记录之后重建（`backend/story_state.py#_resolve_scope_reference` 会校验目标记录存在）。
+验证命令 / 环境 / 结果 / 证据：RED（先写判据、未实现）`.venv\Scripts\python.exe -m pytest -q tests/test_story_entry_recovery.py` → **2 failed**，两条都是行为红：① 带 marker 的块剪下保存时 `deleted["entities"] == 1`（**物理删除**，粘回拿不回原 ID）；② 手写条目剪下后仍是活表里的幽灵（`ids_by_name` 里还有「甲」）。`scripts/docs_anchor_check.py` 对三份改动文档 → **exit 0（30 锚点全部 OK、无从判断 0）**。**顺带量到一处既有红**：`.venv\Scripts\python.exe -m pytest -q tests/test_story_navigation.py::test_every_project_scoped_table_is_backed_up_or_registers_a_reason tests/test_story_navigation.py::test_a_lazily_created_project_table_cannot_stay_off_the_backup_inventory` → **2 failed**，未登记集合 `['project_relation_types', 'story_entity_profiles', 'story_world_rule_owners', 'story_world_rule_profiles']`；其中前三张是 HEAD 上就有的表 ⇒ **`DEV-20261003-021` 把这两条失败全部归因给"并行会话新增 `story_world_rule_profiles`"是不完整的**，本条予以更正：这两条备份守卫在本轮改动之前就是红的。
+未做 / 风险 / 阻塞：可恢复删除的**实现与验收未完成**，故 Plan A Task 4 Step 2-4 未勾、`remove_stale_record`/`delete_entity` 的调用点保持现状；判据替换（按"本轮是否被认领"）与动作替换（落 tombstone）必须**同一次提交**完成，不允许出现"按认领判 + 仍然物理删"的中间态。快照矩阵的反腐烂守卫（用"每个项目作用域表都有一行"的夹具**量出**删除时少行的表集合）尚未落地，是矩阵腐化的唯一风险点。既有红的两条备份守卫**不在本任务范围**：本任务只登记自己的新表，不替并行会话改他们的三张表。
+退出条件逐项结论：门 2 已裁定并落到三处文档（设计 spec 承诺、Plan A 执行口径、独立设计）；实现与验收未完成，A 的完整交付与 Plan B 均不因此条而完成。
+提交或未提交状态：随 `1e937d4` 提交（`docs/DEVELOPMENT.md` 在本条之前**没有**其它会话的未提交改动：`DEV-20261003-019` 已随 `d874138` 入库。提交前仍按行级分离流程核对过，实际是"HEAD + 本条块"的无损拼装，未带上任何非本条内容）。
+下一步：新增 `story_entry_tombstones` 表与 `backend/story_entry_tombstones.py`（`tombstone_record` / `revive_tombstoned_entries` / `revive_tombstone` / `purge_expired_tombstones` / `list_tombstones`）→ 让 `tests/test_story_entry_recovery.py` 由红转绿 → 快照矩阵守卫 → 保留期限与六条恢复冲突。
+
 ## 记录与归档规则
 
 1. 开工先读本文，再读专项计划和所需证据。计划规定目标、步骤、依赖和验收条件；本文记录实际发生的事。计划索引不复制测试数字或交付流水账。

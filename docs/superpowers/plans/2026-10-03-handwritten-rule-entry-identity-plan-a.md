@@ -21,10 +21,11 @@ A 与 [Plan B](2026-10-03-handwritten-rule-entry-identity-plan-b.md) 是两个�
 | 作者可选择的语义 | 实施边界与验收 |
 | --- | --- |
 | 保持立即删除，稳定搬移限于同一次保存 | 不新增 schema；完整段落含 marker 的一次保存内搬移必须保留 ID。剪下保存后再粘回按删除后新增/未知 marker 处理，必须提示原关联无法自动恢复 |
-| 保留跨保存剪切恢复 | 先另行确认可恢复删除设计，覆盖 tombstone、原 ID、附件、关系/事实、认知/披露、档案、世界归属、故事线成员、备份/项目删除、恢复冲突与保留期限；未完成该设计与验收前不得物理清场 |
+| 保留跨保存剪切恢复（**2026-10-03 作者已选此项**） | 先另行确认可恢复删除设计，覆盖 tombstone、原 ID、附件、关系/事实、认知/披露、档案、世界归属、故事线成员、备份/项目删除、恢复冲突与保留期限；未完成该设计与验收前不得物理清场 |
 
-- [ ] 实施前向作者确认以上一项，并将原设计 §2、§4.2、§6 的承诺同步修订。记录到 `docs/DEVELOPMENT.md`，不能由实施者把技术建议当作作者决定。
-- [ ] 若尚未裁定，可完成分配器与非破坏性接入的红绿验证；清场任务、删除验收和 A 的完整交付保持未完成。
+- [x] 实施前向作者确认以上一项，并将原设计 §2、§4.2、§6 的承诺同步修订。记录到 `docs/DEVELOPMENT.md`，不能由实施者把技术建议当作作者决定。 —— 2026-10-03 作者裁定"**保留跨保存"剪下再粘回"的恢复能力**"；原设计 §2 第 2 条目标、§3 决策表、§4.2（含标题）、§6 测试计划第 3 条、§7 落地顺序已同步改写成已裁定口径，并新增 [可恢复删除设计](../specs/2026-10-03-recoverable-entry-deletion-design.md)；DEV 记录 `DEV-20261003-022`。
+- [x] 若尚未裁定，可完成分配器与非破坏性接入的红绿验证；清场任务、删除验收和 A 的完整交付保持未完成。 —— 已裁定，本项不再适用；分配器与两趟接入的红绿验证在 Task 2/3 已完成，**删除验收按已选语义改为可恢复删除验收**（Task 4 Step 1 的第二句）。
+- [x] **Task 4 Step 1 第二句：跨保存恢复已选定，先完成独立恢复设计与实现验收。** —— 设计见 [可恢复删除设计](../specs/2026-10-03-recoverable-entry-deletion-design.md)；**实现验收未完成前，本计划不得直接调用物理删除来代替**（`remove_stale_record` / `delete_entity` 的调用点保持现状，只产出候选）。
 - [ ] 不通过 debounce、进程内缓存或“等几秒”冒充可恢复删除。重启和显式 Ctrl+S 同样受此语义约束。
 
 ### 0.2 歧义冻结口径
@@ -215,7 +216,7 @@ def test_rename_plus_insert_has_no_executable_create_or_delete():
 
 **Interfaces:** 处理器新增 assigned-record 哨兵参数和 AppliedRuleEntry 成功返回；协调器消费 §1.3 的执行集合，产出真实 `applied_entries`。保留原有业务字段、profile、owner 同步。
 
-- [ ] **Step 1: 写现有路径的行为红测。** 顶端插入/一次保存内搬移的 ID、立绘、认知/pov 引用都跟原 ID；改名不分叉；第二次同步无 created/updated/deleted。
+- [x] **Step 1: 写现有路径的行为红测。** 顶端插入/一次保存内搬移的 ID、立绘、认知/pov 引用都跟原 ID；改名不分叉；第二次同步无 created/updated/deleted。 —— 2026-10-03 落地：`tests/test_story_rule_identity_sync.py` 7 条 + `tests/story_identity_fixtures.py`；红测 6 failed / 1 passed，红的都是行为（立绘跟错人、id 全旋、歧义态仍写库）。
 
 安全阀集成测试必须比只检查 name→id 更强：
 
@@ -243,10 +244,10 @@ def test_ambiguous_module_performs_no_persistent_write(identity_vault, monkeypat
 
 `identity_vault` 在 `tests/story_identity_fixtures.py` 用 `tmp_path` 创建；测试模块显式 import `sync_story_rule_documents`。夹具仅打开临时 vault。
 
-- [ ] **Step 2: 跑 RED。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_identity_sync.py -k 'entity or world or ambiguous'`；记录现有错位或错误写入失败。
-- [ ] **Step 3: 按 §1.3 接入。** 模块预检放在任何 mutation 前；assigned record 不重新按名字查表。已创建、已更新、未变化三种成功都记录真实 ID，失败不记录。移除按 `(kind,name)` 无条件跳过第二块的旧逻辑，改为由分配决定。
-- [ ] **Step 4: 跑聚焦 GREEN 与兼容回归。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_identity_sync.py tests/test_project_entry.py tests/test_story_knowledge.py tests/test_story_knowledge_cas.py tests/test_story_rule_sync_projection.py`。marked metadata 被替换的身份用例也必须通过。
-- [ ] **Step 5: 更新开发档案，审查/交付本阶段。** 不标记清场或整体任务已完成。
+- [x] **Step 2: 跑 RED。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_identity_sync.py -k 'entity or world or ambiguous'`；记录现有错位或错误写入失败。 —— 2026-10-03：`6 failed, 1 passed`；两条起初是**夹具用法错**（`update_entity` 缺 revision 令牌、pov 许可不能点名实体），已改成真行为红再进入 Step 3。
+- [x] **Step 3: 按 §1.3 接入。** 模块预检放在任何 mutation 前；assigned record 不重新按名字查表。已创建、已更新、未变化三种成功都记录真实 ID，失败不记录。移除按 `(kind,name)` 无条件跳过第二块的旧逻辑，改为由分配决定。 —— 2026-10-03 落地（`backend/story_record_markdown.py`，**未提交**：与并行会话的 world_rule_profile 改动同 hunk 交错）。
+- [x] **Step 4: 跑聚焦 GREEN 与兼容回归。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_identity_sync.py tests/test_project_entry.py tests/test_story_knowledge.py tests/test_story_knowledge_cas.py tests/test_story_rule_sync_projection.py`。marked metadata 被替换的身份用例也必须通过。 —— 2026-10-03：`74 passed`（GOLDEN 逐字不变；见 DEV-20261003-018 记录的三处回归与修法）。
+- [ ] **Step 5: 更新开发档案，审查/交付本阶段。** 不标记清场或整体任务已完成。 —— 开发档案已更新（`DEV-20261003-018`）；**阶段交付只完成到可整文件归因的部分**：接线与两个新测试仍在工作树，等并行会话入库或作者裁定分离方式后再提交。
 
 ### Task 3: 关系、事实、故事线接入与依赖阻塞
 
@@ -266,7 +267,7 @@ def test_ambiguous_module_performs_no_persistent_write(identity_vault, monkeypat
 
 **Interfaces:** 清场候选索引 + 执行后模块错误；只在来源可靠、模块无 skipped/errors、无歧义和所选删除语义允许时执行。`needs_decision`/warnings 产出有界公开投影。
 
-- [ ] **Step 1: 先核实 §0.1 已裁定。** 跨保存恢复若被选择，先完成独立恢复设计与实现验收；本计划不得直接调用物理删除来代替。
+- [ ] **Step 1: 先核实 §0.1 已裁定。** 跨保存恢复若被选择，先完成独立恢复设计与实现验收；本计划不得直接调用物理删除来代替。 —— 2026-10-03：§0.1 **已裁定**（作者选"保留跨保存剪切恢复"），承诺已同步修订；恢复设计见 [可恢复删除设计](../specs/2026-10-03-recoverable-entry-deletion-design.md)，**实现验收未完成**，故本 Step 未勾完；在验收通过前 `remove_stale_record` / `delete_entity` 保持现状。
 - [ ] **Step 2: 写清场 RED。** 纯删除只清正确 ID；写入期间 CAS/字段错误后不清任何 stale；重名幽灵保留并 warning；metadata 来源不全保留；关系/事实/故事线各一条真实删除用例。缺失文件、空正文、无合法规则 section 不清场；显式存在的规则 section 删除最后一条后，按 §0.1 已选删除语义处理，不能将它与空文件混为一谈。删除世界规则/绑定世界时既有保护仍有效，失败不能留下部分关联清理。
 - [ ] **Step 3: 写文件副作用 RED。** spy `_write_story_document` / `_remove_story_rule_block`，Agent 读入口不得触发文件清场。若现有路径触发，显式加保存调用方的 cleanup 授权参数，默认关闭；读路径只返回待处理状态，不能用进程内锁代表作者授权。写路径关联文件清理继续逐文件 CAS，不作跨文件原子承诺。
 - [ ] **Step 4: 实现后置门。** 重新检查 `can_reconcile` 与实际应用错误。清场前预检所有受保护实体和关联版本；数据库关联清理在同一事务中，发生冲突回滚。文件 CAS 失败或未知结果独立报告并阻止无证据重试。未知结果不得改成 synced。
