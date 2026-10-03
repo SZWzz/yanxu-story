@@ -15,6 +15,8 @@
  * CRLF 本身是安全的（两种算法都算一个换行），只是插入的行尾要跟着正文走，免得正文里混两种行尾。
  */
 
+import { ChangeSet, Text } from '@codemirror/state';
+
 export interface ServerEdit {
   /** source 正文的 1 基行号。 */
   line: number;
@@ -102,6 +104,229 @@ export function applyChanges(text: string, changes: readonly ChangeSpec[]): stri
     result = `${result.slice(0, change.from)}${change.insert}${result.slice(change.to)}`;
   }
   return result;
+}
+
+/**
+ * 把"相对原正文"的一批 ChangeSpec 变成**一个** CodeMirror `ChangeSet`。
+ *
+ * 只在这里构建一次，是因为每一笔 offset 都相对 `sourceText`；若每插一行就重算后续行号，
+ * 第二笔会落进第一笔的块里（Plan B Task 5 Step 2 明确禁止）。
+ */
+export function serverChangeSet(sourceText: string, changes: readonly ChangeSpec[]): ChangeSet {
+  if (changes.length === 0) return ChangeSet.empty(sourceText.length);
+  return ChangeSet.of([...changes], sourceText.length);
+}
+
+/** CodeMirror 的 `Text` 与本地字符串之间唯一的往返方式：只以 `\n` 断行。 */
+export function textOf(sourceText: string): Text {
+  return Text.of(sourceText.split('\n'));
+}
+
+/**
+ * 本地链是否碰到过这几行（1 基、按原正文数）。
+ *
+ * "目标标题/marker 行没被动过"必须能证明，而不是靠文本相似度猜：一行的范围被本地编辑
+ * 覆盖过，变换就有歧义，调用方必须退回 `conflict`。
+ */
+export function localChainTouchesLines(
+  sourceText: string,
+  local: ChangeSet,
+  lines: readonly number[],
+): boolean {
+  const starts = lineStarts(sourceText);
+  const ranges = lines
+    .map((line) => [starts[line - 1], starts[line] ?? sourceText.length] as const)
+    .filter(([from, to]) => from !== undefined && to !== undefined);
+  let touched = false;
+  local.iterChanges((fromA, toA) => {
+    for (const [from, to] of ranges) {
+      // A pure insertion at the line boundary (fromA === toA === start) does not modify
+      // the line itself, so it does not count as touching it.
+      if (fromA === toA) {
+        if (fromA > (from as number) && fromA < (to as number)) touched = true;
+        continue;
+      }
+      if (fromA < (to as number) && toA > (from as number)) touched = true;
+    }
+  });
+  return touched;
+}
+
+export type MergeOutcome =
+  | { kind: 'merged'; promotedContent: string; draft: string; editorChanges: ChangeSet }
+  | { kind: 'conflict'; problems: EditProblem[] };
+
+/**
+ * Step 4：把服务端那笔最小变更变换到作者当前草稿上（Plan B Task 5 Step 4）。
+ *
+ * 只有在下面每一条都能证明时才返回 `merged`：
+ * - 本地链存在（程序化整篇替换后它是 `null` ⇒ 没有映射，不许猜）；
+ * - `local` 确实把发送快照变成当前草稿（before/after 自检）；
+ * - 服务端 ChangeSet 确实把发送快照变成回执说的 promoted 正文；
+ * - 两个方向变换的结果一致（`server.map(local)` 与 `local.map(server)`）；
+ * - 服务端要碰的目标行没有被本地链改过。
+ *
+ * 任何一条不成立都返回 `conflict`：**绝不静默丢掉插入**。
+ */
+export function mergeMappedEdits(input: {
+  /** 发送给服务端的那一份正文（回执的 source）。 */
+  sentText: string;
+  /** 由 `planServerEdits` 得到、且必须是 apply 的计划。 */
+  plan: Extract<EditPlan, { kind: 'apply' }>;
+  /** 发送快照 → 当前草稿；null 表示本地链不可验证。 */
+  local: ChangeSet | null;
+  /** 编辑器此刻真正的正文。 */
+  currentDraft: string;
+  /** 服务端这几笔要落到的原正文行（1 基），用来做目标行守卫。 */
+  targetLines: readonly number[];
+}): MergeOutcome {
+  const { sentText, plan, local, currentDraft } = input;
+  if (local === null) {
+    return {
+      kind: 'conflict',
+      problems: [{ code: 'local_chain_unverified', detail: 'no verifiable local edit chain for this snapshot' }],
+    };
+  }
+
+  const source = textOf(sentText);
+  const server = serverChangeSet(sentText, plan.changes);
+  const promoted = server.apply(source);
+  if (promoted.toString() !== plan.text) {
+    return {
+      kind: 'conflict',
+      problems: [{ code: 'server_plan_mismatch', detail: 'the plan does not reproduce its own text' }],
+    };
+  }
+
+  const current = local.apply(source);
+  if (current.toString() !== currentDraft) {
+    return {
+      kind: 'conflict',
+      problems: [
+        { code: 'local_chain_mismatch', detail: 'the local change chain does not reproduce this draft' },
+      ],
+    };
+  }
+
+  if (input.targetLines.some((line) => line < 1 || line > lineStarts(sentText).length)) {
+    return {
+      kind: 'conflict',
+      problems: [{ code: 'invalid_line', detail: 'a target line is outside the sent snapshot' }],
+    };
+  }
+  if (localChainTouchesLines(sentText, local, input.targetLines)) {
+    return {
+      kind: 'conflict',
+      problems: [
+        {
+          code: 'target_line_changed',
+          detail: 'the author edited a line the promotion has to place a marker on',
+        },
+      ],
+    };
+  }
+
+  const editorChanges = server.map(local);
+  const merged = editorChanges.apply(current);
+  const alternate = local.map(server, true).apply(promoted);
+  if (!merged.eq(alternate)) {
+    return {
+      kind: 'conflict',
+      problems: [{ code: 'change_mapping_mismatch', detail: 'the two mapping orders disagree' }],
+    };
+  }
+
+  return {
+    kind: 'merged',
+    promotedContent: plan.text,
+    draft: merged.toString(),
+    editorChanges,
+  };
+}
+
+/** 每份回执里所有编辑的目标行（1 基、按原正文数），用于目标行守卫。 */
+export function targetLinesOf(edits: readonly ServerEdit[]): number[] {
+  return [...new Set(edits.map((edit) => edit.line))].sort((left, right) => left - right);
+}
+
+export type PromotionSettlement =
+  | {
+      kind: 'settled';
+      promotionId: string;
+      /** 服务端已保存的 promotedSent：下一次保存的基准，不是最新草稿。 */
+      promotedContent: string;
+      /** 结算后缓冲区应当持有的正文。 */
+      draft: string;
+      /** promotion 之后的最终指纹。 */
+      fingerprint: string;
+      /** 发送快照 → promoted 的最小变更，交给编辑器；没有本地编辑时为 null。 */
+      editorChanges: ChangeSet | null;
+      /** 结算后草稿是否仍然领先于服务端已保存的那一版。 */
+      dirty: boolean;
+    }
+  | { kind: 'noop'; promotionId: string; reason: 'duplicate' | 'empty' }
+  | { kind: 'hold'; promotionId: string; problems: EditProblem[] };
+
+/**
+ * Step 4/5 的结算决策（纯逻辑）：这份回执落到"发送快照 = sentContent、缓冲区 = currentDraft"
+ * 的这份文稿上，应该发生什么。它只做决定，不碰 store —— 原子写入是调用方的一次 `set`。
+ */
+export function planPromotionSettlement(input: {
+  receipt: PromotionReceipt;
+  sentContent: string;
+  currentDraft: string;
+  /** 发送快照 → currentDraft；null 表示本地链不可验证。 */
+  localChanges: ChangeSet | null;
+  expectedSourceFingerprint?: string;
+  appliedPromotionIds?: readonly string[];
+  budgetBytes?: number;
+}): PromotionSettlement {
+  const plan = planServerEdits(input.receipt, input.sentContent, {
+    expectedSourceFingerprint: input.expectedSourceFingerprint,
+    appliedPromotionIds: input.appliedPromotionIds,
+    budgetBytes: input.budgetBytes,
+  });
+  const promotionId = input.receipt.promotionId;
+
+  if (plan.kind === 'duplicate') return { kind: 'noop', promotionId, reason: 'duplicate' };
+  if (plan.kind === 'rejected') return { kind: 'hold', promotionId, problems: plan.problems };
+
+  if (plan.kind === 'empty') {
+    // Nothing was inserted: the file is exactly what the author saved, so the promoted
+    // base is the sent text itself.
+    return { kind: 'noop', promotionId, reason: 'empty' };
+  }
+
+  if (input.currentDraft === input.sentContent) {
+    return {
+      kind: 'settled',
+      promotionId,
+      promotedContent: plan.text,
+      draft: plan.text,
+      fingerprint: input.receipt.fingerprint,
+      editorChanges: serverChangeSet(input.sentContent, plan.changes),
+      dirty: false,
+    };
+  }
+
+  const merged = mergeMappedEdits({
+    sentText: input.sentContent,
+    plan,
+    local: input.localChanges,
+    currentDraft: input.currentDraft,
+    targetLines: targetLinesOf(input.receipt.edits),
+  });
+  if (merged.kind === 'conflict') return { kind: 'hold', promotionId, problems: merged.problems };
+
+  return {
+    kind: 'settled',
+    promotionId,
+    promotedContent: merged.promotedContent,
+    draft: merged.draft,
+    fingerprint: input.receipt.fingerprint,
+    editorChanges: merged.editorChanges,
+    dirty: merged.draft !== merged.promotedContent,
+  };
 }
 
 export function planServerEdits(

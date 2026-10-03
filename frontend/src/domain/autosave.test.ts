@@ -9,7 +9,27 @@ import {
   planWriteResult,
   type PendingWrite,
   type SaveMachineState,
+  type WriteOutcome,
 } from './autosave';
+
+/**
+ * A successful plain-document save: no story receipt, so the promoted fingerprint and the
+ * author's own fingerprint are the same one and there is nothing to merge.
+ */
+function okOutcome(
+  fingerprint: string,
+  overrides: Partial<Extract<WriteOutcome, { kind: 'ok' }>> = {},
+): WriteOutcome {
+  return {
+    kind: 'ok',
+    fingerprint,
+    authorFingerprint: fingerprint,
+    replayed: false,
+    storySync: null,
+    receiptPhase: 'none',
+    ...overrides,
+  };
+}
 
 function pending(overrides: Partial<PendingWrite> = {}): PendingWrite {
   return {
@@ -83,7 +103,7 @@ describe('autosave result handling', () => {
     const result = planWriteResult(state, {
       draft: '第二版',
       baseFingerprint: 'fp_1',
-      outcome: { kind: 'ok', fingerprint: 'fp_2', replayed: false },
+      outcome: okOutcome('fp_2'),
     });
     expect(result.markSaved).toEqual({ fingerprint: 'fp_2', content: '第二版' });
     expect(result.next.inFlight).toBeNull();
@@ -97,7 +117,7 @@ describe('autosave result handling', () => {
       {
         draft: '第三版又改了一下',
         baseFingerprint: 'fp_2',
-        outcome: { kind: 'ok', fingerprint: 'fp_2', replayed: false },
+        outcome: okOutcome('fp_2'),
       },
     );
     expect(result.markSaved).toBeNull();
@@ -113,7 +133,7 @@ describe('autosave result handling', () => {
     const result = planWriteResult(running(), {
       draft: '第二版',
       baseFingerprint: 'fp_1',
-      outcome: { kind: 'ok', fingerprint: 'fp_9', replayed: true },
+      outcome: okOutcome('fp_9', { replayed: true }),
     });
     expect(result.markSaved).toEqual({ fingerprint: 'fp_9', content: '第二版' });
     expect(result.note).toBe('replayed');

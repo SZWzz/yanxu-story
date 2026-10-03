@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { ChangeSet, Text } from '@codemirror/state';
 
-import { planServerEdits, type PromotionReceipt } from './markerInsertions';
+import { planPromotionSettlement, planServerEdits, serverChangeSet, type PromotionReceipt } from './markerInsertions';
 
 /**
  * Plan B Task 5 的纯逻辑：回执校验、行号→ChangeSet、行契约与去重。
@@ -172,5 +173,252 @@ describe('planServerEdits', () => {
     expect(plan.kind).toBe('rejected');
     if (plan.kind !== 'rejected') return;
     expect(plan.problems[0].code).toBe('malformed_receipt');
+  });
+});
+
+/** Python `str.splitlines()` 的最小复刻，只用来证明行号契约两侧对得上。 */
+function pythonSplitlines(text: string): string[] {
+  if (text === '') return [];
+  const parts = text.split(/\r\n|[\n\r\v\f\u001c\u001d\u001e\u0085\u2028\u2029]/);
+  // A trailing break does not produce a final empty line in python; a blank line does.
+  if (parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
+
+/** The same content lines as LF-only scanning sees (a trailing break adds no line). */
+function lfLines(text: string): string[] {
+  const parts = text.split('\n');
+  if (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
+
+/*
+ * Step 2：从原正文算出**一次构建**的 CodeMirror ChangeSet。
+ *
+ * 这里最容易错的不是"能不能算出 offset"，而是**相对谁**算：插入完第一笔之后行号就变了，
+ * 若从变动后的正文重新读行号，第二笔就会插进上一笔的块里。所以下面既断言"相对原正文"，
+ * 也断言"变了之后确实会错"，并顺手钉住 Python splitlines 与只认 LF 的那条契约。
+ */
+describe('serverChangeSet (Plan B Task 5 Step 2)', () => {
+  it('builds one CodeMirror ChangeSet that reproduces the plan exactly', () => {
+    const plan = planServerEdits(receipt([EDIT_A, EDIT_B]), SOURCE, {
+      expectedSourceFingerprint: 'fp-source',
+    });
+    if (plan.kind !== 'apply') throw new Error(`expected apply, got ${plan.kind}`);
+
+    const changes = serverChangeSet(SOURCE, plan.changes);
+    const source = Text.of(SOURCE.split('\n'));
+
+    expect(changes.length).toBe(source.length);
+    expect(changes.apply(source).toString()).toBe(plan.text);
+    // Two insertions, one ChangeSet: applying it must not be a per-edit loop over the
+    // mutated text (that is exactly what re-derived line numbers look like).
+    expect(changes.empty).toBe(false);
+  });
+
+  it('computes every offset against the original text, never against the text it just edited', () => {
+    const plan = planServerEdits(receipt([EDIT_A, EDIT_B]), SOURCE, {
+      expectedSourceFingerprint: 'fp-source',
+    });
+    if (plan.kind !== 'apply') throw new Error(`expected apply, got ${plan.kind}`);
+
+    const second = plan.changes[1];
+    expect(second.from).toBe(SOURCE.indexOf('### 乙'));
+    // The offset points at 乙 *in the original*. Re-deriving it from the already-edited
+    // text would give `SOURCE.indexOf('### 乙') + EDIT_A.text.length` — 31 characters too
+    // far right, i.e. the second marker would land inside 甲's block.
+    expect(SOURCE.slice(second.from, second.from + '### 乙'.length)).toBe('### 乙');
+    expect(plan.text.indexOf('### 乙')).not.toBe(second.from);
+    expect(plan.text.indexOf('### 乙')).toBe(second.from + EDIT_A.text.length + EDIT_B.text.length);
+    expect(
+      plan.text.slice(second.from + EDIT_A.text.length, second.from + EDIT_A.text.length + EDIT_B.text.length),
+    ).toBe(EDIT_B.text);
+  });
+
+  it('agrees with python splitlines on the same snapshot, and refuses where it cannot', () => {
+    for (const text of [SOURCE, SOURCE.replace(/\n/g, '\r\n')]) {
+      // Same number of content lines on both sides: the 1-based line numbers the server
+      // sent therefore name the same lines the editor can find.
+      expect(pythonSplitlines(text).length).toBe(lfLines(text).length);
+      expect(planServerEdits(receipt([EDIT_A]), text, { expectedSourceFingerprint: 'fp-source' }).kind).toBe(
+        'apply',
+      );
+    }
+
+    // U+2028 is a line break in python and a plain character to LF scanning: the two
+    // sides would number every following line differently, so no plan may be produced.
+    const lone = SOURCE.replace('### 甲', '\u2028### 甲');
+    expect(pythonSplitlines(lone).length).not.toBe(lfLines(lone).length);
+    expect(planServerEdits(receipt([EDIT_A]), lone, { expectedSourceFingerprint: 'fp-source' }).kind).toBe(
+      'rejected',
+    );
+  });
+
+  it('treats an empty ChangeSpec list as no change at all', () => {
+    expect(serverChangeSet(SOURCE, []).apply(Text.of(SOURCE.split('\n'))).toString()).toBe(SOURCE);
+    expect(serverChangeSet('', [])).toEqual(ChangeSet.empty(0));
+  });
+});
+
+/*
+ * Step 4：变换并自检（Plan B Task 5 Step 4）。
+ *
+ * "能映射"必须是**证明出来的**，不是算出来的：本地链要能把发送快照变成当前草稿，服务端
+ * ChangeSet 要能变成回执说的 promoted 正文，两个方向的映射要一致，而且服务端的**目标行**
+ * 不能被本地链改过。少任何一条就返回 `conflict` —— 绝不静默丢掉插入。
+ */
+describe('planPromotionSettlement (Plan B Task 5 Step 4)', () => {
+  const DOC = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n\n### 乙\n- 类型：character\n';
+  const MARKER_A = '<!-- storyide:entity:ent_a -->\n';
+  const MARKER_B = '<!-- storyide:entity:ent_b -->\n';
+  const LINE_A = 5;
+  const LINE_B = 8;
+
+  function receiptFor(edits: PromotionReceipt['edits'], overrides: Partial<PromotionReceipt> = {}) {
+    return receipt(edits, { sourceFingerprint: 'fp-sent', fingerprint: 'fp-promoted', ...overrides });
+  }
+
+  /** One local transaction over `before`, as the editor would report it. */
+  function localEdit(before: string, from: number, to: number, insert: string) {
+    const changes = ChangeSet.of({ from, to, insert }, before.length);
+    return { changes, after: changes.apply(Text.of(before.split('\n'))).toString() };
+  }
+
+  function settle(input: {
+    sent?: string;
+    draft: string;
+    local: ChangeSet | null;
+    receipt?: PromotionReceipt;
+    appliedPromotionIds?: string[];
+  }) {
+    return planPromotionSettlement({
+      receipt: input.receipt ?? receiptFor([
+        { line: LINE_A, text: MARKER_A },
+        { line: LINE_B, text: MARKER_B },
+      ]),
+      sentContent: input.sent ?? DOC,
+      currentDraft: input.draft,
+      localChanges: input.local,
+      expectedSourceFingerprint: 'fp-sent',
+      appliedPromotionIds: input.appliedPromotionIds,
+    });
+  }
+
+  it('settles the buffer straight onto the promoted text when nothing was typed meanwhile', () => {
+    const outcome = settle({ draft: DOC, local: ChangeSet.empty(DOC.length) });
+
+    if (outcome.kind !== 'settled') throw new Error(`expected settled, got ${outcome.kind}`);
+    // baseContent must be the text the server actually saved, never "the newest draft".
+    expect(outcome.promotedContent).toBe(DOC.replace('### 甲', `${MARKER_A}### 甲`).replace('### 乙', `${MARKER_B}### 乙`));
+    expect(outcome.draft).toBe(outcome.promotedContent);
+    expect(outcome.fingerprint).toBe('fp-promoted');
+    expect(outcome.dirty).toBe(false);
+    expect(outcome.editorChanges).not.toBeNull();
+  });
+
+  it('merges the markers into a draft the author kept typing into, and keeps it dirty', () => {
+    const typed = localEdit(DOC, DOC.length, DOC.length, '尾注\n');
+    const outcome = settle({ draft: typed.after, local: typed.changes });
+
+    if (outcome.kind !== 'settled') throw new Error(`expected settled, got ${outcome.kind}`);
+    expect(outcome.promotedContent).not.toContain('尾注');
+    expect(outcome.draft).toContain(MARKER_A);
+    expect(outcome.draft).toContain(MARKER_B);
+    expect(outcome.draft.endsWith('尾注\n')).toBe(true);
+    // The merged draft is ahead of what the server saved, so it must stay dirty.
+    expect(outcome.dirty).toBe(true);
+  });
+
+  it('refuses to place a marker on a line the author rewrote, instead of dropping the insertion', () => {
+    const heading = DOC.indexOf('### 甲');
+    const renamed = localEdit(DOC, heading, heading + '### 甲'.length, '### 甲改');
+    const outcome = settle({ draft: renamed.after, local: renamed.changes });
+
+    expect(outcome.kind).toBe('hold');
+    if (outcome.kind !== 'hold') return;
+    expect(outcome.problems.map((problem) => problem.code)).toContain('target_line_changed');
+    // Nothing was applied and the author's rewrite is still there.
+    expect(outcome.promotionId).toBe('story-marker:abc');
+  });
+
+  it('holds when there is no provable local chain at all', () => {
+    const outcome = settle({ draft: '完全不同的正文', local: null });
+
+    expect(outcome.kind).toBe('hold');
+    if (outcome.kind !== 'hold') return;
+    expect(outcome.problems.map((problem) => problem.code)).toContain('local_chain_unverified');
+  });
+
+  it('holds when the local chain does not actually reproduce the current draft', () => {
+    const typed = localEdit(DOC, DOC.length, DOC.length, '尾注\n');
+    // The chain says "尾注"; the buffer says something else.
+    const outcome = settle({ draft: '它不匹配', local: typed.changes });
+
+    expect(outcome.kind).toBe('hold');
+    if (outcome.kind !== 'hold') return;
+    expect(outcome.problems.map((problem) => problem.code)).toContain('local_chain_mismatch');
+  });
+
+  it('holds on a source fingerprint that is not this snapshot', () => {
+    const outcome = planPromotionSettlement({
+      receipt: receiptFor([{ line: LINE_A, text: MARKER_A }]),
+      sentContent: DOC,
+      currentDraft: DOC,
+      localChanges: ChangeSet.empty(DOC.length),
+      expectedSourceFingerprint: 'fp-other',
+    });
+
+    expect(outcome.kind).toBe('hold');
+    if (outcome.kind !== 'hold') return;
+    expect(outcome.problems.map((problem) => problem.code)).toContain('source_mismatch');
+  });
+
+  it('is a no-op for a promotion it has already applied', () => {
+    const outcome = settle({
+      draft: DOC,
+      local: ChangeSet.empty(DOC.length),
+      appliedPromotionIds: ['story-marker:abc'],
+    });
+
+    expect(outcome).toEqual({ kind: 'noop', promotionId: 'story-marker:abc', reason: 'duplicate' });
+  });
+
+  it('is a no-op when the receipt has no edits to apply', () => {
+    const outcome = settle({ draft: DOC, local: ChangeSet.empty(DOC.length), receipt: receiptFor([]) });
+
+    expect(outcome).toEqual({ kind: 'noop', promotionId: 'story-marker:abc', reason: 'empty' });
+  });
+
+  it('holds rather than replacing a borrowed marker the author has since deleted', () => {
+    // The plan replaces an existing marker line. `removeText` is checked against the
+    // *sent* snapshot (that is the text the server computed the plan from, so it does
+    // match there) — the author's deletion is caught by the target-line guard, which is
+    // the check that stops a marker landing on a line that no longer says what the plan
+    // assumed. Either way the answer is `hold`, never a silently dropped insertion.
+    const withMarker = DOC.replace('### 甲', `<!-- storyide:entity:ent_borrowed -->\n### 甲`);
+    const deleted = localEdit(
+      withMarker,
+      withMarker.indexOf('<!-- storyide:entity:ent_borrowed -->'),
+      withMarker.indexOf('### 甲'),
+      '',
+    );
+    const outcome = planPromotionSettlement({
+      receipt: receiptFor([
+        {
+          line: LINE_A,
+          removeText: '<!-- storyide:entity:ent_borrowed -->',
+          text: MARKER_A,
+        },
+      ]),
+      sentContent: withMarker,
+      currentDraft: deleted.after,
+      localChanges: deleted.changes,
+      expectedSourceFingerprint: 'fp-sent',
+    });
+
+    expect(outcome.kind).toBe('hold');
+    if (outcome.kind !== 'hold') return;
+    expect(outcome.problems.map((problem) => problem.code)).toContain('target_line_changed');
+    expect(deleted.after).not.toContain('ent_borrowed');
   });
 });

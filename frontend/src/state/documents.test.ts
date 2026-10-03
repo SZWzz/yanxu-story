@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { selectionContext, useDocumentsStore } from '../state/documents';
+import { ChangeSet } from '@codemirror/state';
+
+import { textOf } from '../domain/markerInsertions';
+import { selectionContext, useDocumentsStore, type DocumentEdit } from '../state/documents';
 
 beforeEach(() => {
   useDocumentsStore.getState().reset();
@@ -346,5 +349,244 @@ describe('version rebase after our own write', () => {
   it('refuses to invent a rebase for a document that is not open', () => {
     useDocumentsStore.getState().rebaseVersion('ghost', 'f_x');
     expect(useDocumentsStore.getState().openDocuments).toEqual([]);
+  });
+});
+
+/**
+ * Plan B Task 5 Step 3：**可靠的本地编辑链**。
+ *
+ * 保存回执要合并回"作者已经继续写过的"缓冲区，唯一的依据是编辑器真实报告的
+ * CodeMirror transaction（`update.changes` + before/after 文本）。这条链必须能证明
+ * "发送快照 → 当前草稿"，否则合并就只能靠文本相似度猜 —— 而猜错会丢掉 marker 插入
+ * 或覆盖作者刚写的一段。所以这里钉两件事：
+ * 1. 有真实事务时链要能复合，且 `apply(sent) === draft`；
+ * 2. 没有真实事务（程序化整篇替换、before 对不上、被别的调用方直接塞进一段文本）时，
+ *    链必须变成 `null`，明确"不可自动合并"。
+ */
+describe('local edit chain', () => {
+  const BASE = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n';
+
+  function openBase() {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1',
+      path: '人物.md',
+      content: BASE,
+      fingerprint: 'f1',
+    });
+  }
+
+  /** One real editor transaction: the ChangeSet plus the text on both sides of it. */
+  function editAt(before: string, from: number, to: number, insert: string): DocumentEdit {
+    const changes = ChangeSet.of({ from, to, insert }, before.length);
+    return {
+      changes,
+      beforeText: before,
+      afterText: changes.apply(textOf(before)).toString(),
+      programmatic: false,
+    };
+  }
+
+  it('composes real editor transactions into one chain from the sent snapshot', () => {
+    openBase();
+    const heading = BASE.indexOf('### 甲');
+    const first = editAt(BASE, heading, heading, '序\n');
+    useDocumentsStore.getState().updateDraft('d1', first.afterText, first);
+    const second = editAt(first.afterText, first.afterText.length, first.afterText.length, '\n尾注\n');
+    useDocumentsStore.getState().updateDraft('d1', second.afterText, second);
+
+    const draft = mustDraft('d1');
+    expect(draft.localChanges).not.toBeNull();
+    // The chain is the *only* thing the merge may trust, so it has to reproduce the
+    // buffer exactly — not approximately.
+    expect(draft.localChanges!.apply(textOf(BASE)).toString()).toBe(draft.draft);
+    expect(draft.draft).toBe(second.afterText);
+  });
+
+  it('marks a programmatic whole-document replacement as not auto-mergeable', () => {
+    openBase();
+    const heading = BASE.indexOf('### 甲');
+    const edit = editAt(BASE, heading, heading, '序\n');
+    useDocumentsStore.getState().updateDraft('d1', edit.afterText, edit);
+    expect(mustDraft('d1').localChanges).not.toBeNull();
+
+    const replacement = editAt(edit.afterText, 0, edit.afterText.length, '完全不同的正文');
+    useDocumentsStore
+      .getState()
+      .updateDraft('d1', replacement.afterText, { ...replacement, programmatic: true });
+
+    expect(mustDraft('d1').draft).toBe('完全不同的正文');
+    expect(mustDraft('d1').localChanges).toBeNull();
+  });
+
+  it('drops the chain when the reported before-text is not what the store holds', () => {
+    openBase();
+    useDocumentsStore.getState().updateDraft('d1', '别的正文');
+    // A transaction that claims to start from the *original* text, arriving after the
+    // buffer already moved on: the mapping it implies is not one we can prove.
+    const stale = editAt(BASE, 0, 0, 'X');
+    useDocumentsStore.getState().updateDraft('d1', '别的正文X', stale);
+
+    expect(mustDraft('d1').localChanges).toBeNull();
+  });
+
+  it('records the sent snapshot generation and rebases the chain on it', () => {
+    openBase();
+    const first = editAt(BASE, BASE.indexOf('### 甲'), BASE.indexOf('### 甲'), '序\n');
+    useDocumentsStore.getState().updateDraft('d1', first.afterText, first);
+
+    const captured = useDocumentsStore.getState().captureSentSnapshot('d1', first.afterText);
+
+    expect(captured).not.toBeNull();
+    const sent = mustDraft('d1');
+    expect(sent.sentSnapshot).toEqual({ content: first.afterText, revision: captured!.revision });
+    // Rebased: the chain now runs from what was sent, so applying it changes nothing.
+    expect(sent.localChanges!.apply(textOf(first.afterText)).toString()).toBe(first.afterText);
+
+    const later = editAt(first.afterText, 0, 0, '又\n');
+    useDocumentsStore.getState().updateDraft('d1', later.afterText, later);
+    const after = mustDraft('d1');
+    expect(after.revision).toBeGreaterThan(captured!.revision);
+    expect(after.localChanges!.apply(textOf(first.afterText)).toString()).toBe(later.afterText);
+  });
+
+  it('refuses to capture a snapshot the buffer no longer holds', () => {
+    openBase();
+    expect(useDocumentsStore.getState().captureSentSnapshot('d1', '不是当前正文')).toBeNull();
+    expect(mustDraft('d1').sentSnapshot).toBeNull();
+  });
+});
+
+/**
+ * Plan B Task 5 Step 5：**一次 set** 原子结算。
+ *
+ * 保存回执的结算要同时改五样东西：baseContent、draft、baseFingerprint、给编辑器的
+ * 最小变更请求、以及回执去重状态。分两次 set 就会留下"值已改、请求还没发"的窗口，
+ * 整篇替换的 effect 会抢在最小变更前面执行。所以这里既断言内容，也断言**只通知一次**。
+ */
+describe('atomic promotion settlement', () => {
+  const SENT = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n';
+  const PROMOTED = SENT.replace('### 甲', '<!-- storyide:entity:ent_a -->\n### 甲');
+  const MERGED = `${PROMOTED}\n尾注\n`;
+
+  function openSent() {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1',
+      path: '人物.md',
+      content: SENT,
+      fingerprint: 'fp_sent',
+    });
+    useDocumentsStore.getState().captureSentSnapshot('d1', SENT);
+  }
+
+  const editorChanges = ChangeSet.of(
+    { from: SENT.indexOf('### 甲'), insert: '<!-- storyide:entity:ent_a -->\n' },
+    SENT.length,
+  );
+
+  it('writes base, draft, fingerprint, editor request and dedup state in one notification', () => {
+    openSent();
+    const notifications: string[] = [];
+    const unsubscribe = useDocumentsStore.subscribe((state) => {
+      const document = state.openDocuments.find((item) => item.documentId === 'd1');
+      notifications.push(document?.baseContent ?? 'gone');
+    });
+
+    useDocumentsStore.getState().applySyncSettlement('d1', {
+      sentContent: SENT,
+      promotedContent: PROMOTED,
+      draft: PROMOTED,
+      fingerprint: 'fp_promoted',
+      promotionId: 'story-marker:p1',
+      editorChanges,
+    });
+    unsubscribe();
+
+    // One store write: "set the value, then fire the request" would notify twice and let
+    // the whole-document effect win the race against the minimal change.
+    expect(notifications).toEqual([PROMOTED]);
+
+    const draft = mustDraft('d1');
+    expect(draft.baseContent).toBe(PROMOTED);
+    expect(draft.draft).toBe(PROMOTED);
+    expect(draft.baseFingerprint).toBe('fp_promoted');
+    expect(draft.dirty).toBe(false);
+    expect(useDocumentsStore.getState().appliedPromotionIds.d1).toEqual(['story-marker:p1']);
+
+    const request = useDocumentsStore.getState().editorEditRequests.d1;
+    expect(request?.documentId).toBe('d1');
+    expect(request?.beforeText).toBe(SENT);
+    expect(request?.afterText).toBe(PROMOTED);
+    expect(request?.changes).toBe(editorChanges);
+  });
+
+  it('never promotes the newest draft into the base: baseContent is what the server saved', () => {
+    openSent();
+    const after = ChangeSet.of({ from: SENT.length, insert: '\n尾注\n' }, SENT.length);
+    useDocumentsStore.getState().updateDraft('d1', MERGED, {
+      changes: after,
+      beforeText: SENT,
+      afterText: MERGED,
+      programmatic: false,
+    });
+
+    useDocumentsStore.getState().applySyncSettlement('d1', {
+      sentContent: SENT,
+      promotedContent: PROMOTED,
+      draft: MERGED,
+      fingerprint: 'fp_promoted',
+      promotionId: 'story-marker:p1',
+      editorChanges,
+    });
+
+    const draft = mustDraft('d1');
+    // The author's newer typing is in the buffer, but the *base* is the promoted text the
+    // server actually saved. Anything else would let the next save claim a version that
+    // does not exist yet.
+    expect(draft.draft).toBe(MERGED);
+    expect(draft.baseContent).toBe(PROMOTED);
+    expect(draft.baseFingerprint).toBe('fp_promoted');
+    expect(draft.dirty).toBe(true);
+  });
+
+  it('records a receipt hold without pretending anything was applied or saved', () => {
+    openSent();
+    useDocumentsStore.getState().updateDraft('d1', `${SENT}续写`);
+
+    useDocumentsStore.getState().applySyncHold('d1', {
+      promotionId: 'story-marker:p1',
+      codes: ['cas_conflict'],
+    });
+
+    const state = useDocumentsStore.getState();
+    expect(state.syncHolds.d1).toEqual({ promotionId: 'story-marker:p1', codes: ['cas_conflict'] });
+    // A hold is not a settlement: this promotion id was never applied, so re-delivering
+    // its receipt must still be judged on its merits.
+    expect(state.appliedPromotionIds.d1).toBeUndefined();
+    expect(state.saveStates.d1.phase).toBe('blocked');
+    expect(mustDraft('d1').dirty).toBe(true);
+    expect(mustDraft('d1').baseContent).toBe(SENT);
+  });
+
+  it('forgets settlement and hold state when the document closes or the project resets', () => {
+    openSent();
+    useDocumentsStore.getState().applySyncSettlement('d1', {
+      sentContent: SENT,
+      promotedContent: PROMOTED,
+      draft: PROMOTED,
+      fingerprint: 'fp_promoted',
+      promotionId: 'story-marker:p1',
+      editorChanges: null,
+    });
+    useDocumentsStore.getState().requestClose('d1');
+
+    const state = useDocumentsStore.getState();
+    expect(state.appliedPromotionIds.d1).toBeUndefined();
+    expect(state.editorEditRequests.d1).toBeUndefined();
+    expect(state.syncHolds.d1).toBeUndefined();
+
+    useDocumentsStore.getState().reset();
+    expect(useDocumentsStore.getState().appliedPromotionIds).toEqual({});
+    expect(useDocumentsStore.getState().editorEditRequests).toEqual({});
+    expect(useDocumentsStore.getState().syncHolds).toEqual({});
   });
 });
