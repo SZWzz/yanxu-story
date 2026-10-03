@@ -193,3 +193,39 @@ def test_plan_roundtrips_through_the_real_parser():
     after = parse_story_rule_content(apply_marker_edits(text, edits), 'p', 'entities', '人物.md')
     assert after['entries'][0]['marker'] == {'kind': 'entity', 'id': 'ent_a'}
     assert after['entries'][0]['name'] == before['entries'][0]['name']
+def test_a_copied_block_replaces_the_borrowed_marker_with_its_own():
+    """复制块仍带原记录的 marker 时：绑定到副本 ID，并把那一行**替换**成副本自己的 marker。
+
+    "存在任意 marker"不算完成 —— 计划必须给出替换整行的 `removeText`，而不是再插一行。
+    """
+
+    from backend.story_rule_documents import parse_story_rule_content
+
+    text = (
+        '# 人物设定\n\n## 人物\n\n<!-- storyide:entity:ent_original -->\n### 甲\n- 类型：character\n'
+        '\n<!-- storyide:entity:ent_original -->\n### 甲\n- 类型：character\n'
+    )
+    entries = parse_story_rule_content(text, 'p', 'entities', '人物.md')['entries']
+    assert [entry.get('marker', {}).get('id') for entry in entries] == ['ent_original', 'ent_original']
+
+    edits, problems = plan_marker_edits(
+        'entities',
+        text,
+        [
+            BoundRuleEntry('entities', 0, entries[0], 'entity', 'ent_original'),
+            BoundRuleEntry('entities', 1, entries[1], 'entity', 'ent_copy'),
+        ],
+        project_id='p',
+        path='人物.md',
+    )
+
+    assert problems == []
+    assert edits == [
+        {
+            'line': 9,
+            'removeText': '<!-- storyide:entity:ent_original -->',
+            'text': '<!-- storyide:entity:ent_copy -->\n',
+        }
+    ]
+    after = parse_story_rule_content(apply_marker_edits(text, edits), 'p', 'entities', '人物.md')
+    assert [entry.get('marker', {}).get('id') for entry in after['entries']] == ['ent_original', 'ent_copy']
