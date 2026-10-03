@@ -246,3 +246,39 @@ def delete_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
                 "revision_conflict", "revision conflict: story line changed before it was deleted", status=409
             )
         return current
+
+
+def detach_entity(store: Any, entity_id: str) -> int:
+    """把某实体从所有线程成员里摘掉；返回动过几条线程。
+
+    `entity_ids` 是整列覆写：不带守卫时，作者刚加进来的成员会跟着被删的那个一起消失。
+    守卫用服务端签发的 `revision_id`，并附带 `updated_at` 作第二道检查。撞车时按**新读到的
+    成员表**重算，幂等且不抹人。
+
+    可恢复删除（tombstone）与显式删除两条路共用这一份；摘掉的成员关系会被 tombstone 记下来，
+    粘回时按原位置放回去（`backend/story_entry_tombstones.py#revive_tombstone`）。
+    """
+
+    detached = 0
+    for thread in store.list_threads():
+        if entity_id not in (thread.get("entity_ids") or []):
+            continue
+        row = thread
+        for attempt in (1, 2):
+            remaining = [item for item in row.get("entity_ids") or [] if item != entity_id]
+            try:
+                store.update_thread(
+                    thread["id"],
+                    expected_revision_id=row.get("revision_id"),
+                    expected_updated_at=row.get("updated_at"),
+                    entity_ids=remaining,
+                )
+                break
+            except StoryStateError as exc:
+                if "revision conflict" not in str(exc) or attempt == 2:
+                    raise
+                row = store.get_thread(thread["id"]) or {}
+                if entity_id not in (row.get("entity_ids") or []):
+                    break  # 别人已经把它摘掉了，不必再写一次
+        detached += 1
+    return detached
