@@ -177,3 +177,19 @@ def test_a_missing_parser_is_reported_instead_of_silently_skipping_the_self_chec
 
     assert edits == []
     assert problems and "self_check_unavailable" in problems[0]
+def test_plan_roundtrips_through_the_real_parser():
+    """默认入口（不注入 reparse）走真解析器：插入后的正文必须被同一个解析器认成同一个身份。"""
+
+    from backend.story_rule_documents import parse_story_rule_content
+
+    text = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n'
+    before = parse_story_rule_content(text, 'p', 'entities', '人物.md')
+    bound = BoundRuleEntry('entities', 0, before['entries'][0], 'entity', 'ent_a')
+
+    edits, problems = plan_marker_edits('entities', text, [bound], project_id='p', path='人物.md')
+
+    assert problems == []
+    assert edits == [{'line': 5, 'text': '<!-- storyide:entity:ent_a -->\n'}]
+    after = parse_story_rule_content(apply_marker_edits(text, edits), 'p', 'entities', '人物.md')
+    assert after['entries'][0]['marker'] == {'kind': 'entity', 'id': 'ent_a'}
+    assert after['entries'][0]['name'] == before['entries'][0]['name']
