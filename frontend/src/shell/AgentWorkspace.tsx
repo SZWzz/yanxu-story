@@ -6,6 +6,7 @@ import { cn } from '../lib/utils';
 import { StoryPanel } from '../features/story/StoryPanel';
 import { StoryGraphWorkspace } from '../features/graph/StoryGraphWorkspace';
 import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
+import { BlueprintWorkspace } from '../features/blueprint/BlueprintWorkspace';
 import { TaskContextPanel } from '../features/agent/TaskContextPanel';
 import { Button } from '../components/ui/Button';
 import { MoreHoriz, NavArrowDown, Plus, TextSquare } from 'iconoir-react';
@@ -32,6 +33,8 @@ export function AgentWorkspace({
   onOpenSettings,
   onWorkspaceSelect,
   onNewTask,
+  onOpenBlueprint,
+  browsedChapterId = null,
 }: {
   config: AppConfig;
   projectId: string;
@@ -42,8 +45,12 @@ export function AgentWorkspace({
   onSelectTask: (taskId: string) => void;
   onOpenSettings: () => void;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
+  /** 从任务面板深链到某一章的蓝图（B13）。 */
+  onOpenBlueprint?: (chapterId: string) => void;
   /** 空态那一颗「新建对话」用的就是它（和轨道分组头里那个 ＋ 是同一个动作）。 */
   onNewTask?: () => void;
+  /** 蓝图面此刻浏览的那一章（B10）：与任务绑定的章不同时，Composer 会先让作者选。 */
+  browsedChapterId?: string | null;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
@@ -88,7 +95,7 @@ export function AgentWorkspace({
       className={cn(
         'flex h-full min-w-0 flex-col overflow-hidden',
         workspaceSection === 'task'
-          ? 'gap-2 rounded-window bg-surface p-3 shadow-figma-workspace'
+          ? 'gap-2 rounded-window bg-surface p-3 pb-4 shadow-figma-workspace'
           : 'gap-0 bg-transparent p-0',
       )}
     >
@@ -179,8 +186,9 @@ export function AgentWorkspace({
       <div
         className={cn(
           'mx-auto flex min-h-0 w-full flex-1 flex-col',
-          // 故事资料与交付不走阅读列：Figma 204 是铺满工作区的两栏，205 是一张宽卡。
-          workspaceSection === 'story' || workspaceSection === 'delivery'
+          // 故事资料/交付/蓝图不走阅读列：Figma 204 是铺满工作区的两栏，205 是一张宽卡；
+          // 蓝图是项目级规划面，同样铺满。
+          workspaceSection === 'story' || workspaceSection === 'delivery' || workspaceSection === 'blueprint'
             ? 'max-w-none gap-0'
             : 'max-w-[var(--reading-max)] gap-2',
         )}
@@ -192,8 +200,10 @@ export function AgentWorkspace({
         ) : null}
         {workspaceSection === 'story' ? (
           <StoryPanel projectId={projectId} />
+        ) : workspaceSection === 'blueprint' ? (
+          <BlueprintWorkspace projectId={projectId} sessionId={sessionId} onOpenDocument={openChapterDocument} onOpenStory={onWorkspaceSelect} />
         ) : workspaceSection === 'delivery' ? (
-          <DeliveryPanel projectId={projectId} onOpenDocument={openChapterDocument} />
+          <DeliveryPanel projectId={projectId} onOpenDocument={openChapterDocument} onOpenBlueprint={onOpenBlueprint} />
         ) : sessionId === null ? (
           // 空态（Figma 101）：居中、图标底 48×48、一句「还没有对话」与一颗新建按钮。
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
@@ -232,7 +242,10 @@ export function AgentWorkspace({
             sessionId={sessionId}
             onOpenSettings={onOpenSettings}
             onOpenDocument={openChapterDocument}
+            onOpenBlueprint={onOpenBlueprint}
             onSessionCreated={onSelectTask}
+            browsedChapterId={browsedChapterId}
+            onSelectTask={onSelectTask}
           />
         ) : null}
       </div>

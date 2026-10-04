@@ -454,6 +454,14 @@ export interface LatestNarrativeReviewProjection {
   chapter: { id: string; title: string };
   /** A locator is only returned while the bound chapter revision and goals are current. */
   source_path: string | null;
+  /**
+   * B11：报告审的是什么。有显式来源时是候选/提纲等，旧记录由服务端归一为 `chapter_body`；
+   * 证据的 offset 属于这个来源，所以前端不能一律去开当前 Markdown。
+   */
+  source_kind?: 'chapter_body' | 'candidate_review' | string | null;
+  source_id?: string | null;
+  source_hash?: string | null;
+  base_revision_id?: string | null;
   goal_report: ChapterGoalReport | null;
   findings: StoryReviewFinding[];
   report_fingerprint: string | null;
@@ -565,6 +573,22 @@ export type ChapterReviewRevisionWriteResult =
 
 export type NarrativeRunExecutionResult =
   | { kind: 'ok'; run: ChapterReviewRevisionRun & { kind: 'draft'; job_id: string } }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export interface NarrativeRunRecoveryState {
+  id: string;
+  kind: string;
+  status: string;
+  updated_at: string;
+  error_code: string | null;
+}
+
+export type NarrativeRunRetryResult =
+  | { kind: 'ok'; run: NarrativeRunRecoveryState }
   | NotFound
   | Refused
   | Unauthorized
@@ -1137,6 +1161,112 @@ export async function runNarrativeRun(
   };
 }
 
+function narrativeRunRecoveryState(payload: unknown): NarrativeRunRecoveryState | null {
+  if (!isObjectRecord(payload)) return null;
+  if (
+    typeof payload.id !== 'string' || typeof payload.kind !== 'string' ||
+    typeof payload.status !== 'string' || typeof payload.updated_at !== 'string'
+  ) return null;
+  const error = isObjectRecord(payload.error) ? payload.error : null;
+  const errorCode = typeof error?.code === 'string'
+    ? error.code
+    : typeof payload.error_code === 'string'
+      ? payload.error_code
+      : null;
+  return {
+    id: payload.id,
+    kind: payload.kind,
+    status: payload.status,
+    updated_at: payload.updated_at,
+    error_code: errorCode,
+  };
+}
+
+async function readNarrativeRunRecoveryState(
+  projectId: string,
+  runId: string,
+): Promise<{ kind: 'ok'; run: NarrativeRunRecoveryState } | NotFound | Refused | Unauthorized | Failure> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(runId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const run = narrativeRunRecoveryState(result.payload);
+  return run ? { kind: 'ok', run } : { kind: 'failed', detail: 'malformed_narrative_run' };
+}
+
+/**
+ * Retry one failed run and execute its queued job. Ambiguous writes are reconciled by reading the
+ * same run once; an unreadable outcome never causes another retry submission.
+ */
+export async function retryAndRunNarrativeRun(
+  projectId: string,
+  runId: string,
+  idempotencyKey: string,
+): Promise<NarrativeRunRetryResult> {
+  const retried = await send(
+    'POST',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(runId)}/retry?${query(projectId, {})}`,
+    { idempotency_key: idempotencyKey },
+  );
+  const retryUnknown = unknownWriteOutcome(retried);
+  if (retryUnknown) {
+    const observed = await readNarrativeRunRecoveryState(projectId, runId);
+    if (observed.kind !== 'ok') return retryUnknown;
+    if (observed.run.status === 'succeeded') return observed;
+    if (observed.run.status !== 'queued') {
+      return { kind: 'unknown-outcome', detail: `retry_response_lost_status_${observed.run.status}` };
+    }
+  } else if (isTransport(retried)) {
+    return retried;
+  } else {
+    if (retried.response.status === 404) return { kind: 'not-found' };
+    const refusal = refused(retried, [400, 409, 413]);
+    if (refusal) return refusal;
+    if (!retried.response.ok) return { kind: 'failed', detail: `http_${retried.response.status}` };
+    const queuedRun = narrativeRunRecoveryState(retried.payload);
+    if (!queuedRun) {
+      const observed = await readNarrativeRunRecoveryState(projectId, runId);
+      if (observed.kind === 'ok' && observed.run.status === 'succeeded') return observed;
+      if (observed.kind !== 'ok' || observed.run.status !== 'queued') {
+        return { kind: 'unknown-outcome', detail: 'malformed_retry_response' };
+      }
+    } else if (queuedRun.status !== 'queued') {
+      return { kind: 'ok', run: queuedRun };
+    }
+  }
+
+  const executed = await send(
+    'POST',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(runId)}/run?${query(projectId, {})}`,
+    {},
+  );
+  const executeUnknown = unknownWriteOutcome(executed);
+  if (executeUnknown) {
+    const observed = await readNarrativeRunRecoveryState(projectId, runId);
+    if (observed.kind === 'ok' && ['succeeded', 'failed', 'stale', 'canceled'].includes(observed.run.status)) {
+      return observed;
+    }
+    return executeUnknown;
+  }
+  if (isTransport(executed)) return executed;
+  if (executed.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(executed, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!executed.response.ok) return { kind: 'failed', detail: `http_${executed.response.status}` };
+  const run = narrativeRunRecoveryState(executed.payload);
+  if (run) return { kind: 'ok', run };
+  const observed = await readNarrativeRunRecoveryState(projectId, runId);
+  if (observed.kind === 'ok' && ['succeeded', 'failed', 'stale', 'canceled'].includes(observed.run.status)) {
+    return observed;
+  }
+  return { kind: 'unknown-outcome', detail: 'malformed_run_response' };
+}
+
 /** Stage only the server-generated run output as an author-reviewable draft candidate. */
 export async function stageNarrativeDraftCandidate(
   projectId: string,
@@ -1178,6 +1308,39 @@ export async function fetchDraftCandidate(
     return { kind: 'failed', detail: 'draft candidate response is malformed' };
   }
   return { kind: 'ok', candidate: payload };
+}
+
+export type ChapterCreateResult =
+  | { kind: 'ok'; chapter: StoryChapterRow }
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+/**
+ * 新建章节（B07）：复用服务端既有的章创建路径（ChapterDocumentAdapter/DocumentService），
+ * 并带稳定 operation_id。结果未知时只能去只读核对那个 operation，不得再 POST 一章。
+ */
+export async function createStoryChapter(
+  projectId: string,
+  args: { title: string; note_path: string; operation_id: string; status?: string; content?: string },
+): Promise<ChapterCreateResult> {
+  const result = await send('POST', `${ENDPOINT}/chapters?${query(projectId, {})}`, {
+    status: 'planned',
+    ...args,
+    content: args.content ?? '',
+  });
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const chapter = result.payload as StoryChapterRow | null;
+  if (!chapter || typeof chapter.id !== 'string' || typeof chapter.note_path !== 'string') {
+    return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  }
+  return { kind: 'ok', chapter };
 }
 
 export async function saveDraftCandidate(

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import { Timeline } from './Timeline';
+import { Timeline, streamLabel } from './Timeline';
 import { useAgentStore } from '../../state/agent';
 import { useArtifactsStore, type ArtifactsState } from '../../state/artifacts';
 import type { AgentArtifactRow, AgentOperationRow, ReconcileResult } from '../../services/agent';
@@ -613,6 +613,10 @@ function seedAnswer(text: string) {
 }
 
 describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
+  it('空闲任务的实时事件流明确显示已连接', () => {
+    expect(streamLabel('live', 'idle')).toBe('已连接');
+  });
+
   it('正文按 Markdown 排：标题与粗体成了真元素，字号是可读档', () => {
     seedAnswer('## 结尾处理\n\n她把稿子**推回去**重写了一遍。');
     render(<Timeline projectId="alpha" sessionId="s1" />);

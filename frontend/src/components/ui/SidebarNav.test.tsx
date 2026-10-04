@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { SidebarNav, type SidebarTask } from './SidebarNav';
 
 const tasks: SidebarTask[] = [
@@ -48,6 +48,21 @@ describe('SidebarNav', () => {
     renderShell();
     expect(screen.getByText('等你的确认')).toBeTruthy();
     expect(screen.queryByText('待处理')).toBeNull();
+  });
+
+  it('puts the blueprint entry above delivery, and keeps it reachable when collapsed', () => {
+    renderShell();
+    const nav = screen.getByRole('navigation', { name: '项目内容' });
+    const labels = within(nav).getAllByRole('button').map((button) => button.textContent?.trim() ?? '');
+    const blueprint = labels.findIndex((label) => label.includes('蓝图'));
+    const delivery = labels.findIndex((label) => label.includes('交付'));
+    expect(blueprint).toBeGreaterThanOrEqual(0);
+    expect(blueprint).toBeLessThan(delivery);
+
+    cleanup();
+    const props = renderShell({ collapsed: true });
+    fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+    expect(props.onWorkspaceSelect).toHaveBeenCalledWith('blueprint');
   });
 
   it('toggles collapse through aria-expanded and a labelled control', () => {

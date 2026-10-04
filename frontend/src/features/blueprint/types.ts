@@ -1,0 +1,280 @@
+/**
+ * 蓝图 DTO（与后端 §1.3 返回形状一一对应）。
+ *
+ * 这些类型**不是**前端自己的模型：内容、hash、adopted 指针和 target_ref 都由服务端给出。
+ * 浏览器不计算采用 hash、不猜当前版本，也不把「工作副本」当「采用版本」。
+ */
+
+export type BlueprintAlignment = 'empty' | 'adopted' | 'external-change' | 'legacy';
+
+export interface BlueprintReference {
+  kind: 'entity' | 'thread';
+  id: string;
+}
+
+export interface BlueprintGoal {
+  id: string;
+  text: string;
+}
+
+export interface BlueprintBeat {
+  id: string;
+  text: string;
+}
+
+export interface BlueprintThreadPlan {
+  thread_id: string;
+  note: string;
+}
+
+export interface BookBlueprintContent {
+  kind: 'book';
+  premise: string;
+  themes: string;
+  synopsis: string;
+  structure: string;
+  style_requirements: string;
+  author_notes: string;
+  references: BlueprintReference[];
+  thread_plans: BlueprintThreadPlan[];
+  chapter_notes: { chapter_id: string; note: string }[];
+}
+
+export interface ChapterBlueprintContent {
+  kind: 'chapter';
+  title: string;
+  purpose: string;
+  goals: BlueprintGoal[];
+  direction: string;
+  outline: BlueprintBeat[];
+  conflict_and_emotion: string;
+  author_notes: string;
+  pov_entity_id: string | null;
+  participant_entity_ids: string[];
+  references: BlueprintReference[];
+  thread_plans: BlueprintThreadPlan[];
+}
+
+export type BlueprintContent = BookBlueprintContent | ChapterBlueprintContent;
+
+export interface BlueprintDiagnostic {
+  code: string;
+  detail?: string;
+  index?: number;
+}
+
+/** 章动作依赖的全书版本（服务端计算，前端不推导）。 */
+export interface AuthorBlueprintTarget {
+  scope_key: string;
+  current_content_hash: string;
+  adopted_revision_id: string | null;
+  book_revision_id: string | null;
+  book_hash: string | null;
+}
+
+export interface BlueprintCurrent {
+  project_id: string;
+  scope: { kind: 'book' } | { kind: 'chapter'; chapter_id: string };
+  content: BlueprintContent;
+  adopted_revision_id: string | null;
+  content_hash: string;
+  alignment: BlueprintAlignment;
+  chapter_revision_id: string | null;
+  chapter_updated_at: string | null;
+  target_ref: AuthorBlueprintTarget;
+  /** B10 前恒为 null：不能假装「已支持起草」。 */
+  draft_source: null;
+  diagnostics: BlueprintDiagnostic[];
+}
+
+export interface BlueprintChapterSummary {
+  chapter_id: string;
+  title: string;
+  note_path: string;
+  status: string;
+  current_revision_id: string | null;
+  updated_at: string;
+  scope_key: string;
+  alignment: BlueprintAlignment;
+  adopted_revision_id: string | null;
+  content_hash: string;
+  diagnostics: BlueprintDiagnostic[];
+}
+
+export interface BlueprintChapterPage {
+  items: BlueprintChapterSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+/** 与其它服务一致的读取结果形状：作者能读到的状态彼此分开，不合并成「失败」。 */
+export type BlueprintResult<T> =
+  | { kind: 'ok'; value: T }
+  | { kind: 'not-found' }
+  | { kind: 'unauthorized' }
+  | { kind: 'refused'; message: string }
+  | { kind: 'stale' }
+  | { kind: 'failed'; detail: string };
+
+/**
+ * 写请求的结果形状。与读取的关键差别：**网络中断或 5xx 是 `unknown`，不是 `failed`** ——
+ * 服务端可能已经写下去了，当成失败再发一次就是对结果的猜测。
+ */
+export type BlueprintWriteResult<T> =
+  | { kind: 'ok'; value: T }
+  | { kind: 'conflict'; code: string; message: string }
+  | { kind: 'not-found' }
+  | { kind: 'unauthorized' }
+  | { kind: 'refused'; message: string }
+  | { kind: 'unknown'; detail: string };
+
+export interface BlueprintDraftSummary {
+  id: string;
+  scope_key: string;
+  revision: number;
+  origin: 'manual' | 'ai' | string;
+  status: 'editing' | 'proposed' | 'adopted' | 'rejected' | string;
+  content_hash: string;
+  base_content_hash: string;
+  base_adopted_revision_id: string | null;
+  base_book_revision_id: string | null;
+  source: { kind?: string; id?: string; hash?: string; session_id?: string | null } | null;
+  freshness: { state: 'fresh' | 'stale' | 'unverifiable' | string; reason?: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BlueprintDraftDetail extends BlueprintDraftSummary {
+  content: BlueprintContent;
+  dependency: Record<string, unknown>;
+}
+
+export interface BlueprintDraftPage {
+  project_id: string;
+  scope_key: string;
+  items: BlueprintDraftSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+export interface BlueprintRevisionSummary {
+  id: string;
+  scope_key: string;
+  content_hash: string;
+  parent_revision_id: string | null;
+  draft_id: string | null;
+  source: { kind?: string; [key: string]: unknown };
+  adopted_at: string;
+  created_at: string;
+}
+
+export interface BlueprintRevisionDetail extends BlueprintRevisionSummary {
+  content: BlueprintContent;
+}
+
+export interface BlueprintHistoryPage {
+  project_id: string;
+  scope_key: string;
+  items: BlueprintRevisionSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+export interface BlueprintDraftWriteReceipt {
+  project_id: string;
+  operation_id: string;
+  scope_key: string;
+  draft_id: string;
+  revision: number;
+  status: string;
+  content_hash: string;
+  base_content_hash: string;
+  updated_at: string;
+}
+
+export interface BlueprintAdoptionReceipt {
+  project_id: string;
+  operation_id: string;
+  scope_key: string;
+  revision_id: string;
+  content_hash: string;
+  adopted_from_draft_id?: string;
+  restored_from_revision_id?: string;
+}
+
+// --- 章成果投影（B08，与 backend/story_chapter_workflow.py 的 DTO 一一对应） ---------
+
+export type WorkflowLocator =
+  | { kind: 'narrative_run'; run_id: string }
+  | { kind: 'draft_candidate'; candidate_id: string; run_id: string }
+  | { kind: 'agent_artifact'; session_id: string; turn_id: string; artifact_id: string };
+
+export type WorkflowItemKind = 'direction' | 'outline' | 'draft' | 'review' | 'revision' | 'recovery';
+
+export type WorkflowFreshness =
+  | { state: 'fresh'; reason?: string }
+  | { state: 'stale'; reason?: string }
+  | { state: 'unverifiable'; reason?: string };
+
+export interface ChapterWorkflowItem {
+  key: string;
+  kind: WorkflowItemKind;
+  title: string;
+  status: string;
+  updated_at: string;
+  freshness: WorkflowFreshness;
+  base_revision_id: string | null;
+  source_hash: string | null;
+  source_kind: string | null;
+  source_id: string | null;
+  /** B08 恒为 null；B10 起由服务端返回作者选定的来源。 */
+  selection_source: AuthorWorkflowSource | null;
+  locator: WorkflowLocator;
+  error_code: string | null;
+}
+
+/** 作者选定的来源引用（§1.4）。B10 前都是 null：不能假装已支持起草。 */
+export type AuthorWorkflowSource =
+  | {
+    kind: 'candidate_review';
+    chapter_id: string;
+    candidate_id: string;
+    candidate_hash: string;
+    base_revision_id: string;
+  }
+  | {
+    kind: 'outline_draft';
+    chapter_id: string;
+    run_id: string;
+    result_hash: string;
+    base_revision_id: string;
+  }
+  | {
+    kind: 'blueprint_draft';
+    chapter_id: string;
+    blueprint_revision_id: string;
+    blueprint_hash: string;
+    base_revision_id: string;
+    book_revision_id: string | null;
+    book_hash: string | null;
+  };
+
+export interface ChapterWorkflowPage {
+  project_id: string;
+  chapter_id: string;
+  chapter_revision_id: string | null;
+  chapter_content_hash: string | null;
+  projection_fingerprint: string;
+  items: ChapterWorkflowItem[];
+  latest_attempt: ChapterWorkflowItem | null;
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
+export function isBookScope(scopeKey: string): boolean {
+  return scopeKey === 'book';
+}
+
+export function chapterIdOfScope(scopeKey: string): string | null {
+  return scopeKey.startsWith('chapter:') ? scopeKey.slice('chapter:'.length) : null;
+}

@@ -1,0 +1,156 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+vi.mock('./services', () => ({
+  fetchBlueprintDrafts: vi.fn(),
+  fetchBlueprintDraft: vi.fn(),
+  rejectBlueprintProposal: vi.fn(),
+}));
+
+import { fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
+import { BlueprintProposalReview } from './BlueprintProposalReview';
+import type { BlueprintContent, BlueprintCurrent, BlueprintDraftSummary } from './types';
+
+const current: BlueprintCurrent = {
+  project_id: 'alpha',
+  scope: { kind: 'book' },
+  content: {
+    kind: 'book', premise: '', themes: '', synopsis: '', structure: '', style_requirements: '',
+    author_notes: '', references: [], thread_plans: [], chapter_notes: [],
+  },
+  adopted_revision_id: 'rev_1',
+  content_hash: 'hash_1',
+  alignment: 'adopted',
+  chapter_revision_id: null,
+  chapter_updated_at: null,
+  target_ref: {
+    scope_key: 'book', current_content_hash: 'hash_1', adopted_revision_id: 'rev_1',
+    book_revision_id: null, book_hash: null,
+  },
+  draft_source: null,
+  diagnostics: [],
+};
+
+function proposal(overrides: Partial<BlueprintDraftSummary> = {}): BlueprintDraftSummary {
+  return {
+    id: 'draft_ai_1',
+    scope_key: 'book',
+    revision: 1,
+    origin: 'ai',
+    status: 'proposed',
+    content_hash: 'h_ai',
+    base_content_hash: 'hash_1',
+    base_adopted_revision_id: 'rev_1',
+    base_book_revision_id: null,
+    source: { kind: 'agent_tool_call', id: 'call_1', hash: 'h', session_id: 's1' },
+    freshness: { state: 'fresh' },
+    created_at: '',
+    updated_at: '2026-10-04T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function renderReview(
+  onCopyToEdit: (content: BlueprintContent) => Promise<string | null> = vi.fn(async () => null),
+) {
+  render(
+    <BlueprintProposalReview
+      projectId="alpha"
+      scopeKey="book"
+      current={current}
+      onCopyToEdit={onCopyToEdit}
+      onRefresh={vi.fn()}
+    />,
+  );
+  return vi.mocked(onCopyToEdit);
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(fetchBlueprintDrafts).mockResolvedValue({
+    kind: 'ok',
+    value: { project_id: 'alpha', scope_key: 'book', items: [proposal()], next_cursor: null, has_more: false },
+  });
+  vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+    kind: 'ok',
+    value: {
+      ...proposal(),
+      content: { ...current.content, premise: 'AI 提议的前提' } as BlueprintCurrent['content'],
+      dependency: {},
+    },
+  });
+});
+
+describe('BlueprintProposalReview', () => {
+  it('lists editing proposals only, with their source and base freshness', async () => {
+    vi.mocked(fetchBlueprintDrafts).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        scope_key: 'book',
+        items: [proposal(), proposal({ id: 'draft_manual', origin: 'manual', status: 'editing' })],
+        next_cursor: null,
+        has_more: false,
+      },
+    });
+    renderReview();
+
+    expect(await screen.findByText(/draft_ai_1/)).toBeTruthy();
+    expect(screen.queryByText(/draft_manual/)).toBeNull();
+    expect(screen.getByText('基于当前版本')).toBeTruthy();
+    expect(screen.getByText(/agent_tool_call/)).toBeTruthy();
+  });
+
+  it('copies a proposal into a manual working copy instead of adopting it', async () => {
+    const onCopyToEdit = renderReview();
+
+    fireEvent.click(await screen.findByRole('button', { name: '以此提案编辑' }));
+
+    await waitFor(() => expect(onCopyToEdit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(fetchBlueprintDraft).mock.calls[0]![1]).toBe('draft_ai_1');
+    expect((onCopyToEdit.mock.calls[0]![0] as unknown as { premise: string }).premise).toBe('AI 提议的前提');
+    expect(await screen.findByText(/提案本身不变/)).toBeTruthy();
+    // 复制不是采用：这条路径根本不调用 adopt。
+    expect(rejectBlueprintProposal).not.toHaveBeenCalled();
+  });
+
+  it('refuses to copy while the author has unsaved local edits', async () => {
+    const onCopyToEdit = vi.fn(async () => '本地还有未保存的蓝图修改；先保存或放弃，再把提案复制成手工副本。');
+    renderReview(onCopyToEdit);
+
+    fireEvent.click(await screen.findByRole('button', { name: '以此提案编辑' }));
+
+    expect(await screen.findByText(/本地还有未保存的蓝图修改/)).toBeTruthy();
+  });
+
+  it('rejects a proposal with its revision and keeps the current untouched', async () => {
+    vi.mocked(rejectBlueprintProposal).mockResolvedValue({
+      kind: 'ok', value: { draft_id: 'draft_ai_1', status: 'rejected', revision: 2 },
+    });
+    renderReview();
+
+    fireEvent.click(await screen.findByRole('button', { name: '拒绝提案' }));
+
+    await waitFor(() => expect(rejectBlueprintProposal).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(rejectBlueprintProposal).mock.calls[0]![2]).toMatchObject({
+      expected_draft_revision: 1,
+    });
+    expect(await screen.findByText(/提案已拒绝/)).toBeTruthy();
+  });
+
+  it('names stale proposals instead of presenting them as current', async () => {
+    vi.mocked(fetchBlueprintDrafts).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        scope_key: 'book',
+        items: [proposal({ freshness: { state: 'stale', reason: '基础版本已变化' } })],
+        next_cursor: null,
+        has_more: false,
+      },
+    });
+    renderReview();
+
+    expect(await screen.findByText('基础版本已变化')).toBeTruthy();
+  });
+});

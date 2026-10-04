@@ -16,13 +16,8 @@ import {
 import { Button } from '../../components/ui/Button';
 import { DraftCandidateReview } from './DraftCandidateReview';
 import { useDocumentsStore, type EvidenceSelection } from '../../state/documents';
+import { emptyReviewDraft, reviewDraftKey, useReviewDrafts } from '../../state/reviewDrafts';
 import { cn } from '../../lib/utils';
-
-type ReviewDraft = {
-  runId: string | null;
-  items: Record<string, { included: boolean; note: string }>;
-  instructions: string;
-};
 
 type LoadState =
   | { key: string; state: 'loading' }
@@ -107,10 +102,6 @@ function failureText(result: Exclude<LatestNarrativeReviewResult, { kind: 'ok' }
   if (result.kind === 'not-found') return '章节不存在或已从当前项目移除。';
   if (result.kind === 'refused') return `读取审稿报告被拒绝：${result.message}`;
   return `读取审稿报告失败：${result.detail}`;
-}
-
-function currentDraft(runId: string, draft: ReviewDraft): ReviewDraft {
-  return draft.runId === runId ? draft : { runId, items: {}, instructions: '' };
 }
 
 function outcomeTone(status: ChapterGoalResult['status'] | 'missing'): string {
@@ -198,20 +189,25 @@ function retryableStatus(status: string | undefined): boolean {
 }
 
 /** One compact, chapter-scoped review card inside the existing task transcript. */
-export function ChapterReviewReport({
+export function ChapterReviewBody({
   projectId,
   chapterId,
   refreshKey,
+  as: Shell = 'div',
 }: {
   projectId: string;
   chapterId: string;
   /** Changes when a task turn finishes; a button is also available for manual refresh. */
   refreshKey: string;
+  /**
+   * 外壳由入口决定（B07）：旧对话那一格仍是 `<li>`，蓝图面用 `<div>`。读报告那条路
+   * （状态、取数、证据定位、候选 owner、修稿 CAS）只有这一份，两个面共用。
+   */
+  as?: 'li' | 'div';
 }) {
   const [retry, setRetry] = useState(0);
   const requestKey = `${projectId}\u0000${chapterId}\u0000${refreshKey}\u0000${retry}`;
   const [loaded, setLoaded] = useState<LoadState>({ key: requestKey, state: 'loading' });
-  const [draft, setDraft] = useState<ReviewDraft>({ runId: null, items: {}, instructions: '' });
   const [freshnessCheck, setFreshnessCheck] = useState<FreshnessCheckState>({ key: requestKey, state: 'idle' });
   const [revisionLoad, setRevisionLoad] = useState<RevisionLoadState | null>(null);
   const [revisionAction, setRevisionAction] = useState<RevisionActionState | null>(null);
@@ -243,6 +239,14 @@ export function ChapterReviewReport({
     if (!sourcePath) return false;
     return state.openDocuments.find((item) => item.path === sourcePath)?.dirty ?? false;
   });
+  // 作者的选择与意见由 state/reviewDrafts owner 持有：服务端读取只更新报告本体。
+  const reviewRunId = projection?.run?.id ?? '';
+  const storedReviewDraft = useReviewDrafts(
+    (state) => state.drafts[reviewDraftKey(projectId, chapterId, reviewRunId)] ?? null,
+  );
+  const runDraft = storedReviewDraft && storedReviewDraft.runId === reviewRunId
+    ? storedReviewDraft
+    : emptyReviewDraft(reviewRunId);
   const scope = projection ? sourceScope(projectId, chapterId, projection) : '';
   const validation = freshnessCheck.key === requestKey ? freshnessCheck : null;
   const sourceRevisionChanged = Boolean(
@@ -288,15 +292,7 @@ export function ChapterReviewReport({
         && latest.goal_report?.freshness.state === 'fresh'
         && latest.source_path !== null;
       if (!latestIsFresh) {
-        setDraft((previous) => {
-          const active = currentDraft(expectedRunId, previous);
-          return {
-            ...active,
-            items: Object.fromEntries(
-              Object.entries(active.items).map(([key, item]) => [key, { ...item, included: false }]),
-            ),
-          };
-        });
+        useReviewDrafts.getState().clearSelection(projectId, chapterId, expectedRunId);
       }
       setFreshnessCheck({ key: requestKey, state: 'idle' });
       return latestIsFresh && !sourceChangedDuringCheck ? latest : null;
@@ -483,16 +479,16 @@ export function ChapterReviewReport({
   }, [projection?.run?.id, sourcePath, sourceSignal, sourceRevisionChanged, validation?.state, validateLatest]);
 
   if (loaded.key !== requestKey || loaded.state === 'loading') {
-    return <li className="rounded-control border border-line bg-surface px-3 py-2 text-[13px] text-ink-3" role="status">读取本章最近审稿…</li>;
+    return <Shell className="rounded-control border border-line bg-surface px-3 py-2 text-[13px] text-ink-3" role="status">读取本章最近审稿…</Shell>;
   }
   if (loaded.state === 'failed') {
     return (
-      <li className="rounded-control border border-red/30 bg-surface px-3 py-2" data-testid="chapter-review-report">
+      <Shell className="rounded-control border border-red/30 bg-surface px-3 py-2" data-testid="chapter-review-report">
         <p role="alert" className="text-[13px] text-red">{loaded.message}</p>
         <Button className="mt-2 min-h-11" size="sm" variant="quiet" onClick={() => setRetry((value) => value + 1)}>
           重新读取审稿
         </Button>
-      </li>
+      </Shell>
     );
   }
 
@@ -505,7 +501,6 @@ export function ChapterReviewReport({
   const canUseReview = projection.run.status === 'succeeded' && fresh
     && !checkingFreshness && !freshnessError && !sourceRevisionChanged && !sourceDirty;
   const canSelectGoals = canUseReview && report?.goal_state === 'configured';
-  const runDraft = currentDraft(projection.run.id, draft);
   const selectedCount = Object.values(runDraft.items).filter((item) => item.included).length;
   const currentRevisionLoad = revisionLoad?.key === requestKey ? revisionLoad : null;
   const currentRevision = currentRevisionLoad?.state === 'ready' ? currentRevisionLoad.revision : null;
@@ -527,11 +522,7 @@ export function ChapterReviewReport({
   const hasChoices = Boolean((report?.goals.length ?? 0) || projection.findings.length);
 
   const updateItem = (key: string, change: { included?: boolean; note?: string }) => {
-    setDraft((previous) => {
-      const active = currentDraft(projection.run!.id, previous);
-      const item = active.items[key] ?? { included: false, note: '' };
-      return { ...active, items: { ...active.items, [key]: { ...item, ...change } } };
-    });
+    useReviewDrafts.getState().updateItem(projectId, chapterId, projection.run!.id, key, change);
   };
 
   const changeChoice = async (key: string, included: boolean) => {
@@ -547,8 +538,18 @@ export function ChapterReviewReport({
   };
 
   const openEvidence = async (evidence: EvidenceSelection & { revision_id: string }) => {
+    // B11：报告的送审来源是候选时，证据属于**候选**（offset 是对候选成立的），
+    // 所以要打开候选 owner 定位，而不是打开当前 Markdown。
+    const candidateSourceId = projection.source_kind === 'candidate_review'
+      ? projection.source_id ?? null
+      : null;
     const latest = await validateLatest(projection.run!.id, projection.source_path);
-    if (latest?.run?.id !== projection.run!.id || !latest.source_path) return;
+    if (latest?.run?.id !== projection.run!.id) return;
+    if (candidateSourceId) {
+      setCandidateReviewId(candidateSourceId);
+      return;
+    }
+    if (!latest.source_path) return;
     const latestReport = latest.goal_report;
     if (!latestReport || latestReport.chapter_revision_id !== evidence.revision_id) {
       setFreshnessCheck({
@@ -568,13 +569,7 @@ export function ChapterReviewReport({
 
   const clearSelection = () => {
     choiceActionEpoch.current += 1;
-    setDraft((previous) => {
-      const active = currentDraft(projection.run!.id, previous);
-      return {
-        ...active,
-        items: Object.fromEntries(Object.entries(active.items).map(([key, item]) => [key, { ...item, included: false }])),
-      };
-    });
+    useReviewDrafts.getState().clearSelection(projectId, chapterId, projection.run!.id);
   };
 
   const submitConfirmedRequest = async (
@@ -660,7 +655,7 @@ export function ChapterReviewReport({
   const openDraftCandidate = (candidateId: string) => setCandidateReviewId(candidateId);
 
   return (
-    <li
+    <Shell
       className="min-w-0 rounded-control border border-line border-l-2 bg-surface px-3 py-2.5"
       style={{ borderLeftColor: 'var(--color-accent)' }}
       data-testid="chapter-review-report"
@@ -804,13 +799,10 @@ export function ChapterReviewReport({
             disabled={!canUseReview || activeRevision}
             onChange={(event) => {
               const instructions = event.currentTarget.value;
-              setDraft((previous) => ({
-                ...currentDraft(projection.run!.id, previous),
-                instructions,
-              }));
+              useReviewDrafts.getState().setInstructions(projectId, chapterId, projection.run!.id, instructions);
             }}
           />
-          <p className="mt-1 text-[11px] text-ink-3">选择暂存于本页；确认后快照由服务端保存，刷新后可恢复修稿状态。</p>
+          <p className="mt-1 text-[11px] text-ink-3">选择与意见暂存在本机，刷新或收起后仍保留；确认后快照由服务端保存，刷新后可恢复修稿状态。</p>
           <section className="mt-3 rounded-control border border-line bg-surface p-2.5" aria-label="修稿生成状态">
             {currentRevisionLoad?.state === 'loading' ? (
               <p className="text-[12px] text-ink-3" role="status">读取已确认修稿状态…</p>
@@ -883,7 +875,7 @@ export function ChapterReviewReport({
                 </Button>
               ) : null}
             </div>
-            {candidateReviewId && currentRevision?.candidate?.id === candidateReviewId ? (
+            {candidateReviewId ? (
               <DraftCandidateReview
                 projectId={projectId}
                 chapterId={chapterId}
@@ -894,8 +886,21 @@ export function ChapterReviewReport({
           </section>
         </div>
       ) : null}
-    </li>
+    </Shell>
   );
+}
+
+/**
+ * 旧对话那一格的入口：外壳留在原地（`<li>`），读的主体与蓝图面共用同一个 body。
+ * 抽 body 而不是复制一份，是因为「读哪份报告、证据属于谁、候选谁来开、修稿怎么 CAS」
+ * 只许有一套说法。
+ */
+export function ChapterReviewReport(props: {
+  projectId: string;
+  chapterId: string;
+  refreshKey: string;
+}) {
+  return <ChapterReviewBody {...props} as="li" />;
 }
 
 function EvidenceLine({

@@ -133,10 +133,40 @@ describe('StorySyncNotice', () => {
     expect(useStorySyncNoticeStore.getState().notices[0].phase).toBe('held');
   });
 
+  it('surfaces whether the requery actually settled the frozen promotion', async () => {
+    note();
+    requery.mockResolvedValue({
+      kind: 'ok',
+      receipt: {
+        status: 'synced', receiptId: 'r', authorOperationId: 'op_1', triggerModule: null,
+        needsDecision: [], warnings: [], blockedDependency: null, skipped: [], documents: {},
+      },
+      phase: 'synced',
+    });
+    const resolve = vi.fn().mockResolvedValue({ kind: 'resolved', reason: 'settled' });
+    renderNotice({ resolve });
+
+    fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
+
+    expect(await screen.findByText(/本机已结算并解除同步冻结/)).toBeTruthy();
+    expect(resolve).toHaveBeenCalledWith('d1');
+  });
+
+  it('says the hold is kept when the requery cannot prove the receipt', async () => {
+    note();
+    requery.mockResolvedValue({ kind: 'none' });
+    const resolve = vi.fn().mockResolvedValue({ kind: 'held', reason: 'receipt-none' });
+    renderNotice({ resolve });
+
+    fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
+
+    expect(await screen.findByText(/本机仍未结算，不会自动写入/)).toBeTruthy();
+  });
+
   it('tells the author when there is no persisted receipt to read back', async () => {
     note();
     requery.mockResolvedValue({ kind: 'none' });
-    renderNotice();
+    renderNotice({ resolve: vi.fn().mockResolvedValue({ kind: 'held', reason: 'receipt-none' }) });
 
     fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
 

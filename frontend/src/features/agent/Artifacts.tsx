@@ -32,11 +32,14 @@ export function ArtifactList({
   sessionId,
   turnId,
   attempts = [],
+  onOpenCandidate,
 }: {
   projectId: string;
   sessionId: string;
   turnId: string;
   attempts?: AgentAttemptView[];
+  /** 打开某一份修稿候选（候选 id 由服务端 manifest 给出，绝不拿成果 id 顶）。 */
+  onOpenCandidate?: (candidateId: string) => void;
 }) {
   // The selector must return the stored array itself: filtering inside it would hand
   // zustand a new array on every snapshot and React re-renders forever.
@@ -46,7 +49,14 @@ export function ArtifactList({
   return (
     <ul className="flex flex-col gap-1.5" aria-label="本回合的成果">
         {mine.map((row) => (
-        <ArtifactCard key={row.artifact_id} projectId={projectId} sessionId={sessionId} row={row} attempts={attempts} />
+        <ArtifactCard
+          key={row.artifact_id}
+          projectId={projectId}
+          sessionId={sessionId}
+          row={row}
+          attempts={attempts}
+          onOpenCandidate={onOpenCandidate}
+        />
       ))}
     </ul>
   );
@@ -79,11 +89,13 @@ function ArtifactCard({
   sessionId,
   row,
   attempts,
+  onOpenCandidate,
 }: {
   projectId: string;
   sessionId: string;
   row: AgentArtifactRow;
   attempts: AgentAttemptView[];
+  onOpenCandidate?: (candidateId: string) => void;
 }) {
   const body = useArtifactsStore((state) => state.bodies[row.artifact_id]);
   const target = useArtifactsStore((state) => state.targets[row.artifact_id]);
@@ -570,6 +582,7 @@ function ArtifactCard({
           preview={preview}
           loadingTarget={loadingTarget || previewing}
           applying={applying}
+          onOpenCandidate={onOpenCandidate}
         />
       ) : null}
 
@@ -622,6 +635,7 @@ function ArtifactDiff({
   preview,
   loadingTarget,
   applying,
+  onOpenCandidate,
 }: {
   projectId: string;
   sessionId: string;
@@ -630,8 +644,17 @@ function ArtifactDiff({
   preview: PreviewEntry | undefined;
   loadingTarget: boolean;
   applying: boolean;
+  onOpenCandidate?: (candidateId: string) => void;
 }) {
   const apply = useArtifactsStore((state) => state.apply);
+  /**
+   * 段落级选择只对**服务端能证明**关联到修稿候选的成果开放（B12）：候选 id 只从
+   * manifest 里读，绝不把 artifact_id 当候选 id 用。没有关联就保持整份差异/应用这条路。
+   */
+  const linkedCandidateId =
+    typeof row.source_manifest?.draft_candidate_id === 'string' && row.source_manifest.draft_candidate_id !== ''
+      ? row.source_manifest.draft_candidate_id
+      : null;
   // Only a computed write can be reviewed or started from: the server's own answer is what
   // the diff, the label and the precondition version all come from.
   const ready = preview?.kind === 'ready' ? preview : null;
@@ -664,6 +687,25 @@ function ArtifactDiff({
         {diff ? ` +${diff.stats.added} −${diff.stats.removed} 行` : ''}
         {diff && diff.stats.added === 0 && diff.stats.removed === 0 ? '（内容与目标一致）' : ''}
       </p>
+      <p className="text-ink-3" data-testid="artifact-scope">
+        这里比较与应用的都是**整份成果**；段落级选择只在服务端证明这份成果关联到某个修稿候选时出现。
+      </p>
+      {linkedCandidateId ? (
+        onOpenCandidate ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            data-testid="artifact-paragraph-merge"
+            onClick={() => onOpenCandidate(linkedCandidateId)}
+          >
+            按段落选择（候选 {linkedCandidateId}）
+          </Button>
+        ) : (
+          <p className="text-ink-3" role="status">
+            这份成果关联到修稿候选 {linkedCandidateId}；段落级选择在候选面板里做。
+          </p>
+        )
+      ) : null}
       {unavailable ? <p role="status" className="text-orange">{unavailable}</p> : null}
       <ul className="max-h-64 overflow-y-auto rounded-control bg-inset px-2 py-1.5 font-mono text-[11px] leading-4">
         {blocks.map((block, index) => (

@@ -37,6 +37,9 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
+        if self.path.endswith("/__test__/requests"):
+            self._json({"requests": [entry["body"] for entry in REQUESTS]})
+            return
         if self.path.endswith("/models"):
             payload = {"object": "list", "data": [{"id": self.server.model_id, "object": "model"}]}
             self._json(payload)

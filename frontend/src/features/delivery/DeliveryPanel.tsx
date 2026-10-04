@@ -35,9 +35,12 @@ function byteSizeLabel(bytes: number | null): string {
 export function DeliveryPanel({
   projectId,
   onOpenDocument,
+  onOpenBlueprint,
 }: {
   projectId: string;
   onOpenDocument?: (path: string) => void;
+  /** 预检问题反向定位到问题章蓝图（B13）：交付不新增阻断规则，只是多一条就近入口。 */
+  onOpenBlueprint?: (chapterId: string) => void;
 }) {
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
@@ -143,6 +146,16 @@ export function DeliveryPanel({
                       onClick={() => onOpenDocument(notePath)}
                     >
                       打开对应文稿
+                    </Button>
+                  ) : null}
+                  {issue.chapter_id && onOpenBlueprint ? (
+                    <Button
+                      size="xs"
+                      variant="quiet"
+                      aria-label={`打开问题章蓝图 ${chapter?.title ?? issue.chapter_id}`}
+                      onClick={() => onOpenBlueprint(issue.chapter_id as string)}
+                    >
+                      打开问题章蓝图
                     </Button>
                   ) : null}
                 </li>

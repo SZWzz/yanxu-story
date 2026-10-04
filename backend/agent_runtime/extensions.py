@@ -42,7 +42,7 @@ EXTENSIONS: tuple[Extension, ...] = (
     Extension("memory", "会话记忆", ("agent.memory",)),
     Extension("skills", "技能", ("skills.",)),
     Extension("conversation", "对话控制", ("conversation.question",)),
-    Extension("novel", "小说创作", ("story.", "conversation.story_direction")),
+    Extension("novel", "小说创作", ("story.", "blueprint.", "conversation.story_direction")),
 )
 
 _BY_NAME = {extension.name: extension for extension in EXTENSIONS}

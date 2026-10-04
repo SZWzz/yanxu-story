@@ -25,6 +25,7 @@ from .story_jobs import DurableJobService, JobError
 from .story_documents import content_fingerprint
 from .story_knowledge import story_record_document_path, sync_story_record
 from .story_review import CHAPTER_GOAL_REPORT_BYTES, ReviewError, ReviewService
+from .story_workflow_sources import WorkflowSourceError
 from .story_state import StoryStateError
 
 
@@ -670,10 +671,53 @@ class NarrativeStore:
         story_commit_id: str | None = None,
         idempotency_key: str | None = None,
         max_tokens: int | None = None,
+        workflow_source: Mapping[str, Any] | None = None,
+        review_source_ref: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         kind = str(kind or "").strip().lower().removeprefix("story.")
         if kind not in NARRATIVE_KINDS:
             raise NarrativeError(f"unsupported narrative kind: {kind}")
+        # 请求身份（**不含**当前章节/上下文状态）：同一把 key 只有同一条请求才允许 replay。
+        request_fingerprint = _fingerprint(
+            {
+                "kind": kind,
+                "chapter_id": str(chapter_id or ""),
+                "card_set_id": card_set_id,
+                "selected_card_id": selected_card_id,
+                "author_instruction": str(author_instruction or "").strip(),
+                "story_commit_id": story_commit_id,
+                "max_tokens": max_tokens,
+                "workflow_source": dict(workflow_source) if isinstance(workflow_source, Mapping) else None,
+                "review_source": dict(review_source_ref) if isinstance(review_source_ref, Mapping) else None,
+                "context_fingerprint": (
+                    str(context_manifest.get("fingerprint") or "")
+                    if isinstance(context_manifest, Mapping)
+                    else ""
+                ),
+            }
+        )
+        explicit_key = str(idempotency_key or "").strip()
+        if explicit_key:
+            # 先按**原始 request 指纹** replay：源/章节后来变了，也不能拿变化后的来源另造一个 run。
+            with self.store._connect() as connection:
+                previous = connection.execute(
+                    "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
+                    (self.store.project_id, explicit_key),
+                ).fetchone()
+            if previous is not None:
+                previous_input = _parse(previous["input_json"], {})
+                stored_request = (
+                    previous_input.get("request_fingerprint")
+                    if isinstance(previous_input, Mapping)
+                    else None
+                )
+                if stored_request is not None:
+                    if str(stored_request) != request_fingerprint:
+                        raise NarrativeError(
+                            "idempotency key was already used with a different request",
+                            code="narrative_idempotency_conflict",
+                        )
+                    return self.get_run(str(previous["id"]))
         output_protocol = story_task_output_protocol(kind)
         model_settings = get_model_settings_snapshot(self.store)
         provider_settings_snapshot = {
@@ -701,6 +745,7 @@ class NarrativeStore:
         if kind == "setting" and (card_set_id or selected_card_id):
             raise NarrativeError("setting generation does not accept chapter cards")
         chapter_goal_snapshot = None
+        review_source_snapshot: dict[str, Any] | None = None
         if kind == "review":
             review_service = ReviewService(self.store, notes_root=self.notes_root)
             try:
@@ -716,6 +761,12 @@ class NarrativeStore:
                     or chapter_goal_snapshot["goals"] != current_contract.get("goals", [])
                 ):
                     raise ReviewError("chapter goals or source changed after the chapter was loaded")
+                # B11：作者可以指定送审来源（当前只支持候选）。冻结它：送审正文取候选，
+                # 章体只当 CAS 基准 —— 审候选不改正文。
+                if review_source_ref:
+                    review_source_snapshot = review_service.freeze_review_source(review_source_ref)
+                    if str(review_source_snapshot.get("chapter_id") or "") != normalized_chapter_id:
+                        raise ReviewError("review source belongs to another chapter")
             except ReviewError as exc:
                 message = str(exc)
                 code = (
@@ -761,7 +812,40 @@ class NarrativeStore:
             )
         previous_run: dict[str, Any] | None = None
         previous_kind = {"outline": "direction", "draft": "outline", "review": "draft"}.get(kind)
-        if chapter is not None and previous_kind:
+        source_snapshot: dict[str, Any] | None = dict(workflow_source) if workflow_source else None
+        if source_snapshot is not None:
+            # 来源必须属于本单，而且必须是本模块认识的冻结快照。
+            source_chapter = str(source_snapshot.get("chapter_id") or "")
+            if source_chapter and source_chapter != normalized_chapter_id:
+                raise NarrativeError(
+                    "workflow source belongs to another chapter",
+                    code="workflow_source_mismatch",
+                )
+            if int(source_snapshot.get("schema_version") or 0) != 1:
+                raise NarrativeError("unsupported workflow source schema", code="workflow_source_invalid")
+            if str(source_snapshot.get("source_kind") or "") == "outline_draft":
+                # 作者选定的是哪一份提纲就用哪一份：**取代**自动的「同 revision 最新成功」。
+                previous_kind = "outline"
+                previous_run = {
+                    "id": str(source_snapshot.get("source_id") or ""),
+                    "result": {"outline": str(source_snapshot.get("source_outline") or "")},
+                }
+            if kind == "review" and str(source_snapshot.get("source_kind") or "") == "candidate_review":
+                if review_source_snapshot is not None:
+                    binding_fields = ("source_kind", "source_id", "source_hash", "base_revision_id")
+                    if any(
+                        str(review_source_snapshot.get(field) or "")
+                        != str(source_snapshot.get(field) or "")
+                        for field in binding_fields
+                    ):
+                        raise NarrativeError(
+                            "review source conflicts with the selected workflow source",
+                            code="workflow_source_mismatch",
+                        )
+                # The workflow source selected in the composer is also the review worker's
+                # authoritative body snapshot; never let review fall back to the saved chapter.
+                review_source_snapshot = source_snapshot
+        if previous_run is None and chapter is not None and previous_kind:
             with self.store._connect() as connection:
                 rows = connection.execute(
                     "SELECT * FROM narrative_runs WHERE project_id = ? AND chapter_id = ? AND kind = ? AND status = 'succeeded' ORDER BY created_at DESC, id DESC",
@@ -774,6 +858,7 @@ class NarrativeStore:
                     break
         input_data = {
             "chapter_id": normalized_chapter_id,
+            "request_fingerprint": request_fingerprint,
             "chapter_revision_id": chapter["current_revision_id"] if chapter else "",
             "chapter_title": chapter["title"] if chapter else "项目设定",
             "chapter_contract": (chapter.get("contract") or {}) if chapter else {},
@@ -792,15 +877,32 @@ class NarrativeStore:
         }
         if chapter_goal_snapshot is not None:
             input_data["chapter_goal_snapshot"] = chapter_goal_snapshot
+        if review_source_snapshot is not None:
+            input_data["review_source"] = review_source_snapshot
+        if source_snapshot is not None:
+            # 冻结的全文只进私有 run/job JSON（worker 输入），不进面向作者的汇总 DTO。
+            input_data["workflow_source"] = source_snapshot
         input_fp = _fingerprint(input_data)
         context_fp = str(manifest.get("fingerprint") or _fingerprint(manifest))
-        stable_idempotency = str(idempotency_key or f"narrative:{kind}:{input_fp}").strip()
+        stable_idempotency = explicit_key or f"narrative:{kind}:{input_fp}"
         with self.store._connect() as connection:
             previous = connection.execute(
                 "SELECT * FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
                 (self.store.project_id, stable_idempotency),
             ).fetchone()
         if previous is not None:
+            previous_input = _parse(previous["input_json"], {})
+            stored_request = (
+                previous_input.get("request_fingerprint")
+                if isinstance(previous_input, Mapping)
+                else None
+            )
+            if stored_request is not None and str(stored_request) != request_fingerprint:
+                # 不能只因为「找到了同 key 的旧行」就返回：换了参数必须拒绝。
+                raise NarrativeError(
+                    "idempotency key was already used with a different request",
+                    code="narrative_idempotency_conflict",
+                )
             result = self._decode_run(previous)
             if result.get("job_id"):
                 result["job"] = DurableJobService(self.store).get(result["job_id"])
@@ -846,6 +948,44 @@ class NarrativeStore:
         }
         if chapter_goal_snapshot is not None:
             prompt_payload["chapter_goal_review"] = chapter_goal_snapshot
+        if review_source_snapshot is not None:
+            # 送审正文就是候选内容；章体仍是 CAS 基准，两者不强行相等。
+            prompt_payload["review_source"] = {
+                "kind": str(review_source_snapshot.get("source_kind") or ""),
+                "id": str(review_source_snapshot.get("source_id") or ""),
+                "hash": str(review_source_snapshot.get("source_hash") or ""),
+                "base_revision_id": str(review_source_snapshot.get("base_revision_id") or ""),
+                "body": str(review_source_snapshot.get("source_body") or ""),
+            }
+        if source_snapshot is not None:
+            # 分层明写：作者指示 > 本章采用约束 > 全书计划参考。全书计划**不是**事实层。
+            prompt_payload["workflow_source"] = {
+                "kind": str(source_snapshot.get("source_kind") or ""),
+                "id": str(source_snapshot.get("source_id") or ""),
+                "hash": str(source_snapshot.get("source_hash") or ""),
+                "chapter_constraints": {
+                    "goals": ((chapter.get("contract") or {}) if chapter else {}).get("goals") or [],
+                },
+                "plan_layers": {
+                    "chapter_adopted_blueprint": source_snapshot.get("source_blueprint"),
+                    "book_plan": source_snapshot.get("source_book_plan"),
+                },
+                "review_subject": (
+                    {
+                        "body": source_snapshot.get("source_body"),
+                        "hash": source_snapshot.get("source_hash"),
+                    }
+                    if str(source_snapshot.get("source_kind") or "") == "candidate_review"
+                    else None
+                ),
+                "precedence": [
+                    "author_instruction",
+                    "chapter_adopted_constraints",
+                    "book_plan_reference",
+                    "saved_materials",
+                ],
+                "note": "全书蓝图是计划参考，不是已发生的事实；与作者指示或本章采用约束冲突时以作者为准。",
+            }
         prompt = json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True)
         if kind == "review" and len(prompt.encode("utf-8")) > CHAPTER_GOAL_REPORT_BYTES:
             raise NarrativeError(
@@ -975,6 +1115,10 @@ class NarrativeStore:
                 "run": None,
                 "chapter": {"id": chapter_id, "title": str(chapter.get("title") or "")},
                 "source_path": None,
+                "source_kind": None,
+                "source_id": None,
+                "source_hash": None,
+                "base_revision_id": None,
                 "goal_report": None,
                 "findings": [],
                 "report_fingerprint": None,
@@ -994,6 +1138,20 @@ class NarrativeStore:
         source_path = str(chapter.get("note_path") or "") if fresh else None
         input_data = run.get("input") if isinstance(run.get("input"), Mapping) else {}
         chapter_title = str(input_data.get("chapter_title") or chapter.get("title") or "")
+        # B11：报告必须说清「审的是什么」。有显式来源就用它；旧报告没有来源元数据，
+        # 显式归一为「已保存章体」——而不是空着，也不是让整份报告变不新鲜。
+        review_source = input_data.get("review_source")
+        review_source = review_source if isinstance(review_source, Mapping) else None
+        goal_snapshot = input_data.get("chapter_goal_snapshot")
+        goal_snapshot = goal_snapshot if isinstance(goal_snapshot, Mapping) else {}
+        source_kind = str((review_source or {}).get("source_kind") or "chapter_body")
+        source_id = str((review_source or {}).get("source_id") or "") or None
+        source_hash = str((review_source or {}).get("source_hash") or "") or None
+        base_revision_id = str(
+            (review_source or {}).get("base_revision_id")
+            or goal_snapshot.get("chapter_revision_id")
+            or ""
+        ) or None
         findings = output.get("findings") if succeeded and isinstance(output.get("findings"), list) else []
         error = run.get("error") if isinstance(run.get("error"), Mapping) else {}
         report_fingerprint = _review_report_fingerprint(run, output)
@@ -1006,6 +1164,10 @@ class NarrativeStore:
             },
             "chapter": {"id": chapter_id, "title": chapter_title},
             "source_path": source_path,
+            "source_kind": source_kind,
+            "source_id": source_id,
+            "source_hash": source_hash,
+            "base_revision_id": base_revision_id,
             "goal_report": goal_report,
             "findings": findings,
             "report_fingerprint": report_fingerprint,
@@ -1078,6 +1240,15 @@ class NarrativeStore:
                     "report_fingerprint": str(revision_snapshot.get("report_fingerprint") or ""),
                     "chapter_revision_id": str(revision_snapshot.get("chapter_revision_id") or ""),
                     "body_hash": str(revision_snapshot.get("body_hash") or ""),
+                    # B12：两处投影必须同一个形状 —— 这次修稿的底稿是哪一份。
+                    "source_kind": str(revision_snapshot.get("source_kind") or "chapter_body"),
+                    "source_id": str(revision_snapshot.get("source_id") or "") or None,
+                    "source_hash": str(revision_snapshot.get("source_hash") or "") or None,
+                    "base_body_hash": str(
+                        revision_snapshot.get("base_body_hash")
+                        or revision_snapshot.get("body_hash")
+                        or ""
+                    ),
                 },
             }
         return {
@@ -1221,9 +1392,43 @@ class NarrativeStore:
                 if freshness.get("state") != "fresh":
                     raise NarrativeError("chapter or review sources changed; refresh the review before confirming", code="context_preview_stale")
                 try:
-                    source_body = ReviewService(self.store, notes_root=self.notes_root).current_chapter_goal_body(goal_snapshot)
+                    saved_body = ReviewService(self.store, notes_root=self.notes_root).current_chapter_goal_body(goal_snapshot)
                 except ReviewError as exc:
                     raise NarrativeError("chapter or review sources changed; refresh the review before confirming", code="context_preview_stale") from exc
+                # B12：报告审的是候选时，修稿的**底稿就是那份候选**（而不是碰巧同名的已保存章体）；
+                # 上面的 saved_body 仍要过（它是对章体的 CAS 检查），但它不作为修稿底稿。
+                review_source = review_input.get("review_source")
+                review_source = review_source if isinstance(review_source, Mapping) else None
+                reviewed_source: dict[str, Any] = {
+                    "source_kind": "chapter_body",
+                    "source_id": None,
+                    "source_hash": None,
+                    "base_body_hash": str(goal_snapshot.get("body_hash") or ""),
+                }
+                source_body = saved_body
+                if review_source and review_source.get("source_kind"):
+                    try:
+                        source_body = ReviewService(
+                            self.store, notes_root=self.notes_root
+                        ).review_source_body(review_source)
+                    except ReviewError as exc:
+                        raise NarrativeError(
+                            "reviewed source changed; refresh the review before confirming",
+                            code="context_preview_stale",
+                        ) from exc
+                    except WorkflowSourceError as exc:
+                        # 来源精确地说已经不成立（候选被改/被换）。对外仍用既有的 409
+                        # `context_preview_stale` 口径，原因写进消息。
+                        raise NarrativeError(
+                            f"reviewed source changed ({exc.code}); refresh the review before confirming",
+                            code="context_preview_stale",
+                        ) from exc
+                    reviewed_source = {
+                        "source_kind": str(review_source.get("source_kind") or "chapter_body"),
+                        "source_id": str(review_source.get("source_id") or "") or None,
+                        "source_hash": str(review_source.get("source_hash") or "") or None,
+                        "base_body_hash": str(review_source.get("base_body_hash") or goal_snapshot.get("body_hash") or ""),
+                    }
 
                 selected_items = self._selected_review_items(
                     goal_report=goal_report,
@@ -1263,6 +1468,10 @@ class NarrativeStore:
                     "goals_fingerprint": str(goal_snapshot.get("goals_fingerprint") or ""),
                     "source_goal_snapshot": dict(goal_snapshot),
                     "source_body": source_body,
+                    "source_kind": reviewed_source["source_kind"],
+                    "source_id": reviewed_source["source_id"],
+                    "source_hash": reviewed_source["source_hash"],
+                    "base_body_hash": reviewed_source["base_body_hash"],
                     "selected_items": selected_items,
                     "author_instruction": author_instruction,
                     "request_fingerprint": request_fingerprint,
@@ -1438,8 +1647,6 @@ class NarrativeStore:
             current_body = ReviewService(self.store, notes_root=self.notes_root).current_chapter_goal_body(source_goals)
         except ReviewError as exc:
             raise NarrativeError("chapter or goal sources changed after confirmation", code="context_preview_stale") from exc
-        if current_body != str(snapshot.get("source_body") or ""):
-            raise NarrativeError("chapter body changed after confirmation", code="context_preview_stale")
         chapter = self._chapter(chapter_id)
         if (
             str(chapter.get("current_revision_id") or "") != str(snapshot.get("chapter_revision_id") or "")
@@ -1466,6 +1673,33 @@ class NarrativeStore:
             or _review_report_fingerprint(report_run, output) != str(snapshot.get("report_fingerprint") or "")
         ):
             raise NarrativeError("confirmed review report changed after confirmation", code="context_preview_stale")
+
+        review_service = ReviewService(self.store, notes_root=self.notes_root)
+        review_source = report_input.get("review_source")
+        if isinstance(review_source, Mapping) and review_source.get("source_kind"):
+            # A review can use an author-selected candidate as its body while the
+            # chapter snapshot remains the saved body used for compare-and-swap.
+            # Revalidate both sources independently instead of comparing the
+            # candidate body to the saved chapter body.
+            from .story_workflow_sources import WorkflowSourceError
+
+            try:
+                current_source_body = review_service.review_source_body(review_source)
+            except (ReviewError, WorkflowSourceError) as exc:
+                raise NarrativeError("reviewed source changed after confirmation", code="context_preview_stale") from exc
+            for field in ("source_kind", "source_id", "source_hash", "base_body_hash"):
+                if str(review_source.get(field) or "") != str(snapshot.get(field) or ""):
+                    raise NarrativeError("confirmed review source fields do not match", code="context_preview_stale")
+        else:
+            if (
+                str(snapshot.get("source_kind") or "chapter_body") != "chapter_body"
+                or snapshot.get("source_id") is not None
+                or snapshot.get("source_hash") is not None
+            ):
+                raise NarrativeError("confirmed review source is missing", code="context_preview_stale")
+            current_source_body = current_body
+        if current_source_body != str(snapshot.get("source_body") or ""):
+            raise NarrativeError("reviewed source changed after confirmation", code="context_preview_stale")
         return chapter
 
     def sync_run(self, run_id: str, *, job: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1989,6 +2223,11 @@ class NarrativeStore:
                 "report_fingerprint": str(snapshot.get("report_fingerprint") or ""),
                 "chapter_revision_id": str(snapshot.get("chapter_revision_id") or ""),
                 "body_hash": str(snapshot.get("body_hash") or ""),
+                # B12：这次修稿的底稿是哪一份（候选就是候选，旧报告归一为已保存章体）。
+                "source_kind": str(snapshot.get("source_kind") or "chapter_body"),
+                "source_id": str(snapshot.get("source_id") or "") or None,
+                "source_hash": str(snapshot.get("source_hash") or "") or None,
+                "base_body_hash": str(snapshot.get("base_body_hash") or snapshot.get("body_hash") or ""),
             }
         return candidate
 

@@ -12,6 +12,7 @@ import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
 import { recoveryStore } from '../services/recovery';
 import { readDocument } from '../services/documents';
+import { fetchChapters } from '../services/story';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { useStorySyncNoticeStore } from '../state/storySync';
@@ -38,6 +39,9 @@ export function DocumentDock({
   autosaveDelayMs = 1_000,
   maximized,
   onToggleMaximize,
+  onOpenBlueprint,
+  onDiscussChapter,
+  onReviewChapter,
   onClose,
   dockSide = 'right',
   treeWidthPx = 200,
@@ -49,6 +53,14 @@ export function DocumentDock({
   autosaveDelayMs?: number;
   maximized: boolean;
   onToggleMaximize: () => void;
+  /** 打开本章蓝图（B13）：由 shell 切面并带上这一章的作用域。 */
+  onOpenBlueprint?: (chapterId: string) => void;
+  /** 「讨论本章」：预填一句话给 agent，不替作者发送（B13）。 */
+  onDiscussChapter?: (chapterId: string, title: string) => void;
+  /**
+   * 「审阅已保存正文」：审的是**已保存版本**，所以带出那一版的 id（草稿脏时尤其要说清）。
+   */
+  onReviewChapter?: (chapterId: string, savedRevisionId: string | null) => void;
   onClose: () => void;
   /** 草稿树那一栏的宽度（`domain/layout.dockTreeWidth(dockWidthPx)`）。 */
   treeWidthPx?: number;
@@ -87,6 +99,37 @@ export function DocumentDock({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const active = openDocuments.find((document) => document.documentId === activeDocumentId);
+  /**
+   * 文稿 → 章身份（B13）：只从服务端章节目录的 `note_path` 映射，不用文件名/标题猜。
+   * 没有回调（没接蓝图面）就不取、也不画这个动作。
+   */
+  const [chapterByPath, setChapterByPath] = useState<
+    Record<string, { id: string; title: string; savedRevisionId: string | null }>
+  >({});
+  const wantsChapterActions = Boolean(onOpenBlueprint || onDiscussChapter || onReviewChapter);
+  useEffect(() => {
+    if (!wantsChapterActions) return;
+    let mounted = true;
+    void fetchChapters(projectId)
+      .then((result) => {
+        if (!mounted || result.kind !== 'ok') return;
+        setChapterByPath(
+          Object.fromEntries(
+            result.chapters.map((row) => [
+              row.note_path,
+              {
+                id: row.id,
+                title: row.title || row.note_path,
+                savedRevisionId: row.current_revision_id ?? null,
+              },
+            ]),
+          ),
+        );
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, [wantsChapterActions, projectId]);
+  const chapterForActive = active ? chapterByPath[active.path] ?? null : null;
 
   useDraftRecovery(projectId, openDocuments);
   useRecoveryCleanup();
@@ -302,6 +345,42 @@ export function DocumentDock({
           <Button variant="quiet" size="xs" onClick={onToggleMaximize} aria-pressed={maximized}>
             {maximized ? '返回任务' : '放大'}
           </Button>
+          {onOpenBlueprint && chapterForActive ? (
+            <Button
+              variant="quiet"
+              size="xs"
+              onClick={() => onOpenBlueprint(chapterForActive.id)}
+              aria-label="打开本章蓝图"
+            >
+              本章蓝图
+            </Button>
+          ) : null}
+          {onDiscussChapter && chapterForActive ? (
+            <Button
+              variant="quiet"
+              size="xs"
+              onClick={() => onDiscussChapter(chapterForActive.id, chapterForActive.title)}
+              aria-label="讨论本章"
+            >
+              讨论本章
+            </Button>
+          ) : null}
+          {onReviewChapter && chapterForActive ? (
+            <Button
+              variant="quiet"
+              size="xs"
+              onClick={() => onReviewChapter(chapterForActive.id, chapterForActive.savedRevisionId)}
+              aria-label={
+                chapterForActive.savedRevisionId
+                  ? `审阅已保存正文 ${chapterForActive.title}（保存版本 ${chapterForActive.savedRevisionId}）`
+                  : `审阅已保存正文 ${chapterForActive.title}`
+              }
+              title="审的是服务器上已保存的那一版；屏幕上未保存的修改不在这次审阅里。"
+            >
+              {/* 脏稿就在旁边时，按钮自己把这件事说出来，不靠作者去猜。 */}
+              {active?.dirty ? '审阅已保存正文（不含未保存修改）' : '审阅已保存正文'}
+            </Button>
+          ) : null}
           <Button variant="quiet" size="xs" onClick={onClose} aria-label="收起文稿工作区">
             收起
           </Button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAppConfig, type AppConfig } from './services/config';
 import { fetchProjectCatalog, type ProjectCatalog } from './services/projects';
 import { useAgentStore } from './state/agent';
@@ -6,6 +6,9 @@ import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
 import { useLayoutStore } from './state/layout';
 import { useThemeStore } from './state/theme';
+import { useBlueprintStore } from './features/blueprint/state';
+import { readWorkspaceLocation, sessionStillPresent } from './state/workspaceLocation';
+import type { WorkspaceSection } from './domain/workspace';
 import type { SidebarTask } from './components/ui/SidebarNav';
 import { updatedLabel } from './lib/time';
 
@@ -23,9 +26,17 @@ export function App() {
   const [catalog, setCatalog] = useState<ProjectCatalog | null>(null);
   /** 目录读回来了没有：没读回来之前不许把「未命名项目」当成结论说出去。 */
   const [catalogLoaded, setCatalogLoaded] = useState(false);
+  /** 配置读取失败后的真重试：失败不是终点，按钮每次都会重新发一次请求。 */
+  const [configAttempt, setConfigAttempt] = useState(0);
+  /** 刷新后恢复的工作面；null 表示没有（或不可信）提示，走默认。 */
+  const [restoredSection, setRestoredSection] = useState<WorkspaceSection | null>(null);
+  const restoreAttempted = useRef(false);
+  /** 作者是否已经自己点过项目/任务/工作面：点了就不让迟到的恢复抢回去。 */
+  const userNavigated = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
+    setState({ kind: 'loading' });
     fetchAppConfig(controller.signal)
       .then((result) => {
         if (result.kind === 'ok') {
@@ -40,7 +51,7 @@ export function App() {
         setState({ kind: 'failed', detail: 'unexpected error' });
       });
     return () => controller.abort();
-  }, []);
+  }, [configAttempt]);
 
   // 主题在服务端渲染之前就要落到 DOM 上：否则刷新会先闪一下浅色。
   useEffect(() => {
@@ -119,6 +130,43 @@ export function App() {
     if (created) setSelectedTaskId(created);
   }, [projectId, createAndOpen]);
 
+  const handleSwitchProject = useCallback((next: string) => {
+    userNavigated.current = true;
+    setActiveProjectId(next);
+  }, []);
+
+  const handleSelectTask = useCallback((taskId: string) => {
+    userNavigated.current = true;
+    setSelectedTaskId(taskId);
+  }, []);
+
+  // 刷新后只恢复**导航身份**：项目 + 工作面（+ 蓝图作用域/会话 id）。
+  // 项目/会话必须在已加载的真实数据里存在才认；不自动新建任务、不自动发送任何东西。
+  // 位置：必须在下面那三个 early return **之前** —— 否则 loading 与 ready 两次渲染的
+  // hook 数量不一致（实测报 “Rendered more hooks than during the previous render”）。
+  useEffect(() => {
+    if (state.kind !== 'ready' || !catalogLoaded || !catalog) return;
+    if (restoreAttempted.current) return;
+    // 作者已经点过项目/任务/工作面：这一轮不再替他把位置改回去。
+    if (userNavigated.current) {
+      restoreAttempted.current = true;
+      return;
+    }
+    restoreAttempted.current = true;
+    const hint = readWorkspaceLocation();
+    if (!hint) return;
+    const knownProject = catalog.projects.some((row) => row.id === hint.projectId)
+      || catalog.unclaimed.some((row) => row.id === hint.projectId)
+      || hint.projectId === state.config.story.projectId;
+    if (!knownProject) return; // 项目已删除/不可见：留在当前项目，不打开同名任务
+    if (hint.projectId !== projectId) setActiveProjectId(hint.projectId);
+    setRestoredSection(hint.section);
+    if (hint.blueprintScopeKey) {
+      void useBlueprintStore.getState().selectScope(hint.projectId, hint.blueprintScopeKey);
+    }
+    if (sessionStillPresent(hint, visibleTasks)) setSelectedTaskId(hint.sessionId);
+  }, [state, catalogLoaded, catalog, projectId, visibleTasks]);
+
   if (state.kind === 'unauthorized') {
     return (
       <CenterNotice
@@ -138,6 +186,15 @@ export function App() {
       <CenterNotice
         title="无法连接后端"
         body={`本地服务没有响应（${state.detail}）。确认 backend.main:app 已启动后重试。`}
+        action={
+          <button
+            type="button"
+            className="mt-1 inline-flex h-9 items-center justify-center rounded-full bg-ink px-4 text-[13px] text-surface hover:opacity-90"
+            onClick={() => setConfigAttempt((attempt) => attempt + 1)}
+          >
+            重新连接
+          </button>
+        }
       />
     );
   }
@@ -158,7 +215,7 @@ export function App() {
       config={state.config}
       projectName={currentProjectName}
       projectId={projectId ?? state.config.story.projectId}
-      onSwitchProject={(next) => setActiveProjectId(next)}
+      onSwitchProject={handleSwitchProject}
       onProjectsChanged={() => void reloadCatalog()}
       conversationCount={catalog?.projects.find((row) => row.id === projectId)?.conversations
         ?? catalog?.unclaimed.find((row) => row.id === projectId)?.conversations}
@@ -166,6 +223,7 @@ export function App() {
         ?? catalog?.unclaimed.find((row) => row.id === projectId)?.documents}
       tasks={visibleTasks}
       selectedTaskId={selectedTaskId}
+      initialSection={restoredSection}
       searchValue={search}
       onSearchChange={onSearchChange}
       archive={archive}
@@ -177,7 +235,7 @@ export function App() {
       hasMoreTasks={hasMore}
       loadingMoreTasks={loadingMore}
       onLoadMoreTasks={() => void loadMore()}
-      onSelectTask={setSelectedTaskId}
+      onSelectTask={handleSelectTask}
       onNewTask={() => void onNewTask()}
     />
   );

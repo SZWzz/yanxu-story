@@ -1,13 +1,15 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { manualSave, useAutosave } from './useAutosave';
+import { manualSave, resolveDocumentSyncHold, useAutosave } from './useAutosave';
+import { useChapterReadVersions } from '../state/chapterReadVersions';
 import { useDocumentsStore, type DocumentDescriptor } from '../state/documents';
 import type { SaveResult } from '../services/documents';
 import type { StorySyncState } from '../domain/storySyncReceipt';
 import {
   fetchDocumentOperation,
   fetchDocumentVersion,
+  fetchStoryReceipt,
   newOperationId,
   saveDocument,
 } from '../services/documents';
@@ -16,6 +18,7 @@ vi.mock('../services/documents', () => ({
   saveDocument: vi.fn(),
   fetchDocumentOperation: vi.fn(),
   fetchDocumentVersion: vi.fn(),
+  fetchStoryReceipt: vi.fn(),
   newOperationId: vi.fn(() => 'op-fixed'),
 }));
 
@@ -60,6 +63,7 @@ beforeEach(() => {
   // leak a previous case's conflict into the next one.
   vi.resetAllMocks();
   vi.mocked(newOperationId).mockImplementation(() => 'op-fixed');
+  useChapterReadVersions.getState().reset();
   useDocumentsStore.getState().reset();
   vi.mocked(saveDocument).mockResolvedValue(okSave());
 });
@@ -87,6 +91,22 @@ describe('autosave executor', () => {
     ]);
     expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(false);
     expect(useDocumentsStore.getDraft('d1')?.baseFingerprint).toBe('fp_2');
+  });
+
+  it('invalidates only the chapter whose document was proven saved', async () => {
+    useChapterReadVersions.getState().registerChapterPaths('alpha', [
+      { chapterId: 'chapter_1', path: 'a.md' },
+      { chapterId: 'chapter_2', path: 'b.md' },
+    ]);
+    open();
+    render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '新内容'));
+    await vi.advanceTimersByTimeAsync(DELAY + 2);
+
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'chapter_1' })).toBe(1);
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'chapter_2' })).toBe(0);
+    // The path is not a chapter of this project, so it stays an explicit no-op.
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'beta', chapterId: 'chapter_1' })).toBe(0);
   });
 
   it('never runs two writes for one document, and the follow-up carries the newest text', async () => {
@@ -417,7 +437,15 @@ describe('promotion settlement and the shared save executor', () => {
     await vi.advanceTimersByTimeAsync(DELAY + 5);
 
     const state = useDocumentsStore.getState();
-    expect(state.syncHolds.d1).toEqual({ promotionId: 'story-marker:p1', codes: ['source_mismatch'] });
+    expect(state.syncHolds.d1).toEqual({
+      promotionId: 'story-marker:p1',
+      codes: ['source_mismatch'],
+      operationId: 'op-fixed',
+      projectId: 'alpha',
+      documentId: 'd1',
+      sentGeneration: expect.any(Number),
+      sentContent: '本地',
+    });
     expect(state.appliedPromotionIds.d1).toBeUndefined();
     expect(state.saveStates.d1.phase).toBe('blocked');
     // "Saved, but the sync is not settled" is its own state: the author's own write did
@@ -433,5 +461,140 @@ describe('promotion settlement and the shared save executor', () => {
     expect(saveDocument).toHaveBeenCalledTimes(1);
     expect(await manualSave('d1')).toEqual({ kind: 'blocked', reason: 'story-sync-pending' });
     expect(useDocumentsStore.getDraft('d1')!.dirty).toBe(true);
+  });
+});
+
+describe('sync hold resolution (receipt-first requery)', () => {
+  /** 真实的 hold：保存成功、回执来源对不上，于是 promotion 不能结算。 */
+  async function holdWithSourceMismatch() {
+    open();
+    vi.mocked(saveDocument).mockResolvedValueOnce(
+      okSave({
+        fingerprint: 'fp_2',
+        authorFingerprint: 'fp_2',
+        storySync: receiptFor('fp_other'),
+        receiptPhase: 'synced',
+      }),
+    );
+    render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '本地'));
+    await vi.advanceTimersByTimeAsync(DELAY + 5);
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+    expect(saveDocument).toHaveBeenCalledTimes(1);
+  }
+
+  it('keeps the hold and writes nothing when the requery has no persisted receipt', async () => {
+    await holdWithSourceMismatch();
+    vi.mocked(fetchStoryReceipt).mockResolvedValue({ kind: 'none' });
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({ kind: 'held', reason: 'receipt-none' });
+
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+    expect(useDocumentsStore.getState().saveStates.d1.phase).toBe('blocked');
+    expect(saveDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the hold for pending, unknown, legacy, unauthorized and failed receipts', async () => {
+    const cases: { answer: Awaited<ReturnType<typeof fetchStoryReceipt>>; reason: string }[] = [
+      { answer: { kind: 'ok', receipt: receiptFor('fp_2', { status: 'pending' }), phase: 'pending' }, reason: 'phase-pending' },
+      { answer: { kind: 'ok', receipt: receiptFor('fp_2', { status: 'held' }), phase: 'held' }, reason: 'phase-held' },
+      { answer: { kind: 'ok', receipt: receiptFor('fp_2', { status: 'unknown' }), phase: 'unknown' }, reason: 'phase-unknown' },
+      { answer: { kind: 'legacy' }, reason: 'receipt-legacy' },
+      { answer: { kind: 'unauthorized' }, reason: 'receipt-unauthorized' },
+      { answer: { kind: 'failed', detail: 'gone' }, reason: 'receipt-failed' },
+    ];
+    for (const entry of cases) {
+      await holdWithSourceMismatch();
+      vi.mocked(fetchStoryReceipt).mockResolvedValueOnce(entry.answer);
+
+      await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({ kind: 'held', reason: entry.reason });
+      expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+      // 查询不是写入：每个 case 都只保留原来那一次写。
+      expect(saveDocument).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('keeps the hold when the requery itself cannot be reached', async () => {
+    await holdWithSourceMismatch();
+    vi.mocked(fetchStoryReceipt).mockRejectedValue(new TypeError('Failed to fetch'));
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({ kind: 'held', reason: 'requery-unreachable' });
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+    expect(saveDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('lifts the hold exactly once for an already-applied receipt without touching base or buffer', async () => {
+    await holdWithSourceMismatch();
+    const before = useDocumentsStore.getDraft('d1')!;
+    // 这份 promotion 已经结算过：回执重放只能解除冻结，不能二次提升。
+    act(() => useDocumentsStore.getState().applySyncSettlement('d1', {
+      sentContent: '本地',
+      promotedContent: '# 甲\n',
+      draft: '# 甲\n',
+      fingerprint: 'fp_promoted',
+      promotionId: 'story-marker:p1',
+      editorChanges: null,
+    }));
+    const settled = useDocumentsStore.getDraft('d1')!;
+    // `applySyncSettlement` 会清掉 hold（正常结算路径）；这里把“已应用但仍有冻结”的
+    // 场景重新摆出来，验证重放回执只能解除冻结、不能二次提升。
+    act(() => useDocumentsStore.getState().applySyncHold('d1', {
+      promotionId: 'story-marker:p1', codes: ['source_mismatch'],
+      operationId: 'op-fixed', projectId: 'alpha', documentId: 'd1', sentContent: '本地',
+    }));
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+    vi.mocked(fetchStoryReceipt).mockResolvedValue({
+      kind: 'ok', receipt: receiptFor('fp_2'), phase: 'synced',
+    });
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({ kind: 'resolved', reason: 'already-applied' });
+
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeUndefined();
+    expect(useDocumentsStore.getState().appliedPromotionIds.d1).toEqual(['story-marker:p1']);
+    // base/buffer 仍然停在刚才那次结算上，没有被重放改动。
+    expect(useDocumentsStore.getDraft('d1')!.baseContent).toBe(settled.baseContent);
+    expect(useDocumentsStore.getDraft('d1')!.baseFingerprint).toBe('fp_promoted');
+    expect(useDocumentsStore.getDraft('d1')!.baseContent).not.toBe(before.baseContent);
+    expect(saveDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a legacy hold with no operation identity and never queries or writes', async () => {
+    open();
+    useDocumentsStore.getState().applySyncHold('d1', {
+      promotionId: 'story-marker:p1', codes: ['source_mismatch'],
+    });
+    render(<Harness />);
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({
+      kind: 'held', reason: 'hold-identity-unverified',
+    });
+
+    expect(fetchStoryReceipt).not.toHaveBeenCalled();
+    expect(saveDocument).not.toHaveBeenCalled();
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+  });
+
+  it('refuses a hold whose document identity is not the one being resolved', async () => {
+    open({ documentId: 'd1' });
+    useDocumentsStore.getState().applySyncHold('d1', {
+      promotionId: 'story-marker:p1', codes: ['source_mismatch'],
+      operationId: 'op-fixed', projectId: 'alpha', documentId: 'other-doc',
+    });
+    render(<Harness />);
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({
+      kind: 'held', reason: 'hold-identity-unverified',
+    });
+    expect(fetchStoryReceipt).not.toHaveBeenCalled();
+    expect(useDocumentsStore.getState().syncHolds.d1).toBeDefined();
+  });
+
+  it('has nothing to resolve when there is no hold', async () => {
+    open();
+    render(<Harness />);
+
+    await expect(resolveDocumentSyncHold('d1')).resolves.toEqual({ kind: 'resolved', reason: 'no-hold' });
+    expect(fetchStoryReceipt).not.toHaveBeenCalled();
+    expect(saveDocument).not.toHaveBeenCalled();
   });
 });

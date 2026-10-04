@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ChangeSet } from '@codemirror/state';
 
 import { Composer } from './Composer';
@@ -32,6 +32,7 @@ vi.mock('../../services/agent', async () => {
   return {
     ...actual,
     fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
+    createSession: vi.fn(),
     previewAgentContext: vi.fn(async () => ({
       kind: 'ok',
       preview: {
@@ -449,5 +450,90 @@ describe('composer 提交与草稿（F03 验收）', () => {
     rerender(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
     expect(useAgentStore.getState().drafts['s1']).toBe('先把这句写下来');
     expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('先把这句写下来');
+  });
+});
+
+describe('composer prefill from the manuscript side (B13)', () => {
+  it('takes a prefilled line into the bound session draft without sending it', () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    act(() => {
+      useAgentStore.getState().prefillComposer('讨论《第一章》（章 ch-1）：');
+    });
+
+    // 预填落在草稿槽里等作者改，不是替他发出去。
+    expect(useAgentStore.getState().drafts['s1']).toBe('讨论《第一章》（章 ch-1）：');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('讨论《第一章》（章 ch-1）：');
+  });
+
+  it('keeps a prefill typed before a session exists, and writes it through once one lands', () => {
+    const { rerender } = render(<Composer projectId="alpha" sessionId={null} onOpenSettings={vi.fn()} />);
+
+    act(() => {
+      useAgentStore.getState().prefillComposer('审阅本章已保存正文：保存版本 rev-ch-1。');
+    });
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('审阅本章已保存正文：保存版本 rev-ch-1。');
+
+    rerender(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    expect(useAgentStore.getState().drafts['s1']).toBe('审阅本章已保存正文：保存版本 rev-ch-1。');
+  });
+});
+
+describe('任务章与浏览章不一致（B10）', () => {
+  const row = (id: string, chapterId: string | null, title: string) => ({
+    id,
+    project_id: 'alpha',
+    agent_id: 'story',
+    chapter_id: chapterId,
+    title,
+    context: {},
+    authorization_mode: 'ask' as const,
+    created_at: '',
+    updated_at: '',
+    archived: false,
+  });
+
+  it('不把要求悄悄发给另一章：先让作者选「新建本章会话」或「切到本章任务」', async () => {
+    const onSelectTask = vi.fn();
+    const onSessionCreated = vi.fn();
+    const { createSession } = await import('../../services/agent');
+    vi.mocked(createSession).mockResolvedValue({
+      kind: 'ok',
+      session: row('s_new', 'ch_2', '未命名任务'),
+    });
+    useAgentStore.setState({
+      sessions: [row('s1', 'ch_1', '第一章任务'), row('s2', 'ch_2', '第二章任务')],
+    });
+    render(
+      <Composer
+        projectId="alpha"
+        sessionId="s1"
+        onOpenSettings={vi.fn()}
+        browsedChapterId="ch_2"
+        onSelectTask={onSelectTask}
+        onSessionCreated={onSessionCreated}
+      />,
+    );
+
+    const notice = await screen.findByTestId('chapter-mismatch-notice');
+    expect(notice.textContent).toContain('另一章');
+
+    fireEvent.click(within(notice).getByRole('button', { name: '切到本章任务' }));
+    expect(onSelectTask).toHaveBeenCalledWith('s2');
+
+    fireEvent.click(within(notice).getByRole('button', { name: '新建本章会话' }));
+    await waitFor(() =>
+      expect(createSession).toHaveBeenCalledWith('alpha', expect.objectContaining({ chapterId: 'ch_2' })),
+    );
+    await waitFor(() => expect(onSessionCreated).toHaveBeenCalledWith('s_new'));
+  });
+
+  it('同一章时不打扰作者', async () => {
+    useAgentStore.setState({ sessions: [row('s1', 'ch_2', '第二章任务')] });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} browsedChapterId="ch_2" />);
+
+    expect(screen.queryByTestId('chapter-mismatch-notice')).toBeNull();
   });
 });

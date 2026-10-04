@@ -795,9 +795,11 @@ def test_a_replay_returns_the_persisted_receipt_and_never_recomputes_line_number
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(DocumentService, "save_path", counting_save_path)
+    restarted_service, restarted_root = make_service(tmp_path)
+    assert restarted_root == root
 
     replayed = coordinate_saved_rule_document(
-        service, result, HANDWRITTEN_PEOPLE, response_mode="editor"
+        restarted_service, result, HANDWRITTEN_PEOPLE, response_mode="editor"
     )
 
     assert replayed == first  # 逐字返回持久化回执
@@ -822,7 +824,8 @@ def test_an_intent_restart_is_pending_and_never_inserts_markers_again(tmp_path, 
     monkeypatch.setattr(DocumentService, "save_path", counting_save_path)
 
     for status, expected in (("running", "pending"), ("outcome_unknown", "outcome_unknown")):
-        service, root = make_service(tmp_path / status)
+        vault_root = tmp_path / status
+        service, root = make_service(vault_root)
         result = author_save(service, root, "人物.md", HANDWRITTEN_PEOPLE, operation_id="op-i")
         coordinate_saved_rule_document(
             service, result, HANDWRITTEN_PEOPLE, response_mode="editor"
@@ -833,9 +836,11 @@ def test_an_intent_restart_is_pending_and_never_inserts_markers_again(tmp_path, 
         # 崩在作者那一次保存的终局里：journal 停在 running / outcome_unknown
         _force_operation_status(service, "op-i", status)
         calls.clear()
+        restarted_service, restarted_root = make_service(vault_root)
+        assert restarted_root == root
 
         again = coordinate_saved_rule_document(
-            service, result, HANDWRITTEN_PEOPLE, response_mode="editor"
+            restarted_service, result, HANDWRITTEN_PEOPLE, response_mode="editor"
         )
 
         assert again["promotion"]["documents"]["人物.md"]["status"] == expected

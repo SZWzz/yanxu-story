@@ -38,9 +38,7 @@ test('author timeline waits for a chosen position and stays within narrow and wi
     response.url().includes(`/api/story/entities/${entity.id}/timeline`) &&
     response.url().includes(`position_id=${position.id}`),
   );
-  await chooser.focus();
-  await chooser.press('ArrowDown');
-  await chooser.press('Enter');
+  await chooser.selectOption(position.id);
   const timelineResponse = await timelineResponsePromise;
   expect(timelineResponse.status()).toBe(200);
   await expect(chooser).toHaveValue(position.id);

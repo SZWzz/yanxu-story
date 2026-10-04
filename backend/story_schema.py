@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .story_blueprint_schema import initialize_blueprint_schema
+
 
 NARRATIVE_SCHEMA = """\
 CREATE TABLE IF NOT EXISTS card_sets (
@@ -451,6 +453,8 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(TERM_PROFILE_SCHEMA)
     connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
+    # 蓝图四表与本文件其余 DDL 同属一个初始化 owner：服务构造与读取都不建表。
+    initialize_blueprint_schema(connection)
     _add_column_if_missing(
         connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"
     )

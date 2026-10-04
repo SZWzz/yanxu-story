@@ -1,6 +1,7 @@
 import {
   isExpired,
   memoryRecoveryStore,
+  normalizeRecoveryRecord,
   type RecoveryRecord,
   type RecoveryStore,
 } from '../domain/recovery';
@@ -63,7 +64,7 @@ function indexedDbRecoveryStore(): RecoveryStore {
       const db = await database();
       const transaction = db.transaction(STORE_NAME, 'readonly');
       const row = await wrap(transaction.objectStore(STORE_NAME).get(rowKey(projectId, documentId)));
-      return (row as RecoveryRecord & { key: string }) ?? null;
+      return normalizeRecoveryRecord(row);
     },
 
     async save(record) {
@@ -84,7 +85,9 @@ function indexedDbRecoveryStore(): RecoveryStore {
       const db = await database();
       const transaction = db.transaction(STORE_NAME, 'readonly');
       const rows = await wrap(transaction.objectStore(STORE_NAME).index(PROJECT_INDEX).getAll(projectId));
-      return rows as unknown as RecoveryRecord[];
+      return (rows as unknown[])
+        .map((row) => normalizeRecoveryRecord(row))
+        .filter((record): record is RecoveryRecord => record !== null);
     },
 
     async prune(nowMs = Date.now()) {
