@@ -300,9 +300,13 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
 function ProviderGroup({
   projectId,
   kind,
+  onDirtyChange,
+  discardToken,
 }: {
   projectId: string;
   kind: 'embedding' | 'reranker';
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
 }) {
   const loader = kind === 'embedding' ? fetchEmbeddingSettings : fetchRerankerSettings;
   const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<EmbeddingSettings | RerankerSettings>(
@@ -310,6 +314,16 @@ function ProviderGroup({
     loader,
   );
   const [apiKey, setApiKey] = useState('');
+  // 输入框里打了字但还没保存出去，就是「有未保存的改动」——它决定切项目时会不会被拦。
+  const typedKey = apiKey.trim() !== '';
+  useEffect(() => {
+    onDirtyChange?.(typedKey);
+  }, [typedKey, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined) return;
+    setApiKey('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
   if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取中…</p>;
   if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">读不到：{state.message}</p>;
   const value = state.value;
@@ -424,12 +438,29 @@ function ProviderGroup({
   );
 }
 
-function AgenticGroup({ projectId }: { projectId: string }) {
+function AgenticGroup({
+  projectId,
+  onDirtyChange,
+  discardToken,
+}: {
+  projectId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+}) {
   const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<AgenticRagSettings>(
     projectId,
     fetchAgenticRagSettings,
   );
   const [apiKey, setApiKey] = useState('');
+  const typedKey = apiKey.trim() !== '';
+  useEffect(() => {
+    onDirtyChange?.(typedKey);
+  }, [typedKey, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined) return;
+    setApiKey('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
   if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取 Agentic 检索设置中…</p>;
   if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">读不到：{state.message}</p>;
   const value = state.value;
@@ -549,7 +580,15 @@ const loadProject = (projectId: string) =>
     result.kind === 'ok' ? { kind: 'ok' as const, settings: result.project } : result,
   );
 
-function ProjectGroup({ projectId }: { projectId: string }) {
+function ProjectGroup({
+  projectId,
+  onDirtyChange,
+  discardToken,
+}: {
+  projectId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+}) {
   const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<StoryProject>(
     projectId,
     loadProject,
@@ -562,10 +601,20 @@ function ProjectGroup({ projectId }: { projectId: string }) {
       setDescription(state.value.description);
     }
   }, [state]);
+  // 脏判定要在 early return 之前算完（hooks 不能被条件语句夹住）。
+  const dirty = state.kind === 'ready' && (name !== state.value.name || description !== state.value.description);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined || state.kind !== 'ready') return;
+    setName(state.value.name);
+    setDescription(state.value.description);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
   if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取项目中…</p>;
   if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">项目读不到：{state.message}</p>;
   const value = state.value;
-  const dirty = name !== value.name || description !== value.description;
   const save = () => {
     setSaving(true);
     void saveStoryProject(projectId, { name, description }).then((outcome) => {
@@ -662,20 +711,42 @@ export function SettingsPage({
   projectName,
   onClose,
   wideLayout = false,
+  visible = true,
+  onDirtyChange,
+  discardToken,
   ref,
 }: {
   projectId: string;
   projectName: string;
   onClose: () => void;
   wideLayout?: boolean;
+  /** 外壳把设置藏起来时显式传 false：藏着的面板不吃焦点、不吃快捷键（B06 步骤 3）。 */
+  visible?: boolean;
+  /** 这一页里还有没有未保存的改动（切项目要拿它拦一下）。 */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** 递增即「放弃本地改动」：各组把自己的输入还原到服务端那一版。 */
+  discardToken?: number;
   ref?: Ref<HTMLElement>;
 }) {
   const [group, setGroup] = useState<SettingsGroup>('connection');
   const activeWideGroup = WIDE_MODEL_GROUPS.some((row) => row.id === group) ? group : 'connection';
+  /**
+   * 脏是分组的：每组各报各的，这里只管「有没有任何一组脏」。用 key 记账，
+   * 否则一组报 false 会把另一组刚报的 true 抹掉。
+   */
+  const [dirtyGroups, setDirtyGroups] = useState<Record<string, boolean>>({});
+  const reportDirty = useCallback((key: string, dirty: boolean) => {
+    setDirtyGroups((prev) => (prev[key] === dirty ? prev : { ...prev, [key]: dirty }));
+  }, []);
+  const anyDirty = Object.values(dirtyGroups).some(Boolean);
+  useEffect(() => {
+    onDirtyChange?.(anyDirty);
+  }, [anyDirty, onDirtyChange]);
   return (
     <section
       aria-label="设置"
       data-testid="settings-page"
+      aria-hidden={visible ? undefined : true}
       tabIndex={-1}
       ref={ref}
       data-layout={wideLayout ? 'wide-three-group' : 'group-navigation'}
@@ -724,7 +795,11 @@ export function SettingsPage({
             </div>
           </section>
           <section aria-label="项目设置" className="min-h-0 min-w-0 overflow-auto pr-1">
-            <ProjectGroup projectId={projectId} />
+            <ProjectGroup
+              projectId={projectId}
+              onDirtyChange={(dirty) => reportDirty('project', dirty)}
+              discardToken={discardToken}
+            />
           </section>
           <section aria-label="外观设置" className="min-h-0 min-w-0 overflow-auto pr-1">
             <AppearanceGroup />
@@ -754,10 +829,36 @@ export function SettingsPage({
           <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
             {group === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
             {group === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
-            {group === 'embedding' ? <ProviderGroup projectId={projectId} kind="embedding" /> : null}
-            {group === 'reranker' ? <ProviderGroup projectId={projectId} kind="reranker" /> : null}
-            {group === 'agentic' ? <AgenticGroup projectId={projectId} /> : null}
-            {group === 'project' ? <ProjectGroup projectId={projectId} /> : null}
+            {group === 'embedding' ? (
+              <ProviderGroup
+                projectId={projectId}
+                kind="embedding"
+                onDirtyChange={(dirty) => reportDirty('embedding', dirty)}
+                discardToken={discardToken}
+              />
+            ) : null}
+            {group === 'reranker' ? (
+              <ProviderGroup
+                projectId={projectId}
+                kind="reranker"
+                onDirtyChange={(dirty) => reportDirty('reranker', dirty)}
+                discardToken={discardToken}
+              />
+            ) : null}
+            {group === 'agentic' ? (
+              <AgenticGroup
+                projectId={projectId}
+                onDirtyChange={(dirty) => reportDirty('agentic', dirty)}
+                discardToken={discardToken}
+              />
+            ) : null}
+            {group === 'project' ? (
+              <ProjectGroup
+                projectId={projectId}
+                onDirtyChange={(dirty) => reportDirty('project', dirty)}
+                discardToken={discardToken}
+              />
+            ) : null}
             {group === 'appearance' ? <AppearanceGroup /> : null}
           </div>
         </div>

@@ -18,6 +18,8 @@ from .agent_tool_schemas import (
     CreateDeliveryArgs,
     CreateNarrativeRunArgs,
     CreateSettingRunArgs,
+    ReadBlueprintArgs,
+    StageBlueprintProposalArgs,
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
     DiscardCardSetArgs,
@@ -1032,6 +1034,40 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="conversation.question",
             access="read",
             handler=handlers['_ask_user_question'],
+        )
+    )
+    # 蓝图（B09）：读当前规划 + 暂存提案。目录里**没有** adopt 工具：采用只属于作者。
+    definitions.append(
+        ToolDefinition(
+            name="read_blueprint",
+            description=(
+                "Read the current blueprint (full book, or the chapter this task is bound to) and return the "
+                "server-owned target fingerprints needed before staging a proposal. Read-only: it never adopts "
+                "a version and never writes prose."
+            ),
+            args_model=ReadBlueprintArgs,
+            category="blueprint.read",
+            access="read",
+            handler=handlers['_read_blueprint'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="stage_blueprint_proposal",
+            description=(
+                "Stage a blueprint proposal for the author to review. It is saved as a *proposed* draft only: it "
+                "does not become the adopted blueprint, does not change chapter goals or status, and does not "
+                "touch the manuscript. Pass back the target fingerprints returned by read_blueprint; if the "
+                "blueprint changed meanwhile the proposal is refused and must be re-read."
+            ),
+            args_model=StageBlueprintProposalArgs,
+            category="blueprint.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            preview=handlers['_preview_reviewed_action'],
+            handler=handlers['_stage_blueprint_proposal'],
+            risk_level="low",
         )
     )
     return tuple(definitions)

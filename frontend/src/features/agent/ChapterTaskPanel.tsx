@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAgentStore } from '../../state/agent';
+import { useChapterReadVersions } from '../../state/chapterReadVersions';
 import { useDocumentsStore } from '../../state/documents';
 import type { ModelSummary } from '../../components/ui/PromptBar';
 import type { AgentContextPreview } from '../../services/agent';
@@ -24,6 +25,8 @@ export interface ChapterTaskPanelProps {
   referenceState: ReferenceState;
   onRefreshReferences: () => void;
   onOpenDocument: (path: string) => void;
+  /** 打开本章蓝图（B13）：面板只负责跳转，真正的编辑/采用在蓝图面。 */
+  onOpenBlueprint?: (chapterId: string) => void;
   onSessionCreated: (sessionId: string) => void;
   modelSummary: ModelSummary;
   /** `false` = 调用方自己管开合（Figma 101 的「＋」菜单里那一项），这里只负责画内容。 */
@@ -64,6 +67,7 @@ function ChapterTaskPanelView({
   referenceState,
   onRefreshReferences,
   onOpenDocument,
+  onOpenBlueprint,
   onSessionCreated,
   modelSummary,
   showToggle = true,
@@ -81,6 +85,10 @@ function ChapterTaskPanelView({
   const [createFailed, setCreateFailed] = useState(false);
   const listRequest = useRef(0);
   const createAndOpen = useAgentStore((state) => state.createAndOpen);
+  // 正文保存/候选采用结算后本节失效，面板据此重读正文与 revision。
+  const readEpoch = useChapterReadVersions((state) =>
+    state.epochFor(selectedChapterId ? { projectId, chapterId: selectedChapterId } : null),
+  );
 
   useEffect(() => {
     setSelectedChapterId(chapterId);
@@ -98,6 +106,10 @@ function ChapterTaskPanelView({
         return;
       }
       setChapters(result.chapters);
+      useChapterReadVersions.getState().registerChapterPaths(
+        projectId,
+        result.chapters.map((row) => ({ chapterId: row.id, path: row.note_path })),
+      );
       setChaptersState('ready');
     });
     return () => {
@@ -125,6 +137,9 @@ function ChapterTaskPanelView({
         return;
       }
       setChapterDetail(result.chapter);
+      useChapterReadVersions.getState().registerChapterPaths(projectId, [
+        { chapterId: result.chapter.id, path: result.chapter.note_path },
+      ]);
       setDetailState('ready');
       const ids = [...new Set([
         ...(result.chapter.pov_entity_id ? [result.chapter.pov_entity_id] : []),
@@ -144,7 +159,7 @@ function ChapterTaskPanelView({
     return () => {
       active = false;
     };
-  }, [expanded, projectId, selectedChapterId]);
+  }, [expanded, projectId, selectedChapterId, readEpoch]);
 
   const selectedDetail = chapterDetail?.id === selectedChapterId ? chapterDetail : null;
   const chapterRow = useMemo(
@@ -157,6 +172,12 @@ function ChapterTaskPanelView({
   );
   const alreadyBound = Boolean(sessionId && chapterId && chapterId === selectedChapterId);
   const canOpenDocument = Boolean(chapterRow?.note_path);
+  // 任务绑定的章与面板正在看的章可能不同：两个身份都要显示，预览不得冒充当前章有效。
+  const viewingOtherChapter = Boolean(sessionId && chapterId && selectedChapterId && chapterId !== selectedChapterId);
+  const boundChapterTitle = chapters.find((row) => row.id === chapterId)?.title ?? chapterId;
+  const referenceText = viewingOtherChapter && referenceState === 'ready'
+    ? '本次参考资料属于当前任务绑定的章节，不是正在查看的章节；不能当作本章有效来源。'
+    : referenceMessage(referenceState);
 
   async function createChapterSession() {
     if (!selectedChapterId || !chapterRow || alreadyBound || creating) return;
@@ -251,6 +272,16 @@ function ChapterTaskPanelView({
               >
                 打开章节文稿
               </button>
+              {onOpenBlueprint ? (
+                <button
+                  type="button"
+                  disabled={!selectedChapterId}
+                  onClick={() => { if (selectedChapterId) onOpenBlueprint(selectedChapterId); }}
+                  className="min-h-11 min-w-0 max-w-full flex-1 rounded-control border border-line px-3 py-1.5 text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                >
+                  打开本章蓝图
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -269,6 +300,11 @@ function ChapterTaskPanelView({
 
           {chapterRow ? (
             <div className="flex min-w-0 flex-col gap-2 border-t border-line pt-2">
+              {viewingOtherChapter ? (
+                <p role="status" className="break-words text-orange">
+                  当前任务绑定 {boundChapterTitle}，正在查看 {chapterRow.title}；下方参考资料仍属于绑定的任务章节。
+                </p>
+              ) : null}
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
                 <h2 className="min-w-0 break-words font-medium text-ink">{chapterRow.title}</h2>
                 <span className="text-ink-3">章节状态：{chapterRow.status}</span>
@@ -330,7 +366,7 @@ function ChapterTaskPanelView({
               </button>
             </div>
             <p role={referenceState === 'failed' || referenceState === 'unauthorized' || referenceState === 'refused' ? 'alert' : 'status'} className="mt-1 text-ink-3">
-              {referenceMessage(referenceState)}
+              {referenceText}
             </p>
             {referenceState === 'ready' && referencePreview ? (
               <>

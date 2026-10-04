@@ -17,6 +17,7 @@ import {
   type LatestNarrativeReviewResult,
 } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
+import { useReviewDrafts } from '../../state/reviewDrafts';
 import { ChapterReviewReport } from './ChapterReviewReport';
 
 vi.mock('../../services/story', () => ({
@@ -105,6 +106,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
   useDocumentsStore.getState().reset();
+  useReviewDrafts.getState().reset();
   vi.mocked(fetchChapterReviewRevisionState).mockResolvedValue({ kind: 'ok', state: noRevision });
   vi.mocked(confirmChapterReviewRevision).mockResolvedValue(queuedRevisionResult);
   vi.mocked(runNarrativeRun).mockResolvedValue(queuedExecutionResult);
@@ -319,6 +321,48 @@ describe('chapter review report', () => {
     expect((within(candidateReview).getByRole('checkbox', { name: /接受修稿/ }) as HTMLInputElement).checked).toBe(false);
   });
 
+  it('opens the candidate owner for evidence when the report reviewed a candidate, not the manuscript', async () => {
+    // B11：报告的 source_kind 是候选时，证据 offset 是对候选成立的 → 开候选，不开 Markdown。
+    const candidateReport = 'run_candidate_source';
+    const projection: LatestNarrativeReviewProjection = {
+      ...freshProjection,
+      run: { ...freshProjection.run!, id: candidateReport },
+      source_kind: 'candidate_review',
+      source_id: 'candidate_previous',
+      source_hash: 'candidate_hash_1',
+      base_revision_id: 'revision_1',
+    };
+    vi.mocked(fetchChapterReviewRevisionState).mockResolvedValue({
+      kind: 'ok',
+      state: {
+        report_run_id: candidateReport,
+        revision_run: {
+          id: 'revision_run_candidate', status: 'succeeded', created_at: 't1', updated_at: 't2', error_code: null,
+        },
+        candidate: {
+          id: 'candidate_previous', title: '第一章', status: 'staged', created_at: 't2', updated_at: 't2',
+          source_review: {
+            run_id: candidateReport, report_fingerprint: freshProjection.report_fingerprint ?? '',
+            chapter_revision_id: 'revision_1', body_hash: 'body_1',
+          },
+        },
+      },
+    });
+    vi.mocked(fetchDraftCandidate).mockResolvedValue({
+      kind: 'ok', candidate: {
+        id: 'candidate_previous', content: '候选正文。', status: 'staged',
+        content_hash: 'candidate_hash_1', original_content_hash: 'candidate_hash_1', has_working_copy: false,
+      },
+    });
+    renderReport(projection);
+
+    fireEvent.click((await screen.findAllByRole('button', { name: '查看原文' }))[0]);
+
+    expect(await screen.findByRole('region', { name: '修稿候选审阅' })).toBeTruthy();
+    // 没有去开当前 Markdown：证据不属于它。
+    expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
   it('keeps item notes and extra instructions editable as an author-owned draft', async () => {
     renderReport();
     const choice = await screen.findByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' });
@@ -334,8 +378,30 @@ describe('chapter review report', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空修稿选择' }));
     expect((screen.getByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' }) as HTMLInputElement).checked).toBe(false);
     expect(extra.value).toBe('保留原来的叙述视角。');
-    expect(screen.getByText(/选择暂存于本页/)).toBeTruthy();
+    expect(screen.getByText(/选择与意见暂存在本机/)).toBeTruthy();
     expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps author notes, choices and instructions across a report refresh and a remount', async () => {
+    const view = renderReport();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' }));
+    fireEvent.change(
+      await screen.findByRole('textbox', { name: '解释主角为何迟疑的改写意见' }),
+      { target: { value: '补上她迟疑的原因。' } },
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: '修稿时补充要求' }), {
+      target: { value: '保留原来的叙述视角。' },
+    });
+
+    // 服务端重读（重新挂载）不会清掉作者写下的意见。
+    view.unmount();
+    renderReport();
+    expect(await screen.findByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' })).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('textbox', { name: '解释主角为何迟疑的改写意见' }) as HTMLTextAreaElement).value)
+      .toBe('补上她迟疑的原因。');
+    expect((screen.getByRole('textbox', { name: '修稿时补充要求' }) as HTMLTextAreaElement).value)
+      .toBe('保留原来的叙述视角。');
   });
 
   it('opens a fresh evidence quote in the existing document request path', async () => {

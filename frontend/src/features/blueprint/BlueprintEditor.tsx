@@ -1,0 +1,375 @@
+import { useEffect, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { useEditorDrafts, editorDraftDirty, editorDraftKey, blueprintEditorIdentity, loadEditorDraft, persistEditorDraft, removeEditorDraft } from './editorDrafts';
+import {
+  adoptBlueprintDraft,
+  fetchBlueprintOperation,
+  saveBlueprintDraft,
+  type SaveDraftRequest,
+} from './services';
+import type { BlueprintContent, BlueprintCurrent, BlueprintReference } from './types';
+import { BookBlueprintFields } from './BookBlueprintFields';
+import { ChapterBlueprintFields } from './ChapterBlueprintFields';
+import { BlueprintReferences } from './BlueprintReferences';
+
+/**
+ * 蓝图编辑器（B07）：采用基线只读 + 工作副本表单。
+ *
+ * 三个动作是分开的，而且各有各的后果：
+ *
+ * * **保存工作副本**：把作者这一版存到服务端草稿表。`current`（采用版本）**不变**。
+ * * **采用此版本**：必须建立在已保存、且本地干净的工作副本上 —— 未保存的输入不能采用。
+ * * **放弃修改**：丢掉本地缓冲，回到服务端基线。
+ *
+ * 结果未知时只允许核对（`GET /operations/{id}`），不允许再发一次保存。
+ */
+
+function scopeKeyOf(current: BlueprintCurrent): string {
+  return current.scope.kind === 'book' ? 'book' : `chapter:${current.scope.chapter_id}`;
+}
+
+function newOperationId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `op_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+}
+
+export function BlueprintEditor({
+  projectId,
+  current,
+  chapters = [],
+  onOpenStory,
+  onRefresh,
+}: {
+  projectId: string;
+  current: BlueprintCurrent;
+  chapters?: readonly { id: string; title: string }[];
+  onOpenStory?: (section: 'story' | 'graph') => void;
+  /** 采用/冲突之后重读 current（采用版本真的变了才刷新界面）。 */
+  onRefresh: () => void;
+}) {
+  const scopeKey = scopeKeyOf(current);
+  const identity = blueprintEditorIdentity(projectId, scopeKey);
+  const buffer = useEditorDrafts((state) => state.buffers[editorDraftKey(identity)] ?? null);
+  const seed = useEditorDrafts((state) => state.seed);
+  const edit = useEditorDrafts((state) => state.edit);
+  const markSaving = useEditorDrafts((state) => state.markSaving);
+  const markUnknown = useEditorDrafts((state) => state.markUnknown);
+  const clearUnknown = useEditorDrafts((state) => state.clearUnknown);
+  const clearInFlight = useEditorDrafts((state) => state.clearInFlight);
+  const ack = useEditorDrafts((state) => state.ack);
+  const settleAdopted = useEditorDrafts((state) => state.settleAdopted);
+  const discard = useEditorDrafts((state) => state.discard);
+  const [message, setMessage] = useState<string | null>(null);
+  const [showEditor, setShowEditor] = useState(false);
+  const [showCompare, setShowCompare] = useState(false);
+
+  // 服务端读到新的基线：本地干净时跟上，本地脏时保留作者的字（seed 自己判断）。
+  useEffect(() => {
+    seed(identity, {
+      content: current.content,
+      baseContentHash: current.content_hash,
+      baseAdoptedRevisionId: current.adopted_revision_id,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current.content_hash, current.adopted_revision_id, current.content, projectId, scopeKey]);
+
+  const dirty = buffer ? editorDraftDirty(buffer) : false;
+  const canAdopt = Boolean(buffer)
+    && !dirty
+    && !buffer?.inFlight
+    && !buffer?.unknown
+    && Boolean(buffer?.serverDraftId);
+  const editing = showEditor && buffer !== null;
+  /** 副本基于的服务端版本已经变了：旧稿保留，但采用必须重新建立基础。 */
+  const baseMoved = Boolean(buffer && buffer.baseContentHash !== current.content_hash);
+
+  const rebaseToCurrent = () => {
+    if (!buffer) return;
+    // 作者的文字原样保留，只把基础换成服务端当前版本：保存时会写成**新的** manual 草稿。
+    seed(identity, {
+      content: buffer.content,
+      baseContentHash: current.content_hash,
+      baseAdoptedRevisionId: current.adopted_revision_id,
+    }, { replace: true });
+    setShowCompare(false);
+    setMessage('已基于当前服务端版本另存为新的手工副本；原文字保留，保存后会写成新草稿。');
+  };
+
+  // 整页刷新也留得住：脏工作副本镜像进本地恢复存储（kind=blueprint）；变干净就删掉。
+  useEffect(() => {
+    if (!buffer) return;
+    const timer = setTimeout(() => {
+      void persistEditorDraft(identity, buffer).catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buffer]);
+
+  // 打开时先看本地有没有未保存的工作副本。本地干净才恢复；作者已经动过就不抢。
+  useEffect(() => {
+    let active = true;
+    void loadEditorDraft(identity)
+      .then((local) => {
+        if (!active || !local) return;
+        const state = useEditorDrafts.getState();
+        const existing = state.read(identity);
+        if (existing && editorDraftDirty(existing)) return;
+        state.seed(identity, {
+          content: local.content,
+          baseContentHash: local.baseFingerprint ?? current.content_hash,
+          baseAdoptedRevisionId: current.adopted_revision_id,
+        }, { replace: true });
+        setShowEditor(true);
+        setMessage(local.baseFingerprint === current.content_hash
+          ? '已恢复你上次未保存的蓝图工作副本。'
+          : '本地有一份与当前蓝图版本不同的未保存稿；已保留，请比较后再保存或放弃。');
+      })
+      .catch(() => {});
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, scopeKey, current.content_hash, current.adopted_revision_id]);
+
+  const startEditing = () => {
+    seed(identity, {
+      content: buffer?.content ?? current.content,
+      baseContentHash: buffer?.baseContentHash ?? current.content_hash,
+      baseAdoptedRevisionId: buffer?.baseAdoptedRevisionId ?? current.adopted_revision_id,
+      serverDraftId: buffer?.serverDraftId ?? null,
+      serverRevision: buffer?.serverRevision ?? null,
+      serverContentHash: buffer?.serverContentHash ?? null,
+    });
+    setMessage(null);
+    setShowEditor(true);
+  };
+
+  const removeMissingReference = (reference: BlueprintReference) => {
+    if (!editing || !buffer || buffer.inFlight || reference.kind !== 'entity') return;
+    const references = buffer.content.references.filter(
+      (row) => row.kind !== reference.kind || row.id !== reference.id,
+    );
+    if (references.length === buffer.content.references.length) return;
+    edit(identity, { ...buffer.content, references } as BlueprintContent);
+    setMessage('已从本地工作副本移除缺失资料引用；保存后仍需明确采用才会更新当前蓝图。');
+  };
+
+  const save = async () => {
+    if (!buffer || buffer.inFlight) return;
+    if (buffer.unknown) {
+      setMessage('上一次保存的结果还未确认；先核对，不要重复提交。');
+      return;
+    }
+    const sentGeneration = buffer.generation;
+    const operationId = newOperationId();
+    markSaving(identity, operationId);
+    setMessage(null);
+    const request: SaveDraftRequest = {
+      scope_key: scopeKey,
+      content: buffer.content,
+      operation_id: operationId,
+      base_content_hash: buffer.baseContentHash,
+      base_adopted_revision_id: buffer.baseAdoptedRevisionId,
+      base_book_revision_id: current.target_ref.book_revision_id,
+      draft_id: buffer.serverDraftId,
+      expected_draft_revision: buffer.serverRevision,
+    };
+    const result = await saveBlueprintDraft(projectId, request);
+    if (result.kind === 'ok') {
+      const settled = ack(identity, sentGeneration, {
+        draftId: result.value.draft_id,
+        revision: result.value.revision,
+        contentHash: result.value.content_hash,
+        baseContentHash: result.value.base_content_hash,
+      });
+      if (settled) void removeEditorDraft(identity).catch(() => {});
+      setMessage(settled
+        ? '工作副本已保存；采用版本尚未改变，需要点「采用此版本」。'
+        : '保存已回执，但你在保存期间继续编辑；当前文字仍是你的本地稿。');
+      return;
+    }
+    if (result.kind === 'unknown') {
+      markUnknown(identity, operationId);
+      setMessage(`保存结果未知（${result.detail}）；已冻结写入，请先核对。`);
+      return;
+    }
+    if (result.kind === 'conflict') {
+      clearInFlight(identity);
+      setMessage(`保存被拒绝：${result.message}（本地文字保留）`);
+      return;
+    }
+    setMessage(result.kind === 'refused'
+      ? `保存被拒绝：${result.message}`
+      : result.kind === 'unauthorized'
+        ? '需要登录才能保存蓝图。'
+        : '蓝图草稿不存在或不可见。');
+    clearInFlight(identity);
+  };
+
+  const adopt = async () => {
+    if (!buffer?.serverDraftId || !buffer.serverRevision) return;
+    const operationId = newOperationId();
+    setMessage(null);
+    const result = await adoptBlueprintDraft(projectId, {
+      draft_id: buffer.serverDraftId,
+      expected_draft_revision: buffer.serverRevision,
+      expected_current_hash: current.content_hash,
+      expected_adopted_revision_id: current.adopted_revision_id,
+      operation_id: operationId,
+    });
+    if (result.kind === 'ok') {
+      settleAdopted(identity, {
+        draftId: result.value.adopted_from_draft_id ?? buffer.serverDraftId,
+        revision: buffer.serverRevision,
+        contentHash: result.value.content_hash,
+        baseContentHash: result.value.content_hash,
+        adoptedRevisionId: result.value.revision_id,
+      });
+      setMessage('已采用。当前蓝图版本已更新；正文与章节状态未被改动。');
+      onRefresh();
+      return;
+    }
+    if (result.kind === 'unknown') {
+      markUnknown(identity, operationId);
+      setMessage(`采用结果未知（${result.detail}）；已冻结，请先核对操作号。`);
+      return;
+    }
+    if (result.kind === 'conflict') {
+      setMessage(`采用被拒绝：${result.message}。请重新读取当前版本后再比较。`);
+      onRefresh();
+      return;
+    }
+    setMessage(result.kind === 'refused'
+      ? `采用被拒绝：${result.message}`
+      : result.kind === 'unauthorized'
+        ? '需要登录才能采用蓝图。'
+        : '蓝图草稿不存在或不可见。');
+  };
+
+  const reconcile = async () => {
+    const operationId = buffer?.pendingOperationId;
+    if (!operationId) {
+      clearUnknown(identity);
+      setMessage('没有可核对的操作号；可以重新读取当前版本后再继续。');
+      return;
+    }
+    const answer = await fetchBlueprintOperation(projectId, operationId);
+    if (answer.kind !== 'ok') {
+      setMessage('核对没有到达服务端；结果仍然未知，本地文字保留。');
+      return;
+    }
+    const status = String(answer.value.status ?? 'absent');
+    if (status === 'applied') {
+      const receipt = (answer.value.receipt ?? {}) as Record<string, unknown>;
+      if (typeof receipt.draft_id === 'string' && typeof receipt.revision === 'number') {
+        ack(identity, buffer!.generation, {
+          draftId: receipt.draft_id,
+          revision: receipt.revision,
+          contentHash: String(receipt.content_hash ?? ''),
+          baseContentHash: String(receipt.base_content_hash ?? ''),
+        });
+      } else {
+        clearUnknown(identity);
+      }
+      setMessage('核对完成：那次操作已应用。');
+      onRefresh();
+      return;
+    }
+    clearUnknown(identity);
+    setMessage('核对完成：那次操作没有应用；可以重新保存。');
+  };
+
+  return (
+    <section aria-label="蓝图编辑" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-editor">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[13px] font-semibold text-ink">
+          {current.scope.kind === 'book' ? '全书蓝图工作副本' : '本章蓝图工作副本'}
+        </h3>
+        <span className="text-[12px] text-ink-3">
+          {current.adopted_revision_id ? `采用版本 ${current.adopted_revision_id}` : '尚无采用版本'}
+          {dirty ? ' · 有未保存修改' : ''}
+        </span>
+        <span className="ml-auto flex flex-wrap items-center gap-1">
+          {editing ? (
+            <Button size="sm" variant="quiet" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
+              放弃修改
+            </Button>
+          ) : (
+            <Button size="sm" variant="quiet" onClick={startEditing} aria-label="编辑蓝图">
+              编辑蓝图
+            </Button>
+          )}
+          <Button size="sm" variant="quiet" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
+            {buffer?.inFlight ? '正在保存…' : '保存工作副本'}
+          </Button>
+          <Button size="sm" variant="accent" disabled={!canAdopt} onClick={() => { void adopt(); }}>
+            采用此版本
+          </Button>
+          {buffer?.unknown ? (
+            <Button size="sm" variant="quiet" onClick={() => { void reconcile(); }}>核对操作结果</Button>
+          ) : null}
+        </span>
+      </div>
+
+      {editing && buffer && baseMoved ? (
+        <div className="mt-2 rounded-control bg-inset p-2" role="status" data-testid="blueprint-base-moved">
+          <p className="text-[12px] text-orange">
+            基础规划已在其他入口变化（服务端当前 {current.content_hash.slice(0, 12)}，本地副本基于{' '}
+            {buffer.baseContentHash.slice(0, 12)}）；旧稿保留，不会自动改写。
+          </p>
+          <div className="mt-1 flex flex-wrap gap-1">
+            <Button size="xs" variant="quiet" onClick={() => setShowCompare((value) => !value)}>
+              {showCompare ? '收起比较' : '比较当前版本'}
+            </Button>
+            <Button size="xs" variant="quiet" onClick={rebaseToCurrent}>基于当前版本另存副本</Button>
+          </div>
+          {showCompare ? (
+            <div className="mt-2 grid gap-2 md:grid-cols-2" data-testid="blueprint-base-compare">
+              <div>
+                <p className="text-[11px] font-medium text-ink-2">服务端当前版本</p>
+                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-[12px] text-ink">{JSON.stringify(current.content, null, 2)}</pre>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium text-ink-2">本地工作副本</p>
+                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-[12px] text-ink">{JSON.stringify(buffer.content, null, 2)}</pre>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {message ? <p className="mt-2 text-[12px] text-ink-2" role="status">{message}</p> : null}
+      {buffer?.unknown ? (
+        <p className="mt-1 text-[12px] text-orange" role="alert">
+          上一次写入的结果未知；在核对之前不会重复提交。
+        </p>
+      ) : null}
+      {editing && buffer ? (
+        <div className="mt-2">
+          {buffer.content.kind === 'book' ? (
+            <BookBlueprintFields
+              content={buffer.content}
+              disabled={buffer.inFlight}
+              onChange={(next) => edit(identity, next as BlueprintContent)}
+            />
+          ) : (
+            <ChapterBlueprintFields
+              content={buffer.content}
+              disabled={buffer.inFlight}
+              onChange={(next) => edit(identity, next as BlueprintContent)}
+            />
+          )}
+        </div>
+      ) : null}
+      {!editing && dirty ? (
+        <p className="mt-2 text-[12px] text-orange" role="status">
+          本地还有未保存的蓝图修改；保存后才能采用。
+        </p>
+      ) : null}
+      <BlueprintReferences
+        projectId={projectId}
+        content={editing && buffer ? buffer.content : current.content}
+        chapters={chapters}
+        onOpenStory={onOpenStory}
+        onRemoveMissingReference={editing && !buffer?.inFlight ? removeMissingReference : undefined}
+      />
+    </section>
+  );
+}

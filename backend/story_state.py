@@ -37,6 +37,7 @@ from .story_timeline_rules import (
 from .story_schema import initialize_extension_schema
 from .story_graph_rules import build_story_graph
 from . import story_commit_protocol
+from . import story_blueprint_service
 from . import story_entities_repository
 from . import story_catalog_repository
 from . import story_fact_repository
@@ -1404,6 +1405,11 @@ class StoryStateStore:
 
     def chapter_sequence(self, *, status: str | None=None) -> list[dict[str, Any]]:
         return story_chapter_repository.chapter_sequence(self, status=status)
+
+    def blueprint_service(self) -> story_blueprint_service.BlueprintService:
+        """Facade only: the blueprint product service owns its own reads/writes."""
+
+        return story_blueprint_service.for_store(self)
 
     def chapter_id_by_note_path(self) -> dict[str, str]:
         return story_chapter_repository.chapter_id_by_note_path(self)

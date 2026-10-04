@@ -52,6 +52,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchStoryRecordScope).mockResolvedValue({ kind: 'ok', scope: scope() });
   vi.mocked(fetchStoryVisibilityGrants).mockResolvedValue({ kind: 'ok', grants: [], hasMore: false });
+  vi.mocked(addStoryVisibilityGrant).mockResolvedValue({
+    kind: 'ok',
+    grant: {
+      id: 'g2', project_id: 'alpha', record_type: 'entity', record_id: 'ent_1',
+      entity_id: 'ent_2', created_at: '', updated_at: '',
+    },
+  });
+  vi.mocked(removeStoryVisibilityGrant).mockResolvedValue({
+    kind: 'ok',
+    grant: {
+      id: 'g1', project_id: 'alpha', record_type: 'entity', record_id: 'ent_1',
+      entity_id: 'ent_1', created_at: '', updated_at: '',
+    },
+  });
   vi.mocked(fetchStoryDisclosures).mockResolvedValue({ kind: 'ok', disclosures: [], hasMore: false });
   vi.mocked(fetchStoryPositions).mockResolvedValue({
     kind: 'ok',

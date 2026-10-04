@@ -68,6 +68,24 @@ ANSWER_TEXT = "脚步声停在门口，她没有抬头。"
 CHAPTER_TEXT = "# 第一章\n\n灯塔的光每六秒扫过一次。\n她数到第三下就听见了脚步声。\n"
 PASSAGE = "她数到第三下就听见了脚步声。"
 SENTINEL_KEY = "sk-LIVE-canary-never-echo-me"
+
+
+def test_stub_exposes_request_bodies_for_local_browser_acceptance():
+    import json
+
+    payload = {"messages": [{"role": "user", "content": "选定的来源摘要"}], "stream": False}
+    with StubProvider(text="已收到") as stub:
+        request = Request(
+            f"{stub.base_url}/chat/completions",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"content-type": "application/json"},
+        )
+        with urlopen(request, timeout=5) as response:
+            assert response.status == 200
+        with urlopen(f"{stub.base_url}/__test__/requests", timeout=5) as response:
+            captured = json.load(response)
+
+    assert captured == {"requests": [payload]}
 # 一格机器可读代码的形状，与 `agent_runtime/runner._MACHINE_CODE` 同一把尺子：作者界面按这一格
 # 决定给哪句话、哪颗按钮，所以「散文当代码」必须在这里就红。
 MACHINE_CODE = re.compile(r"[a-z][a-z0-9_]{2,60}")

@@ -7,7 +7,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from ...bootstrap.runtime import current_runtime
-from ...http.errors import story_http_error, workflow_http_error
+from ...http.errors import blueprint_http_error, story_http_error, workflow_http_error
+from ...http.story_json_budget import StoryRecordBudgetRoute
 from ...project_context import context_for_runtime, notes_dir_for_runtime
 from ...story_documents import ChapterDocumentAdapter
 from ...story_semantics import (
@@ -17,9 +18,17 @@ from ...story_semantics import (
     preview_refactor,
 )
 from ...story_state import StoryStateError
+from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
+from ...story_chapter_workflow import BUDGET_BYTES, ChapterWorkflowService, ChapterWorkflowNotFound
 from ...utils import get_note_content
 
 api_router = APIRouter()
+
+
+class ChapterWorkflowRoute(StoryRecordBudgetRoute):
+    """章成果投影是投影，不是详情：64 KiB 响应上限，写入预算沿用同一 owner。"""
+
+    max_response_bytes = BUDGET_BYTES
 
 
 def get_project_context(project_id: str | None = None):
@@ -40,6 +49,23 @@ def get_chapter_adapter(project_id: str | None = None) -> ChapterDocumentAdapter
     context = get_project_context(project_id)
     notes_dir = get_project_notes_dir(project_id, create=True)
     return ChapterDocumentAdapter(notes_dir, context.story_store)
+
+
+async def get_story_chapter_workflow(
+    chapter_id: str,
+    limit: int = 20,
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    """本章有界成果投影（B08）：只读，别的 owner 的正文一概不抓。"""
+
+    try:
+        store = get_project_context(project_id).story_store
+        return ChapterWorkflowService(store).page(chapter_id, limit=limit, cursor=cursor)
+    except ChapterWorkflowNotFound as exc:
+        raise blueprint_http_error(exc) from exc
+    except (BlueprintValidationError, BlueprintCursorStale, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
 
 
 @api_router.get("/story/chapters", tags=["Story"])
@@ -266,3 +292,15 @@ async def find_story_semantic_references(
         raise workflow_http_error(exc) from exc
     except ValueError as exc:
         raise workflow_http_error(exc) from exc
+
+
+# 投影用 64 KiB 上限：共享同一个预算 owner，只换参数。注册放在文件末尾，
+# 让路由顺序与阅读顺序一致（结构性守卫逐条列出这个列表）。
+api_router.add_api_route(
+    "/story/chapters/{chapter_id}/workflow",
+    get_story_chapter_workflow,
+    methods=["GET"],
+    route_class_override=ChapterWorkflowRoute,
+    name="get_story_chapter_workflow",
+    tags=["Story"],
+)

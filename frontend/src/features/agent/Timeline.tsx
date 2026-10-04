@@ -651,7 +651,7 @@ export function streamLabel(status: string, sessionState: string): string {
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
-  return sessionState === 'running' ? '正在接收事件' : '';
+  return sessionState === 'running' ? '正在接收事件' : status === 'live' ? '已连接' : '';
 }
 
 function statusTone(status: string): string {

@@ -134,10 +134,21 @@ export interface SyncSettlementPayload {
 /**
  * A receipt that could not be settled: the buffer and the base both stay untouched, no
  * further write may go out for this document, and the author is shown why.
+ *
+ * B02：除了稳定 code，还保留被冻结那次写入的**身份**，供只读回执查询核对。
+ * 旧 hold 可以缺这些字段：缺了就只能显示与比较，不得据此提升 base，也不得新发写入。
  */
 export interface SyncHold {
   promotionId: string;
   codes: string[];
+  /** 该写入的 operation id；作者操作号，也是重查键。 */
+  operationId?: string | null;
+  projectId?: string | null;
+  documentId?: string | null;
+  /** 该写入携带的缓冲区 generation（诊断与比较用，不作为提升依据）。 */
+  sentGeneration?: number | null;
+  /** 该写入发出的正文；重新规划 promotion 时的 sentContent。 */
+  sentContent?: string | null;
 }
 
 interface DocumentsState {

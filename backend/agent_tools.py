@@ -31,6 +31,10 @@ from .agent_tool_registry import (
     MAX_STORY_RULES_TOOL_RESULT_CHARS,
     build_story_tool_catalog,
 )
+from .agent_tool_blueprints import (
+    read_blueprint as _read_blueprint,
+    stage_blueprint_proposal as _stage_blueprint_proposal,
+)
 from .agent_tool_contracts import (
     AgentToolContext,
     ToolAccess,
@@ -1797,6 +1801,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_preview_write_chapter', _preview_write_chapter),
         ('_preview_write_file', _preview_write_file),
         ('_propose_agent_memory', _propose_agent_memory),
+        ('_read_blueprint', _read_blueprint),
         ('_read_chapter', _read_chapter),
         ('_read_file', _read_file),
         ('_replace_story_card', _replace_story_card),
@@ -1807,6 +1812,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_search_story', _search_story),
         ('_search_story_context', _search_story_context),
         ('_select_story_card', _select_story_card),
+        ('_stage_blueprint_proposal', _stage_blueprint_proposal),
         ('_stage_chapter_change', _stage_chapter_change),
         ('_stage_entity_change', _stage_entity_change),
         ('_stage_fact_change', _stage_fact_change),

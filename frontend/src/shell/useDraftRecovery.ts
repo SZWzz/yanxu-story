@@ -38,6 +38,7 @@ export function useDraftRecovery(projectId: string, documents: DocumentDraft[]) 
         documentId,
         setTimeout(() => {
           void recoveryStore.save({
+            kind: 'document',
             projectId,
             documentId,
             path,

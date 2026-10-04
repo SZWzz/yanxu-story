@@ -391,6 +391,10 @@ NO_BLOCKED_MATERIAL_MEASURED: dict[str, str] = {
     "ask_user_question": "暂停面的 metadata 只有模型自己写的问句与选项，一个 id 都不带",
 }
 INCONCLUSIVE: dict[str, str] = {
+    # B09：夹具里没有任何一章带蓝图规划内容（`contract.goals` / `contract.blueprint` 为空），
+    # 所以这条读取还没有被真正问到过 —— 按**未证**记名，不算通过。
+    # 补测条件：让某一章的合同里带上规划文本，且那些文本同时出现在被挡材料标记里。
+    "read_blueprint": "夹具没有带规划内容的章节，这一格量不到被挡材料",
 }
 CONTROL_FLOW: frozenset[str] = frozenset({"ask_story_direction"})
 GIT = shutil.which("git")

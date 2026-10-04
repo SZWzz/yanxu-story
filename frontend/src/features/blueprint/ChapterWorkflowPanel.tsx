@@ -1,0 +1,205 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { retryAndRunNarrativeRun } from '../../services/story';
+import { fetchChapterWorkflow, isFailedAttempt, locatorLabel } from './workflowService';
+import type { ChapterWorkflowItem, WorkflowLocator } from './types';
+
+/**
+ * 本章成果面板（B08）。
+ *
+ * 它回答的是「这一章现在有什么」，所以：
+ *
+ * * **最新一次尝试单独显示**。失败的那一次不会被藏起来，也不会把更早的成功顶掉。
+ * * **freshness 由服务端比**。面板只把 fresh/stale/unverifiable 如实说出来，不自行猜。
+ * * **打开动作走调用方的 locator 回调**。候选/审稿/会话成果各有自己的 owner；这里不打开
+ *   第二套审阅组件，也不按标题找章。
+ * * **不假装知道总数**：写「已加载 N 项」。
+ */
+
+const KIND_WORDS: Record<string, string> = {
+  direction: '方向',
+  outline: '提纲',
+  draft: '草稿',
+  review: '审稿',
+  revision: '修稿候选',
+  recovery: '失败恢复片段',
+};
+
+const FRESHNESS_WORDS: Record<string, string> = {
+  fresh: '基于当前正文',
+  stale: '基础正文已变化',
+  unverifiable: '来源无法核验',
+};
+
+function StatusLine({ item }: { item: ChapterWorkflowItem }) {
+  const state = item.freshness?.state ?? 'unverifiable';
+  return (
+    <span className={`shrink-0 text-[11px] ${state === 'fresh' ? 'text-green' : 'text-orange'}`}>
+      {FRESHNESS_WORDS[state] ?? state}
+    </span>
+  );
+}
+
+export function ChapterWorkflowPanel({
+  projectId,
+  chapterId,
+  onOpenLocator,
+}: {
+  projectId: string;
+  chapterId: string;
+  /** 由调用方接真实 owner（候选/审稿/会话成果）；不传就只显示，不画假按钮。 */
+  onOpenLocator?: (locator: WorkflowLocator) => void;
+}) {
+  const [items, setItems] = useState<ChapterWorkflowItem[] | null>(null);
+  const [latest, setLatest] = useState<ChapterWorkflowItem | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'empty' | 'failed' | 'unauthorized' | 'not-found'>('loading');
+  const [message, setMessage] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const retryInFlight = useRef(false);
+
+  const load = async (nextCursor: string | null) => {
+    if (!nextCursor) setStatus('loading');
+    setMessage(null);
+    const result = await fetchChapterWorkflow(projectId, chapterId, { limit: 20, cursor: nextCursor });
+    if (result.kind === 'ok') {
+      const combined = nextCursor ? [...(items ?? []), ...result.page.items] : result.page.items;
+      setItems(combined);
+      setLatest(result.page.latest_attempt);
+      setCursor(result.page.next_cursor);
+      setStatus(combined.length ? 'ready' : 'empty');
+      return;
+    }
+    if (result.kind === 'stale') {
+      // 游标在服务端失效：显式重读第一页，不拼接两页。
+      await load(null);
+      setMessage('成果列表已变化，已重新读取。');
+      return;
+    }
+    setItems([]);
+    setStatus(result.kind === 'not-found' ? 'not-found' : result.kind === 'unauthorized' ? 'unauthorized' : 'failed');
+    setMessage(result.kind === 'refused'
+      ? result.message
+      : result.kind === 'failed'
+        ? `成果读取失败：${result.detail}`
+        : '本章不存在或不可见。');
+  };
+
+  const retryLatest = async () => {
+    if (
+      retryInFlight.current || latest?.status !== 'failed' ||
+      latest.locator.kind !== 'narrative_run'
+    ) return;
+    retryInFlight.current = true;
+    setRetrying(true);
+    setMessage(null);
+    const idempotencyKey = globalThis.crypto?.randomUUID?.()
+      ?? `retry_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const result = await retryAndRunNarrativeRun(projectId, latest.locator.run_id, idempotencyKey);
+    if (result.kind === 'ok') {
+      await load(null);
+      if (result.run.status === 'succeeded') {
+        setMessage('重试已完成，已刷新本章成果。');
+      } else if (result.run.status === 'queued' || result.run.status === 'running') {
+        setMessage('重试已开始，运行仍在处理中；可刷新成果核对状态。');
+      } else {
+        setMessage(`重试仍未成功${result.run.error_code ? `（${result.run.error_code}）` : `（${result.run.status}）`}。`);
+      }
+    } else if (result.kind === 'unknown-outcome') {
+      await load(null);
+      setMessage('重试回执暂时无法确认；已只读核对原运行状态，没有再次提交。请刷新成果后再决定下一步。');
+    } else {
+      setMessage(result.kind === 'refused'
+        ? `重试被拒绝：${result.message}`
+        : result.kind === 'unauthorized'
+          ? '登录状态已失效，无法重试本次运行。'
+          : result.kind === 'not-found'
+            ? '本次运行已不存在；请刷新成果。'
+            : `重试失败：${result.detail}`);
+    }
+    retryInFlight.current = false;
+    setRetrying(false);
+  };
+
+  useEffect(() => {
+    void load(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, chapterId]);
+
+  return (
+    <section aria-label="本章成果" className="mt-2 rounded-control border border-line p-2" data-testid="chapter-workflow">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[13px] font-semibold text-ink">本章成果</h3>
+        <span className="text-[12px] text-ink-3">
+          {items === null ? '正在读取…' : `已加载 ${items.length} 项`}
+        </span>
+        <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void load(null); }}>刷新成果</Button>
+      </div>
+
+      {latest ? (
+        <div
+          className={`mt-1 rounded-control p-2 text-[12px] ${isFailedAttempt(latest) ? 'bg-inset text-orange' : 'text-ink-2'}`}
+          data-testid="chapter-workflow-latest"
+          role={isFailedAttempt(latest) ? 'alert' : 'status'}
+        >
+          最近一次尝试：{KIND_WORDS[latest.kind] ?? latest.kind} · {latest.status}
+          {latest.error_code ? `（${latest.error_code}）` : ''} · {latest.updated_at}
+        </div>
+      ) : null}
+
+      {latest?.status === 'failed' && latest.locator.kind === 'narrative_run' ? (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <Button size="xs" variant="quiet" disabled={retrying} onClick={() => { void retryLatest(); }}>
+            {retrying ? '正在重试…' : '重试最近一次'}
+          </Button>
+          {retrying ? <span role="status" className="text-[12px] text-ink-3">正在按原运行输入重试；结果尚未完成前不会重复提交。</span> : null}
+        </div>
+      ) : null}
+
+      {status === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">正在读取本章成果…</p> : null}
+      {status === 'failed' ? (
+        <div role="alert" className="mt-1 text-[12px] text-red">
+          <p>{message}</p>
+          <Button className="mt-1" size="xs" variant="quiet" onClick={() => { void load(null); }}>重新读取成果</Button>
+        </div>
+      ) : null}
+      {status === 'unauthorized' || status === 'not-found' ? (
+        <p role="alert" className="mt-1 text-[12px] text-ink-2">{message}</p>
+      ) : null}
+      {status === 'empty' ? (
+        <p className="mt-1 text-[12px] text-ink-3">这一章还没有任何方向/提纲/候选/审稿成果。</p>
+      ) : null}
+
+      {items?.length ? (
+        <ul className="mt-1">
+          {items.map((item) => (
+            <li
+              key={item.key}
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-[12px] first:border-t-0"
+            >
+              <span className="shrink-0 text-ink-3">{KIND_WORDS[item.kind] ?? item.kind}</span>
+              <span className="min-w-0 flex-1 truncate text-ink">{item.title || locatorLabel(item.locator)}</span>
+              <span className="shrink-0 text-ink-2">{item.status}</span>
+              <StatusLine item={item} />
+              <span className="text-ink-3">{item.updated_at}</span>
+              {onOpenLocator ? (
+                <Button size="xs" variant="quiet" onClick={() => onOpenLocator(item.locator)}>
+                  打开
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {cursor ? (
+        <Button className="mt-2" size="sm" variant="quiet" onClick={() => { void load(cursor); }}>加载更多成果</Button>
+      ) : null}
+      {message && status === 'ready' ? <p role="status" className="mt-1 text-[12px] text-orange">{message}</p> : null}
+      <p className="mt-1 text-[11px] text-ink-3">
+        这里列出的是已保存的成果；采用/写入正文仍要你在编辑器或候选面板里明确确认。
+      </p>
+    </section>
+  );
+}

@@ -72,3 +72,31 @@ def workflow_http_error(error: Exception) -> HTTPException:
     if not isinstance(status_code, int) or status_code < 400:
         status_code = 400
     return HTTPException(status_code=status_code, detail=detail)
+
+
+_BLUEPRINT_STATUS = {
+    "blueprint_not_found": 404,
+    "chapter_not_found": 404,
+    "blueprint_conflict": 409,
+    "blueprint_stale": 409,
+    "draft_conflict": 409,
+    "operation_conflict": 409,
+    "blueprint_cursor_stale": 409,
+    "content_too_large": 413,
+    "proposal_too_large": 413,
+    "request_too_large": 413,
+}
+
+
+def blueprint_http_error(error: Exception) -> HTTPException:
+    """蓝图错误映射：作用域/字段 400、不存在 404、冲突与陈旧 409、预算 413。
+
+    错误正文只带稳定 code 与作者可读说明；不把隐藏目标的名称或引用内容回传给无权读取的调用方。
+    """
+
+    code = getattr(error, "code", None) or "blueprint_invalid"
+    message = getattr(error, "message", None) or str(error)
+    status_code = getattr(error, "status", None)
+    if not isinstance(status_code, int) or status_code < 400:
+        status_code = _BLUEPRINT_STATUS.get(code, 400)
+    return HTTPException(status_code=status_code, detail={"code": code, "message": message})

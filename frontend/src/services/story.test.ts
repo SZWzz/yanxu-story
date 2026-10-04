@@ -42,9 +42,11 @@ import {
   fetchLatestNarrativeReviewReport,
   confirmChapterReviewRevision,
   runNarrativeRun,
+  retryAndRunNarrativeRun,
   fetchChapterReviewRevisionState,
   fetchDraftCandidate,
   fetchStoryChapter,
+  createStoryChapter,
   stageNarrativeDraftCandidate,
   saveDraftCandidate,
   applyDraftCandidate,
@@ -135,6 +137,112 @@ afterEach(() => {
 });
 
 describe('story services', () => {
+  it('retries one failed narrative run and returns the worker result', async () => {
+    const responses = [
+      {
+        status: 200,
+        body: { id: 'run_1', kind: 'outline', status: 'queued', updated_at: '2026-10-05T00:00:00Z', error: null },
+      },
+      {
+        status: 200,
+        body: {
+          id: 'run_1', kind: 'outline', status: 'failed', updated_at: '2026-10-05T00:00:01Z',
+          error: { code: 'invalid_model_output' },
+        },
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({
+          method: String(init?.method ?? 'GET'),
+          url: String(input),
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+        });
+        const next = responses.shift();
+        if (!next) throw new Error('unexpected request');
+        return new Response(JSON.stringify(next.body), {
+          status: next.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const result = await retryAndRunNarrativeRun('alpha', 'run_1', 'retry-op-1');
+
+    expect(result).toEqual({
+      kind: 'ok',
+      run: {
+        id: 'run_1', kind: 'outline', status: 'failed', updated_at: '2026-10-05T00:00:01Z',
+        error_code: 'invalid_model_output',
+      },
+    });
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'POST']);
+    expect(calls.map((call) => call.url.split('?')[0])).toEqual([
+      '/api/story/narrative-runs/run_1/retry',
+      '/api/story/narrative-runs/run_1/run',
+    ]);
+    expect(calls[0].body).toEqual({ idempotency_key: 'retry-op-1' });
+  });
+
+  it('reads the original run after an ambiguous retry and never retries blindly', async () => {
+    const responses = [
+      { status: 503, body: { detail: 'temporary server error' } },
+      {
+        status: 200,
+        body: {
+          id: 'run_1', kind: 'outline', status: 'failed', updated_at: '2026-10-05T00:00:01Z',
+          error: { code: 'provider_timeout' },
+        },
+      },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({
+          method: String(init?.method ?? 'GET'),
+          url: String(input),
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+        });
+        const next = responses.shift();
+        if (!next) throw new Error('unexpected request');
+        return new Response(JSON.stringify(next.body), {
+          status: next.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const result = await retryAndRunNarrativeRun('alpha', 'run_1', 'retry-op-1');
+
+    expect(result.kind).toBe('unknown-outcome');
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'GET']);
+    expect(calls.filter((call) => call.url.includes('/retry'))).toHaveLength(1);
+  });
+
+  it('creates planned chapters with an explicit empty document body', async () => {
+    respond(200, { id: 'ch_1', title: '新章节', note_path: '章节/新章节.md' });
+
+    const result = await createStoryChapter('alpha', {
+      title: '新章节',
+      note_path: '章节/新章节.md',
+      operation_id: 'op_ch_1',
+    });
+
+    expect(result.kind).toBe('ok');
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/story/chapters?project_id=alpha',
+      body: {
+        status: 'planned',
+        title: '新章节',
+        note_path: '章节/新章节.md',
+        operation_id: 'op_ch_1',
+        content: '',
+      },
+    });
+  });
+
   it('previews the server-filtered context with bounded source pin and exclude requests', async () => {
     respond(200, {
       project_id: 'alpha', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',

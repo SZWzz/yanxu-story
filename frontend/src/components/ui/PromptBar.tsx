@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { NavArrowDown, Plus, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import { cn } from '../../lib/utils';
@@ -57,6 +57,8 @@ export interface PromptBarProps {
    */
   modelSummary: ModelSummary;
   onOpenSettings: () => void;
+  /** 文稿侧预填（B13）：>0 时把光标移进输入框；递增的 token，所以可重复聚焦。 */
+  focusToken?: number;
   /** `null` with `disabledReason` renders the "模型未配置" guidance, not a fake send. */
   disabled?: boolean;
   disabledReason?: string | null;
@@ -85,8 +87,17 @@ export function PromptBar({
   retryPending = false,
   error = null,
   placeholder = '说明这一章你想要什么',
+  focusToken = 0,
 }: PromptBarProps) {
   const canSend = !disabled && !submitting && (retryPending || value.trim().length > 0);
+  /**
+   * 文稿侧的预填（B13）：字进来之后光标要跟过去，否则作者得先自己找到输入区。
+   * 用递增的 token 而不是布尔值，所以连点同一个动作也能再聚焦一次。
+   */
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusToken > 0) boxRef.current?.focus();
+  }, [focusToken]);
 
   function submit() {
     if (!canSend) return;
@@ -124,6 +135,7 @@ export function PromptBar({
       )}
 
       <textarea
+        ref={boxRef}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}

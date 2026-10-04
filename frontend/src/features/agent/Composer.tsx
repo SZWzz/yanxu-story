@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'iconoir-react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
+import { Button } from '../../components/ui/Button';
 import { ChapterTaskPanel } from './ChapterTaskPanel';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useAgentStore, type AgentContextSelection } from '../../state/agent';
@@ -98,14 +99,26 @@ export function Composer({
   sessionId,
   onOpenSettings,
   onOpenDocument,
+  onOpenBlueprint,
   onSessionCreated,
+  browsedChapterId = null,
+  onSelectTask,
 }: {
   projectId: string;
   sessionId: string | null;
   /** 摘要只读；要改模型就得去设置那一格（那里改的是安装级全局，见 G2）。 */
   onOpenSettings: () => void;
   onOpenDocument?: (path: string) => void;
+  /** 打开本章蓝图（B13）：由 shell 切到蓝图面并带上这一章的作用域。 */
+  onOpenBlueprint?: (chapterId: string) => void;
   onSessionCreated?: (sessionId: string) => void;
+  /**
+   * 作者此刻在蓝图面看的那一章（B10）：与这条任务绑定的章不同时，先把选择摆出来，
+   * 不把要求惄惄发给另一章。
+   */
+  browsedChapterId?: string | null;
+  /** 切到另一条任务（不一致时「切到本章任务」用的就是它）。 */
+  onSelectTask?: (sessionId: string) => void;
 }) {
   const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
   const settingsStatus = useSettingsStore((state) => state.status);
@@ -122,6 +135,17 @@ export function Composer({
   const submitting = useAgentStore((state) => (sessionId ? state.submitting[sessionId] ?? false : false));
   const retryPending = pendingSubmission !== null && !submitting;
   const session = useAgentStore((state) => state.sessions.find((row) => row.id === sessionId) ?? null);
+  const sessions = useAgentStore((state) => state.sessions);
+  const createAndOpen = useAgentStore((state) => state.createAndOpen);
+  /**
+   * 任务章与浏览章不一致（B10）：任务绑定的是哪一章由服务端给出（`chapter_id`），
+   * 浏览的是哪一章由蓝图作用域给出。两者不同就不静默发送 —— 先让作者明确表态。
+   */
+  const boundChapterId = session?.chapter_id ?? null;
+  const chapterMismatch = Boolean(boundChapterId && browsedChapterId && boundChapterId !== browsedChapterId);
+  const sessionForBrowsedChapter = chapterMismatch
+    ? sessions.find((row) => row.chapter_id === browsedChapterId && !row.archived) ?? null
+    : null;
 
   const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
   const documents = useDocumentsStore((state) => state.openDocuments);
@@ -146,6 +170,18 @@ export function Composer({
     setDraft(sessionId, unboundDraft);
     setUnboundDraft('');
   }, [sessionId, unboundDraft, setDraft]);
+  /**
+   * 文稿侧的「讨论本章」「审阅已保存正文」只把一句话送到草稿槽（B13）：落到当前这条
+   * 会话的草稿，或（还没有会话时）落到未绑定草稿等会话落地。不替作者发送。
+   */
+  const composerRequest = useAgentStore((state) => state.composerRequest);
+  const [prefillToken, setPrefillToken] = useState(0);
+  useEffect(() => {
+    if (!composerRequest) return;
+    if (sessionId) setDraft(sessionId, composerRequest.text);
+    else setUnboundDraft(composerRequest.text);
+    setPrefillToken(composerRequest.token);
+  }, [composerRequest, sessionId, setDraft]);
   const [referenceOpen, setReferenceOpen] = useState(false);
   /** 输入区那一行只留一个「＋」入口：本次参考资料与本章任务都从它展开（Figma 101）。 */
   const [moreOpen, setMoreOpen] = useState(false);
@@ -420,6 +456,36 @@ export function Composer({
 
   return (
     <div className="flex shrink-0 flex-col gap-2">
+      {chapterMismatch ? (
+        <div
+          role="status"
+          data-testid="chapter-mismatch-notice"
+          className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-[12px] text-ink-2"
+        >
+          <span>这条任务绑定的是另一章，而你在看本章的蓝图：选一条再发，别把要求交给错的章。</span>
+          {sessionForBrowsedChapter ? (
+            <Button
+              size="xs"
+              variant="quiet"
+              onClick={() => onSelectTask?.(sessionForBrowsedChapter.id)}
+            >
+              切到本章任务
+            </Button>
+          ) : null}
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() => {
+              if (!browsedChapterId) return;
+              void createAndOpen(projectId, '未命名任务', browsedChapterId).then((created) => {
+                if (created) onSessionCreated?.(created);
+              });
+            }}
+          >
+            新建本章会话
+          </Button>
+        </div>
+      ) : null}
       {chapterOpen ? (
         <ChapterTaskPanel
           projectId={projectId}
@@ -429,6 +495,7 @@ export function Composer({
           referenceState={chapterReferenceState}
           onRefreshReferences={refreshChapterReferences}
           onOpenDocument={onOpenDocument ?? NOOP_OPEN_DOCUMENT}
+          onOpenBlueprint={onOpenBlueprint}
           onSessionCreated={onSessionCreated ?? NOOP_SESSION_CREATED}
           modelSummary={chapterModelSummary}
           showToggle={false}
@@ -772,6 +839,7 @@ export function Composer({
         disabledReason={blocked}
         submitting={submitting}
         retryPending={retryPending}
+        focusToken={prefillToken}
         error={blocked === null && detail !== '' ? detail : null}
       />
     </div>

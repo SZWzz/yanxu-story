@@ -3,6 +3,7 @@ import {
   ArrowDown,
   BookStack,
   Check,
+  Compass,
   Delivery,
   GraphUp,
   Home,
@@ -191,6 +192,7 @@ export function SidebarNav({
           <CollapsedAction icon={<Home className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
           <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
           <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
+          <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
           <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
         </nav>
         <span className="flex-1" />
@@ -383,7 +385,7 @@ export function SidebarNav({
         </nav>
       </section>
 
-      {/* 导航 · 项目内容：文稿（开文稿栏）／故事资料／图谱／交付。 */}
+      {/* 导航 · 项目内容：文稿（开文稿栏）／故事资料／图谱／蓝图／交付。蓝图在交付之上。 */}
       <nav aria-label="项目内容" className="sidebar-row sidebar-workspace-actions flex flex-col gap-0.5">
         <NavItem
           icon={<Home className="size-[18px] shrink-0" aria-hidden />}
@@ -403,6 +405,12 @@ export function SidebarNav({
           label="图谱"
           active={workspaceSection === 'graph'}
           onClick={() => onWorkspaceSelect('graph')}
+        />
+        <NavItem
+          icon={<Compass className="size-[18px] shrink-0" aria-hidden />}
+          label="蓝图"
+          active={workspaceSection === 'blueprint'}
+          onClick={() => onWorkspaceSelect('blueprint')}
         />
         <NavItem
           icon={<Delivery className="size-[18px] shrink-0" aria-hidden />}
