@@ -1,0 +1,71 @@
+{
+  "kind": "synthetic-current-hash-hit-kernel-v1",
+  "conditions": {
+    "chunks": 5000,
+    "dimensions": 384,
+    "repeats": 5,
+    "warmup": 1,
+    "chunks_per_document": 10,
+    "all_chunks_share_query_tokens": true,
+    "excluded": [
+      "Markdown scan",
+      "embedding generation",
+      "lexical/graph",
+      "rerank",
+      "snippet reads"
+    ],
+    "source_sha256": {
+      "cjk_tokens": "1617e61d284061b14fcc0b064a28d9fdb50ab780528f5d8afedd7f51a92b0b8e",
+      "builtin_local_embedding": "209351e14b33badb49b3fd943c339a074f6464a15e2e29da37cb8435acc126ce",
+      "_cosine": "13358fd97567d091872d4259598ea93fe457554e824a7bcf2493e58a007b146d"
+    }
+  },
+  "measurements": {
+    "json_cjk_python": {
+      "median_ms": 559.147,
+      "samples_ms": [
+        563.802,
+        560.096,
+        555.78,
+        557.463,
+        559.147
+      ]
+    },
+    "sqlite_vec": {
+      "median_ms": 2.208,
+      "samples_ms": [
+        2.255,
+        2.249,
+        2.202,
+        2.202,
+        2.208
+      ]
+    }
+  },
+  "parity": [
+    {
+      "identical_document_order": true,
+      "rank_scores_within_1e_5": true
+    },
+    {
+      "identical_document_order": false,
+      "rank_scores_within_1e_5": true
+    },
+    {
+      "identical_document_order": true,
+      "rank_scores_within_1e_5": true
+    },
+    {
+      "identical_document_order": true,
+      "rank_scores_within_1e_5": true
+    },
+    {
+      "identical_document_order": true,
+      "rank_scores_within_1e_5": true
+    },
+    {
+      "identical_document_order": true,
+      "rank_scores_within_1e_5": true
+    }
+  ]
+}

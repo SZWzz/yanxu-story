@@ -4,6 +4,8 @@
 
 2026-10-04 AI-Novel-Writer 借鉴与创作入口：[章节能力融合方案](2026-10-04-ai-novel-writer-integration-luna-plan.md)继续覆盖后端成果投影、来源冻结、指定候选审稿/修稿及指定提纲；[前端工作流/入口方案](2026-10-04-frontend-workflow-entry-luna-plan.md)已按作者要求**暂时搁置**，等待“蓝图”入口位于“交付”上方的产品思路确定后修订。F01–F09 暂不执行；融合方案中依赖前端保护和端到端接线的验收门也已标出。状态变更见开发档案 DEV-20261004-038；两份方案均未实施验收。
 
+2026-10-04 下一批检索优化：作者要求详细规划并排期，新增[SQLite + sqlite-vec SV00–SV09 实施计划](2026-10-04-sqlite-vec-retrieval-plan.md)，排在蓝图 B14 验收交接之后，单实施者预计 10–12 个工作日（含 1–3 天缓冲）。范围为普通 BLOB + 原生距离函数、向量空间身份、文件增量、显式刷新任务、现有设置与生命周期/生产路径性能验收；全部待实施，不把 vec0/模型更换夹带进首批，也不阻塞蓝图。D1 以蓝图交接与执行环境就绪为起点，见 DEV-20261004-045。
+
 2026-10-04 剩余故事资料类型专属档案：Task 1–8 的 13 kind 目录/profile/详情策略已实施；Task 9 的资料范围定向验证通过，全项目浏览器门仍有未归入本专项范围的失败。人物与世界规则沿用既有模块；location/item 保留旧身份并兼容规范档案；event/thread/fact 仍以专用记录为准，旧实体只读显示。设计见[资料类型说明](../specs/2026-10-04-story-material-type-profiles-design.md)，步骤见[实施计划](2026-10-04-story-material-type-profiles.md)，验收边界见开发档案 DEV-20261004-035。
 
 2026-10-04 故事资料旧兼容条目入口：旧 event/thread/fact 详情进入各自专用管理面的导航已实施，专项回归/typecheck/build 通过，见开发档案 DEV-20261004-036。导航不按名称关联、不迁移旧数据、不新建 profile。逐项诊断和模块边界见[设计说明](../specs/2026-10-04-story-material-legacy-entry-design.md)，步骤见[实施计划](2026-10-04-story-material-legacy-entry-plan.md)。项目级 browser gate 仍有 19 项未通过，本专项没有覆盖或关闭它们。

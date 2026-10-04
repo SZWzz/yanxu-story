@@ -1,0 +1,407 @@
+{
+  "kind": "synthetic-dense-kernel-probe-v1",
+  "environment": {
+    "python": "3.12.14",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "sqlite": "3.53.1",
+    "sqlite_vec": "0.1.9",
+    "numpy": "2.3.5"
+  },
+  "conditions": {
+    "seed": 20261004,
+    "repeats": 5,
+    "warmup_queries": 1,
+    "top_documents": 10,
+    "chunks_per_document": 10,
+    "cosine_source_sha256": "13358fd97567d091872d4259598ea93fe457554e824a7bcf2493e58a007b146d",
+    "projects": 2,
+    "selected_project_chunks": "chunks column in each case",
+    "total_chunks": "twice selected project",
+    "vectors": "dense normalized random float32, identical across backends",
+    "excluded": [
+      "embedding generation",
+      "Markdown refresh",
+      "lexical/graph",
+      "rerank",
+      "snippet reads",
+      "network"
+    ],
+    "baseline": "project SELECT + JSON decoding/float tuples + current _cosine + per-document best + sort",
+    "sqlite_vec": "partition-filtered cosine KNN k=100 + dedupe to top 10 documents",
+    "timing": "warm serial samples; medians/max, not a production p95 or cold benchmark"
+  },
+  "cases": [
+    {
+      "chunks": 1000,
+      "dimensions": 384,
+      "query_ms": {
+        "json": {
+          "median": 75.027,
+          "max": 76.04,
+          "samples": [
+            76.04,
+            75.027,
+            74.86,
+            74.992,
+            75.297
+          ]
+        },
+        "blob": {
+          "median": 23.782,
+          "max": 23.831,
+          "samples": [
+            23.825,
+            23.63,
+            23.606,
+            23.831,
+            23.782
+          ]
+        },
+        "cached_python": {
+          "median": 20.824,
+          "max": 20.963,
+          "samples": [
+            20.529,
+            20.824,
+            20.737,
+            20.963,
+            20.923
+          ]
+        },
+        "vec": {
+          "median": 0.531,
+          "max": 0.556,
+          "samples": [
+            0.556,
+            0.536,
+            0.51,
+            0.531,
+            0.525
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 17436672,
+        "blob": 4132864,
+        "vec": 3223552
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 18.584,
+        "blob": 5.539,
+        "vec": 142.191
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 384,
+      "query_ms": {
+        "json": {
+          "median": 380.078,
+          "max": 384.0,
+          "samples": [
+            377.947,
+            380.078,
+            379.567,
+            380.091,
+            384.0
+          ]
+        },
+        "blob": {
+          "median": 117.192,
+          "max": 118.342,
+          "samples": [
+            117.015,
+            118.342,
+            117.792,
+            117.058,
+            117.192
+          ]
+        },
+        "cached_python": {
+          "median": 103.094,
+          "max": 103.738,
+          "samples": [
+            103.094,
+            102.898,
+            103.738,
+            102.984,
+            103.291
+          ]
+        },
+        "vec": {
+          "median": 2.166,
+          "max": 2.226,
+          "samples": [
+            2.136,
+            2.172,
+            2.143,
+            2.226,
+            2.166
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 87154688,
+        "blob": 20627456,
+        "vec": 16003072
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 90.088,
+        "blob": 24.647,
+        "vec": 70.398
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 384,
+      "query_ms": {
+        "json": {
+          "median": 1538.993,
+          "max": 1560.68,
+          "samples": [
+            1535.022,
+            1527.502,
+            1541.597,
+            1560.68,
+            1538.993
+          ]
+        },
+        "blob": {
+          "median": 477.68,
+          "max": 480.025,
+          "samples": [
+            472.994,
+            476.873,
+            479.542,
+            480.025,
+            477.68
+          ]
+        },
+        "cached_python": {
+          "median": 417.545,
+          "max": 418.105,
+          "samples": [
+            416.66,
+            414.354,
+            417.545,
+            418.061,
+            418.105
+          ]
+        },
+        "vec": {
+          "median": 8.303,
+          "max": 8.489,
+          "samples": [
+            8.288,
+            8.303,
+            8.489,
+            8.306,
+            8.25
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 348594176,
+        "blob": 82501632,
+        "vec": 63918080
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 376.169,
+        "blob": 96.744,
+        "vec": 283.183
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 1000,
+      "dimensions": 768,
+      "query_ms": {
+        "json": {
+          "median": 152.071,
+          "max": 153.319,
+          "samples": [
+            153.319,
+            152.071,
+            152.074,
+            151.038,
+            150.688
+          ]
+        },
+        "blob": {
+          "median": 47.125,
+          "max": 47.95,
+          "samples": [
+            47.125,
+            47.442,
+            46.6,
+            46.973,
+            47.95
+          ]
+        },
+        "cached_python": {
+          "median": 41.681,
+          "max": 42.093,
+          "samples": [
+            42.093,
+            41.483,
+            41.671,
+            41.733,
+            41.681
+          ]
+        },
+        "vec": {
+          "median": 0.962,
+          "max": 0.969,
+          "samples": [
+            0.962,
+            0.966,
+            0.925,
+            0.969,
+            0.944
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 34164736,
+        "blob": 8241152,
+        "vec": 6377472
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 41.615,
+        "blob": 10.152,
+        "vec": 80.886
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 768,
+      "query_ms": {
+        "json": {
+          "median": 764.385,
+          "max": 766.71,
+          "samples": [
+            765.098,
+            763.994,
+            762.486,
+            766.71,
+            764.385
+          ]
+        },
+        "blob": {
+          "median": 237.761,
+          "max": 238.97,
+          "samples": [
+            237.599,
+            237.676,
+            238.97,
+            237.761,
+            238.444
+          ]
+        },
+        "cached_python": {
+          "median": 208.579,
+          "max": 208.986,
+          "samples": [
+            208.986,
+            206.834,
+            208.041,
+            208.965,
+            208.579
+          ]
+        },
+        "vec": {
+          "median": 4.105,
+          "max": 4.162,
+          "samples": [
+            4.105,
+            4.106,
+            4.073,
+            4.077,
+            4.162
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 170786816,
+        "blob": 41152512,
+        "vec": 31752192
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 175.459,
+        "blob": 43.056,
+        "vec": 401.727
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 768,
+      "query_ms": {
+        "json": {
+          "median": 3086.766,
+          "max": 3115.208,
+          "samples": [
+            3063.196,
+            3081.428,
+            3086.766,
+            3094.886,
+            3115.208
+          ]
+        },
+        "blob": {
+          "median": 963.942,
+          "max": 965.613,
+          "samples": [
+            951.959,
+            957.726,
+            963.942,
+            965.613,
+            965.321
+          ]
+        },
+        "cached_python": {
+          "median": 829.854,
+          "max": 832.489,
+          "samples": [
+            826.86,
+            829.854,
+            829.126,
+            832.286,
+            832.489
+          ]
+        },
+        "vec": {
+          "median": 16.128,
+          "max": 16.477,
+          "samples": [
+            16.118,
+            16.477,
+            16.093,
+            16.191,
+            16.128
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 683118592,
+        "blob": 164618240,
+        "vec": 126914560
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 823.276,
+        "blob": 195.983,
+        "vec": 1704.742
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    }
+  ]
+}

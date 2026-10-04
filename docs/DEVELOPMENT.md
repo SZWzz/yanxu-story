@@ -5,6 +5,8 @@
 
 ## 当前状态
 
+SQLite + sqlite-vec 当前状态（2026-10-05）：向量检索选型研究、隔离合成实验、收益报告与 SV00–SV09 详细计划已登记；SV00–SV09 全部待实施，未改生产检索路径、数据库结构或项目依赖。研究与实验边界见 DEV-20261004-040/041，执行计划见 DEV-20261004-045。
+
 ### DEV-20261005-002 — B14 全量浏览器失败闭环与验收收口
 
 日期 / 实施者：2026-10-05 / Codex。依据：作者授权改动代码，并选择将目标扩为修复 DEV-080 原列的全部 22 个全量浏览器失败；蓝图资料引用缺失时只允许从本地待编辑副本移除，仍须保存并由作者明确采用。
@@ -7303,6 +7305,60 @@ $env:PYTHONPATH = 'tests'
 提交或未提交状态：本轮文档留在共享工作树，未暂存、提交或推送；未发送消息给其他聊天或创建新聊天。
 
 下一步：审阅新蓝图方案后，在获实施指令的会话按 B00–B14 顺序执行；不恢复旧 I/F 独立排程，真实 Provider canary 仍需单独明确授权。
+
+### DEV-20261004-040 — 向量检索与数据库选型研究
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：作者要求研究“要不要上向量数据库”，延续蓝图统一创作与参考项目融合背景；本轮是研究，不是数据库迁移或 Provider 调用授权。
+
+改动范围与原因：新增 `docs/implementation/2026-10-04-vector-retrieval-research.md`，核对当前默认特征哈希、SQLite JSON 向量、混合检索与查询时全量刷新；登记同 provider 换模型的索引失效风险及中文/长章检索评测方向。比较 sqlite-vec、LanceDB OSS、Qdrant Edge/Server 与 SQLite Vec1 的当前官方边界；建议直接读取/冻结必需蓝图，检索只发现补充来源。FUTURE_WORK 的既有 LanceDB 复用边界增加研究入口；B00–B14 排程没有加入数据库前置依赖。
+
+验证命令 / 环境 / 结果 / 证据：CodeGraph 读取当前 `story_rag.py` 与 `context_builder.py` 的相关符号；官方文档核对日期 2026-10-04。`node --input-type=module` 文档静态检查 → exit 0：研究笔记 1 个本地链接存在、10 个源码符号引用存在、围栏及行尾检查无问题；这是有限静态检查，不是项目 Python 锚点门或运行时验收。`git diff --check` → exit 0。项目 `.venv/bin/python` 缺失的精确错误已记于 DEV-039，本轮没有运行 Python 回归或 RAG 基准。
+
+未做 / 风险 / 阻塞：没有读取/改写真实 vault、统计作者项目数据量、安装数据库/模型、修改生产代码或调用 embedding/reranker；没有实测数据库速度、分发包兼容性或语义质量。索引模型身份问题为源码静态发现，尚未以新增 RED/GREEN 回归核实/修复；厂商示例指标未转录为 StoryIDE 实测。
+
+退出条件逐项结论：研究建议、现状证据、蓝图边界、选型候选与实验决策门已形成；推荐语义能力与存储后端分别验证。没有声称数据库选型已由作者决定、迁移已完成或性能/质量验收通过。
+
+提交或未提交状态：文档留在共享工作树，未暂存、提交或推送；保留既有 AGENTS.md/RTK.md 及上一轮蓝图文档修改。
+
+下一步：蓝图实施继续按 B00–B14；检索改进获实施指令后，先建立质量/性能基线与模型身份回归，再决定是否增加嵌入式向量后端。真实 Provider 评测按现有 author-gated 约束另行授权。
+
+### DEV-20261004-041 — SQLite + sqlite-vec 专项收益隔离实验
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：作者追加要求研究 SQLite + sqlite-vec 是否值得采用、收益是否足够；承接 DEV-040，不自动转为数据库迁移或真实 Provider 调用授权。
+
+改动范围与原因：新增隔离仪器 `scripts/sqlite_vec_benefit_probe.py`、专项研究说明及四份不含作者内容/向量/绝对路径的合成报告。当前 `_cosine` 经 AST 提取并记录 digest，避免导入 app；比较 JSON/Python、BLOB/Python、缓存/Python、普通 BLOB 原生函数与 vec0，检验文档聚合和项目过滤。补充本地特征哈希及生命周期 smoke。依据原生函数已有约 33–36 倍内核收益、普通表可无扩展读取及当前备份连接的兼容边界，建议先普通表 + 原生函数、后按需求 vec0；原研究与 FUTURE_WORK 增加入口。
+
+验证命令 / 环境 / 结果 / 证据：研究解释器为 Codex bundled Python 3.12.14 / SQLite 3.53.1 / macOS ARM64，官方 PyPI `sqlite-vec==0.1.9` 以 `pip --no-deps --only-binary=:all: --target /tmp/storyide-sqlite-vec-eval-20261004/packages` 安装，仅供实验。第一次主仪器四后端运行 → exit 0，1k/5k/20k × 384/768 六场景各五次热查询；加入普通表原生函数后，以 `scripts/sqlite_vec_benefit_probe.py --sqlite-vec-packages /tmp/storyide-sqlite-vec-eval-20261004/packages --out /tmp/storyide-sqlite-vec-eval-20261004/scalar-comparison.json --sizes 5000 20000 --dimensions 384` 运行 → exit 0，两场景五后端的全部 top-10 文档顺序一致。两轮项目 partition 查询均未返回另一项目的行。主仪器以外的本地哈希/生命周期 Python heredoc 实验 exit 0：哈希六次查询五次顺序一致、一次仅分数容差内一致，已记录；项目过滤、DELETE 回滚/提交重开、维度拒绝与无扩展普通表读取成立，vec0 SELECT/PRAGMA 无扩展报 `no such module: vec0`，VACUUM 没有报错。报告见专项研究链接。
+
+静态交付检查：研究解释器 AST 编译脚本、解析四份 JSON并核对六档/两档/五样本/哈希并列事实、检查五个专项本地链接及格式 → exit 0。`git diff --check` → exit 0。该 Python 是研究运行时，不是缺失的项目 `.venv/bin/python`；未宣称项目回归通过。
+
+未做 / 风险 / 阻塞：未改 backend/frontend 运行时代码、权威数据库、项目依赖或 live vault；没有真实 embedding/reranker、实际项目规模、冷查询、正式 p95、并发或跨平台安装验收。机器未独占。主计时排除 Markdown 刷新、embedding、词法/关系、重排与 snippet，速度倍数不代表整次 AI 任务；空间数字仅为向量实验库。项目解释器及正式备份/恢复/删除回归待实施阶段验证。保留同期蓝图实施者的 frontend 与 baseline 修改。
+
+退出条件逐项结论：具体收益、替代小优化、打包/过滤/生命周期成本与分步建议已有实测和官方资料依据；未声称产品已接入或中文语义质量改善。作者选型与正式实施仍待后续指令。
+
+提交或未提交状态：研究仪器、文档与报告留在共享工作树，未暂存、提交或推送；临时依赖未写入项目环境，合成库运行后自动清理。
+
+下一步：蓝图 B00–B14 继续独立推进；sqlite-vec 获实施指令后先验证项目解释器加载能力，补模型 fingerprint/增量更新回归并接普通表原生函数，按作者项目端到端数据决定是否升级 vec0。
+
+### DEV-20261004-045 — SQLite + sqlite-vec 详细实施方案与接续排期
+
+日期：2026-10-04。
+
+依据 / 决策 ID：作者在 sqlite-vec 专项收益研究之后要求“可以你把这个写个详细的实施计划并排期”；承接 DEV-040/041 的研究结论，本轮交付实施计划，不执行产品改造。
+
+改动范围与原因：新增 `docs/superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md`，将普通 SQLite BLOB + sqlite-vec scalar、完整 embedding 身份、增量来源校验、既有 jobs 的显式刷新和原子发布、设置状态、备份恢复删除、native/fallback 安装及生产路径性能验收拆为 SV00–SV09。排期接蓝图 B14，D1–D9 为计划实施与验收，D10–D12 为修复/环境缓冲；不虚构蓝图尚未确定的日历完成日期。同步计划索引、PROJECT_PLAN、FUTURE_WORK 与研究入口。
+
+验证命令 / 环境 / 结果 / 证据：用研究解释器 `<HOME>/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3` 运行 `scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md --show-unverifiable=2` → exit 0，6 个锚点全部 OK、无从判断 0；不称作项目运行时验收。临时静态检查 → exit 0：SV00–SV09 各一项、66 步全部未勾选、45 个代码/文档路径均存在或明确声明 Create，442 行计划的代码块与空白有效；五份入口/研究文档共 171 个本地链接，新断链 0。发现 FUTURE_WORK 中一个已有 `.impeccable/critique/2026-09-30T04-47-00Z__frontend-src-features-story-storypanel-tsx.md` 链接目标缺失，已用 `git show HEAD:docs/FUTURE_WORK.md` 核实为既有问题，本轮未改该条。`git diff --check` → exit 0。接口及 jobs/connection 边界依据当前代码复核；SV00 已明确在改造前采集实际产品性能基线，实际开工仍须重建最新环境与失败名集合。
+
+未做 / 风险 / 阻塞：未改产品检索运行时/数据库/项目依赖，未运行真实 Provider 或写 live vault；平台 native 安装与端到端预算均待实施验证。共享树蓝图 B00–B14 正在实施，保留其代码与记录；DEV-042–044 已由该执行线使用，本记录使用 045。
+
+退出条件逐项结论：详细任务、依赖、负责人角色、相对工期、回退与验收门已列明；SV00–SV09 全部未执行，不声称 native/增量/性能已交付。
+
+提交或未提交状态：仅本轮规划文档修改，保留研究及同期蓝图 WIP；未暂存、提交或推送。
+
+下一步：蓝图 B14 验收交接后，按本计划 SV00 冻结环境和失败基线，再顺序实施；真实 Provider 评测不由本排期自动授权。
 
 ## 记录与归档规则
 

@@ -1,0 +1,182 @@
+{
+  "kind": "synthetic-dense-kernel-probe-v1",
+  "environment": {
+    "python": "3.12.14",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "sqlite": "3.53.1",
+    "sqlite_vec": "0.1.9",
+    "numpy": "2.3.5"
+  },
+  "conditions": {
+    "seed": 20261004,
+    "repeats": 5,
+    "warmup_queries": 1,
+    "top_documents": 10,
+    "chunks_per_document": 10,
+    "cosine_source_sha256": "13358fd97567d091872d4259598ea93fe457554e824a7bcf2493e58a007b146d",
+    "projects": 2,
+    "selected_project_chunks": "chunks column in each case",
+    "total_chunks": "twice selected project",
+    "vectors": "dense normalized random float32, identical across backends",
+    "excluded": [
+      "embedding generation",
+      "Markdown refresh",
+      "lexical/graph",
+      "rerank",
+      "snippet reads",
+      "network"
+    ],
+    "baseline": "project SELECT + JSON decoding/float tuples + current _cosine + per-document best + sort",
+    "sqlite_vec": "partition-filtered cosine KNN k=100 + dedupe to top 10 documents",
+    "native_scalar": "ordinary BLOB table + project WHERE + native cosine + GROUP BY document + top 10",
+    "timing": "warm serial samples; medians/max, not a production p95 or cold benchmark"
+  },
+  "cases": [
+    {
+      "chunks": 5000,
+      "dimensions": 384,
+      "query_ms": {
+        "json": {
+          "median": 379.869,
+          "max": 385.847,
+          "samples": [
+            385.847,
+            379.869,
+            376.392,
+            375.439,
+            381.523
+          ]
+        },
+        "blob": {
+          "median": 119.264,
+          "max": 119.642,
+          "samples": [
+            119.311,
+            118.331,
+            118.73,
+            119.264,
+            119.642
+          ]
+        },
+        "cached_python": {
+          "median": 104.094,
+          "max": 104.87,
+          "samples": [
+            104.87,
+            103.934,
+            104.414,
+            104.094,
+            103.127
+          ]
+        },
+        "vec": {
+          "median": 2.172,
+          "max": 2.249,
+          "samples": [
+            2.172,
+            2.224,
+            2.161,
+            2.249,
+            2.144
+          ]
+        },
+        "native_scalar": {
+          "median": 11.523,
+          "max": 11.996,
+          "samples": [
+            11.371,
+            11.805,
+            11.996,
+            11.523,
+            11.429
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 87154688,
+        "blob": 20627456,
+        "vec": 16003072
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 97.056,
+        "blob": 26.886,
+        "vec": 73.32
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 384,
+      "query_ms": {
+        "json": {
+          "median": 1530.57,
+          "max": 1542.924,
+          "samples": [
+            1542.924,
+            1526.472,
+            1530.57,
+            1535.134,
+            1515.71
+          ]
+        },
+        "blob": {
+          "median": 476.539,
+          "max": 479.451,
+          "samples": [
+            472.608,
+            476.539,
+            479.451,
+            476.079,
+            477.284
+          ]
+        },
+        "cached_python": {
+          "median": 416.782,
+          "max": 418.721,
+          "samples": [
+            415.383,
+            414.353,
+            418.1,
+            416.782,
+            418.721
+          ]
+        },
+        "vec": {
+          "median": 8.199,
+          "max": 8.568,
+          "samples": [
+            8.37,
+            8.568,
+            8.191,
+            8.183,
+            8.199
+          ]
+        },
+        "native_scalar": {
+          "median": 42.838,
+          "max": 48.205,
+          "samples": [
+            42.654,
+            48.205,
+            42.208,
+            42.937,
+            42.838
+          ]
+        }
+      },
+      "database_bytes": {
+        "json": 348594176,
+        "blob": 82501632,
+        "vec": 63918080
+      },
+      "build_ms_excluding_vector_serialization": {
+        "json": 367.827,
+        "blob": 98.228,
+        "vec": 284.045
+      },
+      "top_10_document_parity": "all queries, including warmup, identical order",
+      "project_filter": "no cross-project hits across all queries"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "extension_version": "0.1.9",
+  "project_filter": [
+    [
+      1
+    ]
+  ],
+  "delete_rollback": [
+    [
+      1
+    ]
+  ],
+  "delete_commit_reopen": [
+    [
+      2,
+      2
+    ]
+  ],
+  "ordinary_table_without_extension_count": 0,
+  "errors": {
+    "wrong_dimension": "Dimension mismatch for inserted vector for the \"embedding\" column. Expected 4 dimensions but received 3.",
+    "query_without_extension": "no such module: vec0"
+  },
+  "separate_schema_introspection_probe": {
+    "pragma_table_info_without_extension": "no such module: vec0"
+  }
+}
