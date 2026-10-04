@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { ChapterTaskPanel } from './ChapterTaskPanel';
 import { useAgentStore } from '../../state/agent';
+import { useChapterReadVersions } from '../../state/chapterReadVersions';
 import { useDocumentsStore } from '../../state/documents';
 import type { AgentSessionRow, AgentContextPreview } from '../../services/agent';
 import type { StoryChapterRow, StoryEntityRow } from '../../services/story';
@@ -106,6 +107,7 @@ function detailFor(row: StoryChapterRow, content = '') {
 beforeEach(() => {
   vi.clearAllMocks();
   useAgentStore.getState().reset();
+  useChapterReadVersions.getState().reset();
   useDocumentsStore.getState().reset();
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
   vi.mocked(fetchEntity).mockImplementation(async (_projectId, entityId) => ({
@@ -274,5 +276,59 @@ describe('ChapterTaskPanel', () => {
 
     expect(await screen.findByText('章节或写作上下文已变化；请刷新参考资料后再确认来源。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('re-reads the chapter body after a proven save invalidates its document path', async () => {
+    const first = chapter('ch-1', { title: '第一章', note_path: '章节/1.md' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValueOnce(detailFor(first, ''));
+    render(<ChapterTaskPanel {...baseProps} chapterId="ch-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('尚无正文')).toBeTruthy();
+
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '刚保存的正文'));
+    act(() => { useChapterReadVersions.getState().invalidateByPath('alpha', '章节/1.md'); });
+
+    expect(await screen.findByText('正文已有保存版本')).toBeTruthy();
+    expect(vi.mocked(fetchStoryChapter).mock.calls.length).toBe(2);
+  });
+
+  it('jumps to this chapter\u2019s blueprint only when the shell wired the action', async () => {
+    const first = chapter('ch-1', { title: '第一章', note_path: '章节/1.md' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '正文'));
+    const onOpenBlueprint = vi.fn();
+
+    render(<ChapterTaskPanel {...baseProps} chapterId="ch-1" onOpenBlueprint={onOpenBlueprint} />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+    fireEvent.click(await screen.findByRole('button', { name: '打开本章蓝图' }));
+
+    // 只负责跳转，带的是真实 chapter id；编辑/采用都留在蓝图面。
+    expect(onOpenBlueprint).toHaveBeenCalledWith('ch-1');
+  });
+
+  it('shows both identities and refuses to call the bound task preview valid for the browsed chapter', async () => {
+    const bound = chapter('ch-1', { title: '第一章' });
+    const browsed = chapter('ch-2', { title: '第二章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [bound, browsed] });
+    vi.mocked(fetchStoryChapter).mockImplementation(async (_projectId, id) =>
+      detailFor(id === 'ch-1' ? bound : browsed, '正文'));
+    render(<ChapterTaskPanel
+      {...baseProps}
+      sessionId="task-ch-1"
+      chapterId="ch-1"
+      referencePreview={preview('event:evt-1', '属于第一章的资料')}
+      referenceState="ready"
+    />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+    await screen.findByRole('heading', { name: '第一章' });
+
+    fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-2' } });
+    await screen.findByRole('heading', { name: '第二章' });
+
+    expect(screen.getByText(/当前任务绑定 第一章，正在查看 第二章/)).toBeTruthy();
+    expect(screen.getByText(/不能当作本章有效来源/)).toBeTruthy();
+    expect(screen.queryByText('本次参考资料预览当前有效。')).toBeNull();
   });
 });

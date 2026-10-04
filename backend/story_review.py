@@ -51,6 +51,20 @@ def _decode(value: str | None, default: Any) -> Any:
     return result
 
 
+def _report_source_fields(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """报告要带上的「神的是什么」（B11/B12）：有显式来源就照实写，否则不带这些键。"""
+
+    kind = str(snapshot.get("source_kind") or "")
+    if not kind:
+        return {}
+    return {
+        "source_kind": kind,
+        "source_id": str(snapshot.get("source_id") or "") or None,
+        "source_hash": str(snapshot.get("source_hash") or "") or None,
+        "base_body_hash": str(snapshot.get("base_body_hash") or "") or None,
+    }
+
+
 class ReviewService:
     def __init__(self, store: StoryStateStore, *, notes_root: str | Path | None = None) -> None:
         self.store = store
@@ -162,6 +176,38 @@ class ReviewService:
             raise ReviewError("chapter goal snapshot exceeds the 512 KiB request limit")
         return snapshot
 
+    def freeze_review_source(self, ref: Mapping[str, Any]) -> dict[str, Any]:
+        """把作者选定的送审来源冻结成快照（B11）。
+
+        与 `freeze_chapter_goal_snapshot` 的分工：那条冻的是「已保存章体 + 本章目标」，这条冻的
+        是「作者明确选定的那一份候选/成果」。冻结之后送审正文取快照里的内容，而 CAS 基准仍是
+        已保存章体 —— 审候选不会改动正文。
+        """
+
+        from .story_workflow_sources import freeze_workflow_source
+
+        return freeze_workflow_source(self.store, self.notes_root or self.store.vault_root, ref)
+
+    def current_review_source(self, snapshot: Mapping[str, Any]) -> None:
+        """派发/验证前复核来源是否仍成立；不回声、不回退到最新。"""
+
+        from .story_workflow_sources import assert_workflow_source_current
+
+        assert_workflow_source_current(self.store, self.notes_root or self.store.vault_root, snapshot)
+
+    def review_source_body(self, snapshot: Mapping[str, Any]) -> str:
+        """本次送审的正文：有显式来源就用冻结内容，否则沿用「已保存章体」。"""
+
+        if not isinstance(snapshot, Mapping) or not snapshot:
+            raise ReviewError("review source snapshot is missing")
+        if snapshot.get("source_kind"):
+            self.current_review_source(snapshot)
+            body = snapshot.get("source_body")
+            if not isinstance(body, str):
+                raise ReviewError("review source body is missing")
+            return body
+        return self.current_chapter_goal_body(snapshot)
+
     def current_chapter_goal_body(self, snapshot: Mapping[str, Any]) -> str:
         """Return the body only while the frozen goal and chapter sources remain current."""
         if not isinstance(snapshot, Mapping):
@@ -193,10 +239,15 @@ class ReviewService:
         except (ReviewError, OSError, UnicodeError, ValueError, TypeError, KeyError):
             return {"state": "stale", "reason": "chapter_goal_source_unavailable"}
         for field in (
-            "chapter_id", "chapter_revision_id", "body_hash", "goals_fingerprint"
+            "chapter_id", "chapter_revision_id", "goals_fingerprint"
         ):
             if str(current.get(field) or "") != str(report.get(field) or ""):
                 return {"state": "stale", "reason": "chapter_goal_source_changed"}
+        # 显式来源（B11/B12，例如候选）的报告里 `body_hash` 是「神的那份」的 hash，
+        # 它真正依赖的章体写在 `base_body_hash`；旧报告没有这一格，仍按 `body_hash` 比。
+        expected_body_hash = str(report.get("base_body_hash") or report.get("body_hash") or "")
+        if str(current.get("body_hash") or "") != expected_body_hash:
+            return {"state": "stale", "reason": "chapter_goal_source_changed"}
         if str(current.get("state") or "") != str(report.get("goal_state") or ""):
             return {"state": "stale", "reason": "chapter_goal_source_changed"}
         return {"state": "fresh", "reason": ""}
@@ -235,6 +286,7 @@ class ReviewService:
                 "goals_fingerprint": str(snapshot.get("goals_fingerprint") or ""),
                 "goals": [],
                 "results": [],
+                **_report_source_fields(snapshot),
             }
 
         goals_by_id: dict[str, Mapping[str, Any]] = {}
@@ -324,6 +376,7 @@ class ReviewService:
             "goals_fingerprint": str(snapshot.get("goals_fingerprint") or ""),
             "goals": list(goals),
             "results": [results_by_id[goal["id"]] for goal in goals],
+            **_report_source_fields(snapshot),
         }
 
     def _finding(self, row: Any) -> dict[str, Any]:

@@ -1329,6 +1329,11 @@ def test_story_api_returns_latest_review_report_projection_and_empty_state(monke
         "run": None,
         "chapter": {"id": chapter["id"], "title": "第一章"},
         "source_path": None,
+        # B11：报告要说清「神的是什么」；空态四项都为 None，而不是缺键。
+        "source_kind": None,
+        "source_id": None,
+        "source_hash": None,
+        "base_revision_id": None,
         "goal_report": None,
         "findings": [],
         "report_fingerprint": None,

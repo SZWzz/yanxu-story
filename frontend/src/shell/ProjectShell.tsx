@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
+import { Button } from '../components/ui/Button';
 import { DocumentDock } from './DocumentDock';
 import { AgentWorkspace } from './AgentWorkspace';
 import { SettingsPage } from '../features/settings/SettingsPage';
@@ -7,7 +8,10 @@ import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { ProjectSwitcher } from '../features/projects/ProjectSwitcher';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
+import { useAgentStore } from '../state/agent';
 import { useThemeStore } from '../state/theme';
+import { useBlueprintStore } from '../features/blueprint/state';
+import { writeWorkspaceLocation } from '../state/workspaceLocation';
 import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/layout';
 import type { WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
@@ -24,6 +28,7 @@ export function ProjectShell({
   projectId,
   tasks,
   selectedTaskId,
+  initialSection = null,
   searchValue,
   onSearchChange,
   archive = 'active',
@@ -47,6 +52,8 @@ export function ProjectShell({
   projectName?: string;
   tasks: readonly SidebarTask[];
   selectedTaskId: string | null;
+  /** 刷新后恢复的工作面；null = 没有可信提示，走默认 task。 */
+  initialSection?: WorkspaceSection | null;
   searchValue: string;
   onSearchChange: (value: string) => void;
   archive?: ArchiveFilter;
@@ -68,7 +75,48 @@ export function ProjectShell({
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  /**
+   * 设置面板是「藏着但不拆」（B06 步骤 3）：切工作面只是把展示收起来，同一个项目的
+   * 实例与作者已经填的表单原地留着；换项目才重新挂一份。`hidden` + `inert` 保它
+   * 不吃焦点、不吃快捷键。
+   */
+  const [settingsMountedFor, setSettingsMountedFor] = useState<string | null>(null);
+  /** 设置里还有没有未保存的改动 —— 有的话切项目先问作者，不静默丢。 */
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  /** 递增即「放弃本地改动」：设置页各组把输入还原到服务端那一版。 */
+  const [settingsDiscardToken, setSettingsDiscardToken] = useState(0);
+  /** 被拦下来的那个目标项目；非空时界面上就在问作者。 */
+  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
+
+  /**
+   * 蓝图面此刻浏览的那一章（B10）：只看**显式在蓝图面上**选的那一章，避免其它面上的
+   * 遗留作用域把 Composer 的「任务章/浏览章」判断带歪。
+   */
+  const blueprintScopeKey = useBlueprintStore((state) => state.scopeKey);
+  const browsedChapterId =
+    workspaceSection === 'blueprint' && blueprintScopeKey.startsWith('chapter:')
+      ? blueprintScopeKey.slice('chapter:'.length)
+      : null;
+  const initialSectionApplied = useRef(false);
+
+  // 刷新后恢复到上次的工作面 —— 只应用**一次**。迟到的提示不能抢走作者刚点的那一格。
+  useEffect(() => {
+    if (initialSectionApplied.current || !initialSection) return;
+    initialSectionApplied.current = true;
+    setWorkspaceSection(initialSection);
+  }, [initialSection]);
+
+  // 位置提示只写 ID：项目 + 工作面 + 会话 + 蓝图作用域。不存正文/版本。
+  useEffect(() => {
+    writeWorkspaceLocation({
+      projectId,
+      section: workspaceSection,
+      sessionId: selectedTaskId,
+      blueprintScopeKey:
+        workspaceSection === 'blueprint' ? useBlueprintStore.getState().scopeKey : null,
+    });
+  }, [projectId, workspaceSection, selectedTaskId]);
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
   const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
@@ -97,6 +145,7 @@ export function ProjectShell({
 
   function openSettings() {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsMountedFor(projectId);
     setSettingsOpen(true);
   }
 
@@ -116,9 +165,36 @@ export function ProjectShell({
     return () => window.removeEventListener('keydown', onKey);
   }, [settingsOpen]);
 
+  // 换项目就是换一份工作区：旧项目的脏标记与挂载点不能跟过去。
+  useEffect(() => {
+    setSettingsDirty(false);
+    setSettingsMountedFor(null);
+    setPendingSwitch(null);
+  }, [projectId]);
+
+  /**
+   * 切项目的唯一入口。设置里有未保存的改动时不静默丢：留在原地，把「保存还是放弃」
+   * 摆到作者面前。
+   */
+  const requestProjectSwitch = useCallback(
+    (next: string) => {
+      if (next === projectId) return;
+      if (settingsDirty) {
+        setPendingSwitch(next);
+        return;
+      }
+      onSwitchProject?.(next);
+    },
+    [onSwitchProject, projectId, settingsDirty],
+  );
+
   const activateWorkspace = useCallback(
     (section: WorkspaceSection) => {
+      // 作者已经自己选过工作面了：迟到的刷新提示一律作废。
+      initialSectionApplied.current = true;
       setWorkspaceSection(section);
+      // 从设置里点工作面：设置占的就是中栏那块，不关掉就看不到自己刚选的面。
+      setSettingsOpen(false);
       const layout = useLayoutStore.getState();
       if (layout.mode === 'maximized') toggleDockMaximized();
       else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
@@ -126,6 +202,41 @@ export function ProjectShell({
       if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
     },
     [setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+  );
+
+  const openChapterBlueprint = useCallback(
+    (chapterId: string) => {
+      // 先把作用域换成这一章（loadCurrent 同步落 scopeKey），再切面 —— 这样位置提示记的
+      // 也是这一章，而不是又回到全书。
+      void useBlueprintStore.getState().loadCurrent(projectId, `chapter:${chapterId}`);
+      activateWorkspace('blueprint');
+    },
+    [activateWorkspace, projectId],
+  );
+
+  /**
+   * 文稿侧的就近动作（B13）：只**预填**一句话，然后把人送到 agent 那一面。
+   * 预填不等于发送：要不要发、要不要改，由作者按发送键决定。
+   */
+  const discussChapter = useCallback(
+    (chapterId: string, title: string) => {
+      useAgentStore.getState().prefillComposer(`讨论《${title}》（章 ${chapterId}）：`);
+      activateWorkspace('task');
+    },
+    [activateWorkspace],
+  );
+
+  const reviewChapter = useCallback(
+    (chapterId: string, savedRevisionId: string | null) => {
+      useAgentStore
+        .getState()
+        .prefillComposer(
+          `审阅本章已保存正文：章 ${chapterId}${savedRevisionId ? `，保存版本 ${savedRevisionId}` : ''}。` +
+            '只审服务器上已保存的那一版，不要改动正文，也不要采用任何候选。',
+        );
+      activateWorkspace('task');
+    },
+    [activateWorkspace],
   );
 
   const selectTask = useCallback(
@@ -268,6 +379,9 @@ export function ProjectShell({
         autosaveDelayMs={config.autosaveDelayMs}
         maximized={mode === 'maximized'}
         onToggleMaximize={toggleDockMaximized}
+        onOpenBlueprint={openChapterBlueprint}
+        onDiscussChapter={discussChapter}
+        onReviewChapter={reviewChapter}
         onClose={closeDock}
         treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
         dockSide={dockSide}
@@ -337,18 +451,28 @@ export function ProjectShell({
         {dockSide === 'left' ? separatorNode : null}
 
         {// 设置是一整块工作面，不是压在对话上的弹层：它占的是中栏那块地方，所以作者
-          // 能边看文稿边改设置，也不会改了半截顺手把整层关掉。
-          settingsOpen ? (
-          <div className="min-w-0 flex-1">
+          // 能边看文稿边改设置，也不会改了半截顺手把整层关掉。切换工作面时它只是被
+          // 收起来（hidden + inert），实例与表单留在原地（B06 步骤 3）。
+          settingsMountedFor === projectId ? (
+          <div
+            className={settingsOpen ? 'min-w-0 flex-1' : 'min-w-0 hidden'}
+            hidden={!settingsOpen}
+            inert={!settingsOpen}
+            data-testid="settings-pane"
+          >
             <SettingsPage
               projectId={projectId}
               projectName={config.name}
               onClose={closeSettings}
               wideLayout={viewportWidth >= 1800}
+              visible={settingsOpen}
+              onDirtyChange={setSettingsDirty}
+              discardToken={settingsDiscardToken}
               ref={settingsRef}
             />
           </div>
-        ) : showTask ? (
+        ) : null}
+        {showTask && !settingsOpen ? (
           <div
             className="min-w-0 flex-1"
             style={
@@ -366,6 +490,8 @@ export function ProjectShell({
               onOpenSettings={openSettings}
               onWorkspaceSelect={activateWorkspace}
               onNewTask={createTask}
+              browsedChapterId={browsedChapterId}
+              onOpenBlueprint={openChapterBlueprint}
             />
           </div>
         ) : null}
@@ -392,6 +518,42 @@ export function ProjectShell({
       ) : null}
       </div>
 
+      {/* 设置里有未保存的改动、而作者要切项目：留在原地把选择摆出来（B06 步骤 3）。 */}
+      {pendingSwitch ? (
+        <div
+          role="alertdialog"
+          aria-label="设置里有未保存的改动"
+          data-testid="settings-switch-prompt"
+          className="fixed inset-x-0 bottom-4 z-30 mx-auto flex w-fit max-w-[46ch] flex-wrap items-center gap-2 rounded-control bg-surface p-3 text-[12px] shadow-card"
+        >
+          <span>设置里有未保存的改动：先保存，或者明确放弃后再切到另一个项目。</span>
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() => {
+              setPendingSwitch(null);
+              // 「留在设置」= 把设置面重新显示出来，作者才有地方保存。
+              openSettings();
+            }}
+          >
+            留在设置
+          </Button>
+          <Button
+            size="xs"
+            variant="accent"
+            onClick={() => {
+              const next = pendingSwitch;
+              setSettingsDiscardToken((token) => token + 1);
+              setSettingsDirty(false);
+              setPendingSwitch(null);
+              onSwitchProject?.(next);
+            }}
+          >
+            放弃改动并切换
+          </Button>
+        </div>
+      ) : null}
+
       {/* 项目切换器也是一个浮层（007）：换项目是换整个工作区，不是往正文里加一页。 */}
       {switcherOpen && onSwitchProject ? (
         <div
@@ -407,7 +569,7 @@ export function ProjectShell({
             onClose={() => setSwitcherOpen(false)}
             onSwitched={(next) => {
               setSwitcherOpen(false);
-              onSwitchProject(next);
+              requestProjectSwitch(next);
             }}
             onChanged={() => onProjectsChanged?.()}
           />

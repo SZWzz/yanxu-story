@@ -579,3 +579,36 @@ class CreateDeliveryArgs(StrictToolArgs):
     format: Literal["markdown", "html"] = "markdown"
     title: str | None = Field(default=None, max_length=300)
     source_story_commit_id: str | None = Field(default=None, max_length=200)
+
+
+# --- 蓝图（B09）------------------------------------------------------------------
+#
+# 只有两个动作：读当前规划、暂存一份提案。**没有**采用参数，也没有 source/operation 字段：
+# 来源与操作号由服务端工具上下文产生，模型无法自带（StrictToolArgs 的 extra='forbid'
+# 会让这类多余字段直接变成 args_invalid）。
+
+
+class ReadBlueprintArgs(StrictToolArgs):
+    scope_key: str | None = Field(
+        default=None,
+        max_length=220,
+        description="'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域（未绑定章节则为全书）",
+    )
+
+
+class StageBlueprintProposalArgs(StrictToolArgs):
+    scope_key: str | None = Field(
+        default=None,
+        max_length=220,
+        description="'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域",
+    )
+    content: dict[str, Any] = Field(
+        description="完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝",
+    )
+    expected_current_hash: str = Field(
+        min_length=1,
+        max_length=64,
+        description="read_blueprint 返回的 content_hash，原样回传",
+    )
+    expected_adopted_revision_id: str | None = Field(default=None, max_length=200)
+    expected_book_revision_id: str | None = Field(default=None, max_length=200)

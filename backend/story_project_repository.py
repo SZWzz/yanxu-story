@@ -218,6 +218,11 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             raise StoryStateError("default project cannot be deleted")
 
         deletion_priority = (
+            # 蓝图四表（B05）：草稿/版本/操作先于 heads 删，逐表计数才说实话。
+            "story_blueprint_drafts",
+            "story_blueprint_revisions",
+            "story_blueprint_operations",
+            "story_blueprint_heads",
             # K04 的认知与披露挂在实体、位置与任意权威记录上，先于它们删。
             "story_cognitions",
             "story_disclosures",

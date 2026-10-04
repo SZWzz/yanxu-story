@@ -67,10 +67,11 @@ class StoryJobWorker:
         try:
             with self.store._connect() as connection:
                 row = connection.execute(
-                "SELECT context_manifest_json FROM narrative_runs WHERE project_id = ? AND job_id = ?",
+                "SELECT context_manifest_json, input_json FROM narrative_runs WHERE project_id = ? AND job_id = ?",
                     (self.store.project_id, str(job.get("id") or "")),
                 ).fetchone()
             manifest = json.loads(str(row["context_manifest_json"] or "{}")) if row else None
+            run_input = json.loads(str(row["input_json"] or "{}")) if row else None
         except Exception:
             return stale("narrative context record could not be loaded; rebuild it before sending")
         if not isinstance(manifest, Mapping):
@@ -78,6 +79,16 @@ class StoryJobWorker:
         prompt_manifest = payload.get("context_manifest")
         if not isinstance(prompt_manifest, Mapping):
             return stale("narrative provider context cannot be verified; rebuild it before sending")
+        # 作者选定的来源（B10）：派发前再核一次。派发后变了只影响历史结果，
+        # 但这一格是「还没发出去」——来源已经不成立就不能拿它当输入。
+        workflow_source = run_input.get("workflow_source") if isinstance(run_input, Mapping) else None
+        if isinstance(workflow_source, Mapping) and workflow_source:
+            from .story_workflow_sources import WorkflowSourceError, assert_workflow_source_current
+
+            try:
+                assert_workflow_source_current(self.store, self.notes_root, workflow_source)
+            except WorkflowSourceError as exc:
+                return {"code": exc.code, "message": exc.message}
         for key in ("fingerprint", "model_input_fingerprint"):
             if str(prompt_manifest.get(key) or "") != str(manifest.get(key) or ""):
                 return stale("narrative provider context differs from its stored source bundle")
@@ -133,6 +144,21 @@ class StoryJobWorker:
         if not isinstance(snapshot, Mapping):
             raise ReviewError("narrative review goal snapshot is missing")
         service = ReviewService(self.store, notes_root=self.notes_root)
+        review_source = run_input.get("review_source") if isinstance(run_input, Mapping) else None
+        if isinstance(review_source, Mapping) and review_source.get("source_kind"):
+            # B11：送审的是指定候选。正文取候选（并先复核候选仍成立）；验证用**副本**，
+            # 把 body_hash 换成候选 hash，而 chapter_revision_id 仍是它基于的已保存版本 ——
+            # 原 chapter_goal_snapshot 不被改写。
+            body = service.review_source_body(review_source)
+            verification = {
+                **dict(snapshot),
+                "body_hash": str(review_source.get("source_hash") or ""),
+                "source_kind": str(review_source.get("source_kind") or ""),
+                "source_id": str(review_source.get("source_id") or ""),
+                "source_hash": str(review_source.get("source_hash") or ""),
+                "base_body_hash": str(review_source.get("base_body_hash") or ""),
+            }
+            return service, verification, body
         body = service.current_chapter_goal_body(snapshot)
         return service, dict(snapshot), body
 

@@ -1,0 +1,323 @@
+"""Blueprint HTTP routes — 明确项目上下文、白名单请求体、稳定错误映射。
+
+Design notes that matter for the contract:
+
+* **Every request carries ``project_id`` explicitly.** Nothing is inferred from a
+  cookie or a "current project", so a late response can never be applied to a
+  project the caller did not name.
+* **Request bodies are ``extra="forbid"`` models.** There is no field through which
+  a caller could ask for a provider, a tool or a permission — those are server
+  decisions, and silently ignoring such a field is how a client starts believing it
+  influences them.
+* **Budgets reuse the one owner** (``story_json_budget.StoryRecordBudgetRoute``):
+  blueprint details/writes run at 320 KiB and the chapter directory at 64 KiB, both
+  as subclasses of the same route class. The shared 512 KiB backstop is unchanged,
+  so a blueprint write whose receipt blows past the cap still answers
+  ``outcome_unknown`` instead of a fake success.
+* No business SQL here: this module only validates shape, resolves the project
+  store and maps errors.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, ConfigDict
+
+from ...bootstrap.runtime import current_runtime
+from ...http.errors import blueprint_http_error
+from ...http.story_json_budget import (
+    BLUEPRINT_DIRECTORY_BYTES,
+    BLUEPRINT_JSON_BYTES,
+    StoryRecordBudgetRoute,
+)
+from ...project_context import context_for_runtime
+from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
+from ...story_blueprint_service import (
+    BlueprintConflict,
+    BlueprintNotFound,
+    BlueprintService,
+)
+from ...story_state import StoryRevisionError, StoryStateError
+
+
+class BlueprintDetailRoute(StoryRecordBudgetRoute):
+    """320 KiB both ways: a blueprint detail or write receipt, never a manuscript."""
+
+    max_request_bytes = BLUEPRINT_JSON_BYTES
+    max_response_bytes = BLUEPRINT_JSON_BYTES
+
+
+class BlueprintDirectoryRoute(StoryRecordBudgetRoute):
+    """The chapter directory is a projection, so its response cap is 64 KiB."""
+
+    max_request_bytes = BLUEPRINT_JSON_BYTES
+    max_response_bytes = BLUEPRINT_DIRECTORY_BYTES
+
+
+api_router = APIRouter(prefix="/story/blueprints", route_class=BlueprintDetailRoute, tags=["Blueprint"])
+
+
+def get_project_context(project_id: str | None = None):
+    """Resolve a project context through the active app runtime."""
+
+    return context_for_runtime(current_runtime(), project_id)
+
+
+def get_blueprint_service(project_id: str | None = None) -> BlueprintService:
+    return get_project_context(project_id).story_store.blueprint_service()
+
+
+class _Body(BaseModel):
+    """Refuse unknown fields outright instead of quietly dropping them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SaveDraftBody(_Body):
+    scope_key: str
+    content: dict[str, Any]
+    base_content_hash: str | None = None
+    base_adopted_revision_id: str | None = None
+    base_book_revision_id: str | None = None
+    operation_id: str
+    draft_id: str | None = None
+    expected_draft_revision: int | None = None
+
+
+class EditDraftBody(_Body):
+    content: dict[str, Any]
+    expected_draft_revision: int
+    operation_id: str
+
+
+class RejectDraftBody(_Body):
+    expected_draft_revision: int
+    operation_id: str
+
+
+class AdoptBody(_Body):
+    draft_id: str
+    expected_draft_revision: int
+    expected_current_hash: str
+    expected_adopted_revision_id: str | None = None
+    operation_id: str
+
+
+class RestoreBody(_Body):
+    revision_id: str
+    expected_current_hash: str
+    expected_adopted_revision_id: str | None = None
+    operation_id: str
+
+
+@api_router.get("/current")
+async def blueprint_current(scope_key: str = Query(...), project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).current(scope_key)
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        BlueprintCursorStale,
+        StoryStateError,
+        StoryRevisionError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+async def blueprint_chapters(
+    limit: int = Query(20, ge=1, le=50),
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return get_blueprint_service(project_id).chapters(limit=limit, cursor=cursor)
+    except (
+        BlueprintValidationError,
+        BlueprintCursorStale,
+        BlueprintConflict,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+# 目录投影是 64 KiB 的投影，不是详情：同一个预算 owner，只换参数。装饰器形式不支持
+# `route_class_override`，所以这里显式注册。
+api_router.add_api_route(
+    "/chapters",
+    blueprint_chapters,
+    methods=["GET"],
+    route_class_override=BlueprintDirectoryRoute,
+    name="blueprint_chapters",
+)
+
+
+@api_router.get("/drafts")
+async def blueprint_drafts(
+    scope_key: str = Query(...),
+    limit: int = Query(20, ge=1, le=50),
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return get_blueprint_service(project_id).drafts(scope_key, limit=limit, cursor=cursor)
+    except (
+        BlueprintValidationError,
+        BlueprintCursorStale,
+        BlueprintConflict,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/drafts/{draft_id}")
+async def blueprint_draft(draft_id: str, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).draft(draft_id)
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/drafts")
+async def blueprint_save_draft(body: SaveDraftBody, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).save_draft(
+            scope_key=body.scope_key,
+            content=body.content,
+            base_content_hash=body.base_content_hash,
+            base_adopted_revision_id=body.base_adopted_revision_id,
+            base_book_revision_id=body.base_book_revision_id,
+            operation_id=body.operation_id,
+            draft_id=body.draft_id,
+            expected_draft_revision=body.expected_draft_revision,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+        StoryRevisionError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.patch("/drafts/{draft_id}")
+async def blueprint_edit_draft(draft_id: str, body: EditDraftBody, project_id: str | None = None):
+    """编辑只允许改手工工作副本的正文；作用域由草稿本身决定，不由请求方重绑。"""
+
+    try:
+        service = get_blueprint_service(project_id)
+        existing = service.draft(draft_id)
+        return service.save_draft(
+            scope_key=str(existing["scope_key"]),
+            content=body.content,
+            base_content_hash=str(existing.get("base_content_hash") or ""),
+            base_adopted_revision_id=existing.get("base_adopted_revision_id"),
+            base_book_revision_id=existing.get("base_book_revision_id"),
+            operation_id=body.operation_id,
+            draft_id=draft_id,
+            expected_draft_revision=body.expected_draft_revision,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+        StoryRevisionError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/drafts/{draft_id}/reject")
+async def blueprint_reject_draft(draft_id: str, body: RejectDraftBody, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).reject(
+            draft_id=draft_id,
+            expected_draft_revision=body.expected_draft_revision,
+            operation_id=body.operation_id,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/adopt")
+async def blueprint_adopt(body: AdoptBody, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).adopt(
+            draft_id=body.draft_id,
+            expected_draft_revision=body.expected_draft_revision,
+            expected_current_hash=body.expected_current_hash,
+            expected_adopted_revision_id=body.expected_adopted_revision_id,
+            operation_id=body.operation_id,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+        StoryRevisionError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/history")
+async def blueprint_history(
+    scope_key: str = Query(...),
+    limit: int = Query(20, ge=1, le=50),
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return get_blueprint_service(project_id).history(scope_key, limit=limit, cursor=cursor)
+    except (
+        BlueprintValidationError,
+        BlueprintCursorStale,
+        BlueprintConflict,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/history/{revision_id}")
+async def blueprint_revision(revision_id: str, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).revision(revision_id)
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/restore")
+async def blueprint_restore(body: RestoreBody, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).restore(
+            revision_id=body.revision_id,
+            expected_current_hash=body.expected_current_hash,
+            expected_adopted_revision_id=body.expected_adopted_revision_id,
+            operation_id=body.operation_id,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+        StoryRevisionError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/operations/{operation_id}")
+async def blueprint_operation(operation_id: str, project_id: str | None = None):
+    try:
+        return get_blueprint_service(project_id).operation(operation_id)
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+__all__ = ["api_router", "BlueprintDetailRoute", "BlueprintDirectoryRoute"]

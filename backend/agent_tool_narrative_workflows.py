@@ -7,7 +7,7 @@ from typing import Any, Callable, Mapping
 from .agent_limits import bounded_value as _bounded
 from .agent_tool_context import _context_bundle
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
-from .agent_tool_outcomes import ToolDeferred
+from .agent_tool_outcomes import ToolDeferred, ToolRejected
 from .agent_tool_schemas import (
     AskStoryDirectionArgs,
     CreateAuditArgs,
@@ -29,6 +29,11 @@ from .story_job_worker import StoryJobWorker
 from .story_narrative import NarrativeError, NarrativeStore
 from .story_review import ReviewError, ReviewService
 from .story_state import StoryStateError
+from .story_workflow_sources import (
+    WorkflowSourceError,
+    freeze_workflow_source,
+    validate_author_workflow_source,
+)
 
 
 def _preview_run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) -> Mapping[str, Any]:
@@ -139,6 +144,29 @@ async def _discard_story_card_set(ctx: AgentToolContext, args: DiscardCardSetArg
     return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
 
 
+def _frozen_author_source(ctx: AgentToolContext, chapter_id: str | None) -> dict[str, Any] | None:
+    """把上下文里的作者来源引用读成服务端冻结快照；无引用则 None（走既有自动选择）。
+
+    三类失败都在这里变成明确的工具拒绝，而不是静默降级：形状/预算不合法（含多带的
+    provider/工具/权限字段）、引用的章不是这次要写的章、来源已被改或已被替换（stale）——
+    绝不回退到「最新成功」。
+    """
+
+    snapshot = ctx.context_snapshot if isinstance(ctx.context_snapshot, Mapping) else {}
+    raw = snapshot.get("author_workflow_source")
+    if raw in (None, {}, ""):
+        return None
+    try:
+        validated = validate_author_workflow_source(raw)
+        if chapter_id and str(validated.get("chapter_id") or "") != str(chapter_id):
+            raise ToolRejected(
+                "workflow_source_mismatch: 选定的来源属于另一章；请回到那一章重新选择来源。"
+            )
+        return freeze_workflow_source(ctx.store, ctx.notes_root, validated)
+    except WorkflowSourceError as exc:
+        raise ToolRejected(f"{exc.code}: {exc.message}") from exc
+
+
 async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
     context = _context_bundle(ctx, args, include_context_options=True)
@@ -151,6 +179,7 @@ async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrati
         context_manifest=context,
         idempotency_key=_agent_idempotency_key(ctx, "narrative-run"),
         max_tokens=args.max_tokens,
+        workflow_source=_frozen_author_source(ctx, args.chapter_id),
     )
     return {
         "project_id": ctx.project_id,

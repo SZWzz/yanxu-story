@@ -53,7 +53,8 @@ test('F07 对比度分档：两个主题，每一档都量我自己那一格', a
     await row.click({ force: true });
     await expect(page.locator('li[data-outcome="failed"]')).toBeVisible({ timeout: 60_000 });
     // 技术诊断那一格要展开才有字可读。
-    await page.getByRole('button', { name: /技术诊断/ }).click();
+    await page.getByRole('button', { name: '更多', exact: true }).click();
+    await page.getByRole('menuitem', { name: /技术诊断/ }).click();
     await expect(page.getByTestId('stream-diagnostics')).toBeVisible();
 
     const samples: [string, Locator][] = [

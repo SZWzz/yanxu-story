@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { recoveryStore } from '../../services/recovery';
 import {
   applyDraftCandidate,
   fetchDraftCandidate,
@@ -11,17 +12,23 @@ import {
 } from '../../services/story';
 import { cn } from '../../lib/utils';
 import { composeParagraphSelection, paragraphDiff, type ParagraphReviewDiff } from '../../domain/diff';
+import {
+  candidateRecoveryDocumentId,
+  draftRecoveryDecision,
+  normalizeRecoveryRecord,
+} from '../../domain/recovery';
+import { invalidateChapterRead } from '../../state/chapterReadVersions';
+import {
+  candidateDraftDirty,
+  candidateIdentityKey,
+  useCandidateReviewDrafts,
+} from '../../state/candidateReviewDrafts';
+import { useDocumentsStore } from '../../state/documents';
 
 type LoadedReview = {
   candidate: DraftCandidateView;
   chapter: StoryChapterRow & { content: string };
   diff: ParagraphReviewDiff;
-};
-
-type EditSnapshot = {
-  content: string;
-  acceptedIds: string[];
-  manualEdit: boolean;
 };
 
 type LoadState =
@@ -77,6 +84,30 @@ function previewHashForContent(candidate: DraftCandidateView, content: string): 
   return content === candidate.content ? candidate.content_hash ?? null : null;
 }
 
+/**
+ * 写正文前必须穿过的正文所有权检查（B01）。候选采用不能覆盖作者尚未保存或尚未
+ * 结算的本地正文；目标文稿没打开时这里返回 null，调用方仍会重新读取服务端版本。
+ */
+export function documentWriteBlockers(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const state = useDocumentsStore.getState();
+  const document = state.openDocuments.find((item) => item.path === path);
+  if (!document) return null;
+  if (document.dirty) return '章节正文有未保存的修改；先保存或放弃本地正文，再写入候选修订。';
+  const phase = state.saveStates[document.documentId]?.phase;
+  if (phase === 'saving' || phase === 'retrying') {
+    return '章节正文正在保存；等保存结束后再写入候选修订。';
+  }
+  if (phase === 'unknown') {
+    return '章节正文的保存结果尚未确认；先核对正文版本，再写入候选修订。';
+  }
+  if (phase === 'blocked') return '章节正文在等待冲突处理；先处理正文，再写入候选修订。';
+  if (state.syncHolds[document.documentId]) {
+    return '章节正文的规则同步尚未结算；先恢复同步，再写入候选修订。';
+  }
+  return null;
+}
+
 export function DraftCandidateReview({
   projectId,
   chapterId,
@@ -89,18 +120,22 @@ export function DraftCandidateReview({
   onClose?: () => void;
 }) {
   const [load, setLoad] = useState<LoadState>({ state: 'loading' });
-  const [pendingContent, setPendingContent] = useState('');
-  const [acceptedIds, setAcceptedIds] = useState<Set<string>>(new Set());
-  const [manualEdit, setManualEdit] = useState(false);
-  const [undoHistory, setUndoHistory] = useState<EditSnapshot[]>([]);
-  const [previewHash, setPreviewHash] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [remoteChanged, setRemoteChanged] = useState(false);
   const [applying, setApplying] = useState(false);
   const [unknownApply, setUnknownApply] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [comparisonSide, setComparisonSide] = useState<'original' | 'draft'>('original');
   const [page, setPage] = useState(0);
   const loadEpoch = useRef(0);
+  const identity = useMemo(() => ({ projectId, chapterId, candidateId }), [projectId, chapterId, candidateId]);
+  const identityKey = candidateIdentityKey(identity);
+  const draft = useCandidateReviewDrafts((state) => state.drafts[identityKey] ?? null);
+  const receiveDraft = useCandidateReviewDrafts((state) => state.receive);
+  const editDraft = useCandidateReviewDrafts((state) => state.edit);
+  const undoDraft = useCandidateReviewDrafts((state) => state.undo);
+  const settleDraft = useCandidateReviewDrafts((state) => state.settle);
+  const restoreDraft = useCandidateReviewDrafts((state) => state.restore);
 
   const reload = useCallback(async () => {
     const epoch = ++loadEpoch.current;
@@ -126,18 +161,23 @@ export function DraftCandidateReview({
       const diff = paragraphDiff(chapter.content, candidate.content);
       const nextAccepted = acceptedIdsForSavedCandidate(candidate, diff);
       const nextContent = initialPendingContent(candidate, diff);
-      const value = { candidate, chapter, diff };
-      setLoad({ state: 'ready', value });
-      setAcceptedIds(nextAccepted);
-      setPendingContent(nextContent);
-      setManualEdit(false);
-      setUndoHistory([]);
-      setPreviewHash(nextContent === candidate.content ? candidate.content_hash ?? null : null);
+      const decision = receiveDraft(identity, {
+        baseCandidateHash: candidate.content_hash ?? '',
+        baseContent: nextContent,
+        baseAcceptedIds: [...nextAccepted],
+        baseManualEdit: false,
+        content: nextContent,
+        acceptedIds: [...nextAccepted],
+        manualEdit: false,
+        previewHash: nextContent === candidate.content ? candidate.content_hash ?? null : null,
+      }, { content_hash: candidate.content_hash ?? '' });
+      setLoad({ state: 'ready', value: { candidate, chapter, diff } });
+      setRemoteChanged(decision === 'compare-remote');
       setPage(0);
     } catch {
       if (loadEpoch.current === epoch) setLoad({ state: 'failed', message: '读取候选或章节时发生意外错误。' });
     }
-  }, [candidateId, chapterId, projectId]);
+  }, [candidateId, chapterId, identity, projectId, receiveDraft]);
 
   useEffect(() => {
     void reload();
@@ -145,9 +185,69 @@ export function DraftCandidateReview({
   }, [reload]);
 
   const ready = load.state === 'ready' ? load.value : null;
+  const pendingContent = draft?.content ?? '';
+  const acceptedIds = useMemo(() => new Set(draft?.acceptedIds ?? []), [draft?.acceptedIds]);
+  const manualEdit = draft?.manualEdit ?? false;
+  const previewHash = draft?.previewHash ?? null;
+  const undoDepth = draft?.undo.length ?? 0;
   const stale = ready ? ready.candidate.status === 'staged' && !isFresh(ready) : true;
   const resolved = Boolean(ready && ready.candidate.status !== 'staged');
-  const dirty = ready ? pendingContent !== initialPendingContent(ready.candidate, ready.diff) : false;
+  const dirty = draft ? candidateDraftDirty(draft) : false;
+  const recoveryKey = candidateRecoveryDocumentId(chapterId, candidateId);
+
+  // 整页刷新后把上次未保存的工作副本放回 owner。基础 hash 不同就不假装能安全
+  // 恢复：仍然保留本地文字，但让作者比较后再决定（不静默 rebase）。
+  useEffect(() => {
+    if (load.state !== 'ready') return;
+    const value = load.value;
+    let active = true;
+    void recoveryStore
+      .load(projectId, recoveryKey)
+      .then((row) => {
+        if (!active) return;
+        const local = normalizeRecoveryRecord(row);
+        if (!local || local.kind !== 'candidate') return;
+        const decision = draftRecoveryDecision(local, {
+          content: value.candidate.content,
+          fingerprint: value.candidate.content_hash ?? '',
+        });
+        if (decision.kind === 'none' || decision.kind === 'discard') return;
+        restoreDraft(identity, local.draft);
+        setMessage(decision.kind === 'restore'
+          ? '已恢复你上次未保存的候选工作副本。'
+          : '本地还有一份与当前候选不同基础的未保存稿；已保留，请比较后再决定。');
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [identity, load, projectId, recoveryKey, restoreDraft]);
+
+  // 把脏工作副本镜像进同一个 recovery owner（防抖）；重新变干净时删掉，
+  // 陈旧副本不会反过来遮住服务端版本。
+  useEffect(() => {
+    if (!ready || !draft) return;
+    if (!candidateDraftDirty(draft)) {
+      void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
+      return;
+    }
+    const timer = setTimeout(() => {
+      void recoveryStore
+        .save({
+          kind: 'candidate',
+          projectId,
+          documentId: recoveryKey,
+          path: '',
+          draft: draft.content,
+          baseFingerprint: draft.baseCandidateHash,
+          savedAt: new Date().toISOString(),
+          chapterId,
+          candidateId,
+        })
+        .catch(() => {});
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [candidateId, chapterId, draft, projectId, ready, recoveryKey]);
   const saveBytes = ready
     ? new TextEncoder().encode(JSON.stringify({
       content: pendingContent,
@@ -180,62 +280,59 @@ export function DraftCandidateReview({
     ? ready.candidate.content
     : null, [previewHash, ready]);
 
-  const rememberEdit = () => {
-    setUndoHistory((previous) => [
-      ...previous.slice(-49),
-      { content: pendingContent, acceptedIds: [...acceptedIds], manualEdit },
-    ]);
-  };
-
   const toggleAccepted = (changeId: string, accepted: boolean) => {
     if (!ready || manualEdit || stale || ready.candidate.status !== 'staged') return;
-    rememberEdit();
     const next = new Set(acceptedIds);
     if (accepted) next.add(changeId);
     else next.delete(changeId);
     const content = composeParagraphSelection(ready.diff, next);
-    setAcceptedIds(next);
-    setPendingContent(content);
-    setPreviewHash(previewHashForContent(ready.candidate, content));
+    editDraft(identity, {
+      acceptedIds: [...next],
+      content,
+      previewHash: previewHashForContent(ready.candidate, content),
+      pushUndo: true,
+    });
     setMessage(null);
   };
 
   const editManually = (content: string) => {
     if (!ready || stale || ready.candidate.status !== 'staged') return;
-    rememberEdit();
-    setPendingContent(content);
-    setManualEdit(true);
-    setPreviewHash(previewHashForContent(ready.candidate, content));
+    editDraft(identity, {
+      content,
+      manualEdit: true,
+      previewHash: previewHashForContent(ready.candidate, content),
+      pushUndo: true,
+    });
     setMessage(null);
   };
 
   const undo = () => {
-    const previous = undoHistory[undoHistory.length - 1];
-    if (!previous) return;
-    setUndoHistory((stack) => stack.slice(0, -1));
-    setPendingContent(previous.content);
-    setAcceptedIds(new Set(previous.acceptedIds));
-    setManualEdit(previous.manualEdit);
-    setPreviewHash(previous.content === ready?.candidate.content ? ready.candidate.content_hash ?? null : null);
+    if (!undoDepth) return;
+    undoDraft(identity);
     setMessage(null);
   };
 
   const discardManualEdit = () => {
     if (!ready) return;
-    rememberEdit();
     const content = composeParagraphSelection(ready.diff, acceptedIds);
-    setPendingContent(content);
-    setManualEdit(false);
-    setPreviewHash(content === ready.candidate.content ? ready.candidate.content_hash ?? null : null);
+    editDraft(identity, {
+      content,
+      manualEdit: false,
+      previewHash: previewHashForContent(ready.candidate, content),
+      pushUndo: true,
+    });
     setMessage(null);
   };
 
   const save = async () => {
-    if (!ready || !canSave) return;
+    if (!ready || !canSave || !draft) return;
     setSaving(true);
     setMessage(null);
+    const sentGeneration = draft.generation;
+    const sentAccepted = [...draft.acceptedIds];
+    const sentManualEdit = draft.manualEdit;
     try {
-      const content = pendingContent;
+      const content = draft.content;
       const result = await saveDraftCandidate(projectId, candidateId, {
         content,
         expected_content_hash: ready.candidate.content_hash ?? '',
@@ -252,29 +349,38 @@ export function DraftCandidateReview({
           freshness: result.receipt.freshness,
         };
         setLoad({ state: 'ready', value: { ...ready, candidate: updated } });
-        setPreviewHash(result.receipt.content_hash);
-        setMessage('混合稿已保存；下方预览绑定当前候选 hash 和章节版本。');
+        const settled = settleDraft(identity, sentGeneration, {
+          previewHash: result.receipt.content_hash,
+          baseCandidateHash: result.receipt.content_hash ?? '',
+          baseContent: content,
+          baseAcceptedIds: sentAccepted,
+          baseManualEdit: sentManualEdit,
+        });
+        setRemoteChanged(false);
+        setMessage(settled
+          ? '混合稿已保存；下方预览绑定当前候选 hash 和章节版本。'
+          : '保存已回执，但你在保存期间继续编辑；当前文字仍是你的本地稿，可以再保存一次。');
         return;
       }
       if (result.kind === 'unknown-outcome') {
         const reconciled = await fetchDraftCandidate(projectId, candidateId);
         if (reconciled.kind === 'ok' && reconciled.candidate.content === content) {
           setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
-          setPreviewHash(reconciled.candidate.content_hash ?? null);
+          editDraft(identity, { previewHash: reconciled.candidate.content_hash ?? null });
           setMessage('已重新读取候选并确认刚才的保存结果。');
           return;
         }
         if (reconciled.kind === 'ok') {
           setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
         }
-        setPreviewHash(null);
+        editDraft(identity, { previewHash: null });
         setMessage('保存结果尚未确认。当前编辑仍保留在本页，已读取最新候选版本；检查后可再次保存。');
         return;
       }
-      setPreviewHash(null);
+      editDraft(identity, { previewHash: null });
       setMessage(`保存未完成：${failureMessage(result)}`);
     } catch {
-      setPreviewHash(null);
+      editDraft(identity, { previewHash: null });
       setMessage('保存结果未知。请刷新候选状态核对后再继续。');
     } finally {
       setSaving(false);
@@ -283,12 +389,17 @@ export function DraftCandidateReview({
 
   const apply = async () => {
     if (!ready || !canApply) return;
+    const blocked = documentWriteBlockers(ready.chapter.note_path);
+    if (blocked) {
+      setMessage(blocked);
+      return;
+    }
     setApplying(true);
     setMessage(null);
     try {
       const latest = await fetchStoryChapter(projectId, chapterId);
       if (latest.kind !== 'ok') {
-        setPreviewHash(null);
+        editDraft(identity, { previewHash: null });
         setMessage(`无法重新核对章节版本，未写入：${failureMessage(latest)}`);
         return;
       }
@@ -297,7 +408,7 @@ export function DraftCandidateReview({
         || latest.chapter.content_hash !== ready.chapter.content_hash
       ) {
         setLoad({ state: 'ready', value: { ...ready, chapter: latest.chapter } });
-        setPreviewHash(null);
+        editDraft(identity, { previewHash: null });
         setMessage('章节版本已变化；请重新载入候选并核对新的预览。');
         return;
       }
@@ -307,6 +418,8 @@ export function DraftCandidateReview({
       });
       if (result.kind === 'ok') {
         setLoad({ state: 'ready', value: { ...ready, candidate: { ...ready.candidate, status: 'applied' } } });
+        invalidateChapterRead(projectId, chapterId);
+        void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
         setMessage('修订已写入章节。');
         return;
       }
@@ -315,13 +428,14 @@ export function DraftCandidateReview({
         const reconciled = await fetchDraftCandidate(projectId, candidateId);
         if (reconciled.kind === 'ok' && reconciled.candidate.status === 'applied') {
           setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
+          invalidateChapterRead(projectId, chapterId);
           setMessage('已重新读取候选并确认修订已写入章节。');
           return;
         }
         setMessage('写入结果未知；已核对候选状态，仍无法确认。请检查章节正文后再处理。');
         return;
       }
-      setPreviewHash(null);
+      editDraft(identity, { previewHash: null });
       setMessage(`未写入章节：${failureMessage(result)}`);
     } catch {
       setUnknownApply(true);
@@ -354,6 +468,11 @@ export function DraftCandidateReview({
           {stale ? (
             <p className="mt-2 rounded-control bg-inset p-2 text-[13px] text-orange" role="alert">
               章节版本已变化或来源无法核验；候选仅可查看，不能保存或写入正文。
+            </p>
+          ) : null}
+          {remoteChanged ? (
+            <p className="mt-2 rounded-control bg-inset p-2 text-[13px] text-orange" role="status">
+              服务端候选已变化；已保留你的本地编辑，请比较后再决定。
             </p>
           ) : null}
           {ready.diff.coarse ? (
@@ -459,7 +578,7 @@ export function DraftCandidateReview({
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="quiet" disabled={!undoHistory.length || saving || applying} onClick={undo}>撤销上一步</Button>
+            <Button size="sm" variant="quiet" disabled={!undoDepth || saving || applying} onClick={undo}>撤销上一步</Button>
             <Button size="sm" variant="quiet" disabled={!canSave} onClick={() => { void save(); }}>
               {saving ? '正在保存…' : '保存混合稿'}
             </Button>

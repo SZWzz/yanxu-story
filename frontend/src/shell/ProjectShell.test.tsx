@@ -6,6 +6,7 @@ import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
 import { LAYOUT } from '../domain/layout';
 import { useDocumentsStore } from '../state/documents';
+import { readWorkspaceLocation } from '../state/workspaceLocation';
 import { useAgentStore } from '../state/agent';
 import { useTreeStore } from '../state/tree';
 import { readDocument } from '../services/documents';
@@ -43,12 +44,95 @@ vi.mock('../services/documents', async () => ({
   readDocument: vi.fn(async () => ({ kind: 'failed', detail: 'not mocked' })),
 }));
 
+// 文稿侧就近动作要按服务端章节目录认这一章（B13）：只桩取目录这一个函数。
+vi.mock('../services/story', async () => ({
+  ...(await vi.importActual<typeof import('../services/story')>('../services/story')),
+  fetchChapters: vi.fn(async () => ({
+    kind: 'ok',
+    chapters: [
+      {
+        id: 'ch-1',
+        project_id: 'alpha',
+        note_path: '章节/1.md',
+        title: '第一章',
+        status: 'draft',
+        pov_entity_id: null,
+        participant_entity_ids: [],
+        contract: {},
+        current_revision_id: 'rev-ch-1',
+        content_hash: 'hash-ch-1',
+        content_available: true,
+        created_at: '',
+        updated_at: '',
+      },
+    ],
+  })),
+}));
+
+// B06 步骤 3 的量具：设置面板要「藏着但不拆」，切项目时脏表单要作者明确表态。
+vi.mock('../services/retrieval', async () => ({
+  ...(await vi.importActual<typeof import('../services/retrieval')>('../services/retrieval')),
+  fetchStoryProject: vi.fn(async (projectId: string) => ({
+    kind: 'ok' as const,
+    project: { id: projectId, name: '灯塔计划', description: '', isImplicit: false },
+  })),
+}));
+
+vi.mock('../services/projects', async () => ({
+  ...(await vi.importActual<typeof import('../services/projects')>('../services/projects')),
+  fetchProjectCatalog: vi.fn(async () => ({
+    kind: 'ok' as const,
+    catalog: {
+      projects: [
+        { id: 'alpha', name: 'Alpha 计划', description: '', isImplicit: false, conversations: 1, documents: 2 },
+        { id: 'beta', name: 'Beta 计划', description: '', isImplicit: false, conversations: 0, documents: 0 },
+      ],
+      unclaimed: [],
+    },
+  })),
+}));
+
 vi.mock('../features/story/StoryPanel', () => ({
   StoryPanel: () => <section aria-label="故事资料" data-testid="story-workspace-content" />,
 }));
 
 vi.mock('../features/delivery/DeliveryPanel', () => ({
   DeliveryPanel: () => <section aria-label="交付工作区" data-testid="delivery-workspace-content" />,
+}));
+
+// 蓝图工作区在 shell 里是真组件：读取走服务层，测试里桩掉（B06）。
+vi.mock('../features/blueprint/services', () => ({
+  fetchBlueprintCurrent: vi.fn(async () => ({
+    kind: 'ok',
+    value: {
+      project_id: 'alpha',
+      scope: { kind: 'book' },
+      content: {
+        kind: 'book', premise: '', themes: '', synopsis: '', structure: '', style_requirements: '',
+        author_notes: '', references: [], thread_plans: [], chapter_notes: [],
+      },
+      adopted_revision_id: null,
+      content_hash: 'hash_empty',
+      alignment: 'empty',
+      chapter_revision_id: null,
+      chapter_updated_at: null,
+      target_ref: {
+        scope_key: 'book', current_content_hash: 'hash_empty',
+        adopted_revision_id: null, book_revision_id: null, book_hash: null,
+      },
+      draft_source: null,
+      diagnostics: [],
+    },
+  })),
+  fetchBlueprintChapters: vi.fn(async () => ({
+    kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
+  })),
+  fetchBlueprintDrafts: vi.fn(async () => ({
+    kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
+  })),
+  fetchBlueprintHistory: vi.fn(async () => ({
+    kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
+  })),
 }));
 
 const config: AppConfig = {
@@ -569,7 +653,10 @@ describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正
     expect(page.contains(document.activeElement)).toBe(true);
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('settings-page')).toBeNull();
+    // B06 步骤 3 改了这里的契约：关掉只是**收起展示**，面板实例与表单留着（hidden + inert）。
+    const paneAfterEscape = screen.getByTestId('settings-pane');
+    expect(paneAfterEscape.hasAttribute('hidden')).toBe(true);
+    expect(paneAfterEscape.hasAttribute('inert')).toBe(true);
     // 关掉之后焦点回到原处，而不是掉回 body —— 否则键盘作者要从头 Tab 一遍。
     expect(document.activeElement).toBe(opener);
   });
@@ -583,7 +670,7 @@ describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正
     expect(screen.getByTestId('settings-page')).toBeTruthy();
 
     fireEvent.click(within(page).getByRole('button', { name: '返回工作区' }));
-    expect(screen.queryByTestId('settings-page')).toBeNull();
+    expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(true);
   });
 
   it('抽屉里选中一格之后抽屉收起，正文不被自己的列表盖住', () => {
@@ -617,5 +704,134 @@ describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正
     fireEvent.click(screen.getByRole('button', { name: /续写第八章/ }));
     expect(onSelectTask).toHaveBeenCalledWith('s1');
     expect(useLayoutStore.getState().sidebarCollapsed).toBe(false);
+  });
+});
+
+describe('B06：蓝图入口与工作位置提示', () => {
+  it('opens the blueprint face from settings instead of leaving settings covering it', async () => {
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    expect(screen.getByTestId('settings-page')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+
+    // 设置只是被收起来了（实例留着），蓝图面真的显示出来。
+    expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(true);
+    expect(await screen.findByRole('heading', { name: '全书蓝图' })).toBeTruthy();
+  });
+
+  it('records the location hint as ids only, and leaves the document pane arrangement alone', async () => {
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+    await screen.findByRole('heading', { name: '全书蓝图' });
+
+    const hint = readWorkspaceLocation();
+    expect(hint).toMatchObject({
+      projectId: 'alpha',
+      section: 'blueprint',
+      blueprintScopeKey: 'book',
+    });
+    // 恢复提示不包含正文/hash：只存身份。
+    expect(Object.keys(hint ?? {}).sort()).toEqual([
+      'blueprintScopeKey', 'projectId', 'section', 'sessionId', 'v',
+    ]);
+  });
+
+  it('restores the blueprint section from a valid hint when the shell mounts', async () => {
+    renderShell({ initialSection: 'blueprint' });
+
+    expect(await screen.findByRole('heading', { name: '全书蓝图' })).toBeTruthy();
+  });
+
+  it('never lets a late hint override the section the author just picked', async () => {
+    const props = {
+      config,
+      projectId: 'alpha',
+      tasks: [],
+      selectedTaskId: null,
+      searchValue: '',
+      onSearchChange: vi.fn(),
+      onSelectTask: vi.fn(),
+      onNewTask: vi.fn(),
+    };
+    const view = render(<ProjectShell {...props} initialSection={null} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '交付' }));
+    expect(await screen.findByTestId('delivery-workspace-content')).toBeTruthy();
+
+    view.rerender(<ProjectShell {...props} initialSection="blueprint" />);
+
+    expect(await screen.findByTestId('delivery-workspace-content')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '全书蓝图' })).toBeNull();
+  });
+  it('turns a manuscript-side action into a composer prefill instead of sending it', async () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1',
+      path: '章节/1.md',
+      content: '正文',
+      fingerprint: 'f1',
+    });
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    fireEvent.click(await screen.findByRole('button', { name: '讨论本章' }));
+
+    expect(useAgentStore.getState().composerRequest?.text).toContain('章 ch-1');
+    const box = (await screen.findByRole('textbox', { name: '创作要求' })) as HTMLTextAreaElement;
+    expect(box.value).toContain('讨论《第一章》');
+    // 预填不是发送：待发快照还是空的，作者自己决定按不按发送。
+    expect(useAgentStore.getState().pending).toEqual({});
+  });
+});
+
+describe('B06 步骤 3：设置藏起来但实例留着，脏设置切项目要作者明确表态', () => {
+  it('workspace 切换只是把设置收起来，不把作者写的表单扔掉', async () => {
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '项目' }));
+    const name = (await screen.findByRole('textbox', { name: '项目名字' })) as HTMLInputElement;
+    fireEvent.change(name, { target: { value: '改到一半的名字' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
+
+    const pane = screen.getByTestId('settings-pane');
+    expect(pane.hasAttribute('hidden')).toBe(true);
+    // inert：藏起来的面板不许再吃 Tab 与快捷键。
+    expect(pane.hasAttribute('inert')).toBe(true);
+    // 与此同时真正被选中的那个工作面要露出来。
+    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    expect(pane.hasAttribute('hidden')).toBe(false);
+    expect(pane.hasAttribute('inert')).toBe(false);
+    expect((screen.getByRole('textbox', { name: '项目名字' }) as HTMLInputElement).value).toBe('改到一半的名字');
+  });
+
+  it('脏设置拦下项目切换，作者说「放弃」之后才真的切', async () => {
+    const onSwitchProject = vi.fn();
+    renderShell({ onSwitchProject });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '项目' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: '项目名字' }), {
+      target: { value: '改到一半的名字' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Beta 计划/ }));
+
+    // 明确留在：一个请求都没发出去，设置面重新显示出来让作者保存。
+    expect(onSwitchProject).not.toHaveBeenCalled();
+    expect(screen.getByTestId('settings-switch-prompt')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '留在设置' }));
+    expect(screen.queryByTestId('settings-switch-prompt')).toBeNull();
+    expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(false);
+
+    // 再来一次，这回明确放弃：表单回到服务端那一版，然后才切。
+    fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Beta 计划/ }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃改动并切换' }));
+
+    expect(onSwitchProject).toHaveBeenCalledWith('beta');
+    expect((screen.getByRole('textbox', { name: '项目名字' }) as HTMLInputElement).value).toBe('灯塔计划');
   });
 });

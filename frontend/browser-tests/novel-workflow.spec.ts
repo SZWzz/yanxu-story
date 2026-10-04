@@ -316,7 +316,9 @@ test.describe('T20 §10.1 必跑链路', () => {
     await backend.api.post(`/api/notes/${encodeURIComponent('别的项目的文件.md')}?project_id=${other}`, {
       data: { content: '# 别的\n\n不属于这个项目。\n', if_absent: true, operation_id: `canary-other-${stamp}` },
     });
-    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.getByRole('navigation', { name: '项目内容' })
+      .getByRole('button', { name: /^文稿/ })
+      .click();
     await page.getByRole('button', { name: '刷新', exact: true }).click();
     await expect(tree.getByRole('treeitem', { name: /别的项目的文件/ })).toHaveCount(0);
     const inOther = await backend.api.get(`/api/notes/${encodeURIComponent('别的项目的文件.md')}?project_id=${other}`);

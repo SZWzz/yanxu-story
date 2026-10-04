@@ -103,6 +103,19 @@ interface AgentState {
   submitting: Record<string, boolean>;
   taskBinding: AgentTaskBinding | null;
   setTaskBinding: (binding: AgentTaskBinding | null) => void;
+  /**
+   * 作者在蓝图里选定的来源引用（B10）：只存服务端给出的那份引用对象，原样随下一条消息发送，
+   * 本地不算 hash、不改内容。发送被接受后清空；结果未知时保留（重试复用同一份 idempotency 快照）。
+   */
+  authorWorkflowSource: Record<string, unknown> | null;
+  /**
+   * 文稿侧的就近动作只**预填**一句话（B13）：写进这条请求，Composer 落到当前草稿槽
+   * （有会话落会话草稿、没会话落未绑定草稿）。token 递增，所以同一句话可重复预填。
+   * 这里**不是**发送通道：预填之后要不要发，由作者按发送键决定。
+   */
+  composerRequest: { text: string; token: number } | null;
+  prefillComposer: (text: string) => void;
+  setAuthorWorkflowSource: (source: Record<string, unknown> | null) => void;
 
   reset: () => void;
   forgetProject: (projectId: string) => void;
@@ -206,6 +219,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     pending: {},
     submitting: {},
     taskBinding: null,
+    authorWorkflowSource: null,
+    composerRequest: null,
     workflow: '' as AgentWorkflow,
 
     reset: () =>
@@ -226,6 +241,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         pending: {},
         submitting: {},
         taskBinding: null,
+        authorWorkflowSource: null,
+        composerRequest: null,
         workflow: '' as AgentWorkflow,
       })),
 
@@ -356,7 +373,12 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     setDraft: (sessionId, text) => set({ drafts: { ...get().drafts, [sessionId]: text } }),
 
+    prefillComposer: (text) =>
+      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1 } }),
+
     setTaskBinding: (taskBinding) => set({ taskBinding }),
+
+    setAuthorWorkflowSource: (authorWorkflowSource) => set({ authorWorkflowSource }),
 
     setWorkflow: (workflow) => set({ workflow }),
 
@@ -373,6 +395,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const context: Record<string, unknown> = {
         scene,
         query: content,
+        ...(get().authorWorkflowSource
+          ? { author_workflow_source: get().authorWorkflowSource }
+          : {}),
         source_ids: contextSelection?.sourceIds ?? [],
         excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
         ...(contextSelection?.storyPositionId
@@ -446,7 +471,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         set({ pending, submitting: { ...get().submitting, [sessionId]: false } });
       }
       if (result.kind === 'accepted') {
-        set({ drafts: { ...get().drafts, [sessionId]: '' } });
+        set({ drafts: { ...get().drafts, [sessionId]: '' }, authorWorkflowSource: null });
         const selectedBinding = get().taskBinding;
         if (
           request.taskBinding && selectedBinding &&

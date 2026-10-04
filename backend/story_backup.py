@@ -197,6 +197,13 @@ _OPTIONAL_COUNTED_TABLES = (
     # "被剪下的条目还能不能粘回来"的全部依据 —— 恢复少了一行，就等于把作者的可恢复性
     # 静默降级成"永久删除"，而清单上看不出来。
     "story_entry_tombstones",
+    # 蓝图四表是作者的长期规划：草稿、提案、不可变采用历史与幂等账本。它们不是缓存、
+    # 不是派生投影，也不在正典里，所以恢复时没有任何别的路径替它们对账 —— 不登记就等于
+    # "作者整本规划丢了也没人知道"。（B03 登记；B05 负责往返/删除/恢复判据。）
+    "story_blueprint_heads",
+    "story_blueprint_revisions",
+    "story_blueprint_drafts",
+    "story_blueprint_operations",
 )
 
 

@@ -17,9 +17,12 @@ import { promotionFor, type ReceiptPhase } from '../domain/storySyncReceipt';
 import {
   fetchDocumentOperation,
   fetchDocumentVersion,
+  fetchStoryReceipt,
   newOperationId,
   saveDocument,
+  type ReceiptResult,
 } from '../services/documents';
+import { invalidateChapterReadByPath } from '../state/chapterReadVersions';
 import { useDocumentsStore, type SaveState } from '../state/documents';
 import { useStorySyncNoticeStore } from '../state/storySync';
 
@@ -43,6 +46,15 @@ export interface AutosaveOptions {
   enabled?: boolean;
 }
 
+/**
+ * 一次已被证明落盘的正文写入会移动该章的服务端状态，章节面板必须重读。
+ * 未登记路径时 `invalidateChapterReadByPath` 明确 no-op —— 不在猜章节。
+ */
+function noteChapterBodySaved(projectId: string, documentId: string): void {
+  const path = useDocumentsStore.getDraft(documentId)?.path;
+  if (path) invalidateChapterReadByPath(projectId, path);
+}
+
 /** What one manual save actually did, in the author's terms. */
 export type ManualSaveOutcome =
   | { kind: 'saved'; replayed: boolean; receiptPhase: ReceiptPhase }
@@ -60,9 +72,19 @@ export type PumpOutcome =
   | { kind: 'blocked'; reason: string }
   | { kind: 'settled'; outcome: WriteOutcome };
 
+/**
+ * 「重新查询」能得出的三种结论（B02）。未结算就绝不假装成功：
+ * `held` 是可以再查的待处理，`conflict` 需要作者裁决。
+ */
+export type SyncHoldResolution =
+  | { kind: 'resolved'; reason: string }
+  | { kind: 'held'; reason: string }
+  | { kind: 'conflict'; reason: string };
+
 interface ExecutorHandle {
   saveNow: (documentId: string) => Promise<ManualSaveOutcome>;
   isInFlight: (documentId: string) => boolean;
+  resolveHold: (documentId: string) => Promise<SyncHoldResolution>;
 }
 
 /**
@@ -76,6 +98,15 @@ let activeExecutor: ExecutorHandle | null = null;
 export function manualSave(documentId: string): Promise<ManualSaveOutcome> {
   if (!activeExecutor) return Promise.resolve({ kind: 'failed', detail: 'no-executor' });
   return activeExecutor.saveNow(documentId);
+}
+
+/**
+ * 作者点「重新查询」时唯一允许的同步恢复入口：只读回执，经同一个 promotion 规划器结算
+ * 一次（B02）。它**不**发新写入；没有 executor（没有打开的文稿）时明确返回 held。
+ */
+export async function resolveDocumentSyncHold(documentId: string): Promise<SyncHoldResolution> {
+  if (!activeExecutor) return { kind: 'held', reason: 'no-executor' };
+  return activeExecutor.resolveHold(documentId);
 }
 
 /** Test seam: forget the registered executor (a real unmount already does this). */
@@ -285,7 +316,17 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         store().rebaseVersion(documentId, promotion.authorFingerprint);
       }
       // Last, so the blocked phase is not overwritten by the "saved" state above.
-      store().applySyncHold(documentId, { promotionId: promotion.promotionId, codes: promotion.codes });
+      store().applySyncHold(documentId, {
+        promotionId: promotion.promotionId,
+        codes: promotion.codes,
+        operationId: snapshot?.operationId ?? null,
+        projectId: config.current.projectId,
+        documentId,
+        sentGeneration: useDocumentsStore.getDraft(documentId)?.revision ?? null,
+        sentContent: promotion.sentContent,
+      });
+      // 作者的正文写入已经落盘（只是 promotion 未结算），章节面板仍需重读正文。
+      noteChapterBodySaved(config.current.projectId, documentId);
       machines.current.set(documentId, {
         ...machineFor(documentId),
         inFlight: null,
@@ -309,8 +350,10 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     if (promotion.kind === 'settled') {
       // Deliberately no `markSaved`: `baseContent` must stay the server-saved promoted
       // text, and `markSaved` would rewrite it to whatever the buffer holds now.
+      noteChapterBodySaved(config.current.projectId, documentId);
     } else if (result.markSaved) {
       store().markSaved(documentId, result.markSaved.fingerprint);
+      noteChapterBodySaved(config.current.projectId, documentId);
     } else {
       setPhase(documentId, result.next, outcomeNote(outcome));
     }
@@ -355,6 +398,74 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
       if (after?.dirty) void pump(documentId);
     }
     return result;
+  }
+
+  /**
+   * receipt-first 恢复（B02）：先读服务端持久化的回执，再用**同一个** promotion 规划器
+   * 结算。只拿 fingerprint 不足以解除冻结；相位不是 synced、身份不符、旧 hold 缺 operation、
+   * 或规划器要求作者裁决时，一律保持冻结且零写入。
+   */
+  async function resolveHold(documentId: string): Promise<SyncHoldResolution> {
+    const hold = store().syncHolds[documentId];
+    if (!hold) return { kind: 'resolved', reason: 'no-hold' };
+    if (
+      !hold.operationId
+      || hold.projectId !== config.current.projectId
+      || hold.documentId !== documentId
+    ) {
+      // 旧 hold 或身份对不上：只保留与比较，绝不据此提升 base。
+      return { kind: 'held', reason: 'hold-identity-unverified' };
+    }
+    let answer: ReceiptResult;
+    try {
+      answer = await fetchStoryReceipt(hold.projectId, documentId, hold.operationId);
+    } catch {
+      return { kind: 'held', reason: 'requery-unreachable' };
+    }
+    if (answer.kind !== 'ok') return { kind: 'held', reason: `receipt-${answer.kind}` };
+    if (answer.phase !== 'synced') return { kind: 'held', reason: `phase-${answer.phase}` };
+
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft) return { kind: 'held', reason: 'document-closed' };
+    // 没有可证明的本地基础指纹就不能结算：宁可不提升，也不猜一个版本。
+    if (draft.baseFingerprint === null) return { kind: 'held', reason: 'base-fingerprint-unknown' };
+    const receipt = promotionFor(answer.receipt, documentId);
+    if (!receipt) return { kind: 'held', reason: 'no-promotion-for-document' };
+
+    const plan = planPromotionSettlement({
+      receipt,
+      sentContent: hold.sentContent ?? '',
+      currentDraft: draft.draft,
+      localChanges: draft.localChanges,
+      expectedSourceFingerprint: draft.baseFingerprint,
+      appliedPromotionIds: store().appliedPromotionIds[documentId],
+    });
+
+    if (plan.kind === 'noop') {
+      // 回执重复到达（或本来就已应用）：只解除冻结，不动 base/buffer/dedup。
+      store().clearSyncHold(documentId);
+      store().setSaveState(documentId, { phase: 'idle', detail: null });
+      return { kind: 'resolved', reason: 'already-applied' };
+    }
+    if (plan.kind === 'hold') {
+      const codes = plan.problems.map((problem) => problem.code);
+      store().applySyncHold(documentId, { ...hold, codes });
+      const needsAuthor = codes.some(
+        (code) => code === 'local_chain_mismatch' || code === 'change_mapping_mismatch',
+      );
+      return { kind: needsAuthor ? 'conflict' : 'held', reason: 'plan-hold' };
+    }
+    store().applySyncSettlement(documentId, {
+      sentContent: hold.sentContent ?? '',
+      promotedContent: plan.promotedContent,
+      draft: plan.draft,
+      fingerprint: plan.fingerprint,
+      promotionId: plan.promotionId,
+      editorChanges: plan.editorChanges as ChangeSet | null,
+    });
+    store().clearSyncHold(documentId);
+    store().setSaveState(documentId, { phase: 'idle', detail: null });
+    return { kind: 'resolved', reason: 'settled' };
   }
 
   async function reconcile(documentId: string) {
@@ -461,6 +572,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     const handle: ExecutorHandle = {
       saveNow,
       isInFlight: (documentId) => machineFor(documentId).inFlight !== null,
+      resolveHold,
     };
     activeExecutor = handle;
     return () => {

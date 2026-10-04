@@ -134,11 +134,10 @@ test('界面记下的新记忆先是候选，不是既成事实', async ({ page,
 test('主题：深色那一套令牌真的挂得上，并且活过一次刷新', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  const canvas = page.locator('.bg-canvas').first();
-  const light = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
-
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
+  const canvas = page.locator('.bg-canvas').first();
+  const light = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
   await page.getByRole('tab', { name: '深色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
   const dark = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
@@ -147,11 +146,12 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   // 刷新之后仍是深色：偏好落在浏览器本地，不靠内存。
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByTestId('settings-panel')).toBeVisible();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
   await expect(page.locator('.bg-canvas').first()).toHaveCSS('background-color', dark);
 
   // 复位：这台浏览器上下文是共享的，别把后面的用例留在深色里。
-  await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('tab', { name: '浅色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(false);
 });

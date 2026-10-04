@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
 import { useAgentStore } from './state/agent';
 import type { AppConfig } from './services/config';
@@ -236,6 +236,25 @@ describe('<App>', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: '无法连接后端' })).toBeTruthy();
+  });
+
+  it('retries the bootstrap for real instead of leaving the author on a dead notice', async () => {
+    let attempts = 0;
+    stubRoutes({
+      '/api/config': async () => {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError('Failed to fetch');
+        return Response.json(config());
+      },
+    });
+
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: '无法连接后端' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }));
+
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '无法连接后端' })).toBeNull());
   });
 
   it('rejects a malformed payload instead of inventing a project id', async () => {

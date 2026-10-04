@@ -117,4 +117,21 @@ describe('delivery panel', () => {
     fireEvent.click(within(issue).getByRole('button', { name: '打开对应文稿 第一章' }));
     expect(onOpenDocument).toHaveBeenCalledWith('章节/第一章.md');
   });
+
+  it('opens the blueprint of the chapter a preflight issue points at', async () => {
+    const onOpenBlueprint = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      chapterCount: 1,
+      chapters: [{ id: 'chapter_1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' }],
+      issues: [{ code: 'chapter_not_completed', chapter_id: 'chapter_1', status: 'drafting' }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" onOpenBlueprint={onOpenBlueprint} />);
+
+    const issue = await screen.findByTestId('delivery-issues');
+    // 反向定位到问题章的蓝图：交付本身不多出任何阻断规则。
+    fireEvent.click(within(issue).getByRole('button', { name: '打开问题章蓝图 第一章' }));
+
+    expect(onOpenBlueprint).toHaveBeenCalledWith('chapter_1');
+  });
 });

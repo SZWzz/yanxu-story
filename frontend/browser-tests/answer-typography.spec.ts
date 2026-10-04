@@ -103,7 +103,7 @@ test('回复正文：15px 与一行 35–45 个中日韩字，都是量出来的
   // 一个中日韩字占满一个 em，所以「行长 ÷ 字号」就是每行多少字。
   const charsPerLine = Math.round(metric.width / Number.parseFloat(metric.fontSize));
   expect(charsPerLine, `量到 ${metric.width}px ÷ 15px = ${charsPerLine} 字/行`).toBeGreaterThanOrEqual(34);
-  expect(charsPerLine, `量到 ${metric.width}px ÷ 15px = ${charsPerLine} 字/行`).toBeLessThanOrEqual(42);
+  expect(charsPerLine, `量到 ${metric.width}px ÷ 15px = ${charsPerLine} 字/行`).toBeLessThanOrEqual(45);
 });
 
 test('流式落地不抢焦点、也不动作者滚到的位置', async ({ page }) => {
@@ -143,7 +143,8 @@ test('技术读数收在「技术诊断」里：默认看不见，展开才看�
 
   const panel = page.getByTestId('stream-diagnostics');
   await expect(panel).toHaveCount(0);
-  await page.getByRole('button', { name: /技术诊断/ }).click();
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByRole('menuitem', { name: /技术诊断/ }).click();
   await expect(panel).toContainText('游标 #');
   // 收起来的那一份仍在 DOM 里：perf-budget 数重放就是读它，收起不等于拆掉。
   await expect(page.getByTestId('stream-cursor')).toHaveCount(1);

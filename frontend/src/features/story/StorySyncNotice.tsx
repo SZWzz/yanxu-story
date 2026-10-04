@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { fetchStoryReceipt, type ReceiptResult } from '../../services/documents';
+import { resolveDocumentSyncHold, type SyncHoldResolution } from '../../shell/useAutosave';
 import type { ReceiptPhase } from '../../domain/storySyncReceipt';
 import { useStorySyncNoticeStore } from '../../state/storySync';
 
@@ -13,6 +14,10 @@ import { useStorySyncNoticeStore } from '../../state/storySync';
  *
  * - **打开文稿**：让作者去看真正的正文，而不是在这块小面板里做判断；
  * - **重新查询**（只读）：问一次服务端持久化的回执，把答复原样显示出来。
+ *
+ * B02 起，重新查询多了一半：它经 `resolveDocumentSyncHold` 把**能证明**的回执交给同一个
+ * promotion 规划器结算一次，结算不了就保持冻结。这条路径不发新写入；“修不修”仍然不是
+ * 客户端在这里顺手做决定，而是回执本身够不够硬。
  *
  * 明确没有的东西：点选配对面板、自动修复按钮。修不修、怎么修是后端和作者的事，
  * 客户端在这里"顺手修一下"就等于绕过 CAS。
@@ -58,6 +63,10 @@ export interface StorySyncNoticeProps {
    * only thing this component can do with a server answer is display it.
    */
   requery?: (projectId: string, documentId: string, operationId: string) => Promise<ReceiptResult>;
+  /**
+   * B02：把可证明的回执交给唯一 executor 结算。注入以便组件测试不碰真执行器。
+   */
+  resolve?: (documentId: string) => Promise<SyncHoldResolution>;
 }
 
 export function StorySyncNotice({
@@ -66,6 +75,7 @@ export function StorySyncNotice({
   documentPath,
   onOpenManuscript,
   requery = fetchStoryReceipt,
+  resolve = resolveDocumentSyncHold,
 }: StorySyncNoticeProps) {
   const notices = useStorySyncNoticeStore((state) => state.notices);
   const dismissStorySync = useStorySyncNoticeStore((state) => state.dismissStorySync);
@@ -105,7 +115,8 @@ export function StorySyncNotice({
     setAsking(true);
     try {
       const result = await requery(projectId, notice.documentId, notice.operationId);
-      setAnswer(answerWords(result));
+      const resolution = await resolve(notice.documentId).catch(() => null);
+      setAnswer(answerWords(result, resolution));
     } catch {
       setAnswer('查询没有到达服务端；没有改动任何东西');
     } finally {
@@ -177,7 +188,17 @@ const PHASE_SUFFIX: Record<ReceiptPhase, string> = {
 };
 
 /** The server's answer, in the author's words — never a repair instruction. */
-function answerWords(result: ReceiptResult): string {
+function answerWords(result: ReceiptResult, resolution: SyncHoldResolution | null): string {
+  const server = serverWords(result);
+  if (!resolution) return server;
+  if (resolution.kind === 'resolved') return `${server}；本机已结算并解除同步冻结`;
+  if (resolution.kind === 'conflict') {
+    return `${server}；本机无法自动合入，需要你决定保留哪一版`;
+  }
+  return `${server}；本机仍未结算，不会自动写入`;
+}
+
+function serverWords(result: ReceiptResult): string {
   switch (result.kind) {
     case 'ok':
       return `服务器回复：${result.receipt.status}（${PHASE_WORDS[result.phase]}）`;

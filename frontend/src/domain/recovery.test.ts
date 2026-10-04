@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import {
   RECOVERY_RETENTION_DAYS,
+  candidateRecoveryDocumentId,
   draftRecoveryDecision,
   isExpired,
   memoryRecoveryStore,
+  normalizeRecoveryRecord,
   type RecoveryRecord,
 } from './recovery';
 
 function record(overrides: Partial<RecoveryRecord> = {}): RecoveryRecord {
   return {
+    kind: 'document',
     projectId: 'p1',
     documentId: 'doc_1',
     path: '章节/第一章.md',
@@ -67,13 +70,14 @@ describe('draftRecoveryDecision', () => {
 });
 
 describe('memoryRecoveryStore', () => {
-  it('round-trips one record per project and document', async () => {
+  it('round-trips one record per project and document with its kind', async () => {
     const store = memoryRecoveryStore();
     await store.save(record());
     await store.save(record({ documentId: 'doc_2' }));
     await store.save(record({ projectId: 'p2' }));
 
     expect((await store.load('p1', 'doc_1'))?.draft).toBe('本地未保存的正文');
+    expect((await store.load('p1', 'doc_1'))?.kind).toBe('document');
     expect((await store.list('p1')).map((item) => item.documentId)).toEqual(['doc_1', 'doc_2']);
     expect((await store.list('p2')).map((item) => item.documentId)).toEqual(['doc_1']);
   });
@@ -111,5 +115,51 @@ describe('memoryRecoveryStore', () => {
     const store = memoryRecoveryStore();
     await store.save(record({ projectId: 'pA', draft: 'A 的草稿' }));
     expect(await store.load('pB', 'doc_1')).toBeNull();
+  });
+
+  it('keeps a candidate working copy under an explicit namespaced key, never a file path', async () => {
+    const store = memoryRecoveryStore();
+    const key = candidateRecoveryDocumentId('chapter_1', 'candidate_1');
+    expect(key).toBe('candidate:chapter_1:candidate_1');
+    expect(key).not.toContain('/');
+
+    await store.save(record({
+      kind: 'candidate', documentId: key, path: '', chapterId: 'chapter_1', candidateId: 'candidate_1',
+    }));
+    const loaded = await store.load('p1', key);
+    expect(loaded?.kind).toBe('candidate');
+    expect(loaded?.chapterId).toBe('chapter_1');
+    expect(loaded?.path).toBe('');
+  });
+
+  it('does not shadow a document record that happens to share the store', async () => {
+    const store = memoryRecoveryStore();
+    await store.save(record());
+    await store.save(record({
+      kind: 'candidate', documentId: candidateRecoveryDocumentId('chapter_1', 'candidate_1'), path: '',
+    }));
+
+    expect((await store.load('p1', 'doc_1'))?.kind).toBe('document');
+    expect((await store.load('p1', candidateRecoveryDocumentId('chapter_1', 'candidate_1')))?.kind).toBe('candidate');
+  });
+
+  it('normalizes a row written before kind existed to a document', async () => {
+    const store = memoryRecoveryStore();
+    await store.save({ ...record(), kind: undefined } as unknown as RecoveryRecord);
+    expect((await store.load('p1', 'doc_1'))?.kind).toBe('document');
+  });
+});
+
+describe('normalizeRecoveryRecord', () => {
+  it('falls back to document when kind is missing or unknown', () => {
+    expect(normalizeRecoveryRecord({ ...record(), kind: undefined })?.kind).toBe('document');
+    expect(normalizeRecoveryRecord({ ...record(), kind: 'nonsense' })?.kind).toBe('document');
+  });
+
+  it('keeps a known kind and rejects a record without project or object key', () => {
+    expect(normalizeRecoveryRecord({ ...record(), kind: 'blueprint' })?.kind).toBe('blueprint');
+    expect(normalizeRecoveryRecord({ ...record(), projectId: '' })).toBeNull();
+    expect(normalizeRecoveryRecord({ ...record(), documentId: undefined })).toBeNull();
+    expect(normalizeRecoveryRecord(null)).toBeNull();
   });
 });

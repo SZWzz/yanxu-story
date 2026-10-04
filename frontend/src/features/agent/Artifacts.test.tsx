@@ -394,4 +394,34 @@ describe('artifact card', () => {
     expect(history.textContent).toContain('hash-current');
     expect(container.textContent).toContain('旧版正文未保存');
   });
+  it('says what the comparison applies to, and offers paragraph choices only with a server-proven candidate link', async () => {
+    const { container } = renderList();
+    fireEvent.click(screen.getByTestId('artifact-compare'));
+    const panel = await screen.findByTestId('artifact-diff');
+
+    // 主界面说清应用范围：这里是整份成果的差异与写入。
+    expect(panel.textContent).toContain('整份成果');
+    // 没有服务端可证明的候选关联：不画段落级选择。
+    expect(container.querySelector('[data-testid="artifact-paragraph-merge"]')).toBeNull();
+  });
+
+  it('opens paragraph choices with the candidate id the server linked, never the artifact id', async () => {
+    const onOpenCandidate = vi.fn();
+    useArtifactsStore.setState({
+      projectId: 'alpha',
+      sessionId: 's1',
+      status: 'ready',
+      rows: [row({ source_manifest: { source: 'candidate', draft_candidate_id: 'cand_9' } })],
+    });
+    render(<ArtifactList projectId="alpha" sessionId="s1" turnId="t1" onOpenCandidate={onOpenCandidate} />);
+
+    fireEvent.click(screen.getByTestId('artifact-compare'));
+    const button = await screen.findByTestId('artifact-paragraph-merge');
+    expect(button.textContent).toContain('cand_9');
+    // 绝不把成果 id 当候选 id 用。
+    expect(button.textContent).not.toContain('a1');
+
+    fireEvent.click(button);
+    expect(onOpenCandidate).toHaveBeenCalledWith('cand_9');
+  });
 });
