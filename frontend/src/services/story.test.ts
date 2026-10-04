@@ -23,6 +23,8 @@ import {
   patchWorldRuleOwner,
   fetchCharacterProfile,
   patchCharacterProfile,
+  fetchWorldRuleProfile,
+  patchWorldRuleProfile,
   fetchEntities,
   fetchEntityTypes,
   fetchRelationTypes,
@@ -175,7 +177,14 @@ describe('story services', () => {
   });
 
   it('asks the four listings for exactly the project they were pointed at', async () => {
-    respond(200, { entity_types: [{ id: 'character', label: 'Character' }] });
+    respond(200, {
+      entity_types: [{
+        id: 'character',
+        label: '人物',
+        creation_mode: 'entity',
+        canonical_kind: 'character',
+      }],
+    });
     await fetchEntityTypes('alpha');
     respond(200, { entities: [ENTITY], options: [] });
     await fetchEntities('alpha', { kind: 'character', q: '林', status: 'active', limit: 50 });
@@ -456,6 +465,38 @@ describe('story services', () => {
   it('does not trust malformed character profile fields', async () => {
     respond(200, { entity_id: 'ent_1', profile: { event_timeline: 'wrong domain' }, revision_id: 'rev_1' });
     expect(await fetchCharacterProfile('alpha', 'ent_1')).toMatchObject({ kind: 'failed' });
+  });
+
+  it('reads and updates structured world-rule profiles through a project-scoped endpoint', async () => {
+    respond(200, { entity_id: 'ent_rule', profile: { scope: '玄界' }, revision_id: 'rev_1' });
+    const before = await fetchWorldRuleProfile('alpha', 'ent_rule');
+    expect(calls[0].url).toBe('/api/story/entities/ent_rule/world-rule-profile?project_id=alpha');
+    expect(before).toMatchObject({ kind: 'ok', profile: { profile: { scope: '玄界' }, revision_id: 'rev_1' } });
+
+    respond(200, {
+      entity_id: 'ent_rule', profile: { scope: '玄界', effect: '灵气衰减' }, revision_id: 'rev_2',
+      document_sync: { path: '世界.md', changed: true, operation_id: 'op_2', chapter_revision_id: null },
+    });
+    const after = await patchWorldRuleProfile(
+      'alpha', 'ent_rule', { scope: '玄界', effect: '灵气衰减' }, 'rev_1',
+    );
+    expect(calls[1]).toEqual({
+      method: 'PATCH', url: '/api/story/entities/ent_rule/world-rule-profile?project_id=alpha',
+      body: { profile: { scope: '玄界', effect: '灵气衰减' }, expected_revision_id: 'rev_1' },
+    });
+    expect(after).toMatchObject({ kind: 'ok', profile: { revision_id: 'rev_2' } });
+  });
+
+  it('keeps the world-rule profile revision-conflict code for editor recovery', async () => {
+    respond(409, { detail: { code: 'revision_conflict', message: '资料版本已变化' } });
+    await expect(patchWorldRuleProfile('alpha', 'ent_rule', { effect: '新效果' }, 'rev_old')).resolves.toEqual({
+      kind: 'refused', code: 'revision_conflict', message: '资料版本已变化',
+    });
+  });
+
+  it('does not trust unsupported world-rule profile fields', async () => {
+    respond(200, { entity_id: 'ent_rule', profile: { character_knowledge: 'wrong domain' }, revision_id: 'rev_1' });
+    expect(await fetchWorldRuleProfile('alpha', 'ent_rule')).toMatchObject({ kind: 'failed' });
   });
 
   it('reads a single project-scoped relationship row for conflict reconciliation', async () => {

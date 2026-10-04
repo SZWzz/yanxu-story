@@ -11,7 +11,16 @@ import { STORY_SECTION_ACTION_CLASS } from './storyActionStyles';
 import { RelationTypeManager } from './relation-types/RelationTypeManager';
 import { availableRelationTypes } from './relation-types/relationTypeAvailability';
 import { WorldRuleBindingSection } from './world-rule/WorldRuleBindingSection';
+import { WorldRuleProfileEditor } from './world-rule/WorldRuleProfileEditor';
 import { CharacterProfileEditor } from './character-profile/CharacterProfileEditor';
+import { WorldProfileEditor } from './world-profile/WorldProfileEditor';
+import { OrganizationProfileEditor } from './organization-profile/OrganizationProfileEditor';
+import { FactionProfileEditor } from './faction-profile/FactionProfileEditor';
+import { PlaceProfileEditor } from './place-profile/PlaceProfileEditor';
+import { TermProfileEditor } from './term-profile/TermProfileEditor';
+import { ObjectProfileEditor } from './object-profile/ObjectProfileEditor';
+import { getEntityPresentationPolicy, type LegacyEntityManager } from './entity-presentation-policy';
+import { WorldRuleOwnershipSummary } from './world-rule/WorldRuleOwnershipSummary';
 import { EntityTimelineSection } from './entity-timeline/EntityTimelineSection';
 import { EntityDeletionAction } from './entity-deletion/EntityDeletionAction';
 import {
@@ -29,6 +38,7 @@ import {
   fetchRelationships,
   patchFact,
   patchStoryCognition,
+  type EntityTypeOption,
   type StoryEntityRow,
   type StoryCognitionRow,
   type StoryFactRow,
@@ -594,6 +604,7 @@ export function EntityDetailPanel({
   onOpenSource,
   onOpenEntity,
   onEditStoryline,
+  onOpenLegacyManager,
   onUpdate,
   onUpdateRelationship,
   onEntityReloaded,
@@ -616,6 +627,7 @@ export function EntityDetailPanel({
   onOpenSource: (path: string) => void;
   onOpenEntity: (entityId: string) => void;
   onEditStoryline: (threadId?: string) => void;
+  onOpenLegacyManager: (manager: LegacyEntityManager) => void;
   onUpdate: (
     entityId: string,
     patch: { name?: string; summary?: string },
@@ -700,6 +712,11 @@ export function EntityDetailPanel({
     : undefined;
   const relationSourceKind = relationshipDirection === 'source' ? entity.kind : selectedCounterpartKind;
   const relationTargetKind = relationshipDirection === 'source' ? selectedCounterpartKind : entity.kind;
+  const presentation = getEntityPresentationPolicy(entity.kind);
+  const legacyManager = presentation.legacyManager;
+  const legacyManagerActionLabel = legacyManager === 'events' ? '打开事件面板'
+    : legacyManager === 'threads' ? '打开故事线'
+      : legacyManager === 'facts' ? '打开事实面板' : null;
   const availableRelationshipTypes = availableRelationTypes(
     catalogRelationTypes,
     relationSourceKind,
@@ -827,10 +844,20 @@ export function EntityDetailPanel({
     const cognitionFilter = entity.kind === 'character'
       ? { knowerEntityId: entity.id }
       : { recordType: 'entity', recordId: entity.id };
+    const needsRelationshipData = presentation.sections.relationshipSummary
+      || presentation.sections.relationships || presentation.sections.evidence;
+    const needsFactData = presentation.sections.relationshipSummary
+      || presentation.sections.facts || presentation.sections.evidence;
     void Promise.all([
-      fetchRelationships(projectId, { entityId: entity.id, limit: 50, offset: 0 }),
-      fetchFacts(projectId, { entityId: entity.id, limit: 50, offset: 0 }),
-      fetchCognitions(projectId, { ...cognitionFilter, limit: 50, offset: 0 }),
+      needsRelationshipData
+        ? fetchRelationships(projectId, { entityId: entity.id, limit: 50, offset: 0 })
+        : Promise.resolve({ kind: 'ok' as const, relationships: [], hasMore: false }),
+      needsFactData
+        ? fetchFacts(projectId, { entityId: entity.id, limit: 50, offset: 0 })
+        : Promise.resolve({ kind: 'ok' as const, facts: [], hasMore: false }),
+      presentation.sections.cognitions
+        ? fetchCognitions(projectId, { ...cognitionFilter, limit: 50, offset: 0 })
+        : Promise.resolve({ kind: 'ok' as const, cognitions: [], hasMore: false }),
     ]).then(([relationshipResult, factResult, cognitionResult]) => {
       if (!current) return;
       setRelationships(
@@ -862,7 +889,9 @@ export function EntityDetailPanel({
       relationshipRequest.current += 1;
       factRequest.current += 1;
     };
-  }, [projectId, entity.id, entity.kind, refreshToken]);
+  }, [projectId, entity.id, entity.kind, entity.revision_id, refreshToken,
+    presentation.sections.relationshipSummary, presentation.sections.relationships,
+    presentation.sections.evidence, presentation.sections.facts, presentation.sections.cognitions]);
 
   const cognitionFilter = entity.kind === 'character'
     ? { knowerEntityId: entity.id }
@@ -1398,9 +1427,11 @@ export function EntityDetailPanel({
         <div className="flex shrink-0 items-center gap-1">
           {editing ? null : (
             <>
-              <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
-                编辑
-              </Button>
+              {!presentation.readOnlyCompatibility ? (
+                <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
+                  编辑
+                </Button>
+              ) : null}
               <div className="relative">
                 <Button
                   size="sm"
@@ -1460,19 +1491,92 @@ export function EntityDetailPanel({
       </header>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-auto py-3 text-[13px]">
-        {entity.kind === 'world_rule' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'world_rule' && activeRelationshipPhaseId === null ? (
+          <WorldRuleProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'world_rule' && activeRelationshipPhaseId === null ? (
           <WorldRuleBindingSection
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {entity.kind === 'character' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'character' && activeRelationshipPhaseId === null ? (
           <CharacterProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
+        ) : null}
+        {presentation.profileEditor === 'world' && activeRelationshipPhaseId === null ? (
+          <WorldProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.sections.worldRuleOwnershipSummary && activeRelationshipPhaseId === null ? (
+          <WorldRuleOwnershipSummary
+            projectId={projectId}
+            world={entity}
+            onOpenEntity={onOpenEntity}
+          />
+        ) : null}
+        {presentation.profileEditor === 'organization' && activeRelationshipPhaseId === null ? (
+          <OrganizationProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'faction' && activeRelationshipPhaseId === null ? (
+          <FactionProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'place' && activeRelationshipPhaseId === null ? (
+          <PlaceProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'term' && activeRelationshipPhaseId === null ? (
+          <TermProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'object' && activeRelationshipPhaseId === null ? (
+          <ObjectProfileEditor
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+          />
+        ) : null}
+        {presentation.profileEditor === 'specialized_compatibility' ? (
+          <section aria-label="专用资料兼容提示" className="rounded-md border border-line bg-inset px-3 py-2.5">
+            <h3 className="text-[12px] font-medium text-ink">旧版{presentation.legacyEntry}记录</h3>
+            <p className="mt-1 text-[12px] text-ink-2">
+              这条资料保留用于读取旧项目，不再通过通用资料编辑。请在{presentation.legacyEntry}专用区域新增或维护；删除仍可从右上角更多菜单操作。
+            </p>
+            {legacyManager && legacyManagerActionLabel ? (
+              <Button
+                size="sm"
+                className="mt-2"
+                onClick={() => onOpenLegacyManager(legacyManager)}
+              >
+                {legacyManagerActionLabel}
+              </Button>
+            ) : null}
+          </section>
         ) : null}
         {editing && reconcileRequired ? (
           <section aria-label="资料版本冲突处理" className="rounded-md border border-line-strong bg-surface p-2">
@@ -1524,7 +1628,7 @@ export function EntityDetailPanel({
         ) : null}
         {/* 关联四行式（Figma 204）：关系 / 关联章节 / 事实 / 故事线。
             下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
-       <section aria-label="关联" data-testid="entity-relations-summary">
+       {presentation.sections.relationshipSummary ? <section aria-label="关联" data-testid="entity-relations-summary">
          <h3 className="text-[12px] text-ink-3">关联</h3>
           <dl className="mt-2 grid grid-cols-1 gap-x-3 text-[13px] sm:grid-cols-2 2xl:grid-cols-4">
             <div className="min-w-0 flex items-start gap-2 border-b border-line py-2.5 2xl:border-b-0">
@@ -1609,10 +1713,10 @@ export function EntityDetailPanel({
               </dd>
             </div>
           </dl>
-        </section>
+        </section> : null}
 
         {/* 原文证据（Figma 204）：一条汇总行 —— 有几条、最近一条在哪，以及跳过去的入口。 */}
-        <section aria-label="原文证据" data-testid="entity-evidence-row" className="border-t border-line py-2.5">
+        {presentation.sections.evidence ? <section aria-label="原文证据" data-testid="entity-evidence-row" className="border-t border-line py-2.5">
           <div className="flex flex-wrap items-center gap-2 text-[13px]">
             <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
             <span>{evidenceRows.length} 条原文证据</span>
@@ -1631,9 +1735,9 @@ export function EntityDetailPanel({
               </button>
             ) : null}
           </div>
-        </section>
+        </section> : null}
 
-        {activeRelationshipPhaseId === null ? (
+        {presentation.sections.timeline && activeRelationshipPhaseId === null ? (
           <EntityTimelineSection
             key={`${projectId}:${entity.id}`}
             projectId={projectId}
@@ -1646,7 +1750,7 @@ export function EntityDetailPanel({
         ) : null}
 
         {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
-        {activeRelationshipPhaseId === null ? (
+        {presentation.sections.scope && activeRelationshipPhaseId === null ? (
           <EntityScopeSections
             projectId={projectId}
             recordType="entity"
@@ -1659,7 +1763,7 @@ export function EntityDetailPanel({
 
         {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
             摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
-        <section aria-label="关联人物与地点" className="border-t border-line pt-3">
+        {presentation.sections.relationships ? <section aria-label="关联人物与地点" className="border-t border-line pt-3">
           <div className="flex items-center gap-2">
             <h3 className="min-w-0 flex-1 font-medium">关联人物与地点</h3>
             {!relationshipFormOpen ? (
@@ -1809,12 +1913,16 @@ export function EntityDetailPanel({
               </div>
             </div>
           ) : null}
-        </section>
+        </section> : null}
 
-        {activeRelationshipPhaseId === null ? <section aria-label={entity.kind === 'character' ? '人物认知摘要' : '相关人物认知摘要'}>
+        {presentation.sections.cognitions && activeRelationshipPhaseId === null ? <section
+          aria-label={presentation.profileEditor === 'character' ? '人物认知摘要' : '相关人物认知摘要'}
+        >
           <div className="flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 font-medium">{entity.kind === 'character' ? '人物认知摘要' : '相关人物认知摘要'}</h3>
-            {entity.kind === 'character' ? (
+            <h3 className="min-w-0 flex-1 font-medium">
+              {presentation.profileEditor === 'character' ? '人物认知摘要' : '相关人物认知摘要'}
+            </h3>
+            {presentation.profileEditor === 'character' ? (
               <Button
                 size="xs"
                 variant="quiet"
@@ -1836,7 +1944,7 @@ export function EntityDetailPanel({
             <ul className="mt-1 space-y-1">
               {visibleCognitions.map((row) => (
                 <li key={row.id} className="rounded-md border border-line bg-surface p-2" data-story-result-card>
-                  {entity.kind !== 'character' ? (
+                  {presentation.profileEditor !== 'character' ? (
                     <p className="text-[11px] text-ink-3">{row.knower_name || namesById.get(row.knower_entity_id) || `人物 ${row.knower_entity_id}`}</p>
                   ) : null}
                   <p className="mt-0.5 break-words">
@@ -1882,7 +1990,7 @@ export function EntityDetailPanel({
           /> : null}
           {cognitionEditorId !== null ? (
             <div className="mt-2 grid gap-2 rounded-md border border-line bg-inset p-2 sm:grid-cols-2" aria-label={cognitionEditorId === 'new' ? '登记人物认知表单' : '编辑人物认知表单'}>
-              {entity.kind !== 'character' ? (
+              {presentation.profileEditor !== 'character' ? (
                 <label className="grid gap-1 text-[11px] text-ink-2">
                   认知人物
                   <select
@@ -1988,7 +2096,7 @@ export function EntityDetailPanel({
           ) : null}
         </section> : null}
 
-        {activeRelationshipPhaseId === null ? <section aria-label="相关事实">
+        {presentation.sections.facts && activeRelationshipPhaseId === null ? <section aria-label="相关事实">
           <div className="flex items-center gap-2">
             <h3 className="min-w-0 flex-1 font-medium">相关事实</h3>
             <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={factEditorId !== null || authorEntityOptions.length === 0} onClick={beginFactCreate}>
@@ -2190,7 +2298,7 @@ export function EntityCreatePanel({
   onCreate,
   onBack,
 }: {
-  entityTypes: { id: string; label: string }[];
+  entityTypes: EntityTypeOption[];
   kind: string;
   name: string;
   summary: string;
@@ -2227,7 +2335,7 @@ export function EntityCreatePanel({
             value={kind}
             onChange={(event) => onKindChange(event.target.value)}
           >
-            {entityTypes.map((type) => (
+            {entityTypes.filter((type) => type.creation_mode === 'entity').map((type) => (
               <option key={type.id} value={type.id}>{storyEntityKindLabel(type.id, type.label)}</option>
             ))}
           </select>

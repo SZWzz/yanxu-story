@@ -1,9 +1,15 @@
 # StoryIDE 开发档案
 
-更新：2026-10-03。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
+更新：2026-10-04。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
+
+2026-10-04 创作融合与前端入口规划（DEV-20261004-037）：按作者要求形成两份 Luna 待执行方案，分别负责[章节能力融合](superpowers/plans/2026-10-04-ai-novel-writer-integration-luna-plan.md)和[前端工作流/入口](superpowers/plans/2026-10-04-frontend-workflow-entry-luna-plan.md)。已明确跨计划数据合同、执行顺序与验收条件；本轮只编制文档，未修复审查中缺陷、未实施融合、未进行运行时验收。
+
+2026-10-04 剩余故事资料类型专属档案（DEV-20261004-034–035）：13 kind 目录、领域 profile 和详情策略计划 Task 1–9 已实施；资料范围验证通过。项目级浏览器门 **99 passed / 19 failed**，失败在 Agent/审批、主题/对比度、交付取消、novel workflow 和阅读列等独立模块；不称全项目验收通过。world 详情通过 world-rule 所属领域提供的 project-scoped 分页查询展示绑定规则，不把它伪装成普通关系。完整类型处置和分阶段证据见[设计说明](superpowers/specs/2026-10-04-story-material-type-profiles-design.md)、[实施计划](superpowers/plans/2026-10-04-story-material-type-profiles.md)与 DEV-035。
+
+2026-10-04 故事资料旧兼容条目入口（DEV-20261004-036）：旧 event/thread/fact entity 只读详情现在能打开各自专用管理面，再返回并读取原条目；未按名称关联、修改或删除旧 entity，也未创建 event/thread/fact 专用记录。专项前端回归、typecheck、production build 通过。项目级浏览器门的 19 项失败继续开放，由独立事项处理。详见[实施计划](superpowers/plans/2026-10-04-story-material-legacy-entry-plan.md)。
 
 2026-10-03 世界规则简介与结构化设定（DEV-20261003-019）：实施已完成。`world_rule.summary` 作为“简介”保留；独立 profile 支持适用范围、生效条件、规则效果、限制与例外；所属世界仍由归属模块维护；详情隐藏不适用的通用关联区块。后端聚焦回归 79 passed、1 项因 Windows TestClient 挂起排除；前端相关用例 13 passed、类型检查和正式 bundle 构建通过。前端全量仍有 9 failed、889 passed、10 个未处理错误，未宣称全量通过。8765 Uvicorn 重启被 WinError 10013 阻断，profile API/live 保存未核验；未写 live vault，不暂存、不提交。详细边界见 DEV-019。
 
@@ -6805,6 +6811,195 @@ $env:PYTHONPATH = 'tests'
 退出条件逐项结论：Plan B Task 4 的 Step 1–5（编辑器与 notes 两条路径、只读 GET、白名单与 404 形状分离、失败只影响 promotion、聚焦 GREEN）满足；Task 5 的 Step 1–6 满足（service/store/编辑器/通知接线与 typecheck、聚焦 vitest 全绿），**但**浏览器门与 hold 解冻 UI 两项如实记为未闭合，故不宣称"前端整体验收通过"。本目标枚举的 Plan A 全部 + Plan B Task 1/3/4/5 至此**已实施并入库**。
 提交或未提交状态：已提交 `b8575b2`（notes 切片）与 `fdfe0bf`（前端 Task 5）；本条记录随后的文档提交入库。并行会话的 world_rule_profile 在途工作仍未被我触碰（提交均按文件精确暂存）。
 下一步：计划 Task 6（hold 的比较/恢复入口、`reconcile` 先读回执）与 Task 7（真浏览器 `marker-promotion` spec + 后端 promotion 夹具），以及把 `save_path` 的 journal 记上文档身份这层更深的修正单独立项。
+
+### DEV-20261004-026 — 过期 tombstone 不得在写路径复活
+
+日期 / 实施者：2026-10-04 / Codex
+依据 / 决策 ID：作者要求修复复核中发现的保留期绕过；沿用 `DEV-20261003-023` 可恢复删除与 30 天 tombstone 保留期约定。
+改动范围与原因：根因是 `sync_story_rule_documents` 先按当前 Markdown marker/自然键复活 tombstone、之后才清理过期项，导致首个过期后写入仍可复活旧 ID。现在先 `purge_expired_tombstones`，再恢复仍在保留期内且被本轮认领的记录；恢复依旧早于后续身份分配。更新生命周期判据，不再在粘回前手动调用 purge，使无 marker 粘回必须创建新记录、旧 marker 粘回必须报告无法恢复且不得创建。未改 tombstone 期限、恢复数据范围或其他删除路径。
+验证命令 / 环境 / 结果 / 证据：RED：`.venv\Scripts\python.exe -m pytest -q tests/test_story_tombstone_lifecycle.py -k "pasting_back_after_the_retention_window or pasting_back_an_unknown_marker" --basetemp .scratch\tombstone-expiry-red-20261004-01` → **2 failed**，分别实测旧 ID 被复活和过期 marker 重新创建记录。首次省略 `--basetemp` 的尝试因 Windows 沙箱拒绝系统临时目录创建而在 fixture setup 报 `OSError`，未执行判据；改用仓库内全新临时目录后 RED 有效。GREEN：`.venv\Scripts\python.exe -m pytest -q tests/test_story_tombstone_lifecycle.py tests/test_story_entry_recovery.py tests/test_story_rule_identity_sync.py --basetemp .scratch\tombstone-expiry-green-20261004-01` → **15 passed**。`git diff --check -- backend/story_record_markdown.py tests/test_story_tombstone_lifecycle.py` → exit 0（仅 Git 的 LF/CRLF 提示）。
+未做 / 风险 / 阻塞：未跑全量 suite、`tests/test_story_api.py` 或浏览器门；本次只针对写路径保留期顺序做聚焦回归。工作树中并行 world-rule-profile WIP 仍未提交，本修复只改共享 `backend/story_record_markdown.py` 的 sync 顺序 hunk；未创建提交。
+退出条件逐项结论：过期 tombstone 在恢复尝试前被清理；无 marker 与旧 marker 两种生产写路径回归均通过；未改变保留期内恢复判据。此缺陷修复及所列聚焦验收完成，不代表全仓回归通过。
+提交或未提交状态：修复与测试、本文记录均未提交；并行工作树变更保持原样。
+下一步：如需交付 Git 提交，按文件与 hunk 精确暂存，避免带入并行 world-rule-profile WIP。
+
+### DEV-20261004-028 — 剩余故事资料类型：世界档案
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 2；承接 `DEV-20261004-027`。
+
+改动范围与原因：实现 `world` 专属 profile（时代背景、地理格局、文明与社会），采用独立 `story_world_profiles` 表、rules/repository/Markdown mapper/sync 和 `/world-profile` 路由。`世界资料.md` 由独立 `world_profiles` 模块解析；现有 `世界.md` 与 world_rule profile/归属路径继续独立。前端增加 `storyWorldProfile` client、通用无领域字段的 profile transport/draft/form、world 专属 fields/wrapper，并只在详情组合处按 `kind=world` 挂载。检查后发现新 profile 表会随 entity 删除而级联移除，因此同时把它加入 tombstone 全行快照与恢复顺序，保证旧 Markdown 未包含 profile 字段时仍恢复原数据。Markdown 受管字段更新后，作者未知字段/手写备注保留。
+
+验证命令 / 环境 / 结果 / 证据：后端 RED 曾由缺少 profile API/mapper 触发；新增 tombstone 测试在实现前 RED：`.venv\Scripts\python.exe -m pytest -q tests/test_story_tombstone_lifecycle.py -k "pasting_back_a_world_restores_its_world_profile" --basetemp .scratch\world-profile-tombstone-red2-20261004` → **1 failed**，复活后 profile 为空。GREEN：`.venv\Scripts\python.exe -m pytest -q tests/test_story_world_profile.py tests/test_story_world_profile_api.py tests/test_story_world_profile_markdown.py tests/test_story_rule_identity_sync.py tests/test_story_rule_read_boundary.py tests/test_story_world_rule_profile.py tests/test_story_world_rule_profile_api.py tests/test_story_world_rule_profile_markdown.py tests/test_story_tombstone_lifecycle.py --basetemp .scratch\story-profiles-regression-green-20261004` → **34 passed**；`npm --prefix frontend test -- src/services/storyWorldProfile.test.ts src/features/story/world-profile/WorldProfileEditor.test.tsx --run` → **5 passed**；`npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --run -t "mounts the dedicated world profile"` → **1 passed**；`npm --prefix frontend run typecheck` → exit 0；`git diff --check` → exit 0（Git 仅提示部分已修改文件将进行 LF/CRLF 转换）。此前整份 `StoryPanel.test.tsx` 运行结果 **65 passed / 7 failed / 8 unhandled errors**；新世界档案测试通过，但完整文件的其他失败没有独立基线，保留为未核对失败，不宣称该文件全绿。
+
+未做 / 风险 / 阻塞：未跑 production build、全量 Python/Vitest suite 或浏览器门；未写真实 vault；没有证明整份 StoryPanel 测试失败属于基线。其余五种 profile 与展示策略还未开始。
+
+退出条件逐项结论：世界字段校验、project 隔离、CAS、schema 幂等/级联、独立 Markdown 往返与原文保护、tombstone 复活、API transport、前端加载/保存/未知结果核对及 kind 挂载的聚焦判据通过；Task 2 完成。整个 13 kind 目标尚未完成。
+
+提交或未提交状态：代码与文档留在 `main` 工作树；未暂存、提交或推送；原有未提交更改保持在工作树。
+
+下一步：按计划 Task 3 实施 organization profile；沿用共用 transport/form 原语，领域字段、rules/repository/Markdown sync/client/wrapper 继续分别归属各领域目录。
+
+### DEV-20261004-029 — 剩余故事资料类型：组织档案
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 3；承接 `DEV-20261004-028`。领域结构遵循作者要求：各模块职责分开，通用模块只提供传输和表单机制。
+
+改动范围与原因：新增 organization 专属 `purpose`、`structure`、`operations` 字段，以及独立 rules/repository/Markdown mapper/sync、project-scoped `story_organization_profiles` 表、StoryState 委托与 `/organization-profile` GET/PATCH route。成员、总部、隶属仍由关系记录表达，profile 校验拒绝将这些 ID 列表写成第二份关系数据；entity `summary` 继续作为独立简介。档案 Markdown 仍归 `人物.md`/`entities` 文档，但由 organization mapper 提供字段识别；共用块替换器只接受字段识别回调，以保留未知作者字段。profile 更新和实体改名均保留手写备注。前端新增组织 service、领域字段定义与独立 editor，复用无领域字段的 profile form；`EntityDetailPanel` 仅按 kind 挂载。profile 表已加入实体 tombstone 快照/恢复次序。
+
+验证命令 / 环境 / 结果 / 证据：后端测试 RED：新增组织测试在 mapper 尚未实现时因 `ModuleNotFoundError` 停止收集；补充 tombstone 生命周期测试后，移除本次 tombstone 快照条目并运行 `.venv\Scripts\python.exe -m pytest -q tests/test_story_tombstone_lifecycle.py -k "organization_restores_profile" --basetemp .scratch\story-organization-tombstone-red-20261004 --tb=short` → **1 failed**，复活实体的组织档案为空。前端 RED：新 service/editor 测试因缺失 `storyOrganizationProfile` 模块而失败。GREEN：`.venv\Scripts\python.exe -m pytest -q tests/test_story_organization_profile.py tests/test_story_organization_profile_api.py tests/test_story_organization_profile_markdown.py tests/test_story_tombstone_lifecycle.py tests/test_story_rule_identity_sync.py tests/test_story_rule_read_boundary.py tests/test_story_world_profile.py tests/test_story_world_profile_api.py tests/test_story_world_profile_markdown.py --basetemp .scratch\story-organization-profile-final-green-20261004 --tb=short` → **33 passed**；`npm --prefix frontend test -- src/services/storyOrganizationProfile.test.ts src/features/story/organization-profile/OrganizationProfileEditor.test.tsx --run` → **3 passed**；`npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --run -t "mounts the organization profile"` → **1 passed**；`npm --prefix frontend run typecheck` → exit 0。
+
+未做 / 风险 / 阻塞：未运行 production build、全量 Python/Vitest suite、完整 StoryPanel 文件、浏览器门或真实 vault；HTTP route 使用仓库惯例的直接路由协程测试，未用 TestClient（本仓库 Windows Proactor `socketpair()` 曾有挂起记录）。此前 StoryPanel 全文件的 7 项断言失败和 8 个未处理 mock 错误仍未归因。
+
+退出条件逐项结论：字段校验、项目隔离、revision CAS、清空 profile 删除行、schema 重开与级联删除、Markdown 往返/未知字段保留、组织实体改名保留档案、API project scope、tombstone 原 ID/profile 恢复，以及前端加载/保存/kind 挂载的聚焦判据均通过。Task 3 实现完成；剩余 profile 和 13 kind 的全目标未完成。
+
+提交或未提交状态：修改留在 `main` 共享工作树，未暂存、提交或推送；其他既有工作树改动保持。
+
+下一步：实施计划 Task 4 势力档案；保持组织字段和写入逻辑在 organization 专属模块。
+
+### DEV-20261004-030 — 剩余故事资料类型：势力档案
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 4；承接 `DEV-20261004-029`。组织和势力遵循独立领域 owner，不混写各自职责。
+
+改动范围与原因：新增 faction 专属 `stance`、`goals`、`influence`、`methods`，以及独立 rules/repository/Markdown mapper/sync、project-scoped `story_faction_profiles` 表、StoryState 委托与 `/faction-profile` GET/PATCH route。没有组织的 `structure` 字段；成员、盟友、对手仍由关系记录维护。faction profile 与 organization 一样落在 `人物.md`/`entities`，但字段解析、格式化、受管字段识别均由 faction owner 提供；共用块替换器只接收识别回调，未知作者文本保留。前端新增势力 service、独立字段目录和 editor；详情组合器按 kind 接线。新 profile 表进入实体 tombstone 快照和恢复顺序。
+
+验证命令 / 环境 / 结果 / 证据：RED：`.venv\Scripts\python.exe -m pytest -q tests/test_story_faction_profile.py tests/test_story_faction_profile_api.py tests/test_story_faction_profile_markdown.py --basetemp .scratch\story-faction-profile-red-20261004 --tb=short` → 测试因缺少 `story_faction_profile_markdown` 模块而无法收集；前端 service/editor 用例因缺少 `storyFactionProfile` 模块而失败。GREEN：`.venv\Scripts\python.exe -m pytest -q tests/test_story_faction_profile.py tests/test_story_faction_profile_api.py tests/test_story_faction_profile_markdown.py tests/test_story_tombstone_lifecycle.py tests/test_story_rule_identity_sync.py tests/test_story_rule_read_boundary.py --basetemp .scratch\story-faction-profile-green-20261004 --tb=short` → **24 passed**；`npm --prefix frontend test -- src/services/storyFactionProfile.test.ts src/features/story/faction-profile/FactionProfileEditor.test.tsx --run` → **3 passed**；`npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --run -t "mounts the faction profile"` → **1 passed**；`npm --prefix frontend run typecheck` → exit 0。
+
+未做 / 风险 / 阻塞：未运行 production build、全量 Python/Vitest suite、完整 StoryPanel 文件、浏览器门或真实 vault；HTTP route 用直接路由协程测试，未用 TestClient。此前 StoryPanel 全文件的 7 项断言失败和 8 个未处理 mock 错误仍未归因。
+
+退出条件逐项结论：字段校验、项目隔离、CAS、清空档案删除行、错误 kind 与跨领域字段拒绝、Markdown 往返/未知字段保留、实体删除后的 profile 恢复、API project scope，以及前端 kind 独立挂载的聚焦判据通过。Task 4 实现完成；13 kind 全目标尚未完成。
+
+提交或未提交状态：修改留在 `main` 共享工作树，未暂存、提交或推送；其他既有工作树改动保持。
+
+下一步：实施计划 Task 5 地点档案；允许 place/location 旧 kind 共享 place profile，但不改实体 ID/kind，也不增加世界归属树或第二份地点关系。
+
+### DEV-20261004-031 — 剩余故事资料类型：地点档案与 location 兼容
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 5；承接 `DEV-20261004-030`。遵循资料领域模块分离约束。
+
+改动范围与原因：新增地点专属字段 `place_type`、`environment`、`notable_features`、`access_limits`，以及独立 rules/repository/Markdown mapper/sync、项目隔离 `story_place_profiles` 表、Store 委托、`/place-profile` GET/PATCH endpoint、前端 service/字段定义/editor。`place` 与旧 `location` 复用档案逻辑，但原 kind、entity ID、已有关系和 `世界.md` 文档来源不变；新旧 kind 分别输出可往返的“地点”和“位置”类型标签。世界规则解析器只委托地点字段识别和解析，世界规则归属仍由既有 `world_rule` 模块维护；不新增世界绑定表或地点树。地点档案表纳入实体 tombstone 全行快照及恢复顺序，未包含地点字段的旧 Markdown 粘回后仍恢复原 profile。地点编辑备注通过嵌套字段保留。
+
+验证命令 / 环境 / 结果 / 证据：RED：后端 Markdown 测试在实现前因 `ModuleNotFoundError: backend.story_place_profile_markdown` 停止收集；前端 service/editor/StoryPanel 测试在实现前因 `storyPlaceProfile` 模块不存在而失败。GREEN：`.venv\Scripts\python.exe -m pytest -q tests/test_story_place_profile.py tests/test_story_place_profile_api.py tests/test_story_place_profile_markdown.py tests/test_story_tombstone_lifecycle.py tests/test_story_rule_identity_sync.py tests/test_story_rule_read_boundary.py tests/test_story_world_rule_profile.py tests/test_story_world_rule_profile_api.py tests/test_story_world_rule_profile_markdown.py tests/test_story_world_profile.py tests/test_story_world_profile_api.py tests/test_story_world_profile_markdown.py tests/test_story_organization_profile.py tests/test_story_organization_profile_api.py tests/test_story_organization_profile_markdown.py tests/test_story_faction_profile.py tests/test_story_faction_profile_api.py tests/test_story_faction_profile_markdown.py --basetemp .scratch\story-place-profile-regression-green2-20261004 --tb=short` → **56 passed**；`npm --prefix frontend test -- src/services/storyPlaceProfile.test.ts src/features/story/place-profile/PlaceProfileEditor.test.tsx --run` → **3 passed**；`npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --run --testNamePattern="mounts one place profile editor"` → **1 passed，69 skipped**；`npm --prefix frontend run typecheck` → exit 0；`.venv\Scripts\python.exe -m py_compile backend/story_place_profile_rules.py backend/story_place_profile_repository.py backend/story_place_profile_markdown.py backend/story_place_profile_sync.py backend/story_schema.py backend/story_state.py backend/story_rule_documents.py backend/story_record_markdown.py backend/story_entry_tombstones.py backend/http/routers/story_records.py` → exit 0。
+
+未做 / 风险 / 阻塞：未运行 production build、全量 Python/Vitest suite、浏览器门或真实 vault。一次尝试列入不存在的 `tests/test_story_tombstone_matrix.py`，该命令未运行测试；改用实际存在的生命周期测试后回归通过。此前 StoryPanel 全文件跑测的 7 个断言失败和 8 个未处理读取 mock 错误仍未归因。
+
+退出条件逐项结论：place/location 分离 profile 与项目隔离、错误 kind/foreign project/CAS/清空、Markdown 往返与未知备注保留、旧 kind/ID/来源保持、tombstone 恢复、HTTP transport、同一 editor 挂载、typecheck 与邻接类型聚焦回归通过；Task 5 完成。全计划仍未完成。
+
+提交或未提交状态：代码、测试和文档留在 `main` 工作树，未暂存、提交或推送；既有工作树改动继续保留。
+
+下一步：实施计划 Task 6 术语档案；释义仍归 entity summary，别名/领域/用法单独管理，不把首次出现变成第二份手写时间线。
+
+### DEV-20261004-032 — 剩余故事资料类型：术语档案
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 6；承接 `DEV-20261004-031`。遵循各资料领域模块独立负责字段与语义的要求。
+
+改动范围与原因：新增 term profile rules/repository/Markdown mapper/sync、项目隔离 `story_term_profiles`、Store facade、`/term-profile` GET/PATCH、独立 service/fields/editor。结构化字段为术语别名、所属领域、用法说明；释义仍只有实体 summary 一份；“术语别名”与通用 entity aliases 分开映射。profile 纳入 tombstone 快照与恢复。编辑器在实体 revision 变化时保留草稿；CAS 冲突和未知写入结果先读取最新版本，必须作者明确确认基线后才能重新保存，不自动重试。
+
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q tests/test_story_term_profile.py tests/test_story_term_profile_api.py tests/test_story_term_profile_markdown.py tests/test_story_tombstone_lifecycle.py -k 'term_profile or term_markdown or restores_its_profile' --basetemp .scratch\story-term-profile-final-20261004 --tb=short` → **7 passed, 10 deselected**；`npm --prefix frontend test -- --run src/services/storyTermProfile.test.ts src/features/story/term-profile/TermProfileEditor.test.tsx` → **5 passed**；`npm --prefix frontend test -- --run src/features/story/StoryPanel.test.tsx -t 'mounts the term profile while keeping the definition in the entity summary'` → **1 passed, 70 skipped**；`npm --prefix frontend run typecheck` → exit 0；`.venv\Scripts\python.exe -m py_compile backend/story_term_profile_rules.py backend/story_term_profile_repository.py backend/story_term_profile_markdown.py backend/story_term_profile_sync.py backend/story_schema.py backend/story_state.py backend/story_rule_documents.py backend/story_record_markdown.py backend/story_entry_tombstones.py backend/http/routers/story_records.py` → exit 0。
+
+未做 / 风险 / 阻塞：未运行 production build、全量 Python/Vitest suite、浏览器门或真实 vault。首次 StoryPanel 断言只等待 textarea 出现，早于异步 profile hydration；改为等待字段值后聚焦用例通过，运行时代码无需改动。之前全文件 StoryPanel 验证记录的 7 个失败和 8 个未处理读取 mock 错误仍待 Task 9 归因。
+
+退出条件逐项结论：字段规范、别名去重/限制、project/kind 校验、CAS、Markdown 往返与手写内容保留、tombstone 恢复、profile API、专属 editor、草稿保护/显式 rebase、StoryPanel 接线及 typecheck 均通过；Task 6 完成。全计划仍未完成。
+
+提交或未提交状态：代码、测试和文档留在 `main` 工作树，未暂存、提交或推送；既有工作树改动继续保留。
+
+下一步：实施 Task 7，为 `object` 建立物件专属 profile，并让旧 `item` 复用 profile 但保留身份与来源。
+
+### DEV-20261004-033 — 剩余故事资料类型：物件档案与 item 兼容
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 7；承接 `DEV-20261004-032`。保持物件字段、持有关系和世界规则归属分属各自模块。
+
+改动范围与原因：新增 object 专属 `category`、`appearance_material`、`function`、`limits_cost` profile rules/repository/Markdown mapper/sync、项目隔离表、Store facade、`/object-profile` GET/PATCH、前端 service/fields/editor。旧 `item` 复用物件档案但保留 kind、ID、现有关系和 `世界.md` 文档标签；不把持有者、当前位置或转移过程复制到物件字段。档案进入 tombstone 快照/恢复；为空的 profile 可清理；未知 Markdown 内容仍由既有领域 mapper 规则保护。
+
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q tests/test_story_object_profile.py tests/test_story_object_profile_api.py tests/test_story_object_profile_markdown.py tests/test_story_tombstone_lifecycle.py -k 'object_profile or object_markdown or restores_its_object_profile' --basetemp .scratch\story-object-profile-green2-20261004 --tb=short` → **7 passed, 11 deselected**；`npm --prefix frontend test -- --run src/services/storyObjectProfile.test.ts src/features/story/object-profile/ObjectProfileEditor.test.tsx src/features/story/StoryPanel.test.tsx -t 'object profile|object-specific|canonical objects and legacy items'` → **5 passed, 70 skipped**；`npm --prefix frontend run typecheck` → exit 0。
+
+未做 / 风险 / 阻塞：Task 7 阶段未运行 production build、全量 Python/Vitest suite、浏览器门或真实 vault；随后 Task 8 正在同一工作树接入展示策略和世界规则摘要，须在 Task 9 统一核查。之前全文件 StoryPanel 验证的 7 个断言失败和 8 个未处理读取 mock 错误仍待 Task 9 归因。
+
+退出条件逐项结论：object/item 各用稳定自身 ID 读写物件专属档案、错误 kind/project/CAS/Markdown/tombstone 测试、前端字段编辑与兼容 kind 接线通过；Task 7 实施完成。全计划尚未完成。
+
+提交或未提交状态：代码、测试和文档留在 `main` 工作树，未暂存、提交或推送；既有工作树改动继续保留。
+
+下一步：完成 Task 8 展示策略与 world-rule 归属摘要的 focused review，再执行 Task 9 回归、build 和文档闭合。
+
+### DEV-20261004-034 — 13 种资料的详情展示策略与世界规则归属摘要
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 8；承接 `DEV-20261004-033`。延续资料类型模块各自负责字段与语义、详情页只组合接线的边界。
+
+改动范围与原因：新增纯数据 `entity-presentation-policy`，明确列出全部 13 个持久 kind 和对应专属 editor/详情区块。location/item 映射 place/object 展示策略；character/world_rule 保持原区块组合；organization/faction/place/object 显示适用的关系、时点、事实、依据而不显示泛化人物认知；world 用所属规则摘要替代通用关联模板；term 保留释义/别名档案与依据行。旧 event/thread/fact 显示专用入口兼容提示、隐藏通用编辑与重复关系/时点/事实区块，既有删除入口保留。为 world 增加 world-rule owner 模块反向只读分页查询与专属前端摘要组件，避免把所属绑定塞进关系表或对每条规则分别发请求。
+
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q tests/test_story_object_profile.py tests/test_story_object_profile_api.py tests/test_story_object_profile_markdown.py tests/test_story_tombstone_lifecycle.py tests/test_story_world_rule_ownership.py tests/test_story_world_rule_api.py tests/test_story_entity_kind_catalog.py tests/test_story_entity_kind_catalog_api.py --basetemp .scratch\story-material-task8-focused-20261004 --tb=short` → **30 passed**；`.venv\Scripts\python.exe -m pytest -q tests/test_story_state.py --basetemp .scratch\story-material-task8-state-20261004 --tb=short` → **22 passed**；`npm --prefix frontend test -- --run src/services/storyObjectProfile.test.ts src/features/story/object-profile/ObjectProfileEditor.test.tsx src/services/storyWorldRules.test.ts src/features/story/entity-presentation-policy.test.ts src/features/story/world-rule/WorldRuleOwnershipSummary.test.tsx src/features/story/StoryPanel.test.tsx -t 'mounts the dedicated world profile|mounts the organization profile|mounts the faction profile|mounts one place|mounts the term profile|mounts one object profile|keeps historical|entity presentation policy|world rules service|WorldRuleOwnershipSummary'` → **17 passed, 69 skipped**；object service/editor 专项 → **5 passed, 70 skipped**；`npm --prefix frontend run typecheck`、所涉后端模块 `py_compile` 均 exit 0。
+
+未做 / 风险 / 阻塞：未运行 production build、全量 pytest/Vitest、临时 vault browser gate 或真实 vault。StoryPanel 全文件此前记录的 7 个失败与 8 个未处理读取 mock 错误尚未归因；Task 9 会运行受影响的聚焦测试并保留其余既有失败边界。
+
+退出条件逐项结论：13 kind 策略覆盖、六种新 profile 独立 editor、character/world_rule 原行为保护、world 规则归属摘要、event/thread/fact 只读提示与删除保留、通用创建继续拒绝 alias/specialized kinds 均有聚焦测试通过；Task 8 完成。全计划尚未完成。
+
+提交或未提交状态：代码、测试和文档留在 `main` 工作树，未暂存、提交或推送；既有工作树改动继续保留。
+
+下一步：执行 Task 9，跑完整相关 profile/API/Markdown/StoryPanel 回归、production build 与临时 vault 浏览器门，再复查 diff 并闭合计划。
+
+### DEV-20261004-035 — 故事资料专属档案最终回归与剩余类型方案
+
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-type-profiles-design.md`、`docs/superpowers/plans/2026-10-04-story-material-type-profiles.md` Task 9；延续 `DEV-20261004-034`。本轮复核另完善 `docs/superpowers/specs/2026-10-04-story-material-legacy-entry-design.md`，只规划旧 event/thread/fact 的导航修正，不实施其代码。
+
+改动范围与原因：完成 13 kind 专属档案目标的最终合同复核。人物与世界规则以及本轮六类 profile 保持各自领域 owner；location/item 仅共享 place/object 的 profile 机制并保留旧身份；event/thread/fact 仍由事件、故事线、事实专用记录负责。旧兼容条目真正缺口是没有通往专用管理面的入口，不应补成第二套通用档案。本轮将三类的专用语义、入口和不自动按名称映射的边界写入设计文档；运行时无新增改动。
+
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q tests/test_story_entity_kind_catalog.py tests/test_story_entity_kind_catalog_api.py tests/test_story_world_profile.py tests/test_story_world_profile_api.py tests/test_story_world_profile_markdown.py tests/test_story_organization_profile.py tests/test_story_organization_profile_api.py tests/test_story_organization_profile_markdown.py tests/test_story_faction_profile.py tests/test_story_faction_profile_api.py tests/test_story_faction_profile_markdown.py tests/test_story_place_profile.py tests/test_story_place_profile_api.py tests/test_story_place_profile_markdown.py tests/test_story_term_profile.py tests/test_story_term_profile_api.py tests/test_story_term_profile_markdown.py tests/test_story_object_profile.py tests/test_story_object_profile_api.py tests/test_story_object_profile_markdown.py tests/test_story_world_rule_profile.py tests/test_story_world_rule_profile_api.py tests/test_story_world_rule_profile_markdown.py tests/test_story_world_rule_ownership.py tests/test_story_world_rule_api.py tests/test_story_tombstone_lifecycle.py tests/test_story_rule_identity_sync.py tests/test_story_rule_read_boundary.py tests/test_story_state.py --basetemp .scratch\story-material-profiles-final-20261004 --tb=short` → **104 passed**。`npm.cmd --prefix frontend test -- --run` 加 20 个资料/StoryPanel/service/state 测试文件 → **20 files / 187 passed**；`npm.cmd --prefix frontend run typecheck` → exit 0；`npm.cmd --prefix frontend run build` → exit 0（1,525.82 kB JS chunk 触发既有 500 kB 提示）。设置 `STORYIDE_PYTHON` 指向 `.venv\Scripts\python.exe` 后，临时 vault StoryFace 浏览器子集 **19 passed**。完整 `npm.cmd --prefix frontend run test:browser` → **99 passed / 19 failed**：失败位于 Agent/审批、answer-typography、artifacts/cancel、contrast-tiers、novel-workflow、reading-column、retry 和 settings-memory 的主题场景；因此只记录资料范围通过，不能称全项目 browser gate 通过。全量门输出保存在本机 `.scratch/story-material-browser-gate-final.log`，不作为可提交证据。
+
+未做 / 风险 / 阻塞：未运行全量 Python/Vitest suite、完整 `tests/test_story_api.py` 或真实 vault；全局浏览器门 19 项失败尚未处理，本专项未据此改动 Agent、审批、主题、阅读布局、重试或 novel-workflow 模块。旧 event/thread/fact 的 CTA 实施计划要求先满足资料档案专项前置验收条件；本轮只完成方案，不开始实现。
+
+退出条件逐项结论：全部 13 个 kind 的专属/别名/专用记录边界有对应模型与展示策略；104 个后端相关用例、187 个前端相关用例、typecheck、production build 和资料 StoryFace 浏览器子集通过。项目级 browser gate 未全绿，作为独立回归缺口保留。资料类型实现范围已验证；全项目完整验收没有通过。
+
+提交或未提交状态：所有既有代码修改及本文档留在 `main` 共享工作树，未暂存、提交或推送；保留原有用户工作区更改。
+
+下一步：作者审阅旧 event/thread/fact 兼容条目设计与实施计划；其实现仍遵循计划中的前置门槛。项目级 19 项浏览器失败另行归属和处理。
+
+### DEV-20261004-036 — 故事资料旧兼容条目管理区入口
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-04-story-material-legacy-entry-design.md`、`docs/superpowers/plans/2026-10-04-story-material-legacy-entry-plan.md`。DEV-035 记录项目级 browser gate 仍有 19 项失败；作者随后明确要求启动本计划。此指令只授权旧兼容入口的窄范围导航，不代表全项目 gate 通过。
+
+改动范围与原因：展示策略为旧 `event`、`thread`、`fact` 分别提供纯数据目标 `events`、`threads`、`facts`；只读兼容详情渲染对应中文入口；`StoryPanel` 委托现有导航。事件管理面嵌在故事线工作区，故从旧事件条目进入时先切换至故事线面再打开项目事件面板。离开后可回到原资料详情。旧 entity 与专用记录仍使用各自 ID；不按名称推断关联，不 PATCH/删除旧 entity，不创建新 event/thread/fact。无后端、数据库、Markdown 或领域记录契约变化。
+
+验证命令 / 环境 / 结果 / 证据：新增断言初始 RED：策略测试因 `legacyManager` 缺失失败；三个 StoryPanel CTA 用例因入口缺失失败。`npm --prefix frontend test -- --run src/features/story/entity-presentation-policy.test.ts src/features/story/StoryPanel.test.tsx` → **2 files / 83 passed**；CTA 用例另确认三条路径、返回详情、原条目身份不变且实体 PATCH、删除和专用记录创建均未调用。`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，1848 modules；1,526.44 kB JS chunk 显示既有 500 kB 建议线提示。`git diff --check` → exit 0，仅有工作树 LF/CRLF 提示。
+
+未做 / 风险 / 阻塞：没有重跑项目级 browser gate；DEV-035 的 **99 passed / 19 failed** 状态不变，失败模块未在本计划中修改。未运行全量后端/前端套件或 live 服务手工操作；没有写入真实 vault。构建产物存在既有的大 JS chunk 提示。
+
+退出条件逐项结论：13-kind 展示策略只为三种兼容类型提供 manager 目标；三个中文 CTA 进入既有专用面板；旧条目可返回查看；不修改 entity 或生成专用记录。策略/StoryPanel 聚焦测试、typecheck 和 production build 通过。本计划专项完成；项目级 browser gate 仍未通过。
+
+提交或未提交状态：代码、计划和开发档案留在 `main` 共享工作树；未暂存、提交或推送，且保留其他既有修改。
+
+下一步：本导航计划结束；DEV-035 所列项目级浏览器失败仍需在各自模块中单独归因、修复和验证。
+
+### DEV-20261004-037 — 章节融合与前端入口两份 Luna 实施方案
+日期 / 实施者：2026-10-04 / Codex
+
+依据 / 决策 ID：作者要求将融合研究与前端相关改进分别编制实施方案交 Luna 执行；依据 `docs/implementation/2026-10-03-ai-novel-writer-integration-research.md`、`2026-10-04-frontend-workflow-audit.md`、`2026-10-04-frontend-entry-audit.md`，以及当前 DEV-025/035/036。规划交付不是运行时授权或验收。
+
+改动范围与原因：新增两份待执行计划，融合 I01–I06 定义有界跨会话成果投影、作者来源引用及冻结、指定候选审稿/修稿、指定提纲和生命周期验收；前端 F01–F09 定义人工合并保护、同步回执恢复、章节身份/读取失效、导航重试、位置恢复、章节准备、成果定位与来源接线。明确前端先修保护/入口，再依次消费融合接口；同步任务承接原身份同步 Plan B Task 6/7。排除已有资料档案/旧兼容入口和自动下一章等扩展。计划索引增加入口，研究笔记记录文档交付。
+
+验证命令 / 环境 / 结果 / 证据：本轮核对当前源码与开发档案，CodeGraph 查询排除 `.scratch` 复制；计划自审校对 locator/来源类型、canonical hash、原 operation 身份、幂等 replay 和跨计划依赖。项目 venv 执行只读文档检查，验证两份计划 fence/whitespace、现有路径、新文件声明和 Markdown链接，exit 0；全部109个实施步骤未勾选。未运行功能测试、typecheck、build 或浏览器门；历史专项通过不作为这两计划验收。
+
+未做 / 风险 / 阻塞：没有修改生产代码或运行时数据；未读写 live vault、调用真实 Provider、发送消息给 Luna或建立新聊天。项目级浏览器门的 19 项失败仍开放，需执行会话重采并按影响范围处理。
+
+退出条件逐项结论：两份计划已按不同 owner 分工，含文件职责、接口、RED/GREEN命令、依赖与逐项完成判据；所有实施 checkbox 保持待执行。实际实现/验收/模型质量没有完成声明。
+
+提交或未提交状态：文档留在 main 共享工作树，未暂存、提交或推送；保留其他既有修改。
+
+下一步：Luna 先执行前端 F01–F05；随后融合 I01 与前端 F06/F07；再融合 I02–I05 与前端 F08；最后 F09/I06 共同验收并记录实际结果。
 
 ## 记录与归档规则
 

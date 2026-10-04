@@ -22,9 +22,20 @@ from ...story_knowledge import (
 )
 from ...story_review import ReviewError, ReviewService
 from ... import story_world_rule_sync
+from ...story_entity_kind_catalog import (
+    can_create_story_entity,
+    get_story_entity_kind_definition,
+    list_story_entity_type_definitions,
+)
 from ...story_character_profile_sync import update_story_character_profile_record
+from ...story_world_rule_profile_sync import update_story_world_rule_profile_record
+from ...story_world_profile_sync import update_story_world_profile_record
+from ...story_organization_profile_sync import update_story_organization_profile_record
+from ...story_faction_profile_sync import update_story_faction_profile_record
+from ...story_place_profile_sync import update_story_place_profile_record
+from ...story_term_profile_sync import update_story_term_profile_record
+from ...story_object_profile_sync import update_story_object_profile_record
 from ...story_state import (
-    ENTITY_KINDS,
     StoryRevisionError,
     StoryStateError,
 )
@@ -93,12 +104,7 @@ def get_story_review(project_id: str | None = None) -> ReviewService:
 
 @api_router.get("/story/entity-types", tags=["Story"])
 async def list_story_entity_types():
-    return {
-        "entity_types": [
-            {"id": kind, "label": kind.replace("_", " ").title()}
-            for kind in sorted(ENTITY_KINDS)
-        ]
-    }
+    return {"entity_types": list_story_entity_type_definitions()}
 
 
 @api_router.get("/story/entities", tags=["Story"])
@@ -239,6 +245,231 @@ async def update_story_character_profile(
         raise story_http_error(exc) from exc
 
 
+@api_router.get("/story/entities/{entity_id}/world-rule-profile", tags=["Story"])
+async def get_story_world_rule_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_world_rule_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/worlds/{world_id}/rules", tags=["Story"])
+async def list_story_world_rules(
+    world_id: str,
+    limit: int = 50,
+    offset: int = 0,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_store(project_id).list_world_rules_for_world(
+            world_id, limit=limit, offset=offset
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/world-rule-profile", tags=["Story"])
+async def update_story_world_rule_profile(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported world-rule profile request fields")
+        return update_story_world_rule_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/world-profile", tags=["Story"])
+async def get_story_world_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_world_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/world-profile", tags=["Story"])
+async def update_story_world_profile(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported world profile request fields")
+        return update_story_world_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/organization-profile", tags=["Story"])
+async def get_story_organization_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_organization_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/organization-profile", tags=["Story"])
+async def update_story_organization_profile(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported organization profile request fields")
+        return update_story_organization_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/faction-profile", tags=["Story"])
+async def get_story_faction_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_faction_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/faction-profile", tags=["Story"])
+async def update_story_faction_profile(entity_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported faction profile request fields")
+        return update_story_faction_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/place-profile", tags=["Story"])
+async def get_story_place_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_place_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/place-profile", tags=["Story"])
+async def update_story_place_profile(entity_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported place profile request fields")
+        return update_story_place_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/term-profile", tags=["Story"])
+async def get_story_term_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_term_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/term-profile", tags=["Story"])
+async def update_story_term_profile(entity_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported term profile request fields")
+        return update_story_term_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/relation-types", tags=["Story"])
 async def create_story_relation_type(data: dict, project_id: str | None = None):
     try:
@@ -250,6 +481,34 @@ async def create_story_relation_type(data: dict, project_id: str | None = None):
             direction=data.get("direction", ""),
             source_kinds=data.get("source_kinds", []),
             target_kinds=data.get("target_kinds", []),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/object-profile", tags=["Story"])
+async def get_story_object_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_object_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/object-profile", tags=["Story"])
+async def update_story_object_profile(entity_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported object profile request fields")
+        return update_story_object_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
         )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -295,9 +554,19 @@ async def delete_story_relation_type(
 async def create_story_entity(data: dict, project_id: str | None = None):
     try:
         _reject_caller_revision(data)
+        kind = str(data.get("kind", "")).strip().lower()
+        definition = get_story_entity_kind_definition(kind)
+        if definition is not None and not can_create_story_entity(kind):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "entity_kind_not_creatable",
+                    "message": f"{definition.label}请使用专用资料入口。",
+                },
+            )
         store = get_story_store(project_id)
         entity = store.create_entity(
-            kind=data.get("kind", ""),
+            kind=kind,
             name=data.get("name", ""),
             summary=data.get("summary", ""),
             aliases=data.get("aliases", []),

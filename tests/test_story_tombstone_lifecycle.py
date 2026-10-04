@@ -13,7 +13,7 @@ from backend.story_entry_tombstones import (
     retention_days,
     tombstone_record,
 )
-from backend.story_knowledge import sync_story_rule_documents
+from backend.story_knowledge import sync_story_record, sync_story_rule_documents
 from backend.story_record_markdown import _delete_story_record_impl
 
 from story_identity_fixtures import (
@@ -36,10 +36,6 @@ MATRIX_EXCLUSIONS = {
 
 #: 矩阵里**这个库里可能还没有**的表 → 逐条写明为什么可以先登记（表不存在时快照自动跳过）。
 MATRIX_PENDING_TABLES = {
-    "story_world_rule_profiles": (
-        "并行会话在途的 world_rule_profile schema（尚未入库）：矩阵先登记它，"
-        "表不存在就跳过；那份 schema 入库后这条登记自然变得多余，但不会说谎"
-    ),
 }
 
 
@@ -110,7 +106,6 @@ def test_pasting_back_after_the_retention_window_creates_a_new_record(identity_v
     store, notes, write_people = identity_vault
     gone = _cut_person(store, notes, write_people)
     _backdate(store, 40)
-    purge_expired_tombstones(store)
 
     write_people(["甲", "乙"])
     result = sync_story_rule_documents(notes, store)
@@ -144,7 +139,6 @@ def test_pasting_back_an_unknown_marker_says_it_cannot_be_recovered(identity_vau
     sync_story_rule_documents(notes, store)
     assert "甲" not in ids_by_name(store)
     _backdate(store, 40)
-    purge_expired_tombstones(store)
 
     marked([("甲", gone), ("乙", ids_by_name(store)["乙"])])
     result = sync_story_rule_documents(notes, store)
@@ -237,3 +231,180 @@ def test_the_snapshot_matrix_covers_every_table_a_record_delete_touches(identity
     assert not unknown, f"矩阵里有既不认识、也说不出来源的表：{unknown}"
     for required in ("entities", "relationships", "facts", "threads", "story_assets"):
         assert required in SNAPSHOT_TABLES, f"快照矩阵漏了 {required}"
+
+
+def test_pasting_back_a_world_restores_its_world_profile(identity_vault):
+    store, notes, _write_people = identity_vault
+    world = store.create_entity(kind="world", name="玄界", summary="灵气与王朝并立")
+    store.update_world_profile(
+        world["id"],
+        {"era_context": "灵气衰退期", "geography": "九州"},
+        expected_revision_id=world["revision_id"],
+    )
+    world = store.get_entity(world["id"])
+    sync_story_record(notes, store, "entity", world)
+    path = notes / "世界资料.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [世界资料]\nstory_role: 世界资料\nformat_version: 1\n---\n\n"
+        "# 世界资料\n\n## 世界\n",
+        encoding="utf-8",
+    )
+
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(world["id"]) is None
+
+    legacy_document = original.replace("- 时代背景：灵气衰退期\n", "").replace("- 地理格局：九州\n", "")
+    path.write_text(legacy_document, encoding="utf-8")
+    result = sync_story_rule_documents(notes, store)
+
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [world["id"]]
+    assert store.get_world_profile(world["id"])["profile"] == {
+        "era_context": "灵气衰退期", "geography": "九州",
+    }
+
+
+def test_pasting_back_an_organization_restores_profile_without_markdown_fields(identity_vault):
+    store, notes, _write_people = identity_vault
+    organization = store.create_entity(kind="organization", name="巡夜司", summary="王城夜间治安")
+    store.update_organization_profile(
+        organization["id"],
+        {"purpose": "守护王城", "structure": "司主统领三处"},
+        expected_revision_id=organization["revision_id"],
+    )
+    organization = store.get_entity(organization["id"])
+    sync_story_record(notes, store, "entity", organization)
+    path = notes / "人物.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [人物设定]\nstory_role: 人物\nformat_version: 1\n---\n\n"
+        "# 人物设定\n\n## 人物\n",
+        encoding="utf-8",
+    )
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(organization["id"]) is None
+
+    legacy_document = original.replace("- 宗旨：守护王城\n", "").replace("- 组织结构：司主统领三处\n", "")
+    path.write_text(legacy_document, encoding="utf-8")
+    result = sync_story_rule_documents(notes, store)
+
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [organization["id"]]
+    assert store.get_organization_profile(organization["id"])["profile"] == {
+        "purpose": "守护王城", "structure": "司主统领三处",
+    }
+
+
+def test_pasting_back_a_faction_restores_profile_without_markdown_fields(identity_vault):
+    store, notes, _write_people = identity_vault
+    faction = store.create_entity(kind="faction", name="逐日盟", summary="反对王朝垄断灵脉")
+    store.update_faction_profile(
+        faction["id"], {"stance": "反对灵脉垄断"}, expected_revision_id=faction["revision_id"]
+    )
+    faction = store.get_entity(faction["id"])
+    sync_story_record(notes, store, "entity", faction)
+    path = notes / "人物.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [人物设定]\nstory_role: 人物\nformat_version: 1\n---\n\n"
+        "# 人物设定\n\n## 人物\n",
+        encoding="utf-8",
+    )
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(faction["id"]) is None
+    path.write_text(original.replace("- 立场与主张：反对灵脉垄断\n", ""), encoding="utf-8")
+    result = sync_story_rule_documents(notes, store)
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [faction["id"]]
+    assert store.get_faction_profile(faction["id"])["profile"] == {"stance": "反对灵脉垄断"}
+
+
+def test_pasting_back_a_location_restores_place_profile_without_reclassifying_kind(identity_vault):
+    store, notes, _write_people = identity_vault
+    location = store.create_entity(kind="location", name="旧灯塔", summary="港口北侧的灯塔")
+    store.update_place_profile(
+        location["id"], {"place_type": "灯塔", "access_limits": "仅守塔人可进入"},
+        expected_revision_id=location["revision_id"],
+    )
+    location = store.get_entity(location["id"])
+    sync_story_record(notes, store, "entity", location)
+    path = notes / "世界.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [世界设定]\nstory_role: 世界\nformat_version: 1\n---\n\n"
+        "# 世界设定\n\n## 规则\n",
+        encoding="utf-8",
+    )
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(location["id"]) is None
+    restored_markdown = original.replace("- 地点类别：灯塔\n", "")
+    restored_markdown = restored_markdown.replace("- 进入限制：仅守塔人可进入\n", "")
+    path.write_text(restored_markdown, encoding="utf-8")
+    result = sync_story_rule_documents(notes, store)
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [location["id"]]
+    assert store.get_entity(location["id"])["kind"] == "location"
+    assert store.get_place_profile(location["id"])["profile"] == {
+        "place_type": "灯塔", "access_limits": "仅守塔人可进入",
+    }
+
+
+def test_pasting_back_a_term_restores_its_profile_when_old_markdown_has_no_profile_fields(identity_vault):
+    store, notes, _write_people = identity_vault
+    term = store.create_entity(kind="term", name="灵气", summary="天地间可被修炼者吸收的能量")
+    store.update_term_profile(
+        term["id"], {"aliases": ["元气", "灵息"], "domain": "修炼体系"},
+        expected_revision_id=term["revision_id"],
+    )
+    term = store.get_entity(term["id"])
+    sync_story_record(notes, store, "entity", term)
+    path = notes / "世界.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [世界设定]\nstory_role: 世界\nformat_version: 1\n---\n\n"
+        "# 世界设定\n\n## 规则\n",
+        encoding="utf-8",
+    )
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(term["id"]) is None
+    restored_markdown = original.replace("- 术语别名：元气、灵息\n", "")
+    restored_markdown = restored_markdown.replace("- 所属领域：修炼体系\n", "")
+    path.write_text(restored_markdown, encoding="utf-8")
+
+    result = sync_story_rule_documents(notes, store)
+
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [term["id"]]
+    assert store.get_entity(term["id"])["kind"] == "term"
+    assert store.get_entity(term["id"])["summary"] == "天地间可被修炼者吸收的能量"
+    assert store.get_term_profile(term["id"])["profile"] == {
+        "aliases": ["元气", "灵息"], "domain": "修炼体系",
+    }
+
+
+def test_pasting_back_an_item_restores_its_object_profile_when_old_markdown_has_no_profile_fields(identity_vault):
+    store, notes, _write_people = identity_vault
+    item = store.create_entity(kind="item", name="旧钥匙", summary="打开北塔的铜钥匙")
+    store.update_object_profile(
+        item["id"], {"category": "钥匙", "appearance_material": "铜制", "limits_cost": "只能开启北塔旧锁"},
+        expected_revision_id=item["revision_id"],
+    )
+    item = store.get_entity(item["id"])
+    sync_story_record(notes, store, "entity", item)
+    path = notes / "世界.md"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(
+        "---\ntags: [世界设定]\nstory_role: 世界\nformat_version: 1\n---\n\n"
+        "# 世界设定\n\n## 规则\n",
+        encoding="utf-8",
+    )
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(item["id"]) is None
+    restored_markdown = original.replace("- 物件类别：钥匙\n", "")
+    restored_markdown = restored_markdown.replace("- 外观与材质：铜制\n", "")
+    restored_markdown = restored_markdown.replace("- 限制与代价：只能开启北塔旧锁\n", "")
+    path.write_text(restored_markdown, encoding="utf-8")
+
+    result = sync_story_rule_documents(notes, store)
+
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [item["id"]]
+    assert store.get_entity(item["id"])["kind"] == "item"
+    assert store.get_object_profile(item["id"])["profile"] == {
+        "category": "钥匙", "appearance_material": "铜制", "limits_cost": "只能开启北塔旧锁",
+    }

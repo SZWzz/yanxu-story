@@ -47,6 +47,14 @@ async function serverNote(request: import('@playwright/test').APIRequestContext,
   return ((await read.json()) as { content: string }).content;
 }
 
+async function searchStoryEntities(page: Page, query: string) {
+  const input = page.getByRole('textbox', { name: '搜索设定' });
+  if (!(await input.isVisible())) await page.getByRole('button', { name: '搜索设定' }).click();
+  await expect(input).toBeVisible();
+  await input.fill(query);
+  await input.press('Enter');
+}
+
 test('服务端登记的设定在界面上能看到，并能跳到承载它的那份文档', async ({ page, request }) => {
   const name = `林九-${stamp}`;
   const created = await request.post(`/api/story/entities?project_id=${project}`, {
@@ -88,8 +96,7 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   const detail = page.getByTestId('story-entity-detail');
   await expect(detail).toContainText(name);
   await backToList(detail);
-  await page.getByLabel('搜索设定').fill(name);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, name);
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: name })).toBeVisible();
 
   // 服务端事实：结构化索引里有它，文档里也有它的块。
@@ -138,8 +145,7 @@ test('资料卡可以编辑名称和简介，取消不写入，保存更新结�
   expect(patchCount).toBe(1);
 
   await backToList(detail);
-  await page.getByLabel('搜索设定').fill(`${name}-修订`);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, `${name}-修订`);
   await page.getByRole('treeitem', { name: `${name}-修订` }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText('更新后的简介');
 
@@ -195,14 +201,14 @@ test('资料版本冲突会重读当前版本并保留草稿，未编辑字段�
   expect(note).toContain('作者保留的摘要草稿');
 });
 
-test('组织、世界规则、物件与术语共用资料卡完成创建和就地编辑', async ({ page, request }) => {
+test('组织、世界规则、物件与术语可创建并编辑各自简介', async ({ page, request }) => {
   const examples = [
     {
       kind: 'organization', label: '组织宗旨、成员与结构', name: `组织-${stamp}`,
       summary: '组织宗旨：互通航道。', updated: '组织宗旨：保护夜航者。',
     },
     {
-      kind: 'world_rule', label: '规则范围、限制与例外', name: `规则-${stamp}`,
+      kind: 'world_rule', label: '简介', name: `规则-${stamp}`,
       summary: '适用范围：旧港。限制：退潮时。例外：灯塔熄灭。',
       updated: '适用范围：整座海湾。限制：日出前。例外：作者明确豁免。',
     },
@@ -222,6 +228,9 @@ test('组织、世界规则、物件与术语共用资料卡完成创建和就�
     const form = page.getByRole('form', { name: '新建资料表单' });
     await form.getByLabel('资料类型').selectOption(item.kind);
     await expect(form).toContainText(item.label);
+    if (item.kind === 'world_rule') {
+      await expect(form).toContainText('先用一段话概括规则；适用范围、条件、效果与例外在下方分项维护。');
+    }
     await form.getByLabel('资料名称').fill(item.name);
     await form.getByLabel('资料简介').fill(item.summary);
     await form.getByRole('button', { name: '创建资料' }).click();
@@ -274,8 +283,7 @@ test('地点卡显示相关人物认知，并能独立搜索另一端登记有�
   expect(cognition.status()).toBe(200);
 
   await openStoryFace(page);
-  await page.getByRole('textbox', { name: '搜索设定' }).fill(placeName);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, placeName);
   await page.getByRole('treeitem', { name: placeName }).click();
   const detail = page.getByTestId('story-entity-detail');
   await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText('明确不知情');
@@ -285,8 +293,8 @@ test('地点卡显示相关人物认知，并能独立搜索另一端登记有�
   await detail.getByRole('textbox', { name: '搜索另一端资料' }).fill(counterpartName);
   await detail.getByRole('button', { name: '搜索另一端' }).click();
   await detail.getByRole('combobox', { name: '关系另一端' }).selectOption(counterpart.id);
-  await detail.getByRole('combobox', { name: '关系类型' }).selectOption('located_in');
   await detail.getByRole('combobox', { name: '当前资料在关系中的位置' }).selectOption('target');
+  await detail.getByRole('combobox', { name: '关系类型' }).selectOption('located_in');
   await detail.getByRole('button', { name: '确认登记关系' }).click();
   await expect(page.getByTestId('story-panel').getByText(/关系已登记/)).toBeVisible();
 
@@ -321,8 +329,7 @@ test('资料树按别名搜索同一稳定 ID，支持键盘导航与窄屏列�
 
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
-  await page.getByRole('textbox', { name: '搜索设定' }).fill(alias);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, alias);
 
   const tree = page.getByRole('tree', { name: '人物与地点资料树' });
   const category = tree.getByRole('treeitem', { name: /人物/ });
@@ -363,8 +370,7 @@ test('局部图按当前焦点读取，关系证据可打开本页之外的资�
 
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
-  await page.getByRole('textbox', { name: '搜索设定' }).fill(focusName);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, focusName);
   await page.getByRole('treeitem', { name: focusName }).click();
   // 局部图收进了卡头的「⋯」（Figma 204：卡头只留 编辑 与 ⋯）。
   // 中栏页头也有一个「更多」，所以要限定在这张资料卡里点。
@@ -421,8 +427,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   const addedDetail = page.getByTestId('story-entity-detail');
   await expect(addedDetail).toContainText(added);
   await backToList(addedDetail);
-  await page.getByLabel('搜索设定').fill(added);
-  await page.getByLabel('搜索设定').press('Enter');
+  await searchStoryEntities(page, added);
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: added })).toBeVisible();
   expect(await serverNote(request, '人物.md')).toContain(added);
 
@@ -504,7 +509,8 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   expect(staged.subject_entity_id).toBeTruthy();
 
   await row.locator('select').selectOption('disputed');
-  await expect(row).toContainText('disputed');
+  await expect(row.locator('select')).toHaveValue('disputed');
+  await expect(row).toContainText('有争议');
   const after = (
     await (await request.get(`/api/story/facts?project_id=${project}`)).json()
   ).facts.find((item: { predicate: string }) => item.predicate === predicate);
@@ -514,7 +520,8 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   expect(after.updated_at).not.toBe(staged.updated_at);
   // 改完还能再改一次：前置条件认的是当前那一版，不是一次性消耗品。
   await row.locator('select').selectOption('archived');
-  await expect(row).toContainText('archived');
+  await expect(row.locator('select')).toHaveValue('archived');
+  await expect(row).toContainText('已归档');
 });
 
 test('服务端不收的登记不进列表，原因写在屏幕上', async ({ page, request }) => {

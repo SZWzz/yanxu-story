@@ -26,7 +26,10 @@ vi.mock('../services/story', async (importOriginal) => ({
   // `storyDocumentPath` stays real: stubbing it is what hid a wrong-argument bug that
   // only the browser case could see.
   ...(await importOriginal<Record<string, unknown>>()),
-  fetchEntityTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] })),
+  fetchEntityTypes: vi.fn(async () => ({
+    kind: 'ok',
+    types: [{ id: 'character', label: '人物', creation_mode: 'entity', canonical_kind: 'character' }],
+  })),
   fetchRelationTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'friend', label: 'Friend' }] })),
   fetchEntities: vi.fn(async () => ({ kind: 'ok', entities: [], options: [] })),
   fetchRelationships: vi.fn(async () => ({ kind: 'ok', relationships: [] })),
@@ -63,7 +66,10 @@ function entity(over: Partial<StoryEntityRow> = {}): StoryEntityRow {
 beforeEach(() => {
   useStoryStore.getState().reset();
   vi.clearAllMocks();
-  vi.mocked(fetchEntityTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] });
+  vi.mocked(fetchEntityTypes).mockResolvedValue({
+    kind: 'ok',
+    types: [{ id: 'character', label: '人物', creation_mode: 'entity', canonical_kind: 'character' }],
+  });
   vi.mocked(fetchRelationTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'friend', label: 'Friend' }] });
   vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
   vi.mocked(fetchRelationships).mockResolvedValue({ kind: 'ok', relationships: [] });

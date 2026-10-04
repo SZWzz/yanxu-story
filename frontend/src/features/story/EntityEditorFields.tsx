@@ -5,7 +5,7 @@ const SUMMARY_COPY: Record<string, { label: string; hint: string }> = {
   organization: { label: '组织宗旨、成员与结构', hint: '可先写简要说明；具体成员关系作为关系单独维护。' },
   faction: { label: '组织宗旨、成员与结构', hint: '可先写简要说明；具体成员关系作为关系单独维护。' },
   world: { label: '设定范围、限制与例外', hint: '可先写完整的一段设定；故事内时点和人物认知分别登记。' },
-  world_rule: { label: '规则范围、限制与例外', hint: '可先写完整的一段规则；故事内时点和人物认知分别登记。' },
+  world_rule: { label: '简介', hint: '先用一段话概括规则；适用范围、条件、效果与例外在下方分项维护。' },
   object: { label: '用途、特性与归属位置', hint: '可先写简要说明；明确的归属关系可在下方登记。' },
   item: { label: '用途、特性与归属位置', hint: '可先写简要说明；明确的归属关系可在下方登记。' },
   term: { label: '含义与适用范围', hint: '可先用一段话解释含义和使用边界。' },

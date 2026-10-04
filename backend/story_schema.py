@@ -286,6 +286,122 @@ CREATE INDEX IF NOT EXISTS idx_story_entity_profiles_project_entity
 """
 
 
+WORLD_RULE_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_world_rule_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    scope TEXT,
+    conditions TEXT,
+    effect TEXT,
+    limits_exceptions TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_world_rule_profiles_project_entity
+    ON story_world_rule_profiles(project_id, entity_id);
+"""
+
+
+WORLD_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_world_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    era_context TEXT,
+    geography TEXT,
+    society TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_world_profiles_project_entity
+    ON story_world_profiles(project_id, entity_id);
+"""
+
+
+ORGANIZATION_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_organization_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    purpose TEXT,
+    structure TEXT,
+    operations TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_organization_profiles_project_entity
+    ON story_organization_profiles(project_id, entity_id);
+"""
+
+
+FACTION_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_faction_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    stance TEXT,
+    goals TEXT,
+    influence TEXT,
+    methods TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_faction_profiles_project_entity
+    ON story_faction_profiles(project_id, entity_id);
+"""
+
+
+PLACE_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_place_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    place_type TEXT,
+    environment TEXT,
+    notable_features TEXT,
+    access_limits TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_place_profiles_project_entity
+    ON story_place_profiles(project_id, entity_id);
+"""
+
+
+TERM_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_term_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    domain TEXT,
+    usage_note TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_term_profiles_project_entity
+    ON story_term_profiles(project_id, entity_id);
+"""
+
+
+OBJECT_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_object_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    category TEXT,
+    appearance_material TEXT,
+    function TEXT,
+    limits_cost TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_object_profiles_project_entity
+    ON story_object_profiles(project_id, entity_id);
+"""
+
+
 # 规则条目的**可恢复删除**（tombstone）：反向同步清场先把记录与它会消失的关联行整行快照到这里，
 # 再移走活表里的行；粘回时按原 ID 写回。设计见
 # `docs/superpowers/specs/2026-10-03-recoverable-entry-deletion-design.md`。
@@ -327,6 +443,13 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(RELATION_TYPE_SCHEMA)
     connection.executescript(WORLD_RULE_OWNER_SCHEMA)
     connection.executescript(CHARACTER_PROFILE_SCHEMA)
+    connection.executescript(WORLD_RULE_PROFILE_SCHEMA)
+    connection.executescript(WORLD_PROFILE_SCHEMA)
+    connection.executescript(ORGANIZATION_PROFILE_SCHEMA)
+    connection.executescript(FACTION_PROFILE_SCHEMA)
+    connection.executescript(PLACE_PROFILE_SCHEMA)
+    connection.executescript(TERM_PROFILE_SCHEMA)
+    connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
     _add_column_if_missing(
         connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"

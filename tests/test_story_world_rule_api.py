@@ -75,3 +75,24 @@ def test_world_owner_route_delegates_markdown_sync_to_its_domain_module(tmp_path
     )
 
     assert result is sentinel
+
+
+def test_world_rules_list_route_returns_bound_rules_for_the_requested_project(tmp_path, monkeypatch):
+    routes = {
+        (route.path, method)
+        for route in story_records.api_router.routes
+        for method in getattr(route, "methods", set())
+    }
+    assert ("/story/worlds/{world_id}/rules", "GET") in routes
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    monkeypatch.setattr(story_records, "get_story_store", lambda project_id=None: store)
+    world = store.create_entity(kind="world", name="玄界")
+    rule = store.create_entity(kind="world_rule", name="灵气")
+    store.set_world_rule_owner(rule["id"], world["id"], expected_revision_id=rule["revision_id"])
+
+    result = _finish_route(story_records.list_story_world_rules(world["id"], project_id="alpha"))
+
+    assert result["world_id"] == world["id"]
+    assert result["rules"] == [{"id": rule["id"], "name": "灵气", "summary": ""}]
+    assert result["has_more"] is False

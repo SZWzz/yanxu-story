@@ -38,6 +38,13 @@ import {
 import { useDocumentsStore } from '../../state/documents';
 import { useLayoutStore } from '../../state/layout';
 import { useStoryStore } from '../../state/story';
+import { fetchWorldProfile, patchWorldProfile } from '../../services/storyWorldProfile';
+import { fetchOrganizationProfile, patchOrganizationProfile } from '../../services/storyOrganizationProfile';
+import { fetchFactionProfile, patchFactionProfile } from '../../services/storyFactionProfile';
+import { fetchPlaceProfile } from '../../services/storyPlaceProfile';
+import { fetchTermProfile } from '../../services/storyTermProfile';
+import { fetchObjectProfile } from '../../services/storyObjectProfile';
+import { fetchWorldRules } from '../../services/storyWorldRules';
 import { StoryPanel } from './StoryPanel';
 import { StoryEvidenceList } from './StoryEvidenceList';
 import type {
@@ -56,10 +63,20 @@ vi.mock('../../services/story', async (importOriginal) => ({
   // 两份状态清单不打桩：面板下拉里的候选必须由真实清单驱动，
   // 否则桩替被测代码答了题（W1b 变异就是这样活下来的）。
   ...(await importOriginal<Record<string, unknown>>()),
-  fetchEntityTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] })),
+  fetchEntityTypes: vi.fn(async () => ({
+    kind: 'ok',
+    types: [{ id: 'character', label: '人物', creation_mode: 'entity', canonical_kind: 'character' }],
+  })),
   fetchRelationTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'friend', label: 'Friend' }] })),
   fetchEntities: vi.fn(async () => ({ kind: 'ok', entities: [], options: [] })),
   fetchEntity: vi.fn(),
+  fetchWorldRuleOwner: vi.fn(async () => ({
+    kind: 'ok', owner: { rule_id: '', owner_world_id: null, owner_world: null, revision_id: 'rev_ent_1' },
+  })),
+  fetchWorldRuleProfile: vi.fn(async () => ({
+    kind: 'ok', profile: { entity_id: '', profile: {}, revision_id: 'rev_ent_1' },
+  })),
+  patchWorldRuleProfile: vi.fn(),
   fetchRelationship: vi.fn(async () => ({ kind: 'failed', detail: 'no relationship stub' })),
   fetchChapters: vi.fn(async () => ({ kind: 'ok', chapters: [] })),
   fetchStoryChapter: vi.fn(),
@@ -113,6 +130,31 @@ vi.mock('../../services/story', async (importOriginal) => ({
   deleteStoryEntity: vi.fn(),
   storyDocumentPath: vi.fn(() => null),
 }));
+vi.mock('../../services/storyWorldProfile', () => ({
+  fetchWorldProfile: vi.fn(),
+  patchWorldProfile: vi.fn(),
+}));
+vi.mock('../../services/storyOrganizationProfile', () => ({
+  fetchOrganizationProfile: vi.fn(),
+  patchOrganizationProfile: vi.fn(),
+}));
+vi.mock('../../services/storyFactionProfile', () => ({
+  fetchFactionProfile: vi.fn(),
+  patchFactionProfile: vi.fn(),
+}));
+vi.mock('../../services/storyPlaceProfile', () => ({
+  fetchPlaceProfile: vi.fn(),
+  patchPlaceProfile: vi.fn(),
+}));
+vi.mock('../../services/storyTermProfile', () => ({
+  fetchTermProfile: vi.fn(),
+  patchTermProfile: vi.fn(),
+}));
+vi.mock('../../services/storyObjectProfile', () => ({
+  fetchObjectProfile: vi.fn(),
+  patchObjectProfile: vi.fn(),
+}));
+vi.mock('../../services/storyWorldRules', () => ({ fetchWorldRules: vi.fn() }));
 
 function entity(over: Partial<StoryEntityRow> = {}): StoryEntityRow {
   return {
@@ -176,9 +218,13 @@ beforeEach(() => {
   useDocumentsStore.getState().reset();
   vi.clearAllMocks();
   vi.mocked(fetchEntities).mockReset();
-  vi.mocked(fetchEntityTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] });
+  vi.mocked(fetchEntityTypes).mockResolvedValue({
+    kind: 'ok',
+    types: [{ id: 'character', label: '人物', creation_mode: 'entity', canonical_kind: 'character' }],
+  });
   vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
   vi.mocked(fetchEntity).mockReset();
+  vi.mocked(fetchEntity).mockResolvedValue({ kind: 'not-found' });
   vi.mocked(deleteStoryEntity).mockReset();
   vi.mocked(fetchRelationship).mockReset();
   vi.mocked(fetchStoryGraph).mockReset();
@@ -186,6 +232,28 @@ beforeEach(() => {
   vi.mocked(fetchCognitions).mockResolvedValue({ kind: 'ok', cognitions: [], hasMore: false });
   vi.mocked(fetchRelationships).mockResolvedValue({ kind: 'ok', relationships: [] });
   vi.mocked(storyDocumentPath).mockReturnValue(null);
+  vi.mocked(fetchWorldProfile).mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(patchWorldProfile).mockReset();
+  vi.mocked(fetchOrganizationProfile).mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(patchOrganizationProfile).mockReset();
+  vi.mocked(fetchFactionProfile).mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(patchFactionProfile).mockReset();
+  vi.mocked(fetchPlaceProfile).mockReset().mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(fetchTermProfile).mockReset().mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(fetchObjectProfile).mockResolvedValue({ kind: 'ok', profile: {
+    entity_id: '', profile: {}, revision_id: 'rev_ent_1',
+  } });
+  vi.mocked(fetchWorldRules).mockResolvedValue({ kind: 'ok', worldId: '', rules: [], hasMore: false });
 });
 
 describe('story panel', () => {
@@ -422,6 +490,195 @@ describe('story panel', () => {
     expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
   });
 
+  it('mounts the dedicated world profile on world records only', async () => {
+    const world = entity({ id: 'ent_world', kind: 'world', name: '玄界', summary: '仙门与王朝并立' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [world], options: [] });
+    vi.mocked(fetchWorldRules).mockResolvedValueOnce({ kind: 'ok', worldId: world.id, hasMore: false, rules: [
+      { id: 'ent_rule', name: '灵气规则', summary: '灵气逐年衰减' },
+    ] });
+    vi.mocked(fetchWorldProfile).mockResolvedValueOnce({ kind: 'ok', profile: {
+      entity_id: world.id,
+      profile: { era_context: '灵气衰退时期', geography: '九州' },
+      revision_id: world.revision_id,
+    } });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '玄界' }));
+
+    const detail = screen.getByRole('complementary', { name: '玄界详情' });
+    expect(await within(detail).findByRole('textbox', { name: '时代背景' })).toHaveProperty('value', '灵气衰退时期');
+    expect(within(detail).getByRole('textbox', { name: '地理格局' })).toHaveProperty('value', '九州');
+    expect(await within(detail).findByRole('button', { name: '灵气规则' })).toBeTruthy();
+    expect(within(detail).getByRole('region', { name: '所属世界规则' }).textContent).toContain('灵气逐年衰减');
+    expect(within(detail).queryByRole('textbox', { name: '规则效果' })).toBeNull();
+    expect(fetchWorldProfile).toHaveBeenCalledWith('alpha', world.id);
+    expect(fetchWorldRules).toHaveBeenCalledWith('alpha', world.id, { limit: 20, offset: 0 });
+  });
+
+  it.each([
+    ['event', '事件', '旧版事件'],
+    ['thread', '故事线', '旧版故事线'],
+    ['fact', '事实', '旧版事实'],
+  ])('keeps historical %s records readable but removes generic edit and sections', async (kind, entry, name) => {
+    const legacy = entity({ id: `ent_${kind}_legacy`, kind, name, summary: '保留的旧记录摘要' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [legacy], options: [] });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name }));
+    const detail = screen.getByRole('complementary', { name: `${name}详情` });
+    expect(detail.textContent).toContain('保留的旧记录摘要');
+    expect(within(detail).getByRole('region', { name: '专用资料兼容提示' }).textContent).toContain(`${entry}专用区域`);
+    expect(within(detail).queryByRole('button', { name: '编辑资料' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '关联' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '原文证据' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '相关事实' })).toBeNull();
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    expect(within(detail).getByRole('menuitem', { name: '删除资料' })).toBeTruthy();
+  });
+
+  it.each([
+    ['event', '旧版事件', '打开事件面板'],
+    ['thread', '旧版故事线', '打开故事线'],
+    ['fact', '旧版事实', '打开事实面板'],
+  ])('opens the dedicated %s manager from a read-only legacy detail without changing records', async (kind, name, action) => {
+    const legacy = entity({ id: `legacy_${kind}_1`, kind, name, summary: '旧兼容摘要' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [legacy], options: [] });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name }));
+    const detail = screen.getByRole('complementary', { name: `${name}详情` });
+    fireEvent.click(within(detail).getByRole('button', { name: action }));
+
+    if (kind === 'event') {
+      await waitFor(() => expect(useStoryStore.getState().face).toBe('threads'));
+      expect(await screen.findByRole('region', { name: '项目事件' })).toBeTruthy();
+    } else if (kind === 'thread') {
+      expect(await screen.findByTestId('story-thread-list')).toBeTruthy();
+    } else {
+      expect(await screen.findByTestId('story-fact-list')).toBeTruthy();
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '人物与地点' }));
+    const restoredDetail = await screen.findByRole('complementary', { name: `${name}详情` });
+    expect(restoredDetail.textContent).toContain('旧兼容摘要');
+
+    expect(legacy).toMatchObject({
+      id: `legacy_${kind}_1`, kind, name, summary: '旧兼容摘要',
+    });
+    expect(updateEntity).not.toHaveBeenCalled();
+    expect(deleteStoryEntity).not.toHaveBeenCalled();
+    expect(createEntity).not.toHaveBeenCalled();
+    expect(createStoryEvent).not.toHaveBeenCalled();
+    expect(createThread).not.toHaveBeenCalled();
+    expect(createFact).not.toHaveBeenCalled();
+    expect(deleteStoryEvent).not.toHaveBeenCalled();
+  });
+
+  it('mounts the organization profile on organization records only', async () => {
+    const organization = entity({ id: 'ent_org', kind: 'organization', name: '巡夜司', summary: '王城夜间治安' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [organization], options: [] });
+    vi.mocked(fetchOrganizationProfile).mockResolvedValueOnce({ kind: 'ok', profile: {
+      entity_id: organization.id,
+      profile: { purpose: '守护王城' },
+      revision_id: organization.revision_id,
+    } });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '巡夜司' }));
+
+    const detail = screen.getByRole('complementary', { name: '巡夜司详情' });
+    expect(await within(detail).findByRole('textbox', { name: '宗旨' })).toHaveProperty('value', '守护王城');
+    expect(within(detail).getByRole('textbox', { name: '组织结构' })).toBeTruthy();
+    expect(within(detail).queryByRole('textbox', { name: '时代背景' })).toBeNull();
+    expect(fetchOrganizationProfile).toHaveBeenCalledWith('alpha', organization.id);
+  });
+
+  it('mounts the faction profile on faction records without organization fields', async () => {
+    const faction = entity({ id: 'ent_faction', kind: 'faction', name: '逐日盟', summary: '反对王朝垄断灵脉' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [faction], options: [] });
+    vi.mocked(fetchFactionProfile).mockResolvedValueOnce({ kind: 'ok', profile: {
+      entity_id: faction.id,
+      profile: { stance: '反对灵脉垄断' },
+      revision_id: faction.revision_id,
+    } });
+    await mount();
+    fireEvent.click(screen.getByRole('treeitem', { name: '逐日盟' }));
+
+    const detail = screen.getByRole('complementary', { name: '逐日盟详情' });
+    expect(await within(detail).findByRole('textbox', { name: '立场与主张' })).toHaveProperty('value', '反对灵脉垄断');
+    expect(within(detail).queryByRole('textbox', { name: '组织结构' })).toBeNull();
+    expect(fetchFactionProfile).toHaveBeenCalledWith('alpha', faction.id);
+  });
+
+  it('mounts one place profile editor for canonical places and legacy locations', async () => {
+    const place = entity({ id: 'ent_place', kind: 'place', name: '雾港' });
+    const location = entity({ id: 'ent_location', kind: 'location', name: '旧灯塔' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [place, location], options: [] });
+    vi.mocked(fetchPlaceProfile)
+      .mockResolvedValueOnce({ kind: 'ok', profile: {
+        entity_id: place.id, profile: { place_type: '港城' }, revision_id: place.revision_id,
+      } })
+      .mockResolvedValueOnce({ kind: 'ok', profile: {
+        entity_id: location.id, profile: { place_type: '灯塔' }, revision_id: location.revision_id,
+      } });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '雾港' }));
+    const placeDetail = screen.getByRole('complementary', { name: '雾港详情' });
+    await waitFor(() => expect(within(placeDetail).getByRole('textbox', { name: '地点类别' })).toHaveProperty('value', '港城'));
+    expect(within(placeDetail).queryByRole('textbox', { name: '立场与主张' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '旧灯塔' }));
+    const locationDetail = screen.getByRole('complementary', { name: '旧灯塔详情' });
+    await waitFor(() => expect(within(locationDetail).getByRole('textbox', { name: '地点类别' })).toHaveProperty('value', '灯塔'));
+    expect(fetchPlaceProfile).toHaveBeenNthCalledWith(1, 'alpha', place.id);
+    expect(fetchPlaceProfile).toHaveBeenNthCalledWith(2, 'alpha', location.id);
+  });
+
+  it('mounts the term profile while keeping the definition in the entity summary', async () => {
+    const term = entity({ id: 'ent_term', kind: 'term', name: '灵气', summary: '天地间可被修炼者吸收的能量' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [term], options: [] });
+    vi.mocked(fetchTermProfile).mockResolvedValueOnce({ kind: 'ok', profile: {
+      entity_id: term.id,
+      profile: { aliases: ['元气'], domain: '修炼体系' },
+      revision_id: term.revision_id,
+    } });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '灵气' }));
+    const detail = screen.getByRole('complementary', { name: '灵气详情' });
+    await waitFor(() => {
+      expect(within(detail).getByRole('textbox', { name: '术语别名（每行一条）' })).toHaveProperty('value', '元气');
+    });
+    expect(within(detail).queryByRole('textbox', { name: '地点类别' })).toBeNull();
+    expect(fetchTermProfile).toHaveBeenCalledWith('alpha', term.id);
+  });
+
+  it('mounts one object profile editor for canonical objects and legacy items without changing their IDs', async () => {
+    const object = entity({ id: 'ent_object', kind: 'object', name: '青铜钥匙' });
+    const item = entity({ id: 'ent_legacy_item', kind: 'item', name: '旧钥匙' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [object, item], options: [] });
+    vi.mocked(fetchObjectProfile)
+      .mockResolvedValueOnce({ kind: 'ok', profile: {
+        entity_id: object.id, profile: { category: '钥匙' }, revision_id: object.revision_id,
+      } })
+      .mockResolvedValueOnce({ kind: 'ok', profile: {
+        entity_id: item.id, profile: { category: '旧式钥匙' }, revision_id: item.revision_id,
+      } });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '青铜钥匙' }));
+    const objectDetail = screen.getByRole('complementary', { name: '青铜钥匙详情' });
+    expect(await within(objectDetail).findByRole('textbox', { name: '物件类别' })).toHaveProperty('value', '钥匙');
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '旧钥匙' }));
+    const itemDetail = screen.getByRole('complementary', { name: '旧钥匙详情' });
+    expect(await within(itemDetail).findByRole('textbox', { name: '物件类别' })).toHaveProperty('value', '旧式钥匙');
+    expect(fetchObjectProfile).toHaveBeenNthCalledWith(1, 'alpha', object.id);
+    expect(fetchObjectProfile).toHaveBeenNthCalledWith(2, 'alpha', item.id);
+  });
+
   it('edits an entity without a source document, keeps Cancel local, and saves with the selected revision', async () => {
     const original = entity({ name: '林九', summary: '旧简介', revision_id: 'rev_ent_1' });
     const updated = entity({ name: '林九', summary: '新简介', revision_id: 'rev_ent_2' });
@@ -432,6 +689,7 @@ describe('story panel', () => {
       row: updated,
       sync: { path: null, changed: false, operationId: null, chapterRevisionId: null },
     });
+
     await mount();
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
@@ -477,7 +735,7 @@ describe('story panel', () => {
     await waitFor(() => expect(detail.textContent).toContain('沈二'));
     expect(fetchRelationships).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1', limit: 50, offset: 0 });
     expect(fetchFacts).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1', limit: 50, offset: 0 });
-    expect(detail.textContent).toContain('friend');
+    expect(detail.textContent).toContain('朋友');
     expect(detail.textContent).toContain('灯塔');
     expect(detail.textContent).toContain('第一章.md · 段 3 · 她握着钥匙');
 
@@ -589,7 +847,7 @@ describe('story panel', () => {
       'alpha', 'rel_1', { status: 'ended', notes: '已经分道扬镳' }, 'rev_rel_1', '',
     ));
     await waitFor(() => expect(detail.textContent).toContain('已经分道扬镳'));
-    expect(detail.textContent).toContain('ended');
+    expect(detail.textContent).toContain('已结束');
     expect(screen.getByRole('status').textContent).toContain('关系.md');
   });
 
@@ -616,7 +874,7 @@ describe('story panel', () => {
     fireEvent.click(within(detail).getByRole('button', { name: '保存关系' }));
     expect(await within(detail).findByText('关系未保存。请读取服务器最新版，确认后再继续。')).toBeTruthy();
     fireEvent.click(within(detail).getByRole('button', { name: '读取服务器最新版' }));
-    expect(await within(detail).findByText('服务器最新版：ended · 并发说明')).toBeTruthy();
+    expect(await within(detail).findByText('服务器最新版：朋友 · 已结束 · 并发说明')).toBeTruthy();
     fireEvent.click(within(detail).getByRole('button', { name: '保留草稿并基于最新版继续' }));
     expect(within(detail).getByLabelText('关系状态')).toHaveProperty('value', 'ended');
     expect(within(detail).getByLabelText('关系说明')).toHaveProperty('value', '我的说明');
@@ -630,7 +888,7 @@ describe('story panel', () => {
 
   it.each([
     ['organization', '组织宗旨、成员与结构'],
-    ['world_rule', '规则范围、限制与例外'],
+    ['world_rule', '先用一段话概括规则；适用范围、条件、效果与例外在下方分项维护。'],
     ['object', '用途、特性与归属位置'],
     ['term', '含义与适用范围'],
   ])('shows %s-specific guidance in its common editor', async (kind, guidance) => {
@@ -641,6 +899,34 @@ describe('story panel', () => {
     const detail = screen.getByRole('complementary', { name: '示例资料详情' });
     fireEvent.click(within(detail).getByRole('button', { name: '编辑资料' }));
     expect(within(detail).getByText(guidance)).toBeTruthy();
+  });
+
+  it('labels a world-rule summary as 简介', async () => {
+    const rule = entity({ id: 'ent_rule', kind: 'world_rule', name: '灵气规则' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [rule], options: [] });
+    await mount();
+    fireEvent.click(screen.getByRole('treeitem', { name: '灵气规则' }));
+    const detail = screen.getByRole('complementary', { name: '灵气规则详情' });
+    fireEvent.click(within(detail).getByRole('button', { name: '编辑资料' }));
+
+    expect(within(detail).getByText('简介', { selector: 'label' })).toBeTruthy();
+    expect(within(detail).queryByText('规则范围、限制与例外', { selector: 'label' })).toBeNull();
+  });
+
+  it('shows dedicated rule settings and omits generic story association panels for world rules', async () => {
+    const rule = entity({ id: 'ent_rule', kind: 'world_rule', name: '灵气规则' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [rule], options: [] });
+    await mount();
+    fireEvent.click(screen.getByRole('treeitem', { name: '灵气规则' }));
+    const detail = await screen.findByRole('complementary', { name: '灵气规则详情' });
+
+    expect(await within(detail).findByRole('heading', { name: '规则设定' })).toBeTruthy();
+    expect(within(detail).getByRole('heading', { name: '所属世界' })).toBeTruthy();
+    expect(within(detail).queryByTestId('entity-relations-summary')).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '关联人物与地点' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '相关事实' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '相关人物认知摘要' })).toBeNull();
+    expect(within(detail).queryByRole('region', { name: '知识与披露' })).toBeNull();
   });
 
   it('loads a character cognition summary by knower ID and keeps unaware, misunderstanding, and doubt distinct', async () => {
@@ -818,7 +1104,7 @@ describe('story panel', () => {
   it('shows relationship phase and evidence against named story positions on demand', async () => {
     const episode: StoryRelationshipEpisodeRow = {
       id: 'episode_1', project_id: 'alpha', relationship_id: 'rel_1',
-      start_position_id: 'pos_1', end_position_id: null, status: 'allied',
+      start_position_id: 'pos_1', end_position_id: null, status: 'active',
       occurrence: 'occurred', origin: 'authored', overlap_accepted: false,
       notes: '她把钥匙交给了沈二', evidence: [{ source: '第一章.md', quote: '钥匙放进她掌心' }],
       metadata: {}, revision_id: 'rev_episode_1', created_at: '', updated_at: '',
@@ -830,7 +1116,7 @@ describe('story panel', () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
     vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow()] });
     vi.mocked(fetchRelationshipEpisodes).mockResolvedValueOnce({ kind: 'ok', episodes: [episode] });
-    vi.mocked(fetchStoryPositions).mockResolvedValueOnce({ kind: 'ok', positions: [position] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [position] });
     await mount();
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
@@ -838,7 +1124,7 @@ describe('story panel', () => {
 
     const detail = screen.getByRole('complementary', { name: '林九详情' });
     await waitFor(() => expect(detail.textContent).toContain('灯塔初见'));
-    expect(detail.textContent).toContain('allied · 已发生');
+    expect(detail.textContent).toContain('有效 · 已发生');
     expect(detail.textContent).toContain('灯塔初见 → 未标终点（持续）');
     expect(detail.textContent).toContain('钥匙放进她掌心');
     expect(fetchRelationshipEpisodes).toHaveBeenCalledWith('alpha', 'rel_1', { limit: 50, offset: 0 });
@@ -905,11 +1191,12 @@ describe('story panel', () => {
     await mount();
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = screen.getByRole('complementary', { name: '林九详情' });
-    await waitFor(() => expect(detail.textContent).toContain('active'));
+    await waitFor(() => expect(detail.textContent).toContain('有效'));
 
-    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+    const header = screen.getByTestId('story-panel').querySelector('header');
+    fireEvent.click(within(header as HTMLElement).getByRole('button', { name: '重新读取' }));
 
-    await waitFor(() => expect(detail.textContent).toContain('ended'));
+    await waitFor(() => expect(detail.textContent).toContain('已结束'));
     expect(fetchRelationships).toHaveBeenCalledTimes(2);
   });
 
@@ -1152,7 +1439,7 @@ describe('事实与伏笔的写面', () => {
     await waitFor(() =>
       expect(patchFact).toHaveBeenCalledWith('alpha', 'fact_1', { status: 'disputed' }, 'r4'),
     );
-    await waitFor(() => expect(screen.getByTestId('story-fact-row').textContent).toContain('disputed'));
+    await waitFor(() => expect(screen.getByTestId('story-fact-row').textContent).toContain('有争议'));
   });
 
   it('一次改动的答复回来之前，同一行不许多改一次', async () => {
@@ -1229,7 +1516,7 @@ describe('事实与伏笔的写面', () => {
       '',
       '本章揭晓',
     ));
-    await waitFor(() => expect(screen.getByTestId('story-thread-row').textContent).toContain('resolved'));
+    await waitFor(() => expect(screen.getByTestId('story-thread-row').textContent).toContain('已收束'));
     expect(screen.getByRole('status').textContent).toContain('commit_1');
   });
 

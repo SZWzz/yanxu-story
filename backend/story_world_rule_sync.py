@@ -115,8 +115,9 @@ def update_story_world_rule_owner_record(
     from .story_record_markdown import _replace_story_entity_block, _story_entity_document_block
 
     owner_name = str(owner_world["name"]) if owner_world is not None else None
+    rule_profile = store.get_world_rule_profile(rule_id).get("profile") or {}
     _module, _section, marker, block = _story_entity_document_block(
-        record, owner_world_name=owner_name
+        record, owner_world_name=owner_name, world_rule_profile=rule_profile
     )
     new_content = _replace_story_entity_block(content, "world", marker, block)
 

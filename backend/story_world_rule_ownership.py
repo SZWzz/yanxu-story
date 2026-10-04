@@ -55,6 +55,44 @@ def get_world_rule_owner(store: Any, rule_id: str) -> dict[str, Any]:
         return _owner_record(connection, store, rule_id)
 
 
+def list_world_rules_for_world(
+    store: Any,
+    world_id: str,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    if limit < 1 or limit > 100 or offset < 0:
+        raise StoryStateError("world rule page is outside supported bounds")
+    with store._connect() as connection:
+        world = _entity(connection, store, world_id)
+        if world is None:
+            raise StoryStateError("world not found")
+        if world["kind"] != "world":
+            raise StoryStateError("world rule summary requires a world entity")
+        rows = connection.execute(
+            """
+            SELECT rule.id, rule.name, rule.summary
+            FROM story_world_rule_owners AS binding
+            JOIN entities AS rule
+              ON rule.project_id = binding.project_id AND rule.id = binding.rule_id
+            WHERE binding.project_id = ? AND binding.owner_world_id = ? AND rule.kind = 'world_rule'
+            ORDER BY rule.name COLLATE NOCASE, rule.id
+            LIMIT ? OFFSET ?
+            """,
+            (store.project_id, world_id, limit + 1, offset),
+        ).fetchall()
+    has_more = len(rows) > limit
+    return {
+        "world_id": world_id,
+        "rules": [
+            {"id": str(row["id"]), "name": str(row["name"]), "summary": str(row["summary"])}
+            for row in rows[:limit]
+        ],
+        "has_more": has_more,
+    }
+
+
 def set_world_rule_owner(
     store: Any,
     rule_id: str,
