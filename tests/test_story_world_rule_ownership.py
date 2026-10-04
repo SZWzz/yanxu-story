@@ -49,3 +49,32 @@ def test_world_cannot_be_deleted_while_rules_are_bound_and_rule_delete_cleans_ow
 
     store.delete_entity(rule["id"], expected_revision_id=bound["revision_id"])
     store.delete_entity(world["id"], expected_revision_id=world["revision_id"])
+
+
+def test_world_rule_list_returns_only_rules_owned_by_that_world(tmp_path):
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    beta = StoryStateStore(tmp_path, project_id="beta")
+    world = alpha.create_entity(kind="world", name="示例世界")
+    other_world = alpha.create_entity(kind="world", name="镜界")
+    first = alpha.create_entity(kind="world_rule", name="灵气", summary="灵气会衰减")
+    second = alpha.create_entity(kind="world_rule", name="境界", summary="修行分九境")
+    unbound = alpha.create_entity(kind="world_rule", name="无主规则")
+    foreign_world = beta.create_entity(kind="world", name="异界")
+    foreign_rule = beta.create_entity(kind="world_rule", name="异界规则")
+    alpha.set_world_rule_owner(first["id"], world["id"], expected_revision_id=first["revision_id"])
+    alpha.set_world_rule_owner(second["id"], world["id"], expected_revision_id=second["revision_id"])
+    alpha.set_world_rule_owner(unbound["id"], other_world["id"], expected_revision_id=unbound["revision_id"])
+    beta.set_world_rule_owner(foreign_rule["id"], foreign_world["id"], expected_revision_id=foreign_rule["revision_id"])
+
+    page = alpha.list_world_rules_for_world(world["id"], limit=1, offset=0)
+
+    assert page == {
+        "world_id": world["id"],
+        "rules": [{"id": second["id"], "name": "境界", "summary": "修行分九境"}],
+        "has_more": True,
+    }
+    assert alpha.list_world_rules_for_world(world["id"], limit=1, offset=1)["rules"] == [
+        {"id": first["id"], "name": "灵气", "summary": "灵气会衰减"},
+    ]
+    with pytest.raises(StoryStateError, match="world"):
+        alpha.list_world_rules_for_world(foreign_world["id"])

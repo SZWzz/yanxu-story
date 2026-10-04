@@ -26,6 +26,7 @@ import { EntityCreatePanel, EntityDetailPanel } from './EntityDetailPanel';
 import { StoryEventsPanel } from './StoryEventsPanel';
 import { StoryThreadNodesPanel } from './StoryThreadNodesPanel';
 import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from './StoryResultPagination';
+import type { LegacyEntityManager } from './entity-presentation-policy';
 import {
   storyConfidenceLabel,
   storyEntityKindLabel,
@@ -514,6 +515,19 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     }));
     setListPageStart(0);
     beginThreadEdit(result.thread);
+  };
+
+  const openLegacyManager = (manager: LegacyEntityManager) => {
+    if (manager === 'events') {
+      changeFace('threads');
+      openProjectEvents(null);
+      return;
+    }
+    if (manager === 'threads') {
+      void openRelatedStoryline();
+      return;
+    }
+    changeFace('facts');
   };
 
   const patchSelectedEntity = async (
@@ -1016,6 +1030,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 onOpenSource={openSource}
                 onOpenEntity={openEntity}
                 onEditStoryline={(threadId) => void openRelatedStoryline(threadId)}
+                onOpenLegacyManager={openLegacyManager}
                 onUpdate={patchSelectedEntity}
                 onUpdateRelationship={(row, patch) => patchRelationship(row, patch)}
                 onEntityReloaded={acceptEntityReload}

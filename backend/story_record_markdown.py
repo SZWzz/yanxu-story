@@ -58,9 +58,23 @@ from .story_state import (
 )
 from .utils import validate_path_security
 from . import story_world_rule_sync
-from .story_world_rule_markdown import format_owner_world_field
+from .story_world_rule_markdown import (
+    format_owner_world_field,
+    format_world_rule_profile_lines,
+    is_owner_world_field,
+    is_world_rule_profile_field,
+)
 from .story_profile_markdown import format_character_profile_lines
 from .story_character_profile_sync import apply_markdown_character_profile
+from .story_world_profile_markdown import format_world_profile_lines, is_world_profile_field
+from .story_organization_profile_markdown import (
+    format_organization_profile_lines,
+    is_organization_profile_field,
+)
+from .story_faction_profile_markdown import format_faction_profile_lines, is_faction_profile_field
+from .story_place_profile_markdown import format_place_profile_lines, is_place_profile_field
+from .story_term_profile_markdown import format_term_profile_lines, is_term_profile_field
+from .story_object_profile_markdown import format_object_profile_lines, is_object_profile_field
 
 
 def _story_record_source_metadata(
@@ -745,11 +759,86 @@ def process_entity(
         name = candidate["name"]
         if not name:
             raise StoryStateError("entity name is required")
+        normalized_world_rule_profile = None
+        if candidate["kind"] == "world_rule" and entry.get("profile_fields_present"):
+            # Validate child fields before this generic sync path creates or
+            # updates the parent entity. Invalid profile text must not leave a
+            # partially imported world rule behind.
+            from .story_world_rule_profile_rules import normalize_world_rule_profile
+
+            normalized_world_rule_profile = normalize_world_rule_profile(entry.get("profile") or {})
+        normalized_world_profile = None
+        if candidate["kind"] == "world" and entry.get("world_profile_fields_present"):
+            from .story_world_profile_rules import normalize_world_profile
+
+            normalized_world_profile = normalize_world_profile(entry.get("world_profile") or {})
+        normalized_organization_profile = None
+        if candidate["kind"] == "organization" and entry.get("organization_profile_fields_present"):
+            from .story_organization_profile_rules import normalize_organization_profile
+
+            normalized_organization_profile = normalize_organization_profile(
+                entry.get("organization_profile") or {}
+            )
+        normalized_faction_profile = None
+        if candidate["kind"] == "faction" and entry.get("faction_profile_fields_present"):
+            from .story_faction_profile_rules import normalize_faction_profile
+
+            normalized_faction_profile = normalize_faction_profile(entry.get("faction_profile") or {})
+        normalized_place_profile = None
+        if candidate["kind"] in {"place", "location"} and entry.get("place_profile_fields_present"):
+            from .story_place_profile_rules import normalize_place_profile
+
+            normalized_place_profile = normalize_place_profile(entry.get("place_profile") or {})
+        normalized_term_profile = None
+        if candidate["kind"] == "term" and entry.get("term_profile_fields_present"):
+            from .story_term_profile_rules import normalize_term_profile
+
+            normalized_term_profile = normalize_term_profile(entry.get("term_profile") or {})
+        normalized_object_profile = None
+        if candidate["kind"] in {"object", "item"} and entry.get("object_profile_fields_present"):
+            from .story_object_profile_rules import normalize_object_profile
+
+            normalized_object_profile = normalize_object_profile(entry.get("object_profile") or {})
         owner_world_id = None
         if candidate["kind"] == "world_rule":
             owner_world_id = story_world_rule_sync.resolve_markdown_owner_world_id(
                 store, entry.get("owner_world_name")
             )
+        apply_world_rule_profile = None
+        if candidate["kind"] == "world_rule" and entry.get("profile_fields_present"):
+            from .story_world_rule_profile_sync import apply_markdown_world_rule_profile
+
+            apply_world_rule_profile = apply_markdown_world_rule_profile
+        apply_world_profile = None
+        if candidate["kind"] == "world" and entry.get("world_profile_fields_present"):
+            from .story_world_profile_sync import apply_markdown_world_profile
+
+            apply_world_profile = apply_markdown_world_profile
+        apply_organization_profile = None
+        if candidate["kind"] == "organization" and entry.get("organization_profile_fields_present"):
+            from .story_organization_profile_sync import apply_markdown_organization_profile
+
+            apply_organization_profile = apply_markdown_organization_profile
+        apply_faction_profile = None
+        if candidate["kind"] == "faction" and entry.get("faction_profile_fields_present"):
+            from .story_faction_profile_sync import apply_markdown_faction_profile
+
+            apply_faction_profile = apply_markdown_faction_profile
+        apply_place_profile = None
+        if candidate["kind"] in {"place", "location"} and entry.get("place_profile_fields_present"):
+            from .story_place_profile_sync import apply_markdown_place_profile
+
+            apply_place_profile = apply_markdown_place_profile
+        apply_term_profile = None
+        if candidate["kind"] == "term" and entry.get("term_profile_fields_present"):
+            from .story_term_profile_sync import apply_markdown_term_profile
+
+            apply_term_profile = apply_markdown_term_profile
+        apply_object_profile = None
+        if candidate["kind"] in {"object", "item"} and entry.get("object_profile_fields_present"):
+            from .story_object_profile_sync import apply_markdown_object_profile
+
+            apply_object_profile = apply_markdown_object_profile
         if assigned is _UNASSIGNED:
             existing, _matched_by_source = _find_entity_for_rule(
                 store.list_entities(status=None),
@@ -768,6 +857,20 @@ def process_entity(
                 story_world_rule_sync.apply_markdown_world_rule_owner(
                     store, created["id"], owner_world_id
                 )
+                if apply_world_rule_profile is not None:
+                    apply_world_rule_profile(store, created["id"], normalized_world_rule_profile)
+            elif apply_world_profile is not None:
+                apply_world_profile(store, created["id"], normalized_world_profile)
+            elif apply_organization_profile is not None:
+                apply_organization_profile(store, created["id"], normalized_organization_profile)
+            elif apply_faction_profile is not None:
+                apply_faction_profile(store, created["id"], normalized_faction_profile)
+            elif apply_place_profile is not None:
+                apply_place_profile(store, created["id"], normalized_place_profile)
+            elif apply_term_profile is not None:
+                apply_term_profile(store, created["id"], normalized_term_profile)
+            elif apply_object_profile is not None:
+                apply_object_profile(store, created["id"], normalized_object_profile)
             elif candidate["kind"] == "character" and entry.get("profile_fields_present"):
                 apply_markdown_character_profile(
                     store,
@@ -804,7 +907,34 @@ def process_entity(
             profile_changed = apply_markdown_character_profile(
                 store, existing["id"], parsed_profile
             )
-        if entity_changed or profile_changed:
+        world_rule_profile_changed = False
+        if apply_world_rule_profile is not None:
+            world_rule_profile_changed = apply_world_rule_profile(
+                store, existing["id"], normalized_world_rule_profile
+            )
+        world_profile_changed = False
+        if apply_world_profile is not None:
+            world_profile_changed = apply_world_profile(
+                store, existing["id"], normalized_world_profile
+            )
+        organization_profile_changed = False
+        if apply_organization_profile is not None:
+            organization_profile_changed = apply_organization_profile(
+                store, existing["id"], normalized_organization_profile
+            )
+        faction_profile_changed = False
+        if apply_faction_profile is not None:
+            faction_profile_changed = apply_faction_profile(store, existing["id"], normalized_faction_profile)
+        place_profile_changed = False
+        if apply_place_profile is not None:
+            place_profile_changed = apply_place_profile(store, existing["id"], normalized_place_profile)
+        term_profile_changed = False
+        if apply_term_profile is not None:
+            term_profile_changed = apply_term_profile(store, existing["id"], normalized_term_profile)
+        object_profile_changed = False
+        if apply_object_profile is not None:
+            object_profile_changed = apply_object_profile(store, existing["id"], normalized_object_profile)
+        if entity_changed or profile_changed or world_rule_profile_changed or world_profile_changed or organization_profile_changed or faction_profile_changed or place_profile_changed or term_profile_changed or object_profile_changed:
             mark_updated(module, "entities", result=result)
             return str(existing["id"]), "updated"
         result["documents"][module]["applied"] += 1
@@ -1073,10 +1203,37 @@ def _prepare_entity_entries(
                 name = str(entry.get("name") or "").strip()
                 if not name:
                     raise StoryStateError("entity name is required")
+                kind = _canonical_rule_entity_kind(entry.get("kind"))
+                if module == "world_profiles" and kind != "world":
+                    raise StoryStateError("world profile documents may only contain world entries")
                 candidate = {
                     "name": name,
-                    "kind": _canonical_rule_entity_kind(entry.get("kind")),
+                    "kind": kind,
                 }
+                if module == "world_profiles" and entry.get("world_profile_fields_present"):
+                    from .story_world_profile_rules import normalize_world_profile
+
+                    normalize_world_profile(entry.get("world_profile") or {})
+                if kind == "organization" and entry.get("organization_profile_fields_present"):
+                    from .story_organization_profile_rules import normalize_organization_profile
+
+                    normalize_organization_profile(entry.get("organization_profile") or {})
+                if kind == "faction" and entry.get("faction_profile_fields_present"):
+                    from .story_faction_profile_rules import normalize_faction_profile
+
+                    normalize_faction_profile(entry.get("faction_profile") or {})
+            if module == "world" and candidate.get("kind") in {"place", "location"} and entry.get("place_profile_fields_present"):
+                from .story_place_profile_rules import normalize_place_profile
+
+                normalize_place_profile(entry.get("place_profile") or {})
+            if module == "world" and candidate.get("kind") == "term" and entry.get("term_profile_fields_present"):
+                from .story_term_profile_rules import normalize_term_profile
+
+                normalize_term_profile(entry.get("term_profile") or {})
+            if module == "world" and candidate.get("kind") in {"object", "item"} and entry.get("object_profile_fields_present"):
+                from .story_object_profile_rules import normalize_object_profile
+
+                normalize_object_profile(entry.get("object_profile") or {})
             prepared.entries.append(PreparedEntry(entry=entry, candidate=candidate))
         except StoryStateError as exc:
             prepared.errors.append(f"{entry.get('name') or entry.get('title') or '?'}: {exc}")
@@ -1394,7 +1551,7 @@ def _revive_claimed_tombstones(store: Any, view: Mapping[str, Any], *, result: d
 
     documents = view.get("documents") or {}
     claims: list[ReviveClaim] = []
-    for module in ("world", "entities"):
+    for module in ("world", "world_profiles", "entities"):
         document = documents.get(module) or {}
         if not document.get("exists") or not document.get("valid", True):
             continue
@@ -1474,13 +1631,13 @@ def sync_story_rule_documents(
     with _STORY_RULE_WRITE_LOCK:
         view = read_story_rule_documents(notes_root, store.project_id)
         result = _sync_result(store.project_id)
-        # 可恢复删除的另一半：**先**按本轮文档里的线索把 tombstone 复活，后面的分配才看得见
-        # 那条记录（否则 marker 指向的记录不在快照里，分配器只能报 needs_decision 并冻结模块）。
-        # 然后顺带清掉过期的 tombstone（有界、只在写路径、读路径一次都不做）。
+        # 先清掉已过期的 tombstone，再按本轮文档线索复活仍在保留期内的记录。
+        # 复活必须早于后续分配，否则 marker 指向的记录不在快照里，分配器只能报 needs_decision 并冻结模块。
+        # 清理有界且只发生在写路径，读路径一次都不做。
+        purge_expired_tombstones(store)
         _revive_claimed_tombstones(store, view, result=result)
         if result["revived"]:
             result["changed"] = True
-        purge_expired_tombstones(store)
         invalid_modules: set[str] = set()
 
         for module, document in view["documents"].items():
@@ -1516,7 +1673,7 @@ def sync_story_rule_documents(
         # 清场延后到它原来的位置执行（见 `_reconcile_stale_candidates_claimed` 的注释），
         # 这里登记本轮通过后置门的模块。
         cleared_for_cleanup: list[str] = []
-        for module in ("world", "entities"):
+        for module in ("world", "world_profiles", "entities"):
             document = view["documents"][module]
             # 注意**不**用 entry_count 做门槛：显式存在、但作者刚把最后一条删掉的规则 section
             # 仍然要跑这一趟 —— 清场正是为这一幕存在的（缺失文件/空正文/无规则 section 由
@@ -1651,7 +1808,7 @@ def sync_story_rule_documents(
         upstream_blocked = any(
             (result["documents"].get(name) or {}).get("sync_status") == "needs_author_decision"
             or _module_has_application_error(name, result=result)
-            for name in ("world", "entities")
+            for name in ("world", "world_profiles", "entities")
         )
         relations_document = view["documents"]["relations"]
         if "relations" not in invalid_modules and relations_document.get("exists"):
@@ -1910,7 +2067,7 @@ def sync_story_rule_documents(
         # 实体/世界的清场：仍在**原来的位置**执行（关系与故事线写完之后），但只对通过了模块
         # 执行门的模块放行 —— 冻结或写入出错的模块连清场都不许发生（§0.2）。判据是"本轮没有被
         # 认领"（`decision.stale`），动作是可恢复删除。
-        for module in ("world", "entities"):
+        for module in ("world", "world_profiles", "entities"):
             if module not in cleared_for_cleanup:
                 continue
             if _module_has_application_error(module, result=result):
@@ -2060,6 +2217,13 @@ def story_record_document_path(record_type: str, record: Mapping[str, Any]) -> s
 def _story_entity_document_block(
     record: Mapping[str, Any], *, owner_world_name: str | None = None,
     character_profile: Mapping[str, Any] | None = None,
+    world_rule_profile: Mapping[str, Any] | None = None,
+    world_profile: Mapping[str, Any] | None = None,
+    organization_profile: Mapping[str, Any] | None = None,
+    faction_profile: Mapping[str, Any] | None = None,
+    place_profile: Mapping[str, Any] | None = None,
+    term_profile: Mapping[str, Any] | None = None,
+    object_profile: Mapping[str, Any] | None = None,
 ) -> tuple[str, str, str, str]:
     """Build the canonical marker block for an entity from the current record."""
 
@@ -2090,7 +2254,36 @@ def _story_entity_document_block(
             profile_lines = format_character_profile_lines(character_profile or {})
             if profile_lines:
                 block = f"{block}\n" + "\n".join(profile_lines)
+        elif entity_kind == "organization":
+            profile_lines = format_organization_profile_lines(organization_profile or {})
+            if profile_lines:
+                block = f"{block}\n" + "\n".join(profile_lines)
+        elif entity_kind == "faction":
+            profile_lines = format_faction_profile_lines(faction_profile or {})
+            if profile_lines:
+                block = f"{block}\n" + "\n".join(profile_lines)
         return module, "人物", marker, block
+    if module == "world_profiles":
+        aliases = "、".join(
+            _single_line_rule_value(alias)
+            for alias in (record.get("aliases") or [])
+            if _single_line_rule_value(alias)
+        )
+        block = _story_rule_block(
+            marker,
+            name,
+            (
+                ("类型", entity_kind),
+                ("别名", aliases),
+                ("简介", summary),
+                ("状态", record.get("status")),
+            ),
+            status_allowed=ENTITY_STATUSES,
+        )
+        profile_lines = format_world_profile_lines(world_profile or {})
+        if profile_lines:
+            block = f"{block}\n" + "\n".join(profile_lines)
+        return module, "世界", marker, block
     if module == "threads":
         block = _story_rule_block(
             marker,
@@ -2107,7 +2300,10 @@ def _story_entity_document_block(
             status_allowed=RELATION_STATUSES,
         )
         return module, "关系", marker, block
-    display_kind = _rule_display_entity_kind(entity_kind)
+    # Legacy aliases keep their stored kind when their linked Markdown block
+    # is rewritten; "地点" is the canonical label for place, while "位置"
+    # round-trips to the historical location kind.
+    display_kind = "位置" if entity_kind == "location" else _rule_display_entity_kind(entity_kind)
     world_value = summary or f"类型：{display_kind}"
     if summary:
         world_value = f"{summary}（类型：{display_kind}）"
@@ -2116,6 +2312,14 @@ def _story_entity_document_block(
         owner_field = format_owner_world_field(owner_world_name)
         if owner_field:
             lines.append(owner_field)
+        profile_lines = format_world_rule_profile_lines(world_rule_profile or {})
+        lines.extend(profile_lines)
+    elif entity_kind in {"place", "location"}:
+        lines.extend(format_place_profile_lines(place_profile or {}))
+    elif entity_kind == "term":
+        lines.extend(format_term_profile_lines(term_profile or {}))
+    elif entity_kind in {"object", "item"}:
+        lines.extend(format_object_profile_lines(object_profile or {}))
     block = "\n".join(lines)
     return module, "规则", marker, block
 
@@ -2158,7 +2362,14 @@ def _story_relationship_document_block(
     return marker, block
 
 
-def _replace_story_entity_block(content: str, module: str, marker: str, block: str) -> str:
+def _replace_story_entity_block(
+    content: str,
+    module: str,
+    marker: str,
+    block: str,
+    *,
+    is_owned_field: Callable[[str], bool] | None = None,
+) -> str:
     """Replace exactly one generated entity block while retaining document surroundings."""
 
     marker_lines = _top_level_story_marker_indices(content)
@@ -2175,17 +2386,89 @@ def _replace_story_entity_block(content: str, module: str, marker: str, block: s
     if module == "world":
         while end < len(lines) and not lines[end].strip():
             end += 1
+        parent_index = end
         if end < len(lines) and lines[end].strip().startswith(("-", "*")):
             end += 1
             while end < len(lines):
-                nested = lines[end].strip()
-                if not nested.startswith(("-", "*")):
+                candidate = lines[end].rstrip("\r\n")
+                stripped = candidate.strip()
+                if not stripped:
+                    end += 1
+                    continue
+                if _story_marker(candidate) or HEADING_RE.match(candidate):
                     break
-                field_text = nested[1:].strip()
-                field_match = RULE_FIELD_RE.match(field_text)
-                if not field_match or field_match.group("key").strip() != "所属世界":
+                field_match = RULE_FIELD_RE.match(stripped)
+                field_name = field_match.group("key").strip() if field_match else ""
+                recognized_child = (
+                    is_owner_world_field(field_name)
+                    or is_world_rule_profile_field(field_name)
+                    or (is_owned_field is not None and is_owned_field(field_name))
+                )
+                indent = len(candidate) - len(candidate.lstrip())
+                if indent == 0 and stripped.startswith(("-", "*")) and not recognized_child:
                     break
                 end += 1
+            # Replace every recognized owner/profile field in this entry, even
+            # when author-authored nested bullets or blank lines separate them.
+            # Preserve other child content verbatim after the generated fields.
+            preserved_children = []
+            for candidate in lines[parent_index + 1:end]:
+                nested = candidate.strip()
+                field_match = RULE_FIELD_RE.match(nested)
+                field_name = field_match.group("key").strip() if field_match else ""
+                recognized_child = (
+                    is_owner_world_field(field_name)
+                    or is_world_rule_profile_field(field_name)
+                    or (is_owned_field is not None and is_owned_field(field_name))
+                )
+                if not recognized_child:
+                    preserved_children.append(candidate)
+            newline = "\r\n" if "\r\n" in content else "\n"
+            replacement = block.replace("\n", newline).rstrip("\r\n") + newline
+            replacement += "".join(preserved_children)
+            return "".join(lines[:start]) + replacement + "".join(lines[end:])
+    elif module == "world_profiles" or (module == "entities" and is_owned_field):
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        heading = HEADING_RE.match(lines[end].rstrip("\r\n")) if end < len(lines) else None
+        if not heading or len(heading.group("marks")) != 3:
+            raise StoryRevisionError(
+                "story_document_source_conflict",
+                "the linked world profile heading is invalid",
+                status=409,
+            )
+        heading_level = len(heading.group("marks"))
+        end += 1
+        child_start = end
+        while end < len(lines):
+            candidate = lines[end].rstrip("\r\n")
+            next_heading = HEADING_RE.match(candidate)
+            if _story_marker(candidate) or (next_heading and len(next_heading.group("marks")) <= heading_level):
+                break
+            end += 1
+
+        generic_fields = {
+            "类型", "kind", "别名", "aliases", "简介", "摘要", "描述", "summary", "description",
+            "状态", "status",
+        }
+        normalized_generic_fields = {_normalized_rule_key(field) for field in generic_fields}
+        preserved_children = []
+        for candidate in lines[child_start:end]:
+            field_match = RULE_FIELD_RE.match(candidate.strip())
+            field_name = field_match.group("key").strip() if field_match else ""
+            normalized_field = _normalized_rule_key(field_name)
+            if normalized_field in normalized_generic_fields:
+                continue
+            if (
+                (module == "world_profiles" and is_world_profile_field(field_name))
+                or (is_owned_field is not None and is_owned_field(field_name))
+            ):
+                continue
+            preserved_children.append(candidate)
+        newline = "\r\n" if "\r\n" in content else "\n"
+        replacement = block.replace("\n", newline).rstrip("\r\n") + newline
+        replacement += "".join(preserved_children)
+        return "".join(lines[:start]) + replacement + "".join(lines[end:])
     else:
         while end < len(lines) and not lines[end].strip():
             end += 1
@@ -2253,13 +2536,42 @@ def sync_story_record(
     if kind == "entity":
         owner_world_name = None
         character_profile = None
+        world_rule_profile = None
+        world_profile = None
+        organization_profile = None
+        faction_profile = None
+        place_profile = None
+        term_profile = None
+        object_profile = None
         if str(record.get("kind") or "").strip() == "world_rule":
             owner = store.get_world_rule_owner(record_id)
             owner_world_name = (owner.get("owner_world") or {}).get("name")
+            world_rule_profile = store.get_world_rule_profile(record_id).get("profile") or {}
         elif str(record.get("kind") or "").strip() == "character":
             character_profile = store.get_character_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() == "world":
+            world_profile = store.get_world_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() == "organization":
+            organization_profile = store.get_organization_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() == "faction":
+            faction_profile = store.get_faction_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() in {"place", "location"}:
+            place_profile = store.get_place_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() == "term":
+            term_profile = store.get_term_profile(record_id).get("profile") or {}
+        elif str(record.get("kind") or "").strip() in {"object", "item"}:
+            object_profile = store.get_object_profile(record_id).get("profile") or {}
         module, section_title, marker, block = _story_entity_document_block(
-            record, owner_world_name=owner_world_name, character_profile=character_profile
+            record,
+            owner_world_name=owner_world_name,
+            character_profile=character_profile,
+            world_rule_profile=world_rule_profile,
+            world_profile=world_profile,
+            organization_profile=organization_profile,
+            faction_profile=faction_profile,
+            place_profile=place_profile,
+            term_profile=term_profile,
+            object_profile=object_profile,
         )
         return _append_story_rule_block(
             notes_root, module, section_title, marker, block, store=store, before_finalize=before_finalize
@@ -2374,13 +2686,42 @@ def update_story_entity_record(
     updated_record = {**current, **changes}
     owner_world_name = None
     character_profile = None
+    world_rule_profile = None
+    world_profile = None
+    organization_profile = None
+    faction_profile = None
+    place_profile = None
+    term_profile = None
+    object_profile = None
     if str(updated_record.get("kind") or "").strip() == "world_rule":
         owner = store.get_world_rule_owner(entity_id)
         owner_world_name = (owner.get("owner_world") or {}).get("name")
+        world_rule_profile = store.get_world_rule_profile(entity_id).get("profile") or {}
     elif str(updated_record.get("kind") or "").strip() == "character":
         character_profile = store.get_character_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() == "world":
+        world_profile = store.get_world_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() == "organization":
+        organization_profile = store.get_organization_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() == "faction":
+        faction_profile = store.get_faction_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() in {"place", "location"}:
+        place_profile = store.get_place_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() == "term":
+        term_profile = store.get_term_profile(entity_id).get("profile") or {}
+    elif str(updated_record.get("kind") or "").strip() in {"object", "item"}:
+        object_profile = store.get_object_profile(entity_id).get("profile") or {}
     module, _section_title, marker, block = _story_entity_document_block(
-        updated_record, owner_world_name=owner_world_name, character_profile=character_profile
+        updated_record,
+        owner_world_name=owner_world_name,
+        character_profile=character_profile,
+        world_rule_profile=world_rule_profile,
+        world_profile=world_profile,
+        organization_profile=organization_profile,
+        faction_profile=faction_profile,
+        place_profile=place_profile,
+        term_profile=term_profile,
+        object_profile=object_profile,
     )
     if module != source_module:
         raise StoryRevisionError(
@@ -2399,7 +2740,20 @@ def update_story_entity_record(
         content = target.read_text(encoding="utf-8")
     except OSError as exc:
         raise StoryStateError("failed to read story rule document") from exc
-    new_content = _replace_story_entity_block(content, module, marker, block)
+    new_content = _replace_story_entity_block(
+        content,
+        module,
+        marker,
+        block,
+        is_owned_field=(
+            is_organization_profile_field if updated_record.get("kind") == "organization"
+            else is_faction_profile_field if updated_record.get("kind") == "faction"
+            else is_place_profile_field if updated_record.get("kind") in {"place", "location"}
+            else is_term_profile_field if updated_record.get("kind") == "term"
+            else is_object_profile_field if updated_record.get("kind") in {"object", "item"}
+            else None
+        ),
+    )
 
     if new_content == content:
         updated = store.update_entity(

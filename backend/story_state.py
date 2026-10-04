@@ -49,6 +49,13 @@ from . import story_relation_type_repository
 from . import story_relation_type_rules
 from . import story_world_rule_ownership
 from . import story_entity_profile_repository
+from . import story_world_rule_profile_repository
+from . import story_world_profile_repository
+from . import story_organization_profile_repository
+from . import story_faction_profile_repository
+from . import story_place_profile_repository
+from . import story_term_profile_repository
+from . import story_object_profile_repository
 from . import story_position_repository
 from . import story_thread_node_repository
 from . import story_cognition_repository
@@ -2080,6 +2087,17 @@ class StoryStateStore:
     def get_world_rule_owner(self, rule_id: str) -> dict[str, Any]:
         return story_world_rule_ownership.get_world_rule_owner(self, rule_id)
 
+    def list_world_rules_for_world(
+        self,
+        world_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return story_world_rule_ownership.list_world_rules_for_world(
+            self, world_id, limit=limit, offset=offset
+        )
+
     def get_character_profile(self, entity_id: str) -> dict[str, Any]:
         return story_entity_profile_repository.get_character_profile(self, entity_id)
 
@@ -2095,6 +2113,113 @@ class StoryStateStore:
             entity_id,
             profile,
             expected_revision_id=expected_revision_id,
+        )
+
+    def get_world_rule_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_world_rule_profile_repository.get_world_rule_profile(self, entity_id)
+
+    def update_world_rule_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_world_rule_profile_repository.update_world_rule_profile(
+            self,
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+
+    def get_world_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_world_profile_repository.get_world_profile(self, entity_id)
+
+    def update_world_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_world_profile_repository.update_world_profile(
+            self,
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+
+    def get_organization_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_organization_profile_repository.get_organization_profile(self, entity_id)
+
+    def update_organization_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_organization_profile_repository.update_organization_profile(
+            self,
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+
+    def get_faction_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_faction_profile_repository.get_faction_profile(self, entity_id)
+
+    def update_faction_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_faction_profile_repository.update_faction_profile(
+            self, entity_id, profile, expected_revision_id=expected_revision_id
+        )
+
+    def get_place_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_place_profile_repository.get_place_profile(self, entity_id)
+
+    def update_place_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_place_profile_repository.update_place_profile(
+            self, entity_id, profile, expected_revision_id=expected_revision_id
+        )
+
+    def get_term_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_term_profile_repository.get_term_profile(self, entity_id)
+
+    def update_term_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_term_profile_repository.update_term_profile(
+            self, entity_id, profile, expected_revision_id=expected_revision_id
+        )
+
+    def get_object_profile(self, entity_id: str) -> dict[str, Any]:
+        return story_object_profile_repository.get_object_profile(self, entity_id)
+
+    def update_object_profile(
+        self,
+        entity_id: str,
+        profile: Mapping[str, Any],
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_object_profile_repository.update_object_profile(
+            self, entity_id, profile, expected_revision_id=expected_revision_id
         )
 
     def set_world_rule_owner(

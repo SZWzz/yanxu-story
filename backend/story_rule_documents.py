@@ -12,8 +12,22 @@ from uuid import uuid4
 
 from .document_service import DocumentService
 from .story_documents import content_fingerprint
-from .story_world_rule_markdown import is_owner_world_field, parse_owner_world_field
+from .story_world_rule_markdown import (
+    is_owner_world_field,
+    is_world_rule_profile_field,
+    parse_owner_world_field,
+    parse_world_rule_profile,
+)
 from .story_profile_markdown import has_character_profile_fields, parse_character_profile
+from .story_world_profile_markdown import has_world_profile_fields, parse_world_profile
+from .story_organization_profile_markdown import (
+    has_organization_profile_fields,
+    parse_organization_profile,
+)
+from .story_faction_profile_markdown import has_faction_profile_fields, parse_faction_profile
+from .story_place_profile_markdown import is_place_profile_field, parse_place_profile
+from .story_term_profile_markdown import is_term_profile_field, parse_term_profile
+from .story_object_profile_markdown import is_object_profile_field, parse_object_profile
 from .story_state import (
     ENTITY_KINDS,
     ENTITY_STATUSES,
@@ -55,6 +69,11 @@ STORY_ENTRY_DEFINITIONS: dict[str, dict[str, Any]] = {
         "title": "世界设定",
         "tags": ["世界设定"],
     },
+    "world_profiles": {
+        "path": "世界资料.md",
+        "title": "世界资料",
+        "tags": ["世界资料"],
+    },
     "entities": {
         "path": "人物.md",
         "title": "人物设定",
@@ -80,7 +99,7 @@ _ENTITY_RULE_MODULES = {
     "character": "entities",
     "organization": "entities",
     "faction": "entities",
-    "world": "world",
+    "world": "world_profiles",
     "world_rule": "world",
     "place": "world",
     "location": "world",
@@ -97,6 +116,7 @@ _ENTITY_RULE_MODULES = {
 
 _STORY_RULE_SECTIONS = {
     "world": {"规则", "世界规则", "约束", "rules", "world rules"},
+    "world_profiles": {"世界", "世界设定", "worlds", "world profiles"},
     "entities": {"人物", "角色", "人物设定", "entities", "characters"},
     "relations": {"关系", "关系设定", "relations", "relationships"},
     "threads": {"故事线", "线程", "剧情线", "threads", "story threads"},
@@ -124,6 +144,11 @@ def _story_entry_template(definition: Mapping[str, Any]) -> str:
         return common + (
             "## 规则\n\n"
             "<!-- 示例格式（不会被读取）：- 时代：蒸汽与潮汐共存。请在本行之后添加真实规则。 -->\n"
+        )
+    if key == "世界资料":
+        return common + (
+            "## 世界\n\n"
+            "<!-- 示例格式（不会被读取）：### 示例世界；- 类型：世界；- 简介：仙门与王朝并立。 -->\n"
         )
     if key == "人物":
         return common + (
@@ -471,11 +496,11 @@ def _rule_source(project_id: str, path: str, module: str) -> dict[str, str]:
     return {"project_id": project_id, "document_path": path, "document_module": module, "source": "document"}
 
 
-def _parse_world_rules(content: str) -> list[dict[str, str]]:
+def _parse_world_rules(content: str) -> list[dict[str, Any]]:
     _section, lines, line_offsets = _section_lines_with_offset(
         content, {"规则", "世界规则", "约束", "rules", "world rules"}
     )
-    rules: list[dict[str, str]] = []
+    rules: list[dict[str, Any]] = []
     pending_marker: dict[str, str] | None = None
     pending_marker_line: int | None = None
     for raw_index, raw_line in enumerate(lines):
@@ -485,6 +510,7 @@ def _parse_world_rules(content: str) -> list[dict[str, str]]:
             pending_marker = marker
             pending_marker_line = line_index
             continue
+        indent = len(raw_line) - len(raw_line.lstrip())
         line = raw_line.strip()
         if not line.startswith(("-", "*")):
             continue
@@ -502,6 +528,42 @@ def _parse_world_rules(content: str) -> list[dict[str, str]]:
             if not rules:
                 raise StoryStateError("所属世界字段必须跟在一条世界规则后")
             rules[-1]["owner_world_name"] = parse_owner_world_field(rule.get("value")) or ""
+            continue
+        if is_world_rule_profile_field(rule.get("name")):
+            if not rules:
+                raise StoryStateError("规则设定字段必须跟在一条世界规则后")
+            rules[-1]["profile_fields_present"] = True
+            profile = parse_world_rule_profile({rule["name"]: rule["value"]})
+            if profile:
+                rules[-1].setdefault("profile", {}).update(profile)
+            continue
+        if is_place_profile_field(rule.get("name")):
+            if not rules or _world_rule_entity(rules[-1]).get("kind") not in {"place", "location"}:
+                raise StoryStateError("地点档案字段必须跟在地点资料后")
+            rules[-1]["place_profile_fields_present"] = True
+            profile = parse_place_profile({rule["name"]: rule["value"]})
+            if profile:
+                rules[-1].setdefault("place_profile", {}).update(profile)
+            continue
+        if is_term_profile_field(rule.get("name")):
+            if not rules or _world_rule_entity(rules[-1]).get("kind") != "term":
+                raise StoryStateError("术语档案字段必须跟在术语资料后")
+            rules[-1]["term_profile_fields_present"] = True
+            profile = parse_term_profile({rule["name"]: rule["value"]})
+            if profile:
+                rules[-1].setdefault("term_profile", {}).update(profile)
+            continue
+        if is_object_profile_field(rule.get("name")):
+            if not rules or _world_rule_entity(rules[-1]).get("kind") not in {"object", "item"}:
+                raise StoryStateError("物件档案字段必须跟在物件资料后")
+            rules[-1]["object_profile_fields_present"] = True
+            profile = parse_object_profile({rule["name"]: rule["value"]})
+            if profile:
+                rules[-1].setdefault("object_profile", {}).update(profile)
+            continue
+        if indent:
+            # Nested child bullets belong to their parent entry. Unknown child
+            # labels are retained in Markdown but are not imported as rules.
             continue
         if pending_marker:
             rule["marker"] = pending_marker
@@ -527,10 +589,37 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
                 "id": public_id,
                 "source_entry_key": source_key,
             })
+            if _world_rule_entity(rule).get("kind") in {"place", "location"}:
+                rules[-1]["place_profile"] = parse_place_profile(
+                    rule.get("place_profile") or {}
+                )
+                rules[-1]["place_profile_fields_present"] = bool(
+                    rule.get("place_profile_fields_present")
+                )
+            if _world_rule_entity(rule).get("kind") == "term":
+                rules[-1]["term_profile"] = parse_term_profile(
+                    rule.get("term_profile") or {}
+                )
+                rules[-1]["term_profile_fields_present"] = bool(
+                    rule.get("term_profile_fields_present")
+                )
+            if _world_rule_entity(rule).get("kind") in {"object", "item"}:
+                rules[-1]["object_profile"] = parse_object_profile(
+                    rule.get("object_profile") or {}
+                )
+                rules[-1]["object_profile_fields_present"] = bool(
+                    rule.get("object_profile_fields_present")
+                )
         return {"rules": rules, "entries": rules, "entry_count": len(rules)}
 
-    if module == "entities":
-        _section, blocks = _named_rule_blocks(content, {"人物", "角色", "人物设定", "entities", "characters"})
+    if module in {"entities", "world_profiles"}:
+        section_names = (
+            {"人物", "角色", "人物设定", "entities", "characters"}
+            if module == "entities"
+            else {"世界", "世界设定", "worlds", "world profiles"}
+        )
+        default_kind = "character" if module == "entities" else "world"
+        _section, blocks = _named_rule_blocks(content, section_names)
         entries = []
         identities: dict[str, int] = {}
         for index, block in enumerate(blocks):
@@ -548,13 +637,23 @@ def _parse_rule_document_content(content: str, project_id: str, module: str, pat
                 "marker_line": block.get("marker_line"),
                 "heading_level": block.get("heading_level"),
                 "name": name,
-                "kind": _first_field(fields, "类型", "kind") or "character",
+                "kind": _first_field(fields, "类型", "kind") or default_kind,
                 "aliases": _split_rule_values(_first_field(fields, "别名", "aliases")),
                 "summary": _first_field(fields, "简介", "摘要", "描述", "summary", "description"),
-                "profile": parse_character_profile(fields),
-                "profile_fields_present": has_character_profile_fields(fields),
                 "status": _first_field(fields, "状态", "status") or "active",
             })
+            if module == "entities":
+                entries[-1]["profile"] = parse_character_profile(fields)
+                entries[-1]["profile_fields_present"] = has_character_profile_fields(fields)
+                if str(entries[-1]["kind"] or "").strip().casefold() in {"organization", "组织"}:
+                    entries[-1]["organization_profile"] = parse_organization_profile(fields)
+                    entries[-1]["organization_profile_fields_present"] = has_organization_profile_fields(fields)
+                if str(entries[-1]["kind"] or "").strip().casefold() in {"faction", "势力"}:
+                    entries[-1]["faction_profile"] = parse_faction_profile(fields)
+                    entries[-1]["faction_profile_fields_present"] = has_faction_profile_fields(fields)
+            else:
+                entries[-1]["world_profile"] = parse_world_profile(fields)
+                entries[-1]["world_profile_fields_present"] = has_world_profile_fields(fields)
         return {"entries": entries, "entry_count": len(entries)}
 
     relation_section, relation_blocks = _named_rule_blocks(

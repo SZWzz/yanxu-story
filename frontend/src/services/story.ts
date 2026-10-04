@@ -99,6 +99,27 @@ export type StoryCharacterProfileWriteResult =
   | Failure
   | UnknownOutcome;
 
+export type WorldRuleProfileField = 'scope' | 'conditions' | 'effect' | 'limits_exceptions';
+export type StoryWorldRuleProfileData = Partial<Record<WorldRuleProfileField, string>>;
+export interface StoryWorldRuleProfile {
+  entity_id: string;
+  profile: StoryWorldRuleProfileData;
+  revision_id: string;
+  document_sync?: StoryDocumentSync;
+}
+export type StoryWorldRuleProfileResult =
+  | { kind: 'ok'; profile: StoryWorldRuleProfile }
+  | NotFound
+  | Unauthorized
+  | Failure;
+export type StoryWorldRuleProfileWriteResult =
+  | { kind: 'ok'; profile: StoryWorldRuleProfile }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
 export interface StoryRelationTypeOption {
   id: string;
   label: string;
@@ -715,9 +736,13 @@ export interface StoryDocumentSync {
   chapterRevisionId: string | null;
 }
 
+export type EntityCreationMode = 'entity' | 'specialized' | 'legacy_alias' | 'legacy';
+
 export interface EntityTypeOption {
   id: string;
   label: string;
+  creation_mode: EntityCreationMode;
+  canonical_kind: string | null;
 }
 
 export type EntityTypesResult = { kind: 'ok'; types: EntityTypeOption[] } | Unauthorized | Failure;
@@ -861,6 +886,13 @@ function detailOf(payload: unknown): string {
   if (typeof detail === 'string') return detail;
   const typed = (detail ?? {}) as { message?: unknown };
   return typeof typed.message === 'string' ? typed.message : 'http error';
+}
+
+function refusalCodeOf(payload: unknown): string | undefined {
+  const detail = (payload as { detail?: unknown } | null)?.detail;
+  if (!detail || typeof detail !== 'object') return undefined;
+  const code = (detail as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 function refused(result: { response: Response; payload: unknown }, allowed: number[]): Refused | null {
@@ -1722,6 +1754,61 @@ export async function patchCharacterProfile(
   if (refusal) return refusal;
   if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const saved = characterProfileFromPayload(result.payload);
+  return saved ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
+function worldRuleProfileFromPayload(payload: unknown): StoryWorldRuleProfile | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const profile = payload as Partial<StoryWorldRuleProfile>;
+  if (
+    typeof profile.entity_id !== 'string' ||
+    typeof profile.revision_id !== 'string' ||
+    !profile.profile || typeof profile.profile !== 'object' || Array.isArray(profile.profile)
+  ) return null;
+  const keys: WorldRuleProfileField[] = ['scope', 'conditions', 'effect', 'limits_exceptions'];
+  for (const key of Object.keys(profile.profile)) {
+    if (!keys.includes(key as WorldRuleProfileField) || typeof profile.profile[key as WorldRuleProfileField] !== 'string') return null;
+  }
+  return profile as StoryWorldRuleProfile;
+}
+
+export async function fetchWorldRuleProfile(
+  projectId: string,
+  entityId: string,
+): Promise<StoryWorldRuleProfileResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/world-rule-profile?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const profile = worldRuleProfileFromPayload(result.payload);
+  return profile ? { kind: 'ok', profile } : { kind: 'failed', detail: '世界规则设定响应格式无效' };
+}
+
+export async function patchWorldRuleProfile(
+  projectId: string,
+  entityId: string,
+  profile: StoryWorldRuleProfileData,
+  expectedRevisionId: string,
+): Promise<StoryWorldRuleProfileWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/world-rule-profile?${query(projectId, {})}`,
+    { profile, expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) {
+    const code = refusalCodeOf(result.payload);
+    return code ? { ...refusal, code } : refusal;
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const saved = worldRuleProfileFromPayload(result.payload);
   return saved ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
 }
 
