@@ -8,7 +8,7 @@
 
 **Tech Stack:** 现有 React/TypeScript/Zustand/CodeMirror、Vitest/Testing Library/Playwright；复用现有 FastAPI 章节和文稿 API。
 
-**状态：** 作者要求编制的 Luna 交接计划，全部实现与验收待执行。源码/浏览器发现见[工作流审查](../../implementation/2026-10-04-frontend-workflow-audit.md)和[入口审查](../../implementation/2026-10-04-frontend-entry-audit.md)；这些证据不代表缺陷已修复。
+**状态：暂时搁置。** 作者正在考虑把“蓝图”作为新入口放在“交付”上方；该入口可能改变章节准备、导航和交付前的工作路径。暂停 F01–F09 的排程与实施，待作者明确蓝图入口职责及与交付的关系后，先修订本计划和跨计划依赖，再恢复执行。所有实现与验收仍待执行。源码/浏览器发现见[工作流审查](../../implementation/2026-10-04-frontend-workflow-audit.md)和[入口审查](../../implementation/2026-10-04-frontend-entry-audit.md)；这些证据不代表缺陷已修复。
 
 ## Global Constraints
 
@@ -25,6 +25,8 @@
 ## 0. 基线、依赖与执行顺序
 
 开工先读 `AGENTS.md`、`RTK.md`、`PRODUCT.md`、开发档案最新条目、计划索引。编制时 HEAD=`f0f5890`，共享树有未提交资料模块改动；重新核实，不把这里当干净 checkout。
+
+**暂停说明：** F01–F09 目前全部暂缓，不按下表启动。原因是作者正在评估在“交付”上方新增“蓝图”入口；继续实施导航、章节准备及创作入口前，应先把新入口放入产品流程并重排相关任务。此前已完成的其他方案/功能不受此状态声明影响。
 
 - DEV-20261004-035/036 的资料档案和兼容管理入口已有专项验收，本计划不重复开发。
 - DEV-20261003-025 的身份同步 Plan B Task 4/5 已实现；F02 **承接原 Task 6/7** 的 receipt-first reconcile、暂停恢复及浏览器 promotion，不另建保存 executor。
@@ -259,4 +261,4 @@ npm --prefix frontend run test:browser -- frontend-workflow-entry.spec.ts chapte
 
 ## 给 Luna 的执行提示词
 
-> 请先核实最新代码与 DEVELOPMENT，再执行F01–F06，每个任务先复现RED再修复GREEN。F02接续现有身份同步Plan B Task6/7，不另建保存链路。按依赖表完成融合I01后做F07，融合I02–I05后做F08，最后F09与I06共同验收。保留其他WIP，不重做已完成资料类型/兼容入口；不把历史61个测试通过当本计划验收。实际结果只写开发档案；未授权不调用真实Provider、不写live vault、不推送。
+> 当前本计划按 DEV-20261004-038 暂时搁置，请勿执行 F01–F09。作者明确“蓝图”入口与“交付”的关系后，先修订本计划和依赖表再恢复实施。恢复后逐任务 RED/GREEN；F02 接续现有身份同步 Plan B Task6/7，不另建保存链路。保留其他 WIP，不重做已完成资料类型/兼容入口；实际结果只写开发档案。未授权不调用真实 Provider、不写 live vault、不推送。
