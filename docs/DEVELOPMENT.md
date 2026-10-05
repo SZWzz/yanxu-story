@@ -7,6 +7,56 @@
 
 SQLite + sqlite-vec 当前状态（2026-10-05）：向量检索选型研究、隔离合成实验、收益报告与 SV00–SV09 详细计划已登记；SV00–SV09 全部待实施，未改生产检索路径、数据库结构或项目依赖。研究与实验边界见 DEV-20261004-040/041，执行计划见 DEV-20261004-045。
 
+Agent 输入区改造当前状态（2026-10-05）：作者启动 [Agent 对话与输入区交互重整方案](superpowers/plans/2026-10-05-agent-composer-experience-plan.md) 的实施目标。阶段 A–F 已完成；生产构建和 136 项浏览器门通过，Composer/Agent 聚焦回归通过。只读复审提出的目标绑定、压缩恢复与幂等、删除计数、POSIX 路径判定问题已修复并有聚焦回归。全量 Vitest 与 Python 守卫仍有项目级或 Windows 环境失败，证据和边界见 DEV-20261005-005。工作留在 `codex/agent-composer`，未提交或推送；原工作区的 SQLite 向量检索改动未触碰。
+
+### DEV-20261005-005 — Agent Composer 阶段 E–F、复审修正与整体验收
+
+日期 / 实施者：2026-10-05 / Codex。依据：作者明确要求开启目标模式并实施完整 Agent 对话与输入区方案，产品约束见计划正文。
+
+改动范围与原因：阶段 E 完成每请求思考强度传递与 Provider 能力校验、仅返回安全 descriptor 的项目 Skill 目录和服务端 fingerprint 复核、作者确认的上下文压缩预览/检查点、schema v10 增量迁移及 Agent 压缩表备份登记。压缩检查点只改变后续模型读取路径；完整原始会话历史、时间线和恢复来源继续保留。阶段 F 更新过时浏览器交互定位器以匹配 `/` 命令与 `+` 文档导入，并修复窄屏弹窗以视口全宽计算导致的溢出：390px 视口中旧弹窗右沿达到 421px，现改为跟随输入区宽度、最大 28rem。回合事件 golden 同步普通回答不再产生 `artifact_staged` 的既定语义。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → typecheck 与生产构建通过，Vite 转换 1869 个模块；存在既有大 chunk 提示。设置 `STORYIDE_PYTHON=<REPO>\\.venv\\Scripts\\python.exe` 后，`npm --prefix frontend run test:browser -- --reporter=line` → **136 passed / 0 failed**（Chromium、Windows、Playwright 自建临时 vault，约 5 分钟）。追加恢复/路径修正后，`npm --prefix frontend test -- --run src/components/ui/ComposerAutocomplete.test.tsx src/components/ui/PromptBar.test.tsx src/features/agent/Composer.test.tsx` → **54 passed**；`npm --prefix frontend run build` 再次通过 typecheck 与生产构建（1869 个模块）。较早的前端复审聚焦套件 → **125 passed**，Composer 文件独立 → **37 passed**。最后一次完整 Vitest（在追加恢复/路径修正前）`NODE_OPTIONS=--no-experimental-webstorage npm --prefix frontend test -- --reporter=dot` → **1206 passed / 4 failed（1210 total）**：未改动的 `src/design/token-guard.test.ts` 有两条设计 token 失败；全量并行运行中 Composer 的一条 `@` 搜索测试超时，但该文件独立 37/37 及前述聚焦套件通过；另有两条未改动 `StoryPanel.test.tsx` 异步加载断言失败。Agent 后端复审回归 `tests/test_agent_context_compression.py tests/test_agent_workflows.py` → **33 passed**，`tests/test_agent_contracts.py tests/test_http_agent_router.py` → **28 passed**；项目删除计数新增用例 → **1 passed**，删除门文件整体 **9 passed / 4 failed**（4 条失败均为 Windows `WinError 1314` symlink 权限，未到产品断言）。此前 Agent/schema 聚焦回归 `tests/test_agent_context_compression.py tests/test_agent_tasks.py tests/test_agent_artifacts.py tests/test_agent_event_recovery.py tests/test_agent_p08_checkpoint.py` → **102 passed**；`tests/test_backend_bootstrap.py` → **24 passed**；早前工作流/上下文/API/契约/Skill 聚焦套件 **90 passed**，stub Provider 套件 **87 passed**。回合事件守卫 `tests/test_run_turn_phases.py::test_run_turn_phases_keep_the_same_event_sequence_and_terminal` → **1 passed**。
+
+全量 `PYTHONPATH=tests <REPO>\\.venv\\Scripts\\python.exe -m pytest -q -p vaultguard` 在本轮复审修正前完成：**25 failed / 2833 passed / 13 skipped**（505 秒）；vaultguard 明确 `clean`，未有测试触碰 worktree 的 `data/.storyide`。修正后的相关 Python 用例已聚焦复验，但没有重跑完整 Python 守卫。全量失败类别为 Windows 环境缺少 `printf` / `cat` / `sleep`（4 项）、symlink 用例无 `SeCreateSymbolicLink` 权限（10 项）、Windows `icacls` 无法为 P10 单元测试收紧临时 key 文件 ACL（1 项；真实 Provider canary 未执行）、以及既有故事面快照/约束差异（故事资料槽位 4→5、story-record 路由数 72→97、Docker clean-checkout 文件清单、三项 story knowledge、两项 story backup inventory、一项 story rule sync projection）。两项 story backup inventory 指向既有 `project_relation_types`、`story_*_profiles` 等表未登记；Agent 压缩表已经登记，Agent 的 checkpoint 备份/删除守卫通过。
+
+未做 / 风险 / 阻塞：未运行 author-gated 真实 Provider canary，未触碰 live vault；浏览器门使用临时 vault。没有修复无关的设计 token、故事资料/路由快照、旧规则同步、Docker 清单或 Windows symlink/ACL 环境失败。服务 `127.0.0.1:8765` 属于原主工作区，本轮未重启或覆盖。所有实现保留在 `<WINDOWS_PATH>` 的 `codex/agent-composer` worktree，未暂存、提交或推送；主工作区 SQLite/sqlite-vec WIP 未触碰。
+
+退出条件逐项结论：普通回答、折叠执行记录、仅在实际有草稿时展示的待审阅产物，Codex 风格 `/`、`@`、独立目标模式、蓝图引用、`+` 文档导入、思考强度、项目技能与作者确认压缩均已实施。Feature-focused 前后端回归、启动门和完整浏览器门通过；全量单测和全量 Python 守卫存在上述残余项目级失败，不能表述为全仓全绿。
+
+代码复审结论与修正：只读复审发现 `/` 目标模式未传入服务端产物绑定、重挂载后压缩操作不可恢复、重复确认不幂等、项目删除计数漏记压缩表，以及 POSIX 路径可能触发 `/` 菜单。现已补入稳定 `target_selection`（服务端按当前项目解析 chapter/document，校验重写引用匹配并将目标写入回合上下文）、最新可恢复压缩操作查询与 Composer 恢复、运行中操作的状态刷新、同一压缩确认幂等、项目删除行数登记以及 slash 命令候选过滤；相应 RED/GREEN 聚焦回归记录见上述命令。复审跟进确认这些问题均已闭合，未发现明显遗留项。
+
+提交或未提交状态：未暂存、提交或推送。
+
+### DEV-20261005-003 — Agent Composer 阶段 A–C
+
+日期 / 实施者：2026-10-05 / Codex。依据：作者启动 Agent 输入区完整方案的实施目标；方案范围、产品边界及阶段门见上方链接。
+
+改动范围与原因：阶段 A 将普通回答留在时间线，隐藏重复 `assistant_answer` 产物卡，并把工具调用放进每回合默认折叠的执行记录；阶段 B 加入 `/`、`@` 语义弹窗、键盘/IME 保护、工作流与产物目标分组；阶段 C 新增项目隔离且限量的 `GET /api/agent/context-suggestions`，支持项目文档、章节、角色、世界、世界规则、地点、其他实体及本书/章节蓝图。文档和结构化对象使用稳定来源 ID；服务端从当前项目重新解析资料。蓝图建议标明 `empty`、`adopted`、`legacy`、`external-change`，空蓝图不可选，旧版与外部变更选择后仍由 context preview 绑定当前内容指纹、采用版本和章节版本。`@` 选中资料显示可移除标签并随 context preview 进入请求；高级自动参考范围保留在 `@` 菜单中。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- src/services/agent.test.ts src/features/agent/Composer.test.tsx src/components/ui/ComposerAutocomplete.test.tsx src/components/ui/PromptBar.test.tsx` → **93 passed**；`npm --prefix frontend run typecheck` → exit 0。以 `<REPO>\.venv\Scripts\python.exe`（Python 3.12，工作目录为当前隔离 worktree）运行 `tests/test_http_agent_router.py tests/test_agent_context_scope.py tests/test_agent_blueprint_tools.py tests/test_story_blueprint_operations.py tests/test_document_workspace.py` → **173 passed / 2 failed**。两条失败均在既有 symlink 测试创建符号链接时收到 `OSError: [WinError 1314] 客户端没有所需的特权`，未运行到产品断言；剩余相关路由、蓝图、文档与上下文用例通过。工具/产物 A 阶段此前聚焦回归为 **122 passed**，时间线和弹窗前端聚焦回归通过；以上不是全量项目验收。
+
+未做 / 风险 / 阻塞：`+` 直接文档导入、思考强度显式参数、项目 Skill 安全目录、上下文摘要预览/确认与完整方案的全量前后端/浏览器门尚未实施。Windows 当前进程不具备建立 symlink 的权限，故 `test_document_workspace.py` 全量结果有两项环境失败。未调用真实 Provider canary，未触碰 live vault。方案文档本身在隔离 worktree 中仍为未跟踪文件；没有 staging、commit 或 push。
+
+退出条件逐项结论：普通答案/执行记录/待审阅产物分离，`/` 与 `@` 弹窗、目标模式、项目资料检索及蓝图当前版本上下文已接线并有聚焦回归。阶段 A–C 达到各自代码与聚焦验收；完整目标尚未达到，不能声明整项方案完成。
+
+下一步：阶段 D 的文档导入在 DEV-20261005-004 收口；继续阶段 E 与 F，不从本记录推断整项方案已经验收。
+
+### DEV-20261005-004 — Agent Composer 阶段 D：文档导入
+
+日期 / 实施者：2026-10-05 / Codex。依据：作者明确要求启动完整 Agent Composer 方案实施；阶段 D 遵守既有项目文档导入流程。
+
+改动范围与原因：`+` 直接打开 Markdown 文件选择器，格式接受范围与文档树一致；复用项目作用域 `runImport` / `importBatch`，不走图片媒体上传。前端对齐服务端 500 文件/批次和每文档 2 MB 上限；格式、超限、读取失败、名称冲突、部分成功和结果未确认均逐项呈现。成功登记的文档以 `document:<id>` 稳定来源 ID 加入本次 `@` 标签，冲突或失败项不会被引用；文件选择取消和导入失败保留原草稿。显式 project id 防止项目切换后回写另一项目的文档树状态。
+
+验证命令 / 环境 / 结果 / 证据：先加 Composer 导入 RED 用例，运行 `npm --prefix frontend test -- src/features/agent/Composer.test.tsx -t "composer document import"` → 2 failed，均因 Composer 尚无“上传文档”入口。实现后同组用例覆盖成功导入、选择取消、名称冲突/无效格式/超限逐项显示、导入失败保留草稿；`npm --prefix frontend test -- src/services/documents.test.ts src/features/agent/Composer.test.tsx src/components/tree/DocumentTree.test.tsx src/state/tree.test.ts src/components/ui/PromptBar.test.tsx` → **132 passed**。`npm --prefix frontend run typecheck` → exit 0；`git diff --check` → exit 0。
+
+未做 / 风险 / 阻塞：没有运行浏览器文件选择端到端测试；浏览器原生文件选择器在 Vitest 中以 input change 模拟，交互仍待阶段 F 实际门覆盖。导入网络断连视为结果未确认，界面提示刷新并核对，未盲目重试。没有调用真实 Provider 或触碰 live vault。
+
+退出条件逐项结论：`+` 已变为直接文档导入；成功引用、项目作用域、取消保留草稿与失败/冲突/格式/大小反馈已有前端回归。阶段 D 代码与聚焦验收完成；阶段 E/F 未完成，整体目标保持进行中。
+
+提交或未提交状态：所有修改保留在 `codex/agent-composer` 隔离 worktree；未暂存、提交或推送，主工作区的 SQLite 向量检索 WIP 未触碰。
+
+下一步：实施阶段 E，先沿请求契约、Provider 思考能力、SkillRuntime 与持久化上下文路径写失败测试，再实现每请求配置及作者确认的压缩检查点；最后进行阶段 F 验收。
+
 ### DEV-20261005-002 — B14 全量浏览器失败闭环与验收收口
 
 日期 / 实施者：2026-10-05 / Codex。依据：作者授权改动代码，并选择将目标扩为修复 DEV-080 原列的全部 22 个全量浏览器失败；蓝图资料引用缺失时只允许从本地待编辑副本移除，仍须保存并由作者明确采用。

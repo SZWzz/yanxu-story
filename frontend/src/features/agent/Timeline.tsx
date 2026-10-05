@@ -3,6 +3,7 @@ import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
 import type { AgentAttemptUsage } from '../../domain/agentStream';
+import type { AgentEventPayload } from '../../domain/agentStream';
 import { renderPreview } from '../../domain/preview';
 import { fetchTurnOperations, reconcileOperation } from '../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../services/agent';
@@ -55,6 +56,13 @@ export function Timeline({
 
   const status = streamStatus(stream.projection);
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
+  const eventsByTurn = new Map<string, AgentEventPayload[]>();
+  for (const event of stream.projection.events) {
+    if (!event.turn_id) continue;
+    const rows = eventsByTurn.get(event.turn_id) ?? [];
+    rows.push(event);
+    eventsByTurn.set(event.turn_id, rows);
+  }
   const reviewRefreshKey = turns.map((turn) => `${turn.turnId}:${turn.outcome}`).join('|') || 'empty';
 
   return (
@@ -110,7 +118,15 @@ export function Timeline({
             这个任务还没有回合。下面输入这一章想要什么；提交后所有状态都来自服务端事件。
           </li>
         ) : (
-          turns.map((turn) => <TurnRow key={turn.turnId} projectId={projectId} sessionId={sessionId} turn={turn} />)
+          turns.map((turn) => (
+            <TurnRow
+              key={turn.turnId}
+              projectId={projectId}
+              sessionId={sessionId}
+              turn={turn}
+              events={eventsByTurn.get(turn.turnId) ?? []}
+            />
+          ))
         )}
         {session?.chapter_id ? (
           <ChapterReviewReport
@@ -125,7 +141,17 @@ export function Timeline({
   );
 }
 
-function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId: string; turn: TurnView }) {
+function TurnRow({
+  projectId,
+  sessionId,
+  turn,
+  events,
+}: {
+  projectId: string;
+  sessionId: string;
+  turn: TurnView;
+  events: AgentEventPayload[];
+}) {
   const cancel = useAgentStore((state) => state.requestCancel);
   const retry = useAgentStore((state) => state.requestRetry);
   const resolve = useAgentStore((state) => state.requestInteraction);
@@ -142,6 +168,8 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
       ) : null}
 
       {turn.assistantText ? <AnswerBody projectId={projectId} text={turn.assistantText} /> : null}
+
+      <ExecutionLog events={events} />
 
       {turn.outcome === 'waiting' ? <InteractionDetail waiting={turn.waiting} /> : null}
 
@@ -194,6 +222,75 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
 
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
+  );
+}
+
+interface ExecutionCall {
+  key: string;
+  toolName: string;
+  status: string;
+  sequence: number;
+}
+
+const TOOL_EVENT_TYPES = new Set(['tool_requested', 'tool_finished', 'approval_required']);
+
+function executionCalls(events: AgentEventPayload[]): ExecutionCall[] {
+  const calls = new Map<string, ExecutionCall>();
+  for (const event of events) {
+    if (!TOOL_EVENT_TYPES.has(event.type)) continue;
+    const payload = event.payload ?? {};
+    if (event.type === 'approval_required') {
+      const approvals = Array.isArray(payload.approvals) ? payload.approvals : [];
+      for (const [index, raw] of approvals.entries()) {
+        if (!raw || typeof raw !== 'object') continue;
+        const approval = raw as Record<string, unknown>;
+        const callId = typeof approval.tool_call_id === 'string' ? approval.tool_call_id : '';
+        const key = callId || `approval:${event.sequence}:${index}`;
+        calls.set(key, {
+          key,
+          toolName: typeof approval.tool_name === 'string' ? approval.tool_name : '工具操作',
+          status: '等待确认',
+          sequence: event.sequence,
+        });
+      }
+      continue;
+    }
+    const callId = typeof payload.tool_call_id === 'string' ? payload.tool_call_id : '';
+    const key = callId || `${event.type}:${event.sequence}`;
+    const existing = calls.get(key);
+    const toolName = typeof payload.tool_name === 'string' ? payload.tool_name : existing?.toolName ?? '工具操作';
+    const succeeded = event.type === 'tool_finished'
+      && (event.status === 'succeeded' || payload.outcome === 'success');
+    const failed = event.type === 'tool_finished'
+      && (event.status === 'failed' || payload.outcome === 'failed');
+    calls.set(key, {
+      key,
+      toolName,
+      status: succeeded ? '已完成' : failed ? '失败' : event.type === 'tool_requested' ? '执行中' : existing?.status ?? '状态未知',
+      sequence: existing?.sequence ?? event.sequence,
+    });
+  }
+  return [...calls.values()].sort((left, right) => left.sequence - right.sequence);
+}
+
+function ExecutionLog({ events }: { events: AgentEventPayload[] }) {
+  const calls = executionCalls(events);
+  if (calls.length === 0) return null;
+  return (
+    <details
+      data-testid="execution-log"
+      className="ml-2 rounded-control bg-inset px-2 py-1 text-[11px] text-ink-2"
+    >
+      <summary className="cursor-pointer">执行记录 · {calls.length} 次工具操作</summary>
+      <ol className="mt-1 space-y-1">
+        {calls.map((call) => (
+          <li key={call.key} className="flex items-center gap-2">
+            <span className="font-mono">{call.toolName}</span>
+            <span className="text-ink-3">{call.status}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 

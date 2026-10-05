@@ -1013,7 +1013,7 @@ def _stage_recovery_candidate(
         chapter_id=chapter_id,
         context={
             "chapter_id": chapter_id,
-            "workflow": "continue_chapter" if chapter_id else "",
+            "workflow": "continue_chapter",
         },
     )
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="recovery-test")

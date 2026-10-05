@@ -34,6 +34,7 @@ from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSIO
 from .agent_store_schema import (  # noqa: F401
     AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION,
     AGENT_ATTEMPT_USAGE_SCHEMA_VERSION,
+    AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION,
     AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
     AGENT_EVENT_RECOVERY_SCHEMA_VERSION,
     AGENT_SCHEMA_VERSION,
@@ -44,6 +45,7 @@ from .agent_store_schema import (  # noqa: F401
     agent_schema_version,
     agent_task_tables,
     create_event_recovery_tables,
+    create_context_compression_tables,
     create_task_batch_control_table,
     create_task_batch_tables,
     create_task_decision_indexes,
@@ -65,6 +67,7 @@ CURSOR_SEPARATOR = "|"
 _ARTIFACT_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_ACTIVE_RECOVERY_WORK = 50
 MAX_RECOVERY_CANDIDATE_ROWS_PER_PROJECT = 100
+MAX_CONTEXT_COMPRESSION_CHARS = 24_000
 _ARTIFACT_SELECT_SQL = """SELECT artifact.rowid AS rowid, artifact.*,
     task_item.task_id AS task_id, task_item.item_id AS item_id
     FROM agent_v2_artifacts AS artifact
@@ -2563,6 +2566,309 @@ class AgentStore:
                 (session_id, self.project_id),
             ).fetchone()
         return self._session_row(row)  # type: ignore[return-value]
+
+    def session_history_fingerprint(self, session_id: str) -> str:
+        """Hash the exact durable transcript snapshot used by a compression preview."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT message_history_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError("agent session not found")
+        return hashlib.sha256(str(row[0] or "[]").encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _context_compression_public(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(row)
+        return {
+            "project_id": str(value.get("project_id") or ""),
+            "session_id": str(value.get("session_id") or ""),
+            "operation_id": str(value.get("operation_id") or ""),
+            "status": str(value.get("status") or ""),
+            "source_history_fingerprint": str(value.get("source_history_fingerprint") or ""),
+            "covered_history_fingerprint": str(value.get("covered_history_fingerprint") or ""),
+            "scope_fingerprint": str(value.get("scope_fingerprint") or ""),
+            "covered_message_count": int(value.get("covered_message_count") or 0),
+            "expected_checkpoint_version": int(value.get("expected_checkpoint_version") or 0),
+            "summary": str(value.get("summary_text") or ""),
+            "error_code": str(value.get("error_code") or ""),
+            "error_message": str(value.get("error_message") or ""),
+            "version": int(value.get("version") or 0),
+            "created_at": str(value.get("created_at") or ""),
+            "updated_at": str(value.get("updated_at") or ""),
+        }
+
+    def create_context_compression_operation(
+        self,
+        session_id: str,
+        *,
+        operation_id: str,
+        request_hash: str,
+        source_history_fingerprint: str,
+        covered_history_fingerprint: str,
+        scope_fingerprint: str,
+        covered_message_count: int,
+        expected_checkpoint_version: int,
+    ) -> tuple[dict[str, Any], bool]:
+        operation_id = str(operation_id or "").strip()
+        request_hash = str(request_hash or "").strip()
+        if not operation_id or len(operation_id) > 160 or not request_hash:
+            raise ValueError("operation_id and request_hash are required")
+        if int(covered_message_count) < 0 or int(expected_checkpoint_version) < 0:
+            raise ValueError("compression message count and checkpoint version must be nonnegative")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                "SELECT id FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            existing = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, operation_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["session_id"]) != session_id or str(existing["request_hash"]) != request_hash:
+                    raise AgentConflict("compression operation_id was reused with different request data")
+                return self._context_compression_public(existing), False
+            checkpoint = connection.execute(
+                "SELECT version FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            actual_checkpoint_version = int(checkpoint[0]) if checkpoint is not None else 0
+            if actual_checkpoint_version != int(expected_checkpoint_version):
+                raise AgentConflict("compression checkpoint version changed; refresh before generating")
+            connection.execute(
+                """INSERT INTO agent_v2_context_compressions(
+                    project_id, session_id, operation_id, request_hash, status,
+                    source_history_fingerprint, covered_history_fingerprint, scope_fingerprint,
+                    covered_message_count, expected_checkpoint_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.project_id, session_id, operation_id, request_hash,
+                    source_history_fingerprint, covered_history_fingerprint, scope_fingerprint,
+                    int(covered_message_count), int(expected_checkpoint_version), now, now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, operation_id),
+            ).fetchone()
+        return self._context_compression_public(row), True
+
+    def get_context_compression_operation(self, operation_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+        return self._context_compression_public(row) if row is not None else None
+
+    def get_latest_recoverable_context_compression_operation(self, session_id: str) -> dict[str, Any] | None:
+        """Return only the newest still-actionable operation for this project/session."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_context_compressions
+                WHERE project_id = ? AND session_id = ?
+                ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+                (self.project_id, session_id),
+            ).fetchone()
+        if row is None or str(row["status"]) not in {"running", "preview_ready", "outcome_unknown"}:
+            return None
+        return self._context_compression_public(row)
+
+    def complete_context_compression(self, operation_id: str, *, summary: str) -> dict[str, Any]:
+        summary = str(summary or "").strip()
+        if not summary:
+            raise ValueError("compression summary is empty")
+        if len(summary) > MAX_CONTEXT_COMPRESSION_CHARS:
+            raise ValueError("compression summary exceeds the size limit")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("compression operation not found")
+            if str(row["status"]) == "preview_ready" and str(row["summary_text"]) == summary:
+                return self._context_compression_public(row)
+            if str(row["status"]) != "running":
+                raise AgentConflict("compression operation is no longer running")
+            connection.execute(
+                """UPDATE agent_v2_context_compressions SET status = 'preview_ready', summary_text = ?,
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND operation_id = ? AND status = 'running'""",
+                (summary, now, self.project_id, str(operation_id)),
+            )
+            updated = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+        return self._context_compression_public(updated)
+
+    def set_context_compression_status(
+        self,
+        operation_id: str,
+        *,
+        status: str,
+        error_code: str = "",
+        error_message: str = "",
+    ) -> dict[str, Any]:
+        if status not in {"failed", "canceled", "outcome_unknown"}:
+            raise ValueError("invalid compression terminal status")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("compression operation not found")
+            current = str(row["status"])
+            if current in {"failed", "canceled", "outcome_unknown", "confirmed"}:
+                if current != status:
+                    raise AgentConflict("compression operation already has a terminal outcome")
+                return self._context_compression_public(row)
+            connection.execute(
+                """UPDATE agent_v2_context_compressions SET status = ?, error_code = ?, error_message = ?,
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND operation_id = ? AND status IN ('running', 'preview_ready')""",
+                (status, str(error_code or "")[:120], str(error_message or "")[:1000], now,
+                 self.project_id, str(operation_id)),
+            )
+            updated = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+        return self._context_compression_public(updated)
+
+    def cancel_context_compression(self, operation_id: str) -> dict[str, Any]:
+        return self.set_context_compression_status(
+            operation_id, status="canceled", error_code="canceled", error_message="作者取消了压缩预览"
+        )
+
+    def confirm_context_compression(
+        self,
+        operation_id: str,
+        *,
+        expected_checkpoint_version: int,
+        source_history_fingerprint: str,
+        scope_fingerprint: str,
+    ) -> dict[str, Any]:
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            operation = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+            if operation is None:
+                raise KeyError("compression operation not found")
+            if str(operation["status"]) == "confirmed":
+                if (
+                    int(operation["expected_checkpoint_version"]) != int(expected_checkpoint_version)
+                    or str(operation["source_history_fingerprint"]) != str(source_history_fingerprint)
+                    or str(operation["scope_fingerprint"]) != str(scope_fingerprint)
+                ):
+                    raise AgentConflict("compression confirmation does not match the confirmed operation")
+                return self._context_compression_public(operation)
+            if str(operation["status"]) != "preview_ready":
+                raise AgentConflict("only a ready compression preview can be confirmed")
+            if (
+                int(operation["expected_checkpoint_version"]) != int(expected_checkpoint_version)
+                or str(operation["source_history_fingerprint"]) != str(source_history_fingerprint)
+                or str(operation["scope_fingerprint"]) != str(scope_fingerprint)
+            ):
+                raise AgentConflict("compression source or checkpoint version changed")
+            session = connection.execute(
+                "SELECT message_history_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (str(operation["session_id"]), self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            actual_source_fingerprint = hashlib.sha256(
+                str(session["message_history_json"] or "[]").encode("utf-8")
+            ).hexdigest()
+            if actual_source_fingerprint != str(source_history_fingerprint):
+                raise AgentConflict("compression source history changed; generate a new preview")
+            checkpoint = connection.execute(
+                "SELECT version FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
+                (self.project_id, str(operation["session_id"])),
+            ).fetchone()
+            current_version = int(checkpoint[0]) if checkpoint is not None else 0
+            if current_version != int(expected_checkpoint_version):
+                raise AgentConflict("compression checkpoint version changed; refresh before confirming")
+            next_version = current_version + 1
+            connection.execute(
+                """INSERT INTO agent_v2_context_checkpoints(
+                    project_id, session_id, version, summary_text, source_history_fingerprint,
+                    covered_history_fingerprint, covered_message_count, scope_fingerprint,
+                    operation_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, session_id) DO UPDATE SET
+                    version = excluded.version, summary_text = excluded.summary_text,
+                    source_history_fingerprint = excluded.source_history_fingerprint,
+                    covered_history_fingerprint = excluded.covered_history_fingerprint,
+                    covered_message_count = excluded.covered_message_count,
+                    scope_fingerprint = excluded.scope_fingerprint,
+                    operation_id = excluded.operation_id, updated_at = excluded.updated_at""",
+                (
+                    self.project_id, str(operation["session_id"]), next_version,
+                    str(operation["summary_text"]), str(operation["source_history_fingerprint"]),
+                    str(operation["covered_history_fingerprint"]), int(operation["covered_message_count"]),
+                    str(operation["scope_fingerprint"]), str(operation["operation_id"]), now,
+                ),
+            )
+            connection.execute(
+                """UPDATE agent_v2_context_compressions SET status = 'confirmed', version = version + 1,
+                    updated_at = ? WHERE project_id = ? AND operation_id = ? AND status = 'preview_ready'""",
+                (now, self.project_id, str(operation_id)),
+            )
+            updated = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, str(operation_id)),
+            ).fetchone()
+        return self._context_compression_public(updated)
+
+    def get_context_checkpoint(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+        if row is None:
+            return None
+        value = dict(row)
+        return {
+            "project_id": str(value["project_id"]), "session_id": str(value["session_id"]),
+            "version": int(value["version"]), "summary": str(value["summary_text"]),
+            "source_history_fingerprint": str(value["source_history_fingerprint"]),
+            "covered_history_fingerprint": str(value["covered_history_fingerprint"]),
+            "covered_message_count": int(value["covered_message_count"]),
+            "scope_fingerprint": str(value["scope_fingerprint"]),
+            "operation_id": str(value["operation_id"]),
+        }
+
+    def recover_incomplete_context_compressions(self) -> int:
+        """A newly constructed service cannot know whether a prior process finished a model call."""
+
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """UPDATE agent_v2_context_compressions SET status = 'outcome_unknown',
+                    error_code = 'process_restarted',
+                    error_message = '服务在预览生成期间重启；旧检查点仍然有效。',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND status = 'running'""",
+                (_now(), self.project_id),
+            )
+        return int(cursor.rowcount or 0)
 
     def update_session_title(self, session_id: str, title: str) -> dict[str, Any]:
         normalized = str(title or "").strip()[:160]
@@ -5391,9 +5697,13 @@ class AgentStore:
         return [self._turn_row(row) for row in reversed(rows) if row is not None]
 
     @staticmethod
-    def _recovery_candidate_spec(turn: sqlite3.Row, *, failure_code: str) -> dict[str, Any]:
+    def _recovery_candidate_spec(turn: sqlite3.Row, *, failure_code: str) -> dict[str, Any] | None:
         context = _json(turn["context_json"], {})
         context = context if isinstance(context, Mapping) else {}
+        # New ordinary-chat turns persist an explicit null to distinguish "no draft
+        # artifact was intended" from older turn rows that predate this marker.
+        if "recovery_artifact_spec" in context and context.get("recovery_artifact_spec") is None:
+            return None
         raw_snapshot = context.get("recovery_source_snapshot")
         raw_snapshot = raw_snapshot if isinstance(raw_snapshot, Mapping) else {}
         raw_schema_version = raw_snapshot.get("schema_version")
@@ -5481,17 +5791,19 @@ class AgentStore:
                 if turn is not None:
                     visible_text = str(turn["assistant_text"] or "")
                     if visible_text.strip():
-                        self._stage_artifact_connection(
-                            connection,
-                            session_id=str(attempt["session_id"]),
-                            turn_id=str(attempt["turn_id"]),
-                            attempt_id=str(attempt["id"]),
-                            run_id=str(attempt["run_id"]),
-                            content=visible_text,
-                            spec=self._recovery_candidate_spec(turn, failure_code="service_restarted"),
-                            created_at=now,
-                            incomplete=True,
-                        )
+                        recovery_spec = self._recovery_candidate_spec(turn, failure_code="service_restarted")
+                        if recovery_spec is not None:
+                            self._stage_artifact_connection(
+                                connection,
+                                session_id=str(attempt["session_id"]),
+                                turn_id=str(attempt["turn_id"]),
+                                attempt_id=str(attempt["id"]),
+                                run_id=str(attempt["run_id"]),
+                                content=visible_text,
+                                spec=recovery_spec,
+                                created_at=now,
+                                incomplete=True,
+                            )
                 connection.execute(
                     "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'service_restarted', error_message = '服务重启时运行结果未知，请重试。', completed_at = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND status = 'running'",
                     (now, attempt["id"]),

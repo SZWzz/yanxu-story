@@ -5,7 +5,9 @@ import { ChangeSet } from '@codemirror/state';
 import { Composer } from './Composer';
 import { useAgentStore } from '../../state/agent';
 import { useDocumentsStore, type DocumentDraft } from '../../state/documents';
+import { useTreeStore } from '../../state/tree';
 import { useSettingsStore, type ModelSettings } from '../../state/settings';
+import { fetchLatestAgentContextCompression } from '../../services/agent';
 
 vi.mock('../../services/story', async () => {
   const actual = await vi.importActual<typeof import('../../services/story')>('../../services/story');
@@ -32,6 +34,13 @@ vi.mock('../../services/agent', async () => {
   return {
     ...actual,
     fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
+    fetchAgentContextSuggestions: vi.fn(async () => ({ kind: 'ok', items: [], hasMore: false })),
+    fetchAgentSkills: vi.fn(async () => ({ kind: 'ok', items: [], hasMore: false })),
+    fetchLatestAgentContextCompression: vi.fn(async () => ({ kind: 'not-found' })),
+    createAgentContextCompression: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
+    fetchAgentContextCompression: vi.fn(async () => ({ kind: 'not-found' })),
+    confirmAgentContextCompression: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
+    cancelAgentContextCompression: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
     createSession: vi.fn(),
     previewAgentContext: vi.fn(async () => ({
       kind: 'ok',
@@ -74,26 +83,33 @@ const draft = (overrides: Partial<DocumentDraft> = {}): DocumentDraft => ({
   ...overrides,
 });
 
+const defaultRunImport = useTreeStore.getState().runImport;
+
 beforeEach(() => {
+  vi.mocked(fetchLatestAgentContextCompression).mockResolvedValue({ kind: 'not-found' });
   useAgentStore.getState().reset();
   useDocumentsStore.setState({ activeDocumentId: 'd1', openDocuments: [draft()] });
+  useTreeStore.setState({ projectId: null, runImport: defaultRunImport });
 });
 
-const taskMenu = () => screen.getByRole('combobox', { name: '任务类型' }) as HTMLSelectElement;
 const modeMenu = () => screen.getByRole('combobox', { name: '授权模式' }) as HTMLSelectElement;
+const composerInput = () => screen.getByLabelText('创作要求') as HTMLTextAreaElement;
 const optionTexts = (select: HTMLElement) =>
   Array.from(select.querySelectorAll('option')).map((node) => node.textContent?.trim() ?? '');
 
 describe('composer task type', () => {
   it('keeps the chapter task summary collapsed until the author opens it', () => {
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/本章任务详情');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    // 入口在控制行的「＋」菜单里（Figma 101：输入卡片只留一行控件）。
     expect(screen.queryByRole('region', { name: '本章任务详情' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
-    const item = screen.getByRole('menuitem', { name: '本章任务' });
-    expect(item.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(item);
+    fireEvent.click(screen.getByRole('option', { name: /本章任务详情/ }));
     expect(screen.getByRole('region', { name: '本章任务详情' })).toBeTruthy();
   });
 
@@ -108,26 +124,30 @@ describe('composer task type', () => {
     expect(screen.queryByRole('status', { name: '批次执行目标' })).toBeNull();
   });
 
-  it('任务类型收进一个菜单，四项都在，当前值就写在菜单上', () => {
+  it('工作流通过 slash 菜单选择，四项都在且默认不显示额外说明', () => {
+    useAgentStore.getState().setDraft('s1', '/');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    expect(optionTexts(taskMenu())).toEqual(['普通回答', '续写本章', '局部重写', '连续性检查']);
-    expect(taskMenu().value).toBe('');
-    // 计划要的是"开始写作前先别面对一张表单"：默认档不该常驻一行解释。
-    expect(screen.queryByText(/不绑定目标；成果可以读/)).toBeNull();
+    expect(screen.getByRole('option', { name: /普通回答/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /续写本章/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /局部重写/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /连续性检查/ })).toBeTruthy();
+    // 选中工作流后才出现提示；候选描述只在作者打开命令菜单时出现。
+    expect(screen.queryByTestId('workflow-hint')).toBeNull();
   });
 
   it('will not let a passage rewrite be chosen without a quoted range', () => {
+    useAgentStore.getState().setDraft('s1', '/');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    const rewrite = taskMenu().querySelector('option[value="rewrite_selection"]') as HTMLOptionElement;
+    const rewrite = screen.getByRole('option', { name: /局部重写/ }) as HTMLButtonElement;
     expect(rewrite.disabled).toBe(true);
-    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
+    fireEvent.click(rewrite);
     expect(useAgentStore.getState().workflow).toBe('');
     // 选不上的那一档不许自己跳：什么都没发生，就没有需要解释掉的东西。
     expect(screen.queryByRole('alert')).toBeNull();
 
     // 有了真实引用，同一项就能选，且解释按需要出现。
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
-    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
+    fireEvent.click(screen.getByRole('option', { name: /局部重写/ }));
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
     // 解释按需出现：选了会改变结果的那一档才说，而不是常驻一行表单说明。
     expect(screen.getByTestId('workflow-hint').textContent).toContain('只替换你引用的那一段');
@@ -135,8 +155,9 @@ describe('composer task type', () => {
 
   it('falls back to a plain answer when the quote a task depended on disappears', () => {
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
+    useAgentStore.getState().setDraft('s1', '/');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
+    fireEvent.click(screen.getByRole('option', { name: /局部重写/ }));
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
 
     act(() => useDocumentsStore.getState().setSelection('d1', null));
@@ -159,6 +180,448 @@ describe('composer task type', () => {
   });
 });
 
+vi.mock('../blueprint/services', async () => {
+  const actual = await vi.importActual<typeof import('../blueprint/services')>('../blueprint/services');
+  return {
+    ...actual,
+    fetchBlueprintChapters: vi.fn(async () => ({
+      kind: 'ok',
+      value: { items: [], next_cursor: null, has_more: false },
+    })),
+  };
+});
+
+describe('composer slash commands and target selection', () => {
+  it('does not open the slash palette for text that is not a command', () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.change(composerInput(), { target: { value: '/tmp' } });
+
+    expect(screen.queryByRole('listbox', { name: '命令建议' })).toBeNull();
+  });
+
+  it('restores a reviewable compression preview when the session is reopened', async () => {
+    const { fetchLatestAgentContextCompression } = await import('../../services/agent');
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress-restored', status: 'preview_ready' as const,
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: 'b'.repeat(64),
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 9, expected_checkpoint_version: 0,
+      summary: '恢复后仍能审阅的摘要。', error_code: '', error_message: '',
+      version: 2, created_at: 'now', updated_at: 'now',
+    };
+    vi.mocked(fetchLatestAgentContextCompression).mockResolvedValue({ kind: 'ok', operation });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    const dialog = await screen.findByRole('dialog', { name: '压缩上下文预览' });
+    expect(dialog.textContent).toContain(operation.summary);
+    expect(screen.getByRole('button', { name: '确认压缩后续上下文' })).toBeTruthy();
+    expect(fetchLatestAgentContextCompression).toHaveBeenCalledWith('alpha', 's1');
+  });
+
+  it('lets the author refresh a recovered running compression until its preview is ready', async () => {
+    const { fetchAgentContextCompression } = await import('../../services/agent');
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress-running', status: 'running' as const,
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: '',
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 9, expected_checkpoint_version: 0,
+      summary: '', error_code: '', error_message: '', version: 1, created_at: 'now', updated_at: 'now',
+    };
+    vi.mocked(fetchLatestAgentContextCompression).mockResolvedValue({ kind: 'ok', operation });
+    vi.mocked(fetchAgentContextCompression).mockResolvedValue({
+      kind: 'ok', operation: { ...operation, status: 'preview_ready', summary: '恢复完成的摘要。', version: 2 },
+    });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    const dialog = await screen.findByRole('dialog', { name: '压缩上下文预览' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '检查压缩状态' }));
+
+    expect(await screen.findByText('恢复完成的摘要。')).toBeTruthy();
+    expect(fetchAgentContextCompression).toHaveBeenCalledWith('alpha', 's1', 'compress-running');
+    expect(within(dialog).getByRole('button', { name: '确认压缩后续上下文' })).toBeTruthy();
+  });
+
+  it('shows a generated compression summary and changes later context only after explicit confirmation', async () => {
+    const {
+      createAgentContextCompression,
+      confirmAgentContextCompression,
+      cancelAgentContextCompression,
+    } = await import('../../services/agent');
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress-ui-1', status: 'preview_ready' as const,
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: 'b'.repeat(64),
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 14, expected_checkpoint_version: 0,
+      summary: '作者希望主角去灯塔找到父亲留下的信。', error_code: '', error_message: '',
+      version: 2, created_at: 'now', updated_at: 'now',
+    };
+    vi.mocked(createAgentContextCompression).mockImplementation(async (_projectId, _sessionId, operationId) => ({
+      kind: 'ok', operation: { ...operation, operation_id: operationId },
+    }));
+    vi.mocked(confirmAgentContextCompression).mockResolvedValue({
+      kind: 'ok', operation: { ...operation, status: 'confirmed', version: 3 },
+    });
+    vi.mocked(confirmAgentContextCompression).mockClear();
+    vi.mocked(cancelAgentContextCompression).mockClear();
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('option', { name: /压缩上下文/ }));
+    const dialog = await screen.findByRole('dialog', { name: '压缩上下文预览' });
+    expect(dialog.textContent).toContain(operation.summary);
+    expect(dialog.textContent).toContain('14 条历史消息');
+    expect(dialog.textContent).toContain('完整对话历史仍保留');
+    expect(confirmAgentContextCompression).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认压缩后续上下文' }));
+    await waitFor(() => expect(confirmAgentContextCompression).toHaveBeenCalledWith(
+      'alpha', 's1', vi.mocked(createAgentContextCompression).mock.calls[0][2], 0,
+      expect.objectContaining({ scope: 'pov' }),
+    ));
+    expect(cancelAgentContextCompression).not.toHaveBeenCalled();
+    expect(await screen.findByText(/后续回合将使用第 1 版压缩上下文/)).toBeTruthy();
+  });
+
+  it('lets the author check a lost compression response without generating a second operation', async () => {
+    const { createAgentContextCompression, fetchAgentContextCompression } = await import('../../services/agent');
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress-ui-unknown', status: 'preview_ready' as const,
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: 'b'.repeat(64),
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 3, expected_checkpoint_version: 1,
+      summary: '应保留人物没有寄出的信。', error_code: '', error_message: '',
+      version: 2, created_at: 'now', updated_at: 'now',
+    };
+    vi.mocked(createAgentContextCompression).mockResolvedValue({ kind: 'unknown', detail: 'network' });
+    vi.mocked(fetchAgentContextCompression).mockResolvedValue({ kind: 'ok', operation });
+    vi.mocked(createAgentContextCompression).mockClear();
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: null, title: '未命名',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('option', { name: /压缩上下文/ }));
+    expect(await screen.findByText(/结果未确认/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '检查压缩状态' }));
+
+    expect(await screen.findByText(operation.summary)).toBeTruthy();
+    expect(createAgentContextCompression).toHaveBeenCalledTimes(1);
+    expect(fetchAgentContextCompression).toHaveBeenCalledWith(
+      'alpha', 's1', vi.mocked(createAgentContextCompression).mock.calls[0][2],
+    );
+  });
+
+  it('selects a project skill from the slash palette and sends only its reference', async () => {
+    const { fetchAgentSkills, sendMessage } = await import('../../services/agent');
+    vi.mocked(fetchAgentSkills).mockResolvedValue({
+      kind: 'ok',
+      items: [{ name: 'story-review', description: 'Review story material.', fingerprint: 'a'.repeat(64) }],
+      hasMore: false,
+    });
+    vi.mocked(sendMessage).mockClear();
+    useSettingsStore.setState({
+      projectId: 'alpha', status: 'ready', loading: false, detail: '',
+      settings: settings({
+        provider: 'openai-compatible', model: 'story-model', status: 'ready',
+        reasoningEffort: 'low', reasoningEffortOptions: [
+          { value: 'low', label: 'Low' }, { value: 'high', label: 'High' },
+        ],
+      }),
+    });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('option', { name: /story-review/ }));
+    expect(screen.getByText('技能 · story-review')).toBeTruthy();
+
+    fireEvent.change(composerInput(), { target: { value: '按流程检查这一段' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1]).toMatchObject({
+      skills: [{ name: 'story-review', fingerprint: 'a'.repeat(64) }],
+    });
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('selects a supported one-shot reasoning level from the slash palette', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    useSettingsStore.setState({
+      projectId: 'alpha', status: 'ready', loading: false, detail: '',
+      settings: settings({
+        provider: 'openai-compatible', model: 'story-model', status: 'ready',
+        reasoningEffort: 'low', reasoningEffortOptions: [
+          { value: 'low', label: 'Low' }, { value: 'high', label: 'High' },
+        ],
+      }),
+    });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('option', { name: /思考强度 · High/ }));
+    fireEvent.change(composerInput(), { target: { value: '按高强度检查这一段' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1]).toMatchObject({ reasoningEffort: 'high' });
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('shows workflows and targets in one command palette and selection never sends the draft', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.getState().setDraft('s1', '/');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByRole('listbox', { name: '命令建议' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /续写本章/ })).toBeTruthy();
+    expect(screen.getByText('目标')).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: /续写本章/ }));
+
+    expect(useAgentStore.getState().workflow).toBe('continue_chapter');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('selecting the current chapter as target leaves the session binding alone and exposes task details secondarily', async () => {
+    const { createSession, sendMessage } = await import('../../services/agent');
+    vi.mocked(createSession).mockClear();
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '/本章');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('option', { name: /成果目标：第一章/ }));
+
+    expect(screen.getByRole('status', { name: '产物目标' }).textContent).toContain('第一章');
+    expect(useAgentStore.getState().sessions[0].chapter_id).toBe('ch_1');
+    expect(createSession).not.toHaveBeenCalled();
+    fireEvent.change(composerInput(), { target: { value: '继续写结尾' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1]).toMatchObject({
+      targetSelection: { kind: 'chapter', id: 'ch_1' },
+    });
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('target_selection');
+    fireEvent.click(screen.getByRole('button', { name: '打开本章任务详情' }));
+    expect(screen.getByRole('region', { name: '本章任务详情' })).toBeTruthy();
+  });
+
+  it('opens settings from the palette without submitting the draft', async () => {
+    const onOpenSettings = vi.fn();
+    const { sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.getState().setDraft('s1', '/Agent');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={onOpenSettings} />);
+
+    fireEvent.click(screen.getByRole('option', { name: /Agent 设置/ }));
+
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('composer project context mentions', () => {
+  it('adds a searchable @ reference as a removable context tag and keeps it after later search failure', async () => {
+    const { fetchAgentContextSuggestions, previewAgentContext } = await import('../../services/agent');
+    vi.mocked(fetchAgentContextSuggestions).mockReset();
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValueOnce({
+      kind: 'ok',
+      items: [{
+        sourceId: 'entity:ent_character', kind: 'character', label: '示例人物', detail: '角色', selectable: true,
+      }],
+      hasMore: false,
+    });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '读取 @沈');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    await waitFor(() => expect(vi.mocked(fetchAgentContextSuggestions)).toHaveBeenCalled());
+    expect(vi.mocked(fetchAgentContextSuggestions).mock.calls).toEqual([
+      ['alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) })],
+    ]);
+    fireEvent.click(await screen.findByRole('option', { name: /示例人物/ }));
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
+    expect(vi.mocked(fetchAgentContextSuggestions)).toHaveBeenCalledWith(
+      'alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) }),
+    );
+
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    const input = composerInput();
+    fireEvent.change(input, { target: { value: '读取 @不存在' } });
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.select(input);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
+
+    fireEvent.change(composerInput(), { target: { value: '继续读示例人物' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(vi.mocked(previewAgentContext)).toHaveBeenCalled());
+    expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
+      source_ids: ['entity:ent_character'],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '移除上下文 角色：示例人物' }));
+    expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull();
+  });
+});
+
+describe('composer document import', () => {
+  it('opens the picker and leaves the draft untouched when the chooser is canceled', () => {
+    const importDocumentBatch = vi.fn();
+    useTreeStore.setState({ projectId: 'alpha', runImport: importDocumentBatch });
+    useAgentStore.getState().setDraft('s1', '取消选择后保留我');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const picker = screen.getByTestId('composer-document-import') as HTMLInputElement;
+    const click = vi.spyOn(picker, 'click');
+
+    fireEvent.click(screen.getByRole('button', { name: '上传文档' }));
+
+    expect(click).toHaveBeenCalledOnce();
+    expect(importDocumentBatch).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('取消选择后保留我');
+  });
+
+  it('imports Markdown from the plus button, adds successful documents as @ references, and preserves the draft', async () => {
+    const importDocumentBatch = vi.fn(async (_projectId: string, _batchId: string, items: Array<{ path: string; content: string }>) => ({
+      kind: 'ok' as const,
+      imported: items.length,
+      skipped: 0,
+      conflicts: 0,
+      rejected: 0,
+      items: items.map((item) => ({
+        path: item.path,
+        status: 'imported' as const,
+        document_id: 'doc_new',
+      })),
+    }));
+    useTreeStore.setState({ projectId: 'alpha', runImport: importDocumentBatch });
+    useAgentStore.getState().setDraft('s1', '先保留这条写作要求');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '上传文档' }));
+    const picker = screen.getByTestId('composer-document-import');
+    expect(picker).toBeTruthy();
+    expect((picker as HTMLInputElement).accept).toBe('.md,text/markdown');
+
+    fireEvent.change(picker as HTMLInputElement, {
+      target: {
+        files: [{
+          name: '新章节.md',
+          size: 20,
+          webkitRelativePath: '章节/新章节.md',
+          text: async () => '# 新章节\n正文',
+        }],
+      },
+    });
+
+    await waitFor(() => expect(importDocumentBatch).toHaveBeenCalledWith(
+      'alpha',
+      expect.stringMatching(/^import-/),
+      [{ path: '章节/新章节.md', content: '# 新章节\n正文' }],
+    ));
+    expect(await screen.findByText('文档：新章节')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('先保留这条写作要求');
+    expect(screen.getByRole('list', { name: '文档导入结果' }).textContent).toContain('已导入');
+  });
+
+  it('reports conflict, unsupported format, and oversized files individually without attaching a conflict', async () => {
+    const importDocumentBatch = vi.fn(async (_projectId: string, _batchId: string, items: Array<{ path: string; content: string }>) => ({
+      kind: 'ok' as const,
+      imported: 0,
+      skipped: 0,
+      conflicts: 1,
+      rejected: 0,
+      items: items.map((item) => ({ path: item.path, status: 'conflict' as const, error_code: 'already_exists' })),
+    }));
+    useTreeStore.setState({ projectId: 'alpha', runImport: importDocumentBatch });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.change(screen.getByTestId('composer-document-import'), {
+      target: {
+        files: [
+          { name: '冲突.md', size: 2, webkitRelativePath: '', text: async () => '正文' },
+          { name: '不支持.txt', size: 2, webkitRelativePath: '', text: vi.fn() },
+          { name: '超限.md', size: 2_000_001, webkitRelativePath: '', text: vi.fn() },
+        ],
+      },
+    });
+
+    const report = await screen.findByRole('list', { name: '文档导入结果' });
+    expect(importDocumentBatch).toHaveBeenCalledWith(
+      'alpha',
+      expect.stringMatching(/^import-/),
+      [{ path: '冲突.md', content: '正文' }],
+    );
+    expect(report.textContent).toContain('名称冲突');
+    expect(report.textContent).toContain('unsupported_type');
+    expect(report.textContent).toContain('too_large');
+    expect(screen.queryByText('文档：冲突')).toBeNull();
+  });
+
+  it('does not add a context reference or clear the draft when import fails', async () => {
+    const importDocumentBatch = vi.fn(async () => ({ kind: 'failed' as const, detail: 'network' }));
+    useTreeStore.setState({ projectId: 'alpha', runImport: importDocumentBatch });
+    useAgentStore.getState().setDraft('s1', '断线时也保留这条要求');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '上传文档' }));
+    const picker = screen.getByTestId('composer-document-import');
+    fireEvent.change(picker as HTMLInputElement, {
+      target: {
+        files: [{ name: '未导入.md', size: 2, webkitRelativePath: '', text: async () => '正文' }],
+      },
+    });
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('文档：未导入.md')).toBeNull();
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('断线时也保留这条要求');
+  });
+});
+
 describe('本次参考资料预览', () => {
   it('shows backend-filtered sources and gaps, and carries author pins/exclusions into the turn', async () => {
     const { previewAgentContext } = await import('../../services/agent');
@@ -172,8 +635,8 @@ describe('本次参考资料预览', () => {
     useAgentStore.getState().setDraft('s1', '检查门外的人');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /本次参考资料/ }));
+    fireEvent.change(composerInput(), { target: { value: '检查门外的人 @' } });
+    fireEvent.click(screen.getByRole('option', { name: /管理自动参考范围/ }));
     expect(await screen.findByText('门外人现身')).toBeTruthy();
     await waitFor(() =>
       expect((screen.getByRole('combobox', { name: '故事时点' }) as HTMLSelectElement).value).toBe('pos_1'),
@@ -221,8 +684,8 @@ describe('本次参考资料预览', () => {
     });
     useAgentStore.getState().setDraft('s1', '继续写');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /本次参考资料/ }));
+    fireEvent.change(composerInput(), { target: { value: '继续写 @' } });
+    fireEvent.click(screen.getByRole('option', { name: /管理自动参考范围/ }));
     expect(await screen.findByText('门外人现身')).toBeTruthy();
     await waitFor(() => expect(vi.mocked(previewAgentContext).mock.calls.length).toBeGreaterThan(0));
 

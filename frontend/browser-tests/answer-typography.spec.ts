@@ -19,11 +19,12 @@ import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from '.
 const STUB_PORT = 4603;
 const BACKEND_PORT = 4613;
 /** 一段够长的中日韩正文：量得出每行多少字，也让记录区在 480px 高的视口里真的溢出。 */
-const ANSWER =
+const ANSWER = (
   '她把稿子推回去重写了一遍，又在末尾添了一句天气。窗外的雨从傍晚下到天亮，' +
   '走廊尽头的门轴响了一声，她屏住呼吸听完，才发觉自己一直攥着笔。第二天清晨，' +
   '楼下传来第一声车喇叭，她才把最后一行的逗号改成句号，把稿子递给编辑，什么都没说。' +
-  '编辑读完只问了一句：这一章里谁在等谁？她想了想，说：没有人等，是她们都学会了不回头。';
+  '编辑读完只问了一句：这一章里谁在等谁？她想了想，说：没有人等，是她们都学会了不回头。'
+).repeat(2);
 const PAYLOAD = '<img src=x onerror="window.__pwned = 1"><script>window.__pwned2 = 1<\/script> [危险](javascript:alert(1))';
 
 const repoRoot = join(process.cwd(), '..');

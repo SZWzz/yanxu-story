@@ -38,6 +38,9 @@ AGENT_ATTEMPT_USAGE_SCHEMA_VERSION = 8
 AGENT_EVENT_RECOVERY_SCHEMA_VERSION = 9
 
 
+AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION = 10
+
+
 AGENT_SCHEMA_VERSION = CURRENT_AGENT_SCHEMA_VERSION
 
 
@@ -213,12 +216,63 @@ def create_task_batch_control_table(connection: sqlite3.Connection) -> None:
                 REFERENCES agent_v2_task_batches(project_id, batch_id) ON DELETE CASCADE
         )"""
     )
+
+
+def create_context_compression_tables(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_context_compressions (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN (
+                'running', 'preview_ready', 'failed', 'canceled', 'outcome_unknown', 'confirmed'
+            )),
+            source_history_fingerprint TEXT NOT NULL,
+            covered_history_fingerprint TEXT NOT NULL,
+            scope_fingerprint TEXT NOT NULL,
+            covered_message_count INTEGER NOT NULL CHECK(covered_message_count >= 0),
+            expected_checkpoint_version INTEGER NOT NULL CHECK(expected_checkpoint_version >= 0),
+            summary_text TEXT NOT NULL DEFAULT '',
+            error_code TEXT NOT NULL DEFAULT '',
+            error_message TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, operation_id),
+            UNIQUE(project_id, session_id, operation_id),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
+        )"""
+    )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_controls_batch "
         "ON agent_v2_task_batch_controls(project_id, batch_id, created_at, control_id)"
     )
-
-
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_context_compressions_session "
+        "ON agent_v2_context_compressions(project_id, session_id, created_at, operation_id)"
+    )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_context_checkpoints (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK(version >= 1),
+            summary_text TEXT NOT NULL CHECK(length(summary_text) BETWEEN 1 AND 24000),
+            source_history_fingerprint TEXT NOT NULL,
+            covered_history_fingerprint TEXT NOT NULL,
+            covered_message_count INTEGER NOT NULL CHECK(covered_message_count >= 0),
+            scope_fingerprint TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, session_id),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY(project_id, session_id, operation_id)
+                REFERENCES agent_v2_context_compressions(project_id, session_id, operation_id)
+                ON DELETE CASCADE
+        )"""
+    )
 def preflight_task_schema(connection: sqlite3.Connection) -> int:
     """Reject an unknown/partial task schema before Agent initialization writes."""
 
@@ -233,8 +287,9 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
     batch_tables = {"agent_v2_task_batches", "agent_v2_task_batch_items"}
     batch_control_table = "agent_v2_task_batch_controls"
     event_recovery_tables = {"agent_v2_event_state", "agent_v2_event_snapshots"}
+    compression_tables = {"agent_v2_context_compressions", "agent_v2_context_checkpoints"}
     if "agent_v2_schema_meta" not in tables:
-        if (task_tables | event_recovery_tables) & tables:
+        if (task_tables | event_recovery_tables | compression_tables) & tables:
             raise StoryStateError("Agent task schema marker is missing; refusing to modify this database")
         return 1  # The pre-N Agent v2 schema was unversioned and is treated as v1.
 
@@ -259,6 +314,8 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
         )
     if version < AGENT_EVENT_RECOVERY_SCHEMA_VERSION and event_recovery_tables & tables:
         raise StoryStateError("Agent event recovery schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION and compression_tables & tables:
+        raise StoryStateError("Agent context compression schema is partially upgraded; refusing to modify this database")
     if version == 1 and (task_tables | batch_tables | {batch_control_table}) & tables:
         raise StoryStateError("Agent task schema is partially upgraded; refusing to modify this database")
     if version >= 2:
@@ -349,6 +406,25 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
             required_columns["agent_v2_event_snapshots"] = {
                 "project_id", "session_id", "epoch", "snapshot_schema_version",
                 "watermark", "projection_json", "created_at",
+            }
+        if version >= AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION:
+            missing_compression_tables = compression_tables - tables
+            if missing_compression_tables:
+                raise StoryStateError(
+                    "Agent context compression schema is incomplete: "
+                    + ", ".join(sorted(missing_compression_tables))
+                )
+            required_columns["agent_v2_context_compressions"] = {
+                "project_id", "session_id", "operation_id", "request_hash", "status",
+                "source_history_fingerprint", "scope_fingerprint", "covered_message_count",
+                "covered_history_fingerprint",
+                "expected_checkpoint_version", "summary_text", "error_code", "error_message",
+                "version", "created_at", "updated_at",
+            }
+            required_columns["agent_v2_context_checkpoints"] = {
+                "project_id", "session_id", "version", "summary_text",
+                "source_history_fingerprint", "covered_message_count", "scope_fingerprint",
+                "covered_history_fingerprint", "operation_id", "updated_at",
             }
         incomplete = []
         for table, required in required_columns.items():
@@ -518,6 +594,15 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
                 (AGENT_EVENT_RECOVERY_SCHEMA_VERSION, now),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_EVENT_RECOVERY_SCHEMA_VERSION:
+            create_context_compression_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION, _now()),
             )
             preflight_task_schema(connection)
             connection.commit()

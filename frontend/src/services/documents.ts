@@ -385,6 +385,10 @@ export async function importBatch(
   };
 }
 
+/** Limits enforced by DocumentService.import_batch. Keep picker preflight aligned. */
+export const DOCUMENT_IMPORT_MAX_ITEMS = 500;
+export const DOCUMENT_IMPORT_MAX_ITEM_BYTES = 2_000_000;
+
 /** Asks the backend for the text and hands the bytes to the browser as downloads.
  * The app never builds file content out of what it thinks the document contains. */
 export async function exportBatch(

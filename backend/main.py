@@ -445,6 +445,7 @@ from .http.routers.agent import (
     get_agent_timeline,
     send_agent_message,
     preview_agent_context,
+    get_agent_context_suggestions,
     list_agent_events,
     stream_agent_events,
     resolve_agent_interaction,

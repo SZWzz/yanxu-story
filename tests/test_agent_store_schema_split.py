@@ -30,6 +30,7 @@ SCHEMA_FUNCTIONS = (
     "agent_task_tables",
     "preflight_task_schema",
     "create_event_recovery_tables",
+    "create_context_compression_tables",
     "create_task_session_indexes",
     "create_task_summary_indexes",
     "create_task_decision_indexes",

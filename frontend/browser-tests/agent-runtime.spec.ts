@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { chooseWorkflow } from './composerCommands';
 
 /**
  * T20 §10.1「另跑」的两条：Agent 运行时人工改稿、断线重连。
@@ -93,7 +94,7 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
   ).toBeVisible();
 
   await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
-  await page.getByLabel('任务类型').selectOption('rewrite_selection');
+  await chooseWorkflow(page, '局部重写');
   await page.getByLabel('创作要求').fill('把这一句收紧。');
   const sent = page.waitForRequest(
     (req) => req.method() === 'POST' && /\/api\/agent\/sessions\/[^/]+\/messages$/.test(new URL(req.url()).pathname),

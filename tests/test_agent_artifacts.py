@@ -90,6 +90,35 @@ def test_a_successful_turn_stages_one_artifact_and_one_visible_event(tmp_path):
     ]
 
 
+def test_restart_does_not_turn_an_ordinary_partial_answer_into_a_review_artifact(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session()
+    turn = store.create_turn(
+        session["id"],
+        request_id="ordinary-partial-restart",
+        prompt="解释一下",
+        context={"recovery_artifact_spec": None},
+    )
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    store.update_turn(
+        turn["id"],
+        assistant_text="回答到一半",
+        attempt_id=claimed["id"],
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (claimed["id"],),
+        )
+
+    store.recover_incomplete_turns()
+
+    assert store.list_artifacts(session["id"])["artifacts"] == []
+
+
 def test_the_artifact_body_is_the_finalized_answer_and_nothing_else(tmp_path):
     """T16 applies *this* text; a second copy in the write path is how drift starts."""
     store = _store(tmp_path)
@@ -334,6 +363,8 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
     with store._connect() as connection:
         connection.execute("DROP TABLE IF EXISTS agent_v2_event_snapshots")
         connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_artifacts_parent")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_attempts_retry_source")
@@ -345,7 +376,7 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
 
     upgraded = AgentStore(story_store)
 
-    assert AgentStore.get_agent_schema_version(story_store) == 9
+    assert AgentStore.get_agent_schema_version(story_store) == 10
     preserved = upgraded.get_artifact(artifact_id)
     assert preserved["content"] == "旧成果"
     assert preserved["parent_artifact_id"] is None
@@ -632,8 +663,8 @@ def test_the_turn_becomes_a_target_binding_without_inventing_a_kind(tmp_path):
     """What the author quoted is what the candidate is bound to; nothing else is guessed."""
     from backend.agent_service import _artifact_spec
 
-    plain = _artifact_spec({"chapter_id": None, "context": {}})
-    assert plain == {"kind": "assistant_answer", "source_manifest": {"source": "conversation"}}
+    plain = _artifact_spec({"chapter_id": None, "context": {"workflow": "rewrite_selection"}})
+    assert plain is not None
     # 没有目标就不可应用：这是 `applicable` 的判据，不是前端的美化。
     assert "target_document_id" not in plain
 
@@ -641,6 +672,7 @@ def test_the_turn_becomes_a_target_binding_without_inventing_a_kind(tmp_path):
         {
             "chapter_id": "ch-3",
             "context": {
+                "workflow": "rewrite_selection",
                 "selection": {
                     "document_id": "doc-9",
                     "path": "章节/第三章.md",
@@ -661,6 +693,17 @@ def test_the_turn_becomes_a_target_binding_without_inventing_a_kind(tmp_path):
         "start": 4,
         "end": 40,
     }
+
+
+def test_an_unspecialized_answer_has_no_reviewable_artifact_spec():
+    assert _artifact_spec({"chapter_id": None, "context": {}}) is None
+
+
+def test_a_draft_workflow_still_gets_an_explicit_artifact_spec():
+    spec = _artifact_spec({"chapter_id": "ch-3", "context": {"workflow": "continue_chapter"}})
+    assert spec is not None
+    assert spec["kind"] == "chapter_continuation"
+    assert spec["target_chapter_id"] == "ch-3"
 
 
 # ── HTTP facade ────────────────────────────────────────────────────────────
@@ -725,7 +768,10 @@ def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_bindin
     store = service._store(project_id)
     session = store.create_session()
     turn = store.create_turn(
-        session["id"], request_id="http-recovery-parent", prompt="续写", context={"query": "续写"}
+        session["id"],
+        request_id="http-recovery-parent",
+        prompt="续写",
+        context={"query": "续写", "workflow": "continue_chapter"},
     )
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
     source_context = dict(turn["context"])

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseComposerCommand } from './composerCommands';
 
 let project = '';
 
@@ -39,12 +40,9 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByRole('button').click();
 
-  // 入口在控制行的「＋」菜单里（Figma 101：输入卡片只留一行控件）。
+  // 本章任务详情从 slash 菜单的目标组打开；＋只负责文档导入。
   await expect(page.getByRole('region', { name: '本章任务详情' })).toHaveCount(0);
-  await page.getByRole('button', { name: '添加参考或章节任务' }).click();
-  const toggle = page.getByRole('menuitem', { name: '本章任务' });
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await toggle.click();
+  await chooseComposerCommand(page, '本章任务详情');
   const panel = page.getByRole('region', { name: '本章任务详情' });
   await expect(panel.getByRole('heading', { name: title })).toBeVisible();
   await expect(panel).toContainText('她发现灯塔仍在运转。');

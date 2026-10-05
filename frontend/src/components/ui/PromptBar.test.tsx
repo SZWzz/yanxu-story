@@ -44,6 +44,40 @@ describe('PromptBar', () => {
     expect(props.onSubmit).toHaveBeenCalledWith('续写');
   });
 
+  it('opens slash suggestions, selects with the keyboard, and does not submit the prompt', () => {
+    const onAutocompleteSelect = vi.fn();
+    const onSubmit = vi.fn();
+    renderBar({
+      value: '/',
+      onSubmit,
+      autocompleteItems: [{ id: 'continue', label: '续写本章', group: '工作流' }],
+      onAutocompleteSelect,
+    });
+    const box = screen.getByLabelText('创作要求');
+
+    expect(screen.getByRole('listbox', { name: '命令建议' })).toBeTruthy();
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    fireEvent.keyDown(box, { key: 'Enter' });
+
+    expect(onAutocompleteSelect).toHaveBeenCalledWith('/', expect.objectContaining({ id: 'continue' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('does not select or submit an autocomplete option while an IME candidate is composing', () => {
+    const onAutocompleteSelect = vi.fn();
+    const onSubmit = vi.fn();
+    renderBar({
+      value: '/',
+      onSubmit,
+      autocompleteItems: [{ id: 'continue', label: '续写本章' }],
+      onAutocompleteSelect,
+    });
+    fireEvent.keyDown(screen.getByLabelText('创作要求'), { key: 'Enter', isComposing: true });
+
+    expect(onAutocompleteSelect).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('Shift+Enter inserts a newline instead of sending', () => {
     const props = renderBar({ value: '续写' });
     fireEvent.keyDown(screen.getByLabelText('创作要求'), { key: 'Enter', shiftKey: true });

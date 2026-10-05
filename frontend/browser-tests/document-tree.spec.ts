@@ -75,7 +75,7 @@ function folderRow(page: import('@playwright/test').Page, path: string) {
 async function imported(page: import('@playwright/test').Page, name: string) {
   const file = join(scratch, `${name}.md`);
   writeFileSync(file, `# ${name}\n正文\n`, 'utf-8');
-  await page.locator('input[type="file"]').setInputFiles(file);
+  await page.getByLabel('导入 Markdown 文件').setInputFiles(file);
   await expect(page.getByRole('list', { name: '导入结果' })).toContainText('已导入');
   const row = page.getByRole('treeitem', { name: new RegExp(name) });
   await expect(row).toBeVisible();

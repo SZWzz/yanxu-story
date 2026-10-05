@@ -78,6 +78,9 @@ class DocumentService:
     def list_documents(self) -> list[dict[str, Any]]:
         return self.documents.list_documents()
 
+    def search_documents(self, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        return self.documents.search_documents(query, limit=limit)
+
     def get(self, document_id: str) -> dict[str, Any] | None:
         return self.documents.get(document_id)
 

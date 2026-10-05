@@ -77,7 +77,7 @@ test('390px 的长任务名：名字收着，输入区与发送键仍然点得�
   expect(headingWidth).toBeLessThanOrEqual(390);
 });
 
-test('控制行在 386px 宽的阅读列里是一行，到 390 视口才折成两行（Figma 201/203）', async ({ page, request }) => {
+test('slash 命令弹窗在窄视口内可达，输入区控件不横向溢出', async ({ page, request }) => {
   const created = await request.post(`/api/agent/sessions?project_id=${project}`, {
     data: { title: `控制行验收-${stamp}` },
   });
@@ -92,27 +92,41 @@ test('控制行在 386px 宽的阅读列里是一行，到 390 视口才折成�
         return { width: Math.round(rect.width), top: Math.round(rect.top) };
       };
       return {
-        workflow: box('select[aria-label="任务类型"]'),
+        authorization: box('select[aria-label="授权模式"]'),
         send: box('[data-testid="composer"] button[aria-busy]'),
         scroll: document.documentElement.scrollWidth,
         viewport: window.innerWidth,
       };
     });
 
-  // 201：折叠轨道 + 仍分栏，阅读列 386px —— 这一行放得下，不折。
+  // 1024：折叠轨道 + 仍分栏；slash 弹窗应在输入位置上方展开。
   await page.setViewportSize({ width: 1024, height: 768 });
   await openTask(page, title);
+  const prompt = page.getByRole('textbox', { name: '创作要求' });
+  await prompt.fill('/');
+  const wideMenu = page.getByRole('listbox', { name: '命令建议' });
+  await expect(wideMenu).toBeVisible();
   const wide = await geometry();
-  expect(wide.workflow, '1024 下找不到任务类型菜单').not.toBeNull();
+  expect(wide.authorization, '1024 下找不到授权模式').not.toBeNull();
   expect(wide.send, '1024 下找不到发送键').not.toBeNull();
-  expect(wide.send!.top, '1024 下控制行折了行').toBe(wide.workflow!.top);
+  expect(wide.send!.top, '1024 下控制行意外折行').toBe(wide.authorization!.top);
+  const wideMenuBox = await wideMenu.boundingBox();
+  expect(wideMenuBox).not.toBeNull();
+  expect(wideMenuBox!.x + wideMenuBox!.width).toBeLessThanOrEqual(1024);
 
-  // 203：390 视口 —— 折成两行（控制行 / 模型与发送），页面级横溢仍然是 0。
+  // 390：窄屏仍能到达 slash 菜单，浮层不把页面撑宽或挡住控制行。
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(400);
+  await prompt.fill('');
+  await prompt.fill('/');
+  await expect(page.getByRole('listbox', { name: '命令建议' })).toBeVisible();
   const narrow = await geometry();
-  expect(narrow.send!.top, '390 下控制行没有折行').toBeGreaterThan(narrow.workflow!.top);
+  expect(narrow.authorization, '390 下找不到授权模式').not.toBeNull();
+  expect(narrow.send, '390 下找不到发送键').not.toBeNull();
   expect(narrow.scroll, `390 下页面级横溢 ${narrow.scroll - narrow.viewport}px`).toBeLessThanOrEqual(narrow.viewport);
+  const narrowMenuBox = await page.getByRole('listbox', { name: '命令建议' }).boundingBox();
+  expect(narrowMenuBox).not.toBeNull();
+  expect(narrowMenuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(narrowMenuBox!.x + narrowMenuBox!.width).toBeLessThanOrEqual(390);
 });
 
 test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ page, request }) => {

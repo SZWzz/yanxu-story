@@ -26,6 +26,7 @@ import {
   type DeleteImpact,
   type ExportItem,
   type ImportItemResult,
+  type ImportResult,
   type TrashEntry,
 } from '../services/documents';
 
@@ -88,7 +89,7 @@ interface TreeState {
   addFolder: (path: string) => Promise<boolean>;
   /** 建一份新文稿并把它选中；`path` 由界面算好（含唯一化）。 */
   createNote: (path: string, content: string) => Promise<boolean>;
-  runImport: (batchId: string, items: Array<{ path: string; content: string }>) => Promise<void>;
+  runImport: (projectId: string, batchId: string, items: Array<{ path: string; content: string }>) => Promise<ImportResult>;
   runExport: (selector: { documentIds?: string[]; paths?: string[] }) => Promise<ExportItem[]>;
   runSearch: (needle: string) => Promise<void>;
   clearSearch: () => void;
@@ -297,17 +298,20 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
     return true;
   },
 
-  runImport: async (batchId, items) => {
-    const projectId = get().projectId;
-    if (!projectId) return;
+  runImport: async (projectId, batchId, items) => {
     const result = await importBatch(projectId, batchId, items);
     if (result.kind !== 'ok') {
-      set({ lastError: reason(result) });
-      return;
+      if (get().projectId === projectId) set({ lastError: reason(result) });
+      return result;
     }
     // Per-item outcomes stay visible: "3 of 5" is not an answer the author can act on.
-    set({ imported: result.items });
-    await get().load(projectId);
+    // The explicit project id also lets the Composer avoid registering an import in
+    // whichever tree happened to be active after a quick project switch.
+    if (get().projectId === projectId) {
+      set({ imported: result.items });
+      await get().load(projectId);
+    }
+    return result;
   },
 
   runExport: async (selector) => {

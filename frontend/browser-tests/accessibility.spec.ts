@@ -65,23 +65,32 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
     }
   });
 
-  test('窄屏下输入卡片的控件自己只占一行，看得见', async ({ page }) => {
+  test('桌面与窄屏下输入卡片的控件和 slash 菜单都看得见', async ({ page }) => {
     for (const width of [1600, 700] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto('/');
-      // 同一处改动影响的是所有使用者。
-      // 「选项竖排成多行」那一格对它们不再成立（选项不在页面上铺开），所以判据换成
-      // 「控件自己只占一行、看得见」；分段控件的竖排检查留给还在用它的归档筛选。
-      // 三个控件在两档宽度下都必须实测存在，`checked` 就是防"看不见就跳过"的空跑形状。
-      const checked: string[] = [];
-      for (const name of ['任务类型', '授权模式'] as const) {
-        const menu = page.getByLabel(name);
-        await expect(menu, `${width}px 下找不到「${name}」菜单`).toBeVisible();
-        const box = await menu.boundingBox();
-        expect(box, `「${name}」菜单没有几何尺寸`).not.toBeNull();
-        expect(box!.height, `${width}px 下「${name}」菜单高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
-        checked.push(name);
-      }
+      const prompt = page.getByRole('textbox', { name: '创作要求' });
+      await expect(prompt).toBeVisible();
+      const authorization = page.getByLabel('授权模式');
+      await expect(authorization, `${width}px 下找不到授权模式`).toBeVisible();
+      const authorizationBox = await authorization.boundingBox();
+      expect(authorizationBox, '授权模式没有几何尺寸').not.toBeNull();
+      expect(authorizationBox!.height, '授权模式控件应占单行').toBeLessThanOrEqual(34);
+      expect(authorizationBox!.height, '授权模式点击区域不足 24px').toBeGreaterThanOrEqual(24);
+      const upload = page.getByRole('button', { name: '上传文档' });
+      await expect(upload).toBeVisible();
+
+      await prompt.fill('/');
+      const commands = page.getByRole('listbox', { name: '命令建议' });
+      await expect(commands, `${width}px 下找不到 slash 命令菜单`).toBeVisible();
+      await expect(page.getByRole('option', { name: /普通回答/ })).toBeVisible();
+      const menuBox = await commands.boundingBox();
+      expect(menuBox, '命令菜单没有几何尺寸').not.toBeNull();
+      expect(menuBox!.x, `${width}px 下命令菜单溢出左边`).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.x + menuBox!.width, `${width}px 下命令菜单溢出右边`).toBeLessThanOrEqual(width);
+      await prompt.press('Escape');
+
+      const checked = ['slash 命令菜单', '授权模式', '上传文档'];
       if (width === 1600) {
         // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
         // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
@@ -97,7 +106,9 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       // 700px 那一档轨道已经折成 36px 的图标条（Figma 201/202），搜索与归档筛选
       // 不在这一档提供 —— 折叠轨道有没有可竖排的文案由 layout.spec.ts 量。
       expect(checked).toEqual(
-        width === 1600 ? ['任务类型', '授权模式', '任务归档筛选'] : ['任务类型', '授权模式'],
+        width === 1600 ? ['slash 命令菜单', '授权模式', '上传文档', '任务归档筛选'] : [
+          'slash 命令菜单', '授权模式', '上传文档',
+        ],
       );
     }
   });

@@ -14,10 +14,14 @@ from ...agent_contracts import (
     AgentArtifactApplyRequest,
     AgentArtifactReviseRequest,
     AgentAuthorizationRequest,
+    AgentContextCompressionCancelRequest,
+    AgentContextCompressionConfirmRequest,
+    AgentContextCompressionCreateRequest,
     AgentInteractionRequest,
     AgentLongTermMemoryRequest,
     AgentMemoryRevisionRequest,
     AgentMessageRequest,
+    AgentSkillCatalogRequest,
     AgentOperationReconcileRequest,
     AgentSessionRequest,
     AgentSessionUpdateRequest,
@@ -38,6 +42,7 @@ from ...agent_host import get_story_agent_service
 from ...agent_memory import AgentMemoryConflict, AgentMemoryStore
 from ...agent_task_service import AgentTaskService
 from ...agent_service import AgentContextPreviewConflict
+from ...document_service import DocumentService
 from ...agent_store import (
     AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
     AgentConflict,
@@ -48,7 +53,7 @@ from ...agent_store import (
 from ...execution_admission import AdmissionError
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import story_http_error
-from ...project_context import story_store_for_runtime
+from ...project_context import context_for_runtime, story_store_for_runtime
 from ...story_state import StoryStateError
 
 api_router = APIRouter()
@@ -64,6 +69,198 @@ def get_story_store(project_id: str | None = None):
     """Resolve story data within the active app runtime."""
 
     return story_store_for_runtime(current_runtime(), project_id)
+
+
+_CONTEXT_SUGGESTION_KINDS = frozenset(
+    {"document", "chapter", "character", "world", "world_rule", "place", "entity", "blueprint"}
+)
+_CONTEXT_ENTITY_GROUPS = {
+    "character": ("character",),
+    "world": ("world",),
+    "world_rule": ("world_rule",),
+    "place": ("place", "location"),
+    "entity": ("organization", "faction", "term", "object", "item", "event", "thread", "fact"),
+}
+_CONTEXT_ENTITY_LABELS = {
+    "character": "角色",
+    "world": "世界",
+    "world_rule": "世界规则",
+    "place": "地点",
+    "location": "地点",
+    "organization": "组织",
+    "faction": "阵营",
+    "term": "术语",
+    "object": "物件",
+    "item": "物品",
+    "event": "事件实体",
+    "thread": "故事线实体",
+    "fact": "事实实体",
+}
+_BLUEPRINT_ALIGNMENT_LABELS = {
+    "empty": "尚无蓝图",
+    "adopted": "已采用",
+    "legacy": "旧版内容，需确认",
+    "external-change": "外部变更，需确认",
+}
+
+
+def _suggestion_matches(query: str, *values: object) -> bool:
+    needle = query.casefold()
+    return not needle or any(needle in str(value or "").casefold() for value in values)
+
+
+def _blueprint_suggestion(store, scope_key: str, *, label: str, source_id: str) -> dict[str, Any]:
+    current = store.blueprint_service().current(scope_key)
+    alignment = str(current.get("alignment") or "empty")
+    return {
+        "source_id": source_id,
+        "kind": "blueprint",
+        "label": label,
+        "detail": _BLUEPRINT_ALIGNMENT_LABELS.get(alignment, alignment),
+        "alignment": alignment,
+        "selectable": alignment != "empty",
+        "requires_confirmation": alignment in {"legacy", "external-change"},
+    }
+
+
+@api_router.get("/agent/context-suggestions", tags=["Agent"])
+def get_agent_context_suggestions(
+    project_id: str | None = None,
+    q: str = "",
+    limit: int = 20,
+    kinds: str | None = None,
+):
+    """Search current project references without returning their content."""
+    try:
+        query = q.strip()
+        if len(query) > 120:
+            raise ValueError("context suggestion query must be at most 120 characters")
+        if isinstance(limit, bool) or not 1 <= limit <= 50:
+            raise ValueError("context suggestion limit must be between 1 and 50")
+        requested = (
+            {item.strip() for item in kinds.split(",") if item.strip()}
+            if kinds is not None
+            else set(_CONTEXT_SUGGESTION_KINDS)
+        )
+        if not requested or not requested <= _CONTEXT_SUGGESTION_KINDS:
+            raise ValueError("unsupported context suggestion kind")
+
+        effective_project_id = _agent_project_id(project_id)
+        store = get_story_store(effective_project_id)
+        project_context = context_for_runtime(current_runtime(), effective_project_id)
+        grouped: list[list[dict[str, Any]]] = []
+
+        if "document" in requested:
+            documents = DocumentService(
+                store=store, notes_root=project_context.notes_root
+            ).search_documents(query, limit=limit + 1)
+            rows = []
+            for document in documents:
+                path = str(document.get("path") or "")
+                if not path:
+                    continue
+                needs_reassociation = bool(document.get("needs_reassociation"))
+                rows.append({
+                    "source_id": f"document:{document['document_id']}",
+                    "kind": "document",
+                    "label": Path(path).stem,
+                    "detail": path + (" · 等待重新关联" if needs_reassociation else ""),
+                    "selectable": not needs_reassociation,
+                })
+                if len(rows) > limit:
+                    break
+            grouped.append(rows)
+
+        if "chapter" in requested:
+            rows = []
+            for chapter in store.chapter_sequence():
+                title = str(chapter.get("title") or chapter.get("id") or "")
+                note_path = str(chapter.get("note_path") or "")
+                if not _suggestion_matches(query, title, note_path):
+                    continue
+                rows.append({
+                    "source_id": f"chapter:{chapter['id']}",
+                    "kind": "chapter",
+                    "label": title,
+                    "detail": note_path,
+                    "selectable": True,
+                })
+                if len(rows) > limit:
+                    break
+            grouped.append(rows)
+
+        for suggestion_kind in ("character", "world", "world_rule", "place", "entity"):
+            if suggestion_kind not in requested:
+                continue
+            rows = []
+            for entity_kind in _CONTEXT_ENTITY_GROUPS[suggestion_kind]:
+                entities = store.list_entities(
+                    kind=entity_kind,
+                    query=query or None,
+                    status="active",
+                    limit=limit + 1,
+                )
+                for entity in entities:
+                    rows.append({
+                        "source_id": f"entity:{entity['id']}",
+                        "kind": suggestion_kind,
+                        "label": str(entity.get("name") or entity["id"]),
+                        "detail": _CONTEXT_ENTITY_LABELS.get(entity_kind, entity_kind),
+                        "selectable": True,
+                    })
+                    if len(rows) > limit:
+                        break
+                if len(rows) > limit:
+                    break
+            grouped.append(rows)
+
+        if "blueprint" in requested:
+            rows = []
+            book_label = "本书蓝图"
+            if _suggestion_matches(query, book_label):
+                rows.append(_blueprint_suggestion(
+                    store, "book", label=book_label, source_id="blueprint:book"
+                ))
+            chapters = store.chapter_sequence()
+            for index, chapter in enumerate(chapters, start=1):
+                chapter_id = str(chapter.get("id") or "")
+                if not chapter_id:
+                    continue
+                title = str(chapter.get("title") or chapter_id)
+                label = f"第{index}章蓝图 · {title}"
+                if not _suggestion_matches(query, label, title):
+                    continue
+                rows.append(_blueprint_suggestion(
+                    store,
+                    f"chapter:{chapter_id}",
+                    label=label,
+                    source_id=f"blueprint:chapter:{chapter_id}",
+                ))
+                if len(rows) > limit:
+                    break
+            grouped.append(rows)
+
+        # Round-robin the category groups so one large directory cannot crowd out
+        # every other type. `limit` is a strict response cap, not a per-kind cap.
+        items: list[dict[str, Any]] = []
+        offsets = [0] * len(grouped)
+        while len(items) < limit:
+            advanced = False
+            for index, rows in enumerate(grouped):
+                if offsets[index] < len(rows) and len(items) < limit:
+                    items.append(rows[offsets[index]])
+                    offsets[index] += 1
+                    advanced = True
+            if not advanced:
+                break
+        return {
+            "project_id": effective_project_id,
+            "query": query,
+            "items": items,
+            "has_more": any(offset < len(rows) for offset, rows in zip(offsets, grouped)),
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
 
 
 def get_story_agent_task_service() -> AgentTaskService:
@@ -951,6 +1148,9 @@ async def send_agent_message(
 ):
     request_model = _agent_request_model(AgentMessageRequest, data)
     context = dict(request_model.context)
+    # Output destination is separate from reference context and is re-resolved
+    # by the service against the active project before the turn is queued.
+    context.pop("target_selection", None)
     if request_model.workflow:
         # The task the author picked travels with the turn: it shapes the artifact the run
         # produces, and the timeline can still say which task a past turn was.
@@ -962,7 +1162,10 @@ async def send_agent_message(
             request_id=request_model.request_id,
             content=request_model.content,
             chapter_id=request_model.chapter_id,
+            target_selection=(request_model.target_selection.model_dump() if request_model.target_selection else None),
             context=context,
+            reasoning_effort=request_model.reasoning_effort,
+            skills=[skill.model_dump() for skill in request_model.skills],
             task_id=request_model.task_id,
             batch_id=request_model.batch_id,
             item_id=request_model.item_id,
@@ -970,6 +1173,96 @@ async def send_agent_message(
         return JSONResponse(
             status_code=202 if submission.created else 200,
             content={"created": submission.created, "session": submission.session, "turn": submission.turn},
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/skills", tags=["Agent"])
+async def list_agent_skills(session_id: str, data: dict, project_id: str | None = None, q: str = ""):
+    request_model = _agent_request_model(AgentSkillCatalogRequest, data)
+    try:
+        return get_story_agent_service().list_project_skills(
+            _agent_project_id(project_id),
+            session_id,
+            context=request_model.context,
+            query=q,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/context-compressions", tags=["Agent"])
+async def create_agent_context_compression(
+    session_id: str, data: dict, project_id: str | None = None
+):
+    request_model = _agent_request_model(AgentContextCompressionCreateRequest, data)
+    try:
+        return await get_story_agent_service().create_context_compression(
+            _agent_project_id(project_id),
+            session_id,
+            operation_id=request_model.operation_id,
+            context=request_model.context,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get(
+    "/agent/sessions/{session_id}/context-compressions/latest", tags=["Agent"]
+)
+async def get_latest_agent_context_compression(session_id: str, project_id: str | None = None):
+    try:
+        return get_story_agent_service().get_latest_context_compression(
+            _agent_project_id(project_id), session_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get(
+    "/agent/sessions/{session_id}/context-compressions/{operation_id}", tags=["Agent"]
+)
+async def get_agent_context_compression(
+    session_id: str, operation_id: str, project_id: str | None = None
+):
+    try:
+        return get_story_agent_service().get_context_compression(
+            _agent_project_id(project_id), session_id, operation_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post(
+    "/agent/sessions/{session_id}/context-compressions/{operation_id}/confirm", tags=["Agent"]
+)
+async def confirm_agent_context_compression(
+    session_id: str, operation_id: str, data: dict, project_id: str | None = None
+):
+    request_model = _agent_request_model(AgentContextCompressionConfirmRequest, data)
+    try:
+        return get_story_agent_service().confirm_context_compression(
+            _agent_project_id(project_id),
+            session_id,
+            operation_id,
+            expected_checkpoint_version=request_model.expected_checkpoint_version,
+            context=request_model.context,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post(
+    "/agent/sessions/{session_id}/context-compressions/{operation_id}/cancel", tags=["Agent"]
+)
+async def cancel_agent_context_compression(
+    session_id: str, operation_id: str, data: dict, project_id: str | None = None
+):
+    _agent_request_model(AgentContextCompressionCancelRequest, data)
+    try:
+        return get_story_agent_service().cancel_context_compression(
+            _agent_project_id(project_id), session_id, operation_id
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc

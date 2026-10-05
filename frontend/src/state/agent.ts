@@ -19,6 +19,7 @@ import {
   sendMessage,
   setAuthorizationMode,
   type AgentSessionRow,
+  type AgentSkillReference,
   type AgentTaskBinding,
   type AgentWorkflow,
   type ArchiveFilter,
@@ -63,6 +64,9 @@ export interface AgentContextSelection {
   readerPositionId?: string;
   contextPreparationId?: string;
   contextFingerprint?: string;
+  targetSelection?: { kind: 'chapter' | 'document'; id: string };
+  reasoningEffort?: string;
+  skills?: AgentSkillReference[];
 }
 
 interface PendingSubmission {
@@ -70,6 +74,9 @@ interface PendingSubmission {
   content: string;
   taskBinding: AgentTaskBinding | null;
   workflow?: AgentWorkflow;
+  targetSelection?: { kind: 'chapter' | 'document'; id: string };
+  reasoningEffort?: string;
+  skills?: AgentSkillReference[];
   context: Record<string, unknown>;
 }
 
@@ -431,6 +438,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         content,
         taskBinding: get().taskBinding,
         ...(workflow ? { workflow } : {}),
+        ...(contextSelection?.targetSelection ? { targetSelection: { ...contextSelection.targetSelection } } : {}),
+        ...(contextSelection?.reasoningEffort
+          ? { reasoningEffort: contextSelection.reasoningEffort }
+          : {}),
+        ...(contextSelection?.skills?.length ? { skills: contextSelection.skills.map((item) => ({ ...item })) } : {}),
         context,
       };
       // A retry of the same text reuses the id, which is what makes a lost response
@@ -451,6 +463,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           taskBinding: request.taskBinding,
           // The task type and context are part of the immutable idempotency snapshot.
           ...(request.workflow ? { workflow: request.workflow } : {}),
+          ...(request.targetSelection ? { targetSelection: request.targetSelection } : {}),
+          ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
+          ...(request.skills?.length ? { skills: request.skills } : {}),
           context: request.context,
         });
       } finally {

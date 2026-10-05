@@ -19,8 +19,14 @@ from backend import model_settings as model_settings_module  # patch the owner, 
 from backend import main  # noqa: E402
 from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_harness import _public_value  # noqa: E402
+from backend.agent_contracts import (  # noqa: E402
+    AgentContextCompressionCancelRequest,
+    AgentContextCompressionConfirmRequest,
+    AgentContextCompressionCreateRequest,
+    AgentMessageRequest,
+)
 from backend.agent_service import AgentService  # noqa: E402
-from backend.agent_store import AgentStore  # noqa: E402
+from backend.agent_store import AgentConflict, AgentStore  # noqa: E402
 from backend.agent_tools import ReadFileArgs, StageStoryChangeArgs, _bounded  # noqa: E402
 from backend.ai import update_model_settings  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
@@ -52,12 +58,150 @@ def test_agent_http_rejects_provider_model_and_reasoning_authority_fields(monkey
         )
         assert created.status_code == 200
         session_id = created.json()["id"]
-        for field in ("provider", "model", "reasoning_effort", "base_url"):
+        for field in ("provider", "model", "base_url"):
             response = client.post(
                 f"/api/agent/sessions/{session_id}/messages?project_id=alpha",
                 json={"request_id": field, "content": "你好", field: "fake"},
             )
             assert response.status_code == 400, (field, response.text)
+
+
+def test_agent_message_contract_accepts_bounded_per_request_effort_and_skill_refs():
+    request = AgentMessageRequest.model_validate({
+        "request_id": "req-options",
+        "content": "检查这段文字",
+        "reasoning_effort": "high",
+        "skills": [{"name": "story-review", "fingerprint": "a" * 64}],
+    })
+
+    assert request.reasoning_effort == "high"
+    assert [(skill.name, skill.fingerprint) for skill in request.skills] == [
+        ("story-review", "a" * 64),
+    ]
+    target_request = AgentMessageRequest.model_validate({
+        "request_id": "req-target",
+        "content": "继续写",
+        "target_selection": {"kind": "chapter", "id": "ch_1"},
+    })
+    assert target_request.target_selection.model_dump() == {"kind": "chapter", "id": "ch_1"}
+    with pytest.raises(ValidationError):
+        AgentMessageRequest.model_validate({
+            "request_id": "req-invalid-target",
+            "content": "继续写",
+            "target_selection": {"kind": "document", "id": "doc_1", "path": "../../outside.md"},
+        })
+    with pytest.raises(ValidationError):
+        AgentMessageRequest.model_validate({
+            "request_id": "req-path",
+            "content": "检查",
+            "skills": [{"name": "story-review", "fingerprint": "a" * 64, "path": "C:/secret/SKILL.md"}],
+        })
+    with pytest.raises(ValidationError):
+        AgentMessageRequest.model_validate({
+            "request_id": "req-too-many-skills",
+            "content": "检查",
+            "skills": [
+                {"name": f"story-review-{index}", "fingerprint": "a" * 64}
+                for index in range(9)
+            ],
+        })
+
+
+def test_context_compression_contracts_bound_ids_versions_and_context():
+    create = AgentContextCompressionCreateRequest.model_validate({
+        "operation_id": "compress-1", "context": {"scope": "author"},
+    })
+    confirm = AgentContextCompressionConfirmRequest.model_validate({
+        "expected_checkpoint_version": 2, "context": {"scope": "author"},
+    })
+    cancel = AgentContextCompressionCancelRequest.model_validate({})
+
+    assert create.operation_id == "compress-1"
+    assert confirm.expected_checkpoint_version == 2
+    assert cancel is not None
+    with pytest.raises(ValidationError):
+        AgentContextCompressionCreateRequest.model_validate({
+            "operation_id": "x" * 161,
+        })
+    with pytest.raises(ValidationError):
+        AgentContextCompressionConfirmRequest.model_validate({
+            "expected_checkpoint_version": -1,
+        })
+    with pytest.raises(ValidationError):
+        AgentContextCompressionCancelRequest.model_validate({"context": {"provider": "openai"}})
+
+
+def test_agent_submit_carries_one_shot_reasoning_to_provider_and_idempotency(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-5-mini",
+        api_key="contract-test-secret",
+    )
+    service = AgentService(lambda _project_id: store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha")
+
+    submission = _run(service.submit_message(
+        "alpha", session["id"], request_id="effort-high", content="检查文字",
+        reasoning_effort="high",
+    ))
+    store_agent = service._store("alpha")
+    turn = store_agent.get_turn(submission.turn["id"])
+    attempt = store_agent.get_attempt(turn["current_attempt_id"])
+    config = attempt["config"]
+    assert config["requested_reasoning_effort"] == "high"
+    assert config["reasoning_effort"] == "high"
+
+    from backend.agent_core.messages import create_initial_system_message
+    from backend.agent_core.types import Model, UserMessage
+
+    stream_fn = service._core_stream_fn(
+        store, config, provider="openai", model="gpt-5-mini"
+    )
+    payload = stream_fn.build_payload(
+        Model(id="gpt-5-mini", provider="openai"),
+        [create_initial_system_message("x", []), UserMessage(content="检查文字")],
+        {"reasoning": attempt["config"]["reasoning_effort"]},
+    )
+    assert payload["reasoning_effort"] == "high"
+
+    with pytest.raises(AgentConflict, match="different request options"):
+        _run(service.submit_message(
+            "alpha", session["id"], request_id="effort-high", content="检查文字",
+            reasoning_effort="low",
+        ))
+
+
+def test_agent_http_forwards_one_shot_reasoning_effort(monkeypatch, tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-5-mini",
+        api_key="contract-test-secret",
+    )
+    service = AgentService(lambda _project_id: store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
+
+    with TestClient(main.app) as client:
+        created = client.post("/api/agent/sessions?project_id=alpha", json={})
+        assert created.status_code == 200, created.text
+        response = client.post(
+            f"/api/agent/sessions/{created.json()['id']}/messages?project_id=alpha",
+            json={"request_id": "http-effort-high", "content": "检查", "reasoning_effort": "high"},
+        )
+
+    assert response.status_code == 202, response.text
+    turn = service._store("alpha").get_turn(response.json()["turn"]["id"])
+    attempt = service._store("alpha").get_attempt(turn["current_attempt_id"])
+    assert attempt["config"]["reasoning_effort"] == "high"
 
 
 def test_agent_http_rejects_a_context_preview_after_a_fact_revision(monkeypatch, tmp_path):

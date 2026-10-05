@@ -372,6 +372,8 @@ def test_v8_upgrade_backfills_sequence_state_without_rewriting_events(tmp_path):
     with store._connect() as connection:
         connection.execute("DROP TABLE agent_v2_event_snapshots")
         connection.execute("DROP TABLE agent_v2_event_state")
+        connection.execute("DROP TABLE agent_v2_context_checkpoints")
+        connection.execute("DROP TABLE agent_v2_context_compressions")
         connection.execute("DROP INDEX idx_agent_v2_sessions_project_id")
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 8 WHERE id = 1")
 

@@ -331,6 +331,106 @@ def test_hidden_author_filter_ids_do_not_change_the_model_facing_fingerprint(tmp
     assert visible_projection(with_hidden_request["manifest"]) == visible_projection(without_request["manifest"])
 
 
+def test_blueprint_context_pins_resolve_current_alignment_and_change_fingerprint(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    chapter = store.create_chapter(
+        title="第一章 灯塔",
+        note_path="章节/第一章.md",
+        contract={"goals": [{"id": "g1", "text": "找出熄灯原因"}]},
+    )
+    snapshot = {
+        "scope": "author",
+        "chapter_id": chapter["id"],
+        "source_ids": ["blueprint:book", f"blueprint:chapter:{chapter['id']}"],
+    }
+
+    first = _run(store, tmp_path, snapshot)
+    book = next(row for row in first["manifest"] if row["source_id"] == "blueprint:book")
+    chapter_blueprint = next(
+        row for row in first["manifest"]
+        if row["source_id"] == f"blueprint:chapter:{chapter['id']}"
+    )
+
+    assert book["selected"] is False
+    assert book["omitted_reason"] == "固定来源不存在或不属于本项目"
+    assert chapter_blueprint["selected"] is True
+    assert chapter_blueprint["status"] == "legacy"
+    assert "找出熄灯原因" in first["model_input"]
+
+    store.update_chapter(
+        chapter["id"],
+        contract={"goals": [{"id": "g1", "text": "找到熄灭灯塔的人"}]},
+    )
+    second = _run(store, tmp_path, snapshot)
+
+    assert second["fingerprint"] != first["fingerprint"]
+    assert "找到熄灭灯塔的人" in second["model_input"]
+
+
+def test_document_context_pins_resolve_the_current_project_document_by_stable_id(tmp_path):
+    from backend.document_service import DocumentService
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    document_path = tmp_path / "资料" / "潮汐.md"
+    document_path.parent.mkdir(parents=True, exist_ok=True)
+    document_path.write_text("月相决定潮汐强弱。", encoding="utf-8")
+    document = DocumentService(store, tmp_path).register_document("资料/潮汐.md")
+    snapshot = {
+        "scope": "author",
+        "source_ids": [f"document:{document['document_id']}"],
+    }
+
+    first = _run(store, tmp_path, snapshot)
+    row = next(item for item in first["manifest"] if item["source_id"] == snapshot["source_ids"][0])
+    assert row["selected"] is True
+    assert row["path"] == "资料/潮汐.md"
+    assert "月相决定潮汐强弱" in first["model_input"]
+
+    document_path.write_text("潮汐由两颗卫星共同牵引。", encoding="utf-8")
+    second = _run(store, tmp_path, snapshot)
+    assert second["fingerprint"] != first["fingerprint"]
+    assert "潮汐由两颗卫星共同牵引" in second["model_input"]
+
+
+def test_book_blueprint_context_uses_adopted_current_and_ignores_pending_drafts(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    service = store.blueprint_service()
+    current = service.current("book")
+    adopted_draft = service.save_draft(
+        scope_key="book",
+        content={"kind": "book", "premise": "本书采用的主线"},
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=None,
+        operation_id="op_book_draft_1",
+    )
+    service.adopt(
+        draft_id=adopted_draft["draft_id"],
+        expected_draft_revision=adopted_draft["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="op_book_adopt_1",
+    )
+    current = service.current("book")
+    service.save_draft(
+        scope_key="book",
+        content={"kind": "book", "premise": "待审阅草稿不可进入"},
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=None,
+        operation_id="op_book_draft_2",
+    )
+
+    result = _run(store, tmp_path, {"scope": "author", "source_ids": ["blueprint:book"]})
+    row = next(item for item in result["manifest"] if item["source_id"] == "blueprint:book")
+
+    assert row["selected"] is True
+    assert row["status"] == "adopted"
+    assert row["revision_id"] == current["adopted_revision_id"]
+    assert "本书采用的主线" in result["model_input"]
+    assert "待审阅草稿不可进入" not in result["model_input"]
+
+
 def test_scope_projection_drops_author_exclusion_duplicate_for_hidden_source():
     from backend.scope_projection import visible_projection
 

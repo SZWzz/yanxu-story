@@ -204,9 +204,28 @@ describe('import and export', () => {
       ],
     });
 
-    await useTreeStore.getState().runImport('batch-1', [{ path: 'a.md', content: '# A\n' }]);
+    const result = await useTreeStore.getState().runImport('alpha', 'batch-1', [{ path: 'a.md', content: '# A\n' }]);
 
     expect(useTreeStore.getState().imported.map((item) => item.status)).toEqual(['imported', 'conflict']);
+    expect(result.kind).toBe('ok');
+    expect(service.importBatch).toHaveBeenCalledWith('alpha', 'batch-1', [{ path: 'a.md', content: '# A\n' }]);
+  });
+
+  it('returns an import for its explicit project without replacing another active project tree', async () => {
+    service.fetchDocumentTree.mockResolvedValue(ok(['alpha.md']));
+    await useTreeStore.getState().load('alpha');
+    service.importBatch.mockResolvedValue({
+      kind: 'ok', imported: 1, skipped: 0, conflicts: 0, rejected: 0,
+      items: [{ path: 'beta.md', status: 'imported', document_id: 'beta-document' }],
+    });
+
+    const result = await useTreeStore.getState().runImport('beta', 'batch-beta', [{ path: 'beta.md', content: '# B\n' }]);
+
+    expect(result.kind).toBe('ok');
+    expect(service.importBatch).toHaveBeenCalledWith('beta', 'batch-beta', [{ path: 'beta.md', content: '# B\n' }]);
+    expect(useTreeStore.getState().projectId).toBe('alpha');
+    expect(useTreeStore.getState().tree?.root.some((entry) => entry.path === 'alpha.md')).toBe(true);
+    expect(useTreeStore.getState().tree?.root.some((entry) => entry.path === 'beta.md')).toBe(false);
   });
 
   it('flags a truncated export rather than quietly handing back less', async () => {

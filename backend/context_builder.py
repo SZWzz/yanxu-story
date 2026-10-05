@@ -761,7 +761,14 @@ def collect_context_candidates(
             pin_report["resolved"].append(source_id)
             continue
         # 作者点名的结构化资料也要能钉住；新加入的事件与故事线节点走同一解析和范围闸。
-        pinned = _story_record_source(store, kind, identifier, priority=-1, reason="作者固定来源")
+        pinned = _story_record_source(
+            store,
+            kind,
+            identifier,
+            priority=-1,
+            reason="作者固定来源",
+            notes_root=notes_root,
+        )
         if pinned is None:
             pin_report["refused"].append({"source_id": source_id, "reason": "missing_or_other_project"})
             continue
@@ -771,12 +778,24 @@ def collect_context_candidates(
 
 
 def _story_record_source(
-    store: StoryStateStore, kind: str, record_id: str, *, priority: int, reason: str
+    store: StoryStateStore,
+    kind: str,
+    record_id: str,
+    *,
+    priority: int,
+    reason: str,
+    notes_root: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """把一条结构化记录读成候选来源；不存在或不属于本项目就返回 None（不猜）。"""
     record_id = _text(record_id)
     if not record_id:
         return None
+    if kind == "blueprint":
+        return _blueprint_source(store, record_id, priority=priority, reason=reason)
+    if kind == "document":
+        return _document_source(
+            store, record_id, notes_root=notes_root, priority=priority, reason=reason
+        )
     try:
         owner = store.locate_record(kind, record_id)
     except StoryStateError:
@@ -831,6 +850,89 @@ def _story_record_source(
         priority=priority,
         reason=reason,
         project_id=store.project_id,
+    )
+
+
+def _blueprint_source(
+    store: StoryStateStore, record_id: str, *, priority: int, reason: str
+) -> dict[str, Any] | None:
+    """Resolve only the current adopted/legacy projection, never a draft or history row."""
+    if record_id == "book":
+        scope_key = "book"
+        label = "本书蓝图"
+        chapter = None
+    elif record_id.startswith("chapter:"):
+        chapter_id = record_id.removeprefix("chapter:").strip()
+        if not chapter_id:
+            return None
+        chapter = store.get_chapter(chapter_id)
+        if chapter is None:
+            return None
+        scope_key = f"chapter:{chapter_id}"
+        label = f"{chapter.get('title') or chapter_id}蓝图"
+    else:
+        return None
+
+    current = store.blueprint_service().current(scope_key)
+    alignment = str(current.get("alignment") or "empty")
+    if alignment == "empty":
+        return None
+    snapshot = {
+        "alignment": alignment,
+        "content_hash": str(current.get("content_hash") or ""),
+        "adopted_revision_id": current.get("adopted_revision_id"),
+        "chapter_revision_id": current.get("chapter_revision_id"),
+        "content": current.get("content") or {},
+    }
+    revision_id = str(
+        current.get("adopted_revision_id") or current.get("chapter_revision_id") or ""
+    )
+    return _source(
+        f"blueprint:{record_id}",
+        "blueprint",
+        label,
+        json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
+        priority=priority,
+        reason=reason,
+        project_id=store.project_id,
+        path=str(chapter.get("note_path") or "") if chapter else "",
+        status=alignment,
+        revision_id=revision_id,
+    )
+
+
+def _document_source(
+    store: StoryStateStore,
+    document_id: str,
+    *,
+    notes_root: str | Path | None,
+    priority: int,
+    reason: str,
+) -> dict[str, Any] | None:
+    if notes_root is None:
+        return None
+    from .document_service import DocumentService
+
+    documents = DocumentService(store=store, notes_root=notes_root)
+    document = documents.get(document_id)
+    if document is None or document.get("trashed_at"):
+        return None
+    text = documents.read_text(document_id)
+    if text is None:
+        return None
+    fingerprint = documents.current_fingerprint(document_id) or ""
+    path = str(document.get("path") or "")
+    return _source(
+        f"document:{document_id}",
+        "document",
+        Path(path).stem or document_id,
+        text,
+        priority=priority,
+        reason=reason,
+        project_id=store.project_id,
+        path=path,
+        status="current",
+        revision_id=fingerprint,
     )
 
 

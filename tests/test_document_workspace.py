@@ -54,6 +54,21 @@ def test_register_existing_creates_one_identity_per_markdown_file(tmp_path):
     }
 
 
+def test_search_documents_filters_project_paths_and_obeys_its_result_limit(tmp_path):
+    service, root = make_service(tmp_path, "alpha")
+    write(root, "资料/人物设定.md", "# 人物\n")
+    write(root, "资料/潮汐规则.md", "# 潮汐\n")
+    write(root, "章节/第一章.md", "# 第一章\n")
+    service.register_existing()
+
+    rows = service.search_documents("资料", limit=1)
+    absent = service.search_documents("不存在", limit=3)
+
+    assert len(rows) == 1
+    assert rows[0]["path"].startswith("资料/")
+    assert absent == []
+
+
 def test_repeated_registration_never_creates_a_second_identity(tmp_path):
     service, root = make_service(tmp_path, "alpha")
     write(root, "章节/第一章.md", "# 第一章\n")

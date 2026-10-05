@@ -25,7 +25,6 @@ Both are protocol stubs, not models.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 import sys
@@ -210,6 +209,7 @@ def test_the_served_model_path_turns_a_streamed_answer_into_a_reviewable_artifac
                 request_id="req-canary",
                 content="把这一段改紧一点",
                 context={
+                    "workflow": "rewrite_selection",
                     "selection": {
                         "document_id": written["document_id"],
                         "path": "第一章.md",
@@ -239,7 +239,7 @@ def test_the_served_model_path_turns_a_streamed_answer_into_a_reviewable_artifac
     assert body["model"] == "stub-writer"
 
     staged = service.list_artifacts("alpha", session_id)["artifacts"]
-    assert [item["kind"] for item in staged] == ["assistant_answer"]
+    assert [item["kind"] for item in staged] == ["passage_rewrite"]
     artifact = staged[0]
     # The list is a summary by design (T15): the body only arrives with the detail read.
     assert "content" not in artifact
@@ -439,23 +439,14 @@ def test_a_stream_that_ends_without_a_terminal_frame_fails_as_provider_failed(tm
     assert "模型服务没说完就收线了" in message, message
     assert "terminal frame" in message, f"技术细节尾巴要看得出没收到终态帧：{message}"
     assert not turn["assistant_text"], "半截流不许落成一条完成回合的正文"
-    summaries = service.list_artifacts("alpha", session_id)["artifacts"]
-    assert len(summaries) == 1, "已显示的半截正文应作为独立恢复候选保留"
-    assert summaries[0]["incomplete"] is True
-    assert summaries[0]["attempt_id"] == service._store("alpha").list_attempts(turn["id"])[0]["id"]
-    candidate = service.get_artifact("alpha", session_id, summaries[0]["artifact_id"])
-    assert candidate is not None
-    assert candidate["content"] == "灯塔的光扫过来"
-    assert candidate["content_sha256"] == hashlib.sha256("灯塔的光扫过来".encode("utf-8")).hexdigest()
-    assert candidate["applicable"] is False
-    assert candidate["source_manifest"]["recovery"]["failure_code"] == "provider_failed"
+    assert service.list_artifacts("alpha", session_id)["artifacts"] == []
     # 半截流是独立的只读候选，不代表可直接继续；作者仍可重新发起原请求。
     failed = [event for event in timeline["events"] if event["type"] == "run_failed"]
     assert failed[-1]["payload"]["degraded"] is False, failed[-1]["payload"]
     assert failed[-1]["payload"]["retryable"] is True, failed[-1]["payload"]
 
 
-def test_a_provider_timeout_after_visible_text_stages_the_partial_candidate(tmp_path):
+def test_a_provider_timeout_after_visible_text_does_not_stage_an_ordinary_answer(tmp_path):
     plan = stream_plan(
         delta(content="海风把窗帘吹起来，"),
         {"sleep_before": 1.4},
@@ -471,24 +462,11 @@ def test_a_provider_timeout_after_visible_text_stages_the_partial_candidate(tmp_
     assert turn["status"] == "failed"
     assert turn["error_code"] == "provider_timeout", turn
     assert not turn["assistant_text"]
-    summaries = service.list_artifacts("alpha", session_id)["artifacts"]
-    assert len(summaries) == 1
-    candidate = service.get_artifact("alpha", session_id, summaries[0]["artifact_id"])
-    assert candidate["content"] == "海风把窗帘吹起来，"
-    assert candidate["incomplete"] is True
-    assert candidate["source_manifest"]["recovery"]["failure_code"] == "provider_timeout"
+    assert service.list_artifacts("alpha", session_id)["artifacts"] == []
 
 
 def test_a_dead_stream_still_keeps_the_text_that_already_arrived():
-    """截断不等于抹掉：适配器交回的终态消息必须留着已经读到的那半句。
-
-    `provider._fail` 的 docstring 写的就是这一格（「终态失败：保留已经到达的部分内容」）。
-    上一条用例同时钉住了另一半：宿主把已显示正文放进只读恢复候选，同时保持 `assistant_text` 空，
-    所以日志与作者都能数得出 provider 到底说到哪儿，而失败回合仍不是一条完成答复。两个事实放在一起
-    才说得清现状：把 `provider.py:407-413` 的
-    `snapshot(terminal=True)` 换成空消息会在这里红，而不是等到有人指望那份残稿时才发现
-    它从来没有过。
-    """
+    """截断不等于抹掉：Provider 适配器仍把已到达的文本保留在失败终态消息里。"""
     plan = stream_plan(delta(content="灯塔的光扫过来"), delta(finish_reason="stop"), close_without_done=True)
     with WireFixture([plan]) as fixture:
         stream_fn = OpenAICompatStreamFn(

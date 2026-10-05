@@ -44,7 +44,12 @@ export function ArtifactList({
   // The selector must return the stored array itself: filtering inside it would hand
   // zustand a new array on every snapshot and React re-renders forever.
   const rows = useArtifactsStore((state) => state.rows);
-  const mine = useMemo(() => artifactsForTurn(rows, turnId), [rows, turnId]);
+  // Older sessions may still contain the former generic-answer artifact. The answer
+  // itself is already in the transcript; keep only reviewable deliverables here.
+  const mine = useMemo(
+    () => artifactsForTurn(rows, turnId).filter((row) => row.kind !== 'assistant_answer'),
+    [rows, turnId],
+  );
   if (mine.length === 0) return null;
   return (
     <ul className="flex flex-col gap-1.5" aria-label="本回合的成果">

@@ -374,6 +374,7 @@ def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
             content="把这一段改紧一点",
             provider="fake",
             context={
+                "workflow": "rewrite_selection",
                 "selection": {
                     "document_id": written["document_id"],
                     "path": "第一章.md",
@@ -395,7 +396,7 @@ def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
     assert turn["status"] == "succeeded", turn
 
     staged = service.list_artifacts("alpha", session_id)["artifacts"]
-    assert [item["kind"] for item in staged] == ["assistant_answer"]
+    assert [item["kind"] for item in staged] == ["passage_rewrite"]
     artifact = staged[0]
     assert artifact["target_document_id"] == written["document_id"]
     assert artifact["base_fingerprint"] == written["content_fingerprint"]
@@ -460,6 +461,18 @@ def _real_turn(tmp_path, *, content="写", workflow=None, selection=None, chapte
     return service, store, root, session_id, service.list_artifacts(project_id, session_id)["artifacts"]
 
 
+def test_an_ordinary_answer_is_not_staged_as_a_review_artifact(tmp_path):
+    service, _store, _root, session_id, staged = _real_turn(
+        tmp_path,
+        content="请解释这一段的人物关系。",
+        answer="他们的关系仍然处于试探阶段。",
+    )
+
+    assert staged == []
+    turn = service.timeline("alpha", session_id)["turns"][0]
+    assert turn["assistant_text"] == "他们的关系仍然处于试探阶段。"
+
+
 def test_continue_chapter_produces_an_appended_continuation(tmp_path):
     """续写本章：成果绑定到章节的文件，应用时只往后接，绝不替换整章。"""
     store = StoryStateStore(tmp_path, project_id="alpha")
@@ -498,6 +511,91 @@ def test_continue_chapter_produces_an_appended_continuation(tmp_path):
     assert after.startswith(CHAPTER_TEXT.rstrip("\n"))
     assert after.endswith("新写的一段。\n")
     assert len(store.list_chapter_revisions(chapter["id"])) == 2
+
+
+def test_explicit_target_chapter_overrides_the_session_chapter_for_artifact_destination(tmp_path):
+    import asyncio
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    root = tmp_path / "alpha"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "当前章.md").write_text(CHAPTER_TEXT, encoding="utf-8")
+    (root / "目标章.md").write_text("目标章原文。\n", encoding="utf-8")
+    current = store.create_chapter(
+        note_path="当前章.md", title="当前章", content_hash=content_fingerprint(CHAPTER_TEXT),
+        content_length=len(CHAPTER_TEXT),
+    )
+    target_text = "目标章原文。\n"
+    target = store.create_chapter(
+        note_path="目标章.md", title="目标章", content_hash=content_fingerprint(target_text),
+        content_length=len(target_text),
+    )
+    service = AgentService(
+        lambda _pid: store, lambda _pid: root,
+        stream_fn_factory=lambda **_kw: core_script(output_text="追加到所选章节。\n"),
+    )
+
+    async def exercise():
+        session = service.create_session("alpha", chapter_id=current["id"])
+        await service.submit_message(
+            "alpha", session["id"], request_id="req-target-chapter", content="继续写",
+            context={
+                "workflow": "continue_chapter",
+            },
+            target_selection={"kind": "chapter", "id": target["id"]},
+        )
+        for _ in range(600):
+            turn = service.timeline("alpha", session["id"])["turns"][0]
+            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                return session["id"], turn
+            await asyncio.sleep(0.01)
+        raise AssertionError("回合没有在预期时间内进入终态")
+
+    session_id, turn = _run(exercise())
+    assert turn["status"] == "succeeded", turn
+    artifact = service.list_artifacts("alpha", session_id)["artifacts"][0]
+    assert artifact["target_chapter_id"] == target["id"]
+    assert artifact["target_document_id"] is not None
+    assert artifact["source_manifest"]["source"] == "chapter"
+
+
+def test_explicit_document_target_is_server_resolved_and_used_for_artifact(tmp_path):
+    import asyncio
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    root = tmp_path / "alpha"
+    root.mkdir(parents=True, exist_ok=True)
+    documents = DocumentService(store=store, notes_root=root)
+    current = _seed_document(documents, "当前.md", "当前文档内容。\n")
+    target = _seed_document(documents, "目标.md", "目标文档内容。\n")
+    service = AgentService(
+        lambda _pid: store, lambda _pid: root,
+        stream_fn_factory=lambda **_kw: core_script(output_text="针对目标写出的正文。"),
+    )
+
+    async def exercise():
+        session = service.create_session("alpha")
+        await service.submit_message(
+            "alpha", session["id"], request_id="req-target-document", content="生成文稿",
+            context={
+                "workflow": "continue_chapter",
+            },
+            target_selection={"kind": "document", "id": target["document_id"]},
+        )
+        for _ in range(600):
+            turn = service.timeline("alpha", session["id"])["turns"][0]
+            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                return session["id"], turn
+            await asyncio.sleep(0.01)
+        raise AssertionError("回合没有在预期时间内进入终态")
+
+    session_id, turn = _run(exercise())
+    assert turn["status"] == "succeeded", turn
+    artifact = service.list_artifacts("alpha", session_id)["artifacts"][0]
+    assert artifact["target_document_id"] == target["document_id"]
+    assert artifact["target_document_id"] != current["document_id"]
+    assert artifact["target_chapter_id"] is None
+    assert artifact["base_fingerprint"] == target["content_fingerprint"]
 
 
 def test_rewrite_selection_produces_a_passage_rewrite_bound_to_the_quote(tmp_path):

@@ -119,6 +119,31 @@ class DocumentStore:
             connection.close()
         return [self._public(row) for row in rows]
 
+    def search_documents(self, query: str, *, limit: int) -> list[dict[str, Any]]:
+        """Search a bounded page of live documents by their project-relative path."""
+        if not isinstance(query, str) or len(query) > 120:
+            raise StoryStateError("document search query must be at most 120 characters")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 201:
+            raise StoryStateError("document search limit must be between 1 and 201")
+        connection = self._connect()
+        try:
+            if query:
+                escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                rows = connection.execute(
+                    "SELECT * FROM documents WHERE project_id = ? AND trashed_at IS NULL "
+                    "AND lower(path) LIKE lower(?) ESCAPE '\\' ORDER BY path LIMIT ?",
+                    (self.store.project_id, f"%{escaped}%", limit),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM documents WHERE project_id = ? AND trashed_at IS NULL "
+                    "ORDER BY path LIMIT ?",
+                    (self.store.project_id, limit),
+                ).fetchall()
+        finally:
+            connection.close()
+        return [self._public(row) for row in rows]
+
     def get(self, document_id: str) -> dict[str, Any] | None:
         connection = self._connect()
         try:

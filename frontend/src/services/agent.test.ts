@@ -23,6 +23,13 @@ import {
   RECONCILE_DECISIONS,
   streamAgentEvents,
   previewAgentContext,
+  fetchAgentContextSuggestions,
+  fetchAgentSkills,
+  createAgentContextCompression,
+  fetchAgentContextCompression,
+  fetchLatestAgentContextCompression,
+  confirmAgentContextCompression,
+  cancelAgentContextCompression,
   createAgentTask,
   fetchAgentTasks,
   fetchAgentTaskBatches,
@@ -84,6 +91,28 @@ const sessionPayload = {
 };
 
 describe('multi-target task service', () => {
+  it('searches bounded project context suggestions and validates their stable reference shape', async () => {
+    respond(200, {
+      project_id: 'alpha',
+      query: '沈',
+      items: [{
+        source_id: 'entity:ent_1', kind: 'character', label: '示例人物', detail: '角色', selectable: true,
+      }],
+      has_more: false,
+    });
+
+    expect(await fetchAgentContextSuggestions('alpha', '沈')).toEqual({
+      kind: 'ok',
+      items: [{ sourceId: 'entity:ent_1', kind: 'character', label: '示例人物', detail: '角色', selectable: true }],
+      hasMore: false,
+    });
+    expect(calls[0]).toEqual({
+      method: 'GET',
+      url: '/api/agent/context-suggestions?project_id=alpha&q=%E6%B2%88&limit=50',
+      body: undefined,
+    });
+  });
+
   it('creates a version-bound task in the requested project', async () => {
     const task = { task_id: 'task-1', project_id: 'alpha', title: '复核伏笔', items: [], sessions: [] };
     respond(201, { task });
@@ -295,6 +324,108 @@ describe('session mutations', () => {
     respond(202, { created: true, session: sessionPayload, turn: { id: 't3', status: 'queued' } });
     await sendMessage('alpha', { sessionId: 's1', requestId: 'req-3', content: '随便', workflow: '' });
     expect(calls[2].body).not.toHaveProperty('workflow');
+
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't4', status: 'queued' } });
+    await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-4', content: '继续写',
+      targetSelection: { kind: 'chapter', id: 'ch-target' },
+    });
+    expect(calls[3].body).toEqual({
+      request_id: 'req-4', content: '继续写', target_selection: { kind: 'chapter', id: 'ch-target' },
+    });
+  });
+
+  it('sends one-shot reasoning and skill references as bounded request options', async () => {
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't-options', status: 'queued' } });
+
+    await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-options', content: '检查这一段',
+      reasoningEffort: 'high',
+      skills: [{ name: 'story-review', fingerprint: 'a'.repeat(64) }],
+    });
+
+    expect(calls[0].body).toEqual({
+      request_id: 'req-options', content: '检查这一段', reasoning_effort: 'high',
+      skills: [{ name: 'story-review', fingerprint: 'a'.repeat(64) }],
+    });
+    expect(calls[0].body).not.toHaveProperty('provider');
+    expect(calls[0].body).not.toHaveProperty('api_key');
+  });
+
+  it('loads safe Agent Skill descriptors through the project session', async () => {
+    respond(200, {
+      project_id: 'alpha', session_id: 's1', query: 'review',
+      items: [{ name: 'story-review', description: 'Review story material.', fingerprint: 'b'.repeat(64) }],
+      has_more: false,
+    });
+
+    const result = await fetchAgentSkills('alpha', 's1', { scope: 'author' }, 'review');
+
+    expect(result).toEqual({
+      kind: 'ok', items: [{ name: 'story-review', description: 'Review story material.', fingerprint: 'b'.repeat(64) }], hasMore: false,
+    });
+    expect(calls[0].url).toContain('/api/agent/sessions/s1/skills?');
+    expect(calls[0].body).toEqual({ context: { scope: 'author' } });
+  });
+
+  it('creates, reads, confirms, and cancels a versioned context compression operation', async () => {
+    const context = { scope: 'author', chapter_id: 'ch_1' };
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress/one', status: 'preview_ready',
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: 'b'.repeat(64),
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 12,
+      expected_checkpoint_version: 2, summary: '作者希望保留灯塔线索。', error_code: '', error_message: '',
+      version: 2, created_at: 'now', updated_at: 'now',
+    };
+    respond(200, operation);
+    expect(await createAgentContextCompression('alpha', 's1', 'compress/one', context)).toEqual({
+      kind: 'ok', operation,
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions/s1/context-compressions?project_id=alpha',
+      body: { operation_id: 'compress/one', context },
+    });
+
+    respond(200, operation);
+    expect(await fetchAgentContextCompression('alpha', 's1', 'compress/one')).toMatchObject({
+      kind: 'ok', operation: { status: 'preview_ready' },
+    });
+    expect(calls[1].url).toContain('/context-compressions/compress%2Fone?');
+
+    respond(200, { ...operation, status: 'confirmed' });
+    expect(await confirmAgentContextCompression(
+      'alpha', 's1', 'compress/one', 2, context,
+    )).toMatchObject({ kind: 'ok', operation: { status: 'confirmed' } });
+    expect(calls[2].body).toEqual({ expected_checkpoint_version: 2, context });
+
+    respond(200, { ...operation, status: 'canceled', summary: '' });
+    expect(await cancelAgentContextCompression('alpha', 's1', 'compress/one')).toMatchObject({
+      kind: 'ok', operation: { status: 'canceled' },
+    });
+    expect(calls[3].body).toEqual({});
+  });
+
+  it('fetches the latest recoverable compression operation by project and session', async () => {
+    const operation = {
+      project_id: 'alpha', session_id: 's1', operation_id: 'compress-latest', status: 'outcome_unknown',
+      source_history_fingerprint: 'a'.repeat(64), covered_history_fingerprint: 'b'.repeat(64),
+      scope_fingerprint: 'c'.repeat(64), covered_message_count: 4, expected_checkpoint_version: 1,
+      summary: '', error_code: 'process_restarted', error_message: '结果未知。',
+      version: 2, created_at: 'now', updated_at: 'now',
+    };
+    respond(200, operation);
+
+    expect(await fetchLatestAgentContextCompression('alpha', 's1')).toEqual({ kind: 'ok', operation });
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/context-compressions/latest?project_id=alpha');
+  });
+
+  it('keeps compression mutations unknown when the server response is lost', async () => {
+    globalThis.fetch = (async () => { throw new TypeError('lost response'); }) as typeof fetch;
+    expect(await createAgentContextCompression('alpha', 's1', 'compress-lost', { scope: 'author' })).toEqual({
+      kind: 'unknown', detail: 'network',
+    });
   });
 
   it('binds a message to the selected task batch item without adding authority fields', async () => {

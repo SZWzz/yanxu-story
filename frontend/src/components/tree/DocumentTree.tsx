@@ -318,7 +318,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                 content: await file.text(),
               })),
             );
-            if (items.length) void runImport(nextOperation('import'), items);
+            if (items.length) void runImport(projectId, nextOperation('import'), items);
             event.target.value = '';
           }}
         />

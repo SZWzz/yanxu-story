@@ -151,12 +151,26 @@ def test_deleting_one_project_leaves_the_other_projects_and_global_settings(clie
     beta_agent.create_turn(beta_session["id"], request_id="req-beta", prompt="别碰我")
     alpha_agent = AgentStore(alpha_store)
     alpha_session = alpha_agent.create_session()
+    compression_fingerprint = alpha_agent.session_history_fingerprint(alpha_session["id"])
+    alpha_agent.create_context_compression_operation(
+        alpha_session["id"], operation_id="compress-delete", request_hash="delete-test",
+        source_history_fingerprint=compression_fingerprint,
+        covered_history_fingerprint=compression_fingerprint, scope_fingerprint="scope",
+        covered_message_count=0, expected_checkpoint_version=0,
+    )
+    alpha_agent.complete_context_compression("compress-delete", summary="待删除摘要")
+    alpha_agent.confirm_context_compression(
+        "compress-delete", expected_checkpoint_version=0,
+        source_history_fingerprint=compression_fingerprint, scope_fingerprint="scope",
+    )
 
     deleted = client.request("DELETE", "/api/story/projects/alpha-gone", json={"confirm": True})
 
     assert deleted.status_code == 200, deleted.text
     body = deleted.json()
     assert body["deleted_rows"]["agent_v2_sessions"] == 1
+    assert body["deleted_rows"]["agent_v2_context_compressions"] == 1
+    assert body["deleted_rows"]["agent_v2_context_checkpoints"] == 1
     assert body["deleted_rows"]["documents"] >= 1
     assert body["deleted_rows"]["document_operations"] >= 1
     # 另一边：文档行、回收区字节、会话与回合都原样在

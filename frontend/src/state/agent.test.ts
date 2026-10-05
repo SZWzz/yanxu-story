@@ -289,6 +289,31 @@ describe('composer and turn actions', () => {
     expect(useAgentStore.getState().submitting.s1).toBe(false);
   });
 
+  it('freezes one-shot reasoning and skill selections into the idempotent retry snapshot', async () => {
+    vi.mocked(sendMessage)
+      .mockResolvedValueOnce({ kind: 'failed', detail: 'network' })
+      .mockResolvedValueOnce({
+        kind: 'accepted', created: false, session: session('s1'), turn: { id: 'turn_options' },
+      } as never);
+    useAgentStore.getState().setDraft('s1', '按指定流程复核');
+    const options = {
+      scene: 'chapter_generation' as const,
+      sourceIds: [], excludedSourceIds: [],
+      reasoningEffort: 'high',
+      skills: [{ name: 'story-review', fingerprint: 'a'.repeat(64) }],
+    };
+
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, options)).toBe('outcome-unknown');
+    const originalRequest = vi.mocked(sendMessage).mock.calls[0][1];
+    expect(originalRequest).toMatchObject({
+      reasoningEffort: 'high', skills: [{ name: 'story-review', fingerprint: 'a'.repeat(64) }],
+    });
+    expect(originalRequest.context).not.toHaveProperty('reasoning_effort');
+
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('accepted');
+    expect(vi.mocked(sendMessage).mock.calls[1][1]).toEqual(originalRequest);
+  });
+
   it('keeps the request id when an accepted response cannot be validated', async () => {
     vi.mocked(sendMessage)
       .mockResolvedValueOnce({ kind: 'unknown', detail: 'malformed submission payload' })

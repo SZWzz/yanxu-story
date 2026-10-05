@@ -259,6 +259,46 @@ describe('Timeline', () => {
 });
 
 describe('Timeline 与成果卡片', () => {
+  it('普通回答只显示在对话里，不再重复显示为回答成果卡', () => {
+    seedAnswer('这是给作者看的普通回答。');
+    seedArtifacts([artifact({ kind: 'assistant_answer', title: '重复的回答副本' })]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByTestId('answer-body').textContent).toContain('这是给作者看的普通回答。');
+    expect(screen.queryByRole('list', { name: '本回合的成果' })).toBeNull();
+  });
+
+  it('执行记录默认折叠，只展示工具名称和结果状态，不泄露参数与调用 ID', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查稿件' } },
+      {
+        sequence: 2,
+        type: 'tool_requested',
+        turn_id: 't1',
+        payload: { tool_name: 'read_file', tool_call_id: 'private-call-id', args: { path: 'private-draft.md' } },
+      },
+      {
+        sequence: 3,
+        type: 'tool_finished',
+        turn_id: 't1',
+        status: 'succeeded',
+        payload: { tool_name: 'read_file', tool_call_id: 'private-call-id', outcome: 'success', result: 'private result' },
+      },
+      { sequence: 4, type: 'run_finished', turn_id: 't1', status: 'succeeded', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const log = screen.getByTestId('execution-log') as HTMLDetailsElement;
+    expect(log.open).toBe(false);
+    fireEvent.click(screen.getByText(/执行记录/));
+    expect(log.open).toBe(true);
+    expect(log.textContent).toContain('read_file');
+    expect(log.textContent).toContain('已完成');
+    expect(log.textContent).not.toContain('private-call-id');
+    expect(log.textContent).not.toContain('private-draft.md');
+    expect(log.textContent).not.toContain('private result');
+  });
+
   it('把成果挂在产生它的那一回合下面', () => {
     seed([
       { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },

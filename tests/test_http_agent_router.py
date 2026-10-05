@@ -4,15 +4,21 @@ import asyncio
 import ast
 from pathlib import Path
 
+import pytest
+
 
 def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 47
+    assert len(routes) == 54
     paths = {route.path for route in routes}
+    assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
     assert "/agent/tasks" in paths
+    assert "/agent/sessions/{session_id}/context-compressions" in paths
+    assert "/agent/sessions/{session_id}/context-compressions/latest" in paths
+    assert "/agent/sessions/{session_id}/context-compressions/{operation_id}/confirm" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile" in paths
     assert all(route.path.startswith("/agent/") for route in routes)
     registrations = [
@@ -28,6 +34,220 @@ def test_agent_routes_live_in_a_main_independent_router():
     assert all("backend.main" not in module for module in imports)
 
 
+def test_context_compression_http_preview_cancel_and_confirm(monkeypatch, tmp_path):
+    from backend import main
+    from backend.ai import update_model_settings
+    from backend.agent_service import AgentService
+    from backend.http.routers import agent
+    from backend.story_state import StoryStateStore
+    from core_script import core_script
+    from fastapi.testclient import TestClient
+
+    story_store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    update_model_settings(
+        story_store,
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model="gpt-5-mini",
+        api_key="compression-http-test-secret",
+    )
+    service = AgentService(
+        lambda _project_id: story_store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: core_script(output_text="压缩预览摘要。"),
+    )
+    monkeypatch.setattr(agent, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
+    context = {"scope": "author"}
+    history = [
+        {"role": "user", "content": "保留灯塔和父亲的信。"},
+        {"role": "assistant", "content": "主角决定前往灯塔。"},
+    ]
+
+    with TestClient(main.app) as client:
+        created = client.post("/api/agent/sessions?project_id=alpha", json={})
+        assert created.status_code == 200, created.text
+        session_id = created.json()["id"]
+        service._store("alpha").update_session_history(session_id, history)
+
+        canceled_preview = client.post(
+            f"/api/agent/sessions/{session_id}/context-compressions?project_id=alpha",
+            json={"operation_id": "compress-cancel", "context": context},
+        )
+        assert canceled_preview.status_code == 200, canceled_preview.text
+        canceled = client.post(
+            f"/api/agent/sessions/{session_id}/context-compressions/compress-cancel/cancel?project_id=alpha",
+            json={},
+        )
+        assert canceled.status_code == 200, canceled.text
+        assert canceled.json()["status"] == "canceled"
+        assert service._store("alpha").get_context_checkpoint(session_id) is None
+
+        preview = client.post(
+            f"/api/agent/sessions/{session_id}/context-compressions?project_id=alpha",
+            json={"operation_id": "compress-confirm", "context": context},
+        )
+        assert preview.status_code == 200, preview.text
+        operation = preview.json()
+        assert operation["status"] == "preview_ready"
+        assert operation["summary"] == "压缩预览摘要。"
+        latest = client.get(
+            f"/api/agent/sessions/{session_id}/context-compressions/latest?project_id=alpha"
+        )
+        assert latest.status_code == 200, latest.text
+        assert latest.json()["operation_id"] == "compress-confirm"
+        fetched = client.get(
+            f"/api/agent/sessions/{session_id}/context-compressions/compress-confirm?project_id=alpha"
+        )
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["operation_id"] == "compress-confirm"
+        confirmed = client.post(
+            f"/api/agent/sessions/{session_id}/context-compressions/compress-confirm/confirm?project_id=alpha",
+            json={"expected_checkpoint_version": 0, "context": context},
+        )
+        confirmed_retry = client.post(
+            f"/api/agent/sessions/{session_id}/context-compressions/compress-confirm/confirm?project_id=alpha",
+            json={"expected_checkpoint_version": 0, "context": context},
+        )
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    assert confirmed_retry.status_code == 200, confirmed_retry.text
+    assert confirmed_retry.json()["operation_id"] == "compress-confirm"
+    assert service._store("alpha").get_context_checkpoint(session_id)["version"] == 1
+    assert service._store("alpha").get_session(session_id)["message_history"] == history
+
+
+def _agent_test_runtime(tmp_path):
+    from backend.bootstrap.config import ConfigSnapshot
+    from backend.bootstrap.runtime import AppRuntime
+
+    snapshot = ConfigSnapshot(
+        _values={"storage": {"notes_dir": str(tmp_path)}},
+        config_path=tmp_path / "config.yaml",
+        version_path=None,
+        project_id="alpha",
+        demo_mode=False,
+        options={},
+    )
+    return AppRuntime(snapshot)
+
+
+def test_context_suggestions_are_bounded_project_local_and_include_blueprint_alignment(monkeypatch, tmp_path):
+    from backend.http.routers import agent
+
+    runtime = _agent_test_runtime(tmp_path)
+    alpha = runtime.project_contexts.get(tmp_path, "alpha").story_store
+    alpha.create_project(project_id="beta", name="Beta")
+    beta = runtime.project_contexts.get(tmp_path, "beta")
+    beta.ensure_notes_root()
+    foreign = beta.story_store.create_entity(kind="character", name="异项目角色")
+    local = alpha.create_entity(kind="character", name="示例人物")
+    rule = alpha.create_entity(kind="world_rule", name="潮汐规则")
+    chapter = alpha.create_chapter(
+        title="第一章 灯塔",
+        note_path="章节/第一章.md",
+        contract={"goals": [{"id": "g1", "text": "找出熄灯原因"}]},
+    )
+    notes_root = runtime.project_contexts.get(tmp_path, "alpha").notes_root
+    (notes_root / "设定").mkdir(parents=True, exist_ok=True)
+    (notes_root / "设定" / "潮汐.md").write_text("潮汐设定。", encoding="utf-8")
+    from backend.document_service import DocumentService
+    DocumentService(alpha, notes_root).register_existing()
+    monkeypatch.setattr(agent, "current_runtime", lambda: runtime)
+
+    result = agent.get_agent_context_suggestions(project_id="alpha", q="", limit=50, kinds=None)
+    by_source = {item["source_id"]: item for item in result["items"]}
+
+    assert f"entity:{local['id']}" in by_source
+    assert f"entity:{foreign['id']}" not in by_source
+    document = next(item for item in result["items"] if item["kind"] == "document")
+    assert document["source_id"].startswith("document:")
+    assert document["detail"] == "设定/潮汐.md"
+    assert f"chapter:{chapter['id']}" in by_source
+    assert by_source["blueprint:book"]["alignment"] == "empty"
+    assert by_source["blueprint:book"]["selectable"] is False
+    assert by_source[f"blueprint:chapter:{chapter['id']}"]["alignment"] == "legacy"
+    assert by_source[f"blueprint:chapter:{chapter['id']}"]["selectable"] is True
+    assert len(result["items"]) <= 50
+
+    filtered = agent.get_agent_context_suggestions(
+        project_id="alpha", q="潮汐", limit=50, kinds="world_rule"
+    )
+    assert [item["source_id"] for item in filtered["items"]] == [f"entity:{rule['id']}"]
+
+
+def test_context_suggestion_query_kind_and_page_limits_are_rejected(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+
+    from backend.http.routers import agent
+
+    runtime = _agent_test_runtime(tmp_path)
+    monkeypatch.setattr(agent, "current_runtime", lambda: runtime)
+
+    for kwargs in (
+        {"q": "x" * 121},
+        {"kinds": "arbitrary"},
+        {"limit": 51},
+    ):
+        with pytest.raises(HTTPException) as error:
+            agent.get_agent_context_suggestions(
+                project_id="alpha", q=kwargs.get("q", ""), limit=kwargs.get("limit", 20),
+                kinds=kwargs.get("kinds"),
+            )
+        assert error.value.status_code == 400
+
+
+def test_blueprint_suggestions_expose_adopted_and_external_change_alignment(monkeypatch, tmp_path):
+    from backend.http.routers import agent
+
+    runtime = _agent_test_runtime(tmp_path)
+    store = runtime.project_contexts.get(tmp_path, "alpha").story_store
+    chapter = store.create_chapter(title="第一章 灯塔", note_path="章节/第一章.md")
+    service = store.blueprint_service()
+    scope_key = f"chapter:{chapter['id']}"
+    current = service.current(scope_key)
+    draft = service.save_draft(
+        scope_key=scope_key,
+        content={"kind": "chapter", "title": "第一章 灯塔", "goals": [{"id": "g1", "text": "守住灯塔"}]},
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=current["target_ref"]["book_revision_id"],
+        operation_id="op_chapter_blueprint_draft",
+    )
+    service.adopt(
+        draft_id=draft["draft_id"],
+        expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="op_chapter_blueprint_adopt",
+    )
+    monkeypatch.setattr(agent, "current_runtime", lambda: runtime)
+
+    adopted = agent.get_agent_context_suggestions(
+        project_id="alpha", q="第一章", limit=10, kinds="blueprint"
+    )["items"]
+    adopted_row = next(row for row in adopted if row["source_id"] == f"blueprint:chapter:{chapter['id']}")
+    assert adopted_row["alignment"] == "adopted"
+    assert adopted_row["selectable"] is True
+    assert adopted_row["requires_confirmation"] is False
+
+    current_chapter = store.get_chapter(chapter["id"])
+    contract = dict(current_chapter["contract"])
+    contract["goals"] = [{"id": "g1", "text": "作者后来改了目标"}]
+    store.update_chapter(chapter["id"], contract=contract)
+    changed = agent.get_agent_context_suggestions(
+        project_id="alpha", q="第一章", limit=10, kinds="blueprint"
+    )["items"]
+    changed_row = next(row for row in changed if row["source_id"] == f"blueprint:chapter:{chapter['id']}")
+
+    assert changed_row["alignment"] == "external-change"
+    assert changed_row["selectable"] is True
+    assert changed_row["requires_confirmation"] is True
+
+
 def test_main_reexports_agent_route_handlers_from_the_router():
     from backend import main
     from backend.http.routers import agent
@@ -36,6 +256,7 @@ def test_main_reexports_agent_route_handlers_from_the_router():
         "get_agent_memory",
         "create_agent_session",
         "send_agent_message",
+        "get_agent_context_suggestions",
         "stream_agent_events",
         "cancel_agent_turn",
         "reconcile_agent_operation",

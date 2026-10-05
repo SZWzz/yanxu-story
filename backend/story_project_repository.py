@@ -265,6 +265,8 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             "agent_v2_operations",
             "agent_v2_checkpoints",
             "agent_v2_artifacts",
+            "agent_v2_context_checkpoints",
+            "agent_v2_context_compressions",
             "agent_v2_attempts",
             "agent_v2_turns",
             "agent_v2_sessions",

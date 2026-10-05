@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { chooseWorkflow } from './composerCommands';
 
 /**
  * T14: the Agent workspace against the real backend and the built bundle.
@@ -216,7 +217,7 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   ).toContainText('已归档');
 });
 
-test('the chosen task type is sent and becomes part of the turn record', async ({
+test('the chosen workflow is sent and becomes part of the turn record', async ({
   page,
   request,
 }) => {
@@ -229,7 +230,7 @@ test('the chosen task type is sent and becomes part of the turn record', async (
   const sent = page
     .waitForRequest((req) => req.url().includes('/messages'), { timeout: 5_000 })
     .catch(() => null);
-  await page.getByLabel('任务类型').selectOption('continuity_check');
+  await chooseWorkflow(page, '连续性检查');
   await page.getByLabel('创作要求').fill('检查这一章的伏笔是否矛盾');
   await page.getByRole('button', { name: '发送' }).click();
   const message = await sent;

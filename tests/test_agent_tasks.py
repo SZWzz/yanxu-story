@@ -18,11 +18,13 @@ from backend.story_backup import create_story_backup, restore_story_backup
 from backend.story_state import StoryStateError, StoryStateStore
 
 
-def _drop_event_recovery_v9(connection) -> None:
-    """Make the current fixture match a database captured before the N07 migration."""
+def _drop_post_v8_agent_schema(connection) -> None:
+    """Make a current fixture match the historical schema version under test."""
 
     connection.execute("DROP TABLE IF EXISTS agent_v2_event_snapshots")
     connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
     connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
 
 
@@ -1238,7 +1240,7 @@ def test_agent_schema_v1_upgrade_keeps_existing_session_rows(tmp_path):
     session = store.create_session(title="旧会话")
 
     with store._connect() as connection:
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute("DROP TABLE agent_v2_task_decisions")
         connection.execute("DROP TABLE agent_v2_task_summaries")
         connection.execute("DROP TABLE agent_v2_task_sessions")
@@ -1345,7 +1347,7 @@ def test_agent_schema_v2_link_table_upgrade_preserves_existing_links(tmp_path):
             ) VALUES ('legacy-link', 'alpha', ?, ?, 'continuation', '2026-09-29T00:00:00Z')""",
             (task["task_id"], session["id"]),
         )
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = 2 WHERE id = 1"
         )
@@ -1454,7 +1456,7 @@ def test_agent_schema_v3_upgrade_preserves_summary_and_decision_rows(tmp_path):
             ) VALUES ('v3-decision', 'alpha', ?, 4, 'proposed', '保留的旧决定', 'v3', 'v3')""",
             (task["task_id"],),
         )
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = 3 WHERE id = 1"
         )
@@ -1498,7 +1500,7 @@ def test_agent_schema_v4_upgrade_adds_empty_task_batch_tables(tmp_path):
     )
 
     with store._connect() as connection:
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute("DROP TABLE agent_v2_task_batch_controls")
         connection.execute("DROP TABLE agent_v2_task_batch_items")
         connection.execute("DROP TABLE agent_v2_task_batches")
@@ -1540,7 +1542,7 @@ def test_agent_schema_v5_upgrade_adds_control_ledger_and_preserves_batches(tmp_p
         task["task_id"], request_id="v5-batch-request", item_ids=[task["items"][0]["item_id"]]
     )
     with store._connect() as connection:
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute("DROP TABLE agent_v2_task_batch_controls")
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = 5 WHERE id = 1"
@@ -1583,7 +1585,7 @@ def test_agent_schema_v7_upgrade_adds_attempt_lineage_and_backfills_latest_usage
             "UPDATE agent_v2_turns SET usage_json = ? WHERE id = ?",
             (json.dumps(legacy_usage, ensure_ascii=False), turn["id"]),
         )
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 7 WHERE id = 1")
 
     upgraded = AgentStore(story_store)
@@ -1690,7 +1692,7 @@ def test_agent_schema_v2_duplicate_unscoped_links_stop_upgrade_without_changes(t
                 ("legacy-link-b", task["task_id"], session["id"]),
             ],
         )
-        _drop_event_recovery_v9(connection)
+        _drop_post_v8_agent_schema(connection)
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = 2 WHERE id = 1"
         )

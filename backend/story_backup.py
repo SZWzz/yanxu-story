@@ -147,6 +147,8 @@ _OPTIONAL_COUNTED_TABLES = (
     "agent_v2_events",
     "agent_v2_event_state",
     "agent_v2_event_snapshots",
+    "agent_v2_context_compressions",
+    "agent_v2_context_checkpoints",
     "agent_v2_attempts",
     "agent_v2_interactions",
     "agent_v2_operations",

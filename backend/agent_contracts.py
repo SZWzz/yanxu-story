@@ -37,16 +37,35 @@ class AgentAuthorizationRequest(AgentRequestModel):
     authorization_mode: Literal["ask", "auto", "full"]
 
 
+class AgentSkillSelectionRequest(AgentRequestModel):
+    """A stable, server-resolved project Skill selection for one turn."""
+
+    name: str = Field(
+        min_length=1,
+        max_length=80,
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+    )
+    fingerprint: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+class AgentTargetSelectionRequest(AgentRequestModel):
+    kind: Literal["chapter", "document"]
+    id: str = Field(min_length=1, max_length=200)
+
+
 class AgentMessageRequest(AgentRequestModel):
     request_id: str = Field(min_length=1, max_length=160)
     content: str = Field(min_length=1, max_length=20_000)
     chapter_id: str | None = Field(default=None, max_length=200)
+    target_selection: AgentTargetSelectionRequest | None = None
     context: dict[str, Any] = Field(default_factory=dict)
     # The three delivered novel tasks (main plan §「三类真实任务」). It is a first-class
     # field rather than a free-form context key because it decides what the resulting
     # artifact may write where, and an unknown name is refused instead of quietly
     # degrading to "just answer".
     workflow: Literal["", "continue_chapter", "rewrite_selection", "continuity_check"] = ""
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+    skills: list[AgentSkillSelectionRequest] = Field(default_factory=list, max_length=8)
     task_id: str | None = Field(default=None, max_length=160)
     batch_id: str | None = Field(default=None, max_length=160)
     item_id: str | None = Field(default=None, max_length=160)
@@ -58,7 +77,30 @@ class AgentMessageRequest(AgentRequestModel):
             str(value or "").strip() for value in binding
         ):
             raise ValueError("task_id, batch_id and item_id must be provided together")
+        skill_names = [skill.name for skill in self.skills]
+        if len(skill_names) != len(set(skill_names)):
+            raise ValueError("skills must not contain duplicate names")
         return self
+
+
+class AgentSkillCatalogRequest(AgentRequestModel):
+    """Current composer scope used to apply the existing Skill visibility filter."""
+
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentContextCompressionCreateRequest(AgentRequestModel):
+    operation_id: str = Field(min_length=1, max_length=160)
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentContextCompressionConfirmRequest(AgentRequestModel):
+    expected_checkpoint_version: int = Field(ge=0, le=2_147_483_647)
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentContextCompressionCancelRequest(AgentRequestModel):
+    """An empty body keeps cancellation free of client-owned operation options."""
 
 
 class AgentTaskItemRequest(AgentRequestModel):

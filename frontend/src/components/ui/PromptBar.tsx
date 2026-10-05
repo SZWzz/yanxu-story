@@ -1,6 +1,13 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { NavArrowDown, Plus, Xmark } from 'iconoir-react';
 import { Button } from './Button';
+import {
+  ComposerAutocomplete,
+  filterComposerAutocompleteItems,
+  matchComposerTrigger,
+  type ComposerAutocompleteItem,
+  type ComposerTriggerMatch,
+} from './ComposerAutocomplete';
 import { cn } from '../../lib/utils';
 
 /**
@@ -41,13 +48,17 @@ export interface PromptBarProps {
   onSubmit: (value: string) => void;
   contexts: readonly ComposerContext[];
   onRemoveContext: (id: string) => void;
+  autocompleteItems?: readonly ComposerAutocompleteItem[];
+  slashAutocompleteItems?: readonly ComposerAutocompleteItem[];
+  autocompleteLoading?: boolean;
+  autocompleteError?: string;
+  onAutocompleteQueryChange?: (trigger: '/' | '@' | null, query: string) => void;
+  onAutocompleteSelect?: (trigger: '/' | '@', item: ComposerAutocompleteItem) => void;
   onAttach?: () => void;
-  /**
-   * 控制行最左边那一格（Figma 101 的「＋」）。它是一个**菜单**，不是“上传文件”：
-   * 这个产品里没有文件选择器，把菜单叫成“添加文件”就是在画一个不存在的功能。
-   */
+  attachDisabled?: boolean;
+  /** Optional caller-owned control before the document import action. */
   leading?: ReactNode;
-  /** 控制行里跟在 ＋ 后面的控件（任务类型 / 授权模式两个菜单）。 */
+  /** 显示在上传文档动作旁的常驻控制项（例如授权模式）。 */
   controls?: ReactNode;
   /**
    * 服务端配置的只读摘要（F03 / G2）。这里**没有**模型选择器：provider、base_url、model
@@ -76,7 +87,14 @@ export function PromptBar({
   onSubmit,
   contexts,
   onRemoveContext,
+  autocompleteItems = [],
+  slashAutocompleteItems,
+  autocompleteLoading = false,
+  autocompleteError,
+  onAutocompleteQueryChange,
+  onAutocompleteSelect,
   onAttach,
+  attachDisabled = false,
   leading,
   controls,
   modelSummary,
@@ -95,6 +113,46 @@ export function PromptBar({
    * 用递增的 token 而不是布尔值，所以连点同一个动作也能再聚焦一次。
    */
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const cursorRef = useRef(value.length);
+  const [triggerMatch, setTriggerMatch] = useState<ComposerTriggerMatch | null>(() =>
+    matchComposerTrigger(value, value.length, false, slashAutocompleteItems),
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
+  const autocompleteId = 'composer-autocomplete';
+  const filteredItems = triggerMatch
+    ? filterComposerAutocompleteItems(autocompleteItems, triggerMatch.query)
+    : [];
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [triggerMatch?.trigger, triggerMatch?.query, autocompleteItems]);
+
+  useEffect(() => {
+    onAutocompleteQueryChange?.(triggerMatch?.trigger ?? null, triggerMatch?.query ?? '');
+  }, [onAutocompleteQueryChange, triggerMatch?.query, triggerMatch?.trigger]);
+
+  function refreshTriggerFromInput(input: HTMLTextAreaElement) {
+    cursorRef.current = input.selectionStart;
+    setTriggerMatch(matchComposerTrigger(
+      input.value, cursorRef.current, composingRef.current, slashAutocompleteItems,
+    ));
+  }
+
+  function chooseAutocompleteItem(item: ComposerAutocompleteItem) {
+    if (!triggerMatch) return;
+    const nextValue = value.slice(0, triggerMatch.start) + value.slice(triggerMatch.end);
+    const nextCursor = triggerMatch.start;
+    cursorRef.current = nextCursor;
+    setTriggerMatch(null);
+    onChange(nextValue);
+    onAutocompleteSelect?.(triggerMatch.trigger, item);
+    requestAnimationFrame(() => {
+      const input = boxRef.current;
+      input?.focus();
+      input?.setSelectionRange(nextCursor, nextCursor);
+    });
+  }
   useEffect(() => {
     if (focusToken > 0) boxRef.current?.focus();
   }, [focusToken]);
@@ -106,8 +164,35 @@ export function PromptBar({
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // IME guard: Enter during CJK composition picks a candidate, it must not send.
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
+    if (triggerMatch) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setTriggerMatch(null);
+        return;
+      }
+      const enabled = filteredItems
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => !item.disabled &&
+          (!(autocompleteLoading || autocompleteError) || item.group === '高级参考范围'));
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (enabled.length === 0) return;
+        const current = enabled.findIndex(({ index }) => index === activeIndex);
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        const next = enabled[(current + step + enabled.length) % enabled.length];
+        setActiveIndex(next.index);
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        if (enabled.length === 0) return;
+        const active = enabled.find(({ index }) => index === activeIndex) ?? enabled[0];
+        chooseAutocompleteItem(active.item);
+        return;
+      }
+    }
     if (event.key !== 'Enter' || event.shiftKey) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     submit();
   }
@@ -134,10 +219,27 @@ export function PromptBar({
         </ul>
       )}
 
-      <textarea
+      <div className="relative min-w-0">
+        <textarea
         ref={boxRef}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          cursorRef.current = event.target.selectionStart;
+          onChange(event.target.value);
+          setTriggerMatch(matchComposerTrigger(
+            event.target.value, event.target.selectionStart, composingRef.current, slashAutocompleteItems,
+          ));
+        }}
+        onSelect={(event) => refreshTriggerFromInput(event.currentTarget)}
+        onKeyUp={(event) => refreshTriggerFromInput(event.currentTarget)}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          setTriggerMatch(null);
+        }}
+        onCompositionEnd={(event) => {
+          composingRef.current = false;
+          refreshTriggerFromInput(event.currentTarget);
+        }}
         onKeyDown={onKeyDown}
         readOnly={submitting || retryPending}
         placeholder={placeholder}
@@ -145,8 +247,33 @@ export function PromptBar({
         aria-label="创作要求"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? 'composer-error' : undefined}
+        aria-expanded={triggerMatch ? true : undefined}
+        aria-haspopup="listbox"
+        aria-controls={triggerMatch ? `${autocompleteId}-listbox` : undefined}
+        aria-activedescendant={
+          triggerMatch && filteredItems[activeIndex] && !filteredItems[activeIndex].disabled
+            ? `${autocompleteId}-option-${activeIndex}`
+            : undefined
+        }
+        aria-autocomplete="list"
         className="max-h-40 min-h-[52px] w-full resize-y rounded-control bg-field px-3 py-2 text-[14px] leading-relaxed text-ink shadow-inset-field placeholder:text-ink-3"
       />
+        {triggerMatch ? (
+          <div className="absolute bottom-[calc(100%+0.5rem)] left-0 right-0 z-40">
+            <ComposerAutocomplete
+              id={autocompleteId}
+              trigger={triggerMatch.trigger}
+              query={triggerMatch.query}
+              items={autocompleteItems}
+              activeIndex={activeIndex}
+              onActiveIndexChange={setActiveIndex}
+              onSelect={chooseAutocompleteItem}
+              loading={autocompleteLoading}
+              error={autocompleteError}
+            />
+          </div>
+        ) : null}
+      </div>
 
       {error && (
         <p id="composer-error" role="alert" className="px-1 text-[12px] text-red">
@@ -169,9 +296,9 @@ export function PromptBar({
           两组各自不拆开 —— 拆到一半会留下一个孤立的下拉或一颗孤立的发送键。 */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          {leading}
-          {onAttach && (
-            <Button variant="quiet" size="xs" onClick={onAttach} aria-label="添加文件或选段">
+            {leading}
+            {onAttach && (
+              <Button variant="quiet" size="xs" onClick={onAttach} disabled={attachDisabled} aria-label="上传文档">
               <Plus className="size-4" aria-hidden />
             </Button>
           )}
