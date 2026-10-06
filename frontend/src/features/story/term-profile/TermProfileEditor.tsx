@@ -173,8 +173,8 @@ export function TermProfileEditor({
     <section aria-labelledby="term-profile-title" className="space-y-3 border-b border-line px-4 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 id="term-profile-title" className="text-[13px] font-medium text-ink">术语档案</h3>
-          <p className="mt-1 max-w-prose text-[11px] text-ink-3">管理术语别名、所属领域和用法；词条释义保留在资料简介，首次出现位置通过故事时点查看。</p>
+          <h3 id="term-profile-title" className="text-ui font-medium text-ink">术语档案</h3>
+          <p className="mt-1 max-w-prose text-meta text-ink-3">管理术语别名、所属领域和用法；词条释义保留在资料简介，首次出现位置通过故事时点查看。</p>
         </div>
         <Button
           size="sm"
@@ -185,45 +185,45 @@ export function TermProfileEditor({
         </Button>
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
-        <label className="min-w-0 text-[11px] text-ink-3 lg:col-span-2">
+        <label className="min-w-0 text-meta text-ink-3 lg:col-span-2">
           术语别名（每行一条）
           <textarea
             aria-label="术语别名（每行一条）"
             autoComplete="off"
-            className="mt-1 block min-h-20 w-full resize-y rounded-md border border-line bg-inset px-2 py-1.5 text-[12px] leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            className="mt-1 block min-h-20 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
             disabled={loaded.kind !== 'ready' || saving}
             maxLength={8049}
             placeholder="元气\n灵息"
             value={draft.aliases}
             onChange={(event) => { updateDraft({ ...draftRef.current, aliases: event.target.value }); setError(null); setNotice(null); }}
           />
-          <span className="mt-0.5 block text-right text-[10px] text-ink-3/80">{aliasCount}/50 条；每条最多 160 字</span>
+          <span className="mt-1 block text-right text-meta text-ink-3/80">{aliasCount}/50 条；每条最多 160 字</span>
         </label>
         {TERM_PROFILE_TEXT_FIELDS.map((field) => (
-          <label key={field.id} className="min-w-0 text-[11px] text-ink-3">
+          <label key={field.id} className="min-w-0 text-meta text-ink-3">
             {field.label}
             <textarea
               aria-label={field.label}
               autoComplete="off"
-              className="mt-1 block min-h-16 w-full resize-y rounded-md border border-line bg-inset px-2 py-1.5 text-[12px] leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               disabled={loaded.kind !== 'ready' || saving}
               maxLength={field.maxLength}
               placeholder={field.placeholder}
               value={draft[field.id]}
               onChange={(event) => { updateDraft({ ...draftRef.current, [field.id]: event.target.value }); setError(null); setNotice(null); }}
             />
-            <span className="mt-0.5 block text-right text-[10px] text-ink-3/80">{draft[field.id].length}/{field.maxLength}</span>
+            <span className="mt-1 block text-right text-meta text-ink-3/80">{draft[field.id].length}/{field.maxLength}</span>
           </label>
         ))}
       </div>
-      {loaded.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">正在读取术语档案…</p> : null}
+      {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取术语档案…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-[12px] text-red">术语档案读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">术语档案读取失败：{loaded.detail}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
+      {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
       {conflictProfile ? (
         <Button
           size="xs"
@@ -258,7 +258,7 @@ export function TermProfileEditor({
           重新核对保存结果
         </Button>
       ) : null}
-      {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+      {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
     </section>
   );
 }

@@ -320,23 +320,24 @@ export function EntityScopeSections({
   ])].filter(([id]) => id !== 'reader');
 
  return (
-    <section aria-label="知情与披露" className="border-t border-line px-3 py-2">
-      <h3 className="text-[14px] font-bold leading-[21px] text-ink">知情与披露</h3>
-      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <section aria-label="可见性" className="min-w-0 rounded-control border border-line bg-inset p-2">
-        <h4 className="text-[13px] font-medium leading-5 text-ink">可见性</h4>
-        {scope.kind === 'loading' ? <p className="mt-1 text-[12px] text-ink-3">读取范围判定中…</p> : null}
-        {scope.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">范围判定读不到：{scope.message}</p> : null}
+    <section aria-label="知情与披露" className="border-t border-line-soft pt-3">
+      <h3 className="text-ui font-medium leading-5 text-ink">知情与披露</h3>
+      <div className="mt-2">
+      <section aria-label="可见性" className="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-start gap-4 border-b border-line-soft py-3 md:grid-cols-[7.5rem_minmax(0,1fr)]">
+        <h4 className="pt-1 text-ui leading-5 text-ink-2">可见性</h4>
+        <div className="min-w-0">
+        {scope.kind === 'loading' ? <p className="mt-1 text-ui text-ink-3">读取范围判定中…</p> : null}
+        {scope.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">范围判定读不到：{scope.message}</p> : null}
        {scope.kind === 'ready' ? (
           <>
-            <p className="mt-1 text-[12px] text-ink-2">
+            <p className="mt-1 text-ui text-ink-2">
               {visibility === ''
                 ? '此类资料按故事轴与披露轴判断。'
                 : VISIBILITY_LABEL[visibility] ?? `未识别的可见性：${visibility}`}
               {limited ? <span> {VISIBILITY_REASON[visibility]}</span> : null}
             </p>
             {visibility === 'pov-limited' ? (
-              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" data-testid="visibility-grants">
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui" data-testid="visibility-grants">
                 <span className="text-ink-3">名单</span>
                 {grants.kind === 'loading' ? '读取名单中…' : null}
                 {grants.kind === 'failed' ? <span role="alert" className="text-red">{grants.message}</span> : null}
@@ -361,12 +362,12 @@ export function EntityScopeSections({
                   </button>
               </div>
             ) : null}
-            <p className="mt-1 text-[11px] text-ink-2">模型只读取授权数量，不读取名单。</p>
+            <p className="mt-1 text-meta text-ink-2">模型只读取授权数量，不读取名单。</p>
           </>
         ) : null}
 
         {visibility === 'pov-limited' && manageOpen && scope.kind === 'ready' ? (
-          <div className="mt-2 space-y-2 rounded-control border border-line bg-inset p-2 text-[12px]" data-testid="visibility-manage">
+          <div className="mt-2 space-y-2 rounded-control border border-line bg-inset p-2 text-ui" data-testid="visibility-manage">
             <div className="flex flex-wrap items-center gap-2">
               <label className="flex items-center gap-1 text-ink-2">
                 点名给
@@ -374,7 +375,7 @@ export function EntityScopeSections({
                   aria-label="把这条资料点名给"
                   value={grantCandidate}
                   onChange={(event) => setGrantCandidate(event.target.value)}
-                  className="h-7 rounded-control bg-field px-1.5 text-[12px] text-ink"
+                  className="h-7 rounded-control bg-field px-1.5 text-ui text-ink"
                 >
                   <option value="">选一个人物</option>
                   {entityOptions
@@ -414,21 +415,23 @@ export function EntityScopeSections({
           </div>
         ) : null}
 
+        </div>
       </section>
 
-      <section aria-label="披露" className="min-w-0 rounded-control border border-line bg-inset p-2">
-        <div className="flex items-center gap-2">
-          <h4 className="min-w-0 flex-1 text-[13px] font-medium leading-5 text-ink">披露</h4>
+      <section aria-label="披露" className="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-start gap-4 border-b border-line-soft py-3 md:grid-cols-[7.5rem_minmax(0,1fr)]">
+        <h4 className="pt-1 text-ui leading-5 text-ink-2">披露</h4>
+        <div className="min-w-0">
+        <div className="flex items-center justify-end gap-2">
           {disclosureEditId === null ? <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={disclosures.kind !== 'ready'} onClick={beginDisclosureCreate}>登记披露</Button> : null}
         </div>
-        {disclosures.kind === 'loading' ? <p className="mt-1 text-[12px] text-ink-3">读取披露中…</p> : null}
-        {disclosures.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">披露读不到：{disclosures.message}</p> : null}
-        {disclosureNotice ? <p role="status" className="mt-1 text-[12px] text-ink-2">{disclosureNotice}</p> : null}
+        {disclosures.kind === 'loading' ? <p className="mt-1 text-ui text-ink-3">读取披露中…</p> : null}
+        {disclosures.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">披露读不到：{disclosures.message}</p> : null}
+        {disclosureNotice ? <p role="status" className="mt-1 text-ui text-ink-2">{disclosureNotice}</p> : null}
         {disclosures.kind === 'ready' && disclosures.value.length === 0 ? (
-          <p className="mt-1 text-[12px] text-ink-3">还没有登记披露；这不等于「没人知道」。</p>
+          <p className="mt-1 text-ui text-ink-3">还没有登记披露；这不等于「没人知道」。</p>
         ) : null}
         {disclosures.kind === 'ready' && disclosures.value.length > 0 ? (
-          <dl className="mt-1 space-y-1 text-[12px]">
+          <dl className="mt-1 space-y-1 text-ui">
             {disclosures.value.map((row) => (
               <div key={row.id} className="flex items-start gap-2">
                 <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
@@ -451,14 +454,14 @@ export function EntityScopeSections({
             {loadingMoreDisclosures ? '正在读取…' : '加载更多披露'}
           </Button>
         ) : null}
-        {disclosurePageError ? <p role="alert" className="mt-1 text-[12px] text-red">{disclosurePageError}</p> : null}
+        {disclosurePageError ? <p role="alert" className="mt-1 text-ui text-red">{disclosurePageError}</p> : null}
         {positionsHasMore ? (
           <Button size="xs" variant="quiet" className="mt-1" disabled={loadingMorePositions} onClick={() => void loadMorePositions()}>
             {loadingMorePositions ? '正在读取故事位置…' : '加载更多故事位置'}
           </Button>
         ) : null}
         {disclosureEditId !== null ? (
-          <div className="mt-2 grid gap-2 rounded-control border border-line bg-inset p-2 text-[12px] sm:grid-cols-2" aria-label={disclosureEditId === 'new' ? '登记披露表单' : '编辑披露表单'}>
+          <div className="mt-2 grid gap-2 rounded-control border border-line bg-inset p-2 text-ui sm:grid-cols-2" aria-label={disclosureEditId === 'new' ? '登记披露表单' : '编辑披露表单'}>
             <label className="grid gap-1 text-ink-2">
               谁知道
               <select
@@ -498,7 +501,7 @@ export function EntityScopeSections({
             </div>
           </div>
         ) : null}
-        <details className="mt-1 text-[11px] text-ink-3">
+        <details className="mt-1 text-meta text-ink-3">
           <summary className="w-fit cursor-pointer list-none rounded-control text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
             查看故事轴与披露轴说明
           </summary>
@@ -508,6 +511,7 @@ export function EntityScopeSections({
             <p>披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。</p>
           </div>
         </details>
+        </div>
       </section>
       </div>
     </section>

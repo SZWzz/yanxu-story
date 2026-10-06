@@ -122,7 +122,7 @@ export function StoryEvidenceList({
   };
 
   return (
-    <details className="mt-1 text-[11px]">
+    <details className="mt-1 text-meta">
       <summary className="cursor-pointer text-ink-3">原文证据（{evidence.length}）</summary>
       <ul className="mt-1 space-y-1 text-ink-2">
         {evidence.map((item, index) => {

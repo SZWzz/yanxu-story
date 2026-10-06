@@ -216,7 +216,7 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
     baseline = story_rag.ensure_rag_index(notes, store)
     with store._connect() as connection:
         rows_before = connection.execute(
-            "SELECT path, content_hash FROM story_rag_chunks WHERE project_id = ? ORDER BY path, chunk_index",
+            "SELECT path, content_hash FROM story_rag_index_documents WHERE project_id = ? ORDER BY path",
             (store.project_id,),
         ).fetchall()
         snapshot_before = [(str(row["path"]), str(row["content_hash"])) for row in rows_before]
@@ -235,7 +235,7 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
 
     with store._connect() as connection:
         rows_after = connection.execute(
-            "SELECT path, content_hash FROM story_rag_chunks WHERE project_id = ? ORDER BY path, chunk_index",
+            "SELECT path, content_hash FROM story_rag_index_documents WHERE project_id = ? ORDER BY path",
             (store.project_id,),
         ).fetchall()
     assert [(str(row["path"]), str(row["content_hash"])) for row in rows_after] == snapshot_before, (

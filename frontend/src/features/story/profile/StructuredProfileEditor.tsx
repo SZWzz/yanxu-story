@@ -2,8 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
 import { fetchEntity, type StoryEntityRow } from '../../../services/story';
+import {
+  MATERIAL_READ_EXPAND_LIMIT,
+  presentFilledFields,
+  profileTextNeedsExpansion,
+  type PresentableField,
+  type PresentedField,
+} from '../material-library/materialPresentation';
+import { useMaterialEditSection, type MaterialKeepOutcome, type MaterialSaveOutcome } from '../material-editing/materialEditCoordinator';
+import { discardDraft as removeStoredDraft, loadDraft, saveDraft, type MaterialDraft } from '../material-editing/materialDrafts';
 import type { ProfileFieldDefinition, ProfileDraft } from './profileDraft';
 import { profileFromDraft, profileToDraft, sameProfileDraft } from './profileDraft';
+
+/** 三类档案编辑器共用的编辑区区名；同一个实体同一时间只会挂一个。 */
+export const PROFILE_SECTION_ID = 'profile';
 
 export interface StructuredProfileRecord<TProfile> {
   entity_id: string;
@@ -36,12 +48,72 @@ function sameRecordDraft<TProfile>(
   return sameProfileDraft(fields, draft, record.profile as object);
 }
 
+function storableDraft(fields: readonly ProfileFieldDefinition[], stored: MaterialDraft): ProfileDraft {
+  const draft = profileToDraft(fields, {});
+  for (const field of fields) {
+    const value = stored.payload[field.id];
+    if (typeof value === 'string') draft[field.id] = value;
+  }
+  return draft;
+}
+
 function resultMessage(result: { kind: string; message?: string; detail?: string }, title: string): string {
   if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
   if (result.kind === 'not-found') return `${title}已不存在，请重新读取。`;
   if (result.kind === 'unauthorized') return `当前没有修改${title}的权限。`;
   if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取服务器最新版本…';
   return result.detail ?? `${title}读取或保存失败。`;
+}
+
+/** 阅读态的一行：值完整写在 DOM 里，过长时默认只显示前缀，作者可展开看全文。 */
+function ProfileFieldReadRow({ field }: { field: PresentedField }) {
+  const [expanded, setExpanded] = useState(false);
+  const collapsible = profileTextNeedsExpansion(field.text);
+  const shown = collapsible && !expanded
+    ? `${field.text.slice(0, MATERIAL_READ_EXPAND_LIMIT)}…`
+    : field.text;
+  return (
+    <div className="grid min-h-11 min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-start gap-4 border-b border-line-soft py-3 md:grid-cols-[7.5rem_minmax(0,1fr)]">
+      <dt className="text-ui leading-5 text-ink-2">{field.label}</dt>
+      <dd className="min-w-0">
+        <p
+          data-testid={`profile-read-${field.id}`}
+          className="whitespace-pre-wrap break-words text-ui leading-5 text-ink"
+        >
+          {shown}
+        </p>
+        {collapsible ? (
+          <Button size="xs" variant="quiet" onClick={() => setExpanded((value) => !value)}>
+            {expanded ? `收起${field.label}` : `展开${field.label}`}
+          </Button>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
+
+/**
+ * 只读投影：只显示真的填过的字段，空字段留白不占位。
+ * 八类资料档案的阅读态都用它，字段定义仍由各自 feature 拥有。
+ */
+export function StructuredProfileReadView({
+  title,
+  fields,
+  profile,
+}: {
+  title: string;
+  fields: readonly PresentableField[];
+  profile: object | null | undefined;
+}) {
+  const filled = presentFilledFields(fields, profile);
+  if (filled.length === 0) {
+    return <p className="text-meta text-ink-3">还没有填写{title}。</p>;
+  }
+  return (
+    <dl className="min-w-0">
+      {filled.map((field) => <ProfileFieldReadRow key={field.id} field={field} />)}
+    </dl>
+  );
 }
 
 export function StructuredProfileEditor<TProfile extends object>({
@@ -72,6 +144,7 @@ export function StructuredProfileEditor<TProfile extends object>({
 }) {
   const [loaded, setLoaded] = useState<LoadState<TProfile>>({ kind: 'loading' });
   const [draft, setDraft] = useState<ProfileDraft>(() => profileToDraft(fields, {}));
+  const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -104,6 +177,8 @@ export function StructuredProfileEditor<TProfile extends object>({
     if (!sameEntity) {
       updateLoaded({ kind: 'loading' });
       updateDraft(profileToDraft(fields, {}));
+      // 换了一条资料就回到阅读态；同一条资料保存/刷新后留在编辑态，不打断作者。
+      setMode('read');
     } else if (!preserveDraft) {
       updateLoaded({ kind: 'loading' });
     }
@@ -129,8 +204,21 @@ export function StructuredProfileEditor<TProfile extends object>({
           return;
         }
         updateLoaded({ kind: 'ready', value: result.profile });
-        updateDraft(profileToDraft(fields, result.profile.profile));
-      } else if (preserveDraft) {
+        // 作者上次明确「保留草稿」的那份输入回来了：连基线一起看，基线变了就要求显式重基线。
+        const stored = loadDraft(projectId, entity.id, PROFILE_SECTION_ID);
+        if (stored === null) {
+          updateDraft(profileToDraft(fields, result.profile.profile));
+        } else {
+          updateDraft(storableDraft(fields, stored));
+          setMode('edit');
+          if (stored.baseRevision === result.profile.revision_id) {
+            setNotice(`已恢复上次保留的${title}草稿；确认后再保存。`);
+          } else {
+            setConflictProfile(result.profile);
+            setError('资料版本已变化；保留的草稿仍可编辑，保存时会检测版本冲突。');
+          }
+        }
+        return;
         setError(resultMessage(result, title));
       } else {
         updateLoaded({ kind: 'failed', detail: resultMessage(result, title) });
@@ -144,8 +232,8 @@ export function StructuredProfileEditor<TProfile extends object>({
     return () => { active = false; };
   }, [projectId, entity.id, entity.revision_id, reloadToken, fields, fetchProfile, title]);
 
-  const save = async () => {
-    if (loaded.kind !== 'ready' || saving) return;
+  const save = async (): Promise<MaterialSaveOutcome> => {
+    if (loaded.kind !== 'ready' || saving) return 'failed';
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -160,7 +248,7 @@ export function StructuredProfileEditor<TProfile extends object>({
         setConflictProfile(null);
         setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
       }
-      return;
+      return 'unknown';
     }
     if (result.kind !== 'ok') {
       setError(resultMessage(result, title));
@@ -168,65 +256,143 @@ export function StructuredProfileEditor<TProfile extends object>({
         const latest = await fetchProfile(projectId, entity.id);
         if (latest.kind === 'ok') setConflictProfile(latest.profile);
       }
-      return;
+      return 'failed';
     }
     updateLoaded({ kind: 'ready', value: result.profile });
     updateDraft(profileToDraft(fields, result.profile.profile));
     setConflictProfile(null);
     setNotice(`${title}已保存。`);
+    // 保存成功就不再需要那份草稿了。
+    removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
     const latestEntity = await fetchEntity(projectId, entity.id);
     if (latestEntity.kind === 'ok') onEntityReloaded(latestEntity.entity);
     else setError(`${title}已保存，但资料版本刷新失败；重新打开此资料可读取最新版本。`);
+    return 'saved';
+  };
+
+  /** 协调器要这一区把输入留成草稿时用；留不下就如实说，不能假称已保留。 */
+  const keepDraftAsStored = (): MaterialKeepOutcome => {
+    if (loaded.kind !== 'ready') return 'failed';
+    const result = saveDraft(projectId, entity.id, PROFILE_SECTION_ID, {
+      baseRevision: loaded.value.revision_id,
+      payload: profileFromDraft(fields, draftRef.current),
+    });
+    if (result.kind === 'too-large') return 'too-large';
+    if (result.kind === 'too-many') return 'too-many';
+    setNotice(`未保存的${title}已保留为草稿，下次打开这条资料会恢复。`);
+    setMode('read');
+    return 'kept';
+  };
+
+  const sectionDirty = mode === 'edit' && loaded.kind === 'ready'
+    && !sameRecordDraft(fields, draftRef.current, loaded.value);
+  const section = useMaterialEditSection({
+    projectId,
+    entityId: entity.id,
+    sectionId: PROFILE_SECTION_ID,
+    dirty: sectionDirty,
+    save: () => save(),
+    keep: () => keepDraftAsStored(),
+    discard: () => {
+      removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
+      if (loaded.kind === 'ready') updateDraft(profileToDraft(fields, loaded.value.profile));
+      setError(null);
+      setNotice(null);
+      setMode('read');
+    },
+  });
+
+  /** 进编辑态前先过协调器：别的区脏就先把作者的选择问清楚。没挡住时同步进编辑态。 */
+  const beginEdit = () => {
+    const claim = section.enter();
+    if (typeof claim === 'string') {
+      if (claim !== 'blocked') setMode('edit');
+      return;
+    }
+    void claim.then((resolved) => {
+      if (resolved !== 'blocked') setMode('edit');
+    });
+  };
+
+  const hasFilledFields = loaded.kind === 'ready'
+    && presentFilledFields(fields, loaded.value.profile).length > 0;
+
+  const cancelEdit = () => {
+    if (loaded.kind === 'ready') updateDraft(profileToDraft(fields, loaded.value.profile));
+    setError(null);
+    setNotice(null);
+    setMode('read');
+    section.leave();
   };
 
   return (
-    <section aria-labelledby={`${entity.kind}-profile-title`} className="space-y-3 border-b border-line px-4 py-3">
+    <section aria-labelledby={`${entity.kind}-profile-title`} className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 id={`${entity.kind}-profile-title`} className="text-[13px] font-medium text-ink">{title}</h3>
-          <p className="mt-1 max-w-prose text-[11px] text-ink-3">{description}</p>
+          <h3 id={`${entity.kind}-profile-title`} className="text-ui font-medium text-ink">{title}</h3>
+          {mode === 'edit' ? <p className="mt-1 max-w-prose text-meta text-ink-3">{description}</p> : null}
         </div>
-        <Button
-          size="sm"
-          disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameRecordDraft(fields, draft, loaded.value))}
-          onClick={() => void save()}
-        >
-          {saving ? '正在保存…' : saveLabel}
-        </Button>
+        {mode === 'read' ? (
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={loaded.kind === 'loading'}
+            onClick={() => beginEdit()}
+          >
+            {hasFilledFields ? '编辑' : '补充档案'}
+          </Button>
+        ) : (
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="quiet" onClick={cancelEdit}>取消编辑</Button>
+            <Button
+              size="sm"
+              disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameRecordDraft(fields, draft, loaded.value))}
+              onClick={() => void save()}
+            >
+              {saving ? '正在保存…' : saveLabel}
+            </Button>
+          </div>
+        )}
       </div>
-      <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
-        {fields.map((field) => (
-          <label key={field.id} className="min-w-0 text-[11px] text-ink-3">
-            {field.label}
-            <textarea
-              aria-label={field.label}
-              autoComplete="off"
-              className="mt-1 block min-h-16 w-full resize-y rounded-md border border-line bg-inset px-2 py-1.5 text-[12px] leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-              disabled={loaded.kind !== 'ready' || saving}
-              maxLength={field.maxLength}
-              placeholder={field.placeholder}
-              value={draft[field.id] ?? ''}
-              onChange={(event) => {
-                const value = event.target.value;
-                updateDraft({ ...draftRef.current, [field.id]: value });
-                setError(null);
-                setNotice(null);
-              }}
-            />
-            <span className="mt-0.5 block text-right text-[10px] text-ink-3/80">
-              {(draft[field.id] ?? '').length}/{field.maxLength}
-            </span>
-          </label>
-        ))}
-      </div>
-      {loaded.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">正在读取{title}…</p> : null}
+      {mode === 'read' ? (
+        loaded.kind === 'ready'
+          ? <StructuredProfileReadView title={title} fields={fields} profile={loaded.value.profile} />
+          : null
+      ) : (
+        <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
+          {fields.map((field) => (
+            <label key={field.id} className="min-w-0 text-meta text-ink-3">
+              {field.label}
+              <textarea
+                aria-label={field.label}
+                autoComplete="off"
+                className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                disabled={loaded.kind !== 'ready' || saving}
+                maxLength={field.maxLength}
+                placeholder={field.placeholder}
+                value={draft[field.id] ?? ''}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  updateDraft({ ...draftRef.current, [field.id]: value });
+                  setError(null);
+                  setNotice(null);
+                }}
+              />
+              <span className="mt-1 block text-right text-meta text-ink-3/80">
+                {(draft[field.id] ?? '').length}/{field.maxLength}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取{title}…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-[12px] text-red">{title}读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">{title}读取失败：{loaded.detail}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
+      {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
       {conflictProfile ? (
         <Button
           size="xs"
@@ -241,7 +407,7 @@ export function StructuredProfileEditor<TProfile extends object>({
           使用最新版本并保留草稿
         </Button>
       ) : null}
-      {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+      {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
     </section>
   );
 }

@@ -28,20 +28,20 @@ export function BookBlueprintFields({
   return (
     <div className="grid gap-2" data-testid="book-blueprint-editor">
       {TEXT_FIELDS.map((field) => (
-        <label key={String(field.key)} className="grid gap-0.5 text-[12px] font-medium text-ink-2">
+        <label key={String(field.key)} className="grid gap-1 text-ui font-medium text-ink-2">
           {field.label}
           <textarea
             aria-label={field.label}
-            className="mt-0.5 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-[13px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
             rows={field.rows}
             value={String(content[field.key] ?? '')}
             disabled={disabled}
             onChange={(event) => onChange({ ...content, [field.key]: event.currentTarget.value })}
           />
-          {field.hint ? <span className="text-[11px] font-normal text-ink-3">{field.hint}</span> : null}
+          {field.hint ? <span className="text-meta font-normal text-ink-3">{field.hint}</span> : null}
         </label>
       ))}
-      <p className="text-[11px] text-ink-3">
+      <p className="text-meta text-ink-3">
         资料引用 {content.references.length} 条 · 故事线规划 {content.thread_plans.length} 条 · 章节备注{' '}
         {content.chapter_notes.length} 条（引用与故事线在资料面维护，这里只读计数）
       </p>

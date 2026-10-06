@@ -40,6 +40,7 @@ describe('ObjectProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<ObjectProfileEditor projectId="alpha" entity={ITEM} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '物件类别' })).toHaveProperty('value', '钥匙');
     expect(screen.getByRole('textbox', { name: '外观与材质' })).toHaveProperty('value', '旧铜');
     expect(screen.getByRole('textbox', { name: '作用' })).toHaveProperty('value', '开仓库门');

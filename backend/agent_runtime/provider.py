@@ -772,7 +772,7 @@ class OpenAICompatStreamFn:
                 # 参数拼不回 JSON 就不能交给执行器：那不是「一次可用的工具调用」，
                 # 把它当成功的调用发出去会让宿主按 operation 事实去猜。
                 stream._fail(f"模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
-                                         f"not parse as JSON (indexes {{sorted(broken)}})）", code="provider_failed")
+                                         f"not parse as JSON (indexes {sorted(broken)})）", code="provider_failed")
                 return "error"
             stream._push("done", snapshot)
             return "done"
@@ -780,7 +780,7 @@ class OpenAICompatStreamFn:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
             stream._fail(f"模型服务送来的流里有一段读不出来的 JSON（provider sent unparseable json in the "
-                                     f"stream: {{exc}}）", code="provider_failed")
+                                     f"stream: {exc}）", code="provider_failed")
             return "error"
         if not isinstance(payload, dict):
             stream._fail("模型服务送来的流里有一帧不是对象（provider sent a non-object chunk in the stream）",

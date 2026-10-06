@@ -312,7 +312,7 @@ export function DocumentDock({
           {dockSide === 'left' ? '靠左' : '靠右'}
         </Button>
         {dockSideLockedReason ? (
-          <span role="status" data-testid="dock-side-locked" className="text-[11px] text-ink-3">
+          <span role="status" data-testid="dock-side-locked" className="text-meta text-ink-3">
             {dockSideLockedReason}
           </span>
         ) : null}
@@ -328,7 +328,7 @@ export function DocumentDock({
           <SidebarExpand className={treeCollapsed ? 'size-4' : 'size-4 hidden'} aria-hidden />
           <SidebarCollapse className={treeCollapsed ? 'size-4 hidden' : 'size-4'} aria-hidden />
         </Button>
-        <h2 className="text-[14px] font-semibold">文稿</h2>
+        <h2 className="text-title font-semibold">文稿</h2>
         <span className="ml-auto flex items-center gap-1">
           <Button
             variant="quiet"
@@ -481,7 +481,7 @@ export function DocumentDock({
                 }}
               />
             )}
-            <p className="flex items-center gap-2 text-[11px] text-ink-3" role="status">
+            <p className="flex items-center gap-2 font-mono text-meta text-ink-3" role="status">
               <span>{savePhaseText(active.dirty, saveState)}</span>
               <span>·</span>
               <span>{stats.words} 词 / {stats.characters} 字</span>
@@ -506,7 +506,7 @@ export function DocumentDock({
             </p>
           </div>
         ) : (
-          <p role="status" className="grid flex-1 place-content-center text-[13px] text-ink-3">
+          <p role="status" className="grid flex-1 place-content-center text-ui text-ink-3">
             没有打开的文档。
           </p>
         )}
@@ -556,7 +556,7 @@ function RecoveryPrompt({
     <div
       role="alertdialog"
       aria-label="本机草稿恢复"
-      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-[12px]"
+      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui"
     >
       <span>
         本机还有一份 {Number.isFinite(when.getTime()) ? when.toLocaleString('zh-CN') : '更早'} 保存的未提交草稿，
@@ -594,7 +594,7 @@ function DocumentTabs({
           <li key={document.documentId} className="min-w-0">
             <span
               className={cn(
-                'inline-flex max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-[12px]',
+                'inline-flex max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
                 selected ? 'bg-inset text-ink' : 'text-ink-2 hover:bg-hover',
               )}
             >

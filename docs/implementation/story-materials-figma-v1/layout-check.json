@@ -1,0 +1,277 @@
+[
+  {
+    "name": "资料库",
+    "id": "100:135",
+    "violations": []
+  },
+  {
+    "name": "人物",
+    "id": "100:259",
+    "violations": []
+  },
+  {
+    "name": "地点",
+    "id": "100:403",
+    "violations": []
+  },
+  {
+    "name": "组织",
+    "id": "100:540",
+    "violations": []
+  },
+  {
+    "name": "势力",
+    "id": "100:674",
+    "violations": []
+  },
+  {
+    "name": "物件",
+    "id": "100:811",
+    "violations": []
+  },
+  {
+    "name": "世界",
+    "id": "100:948",
+    "violations": []
+  },
+  {
+    "name": "世界规则",
+    "id": "100:1085",
+    "violations": []
+  },
+  {
+    "name": "术语",
+    "id": "100:1218",
+    "violations": []
+  },
+  {
+    "name": "自定义 · 航线",
+    "id": "100:1352",
+    "violations": []
+  },
+  {
+    "name": "关系",
+    "id": "100:1489",
+    "violations": []
+  },
+  {
+    "name": "故事线",
+    "id": "100:1584",
+    "violations": []
+  },
+  {
+    "name": "事件",
+    "id": "100:1679",
+    "violations": []
+  },
+  {
+    "name": "事实",
+    "id": "100:1764",
+    "violations": []
+  },
+  {
+    "name": "记忆",
+    "id": "100:1845",
+    "violations": []
+  },
+  {
+    "name": "历史",
+    "id": "100:1924",
+    "violations": []
+  },
+  {
+    "name": "故事时点",
+    "id": "100:2005",
+    "violations": []
+  },
+  {
+    "name": "知情与披露",
+    "id": "100:2093",
+    "violations": []
+  },
+  {
+    "name": "来源",
+    "id": "100:2164",
+    "violations": []
+  },
+  {
+    "name": "类型管理",
+    "id": "100:2225",
+    "violations": []
+  },
+  {
+    "name": "字段管理",
+    "id": "100:2332",
+    "violations": []
+  },
+  {
+    "name": "模板管理",
+    "id": "100:2436",
+    "violations": []
+  },
+  {
+    "name": "新建资料",
+    "id": "100:2526",
+    "violations": []
+  },
+  {
+    "name": "编辑资料",
+    "id": "100:2572",
+    "violations": []
+  },
+  {
+    "name": "复制资料",
+    "id": "100:2606",
+    "violations": []
+  },
+  {
+    "name": "应用模板",
+    "id": "100:2636",
+    "violations": []
+  },
+  {
+    "name": "离开确认",
+    "id": "100:2655",
+    "violations": []
+  },
+  {
+    "name": "资料候选审阅",
+    "id": "100:2672",
+    "violations": []
+  },
+  {
+    "name": "归档确认",
+    "id": "100:2697",
+    "violations": []
+  },
+  {
+    "name": "恢复版本预览",
+    "id": "100:2713",
+    "violations": []
+  },
+  {
+    "name": "搜索无结果",
+    "id": "100:2731",
+    "violations": []
+  },
+  {
+    "name": "空资料库",
+    "id": "100:2782",
+    "violations": []
+  },
+  {
+    "name": "读取失败",
+    "id": "100:2824",
+    "violations": []
+  },
+  {
+    "name": "旧资料兼容",
+    "id": "100:2872",
+    "violations": []
+  },
+  {
+    "name": "保存结果未知",
+    "id": "100:2920",
+    "violations": []
+  },
+  {
+    "name": "版本冲突",
+    "id": "100:2941",
+    "violations": []
+  },
+  {
+    "name": "恢复草稿",
+    "id": "100:2959",
+    "violations": []
+  },
+  {
+    "name": "AI不可用",
+    "id": "100:2975",
+    "violations": []
+  },
+  {
+    "name": "新建关系",
+    "id": "100:2990",
+    "violations": []
+  },
+  {
+    "name": "新建故事线",
+    "id": "100:3023",
+    "violations": []
+  },
+  {
+    "name": "新建事件",
+    "id": "100:3056",
+    "violations": []
+  },
+  {
+    "name": "新建事实",
+    "id": "100:3093",
+    "violations": []
+  },
+  {
+    "name": "新建记忆",
+    "id": "100:3125",
+    "violations": []
+  },
+  {
+    "name": "编辑字段",
+    "id": "100:3149",
+    "violations": []
+  },
+  {
+    "name": "新建类型",
+    "id": "100:3174",
+    "violations": []
+  },
+  {
+    "name": "新建模板",
+    "id": "100:3204",
+    "violations": []
+  },
+  {
+    "name": "页面切换",
+    "id": "100:3231",
+    "violations": []
+  },
+  {
+    "name": "管理菜单",
+    "id": "100:3247",
+    "violations": []
+  },
+  {
+    "name": "深色资料库",
+    "id": "100:3258",
+    "violations": []
+  },
+  {
+    "name": "窄屏人物详情",
+    "id": "100:3376",
+    "violations": []
+  },
+  {
+    "name": "复制预览失效",
+    "id": "100:3454",
+    "violations": []
+  },
+  {
+    "name": "扩展属性",
+    "id": "100:3478",
+    "violations": []
+  },
+  {
+    "name": "字段提升预览",
+    "id": "100:3548",
+    "violations": []
+  },
+  {
+    "name": "条目操作",
+    "id": "100:3571",
+    "violations": []
+  },
+  {
+    "name": "资料筛选",
+    "id": "100:4170",
+    "violations": []
+  }
+]

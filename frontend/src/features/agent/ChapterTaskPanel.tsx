@@ -226,7 +226,7 @@ function ChapterTaskPanelView({
           aria-expanded={open}
           aria-controls="chapter-task-panel"
           onClick={togglePanel}
-          className="rounded-full px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          className="rounded-full px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           本章任务{chapterRow ? ` · ${chapterRow.title}` : ''}
         </button>
@@ -236,7 +236,7 @@ function ChapterTaskPanelView({
           id="chapter-task-panel"
           aria-label="本章任务详情"
           data-testid="chapter-task-panel"
-          className="mt-1 flex max-h-64 min-w-0 flex-col gap-2 overflow-y-auto rounded-lg border border-line bg-surface p-3 text-[12px]"
+          className="mt-1 flex max-h-64 min-w-0 flex-col gap-2 overflow-y-auto rounded-control border border-line bg-surface p-3 text-ui"
         >
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
             <label className="flex min-w-0 flex-1 flex-col items-start gap-1 text-ink-2">
@@ -246,7 +246,7 @@ function ChapterTaskPanelView({
                 value={selectedChapterId ?? ''}
                 disabled={chaptersState !== 'ready'}
                 onChange={(event) => setSelectedChapterId(event.target.value || null)}
-                className="min-h-11 w-full min-w-0 max-w-full rounded border border-line bg-inset px-2 py-1 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 sm:w-auto sm:flex-1"
+                className="min-h-11 w-full min-w-0 max-w-full rounded-chip border border-line bg-inset px-2 py-1 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 sm:w-auto sm:flex-1"
               >
                 <option value="">选择已有章节</option>
                 {selectedChapterId && !chapters.some((row) => row.id === selectedChapterId) ? (

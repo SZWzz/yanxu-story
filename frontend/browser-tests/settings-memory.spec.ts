@@ -136,7 +136,10 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
-  const canvas = page.locator('.bg-canvas').first();
+  // 探针指向外壳根（`data-theme-frame`），不要用工具类名 `.bg-canvas`：
+  // 类名不是契约，2026-10-06 给设置面补 window 卡时就把最后一个常驻的 `bg-canvas`
+  // 换成了 `bg-surface`，这条用例当场因为"找不到元素"而超时。
+  const canvas = page.locator('[data-theme-frame]').first();
   const light = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
   await page.getByRole('tab', { name: '深色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
@@ -149,7 +152,7 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
-  await expect(page.locator('.bg-canvas').first()).toHaveCSS('background-color', dark);
+  await expect(page.locator('[data-theme-frame]').first()).toHaveCSS('background-color', dark);
 
   // 复位：这台浏览器上下文是共享的，别把后面的用例留在深色里。
   await page.getByRole('tab', { name: '浅色' }).click();

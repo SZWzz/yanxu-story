@@ -23,6 +23,24 @@ export const BUILTIN_KIND_LABELS: Record<string, string> = {
   fact: '事实',
 };
 
+/**
+ * 资料库的**展示分组**：历史别名并进规范类型的那一组，行的原 kind/ID 不变
+ * （计划 AM02：`location→place`、`item→object`）。
+ */
+const MATERIAL_DISPLAY_GROUPS: Record<string, string> = {
+  location: 'place',
+  item: 'object',
+};
+
+/** 资料库分组的固定顺序：先作者最常看的几类；表外的自定义类型按首次出现追在后面。 */
+export const MATERIAL_GROUP_ORDER: readonly string[] = [
+  'character', 'place', 'organization', 'faction', 'object', 'world', 'world_rule', 'term',
+];
+
+export function materialDisplayGroupId(kind: string): string {
+  return MATERIAL_DISPLAY_GROUPS[kind] ?? kind;
+}
+
 const RELATION_TYPE_LABEL_FALLBACKS: Record<string, string> = {
   romantic: '恋爱',
   spouse: '夫妻',

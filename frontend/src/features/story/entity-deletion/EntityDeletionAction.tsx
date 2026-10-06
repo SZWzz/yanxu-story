@@ -132,7 +132,7 @@ export function EntityDeletionAction({
         ref={menuItemRef}
         type="button"
         role="menuitem"
-        className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-red hover:bg-red-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-red hover:bg-red-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         onClick={() => {
           setNotice(null);
           setNeedsReconciliation(false);
@@ -151,17 +151,17 @@ export function EntityDeletionAction({
             aria-describedby="entity-delete-description"
             tabIndex={-1}
             onKeyDown={onDialogKeyDown}
-            className="w-full max-w-md rounded-lg border border-line bg-surface p-4 shadow-overlay"
+            className="w-full max-w-md rounded-control border border-line bg-surface p-4 shadow-overlay"
           >
-            <h2 id="entity-delete-title" className="text-[15px] font-semibold text-ink">删除故事资料</h2>
-            <p className="mt-2 text-[13px] text-ink-2">
+            <h2 id="entity-delete-title" className="text-title font-semibold text-ink">删除故事资料</h2>
+            <p className="mt-2 text-ui text-ink-2">
               确认删除“{deleteTarget.name}”吗？此操作会删除资料本身、人物档案（如有），以及它关联的关系、事实、认知、披露、可见名单和图片挂载，并从故事线成员中移除。
             </p>
-            <p id="entity-delete-description" className="mt-2 text-[12px] text-ink-3">
+            <p id="entity-delete-description" className="mt-2 text-ui text-ink-3">
               资料设定文档块会一并清理；章节正文和图片文件会保留。仍绑定规则的世界需要先解除绑定。
             </p>
             {notice ? (
-              <p role={notice.tone === 'error' ? 'alert' : 'status'} className={`mt-3 text-[12px] ${notice.tone === 'error' ? 'text-red' : 'text-ink-2'}`}>
+              <p role={notice.tone === 'error' ? 'alert' : 'status'} className={`mt-3 text-ui ${notice.tone === 'error' ? 'text-red' : 'text-ink-2'}`}>
                 {notice.text}
               </p>
             ) : null}
@@ -171,7 +171,7 @@ export function EntityDeletionAction({
                 type="button"
                 disabled={busy}
                 onClick={cancel}
-                className="h-[27px] rounded-full bg-surface px-3 text-[13px] text-ink shadow-btn hover:bg-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                className="h-[27px] rounded-full bg-surface px-3 text-ui text-ink shadow-btn hover:bg-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
               >
                 取消
               </button>

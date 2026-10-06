@@ -1074,6 +1074,24 @@ class DocumentService:
                 updated += 1
         return updated
 
+    def _mark_index_dirty(self, target: Path, *, is_folder: bool = False) -> None:
+        """Best-effort: tell the retrieval index this path changed.
+
+        A failure here must not turn a successful author write into an error.  The index
+        also reconciles file metadata on the next retrieval, so this is an optimisation
+        (it makes the next query cheap), never the correctness boundary.
+        """
+        try:
+            from backend.story_rag import rag_index_service
+
+            service = rag_index_service(self.store)
+            if is_folder:
+                service.invalidate_prefix(self.notes_root, target)
+            else:
+                service.invalidate_paths(self.notes_root, [target])
+        except Exception:  # pragma: no cover - derived index is best-effort here
+            pass
+
     def _refresh_path_caches(self, target: Path, content: str | None) -> None:
         """Re-read the written note into the derived caches.
 
@@ -1089,6 +1107,7 @@ class DocumentService:
             else:
                 utils.note_index.on_note_saved(str(self.notes_root), target, content)
             utils._scan_cache_invalidate()
+            self._mark_index_dirty(target)
         except Exception:  # pragma: no cover - caches are best-effort
             pass
 
@@ -1459,6 +1478,7 @@ class DocumentService:
                 utils._drop_path_caches(path)
                 utils.note_index.on_note_deleted(str(self.notes_root), path)
             utils._scan_cache_invalidate()
+            self._mark_index_dirty(path, is_folder=is_folder)
         except Exception:  # pragma: no cover - caches are best-effort
             pass
 
@@ -1469,6 +1489,7 @@ class DocumentService:
             if path.is_file():
                 utils.note_index.on_note_saved(str(self.notes_root), path, path.read_text(encoding="utf-8"))
             utils._scan_cache_invalidate()
+            self._mark_index_dirty(path, is_folder=path.is_dir())
         except Exception:  # pragma: no cover - caches are best-effort
             pass
 

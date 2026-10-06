@@ -38,7 +38,7 @@ export function RemoteChange({
     <div
       role="alert"
       aria-label="服务器版本已变化"
-      className="flex shrink-0 flex-col gap-1 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-[12px] text-ink"
+      className="flex shrink-0 flex-col gap-1 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span>
@@ -86,8 +86,8 @@ export function RemoteChange({
 function CompareColumn({ label, text }: { label: string; text: string }) {
   return (
     <div className="min-w-0">
-      <p className="text-[11px] text-ink-3">{label}</p>
-      <pre className="max-h-48 overflow-auto rounded-control bg-inset p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
+      <p className="text-meta text-ink-3">{label}</p>
+      <pre className="max-h-48 overflow-auto rounded-control bg-inset p-2 font-mono text-meta leading-relaxed whitespace-pre-wrap">
         {text}
       </pre>
     </div>
@@ -106,7 +106,7 @@ function BlockedNotice({ detail }: { detail: string | null }) {
   return (
     <p
       role="status"
-      className="shrink-0 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-[12px] text-ink"
+      className="shrink-0 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
     >
       {wording[detail ?? ''] ?? '暂时无法确认服务器版本，草稿保留在本机。'}
     </p>

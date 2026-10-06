@@ -200,10 +200,10 @@ export function PromptBar({
   return (
     <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2 shadow-card" data-testid="composer">
       {contexts.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5" aria-label="本次请求的上下文">
+        <ul className="flex flex-wrap gap-2" aria-label="本次请求的上下文">
           {contexts.map((context) => (
             <li key={context.id}>
-              <span className="inline-flex items-center gap-1 rounded-chip bg-inset py-0.5 pr-1 pl-2 text-[12px] text-ink-2">
+              <span className="inline-flex items-center gap-1 rounded-chip bg-inset py-0.5 pr-1 pl-2 text-ui text-ink-2">
                 {context.label}
                 <button
                   type="button"
@@ -256,7 +256,7 @@ export function PromptBar({
             : undefined
         }
         aria-autocomplete="list"
-        className="max-h-40 min-h-[52px] w-full resize-y rounded-control bg-field px-3 py-2 text-[14px] leading-relaxed text-ink shadow-inset-field placeholder:text-ink-3"
+        className="max-h-40 min-h-[52px] w-full resize-y rounded-control bg-field px-3 py-2 text-body text-ink shadow-inset-field placeholder:text-ink-3"
       />
         {triggerMatch ? (
           <div className="absolute bottom-[calc(100%+0.5rem)] left-0 right-0 z-40">
@@ -276,17 +276,17 @@ export function PromptBar({
       </div>
 
       {error && (
-        <p id="composer-error" role="alert" className="px-1 text-[12px] text-red">
+        <p id="composer-error" role="alert" className="px-1 text-ui text-red">
           {error}
         </p>
       )}
       {retryPending ? (
-        <p role="status" className="px-1 text-[12px] text-orange">
+        <p role="status" className="px-1 text-ui text-orange">
           提交结果尚未核实，原始输入与上下文已保留；重试会核对同一请求，不会新建不同内容的请求。
         </p>
       ) : null}
       {disabledReason && (
-        <p role="status" className="px-1 text-[12px] text-ink-2">
+        <p role="status" className="px-1 text-ui text-ink-2">
           {disabledReason}
         </p>
       )}
@@ -294,8 +294,8 @@ export function PromptBar({
       {/* 控制行：宽的时候是一行；窄到放不下就折成两行（Figma 203 的
           「控制行 · 一次说清」＋「控制行 · 第二行（模型与发送）」）。
           两组各自不拆开 —— 拆到一半会留下一个孤立的下拉或一颗孤立的发送键。 */}
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 items-center gap-2">
             {leading}
             {onAttach && (
               <Button variant="quiet" size="xs" onClick={onAttach} disabled={attachDisabled} aria-label="上传文档">
@@ -308,7 +308,7 @@ export function PromptBar({
         <span className="sr-only" id="composer-model-label">
           模型
         </span>
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex items-center gap-2">
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
         <Button
@@ -327,10 +327,6 @@ export function PromptBar({
           </span>
           <NavArrowDown className="size-2.5" aria-hidden />
         </Button>
-
-        <span className="text-[11px] text-ink-3" aria-hidden>
-          {value.length} 字
-        </span>
 
           <Button
             variant="accent"

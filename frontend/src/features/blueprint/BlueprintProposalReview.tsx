@@ -97,8 +97,8 @@ export function BlueprintProposalReview({
   return (
     <section aria-label="AI 提案" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-proposals">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">AI 提案</h3>
-        <span className="text-[12px] text-ink-3">
+        <h3 className="text-ui font-semibold text-ink">AI 提案</h3>
+        <span className="text-ui text-ink-3">
           {proposals === null ? '正在读取…' : proposals.length ? `${proposals.length} 份待处理提案` : '没有待处理提案'}
         </span>
         <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void load(); }}>刷新提案</Button>
@@ -108,7 +108,7 @@ export function BlueprintProposalReview({
           {proposals.map((proposal) => (
             <li
               key={proposal.id}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-[12px] first:border-t-0"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-ui first:border-t-0"
             >
               <span className="min-w-0 flex-1 truncate text-ink">
                 {proposal.id} · {proposal.source?.kind ?? '来源未标注'}
@@ -125,8 +125,8 @@ export function BlueprintProposalReview({
           ))}
         </ul>
       ) : null}
-      <p className="mt-1 text-[11px] text-ink-3">AI 只会提出提案；采用由你在编辑器里明确完成。</p>
-      {message ? <p role="status" className="mt-1 text-[12px] text-ink-2">{message}</p> : null}
+      <p className="mt-1 text-meta text-ink-3">AI 只会提出提案；采用由你在编辑器里明确完成。</p>
+      {message ? <p role="status" className="mt-1 text-ui text-ink-2">{message}</p> : null}
     </section>
   );
 }

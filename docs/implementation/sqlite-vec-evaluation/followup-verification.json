@@ -1,0 +1,74 @@
+{
+  "kind": "storyide-sqlite-vec-followup-verification-v1",
+  "sources": {
+    "scripts/sqlite_vec_perf_breakdown.py": "3a29498353bc352a98d318e062eb118d4954b92e8f426cd1bbe68955ab3422db",
+    "scripts/sqlite_vec_perf_overhead.py": "48f50b462102a883d63281c43e64d016e2e1f3c5bdd3b51895873a2f3d8dd4ea",
+    "scripts/sqlite_vec_retrieval_gate.py": "2e2ce2ea1926a38d4103cea83e293254667ec9ff6dfef45474a70d5f87943314",
+    "backend/story_rag.py": "6ad67b81369852a542dbf14f04350a68d8937a2a1ccf45b357df4f31c7a89124",
+    "backend/story_rag_index_service.py": "668c2990e670f803bc3dee81b1307966f12384d743da9cfc086b9c4a0f7347a5",
+    "backend/story_rag_index_repository.py": "256e89ce67eb6f6e922f63f60a5be2ceaab3085f7ca968bb23287d234ea2e544",
+    "backend/story_rag_native.py": "303b81e5f8b3074c34cb95c24383aac25235667de50e693d7f972bc8854d108c",
+    "backend/story_state.py": "608fb586ecd2ffaa727cc21965aea9d39e425eae39ab04b0a28e4bc612c208ca"
+  },
+  "reports_sha256": {
+    "covering-query-comparison.json": "77d95675618ca12969d72c521cde683032d6885ab8cae320751ab0009d4c789f",
+    "perf-breakdown-after-followup.json": "4db2d974e7cc8f2866dd38301ef00e8436c831be8be0fb64a17bcf5b14fb90ec",
+    "perf-overhead-after-followup.json": "494635dae9e6c6590ee4fee0c272569bc81ca68e15526c5d310cd35e93fe1c2a",
+    "production-gate-before-followup.json": "ec6d6f6709c845865028be91cec3400c122b7948f4d07ab206f22df436275d60",
+    "production-gate.json": "51a6431169cb8a8365a24acdbd1004c4bfad7c88b6e0b0c7a12d25e627976f30",
+    "token-query-comparison.json": "d3fea53f5d13ebc8d70fcfba2ce0139537a5c7912d2f638fb4ee1084e5df7d57"
+  },
+  "focused_regression": {
+    "passed": 254,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 49.44,
+    "require_native": true,
+    "vaultguard": "clean"
+  },
+  "production_gate": {
+    "status": "gate-failed",
+    "exit_code": 1,
+    "violations": [
+      {
+        "code": "p95_over_budget",
+        "case": [
+          5000,
+          384
+        ],
+        "p95_ms": 70.311,
+        "budget_ms": 50.0
+      },
+      {
+        "code": "p95_over_budget",
+        "case": [
+          20000,
+          768
+        ],
+        "p95_ms": 234.769,
+        "budget_ms": 150.0
+      }
+    ]
+  },
+  "assertions": {
+    "same_six_fixture_digests": true,
+    "same_conditions_as_before": true,
+    "current_sources_match": true,
+    "single_scan_each_sample": true,
+    "warm_unmodified_reembedded": 0,
+    "correctness_passed": 5,
+    "phase_accounting_error_ms": 0,
+    "schema_api_contract_unchanged": true
+  },
+  "static": {
+    "ast_files": 8,
+    "whitespace_clean": true,
+    "sanitized_reports": 9,
+    "docs_anchor_exit": 0,
+    "anchors_ok": 813,
+    "anchors_unverifiable": 419,
+    "anchors_upstream_uncheckable": 1676,
+    "git_diff_check_exit": 0
+  },
+  "git_delivery": "not_staged_not_committed_not_pushed"
+}

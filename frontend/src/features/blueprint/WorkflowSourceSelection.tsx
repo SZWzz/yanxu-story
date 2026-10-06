@@ -115,8 +115,8 @@ export function WorkflowSourceSelection({
   return (
     <section aria-label="起草来源" className="mt-2 rounded-control border border-line p-2" data-testid="workflow-source-selection">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">起草/审阅的来源</h3>
-        <span className="text-[12px] text-ink-3">
+        <h3 className="text-ui font-semibold text-ink">起草/审阅的来源</h3>
+        <span className="text-ui text-ink-3">
           {selectedKey ? `已选定：${selectedKey}` : '未指定来源时，服务端不会自行挑一份'}
         </span>
         {selectedKey ? (
@@ -132,7 +132,7 @@ export function WorkflowSourceSelection({
       </div>
 
       {blueprintSource ? (
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-ui">
           <span className="text-ink-2">采用蓝图 {adoptedRevisionId}</span>
           <span className="text-ink-3">{blueprintHash?.slice(0, 12)}</span>
           <Button
@@ -144,18 +144,18 @@ export function WorkflowSourceSelection({
           </Button>
         </div>
       ) : (
-        <p className="mt-1 text-[12px] text-ink-3">本章还没有采用版本；工作副本不能当作「按采用蓝图起草」。</p>
+        <p className="mt-1 text-ui text-ink-3">本章还没有采用版本；工作副本不能当作「按采用蓝图起草」。</p>
       )}
 
       {!selectedIsFresh ? (
-        <p data-testid="workflow-source-stale" role="alert" className="mt-1 text-[12px] text-orange">
+        <p data-testid="workflow-source-stale" role="alert" className="mt-1 text-ui text-orange">
           已选定的来源已经不在「仍基于当前正文」的列表里：请重新选一份，或按「不指定来源」清掉。
           你写的要求不会被清空。
         </p>
       ) : null}
-      {items === null ? <p role="status" className="mt-1 text-[12px] text-ink-3">正在读取可选来源…</p> : null}
+      {items === null ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取可选来源…</p> : null}
       {items?.length === 0 ? (
-        <p className="mt-1 text-[12px] text-ink-3">没有仍基于当前正文的提纲或待审候选。</p>
+        <p className="mt-1 text-ui text-ink-3">没有仍基于当前正文的提纲或待审候选。</p>
       ) : null}
       {items?.length ? (
         <ul className="mt-1">
@@ -168,7 +168,7 @@ export function WorkflowSourceSelection({
             return (
               <li
                 key={item.key}
-                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-[12px] first:border-t-0"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-ui first:border-t-0"
               >
                 <span className="shrink-0 text-ink-3">{item.kind === 'revision' ? '候选' : '提纲'}</span>
                 <span className="min-w-0 flex-1 truncate text-ink">{item.title}</span>
@@ -186,8 +186,8 @@ export function WorkflowSourceSelection({
           })}
         </ul>
       ) : null}
-      {message ? <p role="status" className="mt-1 text-[12px] text-ink-2">{message}</p> : null}
-      <p className="mt-1 text-[11px] text-ink-3">
+      {message ? <p role="status" className="mt-1 text-ui text-ink-2">{message}</p> : null}
+      <p className="mt-1 text-meta text-ink-3">
         选定的是服务端给出的那一份；发送后它会被冻结，之后的修改不会改变这次请求的来源。
       </p>
     </section>

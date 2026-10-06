@@ -200,6 +200,9 @@ describe('Timeline', () => {
                   items: [
                     {
                       interaction_id: 'int_1',
+                      tool_call_id: 'call_1',
+                      version: 3,
+                      kind: 'approval',
                       tool_name: 'write_document',
                       args: { path: '章节/第八章.md', content: '夜色压下来' },
                     },
@@ -223,6 +226,177 @@ describe('Timeline', () => {
       sessionId: 's1',
       turnId: 't1',
       decision: 'approve',
+      interactionId: 'int_1',
+      toolCallId: 'call_1',
+      version: 3,
+    });
+  });
+
+  it('asks for an answer on question interactions instead of showing approval controls', async () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '继续处理' } },
+      { sequence: 2, type: 'run_waiting', turn_id: 't1', payload: { kind: 'question' } },
+    ]);
+    useAgentStore.setState((state) => ({
+      streams: {
+        ...state.streams,
+        s1: {
+          ...state.streams.s1,
+          projection: {
+            ...state.streams.s1.projection,
+            turns: {
+              ...state.streams.s1.projection.turns,
+              t1: {
+                ...state.streams.s1.projection.turns.t1,
+                waiting: {
+                  kind: 'question',
+                  items: [{
+                    interaction_id: 'int_q1',
+                    tool_call_id: 'call_q1',
+                    version: 2,
+                    kind: 'question',
+                    tool_name: 'ask_user_question',
+                    args: { question: '按哪个方案继续？', options: ['补全设定', '只写文档'] },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      },
+    }));
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByText('按哪个方案继续？')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '拒绝' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('回答问题'), { target: { value: '补全设定' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
+
+    await waitFor(() => expect(resolveInteraction).toHaveBeenCalledWith('alpha', {
+      sessionId: 's1',
+      turnId: 't1',
+      answer: '补全设定',
+      interactionId: 'int_q1',
+      toolCallId: 'call_q1',
+      version: 2,
+    }));
+    expect(await screen.findByText('已提交回答，Agent 正在继续')).toBeTruthy();
+    expect(screen.getByText('你的回答：补全设定')).toBeTruthy();
+  });
+
+  it('shows that an approval was accepted before the event stream catches up', async () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },
+      { sequence: 2, type: 'run_waiting', turn_id: 't1', payload: { kind: 'approval' } },
+    ]);
+    useAgentStore.setState((state) => ({
+      streams: {
+        ...state.streams,
+        s1: {
+          ...state.streams.s1,
+          projection: {
+            ...state.streams.s1.projection,
+            turns: {
+              ...state.streams.s1.projection.turns,
+              t1: {
+                ...state.streams.s1.projection.turns.t1,
+                waiting: {
+                  kind: 'approval',
+                  items: [{
+                    interaction_id: 'int_fast', tool_call_id: 'call_fast', version: 1,
+                    kind: 'approval', tool_name: 'stage_fact_change', args: { fact: '新事实' },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      },
+    }));
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+
+    expect(await screen.findByText('已批准，Agent 正在继续')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
+  });
+
+  it('releases the approval controls and reports a thrown request error', async () => {
+    vi.mocked(resolveInteraction).mockRejectedValueOnce(new Error('network down'));
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },
+      { sequence: 2, type: 'run_waiting', turn_id: 't1', payload: { kind: 'approval' } },
+    ]);
+    useAgentStore.setState((state) => ({
+      streams: {
+        ...state.streams,
+        s1: {
+          ...state.streams.s1,
+          projection: {
+            ...state.streams.s1.projection,
+            turns: {
+              ...state.streams.s1.projection.turns,
+              t1: {
+                ...state.streams.s1.projection.turns.t1,
+                waiting: {
+                  kind: 'approval',
+                  items: [{
+                    interaction_id: 'int_throw', tool_call_id: 'call_throw', version: 1,
+                    kind: 'approval', tool_name: 'stage_fact_change', args: { fact: '新事实' },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      },
+    }));
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+
+    expect(await screen.findByText('请求失败：network down')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '批准' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('shows a failed interaction beside the card controls', async () => {
+    vi.mocked(resolveInteraction).mockResolvedValueOnce({ kind: 'failed', detail: 'interaction version conflict' });
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },
+      { sequence: 2, type: 'run_waiting', turn_id: 't1', payload: { kind: 'approval' } },
+    ]);
+    useAgentStore.setState((state) => ({
+      streams: {
+        ...state.streams,
+        s1: {
+          ...state.streams.s1,
+          projection: {
+            ...state.streams.s1.projection,
+            turns: {
+              ...state.streams.s1.projection.turns,
+              t1: {
+                ...state.streams.s1.projection.turns.t1,
+                waiting: {
+                  kind: 'approval',
+                  items: [{
+                    interaction_id: 'int_a1', tool_call_id: 'call_a1', version: 3,
+                    kind: 'approval', tool_name: 'write_chapter', args: { chapter_id: 'ch_1' },
+                  }],
+                },
+              },
+            },
+          },
+        },
+      },
+    }));
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('interaction-detail').querySelector('[role="alert"]')?.textContent)
+        .toBe('interaction version conflict');
     });
   });
 
@@ -653,8 +827,16 @@ function seedAnswer(text: string) {
 }
 
 describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
-  it('空闲任务的实时事件流明确显示已连接', () => {
+  it('事件流状态：常规说已连接，异常说清是哪一种', () => {
+    // U08 曾把「已连接」删掉过，随后撤回：`browser-tests/` 有 7 支 spec、16 处断言
+    // 拿它当事件流就绪的同步点。这条用例现在把**两件事**都钉住：
+    // 常规态有词，异常态说的是具体哪一种失败，而且都不共用同一个词。
     expect(streamLabel('live', 'idle')).toBe('已连接');
+    expect(streamLabel('live', 'running')).toBe('正在接收事件');
+    expect(streamLabel('failed', 'idle')).toBe('事件流读取失败');
+    expect(streamLabel('retry', 'idle')).toBe('事件流中断，正在续传');
+    expect(streamLabel('connecting', 'idle')).toBe('连接中');
+    expect(streamLabel('unauthorized', 'idle')).toBe('需要登录');
   });
 
   it('正文按 Markdown 排：标题与粗体成了真元素，字号是可读档', () => {
@@ -663,8 +845,11 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     const body = screen.getByTestId('answer-body');
     expect(body.querySelector('h2')?.textContent).toBe('结尾处理');
     expect(body.querySelector('strong')?.textContent).toBe('推回去');
-    // 字号真正的实测在浏览器门（reading-column.spec.ts），这里只钉住"别退回 13px"。
-    expect(body.className).toContain('text-[15px]');
+    // 字号真正的实测在浏览器门（answer-typography.spec.ts 量到 15px、每行 34–45 字）。
+    // 这里只钉住"用的是正文档 token"，别退回界面档（text-ui = 13px）。
+    expect(body.className).toMatch(/(^|\s)text-body(\s|$)/);
+    // 行内码是 `[&_code]:text-ui`，所以只能匹配裸类名，不能整串包含判断。
+    expect(body.className).not.toMatch(/(^|\s)text-ui(\s|$)/);
   });
 
   it('危险载荷进不来：onerror、script、javascript: 一个都不留', () => {

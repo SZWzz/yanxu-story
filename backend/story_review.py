@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
+from .story_material_candidates import apply_candidate, validate_candidate
 from .story_semantics import SemanticError, apply_refactor, preview_refactor
 from .story_state import CHAPTER_STATUSES, StoryStateError, StoryStateStore
 from .utils import get_note_content
@@ -935,6 +936,9 @@ class ReviewService:
             }:
                 self._preflight_typed_proposal(proposal)
                 continue
+            if kind == "material_update":
+                self._preflight_material_candidate(proposal)
+                continue
             if kind in {"chapter_create", "chapter_update"}:
                 self._preflight_chapter_proposal(proposal)
                 continue
@@ -1108,6 +1112,14 @@ class ReviewService:
                     "outcome_unknown: chapter document rollback could not be verified"
                 )
 
+    def _preflight_material_candidate(self, proposal: Mapping[str, Any]) -> None:
+        """资料候选在审批边界上重新校验：提案行是 JSON，暂存时的校验不能当数。"""
+
+        try:
+            validate_candidate(self.store, proposal)
+        except StoryStateError as error:
+            raise ReviewError(f"proposal validation failed: {error}") from error
+
     def _apply_proposal(self, proposal: Mapping[str, Any]) -> dict[str, Any]:
         kind = str(proposal.get("kind") or "").lower()
         payload = proposal.get("payload") or {}
@@ -1191,6 +1203,9 @@ class ReviewService:
                     **dict(payload.get("changes") or {}),
                 )
                 return {"fact": updated}
+        elif kind == "material_update":
+            # 作者采用：name/summary 带 revision CAS 写进正典，建议仍留在候选里等作者决定。
+            return apply_candidate(self.store, proposal)
         elif kind in {"thread_create", "thread_update", "thread_delete"}:
             if not isinstance(payload, Mapping):
                 raise ReviewError("thread proposal payload must be an object")

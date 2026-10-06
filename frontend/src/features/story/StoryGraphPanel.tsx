@@ -152,15 +152,15 @@ export function StoryGraphPanel({
     <section className="mt-3 border-t border-line pt-3" aria-label="局部关系图" data-testid="story-graph-panel">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h3 className="font-medium">局部关系图</h3>
-        <span className="text-[11px] text-ink-3">从“{focus.label}”沿故事关系查看相邻资料</span>
+        <span className="text-meta text-ink-3">从“{focus.label}”沿故事关系查看相邻资料</span>
       </header>
 
-      <div className="mt-2 flex flex-wrap items-end gap-2 text-[12px]">
+      <div className="mt-2 flex flex-wrap items-end gap-2 text-ui">
         <label className="flex min-w-36 flex-col gap-1">
           关系类型
           <select
             aria-label="图谱关系类型"
-            className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
             value={relationType}
             onChange={(event) => setRelationType(event.target.value)}
           >
@@ -174,7 +174,7 @@ export function StoryGraphPanel({
           故事时点（关系阶段）
           <select
             aria-label="图谱故事时点"
-            className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
             value={atPositionId}
             onChange={(event) => setAtPositionId(event.target.value)}
           >
@@ -190,7 +190,7 @@ export function StoryGraphPanel({
           读者进度（披露）
           <select
             aria-label="图谱读者进度"
-            className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
             value={readerPositionId}
             onChange={(event) => setReaderPositionId(event.target.value)}
           >
@@ -206,7 +206,7 @@ export function StoryGraphPanel({
           视角人物
           <select
             aria-label="图谱视角人物"
-            className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
             value={viewerEntityId}
             onChange={(event) => setViewerEntityId(event.target.value)}
           >
@@ -221,7 +221,7 @@ export function StoryGraphPanel({
           展开深度
           <select
             aria-label="图谱展开深度"
-            className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
             value={depth}
             onChange={(event) => setDepth(Number(event.target.value))}
           >
@@ -232,22 +232,22 @@ export function StoryGraphPanel({
       </div>
 
       {types.kind === 'loading' || positions.kind === 'loading' ? (
-        <p role="status" className="mt-2 text-[12px] text-ink-3">正在读取关系类型和故事位置…</p>
+        <p role="status" className="mt-2 text-ui text-ink-3">正在读取关系类型和故事位置…</p>
       ) : null}
-      {types.kind === 'failed' ? <p role="alert" className="mt-2 text-[12px] text-red">关系类型读不到：{types.message}</p> : null}
-      {positions.kind === 'failed' ? <p role="alert" className="mt-2 text-[12px] text-red">故事位置读不到：{positions.message}</p> : null}
-      {listing.kind === 'loading' ? <p role="status" className="mt-2 text-[12px] text-ink-3">正在按当前焦点读取局部图…</p> : null}
-      {listing.kind === 'failed' ? <p role="alert" className="mt-2 text-[12px] text-red">局部图读不到：{listing.message}</p> : null}
+      {types.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">关系类型读不到：{types.message}</p> : null}
+      {positions.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">故事位置读不到：{positions.message}</p> : null}
+      {listing.kind === 'loading' ? <p role="status" className="mt-2 text-ui text-ink-3">正在按当前焦点读取局部图…</p> : null}
+      {listing.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">局部图读不到：{listing.message}</p> : null}
       {graph ? (
         <>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-2">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-ink-2">
             <span>{graph.nodes.length} 条资料 · {graph.edges.length} 条边</span>
             <span>{graph.scope.filtered ? '已按所选人物视角过滤' : '作者范围'}</span>
             {graph.scope.limited ? <span role="status" className="text-orange">部分资料受当前范围限制，隐藏身份不会显示。</span> : null}
             {graph.page?.truncated ? <span role="status" className="text-orange">已到本次上限；可从可见节点重新聚焦继续。</span> : null}
           </div>
-          {refreshing ? <p role="status" className="mt-1 text-[11px] text-ink-3">正在更新当前局部图…</p> : null}
-          <div className="mt-2 max-h-80 overflow-auto rounded border border-line bg-inset" aria-hidden="true">
+          {refreshing ? <p role="status" className="mt-1 text-meta text-ink-3">正在更新当前局部图…</p> : null}
+          <div className="mt-2 max-h-80 overflow-auto rounded-chip border border-line bg-inset" aria-hidden="true">
             <svg
               viewBox={`0 0 840 ${points.height}`}
               className="h-auto w-full"
@@ -294,12 +294,12 @@ export function StoryGraphPanel({
               })}
             </svg>
           </div>
-          <p className="mt-1 text-[11px] text-ink-3">图形用于快速查看相邻关系；下方节点和关系清单可用键盘操作。</p>
+          <p className="mt-1 text-meta text-ink-3">图形用于快速查看相邻关系；下方节点和关系清单可用键盘操作。</p>
 
           <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
             <section aria-label="局部图节点清单">
-              <h4 className="text-[12px] font-medium">资料节点</h4>
-              <ul className="mt-1 max-h-48 overflow-auto border-t border-line text-[12px]">
+              <h4 className="text-ui font-medium">资料节点</h4>
+              <ul className="mt-1 max-h-48 overflow-auto border-t border-line text-ui">
                 {graph.nodes.map((node) => (
                   <li key={`${node.type}:${node.id}`} className="flex min-w-0 items-center gap-2 border-b border-line py-1.5">
                     <Button
@@ -317,9 +317,9 @@ export function StoryGraphPanel({
               </ul>
             </section>
             <section aria-label="局部图关系清单">
-              <h4 className="text-[12px] font-medium">关系与关联</h4>
+              <h4 className="text-ui font-medium">关系与关联</h4>
               {graph.edges.length ? (
-                <ul className="mt-1 max-h-48 overflow-auto border-t border-line text-[12px]">
+                <ul className="mt-1 max-h-48 overflow-auto border-t border-line text-ui">
                   {graph.edges.map((row) => {
                     const source = nodesByKey.get(`${row.source_type}:${row.source}`);
                     const target = nodesByKey.get(`${row.target_type}:${row.target}`);
@@ -328,7 +328,7 @@ export function StoryGraphPanel({
                         <button
                           type="button"
                           aria-pressed={selectedEdgeId === row.id}
-                          className="min-w-0 flex-1 break-words rounded px-1 py-1 text-left hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="min-w-0 flex-1 break-words rounded-chip px-1 py-1 text-left hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           onClick={() => setSelectedEdgeId(row.id)}
                         >
                           <span className="font-medium">{source?.label ?? row.source}</span>
@@ -340,10 +340,10 @@ export function StoryGraphPanel({
                     );
                   })}
                 </ul>
-              ) : <p className="mt-1 text-[12px] text-ink-3">这个焦点周围没有符合筛选条件的边。</p>}
+              ) : <p className="mt-1 text-ui text-ink-3">这个焦点周围没有符合筛选条件的边。</p>}
               {edge && relationshipTarget ? (
-                <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-line bg-surface p-2">
-                  <p className="min-w-0 flex-1 text-[11px] text-ink-2">
+                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-chip border border-line bg-surface p-2">
+                  <p className="min-w-0 flex-1 text-meta text-ink-2">
                     {edge.family === 'relationship'
                       ? `关系阶段：${statusText(edge.phase?.status ?? edge.status)}${edge.phase?.reason ? `（${edge.phase.reason}）` : ''}。`
                       : '原文证据可在关联资料详情中查看。'}

@@ -45,13 +45,13 @@ export function Timeline({
   if (!sessionId) {
     return (
       // flex-1 不是装饰：这一格不生长，输入区就会跟着浮上去（见 AgentWorkspace 的阅读列注释）。
-      <p className="min-h-0 flex-1 text-[13px] text-ink-3">
+      <p className="min-h-0 flex-1 text-ui text-ink-3">
         还没有打开任务。左侧选一个，或直接新建一个创作任务——正文、设定和回收区都不会被顺带改动。
       </p>
     );
   }
   if (!stream) {
-    return <p className="min-h-0 flex-1 text-[13px] text-ink-3">读取任务记录…</p>;
+    return <p className="min-h-0 flex-1 text-ui text-ink-3">读取任务记录…</p>;
   }
 
   const status = streamStatus(stream.projection);
@@ -74,7 +74,7 @@ export function Timeline({
       </span>
       <div
         data-testid="stream-header"
-        className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3"
+        className="flex flex-wrap items-center gap-2 text-meta text-ink-3"
       >
         {streamLabel(stream.status, status) ? (
           <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
@@ -100,21 +100,21 @@ export function Timeline({
       </div>
 
       {diagnosticsOpen ? (
-        <div data-testid="stream-diagnostics" className="rounded-control bg-inset px-2 py-1 font-mono text-[11px] text-ink-2">
+        <div data-testid="stream-diagnostics" className="rounded-control bg-inset px-2 py-1 font-mono text-meta text-ink-2">
           游标 #{stream.projection.lastSequence} · {stream.projection.events.length} 条事件 ·{' '}
           {turns.length} 个回合 · 项目 {projectId} · 任务 {sessionId}
         </div>
       ) : null}
 
       {detail ? (
-        <p role="alert" className="rounded-control border border-red/40 bg-red-tint px-2 py-1 text-[12px] text-red">
+        <p role="alert" className="rounded-control border border-red/40 bg-red-tint px-2 py-1 text-ui text-red">
           {detail}
         </p>
       ) : null}
 
       <ol className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1" aria-label="任务记录">
         {turns.length === 0 ? (
-          <li className="text-[13px] text-ink-3">
+          <li className="text-ui text-ink-3">
             这个任务还没有回合。下面输入这一章想要什么；提交后所有状态都来自服务端事件。
           </li>
         ) : (
@@ -155,14 +155,68 @@ function TurnRow({
   const cancel = useAgentStore((state) => state.requestCancel);
   const retry = useAgentStore((state) => state.requestRetry);
   const resolve = useAgentStore((state) => state.requestInteraction);
+  const [resolvingInteractionId, setResolvingInteractionId] = useState<string | null>(null);
+  const [interactionErrors, setInteractionErrors] = useState<Record<string, string>>({});
+  const [interactionResults, setInteractionResults] = useState<
+    Record<string, { message: string; answer?: string }>
+  >({});
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
+
+  const resolveItem = async (
+    item: Record<string, unknown>,
+    action: { decision?: 'approve' | 'reject'; answer?: string },
+  ) => {
+    const interactionKey = String(item.interaction_id ?? item.tool_call_id ?? 'pending-item');
+    if (resolvingInteractionId) return;
+    setResolvingInteractionId(interactionKey);
+    setInteractionErrors((current) => {
+      const next = { ...current };
+      delete next[interactionKey];
+      return next;
+    });
+    try {
+      const result = await resolve(projectId, sessionId, turn.turnId, {
+        ...action,
+        ...(typeof item.interaction_id === 'string' ? { interactionId: item.interaction_id } : {}),
+        ...(typeof item.tool_call_id === 'string' ? { toolCallId: item.tool_call_id } : {}),
+        ...(typeof item.version === 'number' ? { version: item.version } : {}),
+      });
+      if (result === 'ok') {
+        const message = action.answer !== undefined
+          ? '已提交回答，Agent 正在继续'
+          : action.decision === 'approve'
+            ? '已批准，Agent 正在继续'
+            : '已拒绝';
+        setInteractionResults((current) => ({
+          ...current,
+          [interactionKey]: {
+            message,
+            ...(action.answer !== undefined ? { answer: action.answer } : {}),
+          },
+        }));
+        return;
+      }
+      const detail = useAgentStore.getState().detail;
+      const message = result === 'not-found'
+        ? '这条待处理项已不存在，请刷新后再试。'
+        : result === 'unauthorized'
+          ? '登录状态已失效，请重新登录后再试。'
+          : detail || '请求没有完成，请重试。';
+      setInteractionErrors((current) => ({ ...current, [interactionKey]: message }));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '未知错误';
+      setInteractionErrors((current) => ({ ...current, [interactionKey]: `请求失败：${detail}` }));
+    } finally {
+      setResolvingInteractionId(null);
+    }
+  };
 
   return (
     <li className="flex flex-col gap-1" data-turn={turn.turnId} data-outcome={turn.outcome}>
       {turn.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-start rounded-control bg-inset px-3 py-2 text-[15px] leading-[1.75]">
-          <span className="mr-2 text-[11px] uppercase text-ink-3">作者</span>
+        <p className="max-w-[var(--answer-max)] self-start rounded-card bg-accent-tint px-4 py-3 text-body">
+          <span className="mr-2 text-meta uppercase text-ink-3">作者</span>
           {turn.prompt}
         </p>
       ) : null}
@@ -171,33 +225,23 @@ function TurnRow({
 
       <ExecutionLog events={events} />
 
-      {turn.outcome === 'waiting' ? <InteractionDetail waiting={turn.waiting} /> : null}
+      {turn.outcome === 'waiting' ? (
+        <InteractionDetail
+          waiting={turn.waiting}
+          onAction={resolveItem}
+          resolvingInteractionId={resolvingInteractionId}
+          interactionErrors={interactionErrors}
+          interactionResults={interactionResults}
+        />
+      ) : null}
 
-      <p className={cn('flex flex-wrap items-center gap-2 text-[12px]', toneOf(turn.outcome))}>
+      <p className={cn('flex flex-wrap items-center gap-2 text-ui', toneOf(turn.outcome))}>
         <span>{outcomeLabel(turn.outcome)}</span>
         {turn.errorCode ? <span className="font-mono">（{turn.errorCode}）</span> : null}
         {turn.errorMessage ? <span className="min-w-0 truncate">{turn.errorMessage}</span> : null}
         {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
 
         <span className="ml-auto flex items-center gap-1">
-          {turn.outcome === 'waiting' ? (
-            <>
-              <Button
-                size="xs"
-                variant="quiet"
-                onClick={() => void resolve(projectId, sessionId, turn.turnId, 'reject')}
-              >
-                拒绝
-              </Button>
-              <Button
-                size="xs"
-                variant="primary"
-                onClick={() => void resolve(projectId, sessionId, turn.turnId, 'approve')}
-              >
-                批准
-              </Button>
-            </>
-          ) : null}
           {turn.outcome === 'running' ? (
             <Button size="xs" variant="quiet" onClick={() => void cancel(projectId, sessionId, turn.turnId)}>
               取消
@@ -279,7 +323,7 @@ function ExecutionLog({ events }: { events: AgentEventPayload[] }) {
   return (
     <details
       data-testid="execution-log"
-      className="ml-2 rounded-control bg-inset px-2 py-1 text-[11px] text-ink-2"
+      className="ml-2 rounded-control bg-inset px-2 py-1 text-meta text-ink-2"
     >
       <summary className="cursor-pointer">执行记录 · {calls.length} 次工具操作</summary>
       <ol className="mt-1 space-y-1">
@@ -320,7 +364,7 @@ function AttemptUsage({ turn }: { turn: TurnView }) {
     ? `${aggregate.attempts} 次 · ${aggregate.state === 'complete' ? '用量完整' : aggregate.state === 'partial' ? '用量部分可知' : '累计用量未知'}`
     : `${turn.attempts.length} 次`;
   return (
-    <details className="ml-2 rounded-control bg-inset px-2 py-1 text-[11px] text-ink-2" data-testid="attempt-usage">
+    <details className="ml-2 rounded-control bg-inset px-2 py-1 font-mono text-meta text-ink-2" data-testid="attempt-usage">
       <summary className="cursor-pointer">尝试与用量 · {summary}</summary>
       <ol className="mt-1 space-y-1">
         {turn.attempts
@@ -373,7 +417,7 @@ const isLongString = (value: unknown): value is string => typeof value === 'stri
 function ArgLine({ label, value }: { label: string; value: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <span className="flex flex-col gap-0.5">
+    <span className="flex flex-col gap-1">
       <span className="text-ink-2">
         {label}（{value.length} 字）
       </span>
@@ -381,7 +425,7 @@ function ArgLine({ label, value }: { label: string; value: string }) {
         type="button"
         onClick={() => setOpen((opened) => !opened)}
         aria-expanded={open}
-        className="self-start text-[11px] text-ink-2 underline"
+        className="self-start text-meta text-ink-2 underline"
       >
         {open ? '收起完整正文' : '展开完整正文'}
       </button>
@@ -394,9 +438,42 @@ function ArgLine({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ApprovalItem({ item }: { item: Record<string, unknown> }) {
+function ApprovalItem({
+  item,
+  waitingKind,
+  onAction,
+  resolvingInteractionId,
+  interactionErrors,
+  interactionResults,
+}: {
+  item: Record<string, unknown>;
+  waitingKind: string;
+  onAction: (item: Record<string, unknown>, action: { decision?: 'approve' | 'reject'; answer?: string }) => void;
+  resolvingInteractionId: string | null;
+  interactionErrors: Record<string, string>;
+  interactionResults: Record<string, { message: string; answer?: string }>;
+}) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [answer, setAnswer] = useState('');
   const args = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : {};
+  const toolName = String(item.tool_name ?? '');
+  const itemKind = String(item.kind ?? waitingKind);
+  const isQuestion =
+    itemKind === 'question' || toolName === 'ask_user_question' || toolName === 'ask_story_direction';
+  const question = typeof args.question === 'string'
+    ? args.question
+    : typeof item.question === 'string'
+      ? item.question
+      : '';
+  const options = Array.isArray(args.options)
+    ? args.options.filter((option): option is string => typeof option === 'string')
+    : [];
+  const interactionKey = String(item.interaction_id ?? item.tool_call_id ?? 'pending-item');
+  const busy = resolvingInteractionId === interactionKey;
+  const blocked = resolvingInteractionId !== null;
+  const error = interactionErrors[interactionKey];
+  const resolvedResult = interactionResults[interactionKey];
+  const resolvedMessage = resolvedResult?.message;
   const path = typeof args.path === 'string' ? args.path : null;
   const boundVersion =
     typeof args.expected_hash === 'string'
@@ -405,42 +482,86 @@ function ApprovalItem({ item }: { item: Record<string, unknown> }) {
         ? String(item.version)
         : null;
   const preview = typeof item.preview === 'string' ? item.preview : null;
-  const otherArgs = Object.entries(args).filter(([key]) => key !== 'path' && key !== 'expected_hash');
+  const questionFields = isQuestion ? ['question', 'options'] : [];
+  const otherArgs = Object.entries(args).filter(
+    ([key]) => key !== 'path' && key !== 'expected_hash' && !questionFields.includes(key),
+  );
   // 长的那一类（写文件的正文）单独成行并可展开：把它们挤进一个 `truncate` 的行，
   // 作者批准的就是自己没读到的东西 —— 这一格是真后端量出来的（见进度记录 card 那一档）。
   const stringArgs = otherArgs.filter(([, value]) => isLongString(value));
   const restArgs = otherArgs.filter(([, value]) => !isLongString(value));
 
   return (
-    <li className="flex flex-col gap-0.5" data-testid="approval-item">
+    <li className="flex flex-col gap-1" data-testid="approval-item">
       <span className="font-mono">{String(item.tool_name ?? item.kind ?? '未知操作')}</span>
+      {isQuestion ? (
+        <>
+          <p className="whitespace-pre-wrap text-ink-2">{question || 'Agent 需要你补充信息。'}</p>
+          {resolvedResult?.answer !== undefined ? (
+            <p className="whitespace-pre-wrap text-ink-2">你的回答：{resolvedResult.answer}</p>
+          ) : null}
+          {!resolvedMessage ? (
+            <>
+              {options.length > 0 ? (
+                <select
+                  aria-label="选择回答"
+                  value={options.includes(answer) ? answer : ''}
+                  disabled={blocked}
+                  onChange={(event) => setAnswer(event.currentTarget.value)}
+                  className="h-7 max-w-full rounded-control bg-field px-2 text-ui text-ink"
+                >
+                  <option value="">选择一个建议，或直接输入回答</option>
+                  {options.map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              ) : null}
+              <textarea
+                aria-label="回答问题"
+                value={answer}
+                disabled={blocked}
+                onChange={(event) => setAnswer(event.currentTarget.value)}
+                placeholder="写下你的回答"
+                rows={2}
+                className="w-full resize-y rounded-control bg-field px-2 py-1.5 text-ui text-ink"
+              />
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={blocked || !answer.trim()}
+                onClick={() => onAction(item, { answer: answer.trim() })}
+              >
+                {busy ? '正在提交…' : '提交回答'}
+              </Button>
+            </>
+          ) : null}
+        </>
+      ) : null}
       {/* 批准之前作者要看得见"这一笔改哪里、绑的是哪一版"：这两个值服务端本来就发下来了
           （`public_pending` 的 args/version/preview），之前前端只把字符串参数拼成一行。 */}
-      {path ? (
+      {!isQuestion && path ? (
         <span className="text-ink-2">
           目标 <span className="font-mono">{path}</span>
         </span>
       ) : null}
-      {boundVersion ? (
+      {!isQuestion && boundVersion ? (
         <span className="text-ink-2">
           版本 <span className="font-mono">{boundVersion}</span>
         </span>
       ) : null}
-      {stringArgs.map(([key, value]) => (
+      {!isQuestion ? stringArgs.map(([key, value]) => (
         <ArgLine key={key} label={key} value={String(value)} />
-      ))}
-      {restArgs.length > 0 ? (
+      )) : null}
+      {!isQuestion && restArgs.length > 0 ? (
         <span className="truncate text-ink-2">
           {restArgs.map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
         </span>
       ) : null}
-      {preview ? (
+      {!isQuestion && preview ? (
         <>
           <button
             type="button"
             onClick={() => setPreviewOpen((open) => !open)}
             aria-expanded={previewOpen}
-            className="self-start text-[11px] text-ink-2 underline"
+            className="self-start text-meta text-ink-2 underline"
           >
             {previewOpen ? '收起完整预览' : `展开完整预览（${preview.length} 字）`}
           </button>
@@ -453,6 +574,28 @@ function ApprovalItem({ item }: { item: Record<string, unknown> }) {
           ) : null}
         </>
       ) : null}
+      {!isQuestion && !resolvedMessage ? (
+        <span className="flex items-center gap-1">
+          <Button
+            size="xs"
+            variant="quiet"
+            disabled={blocked}
+            onClick={() => onAction(item, { decision: 'reject' })}
+          >
+            拒绝
+          </Button>
+          <Button
+            size="xs"
+            variant="primary"
+            disabled={blocked}
+            onClick={() => onAction(item, { decision: 'approve' })}
+          >
+            {busy ? '正在提交…' : '批准'}
+          </Button>
+        </span>
+      ) : null}
+      {resolvedMessage ? <p role="status" className="text-green">{resolvedMessage}</p> : null}
+      {error ? <p role="alert" className="text-red">{error}</p> : null}
     </li>
   );
 }
@@ -577,7 +720,7 @@ function UnknownRecovery({
   }
 
   return (
-    <div className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-[12px] text-ink">
+    <div className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-ink">
       <p role="status">
         服务端没有确认这一版是否落地。重试可能造成第二次写入，所以这里不提供重试；
         先看这一笔登记了什么，再由作者判定它有没有落地。
@@ -605,7 +748,7 @@ function UnknownRecovery({
             <li className="text-ink-2">这一回合没有登记任何落盘操作，因此也没有可判定的写入。</li>
           ) : null}
           {operations.map((row) => (
-            <li key={row.operation_id} className="flex flex-col gap-0.5">
+            <li key={row.operation_id} className="flex flex-col gap-1">
               <span className="font-mono">{row.tool_name}</span>
               {row.preview?.target ? <span className="break-all">{row.preview.target}</span> : null}
               {row.preview?.summary ? <span className="text-ink-2">{row.preview.summary}</span> : null}
@@ -646,12 +789,12 @@ function UnknownRecovery({
   );
 }
 
-/** 回复正文的排版面：15px、1.75 行距、行长由 `--answer-max` 收（实测在浏览器门里量）。 */
+/** 回复正文的排版面：15px、1.75 行距（`text-body`）、行长由 `--answer-max` 收（实测在浏览器门里量）。 */
 const ANSWER_CLASS = cn(
-  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-[15px] leading-[1.75] break-words',
-  '[&_h1]:text-[19px] [&_h2]:text-[17px] [&_h3]:text-[16px] [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:mt-1.5 [&_h3]:mb-0.5',
+  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body break-words',
+  '[&_h1]:text-display [&_h2]:text-title [&_h3]:text-body [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:mt-2 [&_h3]:mb-1',
   '[&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5',
-  '[&_code]:font-mono [&_code]:text-[13px] [&_pre]:my-1 [&_pre]:overflow-x-auto [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_a]:underline',
+  '[&_code]:font-mono [&_code]:text-ui [&_pre]:my-1 [&_pre]:overflow-x-auto [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_a]:underline',
 );
 
 /**
@@ -677,27 +820,55 @@ function AnswerBody({ projectId, text }: { projectId: string; text: string }) {
   if (html === null) {
     return (
       <p data-testid="answer-body" className={cn(ANSWER_CLASS, 'whitespace-pre-wrap')}>
-        <span className="mr-2 text-[11px] uppercase text-ink-3">Agent</span>
+        <span className="mr-2 text-meta uppercase text-ink-3">Agent</span>
         {text}
       </p>
     );
   }
   return (
     <div data-testid="answer-body" className={ANSWER_CLASS}>
-      <span className="mr-2 align-middle text-[11px] uppercase text-ink-3">Agent</span>
+      <span className="mr-2 align-middle text-meta uppercase text-ink-3">Agent</span>
       <span dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }
 
-function InteractionDetail({ waiting }: { waiting: Record<string, unknown> | null }) {
+function InteractionDetail({
+  waiting,
+  onAction,
+  resolvingInteractionId,
+  interactionErrors,
+  interactionResults,
+}: {
+  waiting: Record<string, unknown> | null;
+  onAction: (item: Record<string, unknown>, action: { decision?: 'approve' | 'reject'; answer?: string }) => void;
+  resolvingInteractionId: string | null;
+  interactionErrors: Record<string, string>;
+  interactionResults: Record<string, { message: string; answer?: string }>;
+}) {
   const items = Array.isArray(waiting?.items) ? (waiting.items as Record<string, unknown>[]) : [];
   const expiresAt = typeof waiting?.expires_at === 'string' ? waiting.expires_at : null;
+  const kind = String(waiting?.kind ?? 'approval');
+  const hasQuestion = items.some(
+    (item) => item.kind === 'question' || item.tool_name === 'ask_user_question' || item.tool_name === 'ask_story_direction',
+  );
+  const hasApproval = items.some((item) => item.kind === 'approval');
+  const heading = kind === 'question' || (hasQuestion && !hasApproval)
+    ? '等待作者回答'
+    : kind === 'mixed' || (hasQuestion && hasApproval)
+      ? '等待作者处理'
+      : '等待批准的操作';
+  const pendingCount = items.filter((item) => {
+    const key = String(item.interaction_id ?? item.tool_call_id ?? 'pending-item');
+    return !interactionResults[key];
+  }).length;
+  const visibleHeading = pendingCount === 0 && items.length > 0 ? '已提交的操作' : heading;
+  const countLabel = pendingCount === 0 ? `${items.length} 项已提交` : `${pendingCount} 项待处理`;
 
   return (
-    <ul className="flex flex-col gap-1 rounded-control bg-inset px-2 py-1.5 text-[12px]" data-testid="interaction-detail">
+    <ul className="flex flex-col gap-1 rounded-control bg-inset px-2 py-1.5 text-ui" data-testid="interaction-detail">
       <li className="text-ink-3">
-        等待批准的操作{items.length ? `（${items.length} 项）` : ''}
+        {visibleHeading}{items.length ? `（${countLabel}）` : ''}
         {expiresAt ? (
           <>
             <span data-testid="interaction-expires">{` · ${relativeFromNow(expiresAt)}`}</span>
@@ -708,7 +879,15 @@ function InteractionDetail({ waiting }: { waiting: Record<string, unknown> | nul
         ) : null}
       </li>
       {items.map((item, index) => (
-        <ApprovalItem key={String(item.interaction_id ?? index)} item={item} />
+        <ApprovalItem
+          key={String(item.interaction_id ?? item.tool_call_id ?? index)}
+          item={item}
+          waitingKind={kind}
+          onAction={onAction}
+          resolvingInteractionId={resolvingInteractionId}
+          interactionErrors={interactionErrors}
+          interactionResults={interactionResults}
+        />
       ))}
     </ul>
   );
@@ -748,6 +927,11 @@ export function streamLabel(status: string, sessionState: string): string {
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
+  // 保留常规态的「已连接」：它是**事件流就绪的同步点** —— `browser-tests/` 里
+  // 7 支 spec、16 处断言拿它当"可以开始操作"的等待条件（`agent-workspace`、`retry`、
+  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。
+  // 设计稿 01/02 没有这一行，但为一个外观偏好去改 16 处别人 spec、换成"等一个空元素"
+  // 是更差的工程；具名例外记在设计规范 §5.4。异常态（失败 / 重试 / 需要登录）照旧。
   return sessionState === 'running' ? '正在接收事件' : status === 'live' ? '已连接' : '';
 }
 

@@ -38,6 +38,8 @@ describe('CharacterProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<CharacterProfileEditor projectId="alpha" entity={PERSON} onEntityReloaded={onEntityReloaded} />);
 
+    expect(await screen.findByRole('heading', { name: '人物设定' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '性格' })).toHaveProperty('value', '克制');
     fireEvent.change(screen.getByRole('textbox', { name: '外貌' }), { target: { value: '银发' } });
     fireEvent.click(screen.getByRole('button', { name: '保存人物设定' }));
@@ -53,6 +55,7 @@ describe('CharacterProfileEditor', () => {
     vi.mocked(patchCharacterProfile).mockResolvedValue({ kind: 'refused', message: '版本已变化，请重新读取。' });
     render(<CharacterProfileEditor projectId="alpha" entity={PERSON} onEntityReloaded={vi.fn()} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const appearance = await screen.findByRole('textbox', { name: '外貌' });
     fireEvent.change(appearance, { target: { value: '银发' } });
     fireEvent.click(screen.getByRole('button', { name: '保存人物设定' }));

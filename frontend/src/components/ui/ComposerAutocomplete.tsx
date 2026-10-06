@@ -100,14 +100,14 @@ export function ComposerAutocomplete({
 
   return (
     <div
-      className="w-full max-w-[28rem] overflow-hidden rounded-lg border border-line bg-surface shadow-overlay"
+      className="w-full max-w-[28rem] overflow-hidden rounded-control border border-line bg-surface shadow-overlay"
       data-testid="composer-autocomplete"
     >
       <div id={`${id}-listbox`} role="listbox" aria-label={label} className="max-h-64 overflow-y-auto p-1">
-        {loading ? <p role="status" className="px-3 py-2 text-[12px] text-ink-3">搜索中…</p> : null}
-        {error ? <p role="alert" className="px-3 py-2 text-[12px] text-red">{error}</p> : null}
+        {loading ? <p role="status" className="px-3 py-2 text-ui text-ink-3">搜索中…</p> : null}
+        {error ? <p role="alert" className="px-3 py-2 text-ui text-red">{error}</p> : null}
         {!loading && !error && filteredItems.length === 0 ? (
-          <p role="status" className="px-3 py-2 text-[12px] text-ink-3">
+          <p role="status" className="px-3 py-2 text-ui text-ink-3">
             {trigger === '@' ? '没有匹配的项目资料' : '没有匹配的命令'}
           </p>
         ) : null}
@@ -116,7 +116,7 @@ export function ComposerAutocomplete({
           .map((group) => (
             <section key={group.name || 'ungrouped'} aria-label={group.name || undefined}>
               {group.name ? (
-                <h3 className="px-3 pt-2 pb-1 text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                <h3 className="px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-ink-3">
                   {group.name}
                 </h3>
               ) : null}
@@ -132,15 +132,15 @@ export function ComposerAutocomplete({
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => onActiveIndexChange(index)}
                   onClick={() => onSelect(item)}
-                  className={`flex min-h-9 w-full items-start gap-3 rounded-control px-3 py-1.5 text-left text-[12px] outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  className={`flex min-h-9 w-full items-start gap-3 rounded-control px-3 py-1.5 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     activeIndex === index ? 'bg-hover text-ink' : 'text-ink-2 hover:bg-hover'
                   } disabled:cursor-not-allowed disabled:opacity-50`}
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{item.label}</span>
-                    {item.description ? <span className="mt-0.5 block truncate text-[11px] text-ink-3">{item.description}</span> : null}
+                    {item.description ? <span className="mt-1 block truncate text-meta text-ink-3">{item.description}</span> : null}
                   </span>
-                  {item.disabled ? <span className="shrink-0 text-[10px] text-ink-3">暂不可用</span> : null}
+                  {item.disabled ? <span className="shrink-0 text-meta text-ink-3">暂不可用</span> : null}
                 </button>
               ))}
             </section>

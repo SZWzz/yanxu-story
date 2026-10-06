@@ -21,6 +21,13 @@ const css = readFileSync(CSS_PATH, 'utf8');
 /** 唯一真相：@theme 里声明出来的调色板，以及自定义阴影。 */
 const definedColors = new Set([...css.matchAll(/--color-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 const definedShadows = new Set([...css.matchAll(/--shadow-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+/**
+ * 字号也占 `text-*` 前缀（`text-ui` = 13px 与 `text-ink` = 颜色同前缀）。
+ * 这里把 `--text-*` 命名空间一并认下来 —— 和下面 shadow 那一条同一个写法，
+ * 好处是以后新增一档字号只需改 `@theme`，不用回来维护一张白名单。
+ * 刻度的取值本身由 `design/scale-guard.test.ts` 守。
+ */
+const definedTextScale = new Set([...css.matchAll(/--text-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 
 /** Tailwind 自带的非调色板颜色，实测会生成规则（`.text-white{color:var(--color-white)}`）。 */
 const BUILTIN_COLORS = new Set(['white', 'black', 'transparent', 'current', 'inherit']);
@@ -32,7 +39,7 @@ const NOT_A_COLOR: Record<string, Set<string>> = {
   shadow: new Set(['none', 'sm', 'md', 'lg', 'xl', '2xl', 'inner']),
   ring: new Set(['none', '0', '1', '2', '4', '8']),
   outline: new Set(['none', '0', '1', '2', '4', '8', 'hidden']),
-  divide: new Set(['none', '0', '2', '4', 'x-0', 'x-2', 'x-4', 'y-0', 'y-2', 'y-4', 'reverse']),
+  divide: new Set(['none', '0', '2', '4', 'x', 'y', 'x-0', 'x-2', 'x-4', 'y-0', 'y-2', 'y-4', 'reverse']),
   accent: new Set(['auto', 'none']),
   caret: new Set(['auto', 'invert']),
   decoration: new Set(['solid', 'double', 'dotted', 'dashed', 'wavy', 'auto', '0', '1', '2', '4', '8', 'from-font', 'underline-offset-0', 'underline-offset-1', 'underline-offset-2', 'underline-offset-4', 'underline-offset-8']),
@@ -82,6 +89,7 @@ function offendingClasses(file: string): string[] {
     if (STRUCTURAL.test(suffix)) continue;
     if (NOT_A_COLOR[prefix]?.has(suffix)) continue;
     if (prefix === 'shadow' && definedShadows.has(suffix)) continue;
+    if (prefix === 'text' && definedTextScale.has(suffix)) continue;
     bad.push(raw);
   }
   return [...new Set(bad)].sort();

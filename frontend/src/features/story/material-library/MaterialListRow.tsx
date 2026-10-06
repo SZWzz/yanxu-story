@@ -1,0 +1,266 @@
+import { useState } from 'react';
+import { Check, MoreHoriz } from 'iconoir-react';
+
+import { Button } from '../../../components/ui/Button';
+import { cn } from '../../../lib/utils';
+import type { StoryEntityRow } from '../../../services/story';
+
+import {
+  materialTypeColorClass,
+  materialTypeIcon,
+} from '../material-types/materialTypeVisuals';
+import type { MaterialDisplayEntry } from './materialDisplay';
+
+/**
+ * 资料库里的一行（AM02）。
+ *
+ * 一行只放作者认得出的三件事：名字、这一类的中文名、最多一行的简介；简介/别名没填
+ * 就不占那一行。行本身仍是 `treeitem`（沿用现有树导航与 `aria-level`），可访问名仍是
+ * **实体名**，与 `StoryPanel` 里既有的 53 处 `getByRole('treeitem', {name})` 保持一致；
+ * 稳定身份走 `data-material-id`，不靠名字猜记录。
+ *
+ * 「更多」是一个真的按钮（键盘与触屏都能到），里面有编辑与打开来源文档；来源路径由
+ * 调用方解析，行不猜文档位置。
+ */
+export function MaterialListRow({
+  entity,
+  typeLabel,
+  selected = false,
+  treeKey,
+  groupId,
+  tabIndex,
+  onOpen,
+  onEdit,
+  onOpenSource,
+  onFocus,
+  highlighted = false,
+  onToggleHighlight,
+  onEditTags,
+  onCopy,
+  tags = [],
+  displayEntries = [],
+  typeIcon = null,
+  typeColorToken = null,
+}: {
+  entity: StoryEntityRow;
+  /** 这一类的作者可读名；缺省时调用方应先用 `storyEntityKindLabel` 兜底。 */
+  typeLabel: string;
+  selected?: boolean;
+  /** 树里这一行的 key（沿用 `entity:<id>` 约定）。 */
+  treeKey: string;
+  /** 这一行所属的**展示分组** ID（历史别名已并入规范组）。 */
+  groupId: string;
+  tabIndex: number;
+  onOpen: (entityId: string) => void;
+  onEdit: (entityId: string) => void;
+  onOpenSource?: (entity: StoryEntityRow) => void;
+  onFocus?: () => void;
+  /** 这一条现在是重点（列表里只留一个标记，卡片另外渲染，不重复计数）。 */
+  highlighted?: boolean;
+  /** 作者要设/取消重点；具体 CAS 与刷新由调用方负责。 */
+  onToggleHighlight?: (entityId: string) => void;
+  /** 作者要改标签（逗号/顿号分隔的草稿交出去）；CAS 与提示由调用方负责。 */
+  onEditTags?: (entityId: string, tags: string[]) => void;
+  /** 作者要复制这一条（只复制明确勾选的内容；对话框由调用方渲染）。 */
+  onCopy?: (entityId: string) => void;
+  /** 这一行当前已知的标签（来自列表投影；没有就不显示标签行）。 */
+  tags?: readonly string[];
+  /** 作者勾成列表显示字段的扩展属性值（顺序由调用方按 `display_fields` 给）。 */
+  displayEntries?: readonly MaterialDisplayEntry[];
+  /** 作者给这一条的资料类型挑的图标/颜色（来自列表投影；未知值不画）。 */
+  typeIcon?: string | null;
+  typeColorToken?: string | null;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState<string | null>(null);
+  const menuLabel = `${entity.name}（${typeLabel}）的更多操作`;
+  const TypeIcon = materialTypeIcon(typeIcon);
+  const typeColorClass = materialTypeColorClass(typeColorToken);
+
+  return (
+    <li
+      role="none"
+      className="flex items-start gap-1 py-0.5"
+      data-testid="story-entity-row"
+      data-story-result-card
+      data-material-row
+      data-material-id={entity.id}
+      data-material-kind={entity.kind}
+      data-material-group={groupId}
+    >
+      {TypeIcon ? (
+        <TypeIcon
+          className={`mt-1 size-3.5 shrink-0 ${typeColorClass ?? 'text-ink-3'}`}
+          aria-hidden
+          data-material-icon={typeIcon ?? ''}
+          data-material-color={typeColorToken ?? ''}
+        />
+      ) : null}
+      <button
+        type="button"
+        role="treeitem"
+        aria-label={entity.name}
+        aria-level={2}
+        aria-selected={selected}
+        title={entity.name}
+        data-tree-key={treeKey}
+        data-tree-group={groupId}
+        data-story-entity-button
+        tabIndex={tabIndex}
+        className={cn(
+          'min-w-0 flex-1 whitespace-normal break-words rounded-control border-l-2 px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+          // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
+          // 原来用 accent-tint 铺底 —— 那是"作者的话"和"类型徽标"的用法。边框常驻 2px，选中时不横向跳动。
+          selected
+            ? 'border-accent bg-surface font-medium text-ink'
+            : 'border-transparent hover:bg-hover-2',
+        )}
+        onFocus={onFocus}
+        onClick={() => onOpen(entity.id)}
+      >
+        <span className="block truncate text-ui">{entity.name}</span>
+        <span className="mt-1 flex min-w-0 items-center gap-1 text-meta text-ink-3" data-testid="material-row-meta">
+          {highlighted ? (
+            <span
+              data-testid="material-row-highlight"
+              className="shrink-0 rounded-chip bg-accent-tint px-1.5 text-meta text-accent-ink"
+            >
+              重点
+            </span>
+          ) : null}
+          <span className="truncate">
+            {typeLabel}
+            {entity.summary ? ` · ${entity.summary}` : ''}
+          </span>
+        </span>
+        {tags.length ? (
+          <span className="mt-1 block truncate text-meta text-ink-3" data-testid="material-row-tags">
+            {tags.slice(0, 3).join(' · ')}
+            {tags.length > 3 ? ` +${tags.length - 3}` : ''}
+          </span>
+        ) : null}
+        {entity.aliases.length ? (
+          <span className="mt-1 block truncate text-meta text-ink-3" data-testid="material-row-aliases">
+            别名：{entity.aliases.join('、')}
+          </span>
+        ) : null}
+        {displayEntries.length ? (
+          <span className="mt-1 block truncate text-meta text-ink-3" data-testid="material-row-display">
+            {displayEntries.map((entry) => `${entry.label}：${entry.value}`).join(' · ')}
+          </span>
+        ) : null}
+      </button>
+      {selected ? <Check className="mt-1 size-3.5 shrink-0 text-accent" aria-hidden /> : null}
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          aria-label={menuLabel}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+          className="grid size-7 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <MoreHoriz className="size-4" aria-hidden />
+        </button>
+        {menuOpen ? (
+          <div
+            role="menu"
+            aria-label={menuLabel}
+            className="absolute top-7 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onEdit(entity.id);
+              }}
+              className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              编辑资料
+            </button>
+            {onCopy ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onCopy(entity.id);
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                复制资料
+              </button>
+            ) : null}
+            {onEditTags ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setTagDraft(tags.join('、'));
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                编辑标签
+              </button>
+            ) : null}
+            {onToggleHighlight ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onToggleHighlight(entity.id);
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                {highlighted ? '取消重点' : '设为重点'}
+              </button>
+            ) : null}
+            {onOpenSource ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenSource(entity);
+                }}
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                打开来源文档
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {tagDraft !== null ? (
+        <div className="w-full border-t border-line pt-1" data-testid="material-tag-editor">
+          <label className="block text-meta text-ink-3">
+            {`${entity.name}的标签（顿号或逗号分隔）`}
+            <input
+              autoFocus
+              aria-label={`${entity.name}的标签`}
+              className="mt-1 h-7 w-full rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+              value={tagDraft}
+              onChange={(event) => setTagDraft(event.target.value)}
+            />
+          </label>
+          <div className="mt-1 flex items-center gap-1">
+            <Button
+              size="xs"
+              onClick={() => {
+                const next = tagDraft.split(/[、,，]/).map((item) => item.trim()).filter(Boolean);
+                setTagDraft(null);
+                onEditTags?.(entity.id, next);
+              }}
+            >
+              保存标签
+            </Button>
+            <Button size="xs" variant="quiet" onClick={() => setTagDraft(null)}>取消标签</Button>
+          </div>
+        </div>
+      ) : null}
+    </li>
+  );
+}

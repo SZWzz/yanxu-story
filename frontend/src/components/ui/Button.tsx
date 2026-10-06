@@ -22,9 +22,9 @@ export const buttonVariants = cva(
         quiet: 'text-ink hover:bg-hover',
       },
       size: {
-        xs: 'h-7 rounded-full px-2.5 text-[12px] font-normal leading-none gap-1',
-        sm: 'h-[27px] px-3 text-[13px] leading-none rounded-full gap-1.5',
-        md: 'px-4 py-[9px] text-sm leading-none rounded-full gap-2',
+        xs: 'h-7 rounded-full px-2.5 text-ui font-normal leading-none gap-1',
+        sm: 'h-[27px] px-3 text-ui leading-none rounded-full gap-2',
+        md: 'px-4 py-[9px] text-ui leading-none rounded-full gap-2',
       },
     },
     defaultVariants: { variant: 'secondary', size: 'md' },

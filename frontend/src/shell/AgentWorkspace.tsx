@@ -115,7 +115,7 @@ export function AgentWorkspace({
         {taskTitle ? (
           // `min-w-0` 是必需的：flex 子项默认不肯缩到内容宽度以下，长任务名会把
           // 390px 的视口撑出横向滚动（narrow-faces 那条量具量的就是这个）。
-          <h1 className="figma-task-title min-w-0 shrink truncate">{taskTitle}</h1>
+          <h1 className="min-w-0 shrink truncate text-display font-semibold">{taskTitle}</h1>
         ) : null}
         <span className="flex-1" />
         <Button
@@ -145,7 +145,7 @@ export function AgentWorkspace({
             <div
               role="menu"
               aria-label="更多"
-              className="absolute top-8 right-0 z-30 w-40 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+              className="absolute top-8 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
             >
               <button
                 type="button"
@@ -156,7 +156,7 @@ export function AgentWorkspace({
                   setTaskContextMounted(true);
                   setMoreOpen(false);
                 }}
-                className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
               >
                 {taskContextOpen ? '收起多目标任务' : '多目标任务'}
               </button>
@@ -169,7 +169,7 @@ export function AgentWorkspace({
                     setDiagnosticsOpen((open) => !open);
                     setMoreOpen(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
                 >
                   {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
                 </button>
@@ -207,18 +207,18 @@ export function AgentWorkspace({
         ) : sessionId === null ? (
           // 空态（Figma 101）：居中、图标底 48×48、一句「还没有对话」与一颗新建按钮。
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-            <span aria-hidden className="grid size-12 place-items-center rounded-xl bg-hover-2 text-ink-2">
+            <span aria-hidden className="grid size-12 place-items-center rounded-card bg-hover-2 text-ink-2">
               <TextSquare className="size-[22px]" />
             </span>
-            <p className="text-[15px] font-semibold">还没有对话</p>
-            <p className="max-w-[42ch] text-[12px] text-ink-2">
+            <p className="text-title font-semibold">还没有对话</p>
+            <p className="max-w-[42ch] text-ui text-ink-2">
               左侧是这个项目的全部对话，也可以直接新建一个。
             </p>
             {onNewTask ? (
               <button
                 type="button"
                 onClick={onNewTask}
-                className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-full bg-ink px-3.5 text-[13px] text-surface hover:opacity-90"
+                className="mt-1 inline-flex h-8 items-center gap-2 rounded-full bg-ink px-3.5 text-ui text-surface hover:opacity-90"
               >
                 <Plus className="size-4" aria-hidden />
                 新建对话

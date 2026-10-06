@@ -107,11 +107,11 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-[13px]" data-testid="history-panel">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-ui" data-testid="history-panel">
       <div className="flex items-end gap-2 border-b border-line pb-2">
         <input
           aria-label="本版说明"
-          className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
+          className="min-w-0 flex-1 rounded-chip border border-line bg-inset px-2 py-1"
           placeholder="记一句话：这一版为什么值得留下"
           value={message}
           onChange={(event) => setMessage(event.target.value)}
@@ -166,10 +166,10 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
                 </Button>
               </span>
             </div>
-            <p className="text-[11px] text-ink-3">{row.id}</p>
+            <p className="text-meta text-ink-3">{row.id}</p>
 
             {openDiffFor === row.id ? (
-              <div className="mt-1 rounded border border-line bg-inset p-2" data-testid="history-diff">
+              <div className="mt-1 rounded-chip border border-line bg-inset p-2" data-testid="history-diff">
                 {diffLoading ? <p className="text-ink-3">服务端正在算差异…</p> : null}
                 {diffDetail ? <p className="text-orange">{diffDetail}</p> : null}
                 {diff && !diffLoading ? (
@@ -206,10 +206,10 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
           aria-label="确认回到这一版"
           tabIndex={-1}
           ref={dialogRef}
-          className="rounded-lg border border-line bg-surface p-3 shadow-md"
+          className="rounded-control border border-line bg-surface p-3 shadow-md"
         >
           <p className="font-medium">回到「{pending.message}」这一版？</p>
-          <p className="mt-1 text-[12px] text-ink-2">
+          <p className="mt-1 text-ui text-ink-2">
             恢复只回退结构化状态（设定、关系、事实、章节登记、提案与生成记录），
             <span className="font-medium">不会</span>改写任何 Markdown 正文文件；正文仍是你现在写的这一份。
             服务端会先自动存一版当前的结构化状态，再回到那一版。

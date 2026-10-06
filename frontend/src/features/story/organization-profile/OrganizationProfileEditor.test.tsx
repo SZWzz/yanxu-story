@@ -40,6 +40,7 @@ describe('OrganizationProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<OrganizationProfileEditor projectId="alpha" entity={ORGANIZATION} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '宗旨' })).toHaveProperty('value', '守护王城');
     expect(screen.getByRole('textbox', { name: '组织结构' })).toHaveProperty('value', '司主统领三处');
     expect(screen.queryByRole('textbox', { name: /成员|总部|隶属/ })).toBeNull();

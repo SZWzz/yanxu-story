@@ -207,12 +207,12 @@ export function SettingsPanel({
     <section
       aria-label="模型与连接设置"
       ref={ref}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-lg border border-line bg-surface p-4 text-[13px]"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-control border border-line bg-surface p-4 text-ui"
       data-testid="settings-panel"
     >
       <header className="flex items-center gap-2">
-        <h1 className="text-[15px] font-semibold">模型设置</h1>
-        <span className="text-[12px] text-ink-3">
+        <h1 className="text-title font-semibold">模型设置</h1>
+        <span className="text-ui text-ink-3">
           {settings ? `${settings.provider} · ${settings.status}` : loading ? '读取中' : '未读取'}
         </span>
         <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
@@ -236,7 +236,7 @@ export function SettingsPanel({
           Provider
           <select
             aria-label="provider"
-            className="rounded border border-line bg-inset px-2 py-1"
+            className="rounded-chip border border-line bg-inset px-2 py-1"
             value={draft.provider}
             disabled={providerCatalog.kind !== 'ready' || saving}
             onChange={(event) => {
@@ -259,9 +259,9 @@ export function SettingsPanel({
               <option key={option.id} value={option.id}>{option.label}</option>
             ))}
           </select>
-          {providerCatalog.kind === 'loading' ? <span className="text-[11px] text-ink-3">正在列 Provider…</span> : null}
+          {providerCatalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在列 Provider…</span> : null}
           {providerCatalog.kind === 'failed' ? (
-            <span role="status" data-testid="provider-catalog-note" className="text-[11px] text-ink-3">
+            <span role="status" data-testid="provider-catalog-note" className="text-meta text-ink-3">
               Provider 清单：没列出来（{providerCatalog.message}）
             </span>
           ) : null}
@@ -271,7 +271,7 @@ export function SettingsPanel({
           {catalog.kind === 'ready' && catalog.models.length > 0 ? (
             <select
               aria-label="model"
-              className="rounded border border-line bg-inset px-2 py-1"
+              className="rounded-chip border border-line bg-inset px-2 py-1"
               value={draft.model}
               onChange={(event) => {
                 const model = event.target.value;
@@ -300,7 +300,7 @@ export function SettingsPanel({
           ) : (
             <input
               aria-label="model"
-              className="rounded border border-line bg-inset px-2 py-1"
+              className="rounded-chip border border-line bg-inset px-2 py-1"
               value={draft.model}
               onChange={(event) => setDraft((current) => ({
                 ...current,
@@ -317,9 +317,9 @@ export function SettingsPanel({
               }))}
             />
           )}
-          {catalog.kind === 'loading' ? <span className="text-[11px] text-ink-3">正在列模型…</span> : null}
+          {catalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在列模型…</span> : null}
           {catalog.kind === 'failed' || catalog.message !== '' ? (
-            <span role="status" data-testid="model-catalog-note" className="text-[11px] text-ink-3">
+            <span role="status" data-testid="model-catalog-note" className="text-meta text-ink-3">
               模型清单：{catalog.kind === 'failed' ? '没列出来' : '按服务端给的算'}（{catalog.message}）
             </span>
           ) : null}
@@ -328,7 +328,7 @@ export function SettingsPanel({
           Base URL
           <input
             aria-label="base url"
-            className="rounded border border-line bg-inset px-2 py-1"
+            className="rounded-chip border border-line bg-inset px-2 py-1"
             value={draft.baseUrl}
             placeholder="切换 Provider 后留空会使用服务端默认地址"
             onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
@@ -340,7 +340,7 @@ export function SettingsPanel({
           <input
             type="password"
             autoComplete="off"
-            className="rounded border border-line bg-inset px-2 py-1"
+            className="rounded-chip border border-line bg-inset px-2 py-1"
             value={draft.apiKey}
             onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value }))}
           />
@@ -363,7 +363,7 @@ export function SettingsPanel({
         </label>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-line pt-2 text-[12px]" data-testid="theme-row">
+      <div className="flex items-center gap-2 border-t border-line pt-2 text-ui" data-testid="theme-row">
         <span>主题</span>
         <SegmentedControl
           ariaLabel="主题"

@@ -1,0 +1,279 @@
+import type { RefObject } from 'react';
+
+import type { MaterialLibraryItem, MaterialType } from '../../../services/storyMaterials';
+
+import type { MaterialDisplayEntry } from './materialDisplay';
+import type { StoryEntityRow } from '../../../services/story';
+import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from '../StoryResultPagination';
+import { MATERIAL_GROUP_ORDER, materialDisplayGroupId, storyEntityKindLabel } from '../storyLabels';
+import { MaterialHighlights } from './MaterialHighlights';
+import { MaterialListRow } from './MaterialListRow';
+
+export interface MaterialGroup {
+  /** 展示分组 ID：历史别名已并入规范类型（location→place、item→object）。 */
+  id: string;
+  label: string;
+  rows: StoryEntityRow[];
+}
+
+/**
+ * 把资料按**展示分组**归堆：`location` 归进「地点」、`item` 归进「物件」，
+ * 但每一行仍保留自己的原 kind 与实体 ID。分组顺序取 `MATERIAL_GROUP_ORDER`，
+ * 表里没有的 kind（自定义资料类型）按首次出现追加在后面。
+ */
+export function materialGroups(
+  entities: readonly StoryEntityRow[],
+  typeLabels: ReadonlyMap<string, string> = new Map(),
+  entityTypes: ReadonlyMap<string, { typeId: string; label: string }> = new Map(),
+): MaterialGroup[] {
+  const byGroup = new Map<string, StoryEntityRow[]>();
+  const customLabels = new Map<string, string>();
+  const seen: string[] = [];
+  for (const entity of entities) {
+    const custom = entityTypes.get(entity.id);
+    // 只有作者自定义类型（`mtype_*`）单独成组：预设条目仍按 kind 分组，
+    // 组键与折叠状态因此不会被这次改动搬走（`kind:character` 还是那个键）。
+    const groupId = custom && custom.typeId.startsWith('mtype_')
+      ? custom.typeId
+      : materialDisplayGroupId(entity.kind);
+    if (custom && groupId === custom.typeId) customLabels.set(groupId, custom.label);
+    let rows = byGroup.get(groupId);
+    if (!rows) {
+      rows = [];
+      byGroup.set(groupId, rows);
+      seen.push(groupId);
+    }
+    rows.push(entity);
+  }
+  const ordered = [
+    ...MATERIAL_GROUP_ORDER.filter((id) => byGroup.has(id)),
+    ...seen.filter((id) => !MATERIAL_GROUP_ORDER.includes(id)),
+  ];
+  return ordered.map((id) => ({
+    id,
+    label: customLabels.get(id) ?? storyEntityKindLabel(id, typeLabels.get(id)),
+    rows: byGroup.get(id) ?? [],
+  }));
+}
+
+/**
+ * 资料库列表（AM02）：紧凑行 + 类型分组 + 现有分页。
+ *
+ * 状态仍由 `StoryPanel` 拥有（分页、折叠、焦点键），这里只渲染，AM06 再把投影换成
+ * 服务端 `materials` 接口而不用改 StoryPanel 的分页接线。
+ */
+export function MaterialLibrary({
+  entities,
+  typeLabels,
+  selectedEntityId,
+  collapsedGroups,
+  onToggleGroup,
+  treeRef,
+  onTreeKeyDown,
+  onTreeFocus,
+  tabIndexFor,
+  error,
+  emptyText,
+  start,
+  hasMore,
+  loading,
+  onPageStartChange,
+  onLoadMore,
+  onOpen,
+  onEdit,
+  onOpenSource,
+  highlights,
+  highlightsHasMore = false,
+  highlightsLoading = false,
+  highlightsError = null,
+  highlightedIds,
+  onToggleHighlight,
+  onLoadMoreHighlights,
+  tagsById,
+  onEditTags,
+  displayEntriesById,
+  typeOptions,
+  typeFilter,
+  onTypeFilterChange,
+  entityTypes,
+  onCopyEntity,
+}: {
+  entities: readonly StoryEntityRow[];
+  typeLabels?: ReadonlyMap<string, string>;
+  selectedEntityId: string | null;
+  collapsedGroups: readonly string[];
+  onToggleGroup: (groupId: string) => void;
+  treeRef: RefObject<HTMLUListElement | null>;
+  onTreeKeyDown: (event: React.KeyboardEvent<HTMLUListElement>) => void;
+  onTreeFocus: (key: string) => void;
+  tabIndexFor: (key: string) => number;
+  error?: string | null;
+  emptyText: string;
+  start: number;
+  hasMore: boolean;
+  loading: boolean;
+  onPageStartChange: (start: number) => void;
+  onLoadMore: () => Promise<number | null>;
+  onOpen: (entityId: string) => void;
+  onEdit: (entityId: string) => void;
+  onOpenSource?: (entity: StoryEntityRow) => void;
+  /** AM06 的重点卡片：读面由 useMaterialLibrary 拥有，这里只渲染。 */
+  highlights?: readonly MaterialLibraryItem[];
+  highlightsHasMore?: boolean;
+  highlightsLoading?: boolean;
+  highlightsError?: string | null;
+  highlightedIds?: ReadonlySet<string>;
+  onToggleHighlight?: (entityId: string) => void;
+  onLoadMoreHighlights?: () => void;
+  /** 行上的标签来自同一次列表投影；没有这一行的投影就不显示标签行。 */
+  tagsById?: ReadonlyMap<string, readonly string[]>;
+  onEditTags?: (entityId: string, tags: string[]) => void;
+  /** 每一条的扩展属性显示值（顺序已在构造时按作者的 `display_fields` 排好）。 */
+  displayEntriesById?: ReadonlyMap<string, readonly MaterialDisplayEntry[]>;
+  /** 服务端类型目录（含自定义类型）；给了才摆筛选控件。 */
+  typeOptions?: readonly MaterialType[];
+  /** 当前筛选的类型 id（`builtin:*` 或 `mtype_*`）；null = 全部。 */
+  typeFilter?: string | null;
+  onTypeFilterChange?: (typeId: string | null) => void;
+  /** 条目 id → 作者的资料类型（来自列表投影；预设条目也有）。 */
+  entityTypes?: ReadonlyMap<
+    string,
+    { typeId: string; label: string; icon?: string | null; colorToken?: string | null }
+  >;
+  /** 作者点了「复制资料」：对话框由调用方（StoryPanel）渲染。 */
+  onCopyEntity?: (entityId: string) => void;
+}) {
+  const labels = typeLabels ?? new Map<string, string>();
+  const authorTypes =
+    entityTypes ??
+    new Map<string, { typeId: string; label: string; icon?: string | null; colorToken?: string | null }>();
+  // 筛选用投影带回来的作者类型判定：预设映射与自定义绑定都认（没映射的条目在筛选中不算命中）。
+  const shown = typeFilter
+    ? entities.filter((entity) => authorTypes.get(entity.id)?.typeId === typeFilter)
+    : entities;
+  const groups = materialGroups(shown, labels, authorTypes);
+
+  return (
+    <>
+      {highlights && highlights.length > 0 ? (
+        <MaterialHighlights
+          items={highlights}
+          hasMore={highlightsHasMore}
+          loading={highlightsLoading}
+          error={highlightsError}
+          onOpen={onOpen}
+          onLoadMore={() => onLoadMoreHighlights?.()}
+          onUnset={onToggleHighlight}
+        />
+      ) : highlightsError ? (
+        <MaterialHighlights
+          items={[]}
+          hasMore={false}
+          loading={false}
+          error={highlightsError}
+          onOpen={onOpen}
+          onLoadMore={() => onLoadMoreHighlights?.()}
+        />
+      ) : null}
+      {typeOptions ? (
+        <div className="flex shrink-0 items-center gap-1 px-1 pb-1">
+          <label className="text-meta text-ink-3" htmlFor="material-type-filter">
+            按类型
+          </label>
+          <select
+            id="material-type-filter"
+            aria-label="按类型筛选"
+            className="min-w-0 flex-1 rounded-control border border-line bg-surface px-1 py-0.5 text-ui text-ink"
+            value={typeFilter ?? ''}
+            onChange={(event) => onTypeFilterChange?.(event.target.value || null)}
+          >
+            <option value="">全部类型</option>
+            {typeOptions.map((type) => (
+              <option key={type.id} value={type.id}>
+                {type.active ? type.label : `${type.label}（已停用）`}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      <ul
+        ref={treeRef}
+        role="tree"
+        aria-label="资料库列表"
+        tabIndex={-1}
+        onKeyDown={onTreeKeyDown}
+        className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto text-ui"
+      >
+        {groups.map((group) => {
+          const collapsed = collapsedGroups.includes(group.id);
+          return (
+            <li key={group.id} role="none">
+              <button
+                type="button"
+                role="treeitem"
+                aria-level={1}
+                aria-expanded={!collapsed}
+                aria-selected={false}
+                data-tree-key={`kind:${group.id}`}
+                data-tree-kind={group.id}
+                data-material-group-header={group.id}
+                tabIndex={tabIndexFor(`kind:${group.id}`)}
+                className="w-full rounded-chip px-1 py-1 text-left font-medium text-ink-2 hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                onFocus={() => onTreeFocus(`kind:${group.id}`)}
+                onClick={() => onToggleGroup(group.id)}
+              >
+                {group.label}
+                <span className="ml-2 font-mono text-meta text-ink-3">{group.rows.length}</span>
+              </button>
+              {!collapsed ? (
+                <ul role="group" className="space-y-1 pl-3">
+                  {group.rows.map((row) => (
+                    <MaterialListRow
+                      key={row.id}
+                      entity={row}
+                      // 绑定了作者类型的条目就用作者的类型名（设计 §18：分组与搜索显示「种族」）。
+                      typeLabel={authorTypes.get(row.id)?.label
+                        ?? storyEntityKindLabel(row.kind, labels.get(row.kind))}
+                      selected={selectedEntityId === row.id}
+                      treeKey={`entity:${row.id}`}
+                      groupId={group.id}
+                      tabIndex={tabIndexFor(`entity:${row.id}`)}
+                      onFocus={() => onTreeFocus(`entity:${row.id}`)}
+                      onOpen={onOpen}
+                      onEdit={onEdit}
+                      onOpenSource={onOpenSource}
+                      highlighted={highlightedIds?.has(row.id) ?? false}
+                      onToggleHighlight={onToggleHighlight}
+                      tags={tagsById?.get(row.id) ?? []}
+                      onEditTags={onEditTags}
+                      displayEntries={displayEntriesById?.get(row.id) ?? []}
+                      onCopy={onCopyEntity}
+                      typeIcon={authorTypes.get(row.id)?.icon ?? null}
+                      typeColorToken={authorTypes.get(row.id)?.colorToken ?? null}
+                    />
+                  ))}
+                </ul>
+              ) : null}
+            </li>
+          );
+        })}
+        {entities.length === 0 ? <li className="py-2 text-ink-3">{emptyText}</li> : null}
+      </ul>
+      {error && entities.length > 0 ? (
+        <p role="alert" className="py-1 text-ui text-red">读取失败：{error}</p>
+      ) : null}
+      <div className="border-t border-line pt-2">
+        <StoryResultPagination
+          label="设定"
+          start={start}
+          count={entities.length}
+          pageSize={STORY_RESULT_CARD_LIMIT}
+          hasMore={hasMore}
+          loading={loading}
+          onPageStartChange={onPageStartChange}
+          onLoadMore={onLoadMore}
+        />
+      </div>
+    </>
+  );
+}

@@ -1,11 +1,628 @@
 # StoryIDE 开发档案
 
-更新：2026-10-05。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
+更新：2026-10-07。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
 
-SQLite + sqlite-vec 当前状态（2026-10-05）：向量检索选型研究、隔离合成实验、收益报告与 SV00–SV09 详细计划已登记；SV00–SV09 全部待实施，未改生产检索路径、数据库结构或项目依赖。研究与实验边界见 DEV-20261004-040/041，执行计划见 DEV-20261004-045。
+故事资料草图适配首轮（2026-10-07）：按当前连接的“前端精修 2026-10-06”故事资料画板适配布局，保留实际项目的扩展组件与操作链。关联摘要改为对象名/关系类型；长简介与详情共用滚动区，窄屏简介整行阅读。构建与 25 条定向浏览器测试通过；故事资料/设计单元集 391 passed / 2 failed（已有类型筛选测试与同期颜色守卫）。[适配与验证边界](implementation/story-materials-figma-codegen.md)，详见 DEV-20261007-002；未提交/推送，不声明全项目或逐像素验收。
+
+故事资料第二栏（2026-10-07）：档案/关联/证据/可见性/披露改为同一标签列的行式阅读，标题与简介紧邻；编辑、展开全文和实际额外组件保留。两批定向浏览器测试 **26+9 passed**，故事资料/设计单元集 **392 passed / 2 failed**（同上两项已有失败）；已看实际桌面与浅深色测试截图。详见 DEV-20261007-003 和[适配记录](implementation/story-materials-figma-codegen.md)。未提交/推送。
+
+### DEV-20261007-003 — 第二栏参考 Figma：统一标签列与平面阅读行
+
+日期 / 实施者：2026-10-07 / Codex。
+
+依据 / 决策 ID：作者要求故事资料分栏的第二栏参考 Figma；重新 grounding 当前 `16:1192`，设计 diff 无变化。延续草图之外组件全部保留的边界。
+
+改动范围与原因：`StructuredProfileReadView` 用 120px 标签列、16px 间隔与最小 44px 行（窄屏 64px 标签）；人物/世界规则/通用档案阅读容器取消额外内边距，说明移到编辑态。`EntityDetailPanel` 收紧标题/简介，统一关联与证据的标签列。`EntityScopeSections` 将可见性/披露的并列灰卡改成上下平面行。原有字段、长文本展开、编辑/保存、知情名单/披露、草稿与冲突逻辑保留。
+
+验证命令 / 环境 / 结果 / 证据：新说明显示单测先失败后通过；直接相关单测 24 passed；构建/typecheck exit0。项目 venv 的 `story-material-layout/story-face/narrow-faces/contrast-tiers` → 26 passed；`material-details/material-acceptance` → 9 passed（含八类局部编辑、刷新恢复、草稿保护、长文本展开与浅深色）。故事资料/设计单元集 392 passed / 2 failed，无新增失败。实际项目 1440px 与本轮 760px 浅色/1024px 深色截图已查看。`git diff --check` exit0。详细命令、图片、异常日志边界见[适配记录](implementation/story-materials-figma-codegen.md)。
+
+未做 / 风险 / 阻塞：既有类型筛选用例与同期注释颜色守卫仍失败，未修改其所属代码；保留大 chunk 警告。没有全量 Python、全量前端、真实 provider、逐像素或所有额外组件深色视觉验收。测试服务连接关闭时报 WinError 10054，但两批 browser gate 均 exit0。
+
+退出条件逐项结论：第二栏行式阅读及真实字段操作/恢复通过定向验证；不声明全项目验收。未暂存/提交/推送，同期 WIP 保留。
+
+下一步：作者在本地页试用新第二栏，按真实资料继续精修。
+
+### DEV-20261007-002 — 故事资料草图适配：保留扩展组件与长内容阅读
+
+日期 / 实施者：2026-10-07 / Codex。
+
+依据 / 决策 ID：作者调用 figma-codegen，并确认“先实现故事资料页”；当前 Figma 页面 `StoryIDE · 前端精修 2026-10-06` 的 `15:926`，分段 grounding 与组件/token 检查见[适配记录](implementation/story-materials-figma-codegen.md)。
+
+改动范围与原因：在已有 WIP 上仅调整 `StoryPanel` 的背景/留白/栏宽，及 `EntityDetailPanel` 的详情留白、关联行、简介布局与阅读滚动区。关联摘要以前复制对象的全部简介，改为对象名（关系类型）。实际重点/标签/类型/模板/复制/档案/扩展属性/时点/知情/披露/候选/草稿/冲突组件全部保留；后端不改。
+
+验证命令 / 环境 / 结果 / 证据：新摘要用例先失败后通过；390px 用例先失败（正文区 16px），最终超过 500 字简介仍可滚动到档案且无页面横向溢出。直接影响单测与字阶守卫 8 passed；`npm --prefix frontend run build` exit0（含 typecheck）。项目 venv 运行 `story-material-layout/story-face/narrow-faces/contrast-tiers` 浏览器集最终 **25 passed**，临时 vault。较广的故事资料/设计单元集 **391 passed / 2 failed**；最终页头调整后的直接影响用例另复测 8 passed。`git diff --check` exit0。实际项目浅色桌面/390px 已看图；日志/截图在 `.scratch/figma-story-20261007/`。
+
+未做 / 风险 / 阻塞：两项单元残余分别是既有类型筛选测试缺目录与同期 utils 注释 `text-*` 被颜色守卫误判；未替换夹具或修改同期代码。没有全量 Python/前端验收、真实 provider 请求、全故事资料组件深色视觉验收或 Figma 像素一比一结论；保留既有 chunk warning。
+
+退出条件逐项结论：首轮适配与重点长内容/窄屏场景验证完成；实际功能组件未因草图省略而删除。全项目门与整套设计实施未声明完成。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。Figma 页头/详情基线保存在 `.figwright/snapshots/`。
+
+下一步：作者试用后按实际内容继续精修；类型筛选与颜色守卫失败按各自归属单独处理。
+
+Agent 对话与待处理交互修复（2026-10-05）：无 POV 时继续传递同会话的作者/Agent 对话文本，同时移除历史工具调用及结果；问题交互改为提交回答，审批逐项绑定交互 ID/版本，错误显示在卡片旁。定向测试与类型检查通过；浏览器实测受本机会话的浏览器访问权限阻止，未通过其他方式访问。代码与同期 SQLite WIP 均未暂存、提交或推送。
+
+面向作者的故事资料体验（2026-10-06）：AM00–AM23 已完成并有领域证据；AM19 最后未闭合项（作者资料 Markdown 在 RAG/笔记检索中的来源保护）已由 DEV-20261006-001 收口。原设计与实施范围仍见[完整设计草案](superpowers/specs/2026-10-05-author-materials-experience-design.md)、[DeepSeek实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md)与[最终验收](implementation/author-materials-acceptance.md)。
+
+故事资料库工具栏（2026-10-06）：资料类型筛选并入顶部“筛选”弹层；故事条目类别与作者资料类型是不同字段，分别标注；“管理”下拉中的类型管理与模板管理打开可滚动小对话框。
+
+SQLite + sqlite-vec 当前状态（2026-10-05）：SV00–SV09实施与性能跟进已形成代码/证据；**原绝对p95门仍未通过**（5k×384 p95 **70.3 ms**（≤50），20k×768 **234.8 ms**（≤150）），`gate-failed`、exit1、violations=2。每查询两次全树walk已消除，当前一次scandir/stat快照复用，保留每查询对账及原来源资格；相对SV00基线5k以上dense中位数加速25.09×–42.38×。暖读=10、重嵌=0、正确性5/5。证据：[验收](implementation/sqlite-vec-acceptance.md)、[缺口与实验](implementation/sqlite-vec-perf-gap.md)、[当前production gate](implementation/sqlite-vec-evaluation/production-gate.json)、[优化前报告](implementation/sqlite-vec-evaluation/production-gate-before-followup.json)。当前venv sqlite-vec0.1.9；基础回退`STORYIDE_RAG_BACKEND=python`保留。**全部未暂存、未提交、未推送。**
+
+性能诊断更正（DEV-20261005-013）：旧分阶段归因存在重复记账、遗漏调用与关闭词元资格过滤的问题，已修复并重新采集。原生产报告另存before-followup；后续优化结果以当前验收为准，诊断更正见 [性能缺口](implementation/sqlite-vec-perf-gap.md)。
+
+故事资料 Figma 首稿（2026-10-06）：连接文件 storyIDE 的 StoryIDE · 界面页已绘制 55 个页面/弹窗/状态画板，复用既有浅深色规范，配置主要浏览原型；设计交付与复核见[首稿说明](implementation/story-materials-figma-v1/README.md)。这是设计首稿，尚未实施到网页；详见 DEV-20261006-004。
+
+故事资料 Figma 精修（2026-10-06）：同一文件的 55 个核心画板已升级为 72px 图标导航、280px 项目选择器、连续阅读面板与统一控件，另补 9 个导航/长名称状态；当前默认 flow 为“故事资料 · 精修稿”。[交付与复核](implementation/story-materials-figma-v2/README.md)，详见 DEV-20261006-005；仍为设计稿，未实施网页。
+
+界面精修与设计规范（2026-10-06）：新增[设计规范](design/storyide-ui-spec.md)（字阶／间距／圆角／交互态／结构六类规则，并如实分出"已经做到"的九项）与[实施计划](superpowers/plans/2026-10-06-ui-refinement-plan.md)（U01–U15）。U01 已实施：六档字阶 token ＋ 等宽数字工具 ＋ 字号刻度守卫；顺带修掉两处既有的静默失效颜色类名（`text-amber`）与一处守卫漏洞（`divide-y`）。全量前端 **1456 passed / 1 failed**，唯一那条红是同期材料库未提交工作里的标签不一致（`StoryPanel.test.tsx` 对 `StoryPanel.tsx`），留待 U10 一并核对。详见 DEV-20261006-006。
+
+### DEV-20261006-010 — 残余红的归属追查：两条机械失配已修，剩下的交给资料库作者裁定
+
+日期 / 实施者：2026-10-06 / Pi 执行会话（goal `muwpwvcr-ntkap1`）。接 DEV-20261006-009。
+
+背景：界面精修 15 个阶段已全部实施，但全量套件仍有红。本轮不去"让它变绿"，而是**逐条查清它到底卡在哪一步**，并只修那些"UI 已经改过、spec 没跟上"的机械失配。
+
+查到的（按追查顺序）：
+
+1. `StoryPanel.test.tsx` 的 `按资料类型筛选`：组件那一格**只在服务端类型目录非空时渲染**（`materialTypes.length > 0`）。
+   试过给它补真实的目录夹具 —— 下拉出来了，但下一步"整批换成乙"仍对不上：带上资料类型筛选之后，列表的数据源已经换了
+   （不再是 `fetchEntities({ kind })` 那条路）。**这属于资料库那批在飞工作的语义，补夹具能让前一步过、后一步仍红，
+   等于把一条断言"整批换掉"的用例改成语义不明的用例**，所以撤回夹具，只在原处留了一句归因说明。
+   已保留的一处修正：查询从 `getByLabelText('类型')` 改成组件真实的 `aria-label="按资料类型筛选"`。
+2. `material-types.spec.ts`：先修了两处机械失配 —— ①「类型管理」现在在页头「管理 ⌄」菜单里（默认收起），要先进菜单；
+   ② 筛选器的 `aria-label` 是 `按资料类型筛选`（spec 写的是 `按类型筛选`）。
+   修完之后失败点前进到下一步，暴露出**产品行为问题**：建完自定义类型之后，筛选下拉的目录没有出现这个新类型
+   （`getByLabel('按资料类型筛选')` 里找不到它的 option）。**"建完类型要不要刷目录"是作者的判断**，不替他定。
+3. `Composer.test.tsx` 2 条：仍是已用 A/B 实验归因过的 flaky（还原我改的那一行后跑 3 次 = 2/2/3 红；带我改动 = 2/1/2 红）。
+4. `test_release_paths.py` 1 条：量的是"Dockerfile 要复制的文件进版本库没有"，需要把新文件提交才会转绿。
+
+验证命令 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test` →
+**137 files / 1467 passed / 3 failed**；`material-types.spec.ts` → 3 failed（失败点已从"找不到按钮/标签"前进到"新类型没进目录"）。
+
+未做 / 风险 / 阻塞：剩下 5 条红（3 单测 ＋ 3 浏览器里同源的 3 条 ＋ 1 条提交状态守卫）**都需要作者裁定或提交本批文件**，
+不属于界面精修范围，也不该由实施者猜着改。**不再继续动它们。**
+
+提交或未提交状态：未暂存、未提交、未推送。**本轮的 spec 修正（`material-types.spec.ts` 两处）与 `StoryPanel.test.tsx` 的查询对齐随工作树保留。**
+
+下一步：请作者裁决 (a) 类型筛选该由哪个取数负责、(b) 建完类型要不要刷新筛选目录、(c) 是否提交本批新文件以关闭提交状态守卫。
+
+### DEV-20261006-009 — 界面精修 U10 故事资料面：分组间距、选中态、卡内行分隔（并补上一个从未暴露的 token）
+
+日期 / 实施者：2026-10-06 / Pi 执行会话（goal `muwpwvcr-ntkap1`）。接 DEV-20261006-008。
+
+依据 / 决策 ID：[设计规范](design/storyide-ui-spec.md) §1.2 / §1.4 / §4 / §5.1 / §6.5；[实施计划](superpowers/plans/2026-10-06-ui-refinement-plan.md) U10。
+
+改动范围与原因：`MaterialListRow` 的选中态从 `bg-accent-tint` 铺底改成统一语法（`surface` 底 ＋ 2px accent 左竖条 ＋ 500 字重，边框常驻 2px 不横向跳动）；
+`MaterialLibrary` 的列表加上分组间距（组间 16、组内 4）并把分组计数改成 Mono/Meta；`EntityDetailPanel` 的卡内行分隔（常用设定之后的四行摘要 ＋ 原文证据段）
+从 `border-line` 改成 `border-line-soft`。`numeric-guard` 补一条分组计数。
+
+**顺带修掉一个真缺陷**：`--line-soft` 在 `@theme inline` 里**从来没有暴露成颜色类**（`line` 与 `line-strong` 都有映射，只有它没有），
+所以「卡内行分隔用更淡的线」这件事在代码里根本无法表达 —— 第一次用到 `border-line-soft` 就被颜色守卫当场拦住
+（一个"用了但色板里没有"的类名，正是这条守卫存在的理由）。已在 `@theme inline` 补上 `--color-line-soft: var(--line-soft);`。
+
+**规范按证据修正两处**：① 规则 12 原写「组内 2px」，与 §3.1 及守卫「元素之间不用 2px」冲突 ⇒ 统一为 4px（2px 与 0 在正常缩放下几乎不可分，分组感由 16px 的组间差承担）；
+② §1.4 原写「一页只允许一个 accent 实心按钮」，但实测代码里本来就并存两级实心按钮（`accent` 11 处 / `primary`(bg-ink) 6 处），
+而且分法有道理 —— **创建类动作用深色、提交/落定类动作用蓝**，设计帧里也一直是这个分法 ⇒ 规范改为记录这两级。
+
+**一处刻意不做**：设计帧里详情卡最后那行「来源 · 项目库 rev_… · 更新于 …」在服务端**这一层没有数据**
+（只有认知记录带 `revision_id` / `updated_at`）；规范禁止编数据 ⇒ 不渲染，已记在规范 §8.2 并注明改稿时删掉该行。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/design/` → **49 passed**
+（中途 token-guard 曾报 `border-line-soft` 为未知色名 —— 那是本轮新引入的用法撞上了缺口，补映射后复测通过）；
+`npm --prefix frontend run build` → exit0；`npm --prefix frontend test -- --run src/features/story/...` → 122 passed；
+浏览器门 `story-face` → **19 passed**、`contrast-tiers` 与 `narrow-faces` 同批通过。
+
+未做 / 风险 / 阻塞：产品面 15 个阶段全部实施完毕，见规范 §8.2 的四处具名偏离。
+**测试面仍未全绿**：`Composer.test.tsx` 2 条（同期未提交的 POV 功能 flaky，已用 A/B 实验证明与本轮无关）、
+`StoryPanel.test.tsx` 1 条与 `material-types.spec.ts` 3 条（材料库那批把类型筛选/类型管理改成服务端驱动与菜单入口，spec 未跟上，
+修它们要判断那批工作的意图，不属本专项）、`test_release_paths.py` 1 条（未跟踪文件守卫，需把新文件提交才会转绿）。
+
+退出条件逐项结论：U10 达成（含本轮发现的 token 缺口修复）；U01–U15 全部实施完毕。
+**收口状态：产品面完成，测试面有 7 条红全部归属他人未提交的在飞工作或工作树提交状态，逐条有证据。**
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：把那 7 条红的归属与可选处置交给作者裁定（修 spec / 提交文件 / 接受现状）。
+
+### DEV-20261006-008 — 界面精修第二轮：蓝图流程机器折叠、设置面字段语法、三面补卡
+
+日期 / 实施者：2026-10-06 / Pi 执行会话（goal `muwpwvcr-ntkap1`）。接 DEV-20261006-007。
+
+依据 / 决策 ID：[设计规范](design/storyide-ui-spec.md) §3.3（本轮按证据修正）/ §3.4 / §5.1 / §6.3 / §11.08；[实施计划](superpowers/plans/2026-10-06-ui-refinement-plan.md) U12 / U14 ＋"第二轮收口"。
+
+改动范围与原因：① **U12 流程机器默认折叠**（规范 §6.3）：`BlueprintWorkspace` 里 `BlueprintAgentActions` / `BlueprintProposalReview` / `BlueprintHistory`
+收进一个 `<details>`，`summary` 就是状态条（`规划版本 … · 尚未采用任何版本` ＋ `版本与提案 ›`）；诊断留在外面 —— 它是当前内容的警告，属于"有事要说"，不该被折叠藏起来。
+② **U14 设置面字段语法**（规范 §11.08）：`Row` 的提示句从标签与控件之间移到控件下方；字段标签 13/`ink-2` → 11/`ink-3`；
+`inputClass` 从 `inset` 底 ＋ 描边 ＋ chip 圆角 ＋ 内容撑高 → `h-9 bg-field rounded-control`；左栏分组选中态改成统一语法（surface ＋ 2px accent 竖条 ＋ 500）。
+③ **补 window 卡**：蓝图面与设置面此前直接铺在窗底上（图谱面第一轮已补），这轮补上 `rounded-window bg-surface shadow-card`。
+④ **草稿树行高不改代码、改规范**：核对发现我在 Figma 里画的树行是 32、实现是 24（13px 文字＋一行行高的紧致值），
+改成规范初稿写的 36 会让 60 章的树高三分之一而没有可归因收益 ⇒ 规范 §3.3 按实际层级重写（草稿树 24 / 章节目录与列表行 36），并写明修正理由。
+
+三处实施中的坑（都留在计划里备查）：把 `BlueprintEditor`（含「编辑蓝图」）误折进 `<details>`（浏览器门当场抓到）；
+移动 `<details>` 时漏搬内层 `<div>`（typecheck 报括号不平衡）；`blueprint-workflow.spec.ts` 两处要点组内控件，
+补了 `openVersionsPanel()` 辅助函数（已展开时不重复点）。
+
+**探针失效一处**：`browser-tests/settings-memory.spec.ts` 用工具类名 `.bg-canvas` 当主题探针，而设置面补卡把最后一个常驻的
+`bg-canvas` 换成了 `bg-surface`，该用例当场超时。探针改指 `[data-theme-frame]`（外壳根上表达主题帧的属性）——
+类名不是契约，探针要指向有语义的锚点。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test` →
+**137 files / 1466 passed / 3 failed**（`Composer.test.tsx` 2 条 flaky ＋ `StoryPanel.test.tsx` 1 条既有，归因见 -007）；
+`npm --prefix frontend test -- --run src/design/` → **48 passed**；`npm --prefix frontend run build` → exit0；
+浏览器门（layout / narrow-faces / contrast-tiers / document-tree / delivery-face / blueprint-workflow / blueprint-recovery /
+settings-memory / reading-column / editor）→ **57 passed（1.5m）**。
+
+未做 / 风险 / 阻塞：**只剩 U10 故事资料面的整面重排**（左列表 300px、组内 2 / 组间 16、条目 52 高 ＋ 右详情卡），
+未做原因与该面正有大批未提交的"资料库 / 自定义类型"在飞工作有关，同批重排会产生难以归因的冲突。
+另有一处具名偏离：设置面内容限宽 760px（表单可读性），设计帧里是铺满工作面。
+
+退出条件逐项结论：U12（含折叠）、U14 达成；U09 的草稿树行高以"修正规范"闭合；**U10 仍未达成**，已在规范 §8.2 与计划里写明前置条件。
+**本轮仍不是全绿收口**，残留 3 条红与 DEV-20261006-007 所列同源。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：等材料库那批在飞工作落定后做 U10；若作者要按帧铺满设置面，改 `SettingsPage` 外层 `max-w-[760px]` 一处即可。
+
+### DEV-20261006-007 — 界面精修 U01–U13：字阶收敛、四条守卫、三栏同构、蓝图与交付重构
+
+日期 / 实施者：2026-10-06 / Pi 执行会话（goal `muwpwvcr-ntkap1`）。
+
+依据 / 决策 ID：[设计规范](design/storyide-ui-spec.md)（数值唯一真相；§2.1 在本轮按证据修正过）；[实施计划](superpowers/plans/2026-10-06-ui-refinement-plan.md)（U01–U15）；接 DEV-20261006-006。
+
+改动范围与原因：把设计复盘的四条结论落成代码 ——
+① **字阶收敛**：`frontend/src/design/globals.css` 落五档 `--text-*`（display 20 / title 17 / body 15 / manuscript 15·1.9 / ui 13 / meta 11），
+   **退休 12px**，全仓 **72 个源文件 / 983 处**字号字面量换成 token，源码里现在一个字号字面量都没有；
+② **等宽数字**：8 处具名读数（对话计数、任务时间与状态、文稿状态行、资料计数、图谱读数、交付大小与时间、尝试用量）走 `font-mono`；
+③ **间距与圆角收口**：元素间半格 51 处归位 4pt、越档圆角 121 处收进四档；
+④ **三栏同构**：根 8px 外边距、轨道成为 `window` 卡、图谱面补卡。
+另有：输入区去掉常驻字数（作者点名）、左轨道选中态统一并去掉 ✓、状态改 6px 圆点、作者轮 `accent-tint`、
+手稿独立一档 1.9 行高、蓝图「新建章节」显性化（虚线槽 ＋ accent 主按钮）与流程块分组淡化、
+交付告警清单不再铺红底（红只留图标）、图谱节点 pill 与侧栏按设计帧收敛。
+
+**规范按证据修正了两处**（原文都留着）：§2.1 正文档由 14 改 15、标题由 15 改 17 —— 依据是
+`frontend/browser-tests/answer-typography.spec.ts` 的判据原文「计划要的是『正文 15–16px、一行 35–45 个中日韩字』」，
+它断言 `fontSize === '15px'`；§3.1 把「元素之间的距离」（严格 4pt）与「控件内衬」（允许 6/8/10/12）分开写。
+
+**契约变更两处**（故意，逐条备查）：`src/design/typography.test.ts` 的 `text-[17px] font-bold` → `text-display font-semibold`
+（并改为断言"不再有 font-bold"）、关联摘要 `text-[11px]` → `text-meta`；`src/features/agent/Timeline.test.tsx` 的事件流状态
+由"空闲即已连接"扩成"常规有词 ＋ 异常分档"。
+
+**具名例外两处**：对话页保留「已连接」（`browser-tests/` 7 支 spec、16 处断言拿它当就绪同步点，规范 §5.4）；
+`Button` 的胶囊形态与控件内衬 6/10px 保留（规范 §8.1）。
+
+**新增守卫**：`frontend/src/design/scale-guard.test.ts`（字号五档、圆角四档、元素间距 4pt、散值禁令）、
+`frontend/src/design/numeric-guard.test.ts`（8 条具名读数）；`token-guard.test.ts` 扩展 `--text-*` 命名空间。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；
+`npm --prefix frontend test` → **137 files / 1465 passed / 4 failed / 1 skipped**；
+`npm --prefix frontend test -- --run src/design/` → **48 passed**；
+`npm --prefix frontend run build` → exit0；`npm --prefix frontend run test:browser` → **155 passed / 4 failed（9.0m）**；
+`pytest -q tests/test_release_paths.py tests/test_backend_bootstrap.py` → 44 passed / 1 failed（未跟踪文件守卫）；
+`scripts/docs_anchor_check.py` → exit0。
+
+未做 / 风险 / 阻塞：**U10 故事资料面与 U14 设置面未做**（理由见规范 §8.2：故事资料面正有大批未提交的"资料库/自定义类型"在飞工作，
+同时重排会造成难以归因的冲突）；蓝图流程块只做了分组淡化、未做默认折叠（需与三支 `blueprint-*-recovery` spec 同批改）；
+草稿树行高 24 → 36 未做。**5 条红的归因（都不是本轮改动引起）**：`Composer.test.tsx` 3 条已用 A/B 实验证明与我的类名改动无关
+（还原那一行后跑 3 次 = 2/2/3 红，带我改动 = 2/1/2）；`StoryPanel.test.tsx` 1 条与 `material-types.spec.ts` 3 条同源
+（材料库把类型筛选/类型管理改成了服务端驱动与菜单入口，spec 未跟上）；`perf-budget.spec.ts:107` 单独跑 2/2 通过
+（`openP95 188ms`、`keyFeedbackP95 7.8ms`），全量里那次是并行负载抖动；`test_release_paths` 那条量的是"Dockerfile 要复制的文件进版本库没有"，
+90 个 offender 里 88 个是材料库那批未提交工作、2 个是本轮新增的守卫测试（本就该入库）。
+
+退出条件逐项结论：U01–U09、U11–U13、U15 达成并有可复跑证据；U10 / U14 / U12 的折叠形态未达成，已在规范 §8.2 与计划"实施状态"里写明原因与前置条件。
+**本轮不是全绿收口**，剩下 5 条红全部有归属证据。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：先让材料库那批在飞工作落定，再做 U10（故事资料面）与 U14（设置面）；蓝图折叠与草稿树行高各自与对应 spec 同批改。
+
+### DEV-20261006-006 — 界面精修 U01：字阶 token、两条守卫，与两个既有静默失效
+
+日期 / 实施者：2026-10-06 / Pi 执行会话（goal `muwpwvcr-ntkap1`）。
+
+依据 / 决策 ID：[设计规范](design/storyide-ui-spec.md)（本轮新增，数值唯一真相）；[实施计划](superpowers/plans/2026-10-06-ui-refinement-plan.md) U01；设计稿 Figma 页面 `StoryIDE · 前端精修 2026-10-06`。
+
+改动范围与原因：把规范 §2.1 的六档字阶落成可消费的 token（`frontend/src/design/globals.css` 的 `@theme inline`：`--text-display 20/1.4`、`--text-title 15/1.5`、`--text-body 14/1.75`、`--text-manuscript 14/1.9`、`--text-ui 13/1.5`、`--text-meta 11/1.5`），以及 `@utility numeric`（`font-variant-numeric: tabular-nums`，给必须留在无衬线字体里的读数用）。新增 `frontend/src/design/scale-guard.test.ts`（13 条：六档字号＋行高、四档圆角、numeric 工具、刻度无重复；散值禁令 `text-[10|16|17|19px]` 以 `describe.skip` 落地，标注由 U14 解封）。扩展 `frontend/src/design/token-guard.test.ts`：认识 `--text-*` 命名空间（与既有的 `--shadow-*` 同一写法），并把 `divide-y`/`divide-x` 补进 `NOT_A_COLOR.divide`。**只增不改，本阶段不改变任何已渲染像素。**
+
+同轮修掉两个**既有**缺陷（非本轮引入，证据见下）：`frontend/src/features/story/entity-timeline/EntityTimelineSection.tsx` 两处 `text-amber` —— 色板无 `--color-amber`、Tailwind v4 也没有裸 `amber`，所以这个类名不生成任何规则，那两行警示文字一直是继承色（静默失效，正是颜色守卫存在的理由）；按色板的警示色改为 `text-orange`。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/design/` → exit0 **37 passed / 1 skipped**；`npm --prefix frontend run build` → exit0，产物 `frontend/dist/assets/index-Yj9GXan8.css` 内实测 `.text-ui{font-size:13px;line-height:var(--tw-leading,1.5)}` 与 `.numeric{font-variant-numeric:tabular-nums}`；`npm --prefix frontend test` → **136 files / 1456 passed / 1 failed / 1 skipped**。两处 `text-amber` 与 `divide-y` 的既有性可核对：本轮的 `token-guard` 改动**只新增 `continue`**（只增加接受项），因此不可能新增违规项；`git log` 显示该文件来自 `759c652`。
+
+未做 / 风险 / 阻塞：**唯一那条红是既有的、且不属于本专项** —— `frontend/src/features/story/StoryPanel.test.tsx:1262` 查 `getByLabelText('类型')`，而同一工作树里被改过的 `StoryPanel.tsx:1117` 现在是 `aria-label="按资料类型筛选"`；两个文件都属于同期未提交的材料库工作，互相不一致。按计划 U10 迁移该面时一并核对标签与用例。U02（12px→13px，454 处 / 73 文件，分批）未开始。
+
+退出条件逐项结论：U01 的"只增不改、不改已渲染像素"成立（改动仅 `globals.css` 新增声明 ＋ 两个测试文件 ＋ 那两处颜色修复）；六档 token 在构建产物里可用。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：U02 字阶收敛 a–e 五批（按面迁移，每批跑该面 vitest ＋ build ＋ 浏览器门 layout / narrow-faces / contrast-tiers）。
+
+### DEV-20261006-005 — 故事资料 Figma 图标导航与整体精修
+
+日期 / 实施者：2026-10-06 / Codex。
+
+依据 / 决策 ID：作者要求“侧边栏改为用图标，项目栏太短了，整体设计再高级一点”，并再次点名 oil-ui-pro；继续修改同一 Figma 文件与既有首稿。
+
+改动范围与原因：55 个核心页面/弹窗/状态保持原节点并统一精修。导航由 240px 文字栏改为 72px 图标栏；项目选择由原 89px 按钮改为顶部 280px×64px 双行区域。新增语义尺寸变量 size/icon-rail、size/project-switcher 和 UI/Page-Title-24 样式，沿用已有浅深色 Theme、蓝色品牌和 Noto Sans SC；浅深色导航/项目栏使用组件。重点资料收拢名称与类型；资料库移除外层卡片，详情采用连续阅读面板，普通动作减少灰底，局部编辑与整条菜单范围分开；87 处文本省略号改为矢量。窄屏补工作区菜单及设置/账户入口，另画六种图标名称/聚焦状态、长项目名省略及完整名称状态，合计 9 个补充状态。
+
+验证命令 / 环境 / 结果 / 证据：Figwright 读回核心 55 + 补充 9 个节点、64 张 1× 截图、5 张 2× 代表输出；四层布局容器与文字边界检查无越界（向量组 raw 坐标不作裁切判据，另看实际渲染）。两轮独立存量视觉评审，不打分；反馈修正与实际看图边界见[复核记录](implementation/story-materials-figma-v2/visual-review.md)。窄屏菜单 ON_CLICK→OVERLAY 已读回；get_pages 确认默认 flow 为“故事资料 · 精修稿”。py -3 docs/implementation/story-materials-figma-v2/make_comparisons.py → exit 0，2 张同视口对比。交付、节点/截图映射与检查证据见[精修说明](implementation/story-materials-figma-v2/README.md)。
+
+未做 / 风险 / 阻塞：未修改生产网页、数据库、实际故事数据或调用模型；未运行生产构建和业务测试。图标提示/聚焦与完整名称展开是已画设计状态，自动 hover/键盘触发未实现；Figwright 拒绝 overlayRelativePosition，要求目标 overlayPosition=MANUAL，但当前工具没有此设置接口，未用错误居中提示替代。主要原型与窄屏菜单绑定读回不等于 Presentation 播放或业务执行通过。长项目名仅验证一份具体样张，不推广为所有长度。
+
+退出条件逐项结论：图标侧栏、项目栏加宽与整套视觉精修已在原 Figma 文件交付；原 55 个核心画板及补充状态均保存证据。网页实施与动态行为验收不在本轮。
+
+提交或未提交状态：仅新增本轮设计交付目录、更新本文和外部 Figma；未暂存、未提交、未推送，其他代码/WIP 保留。
+
+下一步：作者在 Present 的“故事资料 · 精修稿”查看；如果需要网页实施，再按明确范围推进。
+
+### DEV-20261006-004 — 故事资料 Figma 设计首稿
+
+日期 / 实施者：2026-10-06 / Codex。
+
+依据 / 决策 ID：作者调用 oil-ui-pro，要求“修改一稿故事资料里的所有页面，画在 Figma 上”，并明确“按你的判断完成首稿”；沿用 DEV-20261006-002 / -003 的集中筛选、条目类别/资料类型消歧和管理小窗口。
+
+改动范围与原因：Figma 文件 storyIDE、页 StoryIDE · 界面（0:1）当次读取为空画布，但保留浅深色变量与中文文字样式；在其中绘制 55 个可编辑画板，覆盖资料库、八类档案、自定义资料、关系、故事线/事件、事实、记忆、历史、故事时点、知情与披露、来源、扩展属性、类型/字段/模板管理、各类操作弹窗与关键异常状态，另含深色和 760px 窄屏。采用紧凑目录和阅读优先详情，沿用既有变量与文字样式；建立可复用工作区导航组件。筛选集中在弹层，管理从下拉打开小窗口。AI候选保留逐项作者采用；保存未知与复制预览失效独立呈现。
+
+验证命令 / 环境 / 结果 / 证据：Figwright get_nodes_info 读回 55 个可见顶层画板；get_design_context（compact、depth=3）逐画板检查子层边界，未发现该深度越界；save_screenshots 保存 55 张 1× 与 2 张 2× 局部。独立存量视觉评审三轮，不打分；反馈修正与实际看图范围见[复核记录](implementation/story-materials-figma-v1/visual-review.md)。set_reactions 配置 369 条节点反应，get_reactions 抽读资料切换、管理、新建入口，get_pages 确认五个 prototype flow，默认为“故事资料 · 首稿”。py -3 docs/implementation/story-materials-figma-v1/make_contact_sheets.py → exit 0，55 screenshots / 4 contact sheets。交付与逐画板节点/尺寸清单见[设计说明](implementation/story-materials-figma-v1/README.md)。
+
+未做 / 风险 / 阻塞：交付为 Figma 首稿和主要浏览原型，故事内容/计数/章节为虚构设计素材；未修改生产前后端、未读写故事数据或调用模型。未实际操作 Figma Presentation、未验证动态播放、表单输入、键盘/焦点/滚动或真实保存/复制/授权；未运行业务测试和生产构建。插件未提供 fileKey，未编造网页链接。三层几何检查和缩略总览不等于文字像素、全量可访问性或运行时验收。
+
+退出条件逐项结论：本次要求的故事资料设计首稿已画到连接的 Figma 文件，并保存全量截图、独立反馈与改动记录；尚未实施到网页。
+
+提交或未提交状态：本轮仅新增设计交付目录、更新本文与外部 Figma；未暂存、未提交、未推送。保留全部同期代码及其他 WIP。
+
+下一步：作者在 Figma Present 的“故事资料 · 首稿”查看、提出下一稿反馈；代码实施另行界定范围。
+
+### DEV-20261006-001 — 作者资料库 AM19：检索层来源保护闭合
+
+日期 / 实施者：2026-10-06 / Codex。
+
+依据 / 决策 ID：[AM19 实施计划](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md)、[最终交接](implementation/author-materials-handoff.md) §0；作者回复“你来决定”后，选择在同期 SV 改动上叠加作者资料来源资格，不改 SV 索引/任务逻辑。
+
+改动范围与原因：新增 `tests/test_author_material_rag_scope.py` 两条 sentinel 用例；`backend/story_rag.py` 导入既有 `story_material_scope.model_input_exclusion()`，并在 `_note_is_excluded` 的调用方排除根判断之前拒绝作者资料文档、累加独立计数 `author_material_documents`。该谓词由 lexical 与 dense/hybrid 检索共用；未改变 `project_text_chunks` 计数、作者侧读取或 SV 新增模块。
+
+验证命令 / 环境 / 结果 / 证据：RED：`$env:PYTHONPATH='tests'; .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_author_material_rag_scope.py` → 2 failed，作者资料文档被命中（第二条同时返回普通笔记与作者资料）；补丁后同命令 → **2 passed**，vaultguard clean。`.venv/Scripts/python.exe scripts/p11_author_material_scope_probe.py --require-protected` → exit 0，`verdict=protected`、`retrieval_hits=[]`、作者侧仍可读、`author_material_documents=1`。定向回归 `tests/test_story_material_scope.py tests/test_story_material_source_scope.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py` → **47 passed**，vaultguard clean。全量 `PYTHONPATH=tests; .venv/Scripts/python.exe -m pytest -q -p vaultguard` → exit 1，**24 failed / 3257 passed / 12 skipped**（601.44s），vaultguard clean；冻结基线的 23 个失败名逐名仍在，另有 `tests/test_p10_provider_canary.py::test_a_temporary_key_file_is_used_and_never_reaches_the_report` 因 Windows 临时凭据夹具无法证明私有 DACL 而失败，断言发生在 mocked provider 调用之前；这不是 AM19 失败，也没有运行真实 Provider/canary 脚本。`.venv/Scripts/python.exe scripts/docs_anchor_check.py` 对本次 6 份修改文档 → exit 0（502 锚点：OK 473、无从判断 7、上游不可核对 22；后两档不计作 OK）。`git diff --check` → exit 0，无空白错误；Git 输出仅有工作区 LF→CRLF 转换提示。
+
+未做 / 风险 / 阻塞：前端单测、typecheck、build、浏览器、Docker 本轮未重跑（本次只改后端检索与文档）；继续沿用交接中的最近记录：前端 1444 passed / 1 个基线 `token-guard` 失败、浏览器 159 passed / 0 failed、typecheck/build/docker 为 exit 0。未读写 live vault、未运行真实 canary、未跑 mutation battery、未接触 `127.0.0.1:8765` 服务。全量 Python 仍有 1 个本轮环境失败超出冻结基线，不能记作“失败名零新增”。
+
+退出条件逐项结论：AM19 检索层保护完成；全项目 Python 门未通过，但 AM19 定向门与相关 scope 回归通过。工作区 **207 项（76 modified + 131 untracked），全部未暂存/未提交/未推送**；未运行 reset/clean/checkout 或批量暂存。
+
+下一步：AM19 已闭合。全量额外 Windows ACL 夹具失败按环境项单独追踪；后续 Git 取舍由作者决定。
+
+### DEV-20261006-002 — 故事资料库筛选与管理入口收敛
+
+日期 / 实施者：2026-10-06 / Codex。
+
+依据 / 决策 ID：作者 Browser Comment 1；作者确认将类型管理与模板管理合并为下拉菜单。
+
+改动范围与原因：`frontend/src/features/story/StoryPanel.tsx` 将资料类型下拉并入顶部“筛选”弹层，和原有条目类型/状态筛选放在同一处；在其后新增“管理”下拉，保留“类型管理”“模板管理”两个现有管理面板；移除列表上方重复的整行筛选和两个独立管理入口。管理下拉支持点外关闭、Escape 关闭及焦点回到触发按钮。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0，Vite保留大于 500 kB chunk 提示；`git diff --check` → exit 0，只有工作区已有 LF→CRLF 提示。浏览器打开隔离项目 `default` 后，确认顶部“筛选”弹层含条目类型、状态、资料类型；其后“管理”下拉含“类型管理”“模板管理”。页面无资料条目，故未验证有数据时的筛选结果；未运行前端测试或浏览器门。
+
+未做 / 风险 / 阻塞：现有 8765 服务使用隔离临时 vault，浏览器保存的项目 ID `1` 在该 vault 不存在，原项目资料列表未能验证；当前页面只确认入口布局和菜单内容。
+
+退出条件逐项结论：类型筛选位于顶部筛选弹层；管理入口紧随筛选并提供两种既有管理面板；列表重复控件已移除。类型检查、生产构建通过，浏览器已确认入口与菜单结构；有资料时的筛选效果待原项目上下文确认。
+
+提交或未提交状态：仅编辑 `StoryPanel.tsx` 与本文；未暂存、未提交、未推送，保留其他工作区改动。
+
+下一步：如需确认实际筛选结果，在作者原项目可用时检查有资料列表。
+
+### DEV-20261006-003 — 资料管理弹窗与筛选名称消歧
+
+日期 / 实施者：2026-10-06 / Codex。
+
+依据 / 决策 ID：作者要求从“管理”下拉点击类型管理、模板管理后打开小窗口，并询问“类型”与“资料类型”是否重复。
+
+改动范围与原因：`StoryPanel.tsx` 把两个现有管理面板装入居中、限高可滚动的原生对话框，关闭按钮、Escape、点击遮罩均可关闭；关闭后焦点回到“管理”触发按钮。顶部筛选中的旧“类型”筛 `StoryFilters.kind`（故事条目的实体类别），作者“资料类型”筛资料类型目录 ID（资料库分类），是两个维度；为消除标签歧义，将前者命名为“条目类别”，并将后者默认项明确为“全部资料类型”，不合并其筛选语义。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0，Vite保留大于 500 kB chunk 提示。浏览器在隔离项目 `default` 页面确认两种管理项分别打开居中对话框、关闭按钮/Escape/点击遮罩能关闭并还焦点；筛选菜单显示“条目类别”和“资料类型”。本记录写入后 `git diff --check` → exit 0，Git 仅提示工作区 LF→CRLF 转换。未运行测试套件。
+
+未做 / 风险 / 阻塞：隔离项目没有资料条目，浏览器未验证有数据时的筛选结果；作者浏览器保存的项目 ID `1` 在当前临时 vault 不存在。筛选底层语义与绑定目录不同，但部分预设标签相同，属选项内容有重叠，不是同一字段。
+
+退出条件逐项结论：两个管理下拉项均打开独立小对话框；可滚动内容、关闭按钮、Escape、焦点回返均已浏览器确认；两个筛选仍各自执行不同维度，标签已区分。类型检查与构建通过；实际资料数据上的筛选效果未验证。
+
+提交或未提交状态：仅本轮改动 `frontend/src/features/story/StoryPanel.tsx` 与本文；未暂存、未提交、未推送，保留其他工作区改动。
+
+下一步：若需确认有资料时的筛选表现，在作者原项目可用后检查列表结果。
+
+### DEV-20261005-018 — SQLite + sqlite-vec 性能跟进最终验收
+
+日期 / 实施者：2026-10-05 / Codex。依据：作者“可以你来操作吧”，按[性能跟进计划](superpowers/plans/2026-10-05-sqlite-vec-performance-followup.md)完成授权范围。
+
+最终改动：同查询完整scandir/stat清单复用，保留root/链接/reparse安全、未观察子树删除保护、coverage/授权隔离、外部变更检测及原Path排序；没有跨查询快照缓存或对账时限变化。native仅增加一次计分的SQL屏障，不改资格/胜者/排序/schema/API。词元、连接顺序、缓存、covering索引的无收益方案均撤回，实验全量证据保留。
+
+验证命令 / 环境 / 结果：项目venv Windows Python3.12.14、SQLite3.53.1、sqlite-vec0.1.9；`PYTHONPATH=tests STORYIDE_REQUIRE_NATIVE=1 -p vaultguard`综合全rag、ai_jobs_rag、gate、context connection/router、diagnostics、bootstrap、索引备份/恢复/删除、编码守卫 **252 passed**。之后发现排序与旧Path组件比较不同，RED **1 failed**，修复后最终scan/incremental/parity/diagnostics **49 passed**；Unicode对照初跑就passed，不虚构Unicode运行时失败，随后用直接lower与原Path实现一致。全部vaultguard clean；独立静态审查闭合扫描4处错误与排序疑点。
+
+顺序运行最终breakdown、overhead及原六档production gate（脚本默认3预热+30采样）。生产门 **exit1 /gate-failed /violations=2**；5k×384 p95 **70.3 ms**（≤50），20k×768 **234.8 ms**（≤150）。5k/20k中位数 **65.2/216.0ms**；相对SV00基线5k以上 **25.09×–42.38×**。六档fixture digest、conditions与原生产报告一致；正确性5/5、暖读10/重嵌0。诊断每样本scan1/第二scan0/prepare2/snippet10，60样本对账误差0；源码digest与最终文件逐项一致。证据：[验收](implementation/sqlite-vec-acceptance.md)、[最终breakdown](implementation/sqlite-vec-evaluation/perf-breakdown-after-followup.json)、[最终overhead](implementation/sqlite-vec-evaluation/perf-overhead-after-followup.json)。
+
+最终代码综合复验：同一命令加上两个排序回归，**254 passed**（49.44s），vaultguard clean，无skip。静态文档/差异检查：`.venv/Scripts/python.exe scripts/docs_anchor_check.py` exit0（2908条：813 OK、419无从判断、1676上游不可核对，后两类不算通过）；`git diff --check` exit0。8个本轮Python文件AST/空白检查通过，9份跟进/实验JSON净化通过；runtime repository相对开工快照仅增加3行score fence，源码/fixture/conditions核验通过。
+
+退出条件 / 风险 / 下一步：本轮授权优化、回归与完整原门采集已完成；绝对预算按实际结果保持开放，不能宣称整个SV09达标。未复跑全量前后端或浏览器；现有Docker COPY守卫8个未纳管文件失败保持。Linux/macOS、wheel新安装、真实Provider和语义质量未评测；无live vault或Provider网络。剩余SQL新假设或新结构另立设计，不从当前测量推断取消对账必要/充分。
+
+机器可读核验：[followup-verification.json](implementation/sqlite-vec-evaluation/followup-verification.json)，保存最终源码与报告digest、聚焦门与生产预算失败明细。
+
+提交状态：未暂存、未提交、未推送，保留同期全部WIP。
+
+### DEV-20261005-017 — SQLite + sqlite-vec 性能优化：否决无收益 SQL 候选
+
+日期 / 实施者：2026-10-05 / Codex。承接DEV-016，保留原资格与每查询对账契约。
+
+证据与结论：最终运行时只保留本次完整scandir快照复用与score fence。tuple-IN / q-first / paths-first /64MiB缓存均无稳定生产夹具收益，未采用；生产schema/API未改。最后一次同库覆盖索引对照 [covering-query-comparison.json](implementation/sqlite-vec-evaluation/covering-query-comparison.json)先在**无实验索引**时测原SQL，再建临时covering index后测强制cover：3预热+5采样，20000候选与完整10行相同，原 **176.666 ms**、cover **182.989 ms**；建索引 **1156.6 ms**、DB增加 **92172288 bytes（87.9 MiB /25.7%）**，没有收益，拒绝实施。初轮错误地先建索引才测原SQL，优化器使两边都走cover，不能作收益证据；初轮无效读数另存带invalid标记的报告，不拿来推导结论。
+
+验证 / 未做 / 下一步：撤回tuple predicate后的repository/native/parity/sql性能回归 **60 passed**，vaultguard clean。所有SQL实验均只用合成临时库，未写真实项目；实验停止后主线程独占完整性能重采。最终六档生产gate、最终诊断与综合门接续，暂不宣称绝对预算通过。全部未暂存、未提交、未推送。
+
+### DEV-20261005-016 — SQLite + sqlite-vec 性能优化：等价倒排词元资格
+
+日期 / 实施者：2026-10-05 / Codex。承接DEV-015与性能跟进Task2；作者授权范围不变。
+
+改动范围与原因：只改 native SQL 的词元资格：原逐片段相关 EXISTS 改为独立 `(path, chunk_index) IN` 集合，查询词元驱动现有倒排索引，不增加schema/索引/API。项目、代次、query_token、文档ready/hash、向量空间与allowlist资格全部保持；多词元/重复词元不复制候选，remote None与空集保持不同语义，Python回退保持原SQL。
+
+验证命令 / 环境 / 结果：新增真实 `EXPLAIN QUERY PLAN` RED **1 failed /9 passed**，旧计划为CORRELATED SCALAR SUBQUERY且词元主键只按project/generation/path/chunk查找。改写后 sql_performance/repository/native/parity，带 `PYTHONPATH=tests STORYIDE_REQUIRE_NATIVE=1 -p vaultguard` → **60 passed**，vaultguard clean；计划使用 `idx_story_rag_index_tokens_token` 按project/generation/token查找，不再相关查询。固定小库（500文档、1000片段、每片段40词元、2查询词元、50合格片段）old/new保持相同score fence，VM步数 **367174 →17591**、完整10行输出逐行相同；这是SQLite 3.53.1的小库结构证据，不是生产延迟验收。
+
+退出条件 / 风险 / 下一步：独立静态审查未发现新的可操作问题；最终方案合并回归 **252 passed**（包含bootstrap、索引生命周期、诊断和编码守卫），vaultguard clean。顺序生产夹具breakdown显示tuple-IN反而回退：5k×384 SQL **44.067 ms**、total中位数/p95 **70.966/73.810 ms**；20k×768 SQL **202.410 ms**、total **240.398/250.316 ms**，中间报告保存为 [perf-breakdown-token-stage.json](implementation/sqlite-vec-evaluation/perf-breakdown-token-stage.json)。这些结果不得删掉或当成改善；小库稀疏token资格的步数优势不能推广为该生产夹具的延迟优势。
+
+因此本轮接续撤回tuple-IN改写及只针对该计划的断言，保留score fence和资格回归。真实同一20k×768临时库比较见 [token-query-comparison.json](implementation/sqlite-vec-evaluation/token-query-comparison.json)：全部6变体均20000候选、完整10行相同，3预热+5采样；标准新连接旧t-first **177.270 ms**、tuple-IN **204.824 ms**、q-first **183.626 ms**、paths-first/t-first **164.829 ms**，后者在复用连接反慢，未采用。64MiB缓存同样无收益，未引入运行时缓存调优。接续仅在临时库评估覆盖索引能否避免大正文行访问，并同时记录空间代价；是否实施由收益证据决定。最终生产gate尚未采集，不宣称预算达标。来源资格/候选数未改变，未取消每查询metadata对账。全部未暂存、未提交、未推送；无真实Provider/live vault写入。
+
+### DEV-20261005-015 — SQLite + sqlite-vec 性能优化：首轮阶段测量
+
+日期 / 实施者：2026-10-05 / Codex。承接DEV-014，作者批准的范围与每查询对账契约不变。
+
+验证与证据：全体 `tests/test_story_rag*.py`、ai_jobs_rag、retrieval_gate、context_connection_scope、http_context_router及4项索引备份/恢复/删除探针，带 `STORYIDE_REQUIRE_NATIVE=1 PYTHONPATH=tests -p vaultguard` → **213 passed**。审查后进一步补“目录entry.stat失败保护子树”“快照后循环链接”两个RED（各1 failed），单来源错误处理修复后 scan/incremental/parity/diagnostics **47 passed**，vaultguard clean。独立只读复核确认全部4个审查问题闭合。
+
+顺序运行breakdown（原夹具，3预热+30采样），保存中间证据 [perf-breakdown-scan-score-stage.json](implementation/sqlite-vec-evaluation/perf-breakdown-scan-score-stage.json)。5k×384 total中位数/p95 **65.062/67.067 ms**，scan **1.136 ms**、独立SQL **37.478 ms**；20k×768为 **216.200/245.628 ms**，scan **3.790 ms**、SQL **177.854 ms**。每样本一次scan、reconcile内二次scan=0、暖重嵌=0、snippet_read=10、最大逐样本对账误差0。虽然单次打分的调用预算已通过，SQL延迟没有明显下降，不能把“距离调用减半”写成“SQL耗时减半”。诊断含观察器开销，不替代生产p95门。
+
+未做 / 风险 / 阻塞：最终production gate尚未采集。接续Task2验证现有token倒排索引驱动的等价资格集合及执行计划；不放宽资格、不动schema/API/夹具/预算，不取消当次metadata reconcile。所有改动未暂存、未提交、未推送；无Provider网络、live vault写入。下一步：资格SQL的RED/GREEN、顺序重采及最终验收。
+
+### DEV-20261005-014 — SQLite + sqlite-vec 性能优化：扫描与算分接线
+
+日期 / 实施者：2026-10-05 / Codex。依据：作者批准按[性能跟进计划](superpowers/plans/2026-10-05-sqlite-vec-performance-followup.md)实施，不取消每查询 metadata 对账。
+
+改动范围与原因：dense 入口以 `scan_notes` 收集本次完整路径/stat，reconcile 复用同一 root 的快照；普通文件继承已实际解析目录的边界，链接/reparse point 继续解析目标，变动文件读取前再次校验。不缓存跨查询快照、不缩减 coverage 清单。native SQL 以 `LIMIT -1 OFFSET 0` 阻止 scored CTE 展开，保留完整资格集合与排序，每合格片段只算一次距离。诊断观察器改接两处 scan 别名，仍分别保留原阶段名称以便比较。
+
+验证命令 / 环境 / 结果：Windows 项目 venv Python 3.12.14、SQLite 3.53.1、sqlite-vec 0.1.9；所有 pytest 命令带 `PYTHONPATH=tests STORYIDE_REQUIRE_NATIVE=1 -p vaultguard`。优化前 incremental/dense_parity/repository/native **63 passed**。扫描 RED **4 failed /4 passed**（重复遍历/stat/resolve、缺少快照）；修复后 scan/incremental/dense_parity **36 passed**。SQL RED **3 failed /2 passed**（距离函数调用数为候选数两倍），修复后 sql_performance/repository/native **40 passed**。诊断+SQL+release_paths **29 passed /1 failed**，唯一失败 `test_dockerfile_only_copies_files_a_clean_checkout_has` 列出8个既有未纳管产品文件，与DEV-012的未提交状态一致；未通过暂存来改绿。以上 vaultguard 均 clean。
+
+未做 / 风险 / 阻塞：完整回归、独立代码审查与优化后六档生产 gate 待本阶段接续采集；此记录不宣称性能预算达标。旧版 SQLite、Linux/macOS 未实机验证。原生产报告保留为 `production-gate-before-followup.json`；无真实 Provider、无 live vault 写入。接线中遗漏 scan_notes import 曾使4项扫描测试失败，已补入并重跑通过。
+
+阶段审查与补充验证：初次合并的 scan/sql/incremental/parity/repository/native/jobs/api/diagnostics/bootstrap **126 passed**。独立审查指出子树 scandir 错误及循环链接 resolve 错误会中断整次查询；新增 RED 分别 **1 failed /9 passed**、**2 failed**。修复后局部失败记 `scan_failed`，保留该前缀未观察到的历史文档，不当成删除或候选；非法/循环/断链接逐项拒绝。追加“扫描后目录换成外部 junction”防泄露测试。更新后 scan/incremental/parity/jobs/api/diagnostics **66 passed**，vaultguard clean。
+
+退出条件逐项结论：聚焦 RED/GREEN 已确认；性能与综合回归未闭合。提交状态：保留已有 WIP，全部未暂存、未提交、未推送。下一步：顺序验证与采集，更新最终生产读数及验收结论。
+
+### DEV-20261005-013 — SQLite + sqlite-vec 性能诊断口径修复
+日期 / 实施者：2026-10-05 / Codex。依据 / 决策 ID：作者要求修复本轮评审指出的计时、归因、调用计数与链接问题；不授权取消每查询对账。
+
+改动范围与原因：修复两个诊断仪器，在同一次真实 dense 查询内记录独占阶段，SQL 包括 execute/fetchall，正文读取不含查询；同时观察 dense/service 两处 walk 与 repository 的两次 prepare_native。保留真实生产词元资格过滤，native 不可用或查询非暖时拒发结果，包装在正常/异常退出后恢复。overhead 改为导入无测量副作用，单独测两条 temp CREATE，不再把空 allowlist 查询当 DDL。新增诊断回归测试与净化报告 [perf-breakdown.json](implementation/sqlite-vec-evaluation/perf-breakdown.json)、[perf-overhead.json](implementation/sqlite-vec-evaluation/perf-overhead.json)；重写性能缺口文档，更正验收/交接归因和计划 SV09 的三个相对链接。
+
+验证命令 / 环境 / 结果 / 证据：项目 venv `.venv/Scripts/python.exe`（Python 3.12.14、SQLite 3.53.1、sqlite-vec 0.1.9，Windows x86_64）。
+
+- RED：`.venv/Scripts/python.exe -m pytest -q tests/test_sqlite_vec_perf_diagnostics.py` → **4 failed**，分别钉住缺少独占记账、遗漏 walk 包装、native 拒绝前已创建夹具、缺少异常恢复包装。修复后 4 passed，再补导入无副作用/空查询与 DDL 分开的真实临时夹具回归；5项全部包含在下述聚焦门中。
+- `PYTHONPATH=tests STORYIDE_REQUIRE_NATIVE=1 .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_sqlite_vec_perf_diagnostics.py tests/test_sqlite_vec_retrieval_gate.py tests/test_story_rag_native.py tests/test_story_rag_dense_parity.py tests/test_story_rag_incremental.py`（环境变量以 PowerShell 设置）→ **62 passed，0 skipped，19.16s，vaultguard clean**。
+- 编码门：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_release_paths.py::test_no_child_process_is_decoded_by_the_machine_locale tests/test_release_paths.py::test_no_instrument_reads_or_writes_text_in_the_machine_locale tests/test_release_paths.py::test_every_script_that_prints_chinese_pins_its_stdout` → **3 passed，vaultguard clean**；既有 Starlette/httpx 弃用警告保留，不更换依赖。
+- 顺序运行两条诊断命令，各带 `--out docs/implementation/sqlite-vec-evaluation/perf-*.json` → exit 0。breakdown两档各3预热+30采样；5k×384 dense中位数/p95 **341.948/818.233 ms**，walk **130.536+130.094 ms**、独立SQL **40.298 ms**；20k×768为 **1263.233/1331.080 ms**，walk **502.231+500.882 ms**、独立SQL **178.123 ms**。逐样本两次walk占比中位数 **76.7%/79.4%**，60样本对账最大误差按6位小数为0。所有样本 candidate_sql=1、prepare_native=2、snippet_read=10、重嵌=0、无深度对账；5k尾部波动保留，不删慢样本。
+- overhead：20k×768，3预热+5采样；全新连接 prepare_native中位数 **2.070 ms**，两条temp CREATE单独计时 **0.079 ms**，空allowlist整次查询 **94.975 ms**。三者不混用。
+- 临时静态核验：两份报告的8项源码digest与磁盘一致、净化无机器路径、夹具digest与原production gate逐档一致；全部60样本阶段和=总耗时。doc-anchor与diff终检见本记录的退出条件。
+
+对 DEV-20261005-012 的更正：保留其历史数字，撤回补记中“28.7/128.3是独立SQL”“没有重复加载”“35.2是DDL”“allowlist差值即join成本”及相应优化收益推算。旧breakdown关闭了builtin-local词元资格，snippets计时还包含query_dense；不同采集的中位数不能拼接。新独立SQL在20k档已超过150ms，不能继续称“SQL预算内”。现有证据未证明 C（取消每查询对账）是达标必要条件，也未证明组合中位数预测可满足p95预算。
+
+未做 / 风险 / 阻塞：未修改backend/frontend产品实现、未改fixture/预算/原production-gate.json、未取消当次metadata reconcile，未跑真实Provider或写live vault。未复跑完整六档生产gate、全量后端或浏览器门；本轮诊断含观察器开销，不能替代生产验收。join/距离/词元/窗口排序的独立收益与5k尾部波动原因仍未证明。
+
+退出条件逐项结论：诊断回归与受影响检索聚焦门通过；净化报告、源码/夹具一致性与逐样本对账核验通过。`.venv/Scripts/python.exe scripts/docs_anchor_check.py`、`git diff --check` 最终检查通过；锚点工具的“无从判断/上游不可核对”仍不视为已验证代码证据。诊断修复完成，**性能优化未实施，SV09绝对预算仍未通过**。
+
+提交或未提交状态：仅修改诊断、测试、证据与相应文档；保留同期WIP，未暂存、提交或推送。
+
+下一步：保留现行契约，先验证 A（完整manifest复用）与 D（安全等价的遍历优化），再实测 B；C 的外部编辑可见时限先由作者裁定。每项优化完成后按原生产gate验收，不承诺145ms或“现设计不可达”。
+
+### DEV-20261005-012 — SQLite + sqlite-vec SV09：生产路径 gate、全量回归与交接
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) SV09 与退出条件。
+
+改动范围与原因：`scripts/sqlite_vec_retrieval_gate.py` 扩展为可验收的 gate（每档记录 `dense_backend/phase/generation_id/space_id`、暖查询正文读取次数、暖重嵌片段数、cold 对账耗时、库/向量字节与 token/文档行数、相对基线的倍数；新增纯函数 `gate_verdict` 与真实产品路径 `run_correctness_probe`；`main` 支持 `--baseline` 且预算失败/无 native/身份缺失均非 0）；`tests/test_sqlite_vec_retrieval_gate.py` 扩到 16 项（纯函数预算/倍数/暖读取/身份/正确性拒绝 + 强制回退不算 native + 探针真跑）；新增净化报告 `docs/implementation/sqlite-vec-evaluation/production-gate.json` 与 [验收](implementation/sqlite-vec-acceptance.md)、[交接](implementation/sqlite-vec-handoff.md)；按真实结果勾选计划（两项未达成的保持未勾并附结论注释）。SV09 期间修了三个自己引入/暴露的缺陷（native 撞存坏 BLOB 裸抛 `sqlite3.Error` → 映射 `unavailable`；新增 CI job 缺 `fetch-depth: 0`；开发记录里 `*.test.tsx::用例名` 被锚点尺子当符号引用）。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* gate（项目 venv + `sqlite-vec==0.1.9`，1k/5k/20k × 384/768，3 预热 + 30 采样）：
+  `.venv/Scripts/python.exe scripts/sqlite_vec_retrieval_gate.py --mode gate --baseline docs/implementation/sqlite-vec-evaluation/product-baseline.json --out <temp>/gate.json` → **verdict `gate-failed`，exit 1，violations=2（均为 `p95_over_budget`）**。六档 `dense_backend` 均为 `sqlite-vec`、`warm_text_reads`=10、`warm_updated_chunks`=0、`phase=ready`。dense 中位数/p95：1k×384 76.0/77.7；5k×384 293.7/299.3（预算 50）；20k×384 1126.8/1147.2；1k×768 78.7/80.9；5k×768 304.2/309.1；20k×768 1152.6/1187.3（预算 150）。相对基线倍数：5.57× / 5.83× / 7.46× / 7.94×（均 ≥5×）。正确性探针 **5/5**（零重合不发入场券、最高分隐藏来源被前置过滤、149 片段长章不挤掉第二篇、同名文件不串项目、快照后正文变更不拿旧向量配新原文）。空间：20k×768 库 325.5 MB，其中向量 61.4 MB（18.9%），token 行 80.6 万、文档行 2000。
+* **未达标原因核查**（不是换数字）：同机内核仪器 `vec_distance_cosine` 5k×384=20.7 ms、20k×768=185.0 ms；生产 dense 臂还要做逐文件 stat 的 metadata 快路（20k 档 2000 个文件）、允许集 temp 资格表（2000 行）、`row_number()` 每篇取最佳片段与 10 篇片段读取。20k×384 与 20k×768 中位数只差 2%，说明瓶颈是每行 join/窗口聚合，不是 768 维距离。
+* 全量后端 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard` → **24 failed / 2963 passed / 12 skipped**（542.75s，vaultguard clean）。24 项分类：10 项 Windows 符号链接权限（环境）、4 项本机缺 `printf` 的 agent bash（环境）、9 项 B14 已登记旧失败（其他工作线）、1 项 `release_paths` Dockerfile COPY 守卫（新文件未入 git index）。**检索/索引相关 0 失败**；相比 SV05 读数（25/2922/16）pass +41、skip −4（native 用例改为真跑）。真 native 套件 `STORYIDE_REQUIRE_NATIVE=1 … tests/test_story_rag_native.py tests/test_story_rag_dense_parity.py` → **28 passed（0 skipped）**。
+* 前端 `npm --prefix frontend test` → **1195 passed / 1 failed**（唯一失败为既有 `src/design/token-guard.test.ts`）；`run typecheck`/`run build` exit 0（dist 摘要 251 文件重记）。浏览器 `STORYIDE_PYTHON=<venv>/Scripts/python.exe npm --prefix frontend run test:browser` → **138 passed / 1 failed**，失败为 `perf-budget.spec.ts` 的 1000 文件树 P95 计时门（单跑复验 **2 passed**、`budgetVerdict=judged`，属负载下计时抖动，非本范围回归）；`retrieval-index.spec.ts` 3 passed。
+* `.venv/Scripts/python.exe scripts/docs_anchor_check.py` → exit 0（2905 条：810 OK、419 无从判断、1676 上游不可核对，无从判断不算通过）；`git diff --check` exit 0；`docker compose config --quiet` exit 0。
+
+未做 / 风险 / 阻塞：**绝对 p95 预算未达标**（计划规定记录原因而不改夹具，已写入验收文档 §3.1 与计划注释）；平台只实跑 **Windows x86_64**（Linux x86_64 / macOS ARM64 未跑，macOS x86_64 / Linux ARM64 仅有 wheel）；未做 wheel 构建 + 新 venv 安装；语义质量未评测；浏览器未覆盖“取消/项目切换”（组件/Vitest 覆盖）；token 表 80.6 万行属待观察维护成本；SV05/SV06 的全量读数与 B14 旧失败集保持公开。
+
+退出条件逐项结论：SV00–SV08 均满足并已勾选；**SV09 的“真实产品路径满足新目标”未满足**（两项绝对预算未达），故对应 checkbox 未勾、也不宣称验收通过；其余 SV09 交付物（仪器扩展、预算拟定与实测、空间采集、全量回归、安装矩阵与 docker 核对、handoff）均完成。
+
+提交或未提交状态：新增与修改文件均未暂存、未提交；`frontend/dist` 为构建产物；项目 venv 环境变更（装入 `sqlite-vec==0.1.9`）已记录。
+
+下一步：需作者裁定——① 接受“相对加速达标、绝对 p95 未达”并把预算改为可达值；② 或另立范围做下推过滤/降低每查询 metadata 成本/评估 vec0-ANN；③ 提交时按仓库约定分批暂存。
+
+补充（同日，按作者要求写“未达标原因”）：新增可交接文档 [sqlite-vec-perf-gap.md](implementation/sqlite-vec-perf-gap.md) 与两个**只读**诊断仪器 `scripts/sqlite_vec_perf_breakdown.py`、`scripts/sqlite_vec_perf_overhead.py`（不改产品代码）。分阶段实测（项目 venv + native）：20k×768 的 `_dense_search` 中位数 **1562.2 ms** = 两次全树 walk（646.4 + 约 646）+ reconcile 其余约 59 + native 候选 SQL **128.3**（allowlist 只给 1 条路径时 41.9）+ 命中片段读取约 11；5k×384 的 **390.7 ms** 里两次 walk 约占 330（85%）。已排除：扩展加载（1.5 ms/新连接）、temp 表 DDL（35.2 ms）、向量维数（20k×384 与 20k×768 只差 2%）、`document_paths`/`read_status`（共 6 ms）。候选优化 A~E（含预期收益、风险、要动的符号与必须保持绿的测试）与“不要改夹具换绿”的约束、跟进完成判据均在文档里；`scripts/docs_anchor_check.py` exit 0、`scripts/` 的编码/子进程守卫复验 4 passed、`git diff --check` exit 0。
+
+### DEV-20261005-011 — SQLite + sqlite-vec SV08：备份/恢复/删除隔离与 native 安装面
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) SV08 与退出条件。
+
+改动范围与原因：新增 `tests/test_story_rag_installation.py`（基础安装可用 + extra 钉版 + native gate 把 skip 当失败 + extension loading 平台事实）；`tests/test_backup_restore_gates.py` 追加 3 项（跨项目索引行范围、恢复后索引不得 ready、恢复库里的坏 BLOB 不得被当作就绪数据答出）；`tests/test_project_deletion_gates.py` 追加 1 项（删除项目带走四张索引表的本项目行）；`.github/workflows/quality.yml` 新增 `retrieval-native` job（装 `sqlite-vec==0.1.9` 并以 `STORYIDE_REQUIRE_NATIVE=1` 跑 native/parity/installation）。**生产代码无需新增清理 SQL**：`_scope_snapshot`（备份范围）与 `StoryStateStore._project_scoped_tables`（删除发现）都按 `project_id` 列通用处理，四张新表天然被覆盖（已验证）。另修一个由备份用例发现的真实缺陷：`_reconcile` 的深度对账曾绕过“内容哈希一致就不重嵌”，导致第一次深对账会把**未改文件**重新嵌入（也把恢复后的坏 BLOB“修好”，看不出查询侧该拒绝）。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* **行为 RED（事后变异探针，已立即恢复）**：把 `_scope_snapshot` 对索引表的项目范围清理注掉 → `pytest -q tests/test_backup_restore_gates.py::test_a_project_backup_carries_only_this_projects_index_rows` → **1 failed**；恢复后同文件 **30 passed**。
+* GREEN：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_rag_installation.py tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py tests/test_backend_bootstrap.py tests/test_release_paths.py` → **87 passed / 5 failed**；5 项均为已登记读数：4 项 Windows 符号链接权限（非产品缺陷）+ 1 项 `test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has`（新文件未入 git index）。
+* 真 native 环境（隔离 venv + `sqlite-vec==0.1.9`）`STORYIDE_REQUIRE_NATIVE=1 … -m pytest -q tests/test_story_rag_installation.py` → **4 passed**（严格/宽松两扇门都走真分支）；同环境 `tests/test_story_rag_dense_parity.py tests/test_story_rag_native.py` 先前已 **28 passed / 0 skipped**。
+* `docker compose config --quiet` → **exit 0**（本机 Docker 可用；与 B14 当时 macOS 缺 docker 的记录不同，已修正）。
+* 关键行为实测：项目备份只带本项目四张索引表的行（restore 后只剩 `alpha`）；换一棵树的索引 `phase ∈ {dirty, missing}` 而非 ready；恢复库里被篡改的 3 字节 BLOB 不参与排序（查询返回空 + `status=unavailable`）；删除项目后四张表本项目行数为 0；深层对账不重嵌未改文件（`updated_chunks=0`）。
+
+未做 / 风险 / 阻塞：**未做真正 wheel 构建 + 新 venv 安装**（基础安装面用当前 venv + `pyproject` 声明 + 子进程严格门覆盖，wheel/新 venv 矩阵留给 CI job；本机未跑）；平台矩阵只实跑 **Windows x86_64**（隔离 venv 真 native 加载）；**Linux x86_64 / macOS ARM64 未实跑**（CI job 已声明，本机不可达）；macOS x86_64 / Linux ARM64 仅有 wheel、未验收；未运行真实 Provider。计划 checkbox SV08 已按证据勾选（平台/ wheel 两项按“环境缺失明确记名”处理，不记为通过）。
+
+退出条件逐项结论：无 native 可恢复/创作 ✓；索引也严格项目隔离（备份/删除两路）✓；删除不会被迟到任务复活（SV06 的 `test_a_deleted_project_cannot_be_revived_by_a_late_job`）✓；native 平台证明与基础 fallback 证明分开（CI 两支 + 本地两套环境）✓——但 Linux/macOS 仅声明未实跑，不声称已验收。**SV08 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV09 —— 生产路径性能、全量回归与交接。
+
+### DEV-20261005-010 — SQLite + sqlite-vec SV07：设置页检索组里的索引状态、刷新与核对
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) SV07 与退出条件。
+
+改动范围与原因：`frontend/src/services/retrieval.ts` 新增 `fetchIndexStatus`/`requestIndexRefresh`/`fetchIndexJob`/`runIndexJob`/`cancelIndexJob`（沿用同一 `withProject`/`send` 边界，严格拒绝缺 `project_id`/`job_id` 身份或不认识 phase/backend/job-status 的响应）；`frontend/src/features/settings/SettingsPage.tsx` 在现有「检索」组里新增 `IndexPanel`（加速/基础模式 + 原因、状态、就绪/待刷新/片段/覆盖率，刷新索引 / 完整重建 / 取消刷新 / 核对；异步结果用 ref 绑定当前项目）；新增 `frontend/src/services/retrieval-index.test.ts`、`frontend/browser-tests/retrieval-index.spec.ts`，`frontend/src/features/settings/SettingsPage.test.tsx` 同步 mock 与用例。未新增左栏入口，未改向量/重排设置，页面不显示 SQL、扩展路径或向量内容。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* **行为 RED（事后变异探针，已立即恢复）**：（a）把 IndexPanel 的 effect 改成打开即自动刷新 → `frontend/src/features/settings/SettingsPage.test.tsx` 里“打开检索组只读、点击才刷新”那条用例 **failed**；（b）去掉 `indexStatusOf` 的项目身份校验 → `frontend/src/services/retrieval-index.test.ts` 里“拒绝别的项目的状态”那条用例 **failed**。恢复后 `grep -c MUTATION-PROBE` 两个文件均为 0。
+* GREEN：`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx src/services/retrieval-index.test.ts` → **21 passed**；全量 `npm --prefix frontend test` → **1194 passed / 1 failed**，唯一失败是 B14 已登记的 `src/design/token-guard.test.ts`（offender 仅 `EntityTimelineSection.tsx: text-amber`、`RelationTypeManager.tsx: divide-y`，与本改动无关）；`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0（`dist/.src-digest.json` 251 个文件重记）。
+* **真浏览器（临时 vault、真构建产物）** `STORYIDE_PYTHON="<REPO>/.venv/Scripts/python.exe" npm --prefix frontend run test:browser -- retrieval-index.spec.ts` → **3 passed**（打开只读且不写 `/rag/index/*`、点刷新后入队+执行+状态变「已就绪 1 篇 1 段」、abort 掉 run 请求后显示 network + 可点「核对」并读回任务）。环境差异：本机 venv 是 Windows 布局，browser gate 默认的 `$PWD/.venv/bin/python` 不存在，需用 `STORYIDE_PYTHON` 指到 `.venv/Scripts/python.exe`（已记录，不是计划缺陷）。
+* 覆盖的合同：打开只 GET 状态且不 POST/不调模型；基础模式带原因（本机无 native extra，浏览器 spec 显式 `STORYIDE_RAG_BACKEND=python`）；作者点击才 enqueue+run；同一次点击用稳定 request_id，重试不新发；回执丢失留可核对状态而非「索引就绪」；切项目后迟到的旧响应不覆盖新项目；缺 project/job 身份或不认识的取值一律 `failed`。
+
+未做 / 风险 / 阻塞：浏览器 spec 未覆盖「取消」（本机没有可控的慢 embedding 桩，取消按钮的行为由服务层 `test_a_canceled_job_is_not_executed` 与组件测试覆盖，UI 取消路径未在真浏览器上跑）；「项目切换」在组件层有专项测试、真浏览器未跑；项目环境仍未装 native extra。计划 checkbox SV07 已按证据勾选。
+
+退出条件逐项结论：刷新是作者动作 ✓；页面读取不调用模型 ✓；任何异步绑定项目/job（ref + 身份校验）✓；unknown 能核对且不当作失败重试 ✓。**SV07 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交；`frontend/dist` 是构建产物（未提交）。
+
+下一步：SV08 —— 备份、恢复、项目删除与 native 安装矩阵。
+
+### DEV-20261005-009 — SQLite + sqlite-vec SV06：显式整库刷新 job、只读状态与幂等入队
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.5 与 SV06 退出条件。
+
+改动范围与原因：新增 `backend/story_rag_index_jobs.py`（4 KiB 无正文 job 输入、同一项目单活动刷新、`request_id` 幂等预检、分批 staging + 每批 heartbeat、失败分档、**发布与 finish 同一 `store.transaction(immediate=True)`**）；`backend/story_jobs.py` 抽出 `job_payload_hash`（让“同 request_id 不同输入”的比较与入队用的是同一个公式，不再复制）；`backend/story_job_worker.py` 在 claim 后、ModelRequest/`provider.generate` 前按 task 分发 `story.rag_index.refresh`，并更新 worker 职责说明；`backend/story_rag_index_service.py` 拆出 `_reconcile(deep/publish/budget_enabled)` 并实现 `refresh_batch`（每批≤inline 预算、首批深对账、heartbeat 在前）；`backend/story_rag_index_repository.py` 新增 `document_state_counts`；`backend/story_rag.py` 的 `_embedding_values`/`embedding_spec` 支持 `create=False`（只读状态路径不建设置表）；`backend/http/routers/context.py` 新增两个 route（状态 GET 真只读，刷新 POST 显式 `route_class_override` 接同一预算 owner，4 KiB/64 KiB）；新建 `tests/test_story_rag_index_jobs.py`、`tests/test_story_rag_index_api.py`；`tests/test_http_context_router.py` 路由清单同步。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* **行为 RED（事后变异探针，已立即恢复）**：把“发布+finish 同事务”临时改成各自事务 → `pytest -q tests/test_story_rag_index_jobs.py::test_a_lost_lease_rolls_back_the_publication` → **1 failed**（active 指针被换成了新 generation）；恢复后 `grep -c MUTATION-PROBE` = 0。（第一次写的探针没打在真路径上——in-place 更新不调 `publish_generation`——所以把用例改成“先改模型让这次真的走新 generation”，探针重新打了才有意义。）
+* GREEN（计划指定命令）`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -s -p vaultguard tests/test_story_rag_index_jobs.py tests/test_story_rag_index_api.py tests/test_job_late_result.py` → **32 passed**，vaultguard `clean`。
+* 邻居回归 `tests/test_ai_jobs_rag.py tests/test_agent_admission.py tests/test_story_context_connection_scope.py tests/test_http_context_router.py tests/test_http_story_workflows_router.py` + 上述三份 → **90 passed**。jobs 单项已到 **14 passed**、API **7 passed**。
+* 覆盖的合同：状态 GET 不建索引表/不建设置表/不建任务且零 Provider（实测三张表缺失、job 列表为空、响应无机器路径与原文）；未知项目 400；同 request_id 同输入 replay 复用同一 job（无重复 embedding）、同 request_id 换 mode → **409**、项目的第二个 request_id 拿到同一个活动任务（列表里只有 1 个任务）；>4 KiB → **413**、非法 mode → 400；经 `/api/story/jobs/{id}/run` 执行后状态 `ready`、`chunk_count=1`、`index_revision=1`；provider 不可用 → job `failed`+`rag_index_provider_unavailable`，旧 active 指针不动、changed 文档在已发布那一代里仍是旧哈希（不冒充就绪）；invalid-output → `rag_index_invalid_output`；结果未知 → job **`outcome_unknown`** + `rag_index_outcome_unknown` 且再跑不会重试；取消的 job 不执行；已删除项目：迟到任务直接 `rag_index_stale` 且**连索引头都不建**；租约失效（finish 失败）→ 指针切换回滚；入队后换模型 → `rag_index_stale` 拒绝发布。
+
+未做 / 风险 / 阻塞：前端设置页/按钮/浏览器覆盖属 SV07；“文件读取失败 → coverage”的完整状态面（SV05 已在服务层上报）尚未接进状态 API 的 `coverage` 语义（现在取“ready/清单数”）；Docker 未改；项目环境仍未装 native extra。计划 checkbox SV06 已按证据勾选。
+
+退出条件逐项结论：无第二调度器/模型循环（走 `StoryJobWorker` 与既有 `/story/jobs/*`）✓；取消与过期 lease 不可发布 ✓；任务成功与 active 指针同事务（并已用变异探针验证）✓；状态读取无模型副作用 ✓。**SV06 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV07 —— 现有检索设置中的状态、刷新与核对。
+
+### DEV-20261005-008 — SQLite + sqlite-vec SV05：按文件增量刷新与暖查询去全库正文读取
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.4 与 SV05 退出条件。
+
+改动范围与原因：新增 `backend/story_rag_index_service.py`（`RagIndexService`：只按路径 + `stat` 与已存文档 stamp 对账，只读变化文件；inline 预算 8 文件/64 片段/80000 字符与每批 ≤16 的 embedding；首次/`full`/300 秒一次的深度对账；`invalidate_paths`/`invalidate_prefix`；`refresh_batch` 已声明但留给 SV06）；`backend/story_rag_index_repository.py` 新增 `document_stamps`/`vector_count`/`ready_document_count`/`mark_dirty`/`mark_dirty_prefix`；`backend/story_rag.py` 的 `ensure_rag_index` 改为委托 service（支持 `allowed_paths`/`full`）并新增 `rag_index_service(store)` 工厂，`_dense_search` 先把**授权来源集合**交给建库（远端 embedding 输入范围也受此限）并上报 `phase`/`coverage`/`refresh_required`/`deep_reconciled`；`backend/document_service.py` 在成功保存/垃圾箱/恢复后的派生缓存钩子里尽力标 dirty（失败不回滚作者保存）；新建 `tests/test_story_rag_incremental.py`，`tests/test_story_rag_dense_parity.py` 与 SV00 仪器改为用 `full=True` 预建齐夹具。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* **行为 RED（事后变异探针，已立即恢复）**：临时（a）取消“未改文件直接跳过”、（b）关掉 inline 预算、（c）让空文件也产生一个空 chunk——`pytest -q tests/test_story_rag_incremental.py::test_a_warm_dense_query_does_not_read_unchanged_notes "::test_the_inline_budget_reports_refresh_required_instead_of_truncating" "::test_an_empty_file_is_ready_without_asking_the_provider"` → **3 failed**；恢复后 `grep -c MUTATION-PROBE backend/story_rag_index_service.py` = 0。
+* GREEN：`tests/test_story_rag_incremental.py` → **12 passed**；聚焦集合（incremental + parity + invalidation + connection_scope + job_late_result + repository + migration + ai_jobs_rag）→ **93 passed / 2 skipped**。
+* **全量后端** `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard` → **25 failed / 2922 passed / 16 skipped**（485s）。失败集按性质分开：(a) **10 项 Windows 符号链接权限**（`test_attachment_service`×2、`test_document_workspace`×2、`test_k01_context_baseline`×1、`test_project_backup_service`×1、`test_project_deletion_gates`×4）；(b) **9 项 B14 已登记的旧失败**（agent store shape、tool scope、story records router、story_knowledge×3、story_navigation×2、rule_sync_projection）；(c) 1 项 `test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has`（新文件未入 git index，同 B14 记录）；(d) **4 项本机环境缺失**：`test_agent_bash_safety`×2 与 `test_agent_rebuild`×2，失败原因是 `allowlisted executable is not available: printf`（这两个文件不引用任何 `story_rag`/`rag_index`/`retrieval` 符，与本计划无关）；(e) 1 项本计划仪器用例 `test_baseline_reports_the_shape_and_the_real_entrypoints_it_drove`，因为 inline 预算把夹具截在 60/100 片段——**已修**（仪器用 `full=True` 预建齐），单项复跑 **10 passed**。
+* 关键行为实测：暖 dense 查询只读返回结果的正文（6 篇夹具、`limit=2` → 读 2 篇）；只改一篇时 embed spy 只收到那一篇的片段且 `updated_chunks == 1`；同字节数改稿靠 ctime 识别；stamp 被抹平时暖查询**拒答**、`full=True` 后重嵌；空文件为无 chunk 的 ready 且不入 Provider；12 篇一次到齐时 inline 只建 8 篇并报 `refresh_required`/`dirty`，`full=True` 后才 `ready`；读取失败记 `errors:[{path,reason:read_failed}]` 且 `phase=dirty`（错误不带机器路径）；不存在的根报 `phase=empty`、`generation_id=None`；embedding 批次 ≤16；外部改名/删除由同一次 reconcile 收拾；作者保存后只标 dirty 且 Provider 调用次数为 **0**。
+
+未做 / 风险 / 阻塞：`refresh_batch`（job/lease/heartbeat）留给 SV06；状态/刷新 HTTP 与设置页属 SV06/SV07；“不 SELECT 所有 vector 数据”目前由仓储的候选 SQL 形状（temp 资格表 + 显式列 + space/state/hash 前置）+ 源码守卫保证，端到端的暖查询成本留 SV09 实测；项目环境仍未装 native extra。计划 checkbox SV05 已按证据勾选。
+
+退出条件逐项结论：暖查询未读取全部正文/向量（只读返回片段的正文；候选 SQL 前置过滤）✓；常见外部改动立即识别（同大小靠 ctime，抹平 stamp 靠深度对账）✓；失效与保存不调用远端（保存 spy = 0；外部改动由 reconcile 兜底）✓；更新期间没有旧 snippet/新原文拼接（查询侧哈希复核）✓。**SV05 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV06 —— 显式整库刷新、预算与原子任务发布。
+
+### DEV-20261005-007 — SQLite + sqlite-vec SV04：密集查询切到新普通表并保留来源/词元/片段合同
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.4 与 SV04 退出条件。
+
+改动范围与原因：`backend/story_rag_index_contracts.py` 新增 `notes_root_key`（规范化 notes root 的 sha256，不带机器路径）；`backend/story_rag_index_repository.py` 新增 native 候选 SQL（`DENSE_CANDIDATE_NATIVE_SQL`，窗口函数每篇取最佳 chunk，无 `SELECT *`）、`document_hashes`/`document_paths`/`dense_backend`/`_policy_for`，并让 `query_dense` 在 `prepare_native` 报 ready 时走 native、否则走原有界 Python 扫描；`backend/story_rag.py` 的 `ensure_rag_index` 改为把普通表 generation 作为唯一索引（按文件 content_hash 增量重嵌、空文件不送 Provider、删除文件 `remove_document`、发布前重算 manifest）——**这是计划外但必需的接线：SV04 的查询必须先有 generation 可读**；`_dense_search` 改为“先算允许路径（排除先行）/共同词元 → 仓储候选 → 当前正文哈希复核 → 获胜 chunk 起点的 snippet”，trace 增 `backend`/`backend_reason`/`generation_id`/`space_id`/`dimensions`。新建 `tests/test_story_rag_dense_parity.py`；`tests/test_story_rag_invalidation.py`、`tests/test_story_context_connection_scope.py`、`tests/test_job_late_result.py` 的观察点从 `story_rag_chunks` 改为新普通表（语义不变）；`tests/test_story_rag_index_repository.py`/`test_story_rag_index_migration.py` 改为直接写旧格式 fixture（不再用新代码造 legacy）。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* **行为 RED（事后变异探针，已立即恢复）**：临时禁用两处新护栏——查询侧 `content_hash` 复核、本地共同词元资格——`.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_dense_parity.py::test_a_hit_whose_file_changed_after_staging_is_not_returned "::test_dense_keeps_local_zero_overlap_rule"` → **3 failed**；恢复后 `grep -c MUTATION-PROBE backend/story_rag.py` = 0。说明这两条新行为确实被用例钉住，而不是实现后才补的假红。
+* GREEN 聚焦（parity + invalidation + ai_jobs_rag + connection_scope + job_late_result + repository + migration）→ **93 passed / 2 skipped**（skip 为缺 extra 的 native 专用用例）。
+* 更宽回归 `tests/test_http_context_router.py tests/test_agent_admission.py tests/test_backup_restore_gates.py tests/test_agent_core_boundaries.py` + 上述检索套件 → **202 passed / 4 skipped**。
+* **真 native 平价**：`STORYIDE_REQUIRE_NATIVE=1 /tmp/…/native-env/Scripts/python.exe -m pytest -q tests/test_story_rag_dense_parity.py tests/test_story_rag_native.py` → **28 passed，0 skipped**；`auto` 的 trace `backend` 实测为 `sqlite-vec`，与 policy=python 的 top-k 路径集合相同、分数差 ≤1e-5、非近似并列不换序。
+* 覆盖的合同：两个项目同名文件不串（snippet 各自项目原文）；被排除来源即使得分最高也在**排序前**被剔除且计入 `excluded.project_text_chunks`（1 条、不含名字）；1101 篇的允许集合超过数据库参数限额仍正常（temp 资格表）；本地零词元重合仍不回答；远端 stub 语义命中在无字面重合下仍回答；149 chunk 的长文档不挤掉第二篇；获胜 chunk 的 `chunk_index`/`chunk_start` 与 `content[snippet_start:snippet_end] == snippet` 一致；快照后正文变更时宁可不答。
+
+未做 / 风险 / 阻塞：本任务仍是**全量 reconcile 冷路径**（`_note_chunks` 读全部正文），暖查询的去全库读取、dirty 标记、inline 预算（8 文件/64 chunk/80000 字符、每批 ≤16 chunk）与 300 秒深度对账属 SV05；显式刷新 job 与状态/刷新 HTTP 属 SV06；设置页属 SV07；native 打分路径只在隔离环境实跑。计划 checkbox SV04 已按证据勾选。
+
+退出条件逐项结论：native 不改变本地无信号规则、远端语义规则、项目范围或来源位置 ✓；新查询不再拉全项目 JSON/BLOB 到 Python（候选列 + 有界迭代）✓；snippet 用获胜 chunk 起点且经当前正文哈希复核 ✓。**SV04 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV05 —— 按文件刷新，暖查询去除全库正文读取。
+
+### DEV-20261005-006 — SQLite + sqlite-vec SV03：可选 native adapter 与可证明 Python 回退
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.2 `prepare_native` 与 SV03 退出条件。
+
+改动范围与原因：新增 `backend/story_rag_native.py`（`backend_policy` / `native_status` / `prepare_native`：惰性 `importlib` 导入可选包、已注册函数先检查、加载前启用/`finally` 关闭、失败原因分档）、`tests/test_story_rag_native.py`；`pyproject.toml` 加可选 extra `retrieval-native = ["sqlite-vec==0.1.9"]`（注释说明基础安装不变、版本钉死、守卫位置）；`README.md` 加“可选本地加速”安装说明；`scripts/sqlite_vec_retrieval_gate.py` 的 `native_availability()` 改为委托 adapter（单一 owner）。未改 `StoryStateStore` 普通连接默认行为、未全局替换 `sqlite3`、未接受客户端 extension path、未加 numpy、未改 Docker。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* 先写 22 项用例 + 声明接口骨架 → `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_native.py` → **9 failed / 2 passed / 2 skipped**（行为 RED；两条 skip 是缺 extra 的真 native 专用用例，不是通过）；实现后同命令 → **20 passed / 2 skipped**。
+* 仪器与守卫一起跑 `… tests/test_story_rag_native.py tests/test_sqlite_vec_retrieval_gate.py tests/test_release_paths.py` → **40 passed / 2 skipped / 1 failed**；唯一失败仍是未暂存新文件导致的 `test_dockerfile_only_copies_files_a_clean_checkout_has`（与 SV02 同一读数，不是产品缺陷）。
+* **真 native 在隔离 optional-extra 环境实跑**：`uv venv` + `sqlite-vec==0.1.9` + `numpy==2.5.3` + `uv pip install -e '.[dev]'`，然后 `STORYIDE_REQUIRE_NATIVE=1 /tmp/…/native-env/Scripts/python.exe -m pytest -q tests/test_story_rag_native.py tests/test_story_rag_index_repository.py tests/test_story_rag_index_migration.py tests/test_story_rag_vector_contracts.py` → **80 passed，0 skipped**（真 native 用例确实执行）；`vec_version()` = `v0.1.9`；同一固定 float32 查询 native 距离与 Python 余弦合同差 < 1e-5；零向量→`NULL`（不是有限分数）。开关本身有用例钉住：`STORYIDE_REQUIRE_NATIVE=1` 时缺包从 skip 变**失败**。
+* 依赖/边界守卫 `tests/test_agent_core_boundaries.py` → **18 passed**（可选包用惰性 `importlib`，没有进模块导入期，共享的第三方依赖守卫不报未声明依赖）。回退 trace 实测名：`policy-python` / `import-ModuleNotFoundError` / `load-OperationalError` / `extension-loading-disabled` / `load-not-registered`；只有连接真的注册了 `vec_version()` 才返回 `backend="sqlite-vec"`。
+
+未做 / 风险 / 阻塞：项目 venv 本机仍未装 native extra（可选依赖，回退已证；真 native 只在隔离环境登记，不能把隔离环境的加载能力当作产品环境可用）；`query_dense(backend="sqlite-vec")` 仍明确 `NotImplementedError`，生产检索切到 native 打分属于 SV04；Docker 本轮未改为强制 native 镜像。计划 checkbox SV03 已按证据勾选。
+
+退出条件逐项结论：功能准备按**连接**而非“安装全局猜测” ✓；回退没有假 native label（原因分档 + 注册检查）✓；普通数据读取不依赖扩展（SV02 的 PRAGMA/SELECT/backup 用例）✓。**SV03 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV04 —— 切换密集查询，保留项目、词元与来源定位合同。
+
+### DEV-20261005-005 — SQLite + sqlite-vec SV02：普通表 schema、仓储与 legacy 迁移
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.2/§3.3 与 SV02 退出条件。
+
+改动范围与原因：新增 `backend/story_rag_index_schema.py`（四张普通表 DDL + 索引 + legacy `story_rag_chunks` DDL owner）、`backend/story_rag_index_repository.py`（staging CAS、generation 发布/清理、候选查询、legacy 读取）、`tests/test_story_rag_index_repository.py`、`tests/test_story_rag_index_migration.py`；`backend/story_rag.py` 的 `_ensure_rag_index_table` 改为委托 schema owner，另加 `rag_index_repository(store)` 委托接缝；`backend/story_backup.py` 将四张新表登记进 `BACKUP_EXCLUSIONS`（各带派生理由）。未改 `_dense_search`/`ensure_rag_index` 的现有检索行为，未改前端或依赖。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* 先写 26 项用例 + 只声明接口的骨架 → `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_index_repository.py tests/test_story_rag_index_migration.py` → **24 failed**（行为 RED：NotImplementedError，不是 import/collection）；实现后同命令 → **26 passed**（含两条源码纪律守卫：无 `VACUUM`、每条项目删除都带 `project_id`；不写 `PRAGMA user_version`）。
+* 受影响回归（SV02 新增 + connection_scope + embedding/零重合 + 合同 + 仪器 + 备份恢复门 + release paths）→ **163 passed / 1 failed**。唯一失败 `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 点名 3 个新 backend 模块“在 git 里没有”——这是**未暂存新文件**的必然读数（同 B14 记录的同类守卫），不是产品缺陷；SV09 提交后复验。计划约束要求不暂存其他 WIP，故本轮不通过 `git add` 换绿。
+* 备份/生命周期门 `PYTHONPATH=tests … -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_story_navigation.py` → **6 failed / 54 passed**，vaultguard `clean`。6 项失败：4 项 Windows 符号链接权限（SV00 已登记的环境阻塞）+ 2 项 `test_story_navigation.py` 的备份清单守卫——逐项核对后，未登记名单只含其他工作线的 10 张表（`project_relation_types`、`story_entity_profiles`、`story_faction/object/organization/place/term/world_profiles`、`story_world_rule_owners/profiles`），**四张 `story_rag_index_*` 已不在名单内**。
+
+关键判定：四张表都是带 `project_id` 的普通表，无 vec0/UDF/trigger；未加载扩展的连接可 `PRAGMA table_info`/`SELECT`/`backup`（用例实测）。`heads.schema_version=1`，不碰 database 级 `user_version` 与故事权威 `SCHEMA_VERSION`。`head.revision` 只在发布时 +1，staging 的 `replace_document`/`remove_document` 用它做 CAS（陈旧批次不留半行）；`begin_generation` 拒绝第二个 builder 但对同一 generation 幂等，配置/根变化时记新身份并使旧 space 无法命中。`publish_generation` 同时校验 revision/building_generation/config/manifest（由 `staged_manifest_hash` 重算比对）、文档 state 只允许 ready/deleted、vectors 的 `content_hash` 与文档一致，通过后同一事务内清理**本项目** legacy 行、删除本项目其他 generation、才切 active 指针。`query_dense` 先用 temp 资格表（request token 隔离，`finally` 清理）做前置过滤（项目/generation/space/state/content_hash/允许路径/共同词元），只 SELECT 打分需要的列（无 `SELECT *`、不取整表 `text`），Python 解码每文档最佳 chunk；`query_tokens=None`（远端语义）不加字面重合条件，本地向量保留该条件；未发布的 generation 查询直接 `RagIndexConflict`。仓储自己开事务，但被外层 `store.transaction` 包住时不 commit、不另开连接（用例用“外层抛错→全部回滚”与“正常写入仍持久化”双向钉住）。legacy 迁移由模型回调重建：`legacy_chunks()` 只读 `path/chunk_index/content_hash/text`，**不读也不信任 `embedding_json`**；测试实测回调收到全部 legacy 原文且落库向量等于回调输出。
+
+未做 / 风险 / 阻塞：native 打分不在本任务（`backend="sqlite-vec"` 现在明确 `NotImplementedError`，SV03/SV04 接管）；刷新服务、job 与 HTTP 接线属 SV05/SV06，现在还没有任何生产调用方建这四张表；`query_dense` 的 temp 表创建与 SV04 的允许集规模上限尚需在真实路径上验证；全量 Python 套件未在本任务复跑。计划 checkbox SV02 已按证据勾选。
+
+退出条件逐项结论：普通库无扩展可维护 ✓；没有长期双存 JSON（发布即清本项目 legacy，迁移经模型回调）✓；未发布数据不参与检索 ✓；旧项目与作者权威数据未变（作者行 digest 与 Markdown 字节前后一致）✓。**SV02 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV03 —— 可选 native adapter 与可证明的 Python 回退。
+
+### DEV-20261005-004 — SQLite + sqlite-vec SV01：向量编码与完整向量空间身份
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：[SV00–SV09 计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) §3.2 及 SV01 退出条件。
+
+改动范围与原因：新增 `backend/story_rag_index_contracts.py`（`EmbeddingSpec` / `SourceStamp` / `DenseHit`、`normalize_endpoint`、`encode_vector` / `decode_vector`、`config_id` / `vector_space_id`，指纹复用 `backend/story_canonical.py#canonical_hash`，不另写序列化参数）；`backend/story_rag.py` 新增只读 `embedding_spec(store)`，从既有 `_embedding_values` / `_embedding_endpoint` owner 读取配置并导入合同（`PREPROCESSING_VERSION` / `EmbeddingSpec`）；新增 `tests/test_story_rag_vector_contracts.py`。**未改**既有检索行为、表结构、HTTP 或前端。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* 先写 41 项合同用例 + 只声明接口的骨架 → `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_vector_contracts.py` → **39 failed / 2 passed**（行为 RED，不是 collection/import 错误；通过的 2 项是 frozen dataclass 自身语义）。
+* 实现后同命令 → **41 passed**，exit 0。
+* 受影响回归 `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_vector_contracts.py tests/test_ai_jobs_rag.py tests/test_story_rag_invalidation.py tests/test_story_context_connection_scope.py` → **81 passed**（含现有 embedding 与本地零重合用例）。
+
+关键判定：float32 `<f` 往返；bool / NaN / Inf / float32 溢出 / 全零 / 长度不符 / 维度非正整数（含 bool）全部 `ValueError`；`decode_vector` 要求恰好 `4*dimensions` 字节；`config_id` 绑 provider、规范化实际 endpoint（scheme/netloc 小写、去尾斜杠、拒 credentials）、model、请求维度、预处理版本、切片 size+overlap，**不含 key/timeout**（设置 owner 换 key/timeout 后 `config_id` 不变，浏览器实测同一身份）；`vector_space_id` 额外绑 `actual_dimensions` 与 `float32-le-v1`，`requested_dimensions=None` 时 768 与 384 身份不同（不回落 384）；`SourceStamp`/`DenseHit` 为 frozen value object，且 spec 无密文/超时字段。
+
+未做 / 风险 / 阻塞：本任务不落库、不建表、不改查询路径；`requested_dimensions` 暂为 `None`（现有 embedding 设置表无请求维度列），「首次有效批次确定实际维度之后固定验证」在 SV02/SV05 落地；native 与 Python 的距离一致性属于 SV03。计划 checkbox SV00–SV01 已按证据勾选。
+
+退出条件逐项结论：无效向量不能进入仓储；同 provider 换模型/维度/预处理/切片可区分；编码不依赖 native/numpy；无 key 落库。**SV01 完成。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV02 —— 普通表 schema、仓储与旧 JSON 索引迁移。
+
+### DEV-20261005-003 — SQLite + sqlite-vec SV00：冻结改造前基线与测量仪器
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：作者要求按 [SQLite + sqlite-vec 检索优化实施计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) 开启目标模式顺序实施 SV00–SV09；SV00 退出条件见该计划 §4。计划文本写的编制基线 `e7ac8e8` 已是历史，实际开工 HEAD 为 `4dfbec5`。
+
+改动范围与原因：新增 `scripts/sqlite_vec_retrieval_gate.py`、`tests/test_sqlite_vec_retrieval_gate.py`、`docs/implementation/sqlite-vec-baseline.md`、`docs/implementation/sqlite-vec-evaluation/product-baseline.json`；只更新本文。未改任何生产文件、数据库结构、`pyproject.toml`、前端或 dist。
+
+验证命令 / 环境 / 结果 / 证据：
+
+* 工作树：HEAD `4dfbec5`；`git status --short` 仅 5 项 **untracked**（`.pi/`、`.planning/2026-10-03-ai-novel-writer-review/`、`.planning/2026-10-03-world-rule-profile/`、`.planning/2026-10-04-story-material-type-profiles/`、`.scratch/`），无 tracked 改动、无 staged 改动；同期 WIP 未动。B14 交接档案 [blueprint-acceptance](implementation/blueprint-acceptance.md) 已在 HEAD 入库。
+* 解释器差异（记录，不改全局解释器）：计划书写 `.venv/bin/python`；本机为 Windows venv 布局 `.venv/Scripts/python.exe`（**同一个 venv**，不存在 `.venv/bin/`）。Python 3.12.14、SQLite 3.53.1、`enable_load_extension=True`；项目 venv 无 `sqlite-vec`（`ModuleNotFoundError`）、无 `pip`（uv 管理）。
+* 既有聚焦套件 `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_invalidation.py tests/test_ai_jobs_rag.py tests/test_story_context_connection_scope.py tests/test_job_late_result.py` → **53 passed**，exit 0。
+* 生命周期门 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -s -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py` → **4 failed / 37 passed**；vaultguard 输出 `clean: no test touched <REPO>\data\.storyide`。4 项失败均为 Windows 符号链接权限 `OSError [WinError 1314] 客户端没有所需的特权`，非产品缺陷；名称见基线文档 §4，SV08/SV09 复跑时按同一环境阻塞登记。
+* 前端检索设置 baseline `npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx` → **7 passed**，exit 0（Node v24.16.0，未触发 B14 的 `NODE_OPTIONS` 需求）。
+* 仪器契约：先写 10 项用例、以声明接口骨架确认行为 RED（3 failed / 4 errors / 1 passed），再实现 baseline 模式转 GREEN；`.venv/Scripts/python.exe -m pytest -q tests/test_sqlite_vec_retrieval_gate.py tests/test_release_paths.py` → **30 passed**（含仓库编码/子进程守卫）。用例钉住夹具确定性（每篇 10 片段、产品 `_note_chunks` 复读一致）、拒建非临时夹具、真实 public 入口、报告 shape、净化拒发、源码逐字节 digest、gate/参数非零退出。
+* 基线采集 `.venv/Scripts/python.exe scripts/sqlite_vec_retrieval_gate.py --mode baseline --out <temp>/baseline.json`：1k/5k/20k × 384/768、3 预热 + 30 采样、受控 embedding stub、合成临时 vault、真实 `_dense_search` 与 `retrieve_story_context`；6 case 全部 `thin_sample=false`。同机数字例：20,000×768 dense 中位数 **9,155.833 ms**、context 中位数 **13,393.202 ms**、首次建索引 18,498.672 ms；完整表见基线文档 §6，净化报告已入库 `product-baseline.json`（无机器路径/正文/key）。
+* 隔离依赖环境复跑内核仪器：`uv venv` + `sqlite-vec==0.1.9` + `numpy==2.5.3`（不进产品依赖），Python 3.12.14 / SQLite 3.53.1，`vec_version()`=`v0.1.9`，`vec_distance_cosine` 45° = `0.2928932309150696`、同向量 = `0.0`；`scripts/sqlite_vec_benefit_probe.py` 六场景（1k/5k/20k × 384/768）top-10 顺序一致、无跨项目命中。**native 加载能力与产品回退分开登记**：native 只在隔离环境成立，产品环境本机走 Python/JSON 回退。本机数字与 2026-10-04 研究不同（如 20,000×384 json 1,530.570→2,342.890 ms），机器不同不可直接比，SV09 的 5 倍目标必须同机同夹具重测。
+
+未做 / 风险 / 阻塞：项目环境未装 native extra，`--mode gate` 目前必然以 `native-unavailable`（exit 1）拒发，不伪造 native 成功；本机未复跑全量 Python 套件（B14 的 12 failed / 2820 passed 采集于 macOS），SV09 重新采集并按名称/原因比较；4 个符号链接门受 Windows 权限阻塞；中文语义质量未评估；未跑真实 Provider canary、未写 live vault、未手改 dist、未 commit/push、未暂存同期 WIP。
+
+退出条件逐项结论：SV00 计划七条（最新基线与 owner、解释器、聚焦套件、vaultguard 备份/删除/安装门、前端检索设置 baseline、仪器先行为 RED 后 baseline GREEN 并采集、隔离环境内核复跑并写基线/DEV）均有本机证据；生产行为未改。**SV00 完成，SV01 可开始。**
+
+提交或未提交状态：新增与修改文件均未暂存、未提交。
+
+下一步：SV01 —— 向量编码与完整向量空间身份（`backend/story_rag_index_contracts.py` + `tests/test_story_rag_vector_contracts.py`）。
 
 Agent 输入区改造当前状态（2026-10-05）：作者启动 [Agent 对话与输入区交互重整方案](superpowers/plans/2026-10-05-agent-composer-experience-plan.md) 的实施目标。阶段 A–F 已完成；生产构建和 136 项浏览器门通过，Composer/Agent 聚焦回归通过。只读复审提出的目标绑定、压缩恢复与幂等、删除计数、POSIX 路径判定问题已修复并有聚焦回归。全量 Vitest 与 Python 守卫仍有项目级或 Windows 环境失败，证据和边界见 DEV-20261005-005。工作留在 `codex/agent-composer`，未提交或推送；原工作区的 SQLite 向量检索改动未触碰。
 
@@ -7409,6 +8026,988 @@ $env:PYTHONPATH = 'tests'
 提交或未提交状态：仅本轮规划文档修改，保留研究及同期蓝图 WIP；未暂存、提交或推送。
 
 下一步：蓝图 B14 验收交接后，按本计划 SV00 冻结环境和失败基线，再顺序实施；真实 Provider 评测不由本排期自动授权。
+
+### DEV-20261005-019 — 面向作者的故事资料库与八类详情完整方案
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：作者提供Qwen人物/列表简化提案并要求“你来出个完整的方案，重点面向作者，不仅人物还有地点”。本轮交付完整产品设计，不执行代码改造。
+
+改动范围与原因：新增 `docs/superpowers/specs/2026-10-05-author-materials-experience-design.md`，21节、500行，覆盖统一资料库、重点与有界列表、八种规范类型专属详情、地点完整布局、关系唯一来源、故事时点/读者揭示/人物知情分离、局部编辑与草稿、扩展属性/模板、复制与可选AI、兼容及A–E分期/验收场景。登记设计入口和本条事实，保留同期检索/其他文档WIP。
+
+验证命令 / 环境 / 结果 / 证据：当前类型目录通过CodeGraph核对，专属档案/世界规则/旧兼容条目依据现有设计及开发记录检查；项目 `.venv/Scripts/python.exe scripts/docs_anchor_check.py docs/superpowers/specs/2026-10-05-author-materials-experience-design.md --show-unverifiable=2` → exit0，两个锚点均OK、无从判断0。UTF-8文档静态检查 → exit0：21节、六个本地链接有效、代码围栏成对、无占位或行尾空白；`git diff --check -- docs/superpowers/specs/2026-10-05-author-materials-experience-design.md docs/superpowers/plans/README.md docs/DEVELOPMENT.md` → exit0。初次探查 `docs_anchor_check.py --help` 报“用法错误：文档不存在 <REPO>\--help”，该脚本不支持此参数；实际门使用上面文档路径命令，不把参数错误计为验收证据。
+
+未做 / 风险 / 阻塞：未改产品代码、真实vault、模型参考范围或Provider配置，未运行产品回归、浏览器/Figma视觉验收、真实Provider。重点/标签/扩展属性/复制等为设计目标，不是当前已有能力；相应schema、Markdown、生命周期和字段范围合同需在对应实施阶段细化。新增扩展属性首期仅作者查阅，其保护必须覆盖Markdown读取/搜索/RAG，不能只过滤DTO。
+
+退出条件逐项结论：完整产品方案与类型边界、自审和文档静态核对已交付；整案尚待作者评审，不称功能已实施或新设计已取代既有批准方案。
+
+提交或未提交状态：本轮文档未暂存、未提交、未推送；没有清理或覆盖同期运行时工作。
+
+下一步：作者评审后，先形成阶段A的具体实施计划，再执行RED/GREEN与受影响回归；B–E按产品依赖推进，不自动触发AI或真实Provider。
+
+### DEV-20261005-020 — 资料体验方案追加项目自定义类型
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：作者追问“类型是不是也可以支持自定义”，承接DEV-019，为可评审方案补充该目标能力，不实施类型系统。
+
+改动范围与原因：同一设计文档追加7.4节，八类改为预设而非分类上限；项目自定义类型有稳定type_id、独立模板、列表分组和搜索入口。默认普通资料方式需新增明确承载，不用任意字符串绕过kind目录，也不硬塞为人物/术语；可明确选择预设档案方式。补充类型重命名/停用、关系端点校验、项目隔离、来源往返、模型默认排除、生命周期和阶段D/验收场景；同步入口和当前状态。
+
+验证命令 / 环境 / 结果 / 证据：项目venv运行 `scripts/docs_anchor_check.py docs/superpowers/specs/2026-10-05-author-materials-experience-design.md --show-unverifiable=2` → exit0，两个符号锚点OK、无从判断0。UTF-8静态核验 → exit0：541行、21主节、自定义类型节存在、六个本地链接有效、围栏成对、无占位或行尾空白。专项文档 `git diff --check` → exit0。
+
+未做 / 风险 / 阻塞：未新增运行时类型、schema、API或字段，未改真实vault；没有产品/浏览器回归。当前自定义关系类型不等于自定义资料类型。普通资料承载与作者类型目录须在阶段D实施前形成具体持久化、Markdown、范围判定与迁移合同，不自动继承现有载体放行逻辑。
+
+退出条件逐项结论：自定义类型产品行为和与专用记录的边界已纳入草案；未宣称功能支持或整案已批准。
+
+提交或未提交状态：本轮文档未暂存、未提交、未推送，保留同期WIP。
+
+下一步：继续整案评审；实施时A/B保留可扩展分类结构，D先普通资料/类型目录，再字段/模板。
+
+### DEV-20261005-021 — Agent 会话上下文与问题/审批交互修复
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：作者浏览器反馈：同一 Agent 会话似乎忘记紧邻对话；待处理卡片上的“批准”无法完成。
+
+改动范围与原因：缺 POV 时，历史过滤原先连作者/Agent 的纯文本对话也一并清空，导致“按刚才的设定来”失去指代；现在保留可读对话文本，删除工具调用/工具结果，并将历史工具范围裁剪继续记入 `history_scope`。待处理卡片以前对所有 kind 显示“拒绝/批准”，但 `ask_user_question` 实际要求 `answer`，服务端会拒绝这类批准请求；现在问题显示文本回答/选项控件，真正审批逐项传送 interaction_id、tool_call_id 和版本，操作失败在原卡片旁显示。用户消息/Agent 文本只作为会话对话延续，不放宽故事资料工具的 POV 限制。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12；历史范围先有 RED（新用例遇到空历史），实现后 `tests/test_agent_history_scope.py` **9 passed**。`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx` **34 passed**；`npm --prefix frontend test -- --run src/services/agent.test.ts` **56 passed**；`tests/agent_runtime/test_interaction_wire_contract.py` **9 passed**；`tests/test_agent_rebuild.py -k question` **2 passed /34 deselected**；`tests/test_agent_durability.py::test_multiple_deferred_questions_resolve_by_tool_call_id` **1 passed**；`npm --prefix frontend run build` 成功（含 typecheck；Vite 提醒 JS chunk >500kB）。服务进程按 `backend.main:app` 精确核对后重启，确认新进程在 8765 监听。浏览器工具访问 `http://127.0.0.1:8765/` 被已保存的权限设置阻止，本轮未在浏览器中操作真实项目或按钮，也未用其他渠道绕过。
+
+未做 / 风险 / 阻塞：未运行整套后端/前端、浏览器门或真实 Provider；真实会话数据未修改。错误消息可见性由组件测试验证，尚无手工浏览器确认。按当前要求未提交/未推送；保留 SQLite + sqlite-vec 等同期未提交 WIP。
+
+退出条件逐项结论：历史对话连续性、问题回答载荷、逐项审批身份/版本与失败提示已由定向回归验证；浏览器可用性仍受本机会话访问权限阻止，不能声称已完成手工 UI 验收。
+
+提交或未提交状态：修复未暂存、未提交、未推送；主工作区现有未提交文件全部保留。
+
+下一步：作者刷新已有浏览器页确认交互效果；本轮未作手工浏览器验收，因为本机会话的浏览器访问权限阻止自动化访问。
+
+### DEV-20261005-022 — 作者资料体验完整实施计划与DeepSeek交接
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：作者要求“写个实施方案，等会交由DeepSeek来实施”，承接DEV-019/020的完整作者资料设计及自定义类型；本轮只编制计划，不执行产品改造或向其他聊天发送任务。
+
+改动范围与原因：新增832行实施方案及53行可复制交接提示，AM00–AM23共24任务、121个未勾步骤；按作者日常查阅维护、自定义类型/属性/模板、复制/可选AI候选三批推进。固定项目类型ID/generic承载、字段定义与条目绑定、独立重点排序CAS、数值与字节预算、Markdown来源协调、默认仅作者过滤、数据生命周期及操作回执合同；各任务列出文件/接口/失败用例/命令/退出门。同步设计、计划入口与当前状态，保留同期检索、Agent及文档WIP。
+
+验证命令 / 环境 / 结果 / 证据：CodeGraph核对当前实体repository、展示策略、路由、来源/过滤/快照/备份及候选采用接入点，不以scratch副本作为当前运行时依据。Windows项目venv执行 `.planning/2026-10-05-author-materials-experience/check_documents.py` → exit0：24任务顺序完整且全未执行、12本地链接有效、13段Python示例语法有效、98个明确Create路径和69个当前/前置Create路径核对无错误；围栏成对、无占位/行尾空白。项目venv运行 `scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md docs/superpowers/specs/2026-10-05-author-materials-experience-design.md --show-unverifiable=2` → exit0：9符号锚点OK、无从判断0。专项文档 `git diff --check` → exit0（Git提示DEVELOPMENT/README未来checkout的LF→CRLF转换，不是验收失败）。这些是文档静态证据，不是产品测试。
+
+未做 / 风险 / 阻塞：未修改backend/frontend运行时代码或测试、未改真实vault、未运行产品Python/Vitest/browser/视觉或真实Provider门，未创建worktree/子代理或发送DeepSeek消息。schema/API/字段绑定/过滤为实施合同；执行者必须建立最新失败基线，并复核同期WIP和版本，不能把编制时HEAD94d0523当作回退指令。未提交方案不会自动进入远端checkout或worktree，交接已说明准确携带/核对来源。
+
+退出条件逐项结论：完整产品设计覆盖、自定义类型/扩展合同、24任务依赖与RED/GREEN、静态核验及可复制交接已交付；A–E未实施，整案验收与视觉/全项目门均未执行。实施计划未改变既有开发事实或放宽资料范围。
+
+提交或未提交状态：本轮文档未暂存、未提交、未推送；保留所有同期工作。
+
+下一步：作者将交接提示交给DeepSeek并明确要求实施后，由该执行会话按AM00–AM23顺序推进，阶段事实写本文；Provider、live vault和Git操作沿用明确授权边界。
+
+### DEV-20261005-023 — POV 命令接入与确认反馈/Provider 错误修复
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：作者已确认按 `/` 与 `@` 菜单接入本次 POV，并反馈上次对话里的回答/审批交互异常。沿用“普通 `@` 仅作上下文引用、显式动作才切换 POV、默认继承章节设定”的既定行为。
+
+改动范围与原因：`/视角` 可选择叙事视角或明确角色；角色 `@` 菜单保留普通引用，并另给“设为本次视角”动作。当前视角在输入区可见，可恢复章节 POV；同一 `viewer_entity_id` 传给上下文预览、技能范围和发送请求。审批/问题卡片现在在服务端接受后立即显示已提交状态、隐藏重复按钮；提问保留作者回答；请求异常在卡片内显示且 `finally` 解锁。Provider 对畸形工具参数仍 fail-closed，只修复两条 f-string 诊断占位符，使错误展示实际索引与 JSON 解析原因。
+
+验证命令 / 环境 / 结果 / 证据：新 Provider 诊断断言先 RED（2 failed，分别看到字面 `{sorted(broken)}` / `{exc}`），修复后 `tests/agent_runtime/test_provider_openai_compat.py` **60 passed**。前端 `Timeline.test.tsx` **36 passed**、`Composer.test.tsx` **41 passed**、`services/agent.test.ts` **56 passed**；`npm --prefix frontend run typecheck` 成功，`npm --prefix frontend run build` 成功并更新 `frontend/dist`（Vite 仍提示主 JS chunk 超过 500 kB）。审批/会话回归：`tests/test_agent_history_scope.py tests/agent_runtime/test_interaction_wire_contract.py` **18 passed**；`tests/test_agent_rebuild.py -k question` **2 passed / 34 deselected**；deferred question durability 用例 **1 passed**。`git diff --check` exit 0；仅有 Git 提示若干已修改文件下次 checkout 可能 LF→CRLF。
+
+未做 / 风险 / 阻塞：真实会话记录显示问题回答/审批决定已被持久化接受，随后一轮在 Provider 工具参数失败，另一轮在已完成若干写入后被取消；因此不把后续回合失败说成审批端拒绝。未运行完整项目或 browser gate、真实 Provider canary，也未手工点击浏览器确认视觉效果。现有端口曾由 PID 2488 返回 HTTP 200；重启命令在执行前被 shell policy 以 `blocked by policy` 拒绝，未停止任何进程，也没有另起并行服务。该 Uvicorn 进程未带 `--reload`，所以 `provider.py` 的诊断改动尚未载入当前服务。不得把测试模型结果当真实 Provider 通过。
+
+退出条件逐项结论：显式 POV 到预览/技能/发送的统一身份、上下文引用与 POV 切换区分、审批/问题卡片提交后的即时反馈及异常解锁、Provider 错误的具体诊断均由定向测试覆盖；全项目/真实浏览器验收未执行。
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期检索、资料体验及其他 Agent WIP。
+
+下一步：用本机允许的服务管理方式重启当前 8765 实例后刷新页面；之后分别验证显式 POV 与章节继承、普通 `@` 引用、回答/审批成功反馈及 Provider 错误诊断。
+
+### DEV-20261005-024 — Agent 改动启动并复验
+
+日期 / 实施者：2026-10-05 / Codex。
+
+依据 / 决策 ID：承接 DEV-023。重核时原 PID 2488 已不存在、8765 无监听且 HTTP 连接被拒绝；不确定其退出原因，因此不把退出归因于先前被策略拒绝的停止命令。
+
+改动范围与原因：使用项目虚拟环境命令 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`，在 Codex 管理的前台终端 session 3290 启动唯一实例；启动日志显示 `Application startup complete`，Uvicorn 监听 127.0.0.1:8765。服务端进程 PID 50400。重新启动使 Provider 诊断改动载入；前端 dist 在同一阶段重新构建。
+
+验证命令 / 环境 / 结果 / 证据：当前树重新运行 Provider adapter **60 passed**；Timeline、Composer、Agent service 三套 Vitest **133 passed**；history scope + interaction wire contract **18 passed**；question + deferred question durability **3 passed / 74 deselected**；`tests/test_http_agent_router.py -k 'context_suggestion or blueprint'` **3 passed / 5 deselected**，覆盖 `blueprint:book` 与 `blueprint:chapter:<id>` 两类 `@` 候选。`npm --prefix frontend run build` 成功并完成 typecheck，Vite 仅报告主 bundle 超过 500 kB。当前端口 `Invoke-WebRequest http://127.0.0.1:8765/` → **HTTP 200**，listener PID **50400**；`git diff --check` exit 0，附有未来 checkout 可能 LF→CRLF 的 Git 提示。
+
+未做 / 风险 / 阻塞：未运行全项目或 browser gate、未手工操作浏览器、未运行真实 Provider canary。启动后服务器日志记录到浏览器请求 `/api/config`、`/api/story/projects`、`/api/agent/sessions` 等返回 200；这证明页面已连接本实例并读取数据，不证明人工点击交互已验收。
+
+退出条件逐项结论：当前工作树中的 POV/确认反馈改动已聚焦回归验证；`@` 菜单后端候选覆盖本书蓝图与章节蓝图，Composer 测试验证角色引用与显式 POV 的区别及 POV 到预览/技能/发送的传递；最新前端已构建，含 Provider 修复的后端也已在 8765 运行并经 HTTP 200 验证。真实 Provider 与浏览器手工点验仍未覆盖。
+
+提交或未提交状态：未暂存、未提交、未推送；保留主工作区原有 sqlite-vec、资料体验与 Agent WIP。
+
+下一步：刷新 `http://127.0.0.1:8765/`，检查 `/视角`、`@` 普通引用与 POV 动作、提问回答反馈和逐项审批反馈；若用真实 Provider 验证错误文案，仅在作者明确发起真实请求时执行。
+
+### DEV-20261005-025 — 资料体验专项 AM00：冻结开工基线与安全测试环境
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：作者“开启目标模式开始实施”；[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM00；[交接提示](implementation/author-materials-deepseek-handoff.md)；承接 DEV-022。
+
+改动范围与原因：只新增安全基线设施，不改任何运行时代码。新增 `tests/material_fixtures.py`（`material_store` / `open_material_store` / `material_notes` / `material_api_client` fixture / `create_material_project`：临时 vault + `create_project`；`TestClient` 完整替换 `main.config["storage"]` 与 `main._project_contexts`）与夹具自证 `tests/test_material_fixtures.py`；新增[开工基线](implementation/author-materials-baseline.md)，按文件记录命令/exit/失败名/环境阻塞与归因分区。计划 AM00 的 Files 未列后者，因 AM00 明令“检查夹具在 `tmp_path` 建数据 / 对 `TestClient` 套件跑 vaultguard”，需可复跑的夹具自证；也未新增产品行为，因此不伪造 RED。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12.14（`.venv\Scripts\python.exe`）；Node v24.16.0 / npm 11.13.0。夹具自证 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_material_fixtures.py` → exit0 **5 passed**，vaultguard clean。故事核心 `.venv/Scripts/python.exe -m pytest -q tests/test_story_state.py tests/test_story_api.py` exit0 **76 passed**；bootstrap exit0 **24 passed**；全量 `PYTHONPATH=tests … -m pytest -q -p vaultguard` exit1 **23 failed / 3032 passed / 12 skipped**（517s），**vaultguard clean**（未触碰真实 `data/.storyide`）。前端：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test` exit1 **1231 passed / 2 failed**；`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser` exit1 **137 passed / 2 failed**（7.2m）。`docker compose config --quiet` exit0；`git diff --check` exit0。真实服务只读核对：`127.0.0.1:8765` LISTENING PID 50400（即 DEV-024 实例），未启动第二个服务、未停止该进程。基线把 23 个 Python 失败分四类环境/既有、一类同期 WIP：E1 Windows 符号链接权限（10，`WinError 1314`）、E2 Windows 缺 `printf`/`cat`/`sleep`（4）、E3 已提交规则文档投影缺口（4，建 `world` 实体后 `世界.md` 不存在）、E4 已提交清单/前置断言漂移（4，含 `test_story_navigation` 两张备份登记门）、E5 同期 sqlite-vec WIP（1）；在 HEAD 的 detached worktree 逐名重跑，**22/23 同样失败**，仅 `test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has` 在 HEAD 通过（未跟踪 `backend/story_rag_index_contracts.py` 未进 Dockerfile `COPY`）。前端既有失败：`token-guard`（`text-amber` / `divide-y`）、`Composer` POV slash-palette；浏览器 `blueprint-workflow`（标题 strict mode 命中 2 个）与 `perf-budget`（treeitem 未出现）。
+
+未做 / 风险 / 阻塞：未读/写真实 vault、未调用真实 Provider、未运行 mutation battery 或跨树契约探针、未暂存/提交/推送。浏览器门必须显式设置 `STORYIDE_PYTHON`（`browser-tests/pythonCommand.ts` 默认 `.venv/bin/python`，Windows 检出无此文件），未设置时 webServer 以“系统找不到指定的路径”exit1；不设 `PYTHONIOENCODING` 时 pytest 日志按宿主 cp936 落盘，测量层编码需显式固定。E1/E2 为本机环境阻塞，E3/E4 为 HEAD 既有缺口，E5 属同期 WIP 不由本专项修；`test_project_deletion_gates`、`test_backup_restore_gates`、`EntityTimelineSection.tsx` 与两个 `test_story_navigation` 门都落在本专项受影响面内，后续必须按基线失败名比较，不能把既有红当新证据、也不能用它掩盖新失败。
+
+退出条件逐项结论：分支/HEAD/status/解释器/依赖/真实服务已实测记录；第 8 节基线门与全量失败名集合已采集并分区；夹具自证只在 `tmp_path` 建数据且 vaultguard clean；`create_project` 关键字签名已按真实代码核对后使用。AM00 退出门（可区分本轮回归与开工既有失败、明确临时 vault）成立。**AM00 完成，AM01–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：按计划依赖顺序进入 AM01（八类详情先阅读、局部编辑、空字段隐藏），先写真实 RED 再最小实现。
+
+### DEV-20261005-026 — 资料体验专项 AM01：八类详情先阅读、空字段隐藏
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM01；[开工基线](implementation/author-materials-baseline.md)与 DEV-20261005-025。
+
+改动范围与原因：把八类预设资料的详情从“一打开就是表单”改成“先读、按需局部编辑”。新增 `frontend/src/features/story/material-library/materialPresentation.ts`（`presentFilledFields` 只投影真的填过的字段、`profileTextNeedsExpansion` 与 `MATERIAL_READ_EXPAND_LIMIT`、`detailSections` 复用现有展示策略）与 `StructuredProfileEditorReadView`/`ProfileFieldReadRow`（从 `profile/StructuredProfileEditor.tsx` 导出，三类编辑器共用）。`profile/StructuredProfileEditor.tsx`（world/place/organization/faction/object 五个薄封装共用）、`character-profile/CharacterProfileEditor.tsx`、`world-rule/WorldRuleProfileEditor.tsx` 各自增加阅读/编辑态：空档案只给“补充档案”入口、已填字段按定义顺序只读展示、超过 200 字的文本默认折叠且可“展开/收起”、进入编辑态仍有全部字段、有“取消编辑”。换资料（projectId/entity.id 变化）回到阅读态；同一条资料保存或刷新后留在编辑态。`EntityDetailPanel.tsx` 本轮无需行为改动：简介(header)与档案区本来就分开渲染，新增 `EntityDetailPanel.test.tsx` 把“简介只出现一次、档案区不拼简介”与“档案区加载失败仍保留名字/简介并给本块自己的重试”固定下来。新增 `profile/StructuredProfileEditor.test.tsx`、`material-library/materialPresentation.test.ts`；更新 `character-profile`、`world-rule`、`world-profile`、`place-profile`、`organization-profile`、`faction-profile`、`object-profile` 七个既有测试与 `StoryPanel.test.tsx` 的 7 处详情断言（先点“编辑”再查字段，行为断言未降级）；`entity-presentation-policy.test.ts` 补一条“八类预设各自有可挂载档案编辑器且非只读兼容”的锁定。
+
+与计划的差异（已登记）：① 计划把 `frontend/src/features/story/entity-presentation-policy.ts` 列入 Modify，但阅读态无需新增策略字段（阅读/编辑是组件局部状态，`detailSections` 直接复用现有 `getEntityPresentationPolicy`），因此只改了它的测试；② `term-profile/TermProfileEditor.tsx` 不在 AM01 的 Modify 清单内（它是自带 aliases 数组与冲突 UI 的独立编辑器），本轮**未改**，其既有测试原样通过；因此 AM01 的“空档案只有补充入口”覆盖七个编辑器而非八个，术语面板的阅读态待其被正式纳入某一任务时再统一。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv/Node v24.16.0。RED：`npm --prefix frontend test -- --run src/features/story/material-library/materialPresentation.test.ts src/features/story/profile/StructuredProfileEditor.test.tsx src/features/story/EntityDetailPanel.test.tsx` → exit1 **13 failed / 2 passed**，失败均为目标行为（找不到“补充档案”/“编辑”、空字段仍渲染 `<label>`、缺 `profile-read-*` 投影），不是导入或环境错误；为让新模块的首跑也落在行为而非 import 错误，先落的是带正确签名但抛错的占位。GREEN：`npm --prefix frontend test -- --run src/features/story` → exit0 **28 files / 171 passed**（含 StoryPanel 78 用例、TermProfileEditor 3 用例未被改而仍绿）。`npm --prefix frontend run typecheck` → exit0。全前端 `npm --prefix frontend test` → exit1 **1246 passed / 3 failed**：`token-guard`（基线 E-F1）与 `Composer` POV slash-palette（基线 E-F2）仍是基线失败，第三条 `Composer` “@ reference” 不是稳定新失败——单独重跑 `Composer.test.tsx` 两次为 41 passed 与 40 passed（只重现已存基线失败），判定为满负载下的 flake，不是本改动的确定性回归。
+
+未做 / 风险 / 阻塞：未改后端、未改数据模型、未跑浏览器/视觉门（属 AM08）、未跑全量 Python 套件。术语面板仍是“打开即表单”，与其余七类不一致（已登记）；`EntityDetailPanel.tsx` 未改，因此“空区块用轻量入口”在详情页由各编辑器自带，未在面板层另加壳。
+
+退出条件逐项结论：空档案只有“补充档案”入口、已填字段可读且空字段隐藏、长中文可展开、编辑态含全部字段、简介与档案不拼接、单块失败不影响简介，均有可复跑用例；八类字段/保存器完整、未改任何持久数据；题目词来自各 feature 定义而非内置类型硬编码。**AM01 完成，AM02–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM02（紧凑资料列表、类型分组与返回状态）——先写 MaterialListRow/MaterialLibrary 与“返回资料库”导航的 RED。
+
+### DEV-20261005-027 — 资料体验专项 AM02：紧凑列表、展示分组与「返回资料库」
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM02；DEV-20261005-025 / -026。
+
+改动范围与原因：把资料面从“按 kind 现算的树”换成紧凑资料库列表。新增 `frontend/src/features/story/material-library/MaterialListRow.tsx`（一行：名字 + 中文类型名 + 最多一行简介；简介/别名为空就不占那一行；行内「更多」是真按钮，含“编辑资料”与“打开来源文档”）与 `MaterialLibrary.tsx`（`materialGroups()` 把 location 并进地点、item 并进物件，预设组按 `MATERIAL_GROUP_ORDER` 排，自定义类型追后；仍渲染 `role=tree`/`treeitem` 与现有分页 `StoryResultPagination`）。`storyLabels.ts` 新增 `materialDisplayGroupId()`/`MATERIAL_GROUP_ORDER`；`StoryPanel.tsx` 改用 `MaterialLibrary`（删掉内联树 92 行）、资料面改名“资料库”、返回按钮改为“返回资料库”、新增 `editEntity`/`toggleEntityGroup`/`openEntitySource` 与 `editTarget`；`EntityDetailPanel.tsx` 新增可选 `startInEdit`/`editRequestToken`，让列表行的“编辑资料”真能直接进编辑态（面板按 entity id 重挂，所以需要 token 支持对同一条重复进入）。测试：新增 `MaterialListRow.test.tsx`（6 条）、`MaterialLibrary.test.tsx`（7 条），`StoryPanel.test.tsx` 末尾新增“资料库列表面（AM02）”4 条并更新 3 处旧标签断言；浏览器 `story-navigation.ts` 新增单一 `returnToMaterialLibrary()`（四个 call site 以前各写一遍旧名字）、“`story-face.spec.ts`/`accessibility.spec.ts`”跟随改名。
+
+与计划的差异（已登记）：① 计划把 `frontend/src/state/story.ts` 列入 Modify，但分页/筛选/实体列表本来就在那里，分组与折叠是视图局部状态（AM06 才要求“按项目记忆”），本轮无需改动该文件；② `EntityDetailPanel.tsx` 不在 AM02 的 Files 里，但行菜单的 `onEdit` 需要它配合，只加两个可选 prop（不改默认行为）；③ 计划列了 `story-navigation.ts`，实际还需改 `story-face.spec.ts:332/421` 与 `accessibility.spec.ts` 里旧面名的断言，否则浏览器门会红；④ 计划示例的 `name: '打开青云宗'` 与“沿用树导航/保持 53 处 `treeitem` 断言”相冲，已按本节写明的理由把合同样例改成 `name: '青云宗'` + `data-material-id`（计划里已就地标注修订）。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv/Node v24.16.0。RED：`npm --prefix frontend test -- --run src/features/story/StoryPanel.test.tsx src/features/story/material-library` → exit1，4 条 AM02 集成用例全红（找不到“资料库”菜单项、“返回资料库”、`资料库列表` 树、`material-row-meta`、行内“更多操作”），另有 1 条是我写错的折叠断言（按行内状态而非 props 断言，已改）。GREEN：`npm --prefix frontend test -- --run src/features/story` → exit0 **30 files / 189 passed**（含 StoryPanel 82 条）。`npm --prefix frontend run typecheck` → exit0。全前端 `npm --prefix frontend test` → exit1 **1262 passed / 4 failed**：`token-guard`与 `Composer` POV 为基线 E-F1/E-F2，`Composer` “@ reference” 与 `StoryPanel` “只允许打开绑定当前章节版本…” 两条为**既有 flake**（前者单独重跑 41/41 与 40/41；后者单独重跑 3 次为 pass/fail/fail，且 `git diff -U0` 确认本轮改的行全在 `face==='entities'` 列表/面名/返回按钮/详情 props 上，不在这两条的证据跳转路径上）。浏览器：`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser -- story-face.spec.ts accessibility.spec.ts` 首次 exit1（`story-face.spec.ts:332/421` 还写着旧面名/旧树名），改后 exit0 **25 passed**。
+
+未做 / 风险 / 阻塞：“分组展开/排序/滚动按项目记忆”属 AM06，本轮折叠/滚动只在页面内存；搜索仍用旧 `fetchEntities` 覆盖范围（AM05/06 换服务端投影）；未跑全量浏览器门（AM08）与全量 Python 套件。桌面两栏下返回按钮现在真的叫“返回资料库”，所以浏览器 helper 从“按名字找不到就不点”变成会真点一下（只是关掉详情，无副作用）。
+
+退出条件逐项结论：资料库中文命名、一行摘要、空行不占位、同名组织/地点各按自己 ID 打开、更多菜单可达均有可复跑用例；旧 `treeitem` 导航与分页断言未删未降（82 条 StoryPanel 用例全绿）；专用事件/故事线/事实入口未动。**AM02 完成，AM03–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM03（项目限定草稿、编辑区协调与结果未知）——先写 materialDrafts/materialEditCoordinator/MaterialLeaveDialog 的 RED。
+
+### DEV-20261005-028 — 资料体验专项 AM03：项目限定草稿、编辑区协调与离开确认
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM03；DEV-20261005-025 / -026 / -027。
+
+改动范围与原因：新增 `frontend/src/features/story/material-editing/materialDrafts.ts`（项目限定草稿：`draftKey(projectId,entityId,sectionId)`、单项 ≤256KiB、每项目 ≤50 项、7 日过期、密钥字段白名单、localStorage 不可用时降级为本次会话内存并 `draftStorageStatus()` 如实报告）、`materialEditCoordinator.ts`（“同一时间只有一个新开编辑区”、`requestLeave(reason)→save|keep|discard|cancel`、`applyLeaveChoice()` 落实、`registerSectionBridge()` 每个编辑区自报“怎么保存/留草稿/丢草稿”、以及 React 侧 `useMaterialEditSection()`）、`MaterialLeaveDialog.tsx`（四档、Escape=取消、焦点先落“保存并离开”）。接线：`profile/StructuredProfileEditor.tsx`（导出 `PROFILE_SECTION_ID`；恢复/落盘/成功即清草稿；进编辑态先过协调器）、`character-profile/CharacterProfileEditor.tsx`、`world-rule/WorldRuleProfileEditor.tsx` 同机制；`EntityDetailPanel.tsx` 新增 `SUMMARY_SECTION_ID` 并把卡片头的名字/简介接进协调器与草稿；`StoryPanel.tsx` 在最外层注册唯一离开确认（渲染 `MaterialLeaveDialog`）、“切条目/关卡片”先问作者（没脏区时保持同步手感）、删除实体时 `clearEntityDrafts()`。设计取舍：`applyLeaveChoice('keep')` 只有 bridge 真的返回 `kept` 才算离开，留不下（too-large/too-many/failed）就留在原地；`save` 返回 `unknown` 只做一次且不重发、不离开；草稿只在作者**明确选“保留草稿”**时落盘（不做逐键自动写盘，避 256KiB 序列化每键一次；逐键自动存留给 AM16 的字段草稿）。
+
+与计划的差异（已登记，计划里已就地标注）：① `frontend/src/state/story.ts` 再次列入 Modify 但无需改动——协调器是模块级小 store（不属正典/项目状态，也不进备份），分页/筛选仍在原地；② `关系/事实/认知/披露`四个编辑区**移交 AM07**：它们正好是 AM07 要抽成独立 feature 的那批交互（关系子组件在 `EntityDetailPanel.tsx`、披露在 `EntityScopeSections.tsx`），现在接一遍再抽一遍是重复改动；AM03 已接简介与三类档案编辑器，并把 AM07 的对应勾选项补上了交付要求；③ `MaterialLeaveDialog` 是表现型组件，其测试首跑就是绿的（不是伪造 RED：AM03 的行为 RED 落在 draft/协调器两个套件上）。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv/Node v24.16.0。RED：`npm --prefix frontend test -- --run src/features/story/material-editing` → exit1 **18 failed / 4 passed**（drafts 9 条、协调器 9 条全部为目标行为失败；为让首跑落在行为而非导入错误，两个新模块先落的是带正确签名但抛错的占位）。GREEN：同命令 → exit0 **3 files / 22 passed**；新增两条组件级集成用例（`StructuredProfileEditor.test.tsx`：“改字段→选保留草稿→卸载→重挂→草稿恢复并可继续保存”；“服务器已前进一版→草稿要求显式重基线”）与两条容器级集成用例（`StoryPanel.test.tsx`：“改简介→切条目→弹离开确认→保留草稿后新条目打开且 `loadDraft` 拿到草稿”；“选取消就留在原资料、字没丢、也没落草稿”）均通过。`npm --prefix frontend test -- --run src/features/story` → exit0 **33 files / 216 passed**（含 StoryPanel 84 条，单独重跑 3/3 均 84 passed）。`npm --prefix frontend run typecheck` → exit0。
+
+项外修复（顺手、可审）：`StoryPanel.test.tsx` 的“matches the story data action style and right-aligns storyline links”在满负载下偶发扑空（同步 `getByRole` 查异步渲染的“打开故事线”）；己改为 awaited 查询，未降任何断言，修后同一文件单独跑 3/3 全绿。
+
+未做 / 风险 / 阻塞：四个编辑区未接协调器（已移交 AM07，见上）；无逐键自动写盘（明说）；未接“切项目”时的离开确认（切项目由项目切换器驱动，不在 StoryPanel 内部；草稿按项目隔离，切回来仍可恢复，但切走的瞬间不会有确认弹窗）；未跑浏览器门（属 AM08）、未跑全量前后端。
+
+退出条件逐项结论：项目隔离/256KiB/50 项/7 日/密钥白名单/localStorage 降级、单脏区独占、四档离开选择、unknown 不重发均有可复跑用例；“切条目/项目有选择”由容器级异步用例覆盖（不是只测字符串 key）；成功、显式放弃与实体删除都清草稿。**AM03 完成（四个编辑区接续见 AM07），AM04–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM04（重点、标签与列表字段偏好后端）——先写 `tests/test_story_material_preferences.py` 的 RED（独立 CAS、集rev重排、跨项目、不推进实体正典 revision），并在同一任务里登记备份/删除/tombstone/快照差分。
+
+### DEV-20261005-029 — 资料体验专项 AM04：重点/标签/列表字段偏好后端与生命周期登记
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM04；DEV-20261005-025 / -026 / -027 / -028。
+
+改动范围与原因：新增 `backend/story_material_preferences_schema.py`（三张表：`story_material_preferences` 实体级偏好 + `story_material_preference_order` 项目级集合版本 + `story_material_tags`；均 project_id 限定，实体那两张对 `entities(id)` 外键级联）、`backend/story_material_preferences_repository.py`（全部 SQL，项目限定，重点列表 `JOIN entities` 因此不返回已删实体）、`backend/story_material_preferences.py`（`MaterialPreferencesService.read/patch/read_order/reorder/forget`：patch 只认 `highlight_order`/`display_fields`/`tags`；标签 NFKC+casefold 去重、去空白、20 项/32 字；`display_fields` 最多 2 项且必须像字段 ID；改 `highlight_order` 必须带 `expected_collection_revision` 并在同一事务里推进集合版本，只改标签/显示字段不动集合版本；reorder 只接受当前重点的完整排列，不能靠排序增删重点）。生命周期同批登记：`story_schema.py` 把 DDL 接到唯一初始化 owner，`schema_versions.py` 把 `STORY_SCHEMA_VERSION` 2→3，`story_backup.py` 三表进对账清单，`story_entry_tombstones.py` 实体快照带这两张实体表且 `_RESTORE_ORDER["entity"]` 排在 `entities` 之后，`story_commit_protocol.py` 新增 `material_preferences` 快照域（旧快照没有偏好域时**保留**仍存在实体的偏好、只清已不存在实体的行）。测试：新增 `tests/test_story_material_preferences.py`（18 条），`tests/test_base_contract.py` 版本钉 2→3 并把三张新表加进 `GENERATION_TABLES`（旧形状库带得上来的证明面），`tests/test_upgrade_workflow.py` 改用 `STORY_SCHEMA_VERSION` 常量比，`tests/test_story_commit_protocol_split.py` 的 GOLDEN `commit_keys` 补上三把新键。
+
+偏离记录（重要，已同步到计划 AM04）：① **实现先于新测试文件的首次运行落盘**（新用例首跑即 18 passed），因此没有拿到“先 RED”的读数。补偿证据是这次登记确实承重：临时摘掉 `_RESTORE_ORDER["entity"]` 的两行后，**开工基线全绿**的 `tests/test_story_tombstone_lifecycle.py::test_the_snapshot_matrix_covers_every_table_a_record_delete_touches` 立刻变红，输出 `却不在快照矩阵里：['story_material_preferences', 'story_material_tags']`；逐字节还原后该门恢复绿（sha256 自校通过）。② `display_fields` 目前只按**形状**拒绝（非列表/空串/重复/超 2 项/不像字段 ID 都接不住）；“这个字段 ID 在本 type 里到底存不存在/适不适用”要等 AM11 的 `story_material_fields` 才有权威目录，已移交 AM11/AM14 接上目录校验。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12.14。`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q tests/test_story_material_preferences.py` → exit0 **18 passed**。生命周期与迁移聚焦门：`PYTHONPATH=tests … -p vaultguard tests/test_story_material_preferences.py tests/test_base_contract.py tests/test_story_tombstone_lifecycle.py tests/test_story_commit_protocol_split.py tests/test_story_state.py tests/test_story_api.py tests/test_backup_restore_gates.py tests/test_upgrade_workflow.py` → exit0 **92 passed**，vaultguard clean。再一批 `tests/test_story_navigation.py tests/test_story_snapshot_extensions.py tests/test_project_deletion_gates.py` → 6 failed / 31 passed：两个 `test_story_navigation` 就是基线 E4（未登记表清单里**没有**本轮的 `story_material_*`，证明登记齐了），四个 `test_project_deletion_gates` 是基线 E1 的 Windows 符号链接权限，均不是新失败。
+
+未做 / 风险 / 阻塞：`display_fields` 的存在性/适用性校验未做（上述偏离②）；未跑全量前后端（AM23 的门）；未跑浏览器（AM08）；未动 Agent schema（本次不改 Agent 数据合同，`AGENT_SCHEMA_VERSION` 保持 10）；未改 `story_entity_reference_repository.py`——外键级联已经覆盖实体删除，直接用预埋的级联断言用例证明（不另写冗余删除）。另一个工程细节：本仓 `backend/*.py` 工作区是 CRLF，新增文件是 LF，提交时由 Git 规范化（`.gitattributes` 只对 evidence fixtures 钉了 `eol=lf`）。
+
+退出条件逐项结论：独立 CAS、跟项目、标签规范化与上限、显示字段上限与形状拒绝、集合版本同事务推进与并发冲突、无重点就不出现在 `read_order`、实体删除随外键级联、旧快照保留仍存在实体的偏好，均有可复跑用例；新表进了备份对账、tombstone 矩阵与 Story Commit 快照域。**AM04 完成（display_fields 的目录校验移交 AM11/AM14），AM05–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM05（有界资料库投影、总数与重点独立读取）——先写 `tests/test_story_material_library.py` / `tests/test_story_material_library_api.py` 的 RED（非首屏重点、全查询 counts、无 N+1、跨项目不泄漏）。
+
+### DEV-20261005-030 — 资料体验专项 AM05：有界资料库投影、总数与重点独立读取
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM05；DEV-20261005-025 / -029。
+
+改动范围与原因：新增 `backend/story_material_library_repository.py`（唯一 predicate 供 items/counts/highlights 共用；排序 `lower(e.name),e.id` 或 `e.updated_at DESC,e.id`；LIKE 通配符按文字转义；整页标签一次 `IN (...)` 读完）、`backend/story_material_library.py`（`MaterialLibraryService.query/highlights`：信封 `items/total/type_counts/has_more/limit/offset/collection_revision_id`；`total` 与 `type_counts` 来自**完整筛选**、排序稳定；limit 1–200、status 三档、sort 两档都校验；`builtin_type_for_kind()` 把 `location→builtin:place`、`item→builtin:object`，行仍保留自己的 kind/ID）、`backend/http/routers/story_materials.py`（`GET /story/materials/`（静态 `/highlights` 先注册）、project_id 由 query 解析、`story_http_error` 映射）、`frontend/src/services/storyMaterials.ts`（有类型解析：字段缺一半就 `failed`，区分 unauthorized/not-found/failed/network/invalid-json，AbortError 照旧抛出）+ `frontend/src/services/storyMaterials.test.ts`（6 条）。`backend/main.py` 只加一处新 router 注册（AM05 的 Files 明说“仅注册新router”）。
+
+按“现在还没有的东西”收窄（已同步到计划 AM05）：① `display_fields` 只是存下来的字段 ID 列表——**没有**“只对当前页按字段 owner 批量读值”这一步，扩展字段表到 AM11 才存在，已移交 AM11/AM16；② 计划要求的“sql trace 断言 50/200 条不增加成逐实体查询”换成**页级读数**：一整页只调一次 `tags_for_entities`（50 与 200 各断言一次）＋ 仓储层结构上只有一条 items SELECT 与一条 counts SELECT；真正的 sqlite trace 计数未做；③ 未知 `project_id` 现为 400（与既有 17 个 story 路由同形），计划 §3.3 的 404 归 AM14 的错误码统一。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv。`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q tests/test_story_material_library.py` → exit0 **11 passed**；`PYTHONPATH=tests … -p vaultguard tests/test_story_material_library_api.py` → exit0 **4 passed**；合跑两文件 + vaultguard → exit0 **15 passed**。回归批次 `tests/test_backend_bootstrap.py tests/test_story_state.py tests/test_story_api.py tests/test_story_material_library.py tests/test_story_material_library_api.py tests/test_story_material_preferences.py` → exit0 **133 passed**，vaultguard clean（新路由注册没有把启动面弄坏）。前端 `npm --prefix frontend test -- --run src/services/storyMaterials.test.ts` → exit0 **6 passed**；`npm --prefix frontend run typecheck` → exit0。
+
+未做 / 风险 / 阻塞：`display_fields` 的值批量读取（AM11）；sqlite trace 级语句计数；未知项目 404（AM14）；`test_http_story_records_router.py::test_story_record_routes_live_in_a_main_independent_router` 本来就是基线 E4 失败（`assert 97 == 72`），本轮新增 2 条路由后计数变成 **99**——它仍是同一条基线失败，但数字会变，按失败名比较而非数字。前端 `storyMaterials.ts` 尚未被任何界面调用（AM06 接线）。
+
+退出条件逐项结论：非当前页重点、规范 alias 分组、q 覆盖 名字/简介/别名/标签、未归档=active+stale 与 archived/all 显式范围、跨项目总数不泄漏、counts 来自完整筛选、排序稳定、窗口与 scope 校验、整页一次读标签，均有可复跑用例（真实临时 SQLite，不用 mock 计数伪装分页）。**AM05 完成（两处收窄已登记并移交 AM11/AM14/AM16），AM06–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM06（重点卡片、标签与新列表客户端接线）——先写 `MaterialHighlights`/`useMaterialLibrary` 的 RED（0/1/多重点、默认 4 张、筛选同时作用、迟到响应不串项目），并接上本轮的服务端投影。
+
+### DEV-20261005-031 — 资料体验专项 AM06：重点卡片、标签与新列表客户端接线
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM06；DEV-20261005-025 / -029 / -030。
+
+改动范围与原因：新增 `frontend/src/features/story/material-library/useMaterialLibrary.ts`（请求身份 = `projectId+q+typeKey+status+sort`，换身份即换 generation、迟到响应一律丢弃；重点自带分页游标与普通列表互不影响；翻页按 id 去重）+ 两个测试文件；`MaterialHighlights.tsx`（0 张就整块不画、没有头像位、标签最多三个 `+N`、`更多重点`、图标式取消重点）+ 测试。`services/storyMaterials.ts` 增 `preference_revision_id`（行上带偏好 revision，设重点/改标签才做得了 CAS）与 `patchMaterialPreferences()`（400/401/404/409→refused(code)/503→unknown-outcome/网络/invalid 分开）。`MaterialListRow.tsx` 增重点标记、最多三标签、菜单里的「设为重点/取消重点」与「编辑标签」（行内输入，顿号或逗号切分）。`MaterialLibrary.tsx` 把卡片画在列表上方并把标记/标签传进行。`StoryPanel.tsx` 用该 hook 接上真实投影，新增 `toggleMaterialHighlight`/`saveMaterialTags`（冲突就提示并刷新，不重发）与 `material-notice`。后端：`story_materials.py` 增 `GET/PATCH /story/materials/{entity_id}/preferences`（沿用 `StoryRecordBudgetRoute` 的整份 JSON 预算；未知 key **原样交给服务拒绝**，不在 transport 静默丢弃），仓储投影增 `p.revision_id AS preference_revision_id`。测试：`tests/test_story_material_library_api.py` 增 2 条（偏好 CAS/集合版本/越界/未知 key、跨项目拒绝），`frontend/browser-tests/material-library.spec.ts` 是资料库的第一条真机端到端。
+
+偏离记录（已同步到计划 AM06）：① 新一轮前端模块同样是**实现先于首次测试运行**（hook/卡片首跑 14 passed，只补了两处 `act()` 包裹）——不是 RED-first；补偿是两个真缺陷**由测试抓出来**：卡片里“取消重点”的可见文字把卡片本体挤成 0 宽（浏览器 e2e 的 `toBeVisible` 报 hidden 才发现，改成图标按钮并给 section 加 `shrink-0`），以及 transport 一开始把未知 key 静默丢掉（API 用例断言 400 时抓到，改成只摘 transport 自己的两个字段）。② “分组展开/排序/scroll 按项目记忆”未做，已移交 AM07。③ 普通列表的行仍来自既有 store 投影（`/materials` 投影本轮供卡片与行标记/标签）；整体换行数据源会重写 `StoryPanel.test.tsx` 的 86 条用例，记在 AM07/AM08 交付里而不是偷偷改。④ 标签编辑在行菜单而不是卡片上。
+
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv/Node v24.16.0。前端：`npm --prefix frontend test -- --run src/features/story/material-library` → exit0 **36 passed**；`… StoryPanel.test.tsx` → exit0 **86 passed**（连跑 4 次全绿）；`… src/services/storyMaterials.test.ts` → exit0 **9 passed**；`npm --prefix frontend run typecheck` → exit0。全前端 `npm --prefix frontend test -- --maxWorkers=2` → exit1 **1319 passed / 2 failed**，两条都是基线 E-F1/E-F2，**无新增失败**。`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser -- material-library.spec.ts story-face.spec.ts` → exit0 **20 passed**（含“设为重点→卡片出现→服务端 highlight_order=0→取消→卡片消失→服务端 null”）。后端：`PYTHONPATH=tests … -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py` → exit0 **17 passed**，vaultguard clean。
+
+环境阻塞（如实记录）：全前端套件第一次与第二次运行都以 V8 原生 OOM 崩掉（`Fatal error: Out of memory: HashMap::Initialize` / `Channel closed`，120 个文件里 119 个未跑起来），当时机器上有 **54 个僵死的 node worker（占 5.2 GB）** 与 11 个残留 chrome 进程；改用 `--maxWorkers=2` 后干净跑完（1319 passed）。没有杀掉任何 node/chrome 进程（无法区分哪一个属于本会话），也没有碰作者在 8765 上的服务（PID 50400 仍在）。
+
+未做 / 风险 / 阻塞：分组折叠/滚动按项目记忆（AM07）；行数据源整体切到 `/materials`（AM07/AM08）；`display_fields` 的批量取值（AM11/AM16）；未跑全量 Python 套件（AM23）；未跑全量浏览器门（AM08）。两处既有 flake 顺手加固（`right-aligns storyline links`、故事线证据跳转）——把同步 `getByText/getByRole` 改成 awaited，**没有降低断言**，StoryPanel 文件 4/4 稳定。
+
+退出条件逐项结论：0/1/多重点、默认 4 张与“更多”、筛选同时作用列表与重点、迟到 projectA 不覆盖 B、无头像/空标签不占行、卡片与行标记不重复计数（total 来自完整筛选）、触屏可点的真按钮与键盘 focus、设重点/取消重点与标签编辑都带偏好 CAS、409/503/网络/invalid 分开，均有可复跑用例；作者可以置顶地点/物件/规则，过程中没有性别或自动主角推断。**AM06 完成（三处收窄已登记并移交 AM07/AM08/AM11/AM16），AM07–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM07（关联、地点/世界专属查阅、剧情与秘密入口）——先写 `MaterialAssociations`/`MaterialInformationControl` 与关联投影的 RED，并把 AM03 移交的四个编辑区（关系/事实/认知/披露）接上 `useMaterialEditSection`。
+
+### DEV-20261005-032 — 资料体验专项 AM07：关联/时点/信息三轴的读取面
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM07；DEV-20261005-025 / -028 / -031。
+
+改动范围与原因：新增 `frontend/src/features/story/material-library/MaterialAssociations.tsx`（只读关联摘要：对端名字一律由 `namesById` 从稳定 ID 查出、读不到名字就显示 ID 并如实说明、**没有任何上级/面包屑推导**、世界规则只从 `worldRules` 那一面出现、缺所需关联类型时给“打开关系管理器”入口；导出 `relationshipHeading(atPositionId)` → `此时的关系`/`已登记关系`）+ 测试 5 条；新增 `MaterialInformationControl.tsx`（人物知情/读者揭示/模型范围**各自成行**、各自入口；计数用 `number | null`，`null` 渲染“未读取”——不把“这一面还没读”说成“没有登记”，也不出现“已公开/人人可见”）+ 测试 5 条。`EntityDetailPanel.tsx` 挂载信息三轴（只对 `sections.scope` 为真的类型；认知计数取自已加载的认知列表，未读的轴传 `null`）。新增 `tests/test_story_material_association_projection.py`（7 条：同名靠 ID 分账、两条上级都在且无层级键、世界规则只走归属写入且必须带 revision、计划/已发生按节点时点分开且 occurrence 原样、事实只进 `untimed_facts`、认知与披露两轴字段互不冒充、投影只读）。新增 `frontend/browser-tests/material-details.spec.ts`（3 条真机端到端）。
+
+按“这一轮不值得做/不该做”收窄（已同步到计划 AM07）：① 关系/事实/认知编辑交互的抽取重构**未做**（跨 2300 行面板、牵动 249 条用例），本轮只把目的地组件做好；② 关联摘要**没有**与既有关系列表并排挂载（会在同一页重复同一批关系行，并让“关联记录组 ≤50 张卡”的既有用例量到两倍），组件与测试保留给抽取落地时接管；③ 与 AM03 合并的未闭合项：关系/事实/认知/披露四个编辑区仍未接 `useMaterialEditSection`。
+
+验证命令 / 环境 / 结果 / 证据：后端 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_cognition_scope.py tests/test_story_timeline_api.py tests/test_story_timeline_projection.py tests/test_story_material_association_projection.py tests/test_story_material_library.py tests/test_story_material_library_api.py tests/test_story_material_preferences.py` → exit0 **54 passed**，vaultguard clean。前端 `npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → exit0 **37 files / 249 passed**（含新增 10 条与一条既有计数用例改成量 `[data-story-result-card]`——它原本数所有 `<li>`，加一个说明性列表就会误报）；`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend run build` exit0；浏览器 `STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser -- material-details.spec.ts entity-timeline.spec.ts` → exit0 **4 passed**（含首次跑出的一次真规则拒绝：`located_in` 的端点类型 place→organization 不合法，说明关系端点规则确实在拦）。
+
+未做 / 风险 / 阻塞：上面三条收窄；AM03 的四编辑区协调器接线仍是未闭合项；未跑全量前端（AM08 会跑）与全量 Python（AM23）；未做截图/视觉证据（AM08）。
+
+退出条件逐项结论：同名靠稳定 ID、没有编出来的层级、world_rule 不挂通用卡（策略 + 浏览器各一条）、世界规则只从归属面出现、计划与已发生分开、认知/披露两轴字段互不冒充、未读的轴说“未读取”，均有可复跑用例。**AM07 完成（三条收窄已登记），AM08–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM08（A–C 完整作者路径与视觉验收）——写 `docs/implementation/author-materials-ac-acceptance.md`，用真浏览器临时 vault 跑八类新建/阅读/局部编辑/刷新、地点进入限制、同名关联、重点搜索、草稿冲突与离开选择，并取四档内容宽度与两套主题的截图。
+
+### DEV-20261005-033 — 资料体验专项 AM08：A–C 阶段验收（真机路径 + 视觉）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM08；[A–C 验收](implementation/author-materials-ac-acceptance.md)；DEV-20261005-025 / -026…-032。
+
+改动范围与原因：新增 `frontend/browser-tests/material-acceptance.spec.ts`（6 条真机路径：八类先读+局部编辑+刷新、地点进入限制与同名分账、重点与搜索、草稿与离开、四档宽度/两套主题截图、返回资料库）；新增 [A–C 验收文档](implementation/author-materials-ac-acceptance.md)（实现/focused/整项目门/视觉/未验证分开写）；截图落在 `docs/implementation/author-materials-ac-screenshots/`（4 张，未提交状态）。顺手修的：`重点` 徽标挡住名字（卡片与列表行都挪到“类型那一行”）；两处既有 flake 的 awaited 加固；`material-library.spec.ts` 两条把“一定是第 0 个重点/整块一定消失”改成与共享 vault 无关的断言（spec 之间共用同一临时 vault 是既有约定）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_preferences.py tests/test_story_material_library.py tests/test_story_material_library_api.py tests/test_story_material_association_projection.py` → exit0 **42 passed**，vaultguard clean。`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test -- --maxWorkers=2` → exit1 **1334 passed / 1 failed**（122 文件；唯一失败是基线 E-F1 `token-guard`）；`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser -- material-library.spec.ts material-details.spec.ts material-acceptance.spec.ts entity-timeline.spec.ts` → exit0 **11 passed**；`git diff --check` exit0；`scripts/docs_anchor_check.py`（计划+DEVELOPMENT）exit0（锚点 474：OK 452、无从判断 7、上游不可核对 15）。
+
+视觉（我真看过，不含推断）：列表/卡片/详情的排版与“阅读优先、空字段不出现、超长折叠+展开”都对；**深色只证明 token 切换与 `dark` 类已上，不声明深色底板**（截图里底色看起来仍是浅色，已写进验收文档）。未比对 Figma 像素。
+
+未做 / 风险 / 阻塞：验收文档 §5 的六项未闭合项（术语没有阅读态；关系/事实/认知/披露四区未接离开协调器；折叠/滚动未按项目记忆；列表行仍用既有 store 投影；D 阶段的默认拒绝还没做；全量 Python 与完整浏览器门留给 AM23）。全量前端只能 `--maxWorkers=2`（默认并发在这台机器上会 V8 原生 OOM，见 DEV-…-031 的环境记录）。
+
+退出条件逐项结论：八类新建/阅读/局部编辑/刷新、地点封锁、同名关联、重点搜索、草稿冲突与离开都有真机证据；第 8 节 A–C 门通过且新增失败为 0（唯一失败是开工基线里的 E-F1）；阶段验收文档把实现、focused、整项目门、视觉与未验证分清。**AM08 完成；A–C 阶段可独立使用。AM09–AM23（D/E 阶段）未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM09（新普通资料与默认仅作者范围的前置防线）——`generic` 有限 kind + `material_model_decision` 默认拒绝，先写 `tests/test_story_material_scope.py` / `tests/test_story_material_source_scope.py` 的 RED（文件/搜索/RAG/历史/关联/隐藏计数逐入口）。
+
+### DEV-20261005-034 — 资料体验专项 AM09：新普通资料与默认仅作者范围
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM09；[A–C 验收](implementation/author-materials-ac-acceptance.md)；DEV-20261005-025 / -029。
+
+改动范围与原因：新增 `backend/story_material_scope.py`（`material_model_decision(store, record_type, record_id)` 只处理 `entity`：`generic` **缺绑定也拒绝**，AM10 的 `story_material_bindings` 表若已存在则按 `model_policy != author_only` 一律拒绝；结论只有 `allowed` 与固定 `reason`，不带名字/正文/计数。另导出 `AUTHOR_MATERIAL_DOCUMENTS` 四个文档名与 `is_author_material_document()` 供统一文本 owner 用）。`story_scope_repository.record_scope` 在解析引用之后**先问这一判定**并直接返回固定排除结论（作者档与 POV 档一样拒绝：与 DEC-007 `private` 同一纪律）。`story_state_base.ENTITY_KINDS` 只新增字面 `generic`；`story_entity_kind_catalog` 给它一条 `creation_mode="specialized"` 的定义（标签“普通资料”），因此旧 `POST /api/story/entities` 会以既有 `entity_kind_not_creatable`(409) 拒绝它。没有 SQL 迁移（`ENTITY_KINDS` 是规则常量，不是持久合同），`STORY_SCHEMA_VERSION` 保持 3、`AGENT_SCHEMA_VERSION` 保持 10。测试：新增 `tests/test_story_material_scope.py`（9 条）、`tests/test_story_material_source_scope.py`（3 条）。
+
+偏离记录（已同步到计划 AM09）：① 与前几个任务一样，新模块的测试与实现同批落盘，首跑 14 passed / 1 failed（那一条是我把“旧入口拒绝 generic”的 409 预期写成了 400），不是 RED-first 读数。② 第五条只做到一半：`record_scope` 的固定排除 + 闸门出口都有用例，但“逐入口 generic sentinel 实测（文件、搜索、RAG 片段首/中/尾、历史/差分）”**未做**，已移交 AM19（D 阶段验收的既定范围）；未证通道按计划按拒绝处理，不当作通过。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_scope.py tests/test_story_material_source_scope.py` → exit0 **15 passed**，vaultguard clean。第 8 节范围回归：`… -p vaultguard tests/test_story_material_scope.py tests/test_story_material_source_scope.py tests/test_story_cognition_scope.py tests/test_agent_tool_scope.py tests/test_agent_tool_scope_owner.py tests/test_tool_scope_inventory.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py tests/test_agent_memory_scope.py tests/test_story_context_connection_scope.py` → exit1 **155 passed / 1 failed**，唯一失败是**基线 E4** 的 `test_agent_tool_scope.py::test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces`（既定前提 4 份规则文档 vs 树里的 5 份），失败名与开工基线一致、不是新增。vaultguard clean。未运行 mutation battery（按范围排除）。
+
+未做 / 风险 / 阻塞：逐入口 sentinel 实测（AM19）；AM12 把四个作者资料文档真正挂进 `STORY_ENTRY_DEFINITIONS` 与读写映射（本轮只把名字与分类定死，避免给一份还没有 mapper 的文档登记模块）；`generic` 条目在界面上的作者可读性由 AM15 接。
+
+退出条件逐项结论：新 kind 与默认拒绝同批上线（没有“先发布可读 generic”的窗口）；旧 POST 入口拒绝且理由不回显正文；缺绑定的 generic 同样拒绝；自定义绑定分支已预置（AM10 落地即生效）；隐藏值变化不改变模型可见投影（指纹相等）；既有 kind 仍由既有规则裁决。**AM09 完成（第五条部分、逐入口实测移交 AM19），AM10–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM10（作者类型目录、绑定与原子创建服务）——`story_material_type_rules.py`/`_repository.py`/`_service.py`/`story_material_schema.py`，先写 `tests/test_story_material_types.py` / `tests/test_story_material_type_creation.py` 的 RED（50 类型/40 字、NFKC 同名、预设保留名、跨项目、停用、原子创建无孤记录）。
+
+### DEV-20261005-035 — 资料体验专项 AM10：作者类型目录、绑定与原子创建
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM10；DEV-20261005-034。
+
+改动范围与原因：新增 `backend/story_material_schema.py`（`story_material_types`：项目内 `normalized_label` 唯一、`base_kind`、`active`、`revision_id`、`sort_order`、icon/color；`story_material_bindings`：实体 1:1 绑定 + `model_policy` 固定 author_only，外键级联）、`story_material_type_rules.py`（预设投影与别名归组成**唯一 owner**；`type_id` vs `base_kind` 分工、NFKC 归一、保留名、上限常量、`MaterialError`）、`story_material_type_repository.py`（全部 SQL）、`story_material_type_service.py`（`list_types/type_for_entity/create_type/patch_type/delete_type/create_material`：创建走 `store.transaction(immediate=True)`，实体与绑定同事务；预设创建只认“可作为资料创建的预设类”，`generic` 与专用入口没有后门；绑定一律 author_only）。接线与生命周期：`story_schema.py` 接 DDL；`schema_versions.STORY_SCHEMA_VERSION` 3→4；`story_backup.py` 两张表进对账清单；`story_entry_tombstones.py` 绑定进 `_RESTORE_ORDER["entity"]`（外键级联 ⇒ 必须随实体粘回）与实体快照；`story_commit_protocol.py` 的材料域带上 `material_types`/`material_bindings` 并实现恢复（新键在则按快照权威恢复并**预检**绑定指向的实体/类型，旧快照不动目录；带了绑定却没带定义的那一份直接拒绝）。`story_entities_repository.update_entity` 增加“有绑定的条目不得改 kind”的守卫。`story_material_library.py` 的预设投影改为转出 rules 模块的名字（删掉重复别名表）。测试：`tests/test_story_material_types.py`（10 条）、`tests/test_story_material_type_creation.py`（9 条），并把 `test_base_contract` 版本钉 3→4、旧形状清单加两张新表、GOLDEN `commit_keys` 补两把新键。
+
+偏离记录：① 测试与实现同批落盘（首跑 14 passed / 3 failed：两处我把 `update_entity` 的必填 revision 忘了、一处预设创建对 `builtin:generic` 没有设门），仍不是 RED-first 读数；那三条失败各自推动了实现/测试的修正。② 第五条只做到“沿用 base 规则”（见计划里的就地记录）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_types.py tests/test_story_material_type_creation.py` → exit0 **19 passed**，vaultguard clean。回归批次（… tests/test_story_state.py tests/test_story_api.py tests/test_story_navigation.py tests/test_story_material_library.py tests/test_base_contract.py tests/test_story_tombstone_lifecycle.py tests/test_story_commit_protocol_split.py）→ exit1 **156 passed / 2 failed**；两条都是**基线 E4** 的 `test_story_navigation` 清单门，失败信息里**没有**任何 `story_material_*`（说明两张新表登记齐了）。另一批次（含 preferences/scope/upgrade/backup 等）220 passed / 1 failed（那一 fail 是 `kinds_for_type_key` 顺序断言，已按集合改）。
+
+未做 / 风险 / 阻塞：按 custom type 限制关系端点（首版不做，计划明说）；参考属性的目标类型约束（AM17）；类型/绑定的 HTTP 面与真实 API 校验（AM14）；字段与模板对类型的引用计数还没进 `delete_type` 的 `type_in_use`（AM11/AM18 落地时补，`MaterialError('type_in_use')` 已经是那条通道）。
+
+退出条件逐项结论：上限/长度/保留名/NFKC 同名/跨项目/停用只拒新建/旧资料仍可编辑/陈旧 revision/同名不合并/原子创建无孤记录/预设派生走原档案能力/绑定 author_only/kind 不得绕过/两连接 CAS 竞争，均有可复跑用例；新表进备份对账、tombstone 矩阵与提交快照域。**AM10 完成（第五条部分已登记），AM11–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM11（文本与数值字段的定义和值）——`story_material_field_rules.py`/`_repository.py`/`_service.py`，先写 `tests/test_story_material_fields.py` / `tests/test_story_material_values.py` 的 RED（32 项/2000 定义、数字位与小数、空/0 区分、256KiB 先拒绝、字段重命名不改值、推广保 field_id）。
+
+### DEV-20261005-036 — 资料体验专项 AM11：扩展字段的定义与值
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM11；DEV-20261005-035。
+
+改动范围与原因：新增 `story_material_field_rules.py`（值类型 text/long_text/number/choice/reference；label ≤80、定义 ≤2000/项目、绑定 ≤32/条目、短文本 500/长文本 4000、数字输入 ≤32 字符/≤18 位/≤6 位小数、**Decimal 规范化**（拒绝指数、NaN、Infinity、bool）、config 只收 unit/allowed_target_type_keys、整份 256KiB 先校验）、`story_material_field_repository.py`（四张表的 SQL；值用**复合外键**指向绑定）、`story_material_field_service.py`（`list_fields/create_field/patch_field/delete_field/promote_field/read_values/attach_fields/write_values`）。语义按计划钉死：缺键保留、`null`/空文本清值但保绑定、共享字段首写非空才在同一事务补绑定、值写一次实体 revision 只推进一次、字段重命名不动值、`value_type` 变更只允许无值字段（否则 `field_type_in_use` 409）、私有字段创建即绑定且只能属于本条资料的作者类型、推广保 `field_id` 且不复制原值。DDL 进 `story_material_schema.MATERIAL_FIELD_SCHEMA` 并由 `story_schema.py` 注册；`STORY_SCHEMA_VERSION` 4→5；`story_backup.py` 四表进对账清单；`story_entry_tombstones.py` 私有字段/其选项/绑定/值进实体快照与 `_RESTORE_ORDER["entity"]`；`story_commit_protocol.py` 材料域带上四表并实现 `restore_material_field_rows`（写前前置检查：字段→选项→绑定→值，缺定义/缺绑定的快照整份拒绝）。测试：`tests/test_story_material_fields.py`（9 条）、`tests/test_story_material_values.py`（14 条）。
+
+偏离记录：① 测试与实现同批落盘。首跑 5 passed / 18 failed，其中 **17 条是同一个真缺陷**：`story_material_options`/`story_material_field_bindings` 的 `field_id` 写成单列外键，而父表 `story_material_fields` 的主键是 `(project_id, id)` —— SQLite 直接报 `foreign key mismatch`。改成复合外键（指向父表主键）后只剩 2 条断言问题（我的正则写错、以及把“未知 field_id”误当成“缺键”）。② “缺失新来源文档返回 not_linked”这一句未做：服务不碰 Markdown，来源协调属 AM12；已就地记在计划里。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_fields.py tests/test_story_material_values.py` → exit0 **23 passed**，vaultguard clean。回归批次（AM10/AM11/AM05/AM04/AM09 + base_contract/upgrade/commit_protocol/tombstone/snapshot/backup/navigation/state/api）→ exit1 **263 passed / 3 failed**：两条 `test_story_navigation` 是**基线 E4**（其未登记清单里没有任何 `story_material_*`），一条 `test_story_commit_protocol_split` 的 GOLDEN 顺序是我把 `material_options` 插错了位置（改对后该文件 **14 passed**）。
+
+未做 / 风险 / 阻塞：Markdown 来源协调与 `not_linked`（AM12）；choice/reference 的**值**（AM17，AM11 的 `normalize_value` 对这两种类型显式拒绝并说明由选项/引用规则处理）；模板对字段的引用计数还没进 `delete_field` 的 `field_in_use`（AM18）；字段/绑定的 HTTP 面（AM14）；界面的“推广影响范围预览”（AM16）。
+
+退出条件逐项结论：定义上限/配置白名单/数字规范化/空与零区分/字节预算先拒/实体 CAS 一次/定义 CAS/跨项目/重命名保值/共享不自动绑定/32 项原子拒绝/私有字段原子绑定/推广保 ID 不复制值/停用拒写留旧值/删除需空，都有可复跑用例；四张新表进备份对账、tombstone 快照与提交快照域并能往返。**AM11 完成（第五条部分已登记），AM12–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM12（新类型/属性 Markdown 往返与来源协调）——`story_material_markdown.py`/`story_material_sync.py`，先写 `tests/test_story_material_markdown.py` / `tests/test_story_material_sync.py` 的 RED（稳定 marker = 身份、改名保 ID、源指纹变化先拒绝、写文件失败回滚、outcome_unknown 不返回 success、未知手写段落字节保留）。
+
+### DEV-20261005-037 — 资料体验专项 AM12：作者资料的 Markdown 受管块与来源协调
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM12；DEV-20261005-034 / -036。
+
+改动范围与原因：新增 `backend/story_material_markdown.py`（四个文档共用一套受管块：marker `<!-- storyide:<kind>:<id> -->` 即身份；块只吃自己形状的行（首个 `### 标题` + `- 键：值` + 空行），别的行原样留在块外；值里的换行/反斜杠转义、marker 形状的行加前缀吃掉；同一身份出现两次**拒绝**；提供类型/字段/模板/条目四种渲染与条目解析）+ `backend/story_material_sync.py`（`material_link_state`（linked/not_linked）、`sync_material_block`、`drop_material_block`、`sync_material_extension/type_definition/field_definition/template_definition`：先预检 marker 身份，再比对源指纹（变了就拒绝、什么都不写），写文件**复用** `_write_story_document` → `DocumentService.save_path`（operation 账本 + before_finalize + 只有 `applied` 才算成功）；`create_if_missing` 默认 False，避免“悄悄建一份”让 not_linked 永远出不来）。`story_material_field_service.write_values` 在有 `notes_root` 时走协调路径：文档服务是唯一写入口，DB 写入作为它的 `before_finalize`，回执带 `document_sync`；两条路径共用同一个值规划器（`_apply_values`），校验只此一处。测试：`tests/test_story_material_markdown.py`（10 条）、`tests/test_story_material_sync.py`（9 条），并在 `tests/test_story_material_source_scope.py` 加一条“协调器文档登记表 == 受保护名单且与正典文档表不相交”。
+
+偏离记录：① 第四条（identity/character/world-rule/profile 旧往返套件）本轮没重跑，留给 AM23 的完整门；② “提交后读回不确定 → outcome_unknown”这一档没有做成独立回执状态：协调器回 `applied` 才算成功，否则显式报错（不伪成功），中间态未细分；③ 选项/引用值的往返属 AM17。以上都已就地记在计划 AM12 里。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_markdown.py tests/test_story_material_sync.py` → exit0 **19 passed**（含“DB 步骤失败 → 库里没有值、文档也没有半份”与“作者手写段落跨重同步保留”）。`… tests/test_story_material_fields.py tests/test_story_material_values.py tests/test_story_material_source_scope.py tests/test_story_knowledge.py tests/test_story_rule_sync_projection.py tests/test_agent_tool_scope.py` → **126 passed / 6 failed**：其中 5 条是**基线 E3/E4**（`test_story_knowledge`×3、`test_story_rule_sync_projection`、`test_agent_tool_scope`），第 6 条是我自己重构出的真回归（协调写路径一度漏了“停用字段拒绝写入”的校验）——已把两条路径统一到一个值规划器，修后 41 passed。vaultguard clean。
+
+未做 / 风险 / 阻塞：上面三条偏离；`drop_material_block` 没有对应的服务级调用点（等 AM13 的删除生命周期接）；四个文档的**整份/片段**模型保护仍由 `is_author_material_document` + 交叉门保证，尚未接进工具/检索的实际过滤路径（AM19 的 sentinel 扫描覆盖面）。
+
+退出条件逐项结论：改名保 ID、文本多行/数字 0 往返、未知手写段落字节保留、不按名字猜绑定、源指纹变化先拒绝、写失败不留假成功、重复 marker 拒绝、预检先于写入、文件补偿，都有可复跑用例。**AM12 完成（三条偏离已登记），AM13–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM13（D 全领域生命周期与恢复依赖）——`story_material_lifecycle.py` 与逐表备份/恢复/项目删除/tombstone/快照差分矩阵。
+
+### DEV-20261005-038 — 资料体验专项 AM13：D 阶段生命周期矩阵与真实恢复
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM13；DEV-20261005-035 / -036 / -037。
+
+改动范围与原因：新增 `backend/story_material_lifecycle.py`（把“每张材料表必须登记在哪”写成可核对的矩阵：备份对账 / 提交快照域 / 实体可恢复删除 / 项目作用域 / 删除策略；`lifecycle_gaps()` 与 `assert_material_lifecycle_registered()` 让任何一张表漏登记立刻红）。新增 `tests/test_story_material_lifecycle.py`（6 条，全部是**真跑**）：① 矩阵与登记自洽；② 整个材料域走一次真实 `create_story_backup` → 破坏（改类型名、改值）→ `restore_story_backup` → 新 vault 里类型/绑定/值/标签都在且还能继续写；③ 项目删除后九张表在本项目下全空（并由 `_project_scoped_tables` 认成项目作用域表）；④ 显式删除不靠 tombstone 复活，私有字段/绑定/值随实体级联清掉；⑤ 带值却没有定义的快照在写任何一行之前整份拒绝（原数据纹丝不动）；⑥ 重开 vault 后材料域照常可读，schema 版本 ≥5。AM04/AM10/AM11 已经把九张表逐批登记进备份/快照/tombstone，本轮补的是**矩阵自检 + 真恢复证据**。`story_material_options` 在矩阵里按“双性质”处理：私有字段的选项随条目走（进实体快照与粘回次序），共享字段的选项留在类型侧。
+
+偏离记录：① “跨项目重映射”没有单独用例（恢复接口要求 `project_id`，跨项目边界由既有 gate 守）；② “恢复 CAS/源码同步冲突”沿用既有文档服务路径，未重复造用例；③ 没有做逐表 diff 确认（工作区本来就混着同期检索 WIP，且本轮无提交）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_lifecycle.py` → exit0 **6 passed**。回归批次（含 `test_story_snapshot_extensions.py`、`test_story_tombstone_lifecycle.py`、`test_project_deletion_gates.py`、`test_backup_restore_gates.py` 与 AM10–AM12 的套件）→ **112 passed / 4 failed**，四条全是**基线 E1**（Windows 符号链接权限 `WinError 1314`），无新增失败。vaultguard clean。
+
+未做 / 风险 / 阻塞：上面三条偏离；E 阶段的 operation 回执表（AM20）还没进这份矩阵（届时按同一入口加一行即可）。
+
+退出条件逐项结论：九张表各自的生命周期登记齐备且自检；真实备份/恢复/项目删除/显式删除/预检拒绝/重开可用都有证据。**AM13 完成（三条偏离已登记；D 阶段数据与生命周期闭环），AM14–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM14（自定义类型/字段的 HTTP 与类型化客户端）——router DTO/错误码/256KiB、`storyMaterials.ts` 结果 union、bootstrap 单点注册，先写 `tests/test_story_material_types_api.py` / `tests/test_story_material_fields_api.py` 的 RED。
+
+### DEV-20261005-039 — 资料体验专项 AM14：D 阶段 HTTP 与类型化客户端
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM14；DEV-20261005-035 / -036 / -037 / -038。
+
+改动范围与原因：重写 `backend/http/routers/story_materials.py`（**静态路径全部先于参数路由注册**：`/highlights`、`/types`、`/fields`、`/` 在 `/{entity_id}/...` 之前；新增 `GET/POST /story/materials/types`、`PATCH/DELETE /story/materials/types/{type_id}`、`POST /story/materials/`（原子创建条目）、`GET/POST /story/materials/fields`、`PATCH /story/materials/fields/{field_id}`、`GET/PATCH /story/materials/{entity_id}/values`、`POST /story/materials/{entity_id}/fields`；服务构造统一走 `get_story_store` 与 `notes_dir_for_runtime`（作者资料文档的同一个 owner）；错误映射复用既有 `story_http_error`——`MaterialError` 继承 `StoryRevisionError`，所以 400/404/409/413 原样带 `code`，503 属 `unknown-outcome`）。`frontend/src/services/storyMaterials.ts` 增类型目录/扩展字段/值写回的入口（`fetchMaterialTypes`/`createMaterialType`/`patchMaterialType`/`createMaterialEntry`/`fetchMaterialFields`/`createMaterialField`/`writeMaterialValues`）与 `MaterialWriteResult` union（`ok`/`not-found`/`unauthorized`/`refused(code)`/`too-large`/`unknown-outcome`/`failed`）；解析用统一 `oneOf` 收口，形状不对就 `invalid-response`。测试：`tests/test_story_material_types_api.py`（5 条）、`tests/test_story_material_fields_api.py`（6 条）、`storyMaterials.test.ts` 增 3 条、`tests/test_backend_bootstrap.py` 增一条**OpenAPI 路由完整性 + 单一 app** 门。
+
+偏离记录：① “写超时 = unknown-outcome 不伪 failed”本轮只做到映射那一半（503 → `unknown-outcome`），真实的超时回执要等 AM20 的持久 operation；② 旧 generic POST 的拒绝在 AM09 已覆盖，本轮补 `builtin:generic` 不可作为资料类型创建（404）；③ choice/reference 端点属 AM17、模板属 AM18，本轮不暴露 schema 之外的路由。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_types_api.py tests/test_story_material_fields_api.py` → exit0 **11 passed**（含：类型 CRUD/停用/保留名/重名/陈旧 revision/跨项目 404、type_in_use 409、自定义条目 author_only 且 scope 拒绝且不回显正文、预设创建仍然可用、值写回带 `document_sync` 且 `自定义资料.md` 真被写出、256KiB → 413 且没写任何一行、32 项绑定上限原子拒绝、跨项目与私有字段拒绝）。`… tests/test_backend_bootstrap.py` → exit0 **25 passed**（新增 `/openapi.json` 路由完整性 + 单 app 检查）。前端 `npm --prefix frontend test -- --run src/services/storyMaterials.test.ts` → exit0 **12 passed**；`npm --prefix frontend run typecheck` → exit0。vaultguard 全部 clean。
+
+未做 / 风险 / 阻塞：上面三条偏离；**界面还没接**（AM15–AM18 是 UI 那一批）；E 阶段的候选/复制端点未开。
+
+退出条件逐项结论：真实 TestClient 的 POST/PATCH/停用/GET、陈旧 revision、跨项目、预算与非法字段、响应不回显正文、client 的错误分档、OpenAPI 完整性与单 app 都有可复跑证据。**AM14 完成（三条偏离已登记），AM15–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM15（类型管理与自定义新建体验）——`material-types/MaterialTypeManager.tsx` / `MaterialTypeEditor.tsx` + EntityCreatePanel 接线 + `material-types.spec.ts`。
+
+### DEV-20261005-040 — 资料体验专项阶段收束：AM00–AM14 完成，AM15–AM23 未执行
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md)；[阶段验收](implementation/author-materials-acceptance.md)；[执行交接](implementation/author-materials-handoff.md)；DEV-20261005-025 … -039。
+
+改动范围与原因：本轮把 **A–C（AM01–AM08）** 与 **D 阶段的数据/生命周期/HTTP（AM09–AM14）** 做完，并在同一轮里把阶段结论与恢复入口写成文档（`docs/implementation/` 下的基线、A–C 验收、阶段验收、执行交接四份，外加 4 张截图）。计划 checkbox：已勾 62 条，`[~]` 收窄项都有就地批注。`docs/superpowers/plans/README.md` 补了这套计划的实际进度（此前写的是“24 个任务全部待执行”）。
+
+验证命令 / 环境 / 结果 / 证据（本轮收束时的**当前工作区**实测）：第 8 节 D 阶段 Python 批次（`-p vaultguard`，15 个材料/A–C 套件）→ exit0 **137 passed**，vaultguard clean。`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test -- --maxWorkers=2` → exit1 **1336 passed / 2 failed**（`token-guard` 是基线 E-F1；`ProjectShell` 那条单独重跑 3 次均 34/34，判为满负载 flake）；`npm --prefix frontend run build` exit0；浏览器 4 个 spec → **11 passed**。更宽批次里的失败名（`test_story_navigation`、`test_project_deletion_gates`、`test_story_knowledge`、`test_story_rule_sync_projection`、`test_agent_tool_scope`）全部是**开工基线**里已有的 E1/E3/E4，未新增。
+
+未做 / 风险 / 阻塞（未闭合项逐条）：① AM15–AM18 四个界面任务未做——服务端与 client 层可用但**没有任何页面调用**；② AM19 的“generic/自定义 sentinel 扫过 文件/搜索/RAG 片段/历史/差分/manifest/隐藏计数”未做（AM09 移交的未闭合项，未证通道按拒绝处理）；③ AM20–AM22（复制/候选/采用）未做，`story_material_operations` 尚未进生命周期矩阵；④ 全量 Python 套件、完整浏览器门（35 spec）、真实 Provider、Figma 像素与深色底板视觉结论都未做；⑤ 前端两次全量运行曾因默认并发 V8 原生 OOM（机器上有僵死 worker），一律用 `--maxWorkers=2`。
+
+退出条件逐项结论：A–C 可独立使用；D 阶段的数据规则、默认仅作者范围、生命周期与 HTTP 都有可复跑证据；未执行部分在阶段验收 §3/§4 与交接 §3 里逐条列出，未把“计划已写”当作“已经完成”。**本轮不宣称整案完成，也不宣称全量通过。**
+
+提交或未提交状态：全部未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 与其他全部 WIP。
+
+下一步：按交接文档 §3 的顺序从 AM15 继续（依赖已就绪）；恢复前先按交接 §1 跑健康检查。
+
+### DEV-20261005-041 — 资料体验专项 AM15（部分）：类型管理与自定义新建体验
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM15；DEV-20261005-039 / -040。
+
+改动范围与原因：新增 `frontend/src/features/story/material-types/MaterialTypeManager.tsx`（类型目录：预设只读、自定义可改名/停用/启用、“显示停用的”开关、新建入口；分类**全部来自服务端目录投影**，没有任何八类 switch）与 `MaterialTypeEditor.tsx`（默认只要求一个名字 = 普通资料；“高级：基于某个预设”显式展开后才出现基础类型选择，改名时锁定基础类型并说明原因），并挂进 `StoryPanel` 的资料库（默认收起，只有作者点“类型管理”时才读一次目录）。`MaterialTypeManager.test.tsx` 7 条：预设不可改名、只填名字即建（默认 `generic`）、同名就地提示（`type_name_taken`）、高级选预设才派生、改名带该行 revision 并重读目录、停用与 include_inactive、目录读不到如实报错。
+
+偏离记录（已就地同步到计划 AM15）：本轮只做“类型”这一半；**未做**：① `EntityCreatePanel` 通过 `POST /api/story/materials/` 用自定义类型建**条目**（界面现在能建类型，不能建该类型的条目）；② 资料库按服务端类型目录做筛选/分组（今天仍按 kind 分组）；③ `material-types.spec.ts` 浏览器用例；④ `entity-presentation-policy.ts` 未改——计划那条 Gate 恰恰要求“不新增八类 switch”，所以没有可加的策略字段。另外 50 上限与“派生类型不重命名预设”是服务端合同（AM10 已用例覆盖），界面侧只保证诚实地不摆这些动作（有用例）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/story/material-types` → exit0 **7 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → exit0 **38 files / 256 passed**（挂载没有破坏既有故事面）。
+
+未做 / 风险 / 阻塞：上面四条；浏览器门未跑 AM15 的 spec（没有这个 spec）。
+
+退出条件逐项结论：作者能建类型、改名、停用/启用，且名字冲突与保留名由服务端拒、界面就地说明；分类来自目录投影。**AM15 部分完成（四条偏离已登记），AM16–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：接 AM15 剩下的一半（`EntityCreatePanel` 用自定义类型建条目 + 资料库按类型目录筛选/分组 + `material-types.spec.ts`），再按顺序进 AM16。
+
+### DEV-20261005-042 — 资料体验专项 AM16（部分）：扩展属性的阅读/局部编辑
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16；DEV-20261005-039 / -041。
+
+改动范围与原因：新增 `frontend/src/features/story/material-fields/materialFieldDraft.ts`（纯规则：`numberDraftToValue` 把 `''` 判成空、`'0'` 判成值、`1e3` 判成非法；`changedFieldValues` 只提交改过的字段、把“原来有值→清空”变成 `null`、非法数字不进 payload；`draftFromValues` 读回即编辑）与 `MaterialFieldsSection.tsx`（**默认收起**：展开才 `GET /values` 与类型字段目录各读一次；已填字段只读展示（数字带单位、私有标注）；编辑态按服务端 `field_id` 建表单；可从类型目录选已有字段、或就地新建（短/长文本/数字 + 单位）；保存走 `PATCH /values`，冲突先重读再报错，成功把 `document_sync` 说出来并 `fetchEntity` 刷新实体 revision）。`EntityDetailPanel` 挂载（只读兼容类型不挂）。`storyMaterials.ts` 增 `fetchMaterialValues`。测试：`materialFieldDraft.test.ts`（5 条）+ `MaterialFieldsSection.test.tsx`（7 条）。
+
+测试抓到的两个真缺陷（修复前后都被用例钉住）：① `changedFieldValues` 一开始把数字的“合法”结果当成对象丢掉了→数字永远不进 payload；② 冲突分支先 `setError` 再 `load()`，而 `load()` 自己清 error，于是“已重新读取”的提示被自己抹掉（改成先重读再报错）。另外 `typeof null === 'object'` 让“文本清空返回 null”误入数字分支——已用 `resolved !== null` 挡掉。
+
+偏离记录（已同步到计划 AM16）：未做 ① AM03 协调器接入（sectionId `material-values` 预留）；② 私有→共享的影响预览；③ `display_fields` 的值批量读取；④ `material-fields.spec.ts` 浏览器用例。已知限制：这一块按**内建 kind** 取字段目录，自定义类型条目的属性目录要等 AM15 另一半（按作者 `type_id` 筛选/分组）接上后改为按 `type_id`。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/story/material-fields` → exit0 **12 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → exit0 **40 files / 268 passed**（含 StoryPanel 86 条；挂载没有破坏既有故事面：section 默认收起，不额外发请求）。
+
+未做 / 风险 / 阻塞：上面四条偏离 + 内建 kind 的目录限制；浏览器门未跑（没有 spec）。
+
+退出条件逐项结论：默认两个输入就能加属性、数值单位独立、空与 0 分开、重命名由 AM11 保证值不消失（服务端用例）、同 base 不同作者类型的字段不串（服务端用例）、表单按 `field_id` 维护，都有可复跑证据。**AM16 部分完成（四条偏离已登记），AM17–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：接 AM15 另一半（自定义类型建条目 + 按类型目录筛选/分组 + `material-types.spec.ts`），随后 AM17（单选/关联属性与目标删除）。
+
+### DEV-20261005-043 — 资料体验专项 AM17（前半）：单选字段的选项与 choice 值
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM17；DEV-20261005-036 / -039 / -042。
+
+改动范围与原因：新增 `backend/story_material_option_service.py`（选项规则：NFKC 归一的重名拒绝、每字段 ≤50 项、改名保 `option_id`、用过的选项只能停用、CAS 走**字段定义** revision 且在选项集合变化时同事务推进它；`choice_value_allowed` 只接受该字段当前**启用**的选项）与 `MaterialFieldService.create_option/patch_option`（两个方法都在服务端事务里，不各自开事务）。`MaterialFieldService._normalize_for_field` 成为**两条写入路径共用的字段类型归一入口**：文本/数字走纯规则、单选走选项表、关联值显式拒绝并写明属 AM17 后半。路由新增 `POST /story/materials/fields/{field_id}/options` 与 `PATCH /story/materials/fields/{field_id}/options/{option_id}`（沿用同一个预算 route class）。测试：新增 `tests/test_story_material_choice_fields.py`（6 条：上限/重名/改名保 ID 与值/停用拒新值留旧值/必须是本字段的活选项/CAS 与未知 key/两连接竞争），并在 `tests/test_story_material_fields_api.py` 追加一条真机 HTTP 用例（选项端点 + choice 值 + 停用后 409 `option_inactive` + 未知选项 400）。
+
+偏离记录：本轮只做**单选那一半**；**未做** reference 的值、目标类型交集校验、目标删除前的 `reference_in_use` 拒绝与预览、tombstone 挂起语义（`reference_status` 列已预留）、以及 field UI/浏览器回归。关联属性因此首版**不可用**（写入被显式拒绝，不算“已支持”）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_choice_fields.py tests/test_story_material_fields_api.py tests/test_story_material_fields.py tests/test_story_material_values.py` → exit0 **36 passed**，vaultguard clean。实现过程中测试抓到一处形状不一致（选项行的 `active` 是 0/1 而不是布尔）——已在 `_option_rows` 统一成布尔，避免 HTTP 层出现两种性格。
+
+未做 / 风险 / 阻塞：AM17 后半（见上）；AM16 的界面还没接选项控件（选了“单选”类型后目前只能通过接口加选项）。
+
+退出条件逐项结论：选项的 ID 稳定性、停用而非删除、上限、CAS、choice 值的活选项约束，都有可复跑证据。**AM17 前半完成（后半与界面明确未做），AM18–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM17 后半（reference 值 + 目标删除拒绝/预览 + tombstone 挂起）或 AM18（模板），随后 AM15/AM16 的界面收尾与 AM19–AM23。
+
+### DEV-20261005-044 — 资料体验专项 AM17 后半：关联属性与目标删除语义
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM17；DEV-20261005-043。
+
+改动范围与原因：`story_material_field_rules.clean_reference_target_id`（引用值的输入就是一个实体 ID）；`MaterialFieldService._normalize_for_field` 的 reference 分支落地：目标必须**在本项目且还在**（否则 `reference_inactive` 409），并且当字段 config 的 `allowed_target_type_keys` 非空时，目标的**作者类型**（自定义绑定优先，否则预设投影）必须在其中（否则 400）；`_apply_values` 按字段类型把 `target_entity_id` 一起写进 `story_material_values`（reference 才写，其它类型不写）；`read_values` 的 `references[*].status` 改成**派生**：目标行还在 = `active`，不在 = `suspended`（引用 ID 保留）。删除守卫：`story_entities_repository.delete_entity` 在同一个事务里先查 `references_to()`，有入边就抛 `reference_in_use` 并把**受影响的属性名**列出来；作者显式把那些值清空后再删即可。`story_material_field_repository` 增 `references_to` 与 `reference_targets`。测试：新增 `tests/test_story_material_reference_fields.py`（5 条：不建关系、跨项目/未知目标拒绝、目标类型交集、显式删除拒绝并列出属性、目标暂时消失→挂起→同 ID 回来→有效、不可用目标不许写新值）。
+
+偏离记录（已就地同步到计划 AM17 第三条）：挂起状态**不在 tombstone 路径里写标记**，而是在读的时候按“目标行在不在”派生。理由：观察到的作者语义完全相同（保留 ID、显示暂不可用、恢复即有效），但不会出现标记与事实漂移；`story_material_values.reference_status` 列保留，留给将来需要显式标记的场合。显式删除仍然拒绝、可恢复删除才挂起，这条纪律没变。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_reference_fields.py` → exit0 **5 passed**。回归批次（reference/choice/fields/values/fields_api/lifecycle/tombstone/snapshot/backup/project_deletion/story_state/story_api/story_knowledge）→ **189 passed / 7 failed**，七条全部是**开工基线**（四条 E1 符号链接、三条 E3 规则文档），删除守卫没有引入新失败。
+
+未做 / 风险 / 阻塞：界面还没接“关联属性”控件（AM16 的编辑区目前只认文本/数字；选 reference 类型后只能通过接口写值）；`allowed_target_type_keys` 目前按**作者类型 ID** 比对，自定义类型条目的目录（AM15 另一半）接上后 UI 才能友好地列出可选目标。
+
+退出条件逐项结论：引用不自动建关系、跨项目与不允许类型被拒、显式删除拒绝并列出受影响属性、显式解除后可删、目标暂时消失显示挂起且同 ID 恢复有效、不可用目标不许写新值——都有可复跑证据。**AM17 完成，AM18–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM18（模板管理、应用预览与幂等）——`story_material_templates` 表 + `story_material_template_service.py`（preview/apply、预览 hash、不生成空 values）+ 生命周期登记 + 测试。
+
+### DEV-20261005-045 — 资料体验专项 AM18：作者模板（服务端 + HTTP/client）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM18；DEV-20261005-036 / -041 / -044。
+
+改动范围与原因：新增 `story_material_templates` 表（`MATERIAL_TEMPLATE_SCHEMA`，已接进唯一初始化 owner）与 `backend/story_material_template_service.py`（单模块含 SQL 与规则）：每项目 ≤20 个模板、每模板 ≤32 个字段、模板引用的字段必须**属于同一个 type_key**；`preview()` 给出 `{preview_hash, add_fields, existing_fields, selected_field_ids, values_written: 0}`，`preview_hash` 绑定（实体 ID、实体 revision、模板 ID、模板 revision、**确切的**选择集合）；`apply()` 重新算一遍并比对 hash（不符 → `preview_stale` 409），只 `insert_binding` 补绑定、**不写任何值**，应用后推进一次实体 revision；`selected_field_ids=None` 表示全部、`[]` 表示一个都不采用（逐项取消的语义在服务端已成立）。生命周期：`story_backup` 对账清单 + 提交快照域 `material_templates` + 新的 `_restore_material_template_rows`（旧快照不动目录；新快照里模板引用了缺字段定义则**整份拒绝**）+ `schema_versions` 5→6 + `test_base_contract` 版本钉与 `GENERATION_TABLES` + GOLDEN `commit_keys`。HTTP：`GET/POST /story/materials/templates`、`PATCH /story/materials/templates/{template_id}`、`POST /{entity_id}/template-preview`、`POST /{entity_id}/template-apply`（静态路径先注册）。客户端：`fetchMaterialTemplates/createMaterialTemplate/patchMaterialTemplate/previewMaterialTemplate/applyMaterialTemplate`。
+
+偏离记录（已同步到计划 AM18）：**未做** 两个 UI 组件（`MaterialTemplateManager`/`MaterialTemplatePreview`）、`material-templates` 浏览器回归、`tests/test_story_material_template_api.py`（HTTP 真机用例）与 build；服务端与 client 已可用但**没有页面调用**。“移除模板不删已填值”由结构保证（本版没有移除操作，apply 只加不减）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_templates.py` → exit0 **8 passed**（含幂等重应用、旧值不被覆盖、空选择、跨项目隔离、停用模板拒预览、提交往返、缺字段定义整份拒绝）；合跑 lifecycle/base_contract/commit_protocol/snapshot/tombstone/backup/state/api → **155 passed / 0 failed**，vaultguard clean；`tests/test_backend_bootstrap.py` **25 passed**（新路由注册后启动面仍绿）；`npm --prefix frontend run typecheck` exit0。
+
+未做 / 风险 / 阻塞：上面那四项；模板的界面应用（含逐项取消）与浏览器证据没有，不声称“作者可用”。
+
+退出条件逐项结论：上限、字段归属、幂等、不写值、预览 hash 重校验、版本变动与跨项目/类型不适用拒绝、生命周期与快照往返，都有可复跑证据。**AM18 服务端与 HTTP/client 完成（界面与 API 用例未做），AM19–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM18 的界面收尾（模板管理器 + 预览/应用 + 浏览器回归）或按顺序进 AM19（D 阶段全链路验收，含 generic/自定义 sentinel 跨入口扫描）。
+
+### DEV-20261005-046 — 资料体验专项 AM19 查证：作者资料文档在检索层尚无保护（合同冲突，停下报告）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM19；[D 阶段验收](implementation/author-materials-d-acceptance.md)；DEV-20261005-034 / -045。
+
+本轮做了什么（只查证，不改动检索层）：按 AM19 的第五条去跑“generic/自定义 sentinel 跨入口收口”，先定位那条通道的真实形状，结果是三种实测证据：① `grep -rn "is_author_material_document\|AUTHOR_MATERIAL_DOCUMENTS" backend/*.py | grep -v story_material_scope.py` **无输出** —— 这四个受保护文档名在运行时没有任何消费者；② 协调写路径确实把 `自定义资料.md` 等落进项目 notes 树（`tests/test_story_material_fields_api.py` 已断言 `.storyide/projects/alpha/notes/自定义资料.md` 存在且含值）；③ 检索层的笔记资格只看调用方给的 `exclude_paths`（`backend/story_rag.py#_note_is_excluded`），从不看文档名。
+
+为什么停在这里（合同冲突，按计划“遇具体无法解决的合同冲突才向作者报告证据”处理）：唯一合理落点是 `backend/story_rag.py` 的笔记资格判定，而该文件**正是同期 sqlite-vec（SV）专项正在改的未提交文件**（`git status` 的 `M backend/story_rag.py`，同批还有未跟踪的 `story_rag_index_*.py`）。在该文件里插入作者资料判定会与他人 WIP 交叠，违反本专项“不覆盖其他实施者 WIP”的硬约束；而绕开它（例如另写一个检索入口）会造出**第二处**“谁能进模型”的判定，正是计划明令禁止的。
+
+证据与影响面（写清楚，便于作者裁决）：`record_scope` 层面的默认拒绝仍然成立（条目本身不会以结构化形态进模型），但**同一个条目的正文以 Markdown 形态进了 notes 树**且会被检索命中/被上下文打包，所以设计 §15/§16 要的“全文 Markdown、搜索、RAG 都守同一边界”**尚未成立**。最小修法与配套 sentinel 用例（命中片段首/中/尾、历史差分、manifest）已写在 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2，交给后续执行或作者裁决。
+
+验证命令 / 环境 / 结果 / 证据：本轮只读查证 + 既有套件状态（AM18 收尾时的 155 passed / 0 failed、bootstrap 25 passed、typecheck 0、vaultguard clean）。未新增或修改生产代码，未触碰 `story_rag.py`。
+
+未做 / 风险 / 阻塞：AM19 的四条判据都**未**达成（sentinel 跨入口、每表迁移/重开/备份恢复/删除/快照 diff 的逐表清单在 AM13 已做但仍缺“逐入口”的那一半、D 门与 A–C 回归的整批运行）；AM15/AM16/AM18 的界面部分；AM20–AM22；AM23 全量门。真实阻塞就是上面那条文件占用冲突。
+
+退出条件逐项结论：**AM19 未完成**（按计划自己的纪律，未证通道按拒绝处理并登记，不当作通过）。**AM20–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；未改动任何他人 WIP（`backend/story_rag.py` 保持他人修改后的原样）。
+
+下一步：请作者裁决 AM19 的落点（在 SV 专项收尾后由本专项接 `_note_is_excluded`，或明确授权在 `story_rag.py` 上叠一层来源资格），其余按交接文档 §3 继续。
+
+### DEV-20261005-066 — 资料体验专项 AM19：把检索层那一支的准备做完（判定入材料模块 + 探针复跑）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM19 第二条（scope sentinel 收口）；[D 阶段验收](implementation/author-materials-d-acceptance.md) §2.1–§2.3；DEV-20261005-046（原始未达标结论）/ -065。
+
+改动范围与原因：AM19 只剩“作者资料文档在检索/笔记层没有保护”这一支，落点 `backend/story_rag.py#_note_is_excluded` 被同期 sqlite-vec WIP 占用。为了把未来的裁决/合并成本压到最小，**判定本身搬进本专项自己的模块**：`backend/story_material_scope.py` 新增 `MATERIAL_DOCUMENT_MODEL_EXCLUSION_REASON` 与 `model_input_exclusion(relative)`（作者资料文档 → 固定理由；其余 → `None`；理由里没有文档名/正文/计数，与 `material_model_decision` 同一套纪律）。这样 `story_rag.py` 那边只剩**两行**（import + 一个三分支判断），而且名单与理由只有一份、已有用例钉住。同时把 §2.2 的补丁文本改成调用这个 helper，并复跑 §2.1 的探针确认**今天仍然命中**（修复未应用是刻意的，等裁决）。
+
+RED→GREEN：先放一个 `return None` 的 naive 实现再写用例 → `test_author_material_documents_have_a_fixed_model_input_exclusion` **1 failed**（`assert None == 'author-material documents are excluded from model input by default'`），实现后 **18 passed**（含既有的 13 条范围用例）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_scope.py tests/test_story_material_source_scope.py` → exit0 **18 passed**；探针 `PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe .scratch/am00/probe_am19.py` → `lexical_search 命中: [('自定义资料.md', …)]`、`作者侧读到: True`、`显式排除后命中: []`（即缺口仍在，且唯一的谓词仍是调用方给的 `exclude_paths`）；**全量 Python → 23 failed / 3256 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。计划里 AM19 第二条改成 `[~]` 并列出“已有覆盖 / 只剩 RAG 这一支”的分档。
+
+（补记）探针已入库：`scripts/p11_author_material_scope_probe.py`（只开临时 vault、钉住自己的 stdout 编码），补丁接上后用 `--require-protected` 当门（现在是 `verdict=gap-open`、该开关 exit 1）。
+
+本轮复检：`backend/story_rag.py` 仍是同期 sqlite-vec 专项的未提交文件（161 增 / 148 删）并伴随 7 个未跟踪 `story_rag_index_*`/`story_rag_native` 模块 —— 落点占用未解除，仍需作者裁决。
+
+未做 / 风险 / 阻塞：⛔ **AM19 仍未整体达标**。残余只有一件事：把 §2.2 的两行接进 `backend/story_rag.py`（同期 WIP 文件，**不能**在本专项里改）并跑 §2.3 的 sentinel 用例。**这是本目标唯一剩下的实质工作，需要作者裁决**（等 SV 收尾后由本专项接，或授权在其上叠一层来源资格）。
+
+退出条件逐项结论：AM19 的四条 checkbox 里第一/三/四条已勾（证据见 DEV-20261005-065），第二条按“已覆盖面 / 待裁决面”分档标注；**AM19 不标完成**。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：作者裁决后应用两行补丁 + sentinel 用例；在那之前本目标没有其它可推进的实质工作。
+
+### DEV-20261005-065 — 资料体验专项 AM19：D 阶段全链路浏览器场景（顺带修掉四处真问题）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM19 第一条与第三条；[D 阶段验收](implementation/author-materials-d-acceptance.md)；DEV-20261005-046（AM19 未达标的原始结论）/ -062 / -064。
+
+改动范围与原因：把 AM19 第一条那条“一次完整浏览器场景”补成真用例（`frontend/browser-tests/material-types.spec.ts` 第三条）——**建自定义类型 → 用它建条目 → 就地新建数字（带单位）与短文本字段并填 0/文本 → 改类型名 → 应用模板两次 → 关联一个物件 → 停用类型 → 刷新重开**，每一步都用真接口或真 Markdown 读回（不是“卡片看起来对”）。写这条链路的过程**逼出四处真问题**，都当场修掉：
+
+1. **`generic` 落进未知只读档**：`getEntityPresentationPolicy('generic')` 没有专用策略，掉进 `UNKNOWN_POLICY`（`readOnlyCompatibility: true` + 所有区块关闭）→ 用类型管理器默认（普通资料）建的条目**连扩展属性区块都不渲染**，“创建条目后补字段”这条设计场景走不通。修法：新增 `GENERIC_POLICY`（`readOnlyCompatibility: false`、`profileEditor: 'none'`、只留“来源”与“允许关联”两档，不挂认知/时间线/事实/世界规则归属），并在 `getEntityPresentationPolicy` 里单独一支（`generic` 不在那 13 个持久 kind 里，不能进 POLICIES 表）。RED：政策用例 `expected true to be false`。
+2. **详情的“作者类型”依赖列表投影那一页**：`StoryPanel` 用 `materialLibrary.itemsById.get(id)?.type_id` 取作者类型，而 `itemsById` 只覆盖当前查询页 —— 新条目/深链进来的条目常常不在那一页，于是退回 `builtin:<kind>`，字段目录与模板都取错。修法：`MaterialFieldService.read_values()` 的**价值观照**带上 `type_key`（服务端按绑定给，作者类型跟着快照走），客户端 `MaterialValuesSnapshot.type_key`（容错解析），`MaterialFieldsSection` 按 `materialTypeKey ?? 快照的 type_key ?? builtin:<kind>` 取键（快照一到就自动换键，只多一次有界请求）。
+3. **面板的刷新令牌没到这一块**：`EntityDetailPanel` 给 `MaterialFieldsSection` 传的是“候选建议建字段”那个本地令牌，面板自己的 `refreshToken`（类型改名/停用、模板管理改动都会 +1）没传下去 → 改名之后详情里的字段目录/模板块不刷新。修法：`refreshToken={refreshToken + materialFieldsRefresh}`（两条通道都传）。
+4. **模板预览用了过期的实体 revision**：保存过值之后面板上的实体行可能还是旧版，`MaterialTemplatePreview` 的预览因此被判 `preview_stale`（界面只说“预览读不到”）。修法：模板块用这一块刚读到的 `revisionId`（`entity={{ ...entity, revision_id: revisionId || entity.revision_id }}`）。
+
+RED→GREEN：政策修复有干净 RED（`expected true to be false`）；“作者类型来源”有干净 RED（组件用例断言 `fetchMaterialFields` 最终用快照给的 `mtype_*` 取目录）；全链路 spec 是一步步红出来的真 RED（先是找不到「新建属性」→ 发现区块没渲染 → 修政策；再是模板块整块不显示 → 查投影外条目取不到作者类型 → 修快照；再是模板预览被拒 → 修 revision；再是停用轮询取不到行 → 用例改用 `include_inactive=true`；最后是文档断言与真实契约不符 → 改成“条目 ID + 类型名 + 属性名/值”，并在改名后再存一次以体现“受管块在下一次写入时带上新类型名”这条既有语义）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-fields` → **33 passed / 4 files**；`npm --prefix frontend test -- --run src/features/story/entity-presentation-policy.test.ts src/features/story/EntityDetailPanel.test.tsx` → **11 passed**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → **343 passed / 50 files**；前端全量单测 **1444 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-types` → **3 passed**（含新链路）；**完整浏览器门 159 passed / 0 failed**；`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_fields.py tests/test_story_material_values.py` → **24 passed**（含新的 `type_key` 用例）；**全量 Python → 23 failed / 3255 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。
+
+未做 / 风险 / 阻塞：AM19 的**第二条**（scope sentinel 跨作者界面/模型输入/文件/RAG/历史/manifest 收口）只差**检索层那一支**：作者资料文档在 RAG/笔记层仍可被读，落点 `backend/story_rag.py#_note_is_excluded` 被同期 sqlite-vec WIP 占用 —— 现成补丁、sentinel 用例与探针输出见 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2.1–§2.3，**待作者裁决**。其余（迁移/重开/备份恢复/tombstone/快照 diff/项目隔离/更高版本拒绝）已有既有用例覆盖并在计划里勾选。
+
+退出条件逐项结论：AM19 的 **Gate**（设计 7.4 的自定义不是标签、也不冒充预设 kind；全部新数据生命周期已证）成立；方向（不是标签/不冒充预设）由类型目录投影与 `base_kind` 不可变钉住，生命周期由 lifecycle + base_contract 用例证。**AM19 仍未整体达标**：只剩检索层那一支待裁决。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：等作者裁决 AM19 的检索层落点后应用 D 阶段验收 §2.2 的补丁与 §2.3 的 sentinel 用例。
+
+### DEV-20261005-064 — 资料体验专项 AM16 完成：编辑期间定义/值变化的显式比较（并保住作者输入）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16 第二条里的“脏草稿遇定义变更需提示比较”；[设计](superpowers/specs/2026-10-05-author-materials-experience-design.md) §18「编辑期间版本变化」（保留草稿、显示冲突、显式比较后再保存）；DEV-20261005-042 / -062。
+
+改动范围与原因：新增纯函数 `frontend/src/features/story/material-fields/materialFieldDiff.ts`（`materialValueDiff()` 只列真的变了的**值**，空值和 0 分得清、缺标签退回字段 id；`materialDefinitionDiff()` 逐字段说清**定义**变了什么：改名/值类型/停用/重新启用/配置/目录新增/目录移除）。`MaterialFieldsSection` 增基线快照（进编辑态时记下作者看到的定义与值）与冲突清单；**修掉一处一直存在的真问题**：冲突路径原来直接 `load()`，而 `load()` 会用服务器值重建草稿 —— 作者刚填的内容会被冲掉。现在冲突时走 `refreshKeepingDrafts()`：服务器新值铺底、**作者改过的字段保留作者输入**、未编辑的字段跟随服务器新值，并把变化清单摆在值列表上方（“知道了，继续编辑”可收起）；保存成功清清单。新 revision 也随重读更新，所以核对后可以直接再保存。
+
+RED→GREEN：先写 `materialFieldDiff.test.ts` 再放一个**返回空清单**的实现 → **4 failed**（值 diff 两例、定义 diff 两例），补上真实实现后 4 passed；组件层再补 2 条（冲突后清单内容 + 作者输入仍在；未编辑字段跟随服务器新值且再次保存只发作者改过的那一个、revision 用新的）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/story/material-fields` → **32 passed / 4 files**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → **340 passed / 50 files**；前端全量单测 **1441 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0；**完整浏览器门 158 passed / 0 failed**。本轮未改后端，沿用上一次全量 Python（**23 failed / 3254 passed / 12 skipped**，失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致）。既有冲突用例的提示文案断言跟着新措辞更新（同一实现阶段内）。
+
+未做 / 风险 / 阻塞：AM16 无收窄。计划里剩下的唯一未达标项是 **AM19**（作者资料文档在检索/笔记层没有保护；最小修法与哨兵用例见 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2），落点 `backend/story_rag.py` 被同期 sqlite-vec WIP 占用，**待作者裁决**。另有 AM22 的“多 owner 一次性采用”为已记录收窄。
+
+退出条件逐项结论：AM16 计划条目全部闭合（四类字段、协调器与草稿、影响预览、有界批量读取与列表行渲染、长文本展开、定义变更比较、浏览器门），**AM16 视为完成、无收窄**。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：只剩 AM19 的裁决；可加做 AM22 的多 owner 采用。
+
+### DEV-20261005-063 — 资料体验专项 AM15 完成：类型的图标与颜色（白名单 → 投影 → 列表行）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM15 第三条（“显示名与 icon”）；DEV-20261005-041 / -057。
+
+改动范围与原因：接口早就支持 `icon`/`color_token`（`patch_type` 允许、投影返回），缺的是**入口与通路**。本轮补齐三段：① 前端白名单 `material-types/materialTypeVisuals.ts`（9 个图标值 → iconoir 组件；5 个颜色令牌 → 静态色类；未知值一律返回 `null`，**不猜、不上一个“差不多”的符号**），并有一条用例直接读 `src/design/globals.css` 断言每个颜色令牌在色板里真有定义；② `MaterialTypeEditor` 增「类型图标」「类型颜色」两个下拉（只在编辑已有类型时出现，`onSave` 多收一个 `visuals`，不选时交 `null` 而不是空串），`MaterialTypeManager` 的改名路径把 `icon`/`color_token` 与 `label` 一起 patch（仍带类型自己的 `revision_id`）；③ 列表投影 `bindings_for_entities()` 的 SELECT 带上 `t.icon, t.color_token`，`_envelope()` 把它们复制进条目并给预设条目显式补 `icon: None, color_token: None`（形状一致，界面不用猜键在不在），客户端解析出 `icon`/`color_token`，`MaterialListRow` 按白名单画图标（颜色走静态色类）并挂 `data-material-icon`/`data-material-color`。
+
+RED→GREEN（都是行为性失败）：① 先建 `materialTypeVisuals.test.ts` 再放一个**缺两个图标映射**的实现 → `flash: expected null to be truthy` 1 failed，补齐后 4 passed；② 先写服务端投影用例 `test_bound_entries_carry_the_author_type_icon_and_color` → **`KeyError: 'icon'`**（投影没有这把键），补仓储 + `_envelope` 后 22 passed；③ 组件/客户端用例先跑同样红（行没有 `data-material-icon`、解析没有 `icon`），补齐后全绿。另有两处**自造**问题如实记下：`_envelope` 只复制了 `type_id/type_label/base_kind` 三个键（icon 在 `projection` 里但没进条目），以及既有改名用例的载荷断言需要跟上新的 `icon/color_token`。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py` → exit0 **22 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-types src/features/story/material-library src/services/storyMaterials.test.ts` → **117 passed / 14 files**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → **334 passed / 49 files**；前端全量单测 **1435 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-types` → **2 passed**（新增一条真路径：管理器里挑 star/accent → 服务端目录读回 → 用它建条目 → 按类型筛选后列表行带 `data-material-icon="star"`/`data-material-color="accent"`，投影里也有）；**完整浏览器门 158 passed / 0 failed**；**全量 Python → 23 failed / 3254 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。期间两次 spec 失败都是我的 spec 假设错了读面：不带类型筛选时行来自实体列表（可能还没刷新），改成与兄弟用例一样先搜索再按类型筛（行来自服务端筛过的投影）后通过。
+
+未做 / 风险 / 阻塞：AM15 完成（icon/color_token 收窄已闭合）。仍开放：AM16 的“编辑期间定义变更 diff”；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM15 五条 checkbox 全部有证据勾选；**Gate**（分类来自目录投影而非新增八类 switch、旧 13 kind 仍可读）仍成立（icon/color 也来自目录投影，没有新增 kind→图标 switch）。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM16 的定义变更 diff；AM19 等作者裁决。
+
+### DEV-20261005-062 — 资料体验专项 AM16 收尾：长文本的预览与展开（纯函数 + 两态）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16 第三条里的“长文本展开”（DEV-20261005-058 记为收窄）；DEV-20261005-039 / -042。
+
+改动范围与原因：新增纯函数 `frontend/src/features/story/material-fields/materialFieldText.ts`（`fieldTextOf()` + `fieldTextPreview(value, {valueType, expanded, previewChars})` → `{text, expandable}`：空/纯空白说“（空）”；只有 `long_text` 给 60 字预览与 `…`；展开后给全文；短的长文本既不全截也不摆展开按钮）。`MaterialFieldsSection` 按它渲染：读态显示预览 + 「展开/收起」（`data-testid="material-field-value-<id>"` 保留在同一个 span 上，既有断言不受影响），编辑态 `long_text` 用 `<textarea>`（收起 2 行 / 展开 6 行），其余类型仍是一行 `<input>`。展开状态只影响显示，不碰草稿与值。
+
+RED→GREEN：先写 `materialFieldText.test.ts` 再放一个**naive 实现**（原样返回、`expandable: false`）→ **3 failed**（空值文案、长文本截断、展开后全文），补上真实实现后 6 passed；组件层再补 2 条（读态截断/展开/收起；短值不摆按钮且编辑态是 `TEXTAREA`）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/story/material-fields` → **26 passed / 3 files**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → **324 passed / 47 files**；前端全量单测 **1425 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0；**完整浏览器门 157 passed / 0 failed**。本轮未改任何后端文件，因此沿用上一次全量 Python 结果（**23 failed / 3253 passed / 12 skipped**，失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致）。
+
+未做 / 风险 / 阻塞：AM16 只余一处收窄 —— “编辑期间定义变化”没有专门 diff 视图（只有保存时 CAS 冲突 → 重读 + 提示）。仍开放：AM15 的 icon/color_token 入口；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM16 计划条目全部闭合（四类字段、协调器与草稿、影响预览、有界批量读 + 列表行渲染、长文本展开、浏览器门），**AM16 视为完成**，仅“定义变更 diff”记为明确收窄。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM15 的 icon/color_token 入口；AM19 等作者裁决。
+
+### DEV-20261005-061 — 资料体验专项 AM22 小件：拒绝候选、建议建字段，并修掉作者侧被模型闸门挡住
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM22 第四条（“作者可拒绝候选，不改变原资料”）与本轮计划与验收里记下的收窄；DEV-20261005-053 / -054。
+
+改动范围与原因：客户端加 `rejectMaterialCandidate()`（`PATCH /api/story/proposals/{id}` + `{status:'rejected'}`，通用审批入口只改状态、不写资料）；`MaterialCandidatePreview` 增「拒绝这条候选」（成功后留一句“已拒绝这条候选；资料一个字都没动”，因为块会随之消失）与建议逐条「建为字段」（`createMaterialField()`，`type_key` 取**作者类型**（新加 `materialTypeKey` 透传），`kind` 只在 `text/long_text/number/choice/reference` 里取，否则退回 `text`；建完调 `onFieldsChanged` 让扩展属性块重读目录）；`EntityDetailPanel` 增 `materialFieldsRefresh` 令牌、`MaterialFieldsSection` 增 `refreshToken` 参与 effect 依赖，把“建议→字段”的刷新打通。**并且修了一处真缺口**：AM21 的模型可见性闸门被误用在作者侧 —— `load_apply_target()` 原来直接委托 `load_target()`（带 `material_model_decision`），于是 `author_only` 自定义资料的候选**预览返回 400**，组件 `current && !preview` 分支又渲染 `null`，界面表现为“没有候选”这种静默失败；现在作者侧只看条目存在性、闸门只留在 `stage()` 那一侧，同时组件在“有候选但预览失败”时明确报错并给“拒绝/重新读取”。
+
+RED→GREEN：本轮的**真 RED 来自浏览器端到端**：新加的第 3 条 spec 先跑失败（详情面板打开了、扩展属性也在，但候选块整块不显示），顺着 Playwright 的页面快照与一次真机复现（`POST /proposals` → `GET …/preview` 回 `400 material_not_model_visible`）定位到上面两处。修好后 `material-candidates.spec.ts` **3 passed**（第 3 条同时断言：建议建字段后类型目录里真有这个字段；拒绝后 `proposals` 状态是 `rejected` 且实体简介一字未动）。另有两处**自造**的测试侧问题如实记下：① 拒绝用例的 fetch 桩没跟着改服务端状态（拒绝后仍返回同一张 pending 候选），改成可变标志；② 预览失败断言写的是组件里没有的措辞，改成断言实际文案。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_candidates.py tests/test_story_material_candidate_apply.py tests/test_story_material_candidate_api.py tests/test_agent_material_proposals.py` → exit0 **33 passed**（新增 1 条：模型侧 `stage()` 对 author_only 仍拒绝、作者侧 `preview_candidate`/`apply_candidate` 照常）；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-library/MaterialCandidatePreview.test.tsx` → **10 passed**；前端全量单测 **1417 passed / 1 failed**（基线 `token-guard`）；浏览器 `… test:browser -- material-candidates` → **3 passed**；**完整浏览器门：先 155 passed / 2 failed（两条都是 `blueprint-workflow.spec.ts:117/244` 既有的 `getByRole('heading', {name:'全书蓝图'})` 严格模式脆弱性，与本次改动无关），重跑 157 passed / 0 failed**；**全量 Python → 23 failed / 3253 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。
+
+未做 / 风险 / 阻塞：AM22 仍收窄一项 —— “多 owner 一次性采用”未做（首版候选只覆盖实体级 `name`/`summary`）。仍开放：AM15 的 icon/color_token 入口、AM16 的长文本展开与“定义变更 diff”；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM22 第四条里“作者可拒绝候选、不改变原资料”闭合（服务端只改状态 + 组件用例 + 浏览器真路径三方钉住）；第四条里“建议逐条建字段”闭合（服务端目录读回 + 组件用例）。**AM22 视为完成（多 owner 采用记为明确收窄）**。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM15 icon 入口或 AM16 的两处收窄；AM19 等作者裁决。
+
+### DEV-20261005-060 — 资料体验专项 AM20 完成：复制对话框、回执裁决与浏览器真路径
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM20（第三条 reconcile、第四条恢复核对、第五条 UI、第六条 API/UI GREEN）；DEV-20261005-047（服务端与回执）。
+
+改动范围与原因：新组件 `frontend/src/features/story/material-copy/MaterialCopyDialog.tsx`（列表行「更多操作 → 复制资料」打开）：新名字默认「原名+副本」由作者确认；四类可复制内容可勾（**引用属性默认不勾**）；预览说清“会复制成什么”（简介/档案/扩展属性 N 项/引用属性 N 项）并常显“关系、认知、披露、来源、历史、重点与附件都不会复制”；**改名字或改勾选立刻作废旧预览**（指纹绑的是那一版参数，不能拿旧指纹提交）；确认复制带上 `preview_hash` + 稳定的 `operation_id`；结果未知只提示“先读回执核对”并给核对按钮；成功后关闭对话框并打开新资料。`MaterialListRow` 菜单加「复制资料」，`MaterialLibrary`/`StoryPanel` 接线渲染。**服务端补上回执裁决**：`story_material_operations.reconcile_operation()` 返回 `consistent`/`inconsistent`/`pending`/`unknown`（只看已有事实、由调用方给 `entity_exists`，绝不重跑），路由加 `GET /story/materials/operations/{operation_id}/reconcile`，客户端加 `reconcileMaterialOperation()`，对话框的“核对回执”直接报裁决。
+
+RED→GREEN：新组件先跑出 **3 条行为性失败** —— ① 引用属性默认被勾上（`MaterialCopyDialog.test.tsx` 的默认勾选与预览参数两条断言都挂）；② 改名字之后旧预览还留着、确认按钮仍可点（能拿旧指纹提交）。修成 `defaultOn: false` 与“参数一变即 `invalidate()`（清预览与 operation_id）”后 6 passed。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_copy.py tests/test_story_material_copy_api.py` → exit0 **17 passed**（含 4 条裁决服务用例 + 2 条真机裁决用例；期间修了自造的一处测试夹具错误：`begin`/`finish` 写在同一个连接里，`finish_operation` 另开连接读不到未提交的回执 → 拆成两个事务）；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-copy src/services/storyMaterials.test.ts` → **30 passed**；`npm --prefix frontend test -- --maxWorkers=2 src/features/story` → **313 passed / 46 files**；前端全量单测 **1413 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-copy` → exit0 **1 passed**（真路径：源条目带简介/扩展值/标签 → 界面复制 → 服务端读回：复制件有简介与扩展值、**标签没跟过来**）；**完整浏览器门 156 passed / 0 failed**；**全量 Python → 23 failed / 3252 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。
+
+未做 / 风险 / 阻塞：AM20 完成。仍开放：AM22 的“拒绝候选”按钮与建议逐条建字段、AM15 的 icon/color_token 入口、AM16 的长文本展开与“定义变更 diff”；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM20 六条 checkbox 按证据勾选（第三条的“文件来源”一支明确记为**不适用**：复制不写文件）；**Gate**（重试不会造第二份资料，复制不带旧身份/凭据/隐私授权）成立：同 `operation_id` 重放由服务端用例与浏览器真路径双侧钉住，复制件不带标签/重点/关系/认知/来源。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM22 的拒绝候选/建议逐条采用，或 AM15 icon 入口；AM19 等作者裁决。
+
+### DEV-20261005-059 — 资料体验专项 AM18 完成：模板管理 + 条目应用界面（逐项取消）与浏览器回归
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM18（第三条“应用 UI 预览逐项可取消”、第五条浏览器回归；Files 里的两个组件）；DEV-20261005-045（服务端/HTTP/client）。
+
+改动范围与原因：新组件 `frontend/src/features/story/material-templates/MaterialTemplateManager.tsx`（列出模板并标注类型名/字段数/已停用；新建只挑**本类型已有字段**；改名与停用/启用都带模板自己的 `revision_id` 做 CAS；就近报错）与 `MaterialTemplatePreview.tsx`（挂在详情「扩展属性」块里：选模板 → 取预览并显示“会补 N 个字段绑定（已有 M 个不动）” → 逐项取消/勾选会**重新取预览**（`preview_hash` 跟着选的那一版走）→ 应用只补绑定、成功后提示“没有补任何值”并让调用方重读；`refused` 先清掉过期预览、重读模板与字段目录再说明）。`StoryPanel` 加“模板管理”开关（默认收起，`onChanged` 同时刷新资料库投影与详情 token），`MaterialFieldsSection` 挂上应用块并在应用后重读自己的字段/值；顺带修一处真缺口：扩展属性块原先按**内置 kind** 取字段目录，自定义类型条目看不到自己类型的字段，现在从列表投影的 `type_id` 取（`StoryPanel → EntityDetailPanel(materialTypeId) → MaterialFieldsSection(materialTypeKey)`，缺省仍退回内置投影）。
+
+RED→GREEN：新组件先跑出**行为性**失败 —— `MaterialTemplatePreview.test.tsx`「预览过期时先重读再说」在有 `refused` 时提示永远看不见（提示被放在“模板 && 预览”块内，而拒绝时这个块正好被收起），把提示行移到选择器下面并让拒绝路径重读目录后通过。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-templates src/features/story/material-fields` → **23 passed**；`… material-templates src/features/story/StoryPanel.test.tsx` → **96 passed / 3 files**；前端全量单测 **1404 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-templates` → exit0 **1 passed**（真路径：自建类型 + 两个字段 + 条目 + 模板 → 界面选模板 → 逐项取消 → 应用 → 服务端读回：勾中的绑上了、没勾的没有、值一个都没写）；**完整浏览器门 155 passed / 0 failed**。本轮未改任何后端文件，因此沿用上一次全量 Python 结果（**23 failed / 3246 passed / 12 skipped**，失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致），未重复跑 9 分钟全量。
+
+未做 / 风险 / 阻塞：AM18 完成（Files/Interfaces/五条 checkbox 均有证据）。仍开放：AM20 的 `MaterialCopyDialog` 与“文件来源/`outcome_unknown`/核对”界面、AM22“拒绝候选”按钮与建议逐条建字段、AM15 的 icon/color_token 入口、AM16 的长文本展开与定义 diff；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM18 的 **Gate**（type 模板与条目值分别归属，无隐藏整页自动写入）成立 —— 应用只补字段绑定、`values_written=0` 由服务端用例与浏览器真路径双侧钉住，模板行改动不触碰任何条目值。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM20 复制对话框界面；AM19 等作者裁决。
+
+### DEV-20261005-058 — 资料体验专项 AM16 完成：私有字段提升为共享的影响预览与网页真路径
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16 第三条（私有→本类型共享的影响预览）与第五条（material-fields 浏览器门）；DEV-20261005-039 / -042 / -056。
+
+改动范围与原因：`promote_field()` 早就存在（保 `field_id`、不复制值），但既没有作者接口、也没有**动手前的影响面**。本轮补齐：仓储 `story_material_library_repository.entries_for_type()` 复用列表投影同一套可见性（`unarchived`）给出某类型下的条目数 + 至多 5 个样例名，并**排除发起提升的那一条**；服务 `MaterialFieldService.preview_promotion()` 返回 `status`（`private`/`already_shared`）、`affected_entry_count`、`sample_entry_names`、`keeps_values`/`copies_values`、`field_revision_id` 与 `promotion_preview_hash(field_id, field_revision, owner)`；`promote_field(..., preview_hash=)` 在事务内比对这个指纹（不匹配 → 409 `preview_stale`），`_type_scope_filter()` 让自定义类型的字段走绑定、预设走 kind。路由加 `GET /story/materials/fields/{id}/promotion-preview`（未知字段 404）与 `POST …/promote`。客户端加 `fetchMaterialFieldPromotionPreview()`/`promoteMaterialField()`；`MaterialFieldsSection` 在“本条目自己的私有字段”行上给出“提升为共享”，点了先取预览并就地展示影响面（多少条、样例是谁、不复制值），确认时才用 revision + 指纹提交，成功后重读并如实说明。
+
+RED→GREEN（行为性）：先只做 happy path（不排除自己、不算指纹）→ `tests/test_story_material_field_promotion.py` **3 failed**（`assert 3 == 2` 把发起提升的那条也算了、`DID NOT RAISE` 指纹没校验、以及一条用例自身的断言写错了语义 —— `read_values().definitions` 只列**已绑定**的字段，改成按类型目录断言“兄弟条目看得到”），补上排除与指纹后 **5 passed**。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_field_promotion.py tests/test_story_material_fields_api.py tests/test_story_material_fields.py` → exit0 **23 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-fields src/services/storyMaterials.test.ts` → **41 passed**；前端全量单测 **1394 passed / 1 failed**（基线 `token-guard`）；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-fields` → **1 passed**；**完整浏览器门 154 passed / 0 failed**；**全量 Python → 23 failed / 3246 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；vaultguard clean。**自造失败如实记**：新 spec 首跑完整门时挂了 —— 它假设“同类型只有我这两条”，而并行 spec 共用一个 vault（当时数到 6 条），改成 spec 自建一个类型 + 两条条目后行为与断言都稳定。
+
+未做 / 风险 / 阻塞：AM16 仍有两处明确收窄 —— ① `text` 值的**长文本展开**没有；② “定义在编辑期间被改”没有专门的 diff 视图（只有保存时 CAS 冲突 → 重读 + 提示）。AM18/AM20 的界面、AM22“拒绝候选”按钮、AM15 的 icon 入口仍为收尾项；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM16 五条 checkbox 按证据分别勾选/收窄标注；**AM16 视为完成**（两条收窄已写进计划与验收），其浏览器门 `material-fields.spec.ts` 与 AM03 草稿回归均 GREEN。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM18 模板界面或 AM20 复制对话框；AM19 等作者裁决。
+
+### DEV-20261005-057 — 资料体验专项 AM15 收尾：列表投影认绑定 + 按作者类型筛选/分组 + material-types 浏览器门
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM15（第二、三、五条与 Gate）；[设计](superpowers/specs/2026-10-05-author-materials-experience-design.md) §18「自定义种族类型」；DEV-20261005-041 / -050。
+
+改动范围与原因：**服务端先把绑定认起来**——`story_material_library_repository` 增 `bindings_for_entities()`（一页一条查询，形状与 `builtin_type_for_kind()` 一致，调用方可直接 `binding or builtin`）、`count_by_type()`（按 kind + 绑定类型分组计数）、`type_exists()`；`build_filter()` 增 `type_id=` 分支，用 `EXISTS (SELECT 1 FROM story_material_bindings …)` 而不是 `kind IN (…)`（两个自定义类型可以共用同一 `base_kind`，按 kind 筛是错的）；`MaterialLibraryService._filters()` 对 `mtype_*` 先校验它属于本项目（跨项目/不存在 → `unknown material type`，不再静默退化成空），`_envelope()` 按绑定投影 `type_id/type_label/base_kind` 并把计数算到作者类型头上；query 与 highlights 两条读路径同改。**界面**——`MaterialLibrary` 增“按类型”下拉（目录来自 `fetchMaterialTypes`，含停用类型并标注）、自定义类型条目单独成组、**行标签改用作者类型名**（设计要的“分组与搜索显示种族”）；`StoryPanel` 增目录/筛选状态，`MaterialTypeManager.onChanged` 同时刷新目录（否则刚建的类型要刷新页面才出现在筛选里），并在筛了类型时把**行源换成服务端筛过的投影**（新纯函数 `material-library/materialProjection.ts`）——否则类型信息只在投影里、界面一条都不显示。
+
+RED→GREEN（都是**行为性**失败）：① 服务端三条新用例先跑 → 3 failed（自定义类型筛选返回 `[]`、投影报 `builtin:organization` 而不是 `mtype_*`、跨项目类型 id `DID NOT RAISE`；中途一次 `NameError` 属导入问题，已补 import 后重跑取得真 RED）；② 界面把筛选与分组降级成 naive 后 → `MaterialLibrary.test.tsx` **恰好 1 failed**（筛选未生效），恢复后 GREEN；恢复过程中该用例还逮到一处真缺口——行的类型标签仍按 kind 渲染（自定义条目显示「组织」而不是「种族」），补上作者类型名后通过。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py tests/test_story_material_preferences.py tests/test_story_material_association_projection.py tests/test_story_material_type_creation.py tests/test_story_material_lifecycle.py` → exit0 **62 passed**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story src/services` → exit0 **523 passed / 59 files**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0；浏览器 `… test:browser -- material-types` → exit0 **1 passed**（真路径：建类型→建条目→服务端读回 type_id/type_label/kind→搜索+筛选只剩一条）；**完整浏览器门 153 passed / 0 failed**；**全量 Python → 23 failed / 3239 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；前端全量单测 **1389 passed / 1 failed**（基线 `token-guard`）；vaultguard clean。
+
+未做 / 风险 / 阻塞：类型的 **icon/color_token 界面入口**未做（接口支持）；筛选目前按“服务端筛过的投影”渲染（下拉切换会重置窗口），没做筛选态的键盘返回深度还原；AM16 只剩“私有→共享影响预览”，AM18/AM20 界面、AM22“拒绝候选”按钮仍为收尾项；⛔ AM19 检索层保护仍待作者裁决。
+
+退出条件逐项结论：AM15 的 Files/Interfaces 交付项（`MaterialTypeManager`/`MaterialTypeEditor`、“用〈类型〉新建资料”、分组/筛选、`material-types.spec.ts`）全部落地；计划里五条 checkbox 按证据分别勾选（第三条因 icon 未做记为 `[~]`）。**AM15 视为完成（icon 记为一处明确收窄）**；Gate（分类来自目录投影而非新增八类 switch、旧 13 kind 仍可读）成立：策略表未新增 switch，`test_builtin_types_are_projected_from_the_kind_catalog` 与 `test_type_for_entity_falls_back_to_the_preset_projection` 钉住预设投影。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM16 的“私有→共享影响预览”，或 AM18/AM20 界面收尾；AM19 等作者裁决。
+
+### DEV-20261005-056 — 资料体验专项 AM16 收尾：列表行渲染扩展属性显示值
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16 第四条；DEV-20261005-052（服务端有界读取）与 -051。
+
+改动范围与原因：把“作者勾成列表显示字段的扩展值”真正画到列表行上。服务端 `story_material_library_repository.display_field_labels()` 用**一条查询**取整页要用到的字段标签（字段定义，不是值；没填值的条目也拿得到标签），`MaterialLibraryService._envelope` 增加页级 `display_field_labels`（items 与 highlights 两条路径都带）；客户端 `MaterialLibraryPage` 增加同一把键（容错解析，旧形状退化成 `{}`）；前端新增纯函数 `material-library/materialDisplay.ts#materialDisplayEntries()`（顺序取作者勾的 `display_fields`、空串/null/非标量不占行、多值用顿号、缺标签退回字段 id），`MaterialListRow` 增加 `displayEntries` 行（`data-testid="material-row-display"`），`MaterialLibrary`/`useMaterialLibrary`/`StoryPanel` 逐层接线（`displayEntriesById` + `displayFieldLabels`，翻页时标签合并而不是替换）。
+
+验证命令 / 环境 / 结果 / 证据：**RED 两次**：① 前端先把纯函数降级成 naive（按对象键顺序、不跳空值）→ `materialDisplay.test.ts` **3 failed**（顺序、空值跳过、多值拼接），恢复后 GREEN；② 服务端先暂时不发 `display_field_labels` → `tests/test_story_material_library.py::test_display_values_are_read_once_per_page` **1 failed**（`KeyError: 'display_field_labels'`），恢复后 GREEN。GREEN 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py tests/test_story_material_preferences.py tests/test_story_material_association_projection.py` → exit0 **43 passed**（含“一整页只该读一次标签”的 spy 断言与“标签含没填值的显示字段”断言；`test_story_material_library_api.py` 的**有界信封键集**随之更新为多带上这一把键，并断言没勾显示字段时它是空的）；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story src/services` → exit0 **518 passed / 58 files**；`npm --prefix frontend run typecheck` → exit0（该页键标成可选，与 `display_values` 一致，避免旧夹具被迫改动）；`npm --prefix frontend run build` → exit0；浏览器 `STORYIDE_PYTHON=… npm --prefix frontend run test:browser -- material-library` → exit0 **2 passed**（新增断言：真接口建字段→写值→勾成显示字段→列表行显示「灵根…：天风雷」；首跑因为把写值接口写成 `POST` 拿到 405，改成 `PATCH` 后通过）；**完整浏览器门 152 passed / 0 failed**；**全量 Python → 23 failed / 3236 passed / 12 skipped**（失败名与[基线](implementation/author-materials-baseline.md) §5 逐名一致，新增 0）；前端全量单测 **1384 passed / 1 failed**（基线 `token-guard`）；vaultguard clean。
+
+未做 / 风险 / 阻塞：AM16 只剩“私有→本类型共享的影响预览”；AM15 的类型筛选/分组、AM18/AM20 的界面、AM22 的“拒绝候选”按钮仍为收尾项；⛔ AM19 检索层保护仍待作者裁决（落点 `backend/story_rag.py` 被同期 WIP 占用）。
+
+退出条件逐项结论：AM16 计划条目里“新字段选作列表显示时有界批量读取 + 列表行渲染”这一项闭合（服务端有界读、客户端解析、纯函数排序/降级、行渲染、浏览器真路径五段都有用例）；AM16 因此只差影响预览一项，**仍属部分完成**。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM15 类型筛选/分组界面 + `material-types.spec.ts`，或 AM18/AM20 界面收尾。
+
+### DEV-20261005-055 — 资料体验专项 AM23：全量验收、源码范围与最终交接
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM23 与 §8；[设计](superpowers/specs/2026-10-05-author-materials-experience-design.md) §18；DEV-20261005-025 … -054。
+
+改动范围与原因：把散在各 DEV 记录里的门、场景与缺口收成两份可独立阅读的结论文档：重写
+[最终验收](implementation/author-materials-acceptance.md)（§18 的 26 条验收场景逐项结论、§8 全部门表（命令/exit/结果）、
+失败集合按 E1–E5 分组、模型可见性・SQL 正确性・视觉・全项目测试四类独立结论、scope 入口清单与新表生命周期矩阵指向、
+未达标与收窄清单、未验证边界、证据位置与提交状态）与[最终交接](implementation/author-materials-handoff.md)
+（功能表、完整/部分/未通过退出门、未验证与已知旧失败、代码与文档范围、待作者 Git 操作、不要破坏的合同、环境坑）；
+同步更新本文件与 `docs/superpowers/plans/README.md` 的进度段。
+
+门（本轮实测，环境：Windows、`.venv/Scripts/python.exe` 3.12.14、Node v24.16.0、`@playwright/test` 1.63.0、HEAD `94d0523`）：
+故事核心 76 passed / bootstrap 25 / A–C 43 / D 117 / 范围入口 139 passed+1（失败＝基线 E4 `assert 5 == 4`）/ E 38；
+**全量 `PYTHONPATH=tests … -p vaultguard` → 23 failed / 3236 passed / 12 skipped**，失败名与[基线](implementation/author-materials-baseline.md) §5 **逐名一致（新增 0）**，vaultguard clean；
+前端 `typecheck` 0、`build` 0、全量单测 1377 passed / 1 failed（基线 `token-guard`）；
+**浏览器门 151 passed / 0 failed**；`docker compose config --quiet` 0；`docs_anchor_check` 0（计划锚点 10/10、无从判断 0）；`git diff --check` 0。
+**不写“全量通过”**：全项目失败依旧开放，本专项只主张“失败名零新增 + 领域门齐备”。
+
+未做 / 风险 / 阻塞：⛔ AM19 仍未达标（检索/笔记层无保护；最小修法与哨兵用例见 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2，待作者裁决）；
+AM15 类型筛选/分组界面、AM16 列表行渲染 `display_values` 与私有→共享影响预览、AM18/AM20 界面与 `MaterialCopyDialog`、
+AM22 的“拒绝候选”按钮与建议逐条建字段仍为收尾项；`browser-tests/blueprint-workflow.spec.ts:117` 单独运行时的严格模式
+脆弱性（全量门通过）已记录，未改该文件；历史 DEV-080…-082 的 `/Users/…` 机器路径属既有记录，未改动。
+
+退出条件逐项结论：计划 AM23 的五条已就地勾选；**Gate**“没有新失败且领域门齐备才标相应阶段通过；全项目失败依旧开放，
+不写‘全量通过’”成立 —— 阶段结论按 A–E 分档写在验收文档里，AM19 明确标为未达标，全项目 23 条既有失败与前端 1 条基线失败原样保留。
+
+提交或未提交状态：**未暂存、未提交、未推送**（75 modified + 122 untracked）；未执行 reset/clean/checkout 恢复、未批量暂存、未合并/rebase；
+`.pi/`、`.planning/`、`.scratch/` 未暂存、不入库。
+
+下一步：作者裁决 AM19 与 Git 操作；界面收尾项可按验收 §6 继续。
+
+### DEV-20261005-054 — 资料体验专项 AM22：候选逐项采用、原子写入与来源/提交
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM22；DEV-20261005-047 / -053。
+
+改动范围与原因：`backend/story_material_candidates.py` 增 `clean_selection()`（默认全选；空选择/未知路径拒绝，**不写半份**）、`candidate_row()`/`list_pending_candidates()`（作者侧列表**不读实体**，因此不可能带出隐藏值）、`preview_candidate()`（before/after + `preview_hash` = 候选指纹 ⊕ `entity_revision` ⊕ `updated_at` ⊕ 勾选集 ⊕ 结果值）、`apply_selection()`（状态闸门 `ADOPTABLE_STATUSES={pending,accepted}` → 版本/指纹 CAS → **派生选择提案** → 既有 `ReviewService.commit_agent_proposal()` → 原候选置 `committed`；整次采用包在 `run_with_receipt()` 回执里）。`backend/http/routers/story_materials.py` 增三条作者接口（列表 / 预览 / 采用），未知候选 404、版本或指纹过期 409 `candidate_stale`。前端：`services/storyMaterials.ts` 增 3 个请求与类型/容错解析；新组件 `material-library/MaterialCandidatePreview.tsx`（勾选逐项采用、建议只作展示、过期先重读、`unknown-outcome` 只提示核对）挂进 `EntityDetailPanel`；浏览器 spec `browser-tests/material-candidates.spec.ts` 两条（真后端 + 真 Story Commit 证据 / 过期拒绝保留作者手改）。
+
+RED→GREEN（两处都是**行为性**失败，不是导入错误）：后端先只接 happy path → **5 failed / 9 passed**（版本与指纹闸门缺失、无回执导致重放 `revision_conflict`、已终态候选仍可被采用；两条作者接口用例同因），补闸门与回执后 **14 passed**；前端先跑 → **2 failed / 25 passed**（采用时发的是 `available_paths` 而不是勾选集；过期提示被异步刷新抹掉），修正后 **27 passed**。另修一处**自造**的夹具冲突：浏览器 spec 最初用 `旧简介` 播种，撞上 `story-face.spec.ts` 对共享 vault 规则文档的 `not.toContain('旧简介')`，改成 `stamp` 唯一的文案后该 spec 恢复。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_candidate_apply.py tests/test_story_material_candidate_api.py tests/test_story_material_candidates.py tests/test_agent_material_proposals.py` → exit0 **32 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story src/services` → **511 passed / 57 files**（期间修掉 44 条 unhandled error：面板的候选读取在测试桩返回畸形响应时会抛出，改成读不到就当没有候选）；`npm --prefix frontend run build` → exit0；`STORYIDE_PYTHON=… npm --prefix frontend run test:browser` → **151 passed**（149 基线 + 本任务 2 条）；**全量 Python `-p vaultguard` → 23 failed / 3236 passed / 12 skipped**，失败名与 [基线](implementation/author-materials-baseline.md) §5 的 23 条**逐名一致（新增 0）**；前端全量单测 **1377 passed / 1 failed**（唯一失败＝基线 `token-guard`「颜色类名必须来自那一张色板」）；vaultguard clean。
+
+未做 / 风险 / 阻塞：① 前端没有“拒绝候选”按钮（缺 `PATCH /story/proposals/{id}` 的客户端函数；服务端该入口只改状态不写资料）；② 新属性建议还不能在界面里逐条建成字段；③ 首版候选只覆盖实体级 `name`/`summary`，还没有多 owner 的一次性采用；④ AM19 的检索层保护仍待作者裁决。另记：`browser-tests/blueprint-workflow.spec.ts:117` 在**只跑该文件**时会因 `getByRole('heading', { name: '全书蓝图' })` 同时匹配「全书蓝图」与「全书蓝图工作副本」（`BlueprintEditor.tsx` 的工作副本标题）而严格模式报错，全量门里通过 —— 属该 spec 既有的顺序/状态脆弱性，本任务未改该文件（全量门两次通过为据）。
+
+退出条件逐项结论：AM22 的五条 RED 与三条工程项在计划里就地勾选；**Gate**「成功同时具有资料、来源状态与 Story Commit 证据；保存 unknown 不写“采用成功”」成立：浏览器 spec 断言实体字段（勾中的写、没勾的不动）、候选状态 `committed`、以及带候选号的 Story Commit 三者同时存在；`unknown-outcome` 只提示核对（组件用例断言没有重发，且不显示成功文案）。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM23（全量验收、源码范围与最终交接）。
+
+### DEV-20261007-001 — 修复“新建资料”主按钮文字颜色
+
+日期 / 实施者：2026-10-07 / Codex。
+
+依据 / 决策 ID：浏览器评论“这个按钮颜色异常”；[StoryIDE UI 规范](design/storyide-ui-spec.md) §1.4（创建类主动作使用深色 `bg-ink`）。
+
+改动范围与原因：`frontend/src/lib/utils.ts` 为 `tailwind-merge` 注册 `text-display/title/body/manuscript/ui/meta` 六个语义字号令牌。此前合并器把 `text-ui` 与 `text-canvas` 当作同一类 `text-*` 冲突并删掉前景色，导致深色创建按钮的文案与底色相同。新增 `frontend/src/components/ui/Button.test.tsx`，锁定主按钮同时保留 `text-ui` 字号与 `text-canvas` 前景色。按钮深色填充符合规范，未改其颜色。
+
+验证命令 / 环境 / 结果 / 证据：新回归用例先以 **1 failed** 复现前景色类被删；修复后同一用例通过。`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0（保留既有 500 kB chunk warning）；浏览器重载 `http://127.0.0.1:8765/` 后确认“＋ 新建资料”文字清晰可见。合跑 `Button.test.tsx` 与 `StoryPanel.test.tsx` 得 **86 passed / 1 failed**；唯一失败是 StoryPanel 测试仍查找“按资料类型筛选”，当前页面标签为“条目类别”，与本改动无关，未在本轮修改。
+
+未做 / 风险 / 阻塞：未运行前端全量测试；上述筛选标签用例仍待单独核对。工作区原有改动均保留。
+
+退出条件逐项结论：主按钮文字类与字号类可共存，聚焦回归用例通过；实际页面确认深色主按钮及文案均正常显示。未据此声明全量前端验收通过。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：若要处理筛选标签测试失败，单独核对测试期望与当前产品文案。
+
+### DEV-20261005-053 — 资料体验专项 AM21：复用 Agent 流程的资料修改候选工具（只暂存 pending）
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM21；DEV-20261005-030 / -041 / -047。
+
+改动范围与原因：新增 `backend/story_material_candidates.py`（`stage`/`validate_candidate`/`apply_candidate`/`candidate_preview`/`result_payload`）与工具 `stage_material_change`（`StageMaterialChangeArgs`：只有 `entity_id`/`source_revision`/`changes`/`reason`，`extra=forbid`）。`backend/agent_tool_proposals.py#_stage_material_change` 只做一次 `create_proposal`（`idempotency_key` = 同一个工具调用，重放不双建、换参数按指纹冲突拒绝）；`backend/agent_tool_registry.py` 登记为 `story.propose`/`propose`/`requires_approval`/`auto_commit_on_approval`，预览复用 `_preview_reviewed_action`（新增一支把候选内容过白名单，`before`/`after` 只给作者看）；`backend/story_review.py` 的 `_preflight_proposals` 与 `_apply_proposal` 各加一支 kind 委托（预检在审批边界**重新校验** JSON 载荷，采用时带 revision CAS 写 `name`/`summary`，新属性建议仍留待作者决定）。`backend/story_material_operations.py` 增 `run_with_receipt()`（已完成→回原结果不重做；未终态→`operation_not_reconciled` 要求先核对；动作抛错→`abort_operation()` 删掉未终态回执再抛，作者可干净重试）与 `abort_operation()`，采用路径第一次用上回执账本。
+
+模型可见性闸门：`load_target()` 过 `story_material_scope.material_model_decision` —— `generic` 条目与任何 author_only 绑定一律拒绝，理由固定（`material_not_model_visible: author-only material is not available to the model`），**不回显名字/正文/候选内容**（用例断言拒绝信息里没有 `青云宗`/`绝密简介`/`候选简介`）。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_candidates.py tests/test_agent_material_proposals.py` → **RED 6 failed / 11 passed**（故意先不装闸门与回执：`DID NOT RAISE` ×2、重放用例报 `revision_conflict`），装好后 **17 passed**；`tests/test_agent_capability_integration.py tests/test_agent_tool_contracts.py tests/test_agent_authorization.py tests/test_agent_context_budget.py tests/test_agent_context_scope.py` → **59 passed**；`tests/test_agent_tool_registry.py` 目录数从 78 改成 79 → **18 passed**；**全量 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard` → 23 failed / 3221 passed / 12 skipped**，失败名与 [基线](implementation/author-materials-baseline.md) §5 的 23 条**逐名一致（新增 0）**；vaultguard clean。
+
+未做 / 风险 / 阻塞：AM21 只支持 `name`/`summary` + 新属性**建议**，结构化 profile 字段未进白名单（未知键显式拒绝）；`author_only`/`generic` 资料在**检索/笔记层**仍无保护（AM19，落点 `backend/story_rag.py` 被同期 WIP 占用，待作者裁决）——本工具这一层的闸门只是其中一个入口。AM22 的逐项采用、preview_hash、作者接口与界面未做。
+
+退出条件逐项结论：AM21 的 RED 五项与三条“复用/边界”项均已满足并在计划里就地勾选；**Gate 三项**（不改 core loop、不调真实 Provider、不把 UI 重点当模型授权）成立：`backend/agent_core/**` 与 `story_rag.py` 未改，本轮无任何 Provider 调用，可见性判定只走 `material_model_decision`（与 UI 重点无关）。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：AM22（候选逐项采用、原子写入与来源/提交）。
+
+### DEV-20261005-052 — 资料体验专项 AM05/AM16 移交闭合：列表投影有界读取显示字段值
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM05 第四条与 AM16 第四条；DEV-20261005-030 / -042 / -051。
+
+改动范围与原因：把 AM05 收窄掉的“profile 列表值只对当前页按字段 owner 批量读取”补上。`story_material_library_repository.display_values_for_page()` 收集**当前页**每个条目的 `display_fields`，用**一条** `SELECT`（`entity_id IN (...) AND field_id IN (...)`）读回它们的值；`MaterialLibraryService._envelope` 给每个 item 附上 `display_values`（只含这一条勾选的字段；没有值的条目给 `{}`）；items/highlights 两条读路径都带上。作者勾到列表里的两个字段因此能在列表行上显示真实值，而不是只有 ID。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py` → exit0 **18 passed**（新增用例用 spy 断言“一整页只调一次 `display_values_for_page`”，并断言有值/无值/未勾选三种条目各自的 `display_values` 形状）；vaultguard clean。
+
+（补记，同一轮）客户端也跟上了：`MaterialLibraryItem` 增 `display_values?: Record<string, unknown>`（标成可选，好让“还不需要它”的调用方与旧夹具也能构造这一行），解析器**容错**——没有这把键或形状不对都退化成 `{}`，不判整行无效。新增一条用例断言“带回服务端的值 / 旧形状退化成空对象”。`npm --prefix frontend run typecheck` → exit0（中途因为把该字段标成**必填**而让两处既有夹具报 TS2322，当场改成可选后恢复绿——如实记下这次红/绿）；`npm --prefix frontend test -- --run src/services/storyMaterials.test.ts` → exit0 **17 passed**；与 material-library/material-fields 合跑 → **80 passed / 10 files**。
+
+未做 / 风险 / 阻塞：列表**行**还没有把 `display_values` 渲染出来（AM15/AM16 的界面收尾仍在队列里）；client/`MaterialLibraryItem` 类型尚未带这个字段（下一轮做界面时一并加）。AM19 的检索层保护仍待作者裁决；AM21–AM23 未执行。
+
+退出条件逐项结论：AM05 第四条（批量而非逐实体读取）与 AM16 第四条（显示字段值）在**服务端**侧闭合，且用查询次数断言钉住“不是 N+1”。**AM16 仍属部分完成**（界面渲染未做）。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：作者裁决 AM19 落点后按[交接](implementation/author-materials-handoff.md) §3 继续。
+
+### DEV-20261005-051 — 资料体验专项 AM03→AM16 移交闭合：扩展属性区接编辑区协调器与项目草稿
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM16 第二条与 AM03 的移交项；DEV-20261005-042 / -050。
+
+改动范围与原因：`MaterialFieldsSection` 接上 AM03 的 `useMaterialEditSection`（`sectionId="material-values"`，与 AM16 预留的一致）：有未保存输入时切条目会走既有的离开确认；`保留草稿` 用 AM03 的有界项目草稿（`saveDraft(projectId, entityId, 'material-values', {baseRevision, payload})`）真落盘，重开这条资料时恢复成编辑态并按基线是否变化给出“已恢复/版本已变化”的两种提示；`放弃` 清草稿；**保存成功清草稿**（不会下次又冒出来）。`save()` 改为返回 `MaterialSaveOutcome`（`saved/failed/unknown`），进编辑态前先过 `section.enter()`。测试：`MaterialFieldsSection.test.tsx` 增 3 条（脏区会被协调器问到、`keep` 后草稿真在且值没被写走、保存成功后草稿被清）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/story/material-fields` → exit0 **15 passed**；`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → exit0 **40 files / 274 passed**（StoryPanel 86 条在内）。
+
+未做 / 风险 / 阻塞：AM16 仍缺“私有→共享的影响预览”“`display_fields` 的值批量读取”与浏览器 spec；AM17/AM18/AM20 的界面侧、AM19 的检索层保护（待作者裁决）、AM21–AM23 未做。
+
+退出条件逐项结论：AM03 移交的“四个编辑区接同一协调器”里，**扩展属性区**这一条已闭合（另有 `关系/事实/认知/披露` 四个编辑区仍未接，仍挂在 AM07 的移交项上）。**AM16 仍属部分完成。**
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：作者裁决 AM19 落点后按[交接](implementation/author-materials-handoff.md) §3 继续。
+
+### DEV-20261005-050 — 资料体验专项 AM15 收尾：用自定义类型直接建条目
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM15；DEV-20261005-041 / -049。
+
+改动范围与原因：`MaterialTypeManager` 增“用〈类型〉新建资料”（每个**启用**的自定义类型一行入口；只填名字即建，走 AM14 的 `createMaterialEntry` → 服务端 `POST /api/story/materials/`，实体与绑定同事务），建好后 `onCreated(entityId)` 交回容器，`StoryPanel` 把它接到既有的 `openGuarded`（也就是“打开资料/离开确认”那条路），**没有**改动 `EntityCreatePanel` 的既有表单、也没有在列表里新增分组 switch。反馈分档：成功给出 `已新建「…」`、服务端 `type_inactive` 明确说“这个类型已停用，不能再新建条目”、其他拒绝也说清楚，都不伪成功。测试：`MaterialTypeManager.test.tsx` 增 3 条（只填名字即建且 `onCreated` 收到新 ID、停用类型不摆入口、服务端拒绝时就地说明）。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/features/story/material-types` → exit0 **10 passed**；`npm --prefix frontend test -- --run --maxWorkers=2 src/features/story` → exit0 **40 files / 271 passed**（StoryPanel 86 条在内，挂载的新入口默认不打开，因此没有额外请求与断言扰动）。
+
+未做 / 风险 / 阻塞：资料库按服务端类型目录的**筛选/分组**仍未做（今天按 kind 分组）；`material-types.spec.ts` 浏览器用例未写；AM16/AM18/AM20 的界面收尾、AM19 的检索层保护（待作者裁决）、AM21–AM23 仍未执行。
+
+退出条件逐项结论：AM15 的“只填类型名成功 / 默认普通资料 / 不要求先配置字段”与“用自定义类型建条目”都有可复跑用例；停用类型拒新建在界面与服务端各有一层。**AM15 仍属部分完成**（缺筛选/分组与浏览器证据）。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：作者裁决 AM19 落点后按[交接](implementation/author-materials-handoff.md) §3 继续；界面侧剩 AM15 的类型筛选/分组与 AM16/AM18/AM20 的界面收尾。
+
+### DEV-20261005-049 — 资料体验专项收尾（续）：AM18 的 HTTP 用例与模板/复制客户端用例
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM18 / AM20；DEV-20261005-045 / -047 / -048。
+
+改动范围与原因：只补测试，不改生产代码。① 新增 `tests/test_story_material_template_api.py`（之前模板的 HTTP 端点只有 bootstrap 里的路由存在性检查）：2 条真机用例覆盖“建字段 → 建模板 → 列表 → 预览（`values_written=0`）→ 应用（只补绑定、不生成空值）→ 再应用幂等且旧值不被覆盖”，以及“陈旧 `preview_hash` → 409 `preview_stale`、选择不在模板里的字段 → 400、跨项目模板 → 404、停用模板 → 409 `template_inactive`、类型不适用 → 400”。② `frontend/src/services/storyMaterials.test.ts` 追加 4 条：模板预览/执行的 URL 与 body（含 revision 与 `preview_hash`）、空选择列表＝一个都不采用、复制“预览→执行→回执读取”与 `replayed` 标记、复制 `operation_conflict` 走 `refused` 且带 code。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_template_api.py` → exit0 **2 passed**，vaultguard clean。`npm --prefix frontend test -- --run src/services/storyMaterials.test.ts` → exit0 **16 passed**。`npm --prefix frontend run typecheck` 首跑 **exit2 / 2 个 TS 错误**（新增用例里有一处 mock 没声明参数，`mock.calls[0][1]` 取不到）——给那个 mock 补上 `(_input, _init?)` 后 exit0；这不是产品缺陷，但如实记下“收尾轮的测试代码也要过类型门”。
+
+未做 / 风险 / 阻塞：模板与复制的**界面**仍未做（服务端 + client 可用但没有页面调用）；AM19 的检索层来源保护仍待作者裁决；AM21/AM22/AM23 未执行。整案未完成。
+
+提交或未提交状态：未暂存、未提交、未推送；同期 WIP 原样保留。
+
+下一步：作者裁决 AM19 落点后按[交接](implementation/author-materials-handoff.md) §3 继续 AM21–AM23。
+
+### DEV-20261005-048 — 资料体验专项收尾：第 8 节全量门实测与两处合同更新
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) 第 8 节与 AM23；[阶段验收](implementation/author-materials-acceptance.md) §7；DEV-20261005-025 / -047。
+
+改动范围与原因：本轮不再新增功能，只做**全量门采集**与由此暴露的两处合同更新。① 全量 Python 首跑 25 failed：其中 23 条与开工基线逐名一致，**两条是本专项引起的**——`tests/test_agent_store_schema_shape.json`（Agent 库形状金样：11 张材料表 + 8 个索引进了 vault 形状）与 `tests/test_story_entity_kind_catalog.py`（AM09 新增的有限 kind `generic` 未进期望集合）。② 已按原格式（`indent=2`、LF、末尾换行）把金样**纯新增 515 行**补齐，并在 kind 目录断言里显式登记 `generic`（承载项目自定义类型的有限后台 kind，由类型服务创建、旧入口不放行）。③ 重跑全量后失败集回到 23 条基线，**无新增**。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard` → exit1 **3201 passed / 23 failed / 12 skipped**（552s），**vaultguard clean**；23 条失败逐名等于基线（E1×10 / E2×4 / E3×4 / E4×4 / E5×1），比基线多 169 条通过（全部来自本专项新套件）。`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test -- --maxWorkers=2` → exit1 **1356 passed / 1 failed**（唯一失败＝基线 E-F1 `token-guard`）；`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser` → exit0 **149 passed / 0 failed**（5.1m；基线里 `blueprint-workflow` 与 `perf-budget` 两条开工失败本轮已绿，非本专项所改）；`docker compose config --quiet` exit0；`scripts/docs_anchor_check.py`（计划+DEVELOPMENT+README+本专项 5 份附件）exit0（505 锚点：OK 481、无从判断 7、上游不可核对 17）；`git diff --check` exit0。
+
+未做 / 风险 / 阻塞：AM15/AM16/AM18 的界面收尾、AM20 的复制对话框与“文件来源/outcome_unknown/reconcile”支线、AM21（Agent 候选工具）与 AM22（逐项采用）**未执行**；AM19 的**检索层来源保护未达标**且落点 `backend/story_rag.py` 被同期 WIP 占用，**待作者裁决**（证据与最小修法见 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2）。真实 Provider canary、Figma 像素与深色底板视觉结论未做。全量门里的 23 条基线失败与浏览器门已尽量榨干（浏览器门已 0 失败）。
+
+退出条件逐项结论：第 8 节能跑的门都跑了并把结果分档记录（专项目 / 全项目门 / 既有失败 / 环境阻塞分开写）；本专项引起的新失败清零。**整案未完成**：AM19 未达标、AM21–AM23 未执行，因此不声明“全量通过”或“功能发布”。
+
+提交或未提交状态：未暂存、未提交、未推送（180+ 项改动/新增）；未 reset/clean/批量暂存；同期 sqlite-vec 与 Agent POV 的 WIP 原样保留。
+
+下一步：作者裁决 AM19 的落点后按[交接](implementation/author-materials-handoff.md) §3 继续 AM21–AM23。
+
+### DEV-20261005-047 — 资料体验专项 AM20（服务端）：资料复制与持久操作回执
+
+日期 / 实施者：2026-10-05 / DeepSeek 执行会话（goal `muva765m-lf96mk`）。
+
+依据 / 决策 ID：[实施方案](superpowers/plans/2026-10-05-author-materials-experience-deepseek-plan.md) AM20；DEV-20261005-036 / -038 / -045 / -046。
+
+改动范围与原因：新增 `story_material_operations` 表（`MATERIAL_OPERATION_SCHEMA`，已接唯一初始化 owner：`project_id, operation_id, kind, status, payload_hash, result_json, created_at, updated_at`）与 `backend/story_material_operations.py`（`operation_hash()`、`begin_operation()`（已存在时按指纹与状态分三支：completed → 重放原结果；running/outcome_unknown → 交回回执不重放；指纹不同 → `operation_conflict`）、`finish_operation()`、`get_operation()`/`list_operations()`）。新增 `backend/story_material_copy.py`（`MaterialCopyService.preview/execute`：只复制 `selected_paths`（summary/profile/fields/reference_fields）里明确选中且真实存在的东西；关系/事件/认知/披露/来源/历史/重点/标签/附件不复制；`preview_hash` 覆盖 source 修订、档案行 `updated_at` 与字段定义 revision；`payload_hash` 覆盖 source/新名/选择集合/修订；执行在**一个事务**里做 begin → 建实体+复制档案行+复制绑定与值 → `completed` 回执，因此中途失败不会留半份）。`schema_versions` 6→7；`test_base_contract` 版本钉与旧形状清单、`story_backup` 对账清单都同步登记。
+
+偏离记录（已同步到计划 AM20）：**未做** HTTP 端点（`/api/story/materials/copies` 一类）与 `MaterialCopyDialog.tsx`、`tests/test_story_material_copy_api.py`；复制**不写 Markdown**，因此“文件来源按协调协议 / 提交后读回不确定 → `outcome_unknown` / reconcile 校验新 ID 与文件”这一支没有实现；恢复后“completed 目标不存在 → 先核对并报告不一致”的检查未做。第五条的部分结果语义由“整事务回滚”满足（更强），没有单独的部分结果核对面。
+
+验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_copy.py` → exit0 **8 passed**（只复制选中项、reference 需显式选择、同 operation_id 不双建、参数不同被拒、陈旧 source 409 且不留回执、两连接不双建且第二个走重放、未终态不重放、回执跨重开与项目删除）。回归批次（copy/lifecycle/base_contract/commit_protocol/backup/state/api/bootstrap）→ exit0 **165 passed / 0 failed**，vaultguard clean。
+
+未做 / 风险 / 阻塞：上面那三条偏离；`story_material_operations` 有意**不进** `story_material_lifecycle.MATERIAL_TABLES`（它是回执账本、不是作者资料，进备份对账与项目删除即可，快照域不加），这一点已在 D/E 验收文档里写明。
+
+退出条件逐项结论：新 ID/新名、选择范围、默认不复制清单、reference 显式选择、指纹与修订、重放不双建、参数冲突、未终态不重放、事务原子性与回执持久性都有可复跑证据。**AM20 服务端完成（HTTP/UI 与文件恢复细分未做），AM21–AM23 未执行。**
+
+提交或未提交状态：未暂存、未提交、未推送；保留同期 sqlite-vec、Agent POV 及其他全部 WIP。
+
+下一步：AM20 的 HTTP/UI 收尾，或按顺序进 AM21（复用现有 Agent 的资料修改候选工具）——注意 AM19 的检索层保护仍待作者裁决落点。
+（补记，同一轮）AM20 的 **HTTP 层**随后补齐：`POST /story/materials/{entity_id}/copy-preview`、`POST /{entity_id}/copy`、`GET /story/materials/operations/{operation_id}`（静态路径先注册、错误码复用 `story_http_error`），客户端加 `previewMaterialCopy/executeMaterialCopy/fetchMaterialOperation`，新增 `tests/test_story_material_copy_api.py`（3 条真机用例：预览→执行→同 operation 重放不双建 + 回执读回、非法路径/陈旧 hash/未知回执的错误码、回执跨项目 404）。`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_copy_api.py tests/test_story_material_copy.py tests/test_backend_bootstrap.py` → exit0 **36 passed**，vaultguard clean；`npm --prefix frontend run typecheck` exit0。仍缺：`MaterialCopyDialog` 界面、文件来源/outcome_unknown/reconcile 那一支。
+
 
 ## 记录与归档规则
 

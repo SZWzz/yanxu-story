@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ...bootstrap.runtime import current_runtime
 from ...context_builder import build_context
 from ...ai import ProviderError
 from ...http.errors import workflow_http_error
+from ...http.story_json_budget import StoryRecordBudgetRoute
 from ...project_context import (
     context_for_runtime,
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
+from ...story_jobs import JobError
 from ...story_rag import (
+    embedding_spec,
     get_agentic_rag_settings,
     get_embedding_settings,
     get_rag_settings,
@@ -27,6 +30,15 @@ from ...story_rag import (
     update_rag_settings,
     update_reranker_settings,
 )
+from ...story_rag_index_contracts import config_id, notes_root_key
+from ...story_rag_index_jobs import (
+    MAX_REFRESH_REQUEST_BYTES,
+    active_refresh_job,
+    enqueue_index_refresh,
+)
+from ...story_rag_index_repository import RagIndexRepository
+from ...story_rag_index_service import walk_notes
+from ...story_rag_native import native_status
 from ...story_state import StoryStateError
 
 api_router = APIRouter()
@@ -214,6 +226,96 @@ async def update_story_embedding_settings(data: dict, project_id: str | None = N
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
+
+
+class RagIndexBudgetRoute(StoryRecordBudgetRoute):
+    """索引状态/刷新是极小载荷：请求 4 KiB、响应 64 KiB（同一预算 owner，只换参数）。"""
+
+    max_request_bytes = MAX_REFRESH_REQUEST_BYTES
+    max_response_bytes = 64 * 1024
+
+
+def _rag_index_identity(project_id: str | None):
+    """Resolve project/store/notes plus the root and configuration identities."""
+
+    context = get_project_context(project_id)
+    notes_root = get_project_notes_dir(project_id, create=False)
+    store = context.story_store
+    spec = embedding_spec(store, create=False)
+    return store, notes_root, config_id(spec), notes_root_key(notes_root)
+
+
+@api_router.get("/story/rag/index/status", tags=["Search", "Story"])
+async def get_rag_index_status(project_id: str | None = None):
+    """真正只读：不建索引表/项目/任务，也不调用 Provider。"""
+
+    try:
+        store, notes_root, config, root_key = _rag_index_identity(project_id)
+        repo = RagIndexRepository(store)
+        status = repo.read_status(root_key, config)
+        active = status["active_generation"]
+        counts = repo.document_state_counts(active) if active else {}
+        ready = int(counts.get("ready", 0))
+        total = len(walk_notes(notes_root)) if notes_root else 0
+        native = native_status()
+        job = active_refresh_job(store)
+        return {
+            "project_id": store.project_id,
+            "phase": status["phase"],
+            "backend": "sqlite-vec" if native["status"] == "ready" else "python",
+            "backend_reason": native["reason"],
+            "generation_id": active,
+            "index_revision": int(status["revision"]),
+            "ready_documents": ready,
+            "dirty_documents": int(counts.get("dirty", 0)),
+            "chunk_count": repo.vector_count(active) if active else 0,
+            "coverage": round(ready / total, 6) if total else 1.0,
+            "refresh_job_id": str(job["id"]) if job else None,
+        }
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+async def _post_rag_index_refresh(data: dict, project_id: str | None = None):
+    """显式整库刷新：入队/复用任务，不在请求里做 embedding。"""
+
+    try:
+        store, notes_root, config, root_key = _rag_index_identity(project_id)
+        payload = data if isinstance(data, dict) else {}
+        result = enqueue_index_refresh(
+            store,
+            root_key=root_key,
+            config=config,
+            mode=str(payload.get("mode") or "changed"),
+            request_id=str(payload.get("request_id") or ""),
+        )
+        if result["reused"]:
+            result = {**result, "status": "refreshing"}
+        return result
+    except JobError as exc:
+        if str(exc) == "idempotency_conflict":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "idempotency_conflict",
+                    "message": "the same request_id was already used for a different refresh request",
+                },
+            ) from exc
+        raise workflow_http_error(exc) from exc
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+# 装饰器形式不支持 `route_class_override`，所以显式注册（同蓝图目录投影的做法）。
+api_router.add_api_route(
+    "/story/rag/index/refresh",
+    _post_rag_index_refresh,
+    methods=["POST"],
+    status_code=202,
+    route_class_override=RagIndexBudgetRoute,
+    tags=["Search", "Story"],
+    name="post_rag_index_refresh",
+)
 
 
 @api_router.get("/story/reranker-settings", tags=["Search", "Story"])

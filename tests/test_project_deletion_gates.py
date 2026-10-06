@@ -351,3 +351,37 @@ def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(client, tmp
     assert project_id in {
         project["id"] for project in client.get("/api/story/projects").json()["projects"]
     }
+
+
+def test_deleting_a_project_removes_its_derived_index_rows(tmp_path):
+    """索引是派生缓存，但它带 project_id：删除必须把本项目那几行一并带走。"""
+
+    from backend.story_rag import ensure_rag_index
+
+    catalog = StoryStateStore(tmp_path, project_id="default")
+    catalog.get_project()
+    catalog.create_project(project_id="alpha", name="索引删除门")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    notes = tmp_path / ".storyide" / "projects" / "alpha" / "notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / "a.md").write_text("灯塔规则。", encoding="utf-8")
+    ensure_rag_index(notes, store, full=True)
+
+    with store._connect() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM story_rag_index_heads WHERE project_id = 'alpha'"
+        ).fetchone()[0] == 1
+
+    store.delete_project("alpha")
+
+    with store._connect() as connection:
+        for table in (
+            "story_rag_index_heads",
+            "story_rag_index_documents",
+            "story_rag_index_vectors",
+            "story_rag_index_tokens",
+        ):
+            remaining = connection.execute(
+                f'SELECT count(*) FROM "{table}" WHERE project_id = ?', ("alpha",)
+            ).fetchone()[0]
+            assert remaining == 0, f"{table} 还留着 {remaining} 行已删除项目的索引数据"

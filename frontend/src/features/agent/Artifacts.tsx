@@ -52,7 +52,7 @@ export function ArtifactList({
   );
   if (mine.length === 0) return null;
   return (
-    <ul className="flex flex-col gap-1.5" aria-label="本回合的成果">
+    <ul className="flex flex-col gap-2" aria-label="本回合的成果">
         {mine.map((row) => (
         <ArtifactCard
           key={row.artifact_id}
@@ -292,7 +292,7 @@ function ArtifactCard({
 
   return (
     <li
-      className="flex flex-col gap-1 rounded-control border border-line bg-field px-2.5 py-2 text-[12px]"
+      className="flex flex-col gap-1 rounded-control border border-line bg-field px-2.5 py-2 text-ui"
       data-artifact={row.artifact_id}
       data-status={row.status}
     >
@@ -302,7 +302,7 @@ function ArtifactCard({
         <span className="text-ink-3">第 {row.artifact_version} 版</span>
         <span
           className={cn(
-            'rounded-chip px-1.5 text-[11px]',
+            'rounded-chip px-1.5 text-meta',
             row.status === 'staged' ? 'bg-inset text-ink-2' : 'bg-hover-2 text-ink-3',
             row.incomplete && 'text-orange',
           )}
@@ -386,7 +386,7 @@ function ArtifactCard({
                 来源执行记录 <code className="break-all">{sourceArtifact.attempt_id}</code>
               </p>
               {sourceBodyOpen && sourceArtifact.content !== undefined ? (
-                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-control bg-field px-2 py-1.5 font-sans text-[12px]">
+                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-control bg-field px-2 py-1.5 font-sans text-ui">
                   {sourceArtifact.content}
                 </pre>
               ) : (
@@ -415,7 +415,7 @@ function ArtifactCard({
       ) : null}
 
       {row.status === 'applied' ? (
-        <div className="flex flex-col gap-0.5 text-ink-3" data-testid="artifact-applied-result">
+        <div className="flex flex-col gap-1 text-ink-3" data-testid="artifact-applied-result">
           <p>
             写入凭据{' '}
             <code className="break-all">
@@ -434,7 +434,7 @@ function ArtifactCard({
       ) : null}
 
       {body ? (
-        <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-control bg-inset px-2 py-1.5 font-sans text-[12px]">
+        <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-control bg-inset px-2 py-1.5 font-sans text-ui">
           {body.content}
         </pre>
       ) : null}
@@ -598,7 +598,7 @@ function ArtifactCard({
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             rows={6}
-            className="w-full resize-y rounded-control bg-surface px-2 py-1.5 text-[12px] shadow-inset-field"
+            className="w-full resize-y rounded-control bg-surface px-2 py-1.5 text-ui shadow-inset-field"
           />
           <span className="flex items-center gap-1">
             <Button
@@ -712,7 +712,7 @@ function ArtifactDiff({
         )
       ) : null}
       {unavailable ? <p role="status" className="text-orange">{unavailable}</p> : null}
-      <ul className="max-h-64 overflow-y-auto rounded-control bg-inset px-2 py-1.5 font-mono text-[11px] leading-4">
+      <ul className="max-h-64 overflow-y-auto rounded-control bg-inset px-2 py-1.5 font-mono text-meta leading-4">
         {blocks.map((block, index) => (
           <li
             // Positions are stable for a fixed pair of texts; the content never changes

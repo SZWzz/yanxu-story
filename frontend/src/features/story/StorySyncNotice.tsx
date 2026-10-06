@@ -139,7 +139,7 @@ export function StorySyncNotice({
           onOpenManuscript(path);
         }
       }}
-      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-[12px]"
+      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui"
     >
       <h3 id="story-sync-notice-heading" className="font-semibold">
         正文已保存，规则同步{PHASE_SUFFIX[notice.phase]}

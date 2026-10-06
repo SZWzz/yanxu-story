@@ -840,8 +840,8 @@ def test_every_ci_job_that_runs_the_python_suite_fetches_full_history():
     workflow = (REPO / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
     blocks = re.split(r"^  [\w-]+:\n", workflow, flags=re.M)[1:]
     running = [block for block in blocks if "python -m pytest" in block]
-    assert len(running) == 2, (
-        f"应正好认出 python 与 python-floor 两个跑套件的 job，实得 {len(running)} —— "
+    assert len(running) == 3, (
+        f"应正好认出 python、python-floor 与 retrieval-native 三个跑套件的 job，实得 {len(running)} —— "
         "对不上就是这条守卫自己瞎了（改格式或加 job 时它会先红）")
     shallow = [block.strip().splitlines()[0] for block in running if "fetch-depth: 0" not in block]
     assert not shallow, f"这些跑套件的 job 还在用浅克隆，历史基准读不到：{shallow}"

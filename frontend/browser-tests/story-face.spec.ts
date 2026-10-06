@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openStoryPanel, selectStoryFace } from './story-navigation';
+import { openStoryPanel, returnToMaterialLibrary, selectStoryFace } from './story-navigation';
 
 /**
  * T18 第 2 步下半：故事工作面打的是真后端与真构建产物。
@@ -29,15 +29,13 @@ async function openStoryFace(page: Page) {
   await openStoryPanel(page);
 }
 
-async function backToList(detail: ReturnType<Page['getByTestId']>) {
-  // 桌面是两栏常驻（Figma 204），列表一直在，没有"退回去"这一步；窄屏是单栏，要靠它。
-  const back = detail.getByRole('button', { name: '返回人物与地点' });
-  if (await back.isVisible().catch(() => false)) await back.click();
+/** 窄屏单栏才需要退回去；桌面两栏常驻时按名字找不到可见的返回按钮，这个 helper 就是空操作。 */
+async function backToList(page: Page) {
+  await returnToMaterialLibrary(page);
 }
 
 async function openNewEntityCard(page: Page) {
-  const back = page.getByRole('button', { name: '返回人物与地点' });
-  if (await back.isVisible().catch(() => false)) await back.click();
+  await returnToMaterialLibrary(page);
   await page.getByRole('button', { name: '新建资料' }).click();
 }
 
@@ -95,7 +93,7 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   await expect(page.getByTestId('story-notice')).toContainText('人物.md');
   const detail = page.getByTestId('story-entity-detail');
   await expect(detail).toContainText(name);
-  await backToList(detail);
+  await backToList(page);
   await searchStoryEntities(page, name);
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: name })).toBeVisible();
 
@@ -144,7 +142,7 @@ test('资料卡可以编辑名称和简介，取消不写入，保存更新结�
   ).toContainText('人物.md');
   expect(patchCount).toBe(1);
 
-  await backToList(detail);
+  await backToList(page);
   await searchStoryEntities(page, `${name}-修订`);
   await page.getByRole('treeitem', { name: `${name}-修订` }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText('更新后的简介');
@@ -331,7 +329,7 @@ test('资料树按别名搜索同一稳定 ID，支持键盘导航与窄屏列�
   await openStoryFace(page);
   await searchStoryEntities(page, alias);
 
-  const tree = page.getByRole('tree', { name: '人物与地点资料树' });
+  const tree = page.getByRole('tree', { name: '资料库列表' });
   const category = tree.getByRole('treeitem', { name: /人物/ });
   const entity = tree.locator(`[data-tree-key="entity:${row.id}"]`);
   await expect(entity).toContainText(alias);
@@ -420,13 +418,13 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   const commitsAfterCreate = listed.length;
 
   // ③ 再登记一条：这一条应当被回退掉 —— 但它落进正文的那一段不该跟着回去。
-  await selectStoryFace(page, '人物与地点');
+  await selectStoryFace(page, '资料库');
   await openNewEntityCard(page);
   await page.getByLabel('资料名称').fill(added);
   await page.getByRole('button', { name: '创建资料' }).click();
   const addedDetail = page.getByTestId('story-entity-detail');
   await expect(addedDetail).toContainText(added);
-  await backToList(addedDetail);
+  await backToList(page);
   await searchStoryEntities(page, added);
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: added })).toBeVisible();
   expect(await serverNote(request, '人物.md')).toContain(added);

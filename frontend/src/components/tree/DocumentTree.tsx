@@ -223,7 +223,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
   const documentEntries = rows.filter((row) => row.kind === 'document' && row.documentId);
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-1 overflow-y-auto text-[13px] text-ink">
+    <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-1 overflow-y-auto text-ui text-ink">
       <div className="flex flex-wrap items-center gap-1 px-1">
         <label className="sr-only" htmlFor="tree-search">
           按名称查找文件
@@ -241,7 +241,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           }}
           aria-describedby="tree-search-hint"
           placeholder="查找文件"
-          className="h-6 min-w-[96px] flex-1 rounded border border-line bg-canvas px-1.5 text-[12px] outline-none focus:border-accent"
+          className="h-6 min-w-[96px] flex-1 rounded-chip border border-line bg-canvas px-1.5 text-ui outline-none focus:border-accent"
         />
         <div className="relative shrink-0">
           <Button
@@ -259,13 +259,13 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
             <div
               role="menu"
               aria-label="新建文稿或目录"
-              className="absolute top-8 left-0 z-30 w-40 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+              className="absolute top-8 left-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
             >
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => void addNote()}
-                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
               >
                 新建文稿
               </button>
@@ -276,7 +276,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                   setNewMenuOpen(false);
                   void addFolder(nextFolderName(rows));
                 }}
-                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
               >
                 新建目录
               </button>
@@ -287,7 +287,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                   setNewMenuOpen(false);
                   importInput.current?.click();
                 }}
-                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
               >
                 导入文件…
               </button>
@@ -341,12 +341,12 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         </Button>
       </div>
 
-      <p id="tree-search-hint" className="px-1 text-[11px] text-ink-3">
+      <p id="tree-search-hint" className="px-1 text-meta text-ink-3">
         输入即时按名称筛选，回车向服务端查全文。
       </p>
 
       {search.status !== 'idle' ? (
-        <section aria-label="全文匹配" className="mx-1 rounded border border-line px-2 py-1 text-[12px]">
+        <section aria-label="全文匹配" className="mx-1 rounded-chip border border-line px-2 py-1 text-ui">
           {search.status === 'loading' ? <p className="text-ink-3">服务端检索中…</p> : null}
           {search.status === 'failed' ? <p className="text-red">全文检索失败：{search.detail}</p> : null}
           {search.status === 'ready' && !search.hits.length ? <p className="text-ink-3">没有匹配到「{search.query}」</p> : null}
@@ -364,7 +364,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       ) : null}
 
       {lastError ? (
-        <p role="status" className="mx-1 rounded border border-red/40 bg-red/10 px-2 py-1 text-[12px] text-red">
+        <p role="status" className="mx-1 rounded-chip border border-red/40 bg-red/10 px-2 py-1 text-ui text-red">
           {lastError}
         </p>
       ) : null}
@@ -372,7 +372,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       {imported.length ? (
         <ul
           aria-label="导入结果"
-          className="mx-1 max-h-24 overflow-auto rounded border border-line px-2 py-1 text-[12px]"
+          className="mx-1 max-h-24 overflow-auto rounded-chip border border-line px-2 py-1 text-ui"
         >
           {imported.map((item) => (
             <li key={item.path} className="flex justify-between gap-2">
@@ -429,7 +429,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       </div>
 
       {tree?.orphaned.length ? (
-        <p className="mx-1 rounded border border-orange/40 bg-orange/10 px-2 py-1 text-[12px] text-orange">
+        <p className="mx-1 rounded-chip border border-orange/40 bg-orange/10 px-2 py-1 text-ui text-orange">
           {tree.orphaned.length} 份文档的文件已不在原路径（可能在外部被改名），其身份与历史仍保留。
         </p>
       ) : null}
@@ -503,8 +503,10 @@ function Row(props: RowProps) {
           props.onMenu(entry.path);
         }}
         className={cn(
-          'flex h-6 items-center gap-1 rounded px-1 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
-          selected && 'bg-accent-tint',
+          // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
+          // 原来用 accent-tint 铺底 —— 那是"作者的话"和"类型徽标"的用法。
+          'flex h-6 items-center gap-1 rounded-chip border-l-2 border-transparent px-1 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
+          selected && 'border-accent bg-surface font-medium',
           props.dropTarget === entry.path && 'ring-1 ring-accent',
           unregistered && 'text-ink-3',
         )}
@@ -533,7 +535,7 @@ function Row(props: RowProps) {
               if (event.key === 'Escape') props.onCancelRename();
             }}
             onBlur={() => props.onCommitRename(entry.path, draft)}
-            className="min-w-0 flex-1 rounded border border-accent bg-canvas px-1 text-[13px] outline-none"
+            className="min-w-0 flex-1 rounded-chip border border-accent bg-canvas px-1 text-ui outline-none"
           />
         ) : (
           <span className="min-w-0 flex-1 truncate" title={entry.path}>
@@ -550,7 +552,7 @@ function Row(props: RowProps) {
             event.stopPropagation();
             props.onMenu(entry.path);
           }}
-          className="size-5 shrink-0 rounded text-ink-3 hover:bg-hover-2 hover:text-ink"
+          className="size-5 shrink-0 rounded-chip text-ink-3 hover:bg-hover-2 hover:text-ink"
         >
           ⋯
         </button>
@@ -560,7 +562,7 @@ function Row(props: RowProps) {
         <div
           role="menu"
           aria-label={`${entry.name} 的操作`}
-          className="mb-1 flex flex-wrap gap-1 border border-line bg-surface px-1 py-1 text-[12px]"
+          className="mb-1 flex flex-wrap gap-1 border border-line bg-surface px-1 py-1 text-ui"
           style={{ marginLeft: `${depth * 12 + 16}px` }}
         >
           {entry.kind === 'document' ? <MenuItem label="打开" onSelect={() => void props.onOpen(entry)} /> : null}
@@ -600,7 +602,7 @@ function MenuItem({ label, onSelect, tone }: { label: string; onSelect: () => vo
       role="menuitem"
       onClick={onSelect}
       className={cn(
-        'rounded border border-line px-1.5 py-0.5 hover:bg-hover-2',
+        'rounded-chip border border-line px-1.5 py-0.5 hover:bg-hover-2',
         tone === 'danger' && 'border-red/40 text-red',
       )}
     >
@@ -660,12 +662,12 @@ function DeleteDialog() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-dialog-title"
-        className="w-[min(420px,90vw)] rounded-lg border border-line bg-surface p-3 shadow-lg"
+        className="w-[min(420px,90vw)] rounded-control border border-line bg-surface p-3 shadow-lg"
       >
-        <h2 id="delete-dialog-title" className="text-[14px] font-semibold">
+        <h2 id="delete-dialog-title" className="text-title font-semibold">
           移入回收区？
         </h2>
-        <p className="mt-1 text-[12px] text-ink-2">
+        <p className="mt-1 text-ui text-ink-2">
           <code>{confirmation.path}</code>
           {impact ? (
             <>
@@ -675,7 +677,7 @@ function DeleteDialog() {
             </>
           ) : null}
         </p>
-        <p className="mt-1 text-[12px] text-ink-3">
+        <p className="mt-1 text-ui text-ink-3">
           内容先进入本项目的回收区，可随时恢复；章节历史与 Story Commit 不受影响。
         </p>
         <div className="mt-3 flex justify-end gap-2">
@@ -710,7 +712,7 @@ function TrashPanel() {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-1 text-[12px] text-ink-2"
+        className="flex w-full items-center gap-1 text-ui text-ink-2"
       >
         <Trash aria-hidden="true" className="size-3.5" />
         回收区（{trash.length}）
@@ -718,7 +720,7 @@ function TrashPanel() {
       {open ? (
         <ul className="mt-1 max-h-32 space-y-1 overflow-auto">
           {trash.map((entry) => (
-            <li key={entry.trash_id} className="flex items-center gap-1 text-[12px]">
+            <li key={entry.trash_id} className="flex items-center gap-1 text-ui">
               <span className="min-w-0 flex-1 truncate" title={entry.path}>
                 {entry.path}
                 {entry.kind === 'folder' ? `（${entry.trashed_documents} 份文档）` : ''}

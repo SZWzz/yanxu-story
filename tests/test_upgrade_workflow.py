@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.schema_versions import STORY_SCHEMA_VERSION
 from backend.story_state import StoryStateError, StoryStateStore
 
 
@@ -98,7 +99,8 @@ def test_upgrade_writes_recoverable_backup_and_migrated_copy_without_touching_so
     with sqlite3.connect(backup) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         row = connection.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
-        assert row and int(row[0]) <= 2
+        # 备份是**迁移前**那一份：它的版本不可能超过现役目标版本。
+        assert row and int(row[0]) <= STORY_SCHEMA_VERSION
     restored = StoryStateStore(target, project_id="alpha")
     assert [item["name"] for item in restored.list_entities(kind="character")] == ["示例人物"]
 

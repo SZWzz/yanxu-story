@@ -14,6 +14,8 @@ def test_entity_kind_catalog_labels_all_stored_kinds_and_marks_creation_mode():
     rows = {row["id"]: row for row in result["entity_types"]}
 
     assert set(rows) == {
+        # AM09：`generic` 是承载项目自定义类型的有限后台 kind（由类型服务创建，旧入口不放行）。
+        "generic",
         "world",
         "character",
         "organization",

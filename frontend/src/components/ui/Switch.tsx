@@ -40,7 +40,7 @@ export function Switch({
         />
       </button>
       {/* The state is also text, so it survives a colour-blind or monochrome read. */}
-      <label htmlFor={id} className="text-[13px] text-ink-2 select-none">
+      <label htmlFor={id} className="text-ui text-ink-2 select-none">
         {checked ? '开' : '关'}
       </label>
     </span>

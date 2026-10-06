@@ -89,18 +89,18 @@ export function BlueprintHistory({
   return (
     <section aria-label="采用历史" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-history">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">采用历史</h3>
-        <span className="text-[12px] text-ink-3">
+        <h3 className="text-ui font-semibold text-ink">采用历史</h3>
+        <span className="text-ui text-ink-3">
           当前采用 {current.adopted_revision_id ?? '（无）'}；恢复会新增一条，不改旧记录。
         </span>
         <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void load(); }}>刷新历史</Button>
       </div>
-      {items === null ? <p role="status" className="mt-1 text-[12px] text-ink-3">正在读取采用历史…</p> : null}
-      {items?.length === 0 ? <p className="mt-1 text-[12px] text-ink-3">还没有采用过任何版本。</p> : null}
+      {items === null ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取采用历史…</p> : null}
+      {items?.length === 0 ? <p className="mt-1 text-ui text-ink-3">还没有采用过任何版本。</p> : null}
       {items?.length ? (
         <ul className="mt-1">
           {items.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-[12px] first:border-t-0">
+            <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-ui first:border-t-0">
               <span className="min-w-0 flex-1 truncate text-ink">{item.id}</span>
               <span className="text-ink-3">{item.adopted_at}</span>
               <span className="text-ink-3">{item.content_hash.slice(0, 12)}</span>
@@ -120,14 +120,14 @@ export function BlueprintHistory({
       ) : null}
       {detailFor ? (
         <div className="mt-2 rounded-control bg-inset p-2" data-testid="blueprint-history-detail">
-          <p className="text-[12px] text-ink-3">版本 {detailFor.id} 的规划内容</p>
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words text-[12px] text-ink">
+          <p className="text-ui text-ink-3">版本 {detailFor.id} 的规划内容</p>
+          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words text-ui text-ink">
             {JSON.stringify(detailFor.summary, null, 2)}
           </pre>
           <Button className="mt-1" size="xs" variant="quiet" onClick={() => setDetailFor(null)}>收起版本内容</Button>
         </div>
       ) : null}
-      {message ? <p role="status" className="mt-2 text-[12px] text-ink-2">{message}</p> : null}
+      {message ? <p role="status" className="mt-2 text-ui text-ink-2">{message}</p> : null}
     </section>
   );
 }

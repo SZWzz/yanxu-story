@@ -1,5 +1,15 @@
 import { type ClassValue, clsx } from 'clsx';
-import { twMerge } from 'tailwind-merge';
+import { extendTailwindMerge } from 'tailwind-merge';
+
+const twMerge = extendTailwindMerge({
+  extend: {
+    theme: {
+      // Tailwind Merge otherwise treats these `text-*` font-size tokens as
+      // text colors and can drop a Button variant's foreground color.
+      text: ['display', 'title', 'body', 'manuscript', 'ui', 'meta'],
+    },
+  },
+});
 
 /**
  * Equivalent to beautiful-ui `lib/utils.ts` @ ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc

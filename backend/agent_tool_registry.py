@@ -60,6 +60,7 @@ from .agent_tool_schemas import (
     StageDraftCandidateArgs,
     StageEntityChangeArgs,
     StageFactChangeArgs,
+    StageMaterialChangeArgs,
     StageRelationshipChangeArgs,
     StageSemanticRefactorArgs,
     StageSettingCandidatesArgs,
@@ -752,6 +753,22 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_fact_change'],
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_material_change",
+            description=(
+                "Stage a bounded candidate change to one author material (name, summary or new field "
+                "suggestions) for author review. The material is not modified until the author adopts it."
+            ),
+            args_model=StageMaterialChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=handlers['_preview_reviewed_action'],
+            handler=handlers['_stage_material_change'],
             auto_commit_on_approval=True,
         ),
         ToolDefinition(

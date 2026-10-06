@@ -40,6 +40,7 @@ describe('FactionProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<FactionProfileEditor projectId="alpha" entity={FACTION} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '立场与主张' })).toHaveProperty('value', '反对灵脉垄断');
     expect(screen.queryByRole('textbox', { name: '组织结构' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: /成员|盟友/ })).toBeNull();

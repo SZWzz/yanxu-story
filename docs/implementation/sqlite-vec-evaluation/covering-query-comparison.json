@@ -1,0 +1,193 @@
+{
+  "kind": "storyide-covering-query-comparison-v1",
+  "generated_at": "2026-10-05T05:46:44.168121+00:00",
+  "environment": {
+    "python": "3.12.14 (main, Aug 14 2026, 15:40:22) [MSC v.1944 64 bit (AMD64)]",
+    "sqlite": "3.53.1",
+    "native": {
+      "status": "ready",
+      "reason": null,
+      "version": "0.1.9",
+      "extension_loading": true,
+      "sqlite": "3.53.1"
+    }
+  },
+  "sources": {
+    "scripts/sqlite_vec_retrieval_gate.py": "2e2ce2ea1926a38d4103cea83e293254667ec9ff6dfef45474a70d5f87943314",
+    "backend/story_rag.py": "6ad67b81369852a542dbf14f04350a68d8937a2a1ccf45b357df4f31c7a89124",
+    "backend/story_rag_index_service.py": "2e64930dba27dd666cf15f25259f66f438eb8db0b174ea36cb2a861ea4477f2b",
+    "backend/story_rag_index_repository.py": "256e89ce67eb6f6e922f63f60a5be2ceaab3085f7ca968bb23287d234ea2e544",
+    "backend/story_rag_index_schema.py": "82807c5c0f2bd630ecd15e91f332a16010b82fe33df19ff7ab8aea3a6cf837aa",
+    "backend/story_rag_native.py": "303b81e5f8b3074c34cb95c24383aac25235667de50e693d7f972bc8854d108c",
+    "backend/story_state.py": "608fb586ecd2ffaa727cc21965aea9d39e425eae39ab04b0a28e4bc612c208ca",
+    ".scratch/sqlite-vec-perf-followup/repository.scan-score-stage.py": "256e89ce67eb6f6e922f63f60a5be2ceaab3085f7ca968bb23287d234ea2e544",
+    ".scratch/sqlite-vec-perf-followup/token_query_comparison.py": "be781dc7f0a9cf7403300fd6bed5b84c4a0cdb0410c943e59ada91f8eef44945",
+    ".scratch/sqlite-vec-perf-followup/covering_query_comparison.py": "b3a334f8a8aa563fbdcff65b2ef96c2efe2490bac9606864a71f79eb7e16cd03"
+  },
+  "conditions": {
+    "warmups": 3,
+    "samples": 5,
+    "fixture_builds": 1,
+    "chunks": 20000,
+    "dimensions": 768,
+    "embedding": "unchanged gate controlled-stub",
+    "live_vault_touched": false,
+    "budget_verdict": "not evaluated",
+    "index_scope": "temporary fixture only",
+    "connection_mode": "fresh per query, default cache",
+    "baseline_measured_before_index_creation": true
+  },
+  "fixture": {
+    "documents": 2000,
+    "files": 2000,
+    "chunks": 20000,
+    "bytes": 42715398,
+    "content_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+    "query": "人物的星图与秘密 clue-7",
+    "query_tokens": [
+      "clue-7",
+      "与",
+      "与秘",
+      "人",
+      "人物",
+      "人物的星图与秘密",
+      "图",
+      "图与",
+      "密",
+      "星",
+      "星图",
+      "物",
+      "物的",
+      "的",
+      "的星",
+      "秘",
+      "秘密"
+    ],
+    "query_blob_sha256": "429f8ddf6bb4fe6fb1da6a191bfd632df237e6e47cf305b2b9a33ffc67a056a2",
+    "allowed_paths_count": 2000,
+    "allowed_paths_sha256": "6c1dfff93df1fb3f63c570da32ed99df27044bde050ca88206aa4ccedf521168"
+  },
+  "experimental_index": {
+    "name": "idx_sql_comparison_vectors_cover",
+    "sql": "CREATE INDEX idx_sql_comparison_vectors_cover ON story_rag_index_vectors\n    (project_id, generation_id, space_id, path, chunk_index, chunk_start, content_hash, embedding_blob)",
+    "build_ms": 1156.614,
+    "database_before_bytes": 358076416,
+    "database_after_bytes": 450248704,
+    "database_byte_increase": 92172288,
+    "database_growth_fraction": 0.25740954690520584,
+    "dbstat": {
+      "name": "idx_sql_comparison_vectors_cover",
+      "bytes": 92172288
+    }
+  },
+  "comparison": {
+    "conditions": {
+      "connection_mode": "fresh per query",
+      "cache_size_kib_override": null,
+      "timing": "execute plus fetchall only; temp preparation and native loading excluded"
+    },
+    "variants": {
+      "old-t-first-exists": {
+        "sql": "\nWITH eligible AS (\n  SELECT v.path, v.chunk_index, v.chunk_start, v.content_hash, v.embedding_blob\n  FROM story_rag_index_vectors v\n  JOIN story_rag_index_documents d\n    ON d.project_id = v.project_id AND d.generation_id = v.generation_id AND d.path = v.path\n  JOIN temp.rag_query_paths p\n    ON p.query_token = :query_token AND p.project_id = v.project_id AND p.path = v.path\n  WHERE v.project_id = :project_id\n    AND v.generation_id = :generation_id\n    AND v.space_id = :space_id\n    AND d.state = 'ready'\n    AND d.content_hash = v.content_hash\n    AND (\n      :use_token_guard = 0\n      OR EXISTS (\n        SELECT 1 FROM story_rag_index_tokens t\n        JOIN temp.rag_query_tokens q ON q.token = t.token\n        WHERE q.query_token = :query_token AND q.project_id = v.project_id\n          AND t.project_id = v.project_id AND t.generation_id = v.generation_id\n          AND t.path = v.path AND t.chunk_index = v.chunk_index\n      )\n    )\n), scored AS (\n  SELECT path, chunk_index, chunk_start, content_hash,\n         1.0 - vec_distance_cosine(embedding_blob, :query_blob) AS similarity\n  FROM eligible\n  -- Keep every candidate, but fence flattening so the window reuses each score.\n  -- OFFSET works on SQLite versions predating AS MATERIALIZED (3.35).\n  LIMIT -1 OFFSET 0\n), best AS (\n  SELECT path, chunk_index, chunk_start, content_hash, similarity,\n         row_number() OVER (PARTITION BY path ORDER BY similarity DESC, chunk_index ASC) AS ordinal\n  FROM scored\n)\nSELECT path, chunk_index, chunk_start, content_hash, similarity\nFROM best\nWHERE ordinal = 1\nORDER BY similarity DESC, path ASC\nLIMIT :limit\n",
+        "sql_sha256": "651d0c5c09c2a2d55776d2b79531513a51aeffa9b8be7ac4f8506bfe55a5295d",
+        "plan": [
+          "CO-ROUTINE best",
+          "CO-ROUTINE (subquery-6)",
+          "CO-ROUTINE scored",
+          "SEARCH v USING INDEX idx_story_rag_index_vectors_space (project_id=? AND generation_id=? AND space_id=?)",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH t USING COVERING INDEX sqlite_autoindex_story_rag_index_tokens_1 (project_id=? AND generation_id=? AND path=? AND chunk_index=?)",
+          "SEARCH q USING COVERING INDEX sqlite_autoindex_rag_query_tokens_1 (query_token=? AND project_id=? AND token=?)",
+          "SEARCH d USING INDEX sqlite_autoindex_story_rag_index_documents_1 (project_id=? AND generation_id=? AND path=?)",
+          "SEARCH p USING COVERING INDEX sqlite_autoindex_rag_query_paths_1 (query_token=? AND project_id=? AND path=?)",
+          "SCAN scored",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "SCAN (subquery-6)",
+          "SCAN best",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_count": 20000,
+        "result_count": 10,
+        "exact_result_equal": true,
+        "result_sha256": "d29c0b2ff32890a0cf6f65f4972c9e2c93446fe61a7b7fc15e1d9ec401acf671",
+        "warmup_ms": [
+          184.1337,
+          175.9879,
+          181.0607
+        ],
+        "samples_ms": [
+          177.7103,
+          175.6101,
+          176.3463,
+          176.6656,
+          178.9409
+        ],
+        "stats_ms": {
+          "n": 5,
+          "median": 176.666,
+          "p95": 178.941,
+          "min": 175.61,
+          "max": 178.941,
+          "thin_sample": false
+        },
+        "sqlite_vm_steps_lower_bound": 3071000,
+        "effective_cache_size": -2000,
+        "page_size": 4096
+      },
+      "covering-t-first-exists": {
+        "sql": "\nWITH eligible AS (\n  SELECT v.path, v.chunk_index, v.chunk_start, v.content_hash, v.embedding_blob\n  FROM story_rag_index_vectors v INDEXED BY idx_sql_comparison_vectors_cover\n  JOIN story_rag_index_documents d\n    ON d.project_id = v.project_id AND d.generation_id = v.generation_id AND d.path = v.path\n  JOIN temp.rag_query_paths p\n    ON p.query_token = :query_token AND p.project_id = v.project_id AND p.path = v.path\n  WHERE v.project_id = :project_id\n    AND v.generation_id = :generation_id\n    AND v.space_id = :space_id\n    AND d.state = 'ready'\n    AND d.content_hash = v.content_hash\n    AND (\n      :use_token_guard = 0\n      OR EXISTS (\n        SELECT 1 FROM story_rag_index_tokens t\n        JOIN temp.rag_query_tokens q ON q.token = t.token\n        WHERE q.query_token = :query_token AND q.project_id = v.project_id\n          AND t.project_id = v.project_id AND t.generation_id = v.generation_id\n          AND t.path = v.path AND t.chunk_index = v.chunk_index\n      )\n    )\n), scored AS (\n  SELECT path, chunk_index, chunk_start, content_hash,\n         1.0 - vec_distance_cosine(embedding_blob, :query_blob) AS similarity\n  FROM eligible\n  -- Keep every candidate, but fence flattening so the window reuses each score.\n  -- OFFSET works on SQLite versions predating AS MATERIALIZED (3.35).\n  LIMIT -1 OFFSET 0\n), best AS (\n  SELECT path, chunk_index, chunk_start, content_hash, similarity,\n         row_number() OVER (PARTITION BY path ORDER BY similarity DESC, chunk_index ASC) AS ordinal\n  FROM scored\n)\nSELECT path, chunk_index, chunk_start, content_hash, similarity\nFROM best\nWHERE ordinal = 1\nORDER BY similarity DESC, path ASC\nLIMIT :limit\n",
+        "sql_sha256": "af6da2287e9528600c80a0089c1758be934a1a388bf070dccc4e7de9b9e40eb9",
+        "plan": [
+          "CO-ROUTINE best",
+          "CO-ROUTINE (subquery-6)",
+          "CO-ROUTINE scored",
+          "SEARCH v USING COVERING INDEX idx_sql_comparison_vectors_cover (project_id=? AND generation_id=? AND space_id=?)",
+          "CORRELATED SCALAR SUBQUERY 1",
+          "SEARCH t USING COVERING INDEX sqlite_autoindex_story_rag_index_tokens_1 (project_id=? AND generation_id=? AND path=? AND chunk_index=?)",
+          "SEARCH q USING COVERING INDEX sqlite_autoindex_rag_query_tokens_1 (query_token=? AND project_id=? AND token=?)",
+          "SEARCH d USING INDEX sqlite_autoindex_story_rag_index_documents_1 (project_id=? AND generation_id=? AND path=?)",
+          "SEARCH p USING COVERING INDEX sqlite_autoindex_rag_query_paths_1 (query_token=? AND project_id=? AND path=?)",
+          "SCAN scored",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "SCAN (subquery-6)",
+          "SCAN best",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "candidate_count": 20000,
+        "result_count": 10,
+        "exact_result_equal": true,
+        "result_sha256": "d29c0b2ff32890a0cf6f65f4972c9e2c93446fe61a7b7fc15e1d9ec401acf671",
+        "warmup_ms": [
+          179.5269,
+          181.4634,
+          183.1531
+        ],
+        "samples_ms": [
+          179.1349,
+          182.9894,
+          180.4986,
+          183.9227,
+          186.0453
+        ],
+        "stats_ms": {
+          "n": 5,
+          "median": 182.989,
+          "p95": 186.045,
+          "min": 179.135,
+          "max": 186.045,
+          "thin_sample": false
+        },
+        "sqlite_vm_steps_lower_bound": 3051000,
+        "effective_cache_size": -2000,
+        "page_size": 4096
+      }
+    }
+  },
+  "decision": {
+    "adopt_covering_index": false,
+    "reason": "The valid same-fixture comparison regressed wall time while adding 87.9MiB (25.7%) of database space.",
+    "median_change_fraction": 0.035790701096985345,
+    "production_schema_changed": false,
+    "production_budget_verdict": "not evaluated"
+  }
+}

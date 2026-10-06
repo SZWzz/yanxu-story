@@ -758,6 +758,17 @@ def test_unparseable_tool_call_arguments_fail_instead_of_reaching_the_executor()
         kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
     assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
     assert "do not parse as JSON" in (final.error_message or "")
+    assert "indexes [0]" in (final.error_message or "")
+    assert "{sorted(broken)}" not in (final.error_message or "")
+
+
+def test_unparseable_provider_frame_includes_json_error_detail() -> None:
+    plan = stream_plan(frame("data: {not json}\n\n"))
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert "Expecting property name enclosed in double quotes" in (final.error_message or "")
+    assert "{exc}" not in (final.error_message or "")
 
 
 def test_command_code_selected_reasoning_effort_reaches_the_chat_completions_wire() -> None:

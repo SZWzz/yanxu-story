@@ -3,13 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   runRetrievalTrial,
+
   fetchAgenticRagSettings,
   fetchEmbeddingSettings,
+  fetchIndexJob,
+  fetchIndexStatus,
   fetchRerankerSettings,
   fetchRetrievalSettings,
   fetchStoryProject,
   fetchProviderModels,
   fetchProviderOptions,
+  requestIndexRefresh,
+  runIndexJob,
   saveAgenticRagSettings,
   saveEmbeddingSettings,
   saveRetrievalSettings,
@@ -39,6 +44,11 @@ vi.mock('../../services/retrieval', () => ({
   fetchProviderOptions: vi.fn(),
   fetchStoryProject: vi.fn(),
   saveStoryProject: vi.fn(),
+  fetchIndexStatus: vi.fn(),
+  requestIndexRefresh: vi.fn(),
+  fetchIndexJob: vi.fn(),
+  runIndexJob: vi.fn(),
+  cancelIndexJob: vi.fn(),
 }));
 vi.mock('../../services/settings', () => ({
   fetchModelSettings: vi.fn(),
@@ -111,6 +121,18 @@ beforeEach(() => {
   vi.mocked(saveEmbeddingSettings).mockResolvedValue({ kind: 'ok', settings: embedding });
   vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: agentic });
   vi.mocked(saveStoryProject).mockResolvedValue({ kind: 'ok', settings: project });
+  vi.mocked(fetchIndexStatus).mockResolvedValue({
+    kind: 'ok',
+    status: {
+      projectId: 'alpha', phase: 'dirty', backend: 'python',
+      backendReason: 'import-ModuleNotFoundError', generationId: 'gen-1', indexRevision: 1,
+      readyDocuments: 3, dirtyDocuments: 1, chunkCount: 12, coverage: 0.75, refreshJobId: null,
+    },
+  });
+  vi.mocked(fetchIndexJob).mockResolvedValue({
+    kind: 'ok',
+    job: { projectId: 'alpha', jobId: 'job_1', status: 'succeeded', errorCode: null, errorMessage: null },
+  });
 });
 
 function mount() {
@@ -171,6 +193,82 @@ describe('settings page', () => {
     expect(result.textContent).toContain('128 段');
     expect(result.textContent).toContain('已应用');
     expect(result.textContent).toContain('示例人物 · 城北驿站');
+  });
+
+  it('shows the index state on open and only refreshes after the author asks', async () => {
+    vi.mocked(requestIndexRefresh).mockResolvedValue({
+      kind: 'ok',
+      job: { projectId: 'alpha', jobId: 'job_1', status: 'queued', errorCode: null, errorMessage: null },
+    });
+    vi.mocked(runIndexJob).mockResolvedValue({
+      kind: 'ok',
+      job: { projectId: 'alpha', jobId: 'job_1', status: 'succeeded', errorCode: null, errorMessage: null },
+    });
+    mount();
+    await openGroup('检索');
+
+    const panel = await screen.findByTestId('retrieval-index-status');
+    expect(panel.textContent).toContain('基础模式');
+    expect(panel.textContent).toContain('待刷新');
+    // 打开这一组只读状态：不入队、不跑任务、不调模型。
+    expect(requestIndexRefresh).not.toHaveBeenCalled();
+    expect(runIndexJob).not.toHaveBeenCalled();
+    expect(runRetrievalTrial).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新索引' }));
+    await waitFor(() => expect(requestIndexRefresh).toHaveBeenCalledWith(
+      'alpha', expect.stringContaining('changed'), 'changed',
+    ));
+    await waitFor(() => expect(runIndexJob).toHaveBeenCalledWith('alpha', 'job_1'));
+    expect(await screen.findByText(/刷新任务：已完成/)).toBeTruthy();
+  });
+
+  it('keeps a lost refresh receipt reconcilable instead of declaring the index ready', async () => {
+    vi.mocked(requestIndexRefresh).mockResolvedValue({
+      kind: 'ok',
+      job: { projectId: 'alpha', jobId: 'job_7', status: 'queued', errorCode: null, errorMessage: null },
+    });
+    vi.mocked(runIndexJob).mockResolvedValue({ kind: 'failed', detail: 'network' });
+    mount();
+    await openGroup('检索');
+    await screen.findByTestId('retrieval-index-status');
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新索引' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('network'));
+    // 回执丢失：屏幕上留的是可核对的入口，不是「索引就绪」。
+    expect(screen.getByRole('button', { name: '核对' })).toBeTruthy();
+  });
+
+  it('discards a late status response from a previous project', async () => {
+    const alpha: { resolve: ((value: unknown) => void) | null } = { resolve: null };
+    vi.mocked(fetchIndexStatus).mockImplementationOnce(
+      () => new Promise((resolve) => { alpha.resolve = resolve as (value: unknown) => void; }) as never,
+    );
+    vi.mocked(fetchIndexStatus).mockResolvedValueOnce({
+      kind: 'ok',
+      status: {
+        projectId: 'beta', phase: 'refreshing', backend: 'sqlite-vec', backendReason: null,
+        generationId: 'gen-b', indexRevision: 4, readyDocuments: 9, dirtyDocuments: 0,
+        chunkCount: 20, coverage: 1, refreshJobId: null,
+      },
+    });
+
+    const view = render(<SettingsPage projectId="alpha" projectName="甲" onClose={vi.fn()} />);
+    await openGroup('检索');
+    view.rerender(<SettingsPage projectId="beta" projectName="乙" onClose={vi.fn()} />);
+    await waitFor(() => expect(fetchIndexStatus).toHaveBeenCalledWith('beta'));
+    await screen.findByTestId('retrieval-index-status');
+
+    // 迟到的 alpha 响应现在才回来：不许覆盖 beta 的状态。
+    alpha.resolve?.({ kind: 'ok', status: {
+      projectId: 'alpha', phase: 'missing', backend: 'python', backendReason: 'import-ModuleNotFoundError',
+      generationId: null, indexRevision: 0, readyDocuments: 0, dirtyDocuments: 0,
+      chunkCount: 0, coverage: 0, refreshJobId: null,
+    } });
+    await waitFor(() => expect(
+      screen.getByTestId('retrieval-index-status').textContent,
+    ).toContain('已启用本地加速'));
   });
 
   it('draws the builtin embedding as read-only overridden fields, and switching saves the provider', async () => {

@@ -179,6 +179,23 @@ _OPTIONAL_COUNTED_TABLES = (
     # K02 §4.1 的导航层级：投影也是项目数据，丢了目录与引用同样是数据丢失。
     "story_catalogs",
     "story_catalog_members",
+    # AM04 的作者偏好：重点、标签与列表显示字段。作者亲手排的重点和写的标签
+    # 不在正典里，也没有任何别的路径替它们对账 —— 不登记就等于“作者的重点静默清空”。
+    "story_material_preferences",
+    "story_material_preference_order",
+    "story_material_tags",
+    # AM10 的作者类型目录与绑定：类型名与“哪条属于哪个自定义类型”都是作者数据。
+    "story_material_types",
+    "story_material_bindings",
+    # AM11 的扩展字段：定义、选项、条目绑定与值 —— 作者亲手填的东西也在清单里。
+    "story_material_fields",
+    "story_material_options",
+    "story_material_field_bindings",
+    "story_material_values",
+    # AM18 的作者模板：只引用字段定义，不复制值，但它同样是作者数据。
+    "story_material_templates",
+    # AM20 的操作回执：恢复时“未终态先核对”也要看得见账本，所以进对账清单。
+    "story_material_operations",
     # K03 §4.2 的故事位置与关系阶段：丢了它们，多阶段关系会退回"一条当前值"，
     # 也就是把作者写下的结盟→决裂→再结盟压平。
     "story_positions",
@@ -225,6 +242,13 @@ BACKUP_EXCLUSIONS = {
     # 派生缓存：内容随时可以从 Markdown 正文与嵌入服务重建，按行数对账会把
     # "缓存尚未重建"误判成正文丢失；正文与文档身份另有对账条目。
     "story_rag_chunks": "派生的检索分块与嵌入缓存，可从正文重建；行数对账量的是缓存而非正典",
+    # SV02 的四张普通派生表：heads 是重建指针与身份，documents/vectors/tokens 是按
+    # generation 重建的切片与向量。恢复时索引一律先 missing/dirty，由作者显式刷新重建，
+    # 索引正文也不参与正典行数对账（SV08 补往返/删除/恢复判据）。
+    "story_rag_index_heads": "派生索引指针与向量空间身份，可经作者显式刷新重建",
+    "story_rag_index_documents": "派生索引的单文件版本台账，可从 Markdown 正文重建",
+    "story_rag_index_vectors": "派生索引的切片与 float32 向量，可由模型重建",
+    "story_rag_index_tokens": "派生索引的本地共同词元投影，可由同一 cjk_tokens 回调重建",
     # 以 __global__ 作用域共享的配置行：同一份全局行会被每个项目各数一次，
     # 别的项目改了配置就会让本项目的恢复对账凭空多出/少掉差异。
     "story_rag_settings": "按 __global__ 共享的检索配置，逐项目行数不对应本项目正典",

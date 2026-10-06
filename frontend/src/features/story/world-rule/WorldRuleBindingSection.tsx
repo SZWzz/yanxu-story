@@ -139,15 +139,15 @@ export function WorldRuleBindingSection({
     <section aria-labelledby="world-rule-owner-title" className="space-y-2 border-b border-line px-4 py-3">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-[180px] flex-1">
-          <h3 id="world-rule-owner-title" className="text-[13px] font-medium text-ink">所属世界</h3>
-          <p className="mt-1 text-[11px] text-ink-3">世界规则使用专属归属设置，不登记成普通关系。</p>
+          <h3 id="world-rule-owner-title" className="text-ui font-medium text-ink">所属世界</h3>
+          <p className="mt-1 text-meta text-ink-3">世界规则使用专属归属设置，不登记成普通关系。</p>
         </div>
         <div className="flex min-w-[220px] flex-1 items-end gap-2 sm:max-w-[430px]">
-          <label className="min-w-0 flex-1 text-[11px] text-ink-3">
+          <label className="min-w-0 flex-1 text-meta text-ink-3">
             绑定的世界
             <select
               aria-label="所属世界"
-              className="mt-1 block w-full rounded-lg border border-line bg-inset px-2.5 py-2 text-[13px] text-ink"
+              className="mt-1 block w-full rounded-control border border-line bg-inset px-2.5 py-2 text-ui text-ink"
               value={selectedWorldId}
               disabled={owner.kind !== 'ok' || worlds.kind !== 'ok' || saving}
               onChange={(event) => { setSelectedWorldId(event.target.value); setError(null); setNotice(null); }}
@@ -167,17 +167,17 @@ export function WorldRuleBindingSection({
           </Button>
         </div>
       </div>
-      {owner.kind === 'loading' || worlds.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">正在读取世界归属…</p> : null}
-      {owner.kind === 'failed' ? <p role="alert" className="text-[12px] text-red">归属读取失败：{owner.detail}</p> : null}
-      {worlds.kind === 'failed' ? <p role="alert" className="text-[12px] text-red">世界清单读取失败：{worlds.detail}</p> : null}
+      {owner.kind === 'loading' || worlds.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取世界归属…</p> : null}
+      {owner.kind === 'failed' ? <p role="alert" className="text-ui text-red">归属读取失败：{owner.detail}</p> : null}
+      {worlds.kind === 'failed' ? <p role="alert" className="text-ui text-red">世界清单读取失败：{worlds.detail}</p> : null}
       {worlds.kind === 'ok' && worldsHaveMore ? (
         <Button size="xs" variant="quiet" disabled={loadingMore} onClick={() => void loadMoreWorlds()}>
           {loadingMore ? '正在读取…' : '加载更多世界'}
         </Button>
       ) : null}
-      {worlds.kind === 'ok' && worlds.value.length === 0 ? <p className="text-[11px] text-ink-3">项目里还没有世界资料。</p> : null}
-      {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
-      {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+      {worlds.kind === 'ok' && worlds.value.length === 0 ? <p className="text-meta text-ink-3">项目里还没有世界资料。</p> : null}
+      {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
+      {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
     </section>
   );
 }

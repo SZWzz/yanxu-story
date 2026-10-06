@@ -128,11 +128,17 @@ def test_a_deleted_note_stops_answering_and_its_chunks_leave_the_index(tmp_path)
     assert "章节/0001.md" not in _paths(result), result["results"]
     assert "血债" not in _snippets(result), result["results"]
     with store._connect() as connection:
-        rows = connection.execute(
-            "SELECT path FROM story_rag_chunks WHERE project_id = ?", (store.project_id,)
+        documents = connection.execute(
+            "SELECT path FROM story_rag_index_documents WHERE project_id = ?", (store.project_id,)
         ).fetchall()
-    assert "章节/0001.md" not in {str(row["path"]) for row in rows}, (
-        "检索没答它，但行还在表里：下一次重建之前的每一趟都带着这条僵尸块"
+        vectors = connection.execute(
+            "SELECT path FROM story_rag_index_vectors WHERE project_id = ?", (store.project_id,)
+        ).fetchall()
+    assert "章节/0001.md" not in {str(row["path"]) for row in documents}, (
+        "检索没答它，但台账行还在：下一次重建之前的每一趟都带着这条僵尸块"
+    )
+    assert "章节/0001.md" not in {str(row["path"]) for row in vectors}, (
+        "台账删了、向量还留在派生表里同样会被后续查询选中"
     )
     # 挡下要留痕：图那一臂本来会把这篇交出去，静默少答一篇会被读成"故事里没有这一条"
     graph_trace = result["trace"]["graph"]
@@ -140,29 +146,34 @@ def test_a_deleted_note_stops_answering_and_its_chunks_leave_the_index(tmp_path)
     assert "章节/0001.md" in graph_trace["dangling_paths"], graph_trace
 
 
-def test_a_provider_mismatch_recomputes_every_chunk(tmp_path):
+def test_a_model_change_recomputes_every_chunk(tmp_path, monkeypatch):
     """换嵌入模型是唯一该"全库重算"的那一格：向量不同域，留着旧向量等于拿别家的尺子量。
 
-    这里不真的去连远端（那是 §8 授权边界内的事），而是把表里已存的 provider 改成别家，
-    量的就是 `ensure_rag_index` 那一处比较本身。
+    这里不真的去连远端（那是 §8 授权边界内的事），而是让配置 owner 报出另一个模型 —— 量的就是
+    `config_id` 那一层身份比较本身：身份变 ⇒ 新 generation ⇒ 全库重嵌；旧的 provider-only 行
+    不再可信，也不能把旧向量继续拿来排序。
     """
+    import dataclasses
+
+    import backend.story_rag as story_rag
+
     store, notes = _project(tmp_path)
     _write(notes, "章节/0001.md", "# 第1章\n\n灯塔熄了一刻。\n")
     _write(notes, "章节/0002.md", f"# 第2章\n\n{BIG_FILLER}\n")
     warm = retrieve_story_context(notes, store, "灯塔", limit=5)
     total = warm["index"]["chunk_count"]
 
-    with store._connect() as connection:
-        connection.execute(
-            "UPDATE story_rag_chunks SET embedding_provider = 'other-provider' WHERE project_id = ?",
-            (store.project_id,),
-        )
+    original = story_rag.embedding_spec
+    monkeypatch.setattr(
+        story_rag, "embedding_spec",
+        lambda inner: dataclasses.replace(original(inner), model=original(inner).model + "-v2"),
+    )
 
     after = retrieve_story_context(notes, store, "灯塔", limit=5)
     assert after["index"]["updated_chunks"] == total, (
-        f"provider 换了却只重算 {after['index']['updated_chunks']}/{total}："
-        "旧向量继续被拿来排序 = 跨域误命中"
+        f"模型换了却只重算 {after['index']['updated_chunks']}/{total}：旧向量继续被拿来排序 = 跨域误命中"
     )
+    assert after["index"]["generation_id"] != warm["index"]["generation_id"]
 
 
 def test_an_external_edit_answers_without_any_api_write(tmp_path):

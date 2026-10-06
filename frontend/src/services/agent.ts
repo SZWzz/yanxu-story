@@ -1183,16 +1183,26 @@ export async function reconcileOperation(
 
 export async function resolveInteraction(
   projectId: string,
-  args: { sessionId: string; turnId: string; decision: 'approve' | 'reject'; answer?: string },
+  args: {
+    sessionId: string;
+    turnId: string;
+    decision?: 'approve' | 'reject';
+    answer?: string;
+    interactionId?: string;
+    toolCallId?: string;
+    version?: number;
+  },
 ): Promise<TurnResult> {
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(args.sessionId)}/turns/${encodeURIComponent(args.turnId)}/interaction?${query(projectId)}`,
     {
       body: {
-        approved: args.decision === 'approve',
-        decision: args.decision,
+        ...(args.decision ? { approved: args.decision === 'approve', decision: args.decision } : {}),
         ...(args.answer !== undefined ? { answer: args.answer } : {}),
+        ...(args.interactionId !== undefined ? { interaction_id: args.interactionId } : {}),
+        ...(args.toolCallId !== undefined ? { tool_call_id: args.toolCallId } : {}),
+        ...(args.version !== undefined ? { version: args.version } : {}),
       },
     },
   );

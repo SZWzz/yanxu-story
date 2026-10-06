@@ -112,7 +112,7 @@ export function SegmentedControl<T extends string>({
             className={cn(
               // nowrap: a squeezed cell must clip, never stack CJK characters one per line —
               // the same rule the collapsed rail (T05) and the tree toolbar (T10) learned.
-              'relative z-10 rounded-full px-3 text-[13px] leading-none whitespace-nowrap transition-colors',
+              'relative z-10 rounded-full px-3 text-ui leading-none whitespace-nowrap transition-colors',
               selected ? 'text-ink' : 'text-ink-2 hover:text-ink',
               blocked && !disabled ? 'opacity-55 hover:text-ink-2' : '',
             )}

@@ -8,6 +8,19 @@ import {
   type StoryEntityRow,
   type StoryWorldRuleProfile,
 } from '../../../services/story';
+import { presentFilledFields } from '../material-library/materialPresentation';
+import { PROFILE_SECTION_ID, StructuredProfileReadView } from '../profile/StructuredProfileEditor';
+import {
+  useMaterialEditSection,
+  type MaterialKeepOutcome,
+  type MaterialSaveOutcome,
+} from '../material-editing/materialEditCoordinator';
+import {
+  discardDraft as removeStoredDraft,
+  loadDraft,
+  saveDraft,
+  type MaterialDraft,
+} from '../material-editing/materialDrafts';
 import {
   WORLD_RULE_PROFILE_FIELDS,
   sameWorldRuleProfileDraft,
@@ -17,6 +30,16 @@ import {
 } from './worldRuleProfileFields';
 
 type LoadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; detail: string };
+
+/** 只有作者「保留草稿」过的那几份输入才会落盘，恢复时也只认自己声明过的字段。 */
+function storableWorldRuleDraft(stored: MaterialDraft): WorldRuleProfileDraft {
+  const draft = worldRuleProfileToDraft({});
+  for (const field of WORLD_RULE_PROFILE_FIELDS) {
+    const value = stored.payload[field.id];
+    if (typeof value === 'string') draft[field.id] = value;
+  }
+  return draft;
+}
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }): string {
   if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
@@ -37,6 +60,7 @@ export function WorldRuleProfileEditor({
 }) {
   const [loaded, setLoaded] = useState<LoadState<StoryWorldRuleProfile>>({ kind: 'loading' });
   const [draft, setDraft] = useState<WorldRuleProfileDraft>(worldRuleProfileToDraft({}));
+  const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -69,6 +93,8 @@ export function WorldRuleProfileEditor({
     if (!sameEntity) {
       updateLoaded({ kind: 'loading' });
       updateDraft(worldRuleProfileToDraft({}));
+      // 换了一条规则就回到阅读态；同一条规则保存/刷新后留在编辑态。
+      setMode('read');
     } else if (!preserveDraft) {
       updateLoaded({ kind: 'loading' });
     }
@@ -93,7 +119,19 @@ export function WorldRuleProfileEditor({
           return;
         }
         updateLoaded({ kind: 'ready', value: result.profile });
-        updateDraft(worldRuleProfileToDraft(result.profile.profile));
+        const stored = loadDraft(projectId, entity.id, PROFILE_SECTION_ID);
+        if (stored === null) {
+          updateDraft(worldRuleProfileToDraft(result.profile.profile));
+        } else {
+          updateDraft(storableWorldRuleDraft(stored));
+          setMode('edit');
+          if (stored.baseRevision === result.profile.revision_id) {
+            setNotice('已恢复上次保留的规则设定草稿；确认后再保存。');
+          } else {
+            setConflictProfile(result.profile);
+            setError('资料版本已变化；保留的草稿仍可编辑，保存时会检测版本冲突。');
+          }
+        }
       } else {
         if (preserveDraft) setError(resultMessage(result));
         else updateLoaded({ kind: 'failed', detail: resultMessage(result) });
@@ -107,8 +145,8 @@ export function WorldRuleProfileEditor({
     return () => { active = false; };
   }, [projectId, entity.id, entity.revision_id, reloadToken]);
 
-  const save = async () => {
-    if (loaded.kind !== 'ready' || saving) return;
+  const save = async (): Promise<MaterialSaveOutcome> => {
+    if (loaded.kind !== 'ready' || saving) return 'failed';
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -127,7 +165,7 @@ export function WorldRuleProfileEditor({
         setConflictProfile(null);
         setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
       }
-      return;
+      return 'unknown';
     }
     if (result.kind !== 'ok') {
       setError(resultMessage(result));
@@ -135,67 +173,144 @@ export function WorldRuleProfileEditor({
         const latest = await fetchWorldRuleProfile(projectId, entity.id);
         if (latest.kind === 'ok') setConflictProfile(latest.profile);
       }
-      return;
+      return 'failed';
     }
     updateLoaded({ kind: 'ready', value: result.profile });
     updateDraft(worldRuleProfileToDraft(result.profile.profile));
     setConflictProfile(null);
     setNotice('规则设定已保存。');
+    removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
     const latestEntity = await fetchEntity(projectId, entity.id);
     if (latestEntity.kind === 'ok') onEntityReloaded(latestEntity.entity);
     else setError('规则设定已保存，但资料版本刷新失败；重新打开此资料可读取最新版本。');
+    return 'saved';
+  };
+
+  /** 协调器要这一区把输入留成草稿时用；留不下就如实说。 */
+  const keepDraftAsStored = (): MaterialKeepOutcome => {
+    if (loaded.kind !== 'ready') return 'failed';
+    const result = saveDraft(projectId, entity.id, PROFILE_SECTION_ID, {
+      baseRevision: loaded.value.revision_id,
+      payload: worldRuleProfileFromDraft(draftRef.current),
+    });
+    if (result.kind === 'too-large') return 'too-large';
+    if (result.kind === 'too-many') return 'too-many';
+    setNotice('未保存的规则设定已保留为草稿，下次打开这条资料会恢复。');
+    setMode('read');
+    return 'kept';
+  };
+
+  const sectionDirty = mode === 'edit' && loaded.kind === 'ready'
+    && !sameWorldRuleProfileDraft(draftRef.current, loaded.value.profile);
+  const section = useMaterialEditSection({
+    projectId,
+    entityId: entity.id,
+    sectionId: PROFILE_SECTION_ID,
+    dirty: sectionDirty,
+    save: () => save(),
+    keep: () => keepDraftAsStored(),
+    discard: () => {
+      removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
+      if (loaded.kind === 'ready') updateDraft(worldRuleProfileToDraft(loaded.value.profile));
+      setError(null);
+      setNotice(null);
+      setMode('read');
+    },
+  });
+
+  /** 进编辑态前先过协调器；没被挡住的常见路径保持同步。 */
+  const beginEdit = () => {
+    const claim = section.enter();
+    if (typeof claim === 'string') {
+      if (claim !== 'blocked') setMode('edit');
+      return;
+    }
+    void claim.then((resolved) => {
+      if (resolved !== 'blocked') setMode('edit');
+    });
+  };
+
+  const hasFilledFields = loaded.kind === 'ready'
+    && presentFilledFields(WORLD_RULE_PROFILE_FIELDS, loaded.value.profile).length > 0;
+
+  const cancelEdit = () => {
+    if (loaded.kind === 'ready') updateDraft(worldRuleProfileToDraft(loaded.value.profile));
+    setError(null);
+    setNotice(null);
+    setMode('read');
+    section.leave();
   };
 
   return (
-    <section aria-labelledby="world-rule-profile-title" className="space-y-3 border-b border-line px-4 py-3">
+    <section aria-labelledby="world-rule-profile-title" className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 id="world-rule-profile-title" className="text-[13px] font-medium text-ink">规则设定</h3>
-          <p className="mt-1 max-w-prose text-[11px] text-ink-3">
+          <h3 id="world-rule-profile-title" className="text-ui font-medium text-ink">规则设定</h3>
+          {mode === 'edit' ? <p className="mt-1 max-w-prose text-meta text-ink-3">
             记录规则自身的范围、条件、效果与例外；故事时点和人物认知在各自模块维护。
-          </p>
+          </p> : null}
         </div>
-        <Button
-          size="sm"
-          disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameWorldRuleProfileDraft(draft, loaded.value.profile))}
-          onClick={() => void save()}
-        >
-          {saving ? '正在保存…' : '保存规则设定'}
-        </Button>
+        {mode === 'read' ? (
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={loaded.kind === 'loading'}
+            onClick={() => beginEdit()}
+          >
+            {hasFilledFields ? '编辑' : '补充档案'}
+          </Button>
+        ) : (
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="quiet" onClick={cancelEdit}>取消编辑</Button>
+            <Button
+              size="sm"
+              disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameWorldRuleProfileDraft(draft, loaded.value.profile))}
+              onClick={() => void save()}
+            >
+              {saving ? '正在保存…' : '保存规则设定'}
+            </Button>
+          </div>
+        )}
       </div>
-      <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
-        {WORLD_RULE_PROFILE_FIELDS.map((field) => (
-          <label key={field.id} className="min-w-0 text-[11px] text-ink-3">
-            {field.label}
-            <textarea
-              aria-label={field.label}
-              autoComplete="off"
-              className="mt-1 block min-h-16 w-full resize-y rounded-md border border-line bg-inset px-2 py-1.5 text-[12px] leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-              disabled={loaded.kind !== 'ready' || saving}
-              maxLength={field.maxLength}
-              placeholder={field.placeholder}
-              value={draft[field.id]}
-              onChange={(event) => {
-                const value = event.target.value;
-                updateDraft({ ...draftRef.current, [field.id]: value });
-                setError(null);
-                setNotice(null);
-              }}
-            />
-            <span className="mt-0.5 block text-right text-[10px] text-ink-3/80">
-              {draft[field.id].length}/{field.maxLength}
-            </span>
-          </label>
-        ))}
-      </div>
-      {loaded.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">正在读取规则设定…</p> : null}
+      {mode === 'read' ? (
+        loaded.kind === 'ready'
+          ? <StructuredProfileReadView title="规则设定" fields={WORLD_RULE_PROFILE_FIELDS} profile={loaded.value.profile} />
+          : null
+      ) : (
+        <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
+          {WORLD_RULE_PROFILE_FIELDS.map((field) => (
+            <label key={field.id} className="min-w-0 text-meta text-ink-3">
+              {field.label}
+              <textarea
+                aria-label={field.label}
+                autoComplete="off"
+                className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                disabled={loaded.kind !== 'ready' || saving}
+                maxLength={field.maxLength}
+                placeholder={field.placeholder}
+                value={draft[field.id]}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  updateDraft({ ...draftRef.current, [field.id]: value });
+                  setError(null);
+                  setNotice(null);
+                }}
+              />
+              <span className="mt-1 block text-right text-meta text-ink-3/80">
+                {draft[field.id].length}/{field.maxLength}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取规则设定…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-[12px] text-red">规则设定读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">规则设定读取失败：{loaded.detail}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
+      {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
       {conflictProfile ? (
         <Button
           size="xs"
@@ -210,7 +325,7 @@ export function WorldRuleProfileEditor({
           使用最新版本并保留草稿
         </Button>
       ) : null}
-      {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+      {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
     </section>
   );
 }

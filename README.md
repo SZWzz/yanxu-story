@@ -14,6 +14,21 @@ python -m venv .venv
 
 Open <http://127.0.0.1:8765/>.
 
+### Optional native retrieval acceleration
+
+Retrieval works with the base install: the rebuildable index uses ordinary SQLite tables and the
+built-in Python fallback. To let it score with the optional `sqlite-vec` distance function, install
+the extra on the same interpreter:
+
+```bash
+.venv/bin/python -m pip install -e '.[dev,retrieval-native]'
+```
+
+Without the extra — or with `STORYIDE_RAG_BACKEND=python` — the same plain tables are scored by the
+Python fallback, and the retrieval settings show the basic mode with a reason instead of claiming
+native acceleration. `sqlite-vec` is pinned to the verified `0.1.9`; upgrading it means re-verifying
+vector format, filtering and restore.
+
 ## Write and organize a project
 
 - Use the left navigation to open Story resources and Deliveries. The document tree and **Open document** action stay available as before.

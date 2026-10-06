@@ -11,6 +11,7 @@ import json
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
+from .story_material_scope import material_model_decision
 from .story_state_base import (
     CHAPTER_STATUSES,
     COGNITION_BEARING_RECORD_TYPES,
@@ -70,6 +71,33 @@ def record_scope(store: Any, *, record_type: str, record_id: str, viewer_entity_
         clean_reader = str(reader_position_id or "").strip() or None
         with store._connect() as connection:
             resolved_type, resolved_id = store._resolve_scope_reference(connection, record_type, record_id)
+            # AM09：新普通资料/自定义资料默认仅作者查阅。判定只有这一处，工具、历史、
+            # 上下文打包与检索资格都从这里拿结论。
+            material = material_model_decision(store, resolved_type, resolved_id)
+            if material is not None:
+                reason = str(material["reason"])
+                return {
+                    "record_type": resolved_type,
+                    "record_id": resolved_id,
+                    "viewer_entity_id": clean_viewer,
+                    "purpose": "author_view" if clean_viewer is None else "pov_generation",
+                    "at_position_id": clean_at,
+                    "reader_position_id": clean_reader,
+                    "occurred_at_position_id": None,
+                    "disclosed_at_position_id": None,
+                    "evidence_state": "fresh",
+                    "degraded": False,
+                    "visibility": "",
+                    "pov_grant_count": 0,
+                    "asset_count": 0,
+                    "coverage_gap": False,
+                    # 只报固定理由：不带名字/正文，也不报“藏了多少条”。
+                    "allowed": False,
+                    "epistemic": "unknown",
+                    "viewer_beliefs": [],
+                    "reason": reason,
+                    "reasons": [reason],
+                }
             own_cognitions = [
                 store._cognition_row(row)
                 for row in store._cognition_rows(

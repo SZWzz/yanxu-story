@@ -100,6 +100,42 @@ def snapshot_asset(store: Any) -> dict[str, Any]:
     return {"assets": store._all_assets()}
 
 
+def snapshot_material_preferences(store: Any) -> dict[str, Any]:
+    """AM04：作者标过的重点、写的标签与列表字段也跟着提交历史。
+
+    它们不是正典，但也不是缓存：恢复完“我标过的重点自己变了”同样是静默丢失。
+    """
+
+    with store._connect() as connection:
+        return {
+            "material_preferences": _table_rows(connection, store, "story_material_preferences"),
+            "material_preference_order": _table_rows(
+                connection, store, "story_material_preference_order"
+            ),
+            "material_tags": _table_rows(connection, store, "story_material_tags"),
+            # AM10：类型目录与条目绑定（AM13 会把整个材料域改名/补齐并写旧快照规则）。
+            "material_types": _table_rows(connection, store, "story_material_types"),
+            "material_bindings": _table_rows(connection, store, "story_material_bindings"),
+            # AM11：扩展字段的定义/选项/绑定/值。
+            "material_fields": _table_rows(connection, store, "story_material_fields"),
+            "material_options": _table_rows(connection, store, "story_material_options"),
+            "material_field_bindings": _table_rows(
+                connection, store, "story_material_field_bindings"
+            ),
+            "material_values": _table_rows(connection, store, "story_material_values"),
+            # AM18：作者模板。
+            "material_templates": _table_rows(connection, store, "story_material_templates"),
+        }
+
+
+def _table_rows(connection: sqlite3.Connection, store: Any, table: str) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        f"SELECT * FROM {table} WHERE project_id = ?",  # noqa: S608 - 表名是本模块内部常量
+        (store.project_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 @dataclass(frozen=True)
 class SnapshotDomain:
     """One domain's slot in the Story Commit snapshot/restore protocol."""
@@ -136,6 +172,14 @@ SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
     SnapshotDomain("cognition", ("cognitions", "disclosures"), snapshot_cognition, _restore_plain("restore_cognition_rows")),
     SnapshotDomain("visibility", ("visibility_grants",), snapshot_visibility, _restore_plain("restore_visibility_grant_rows")),
     SnapshotDomain("asset", ("assets",), snapshot_asset, _restore_plain("restore_asset_rows")),
+    SnapshotDomain(
+        "material_preferences",
+        ("material_preferences", "material_preference_order", "material_tags",
+         "material_types", "material_bindings", "material_fields", "material_options",
+         "material_field_bindings", "material_values", "material_templates"),
+        snapshot_material_preferences,
+        _restore_plain("restore_material_preferences_rows"),
+    ),
 )
 
 
@@ -876,3 +920,362 @@ def workflow_snapshot_rows(store: Any, table: str) -> list[dict[str, Any]]:
                 item["id"] = f"{item.get('job_id')}:{item.get('seq')}"
             result.append(item)
         return result
+
+
+def restore_material_preferences_rows(
+    store: Any, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+) -> None:
+    """恢复作者偏好（AM04）。
+
+    新快照：以快照为权威，本项目整表重写。
+    旧快照没有这三把键：**保留**仍存在实体的偏好，只清掉已不存在实体的行 ——
+    一份没有偏好域的旧提交不该把作者刚标过的重点当成"从未存在"。
+    """
+
+    preferences = snapshot.get("material_preferences")
+    tags = snapshot.get("material_tags")
+    order = snapshot.get("material_preference_order")
+    if preferences is None and tags is None and order is None:
+        for table in ("story_material_preferences", "story_material_tags"):
+            connection.execute(
+                f"DELETE FROM {table} WHERE project_id = ? AND entity_id NOT IN "  # noqa: S608
+                "(SELECT id FROM entities WHERE project_id = ?)",
+                (store.project_id, store.project_id),
+            )
+        return
+
+    def present(entity_id: str) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM entities WHERE id = ? AND project_id = ?",
+            (entity_id, store.project_id),
+        ).fetchone() is not None
+
+    for table in (
+        "story_material_preferences",
+        "story_material_tags",
+        "story_material_preference_order",
+    ):
+        connection.execute(f"DELETE FROM {table} WHERE project_id = ?", (store.project_id,))
+
+    # AM10：类型目录与绑定。旧快照没有这两把键时**不动**目录（一份老提交不该把作者
+    # 建的类型抹掉）；带了绑定却没带定义的那一份直接拒绝，不猜身份。
+    types = snapshot.get("material_types")
+    bindings = snapshot.get("material_bindings")
+    if types is not None:
+        connection.execute(
+            "DELETE FROM story_material_types WHERE project_id = ?", (store.project_id,)
+        )
+        for item in types:
+            row = dict(item)
+            if row.get("project_id") != store.project_id:
+                raise StoryStateError("commit contains a cross-project material type")
+            connection.execute(
+                """
+                INSERT INTO story_material_types
+                (project_id, id, normalized_label, label, base_kind, active, revision_id,
+                 sort_order, icon, color_token, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    store.project_id,
+                    store._required_text(row.get("id"), "material_types.id"),
+                    store._required_text(row.get("normalized_label"), "material_types.normalized_label"),
+                    store._required_text(row.get("label"), "material_types.label"),
+                    store._required_text(row.get("base_kind"), "material_types.base_kind"),
+                    1 if row.get("active") else 0,
+                    store._required_text(row.get("revision_id"), "material_types.revision_id"),
+                    int(row.get("sort_order") or 0),
+                    row.get("icon"),
+                    row.get("color_token"),
+                    str(row.get("created_at") or _now()),
+                    str(row.get("updated_at") or _now()),
+                ),
+            )
+    if bindings is not None:
+        if types is None:
+            raise StoryStateError(
+                "commit carries material bindings without material type definitions"
+            )
+        connection.execute(
+            "DELETE FROM story_material_bindings WHERE project_id = ?", (store.project_id,)
+        )
+        known_types = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT id FROM story_material_types WHERE project_id = ?", (store.project_id,)
+            ).fetchall()
+        }
+        for item in bindings:
+            row = dict(item)
+            if row.get("project_id") != store.project_id:
+                raise StoryStateError("commit contains a cross-project material binding")
+            entity_id = store._required_text(row.get("entity_id"), "material_bindings.entity_id")
+            type_id = store._required_text(row.get("type_id"), "material_bindings.type_id")
+            if not present(entity_id):
+                raise StoryStateError(
+                    f"commit contains a material binding for a missing entity: {entity_id}"
+                )
+            if type_id not in known_types:
+                raise StoryStateError(
+                    f"commit contains a material binding for a missing type: {type_id}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_material_bindings
+                (project_id, entity_id, type_id, model_policy, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    store.project_id, entity_id, type_id,
+                    str(row.get("model_policy") or "author_only"),
+                    str(row.get("created_at") or _now()),
+                ),
+            )
+
+    for item in preferences or []:
+        row = dict(item)
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project material preference")
+        entity_id = store._required_text(row.get("entity_id"), "material_preferences.entity_id")
+        if not present(entity_id):
+            raise StoryStateError(
+                f"commit contains a material preference for a missing entity: {entity_id}"
+            )
+        connection.execute(
+            """
+            INSERT INTO story_material_preferences
+            (project_id, entity_id, highlight_order, display_fields_json, revision_id, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id,
+                entity_id,
+                row.get("highlight_order"),
+                str(row.get("display_fields_json") or "[]"),
+                store._required_text(row.get("revision_id"), "material_preferences.revision_id"),
+                str(row.get("updated_at") or _now()),
+            ),
+        )
+
+    for item in tags or []:
+        row = dict(item)
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project material tag")
+        entity_id = store._required_text(row.get("entity_id"), "material_tags.entity_id")
+        if not present(entity_id):
+            raise StoryStateError(
+                f"commit contains a material tag for a missing entity: {entity_id}"
+            )
+        connection.execute(
+            """
+            INSERT INTO story_material_tags
+            (project_id, entity_id, normalized_label, label, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id,
+                entity_id,
+                store._required_text(row.get("normalized_label"), "material_tags.normalized_label"),
+                store._required_text(row.get("label"), "material_tags.label"),
+                str(row.get("created_at") or _now()),
+            ),
+        )
+
+    for item in order or []:
+        row = dict(item)
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project highlight order")
+        connection.execute(
+            """
+            INSERT INTO story_material_preference_order (project_id, revision_id, updated_at)
+            VALUES (?, ?, ?)
+            """,
+            (
+                store.project_id,
+                store._required_text(
+                    row.get("revision_id"), "material_preference_order.revision_id"
+                ),
+                str(row.get("updated_at") or _now()),
+            ),
+        )
+
+    restore_material_field_rows(store, connection, snapshot)
+    _restore_material_template_rows(store, connection, snapshot)
+
+
+def restore_material_field_rows(
+    store: Any, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+) -> None:
+    """AM11：扩展字段四表。旧快照没有这些键时只清悬空行，不动作者已经填过的值。
+
+    写入次序按外键来：定义 → 选项 → 条目绑定 → 值。前置检查在写任何一行之前做完，
+    所以“带值却缺定义/绑定”的快照是**整份拒绝**，不会恢复成一个半截的库。
+    """
+
+    keys = ("material_fields", "material_options", "material_field_bindings", "material_values")
+    present = {key: snapshot.get(key) for key in keys}
+    if all(value is None for value in present.values()):
+        connection.execute(
+            "DELETE FROM story_material_values WHERE project_id = ? AND entity_id NOT IN"
+            " (SELECT id FROM entities WHERE project_id = ?)",
+            (store.project_id, store.project_id),
+        )
+        connection.execute(
+            "DELETE FROM story_material_field_bindings WHERE project_id = ? AND entity_id NOT IN"
+            " (SELECT id FROM entities WHERE project_id = ?)",
+            (store.project_id, store.project_id),
+        )
+        return
+
+    def entity_present(entity_id: str) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM entities WHERE id = ? AND project_id = ?",
+            (entity_id, store.project_id),
+        ).fetchone() is not None
+
+    fields = [dict(item) for item in present["material_fields"] or []]
+    options = [dict(item) for item in present["material_options"] or []]
+    bindings = [dict(item) for item in present["material_field_bindings"] or []]
+    values = [dict(item) for item in present["material_values"] or []]
+    field_ids: set[str] = set()
+    for row in fields:
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project material field")
+        field_id = store._required_text(row.get("id"), "material_fields.id")
+        field_ids.add(field_id)
+        owner = row.get("owner_entity_id")
+        if owner is not None and not entity_present(str(owner)):
+            raise StoryStateError(
+                f"commit contains a private material field for a missing entity: {owner}"
+            )
+    for row in options:
+        if store._required_text(row.get("field_id"), "material_options.field_id") not in field_ids:
+            raise StoryStateError("commit contains a material option without its field definition")
+    for row in bindings:
+        field_id = store._required_text(row.get("field_id"), "material_field_bindings.field_id")
+        if field_id not in field_ids:
+            raise StoryStateError("commit contains a material field binding without its definition")
+        entity_id = store._required_text(row.get("entity_id"), "material_field_bindings.entity_id")
+        if not entity_present(entity_id):
+            raise StoryStateError(
+                f"commit contains a material field binding for a missing entity: {entity_id}"
+            )
+    bound = {(str(row["entity_id"]), str(row["field_id"])) for row in bindings}
+    for row in values:
+        entity_id = store._required_text(row.get("entity_id"), "material_values.entity_id")
+        field_id = store._required_text(row.get("field_id"), "material_values.field_id")
+        if (entity_id, field_id) not in bound:
+            raise StoryStateError("commit contains a material value without its field binding")
+
+    for table in (
+        "story_material_values",
+        "story_material_field_bindings",
+        "story_material_options",
+        "story_material_fields",
+    ):
+        connection.execute(f"DELETE FROM {table} WHERE project_id = ?", (store.project_id,))
+    for row in fields:
+        connection.execute(
+            """
+            INSERT INTO story_material_fields
+            (project_id, id, type_key, owner_entity_id, label, value_type, config_json,
+             active, sort_order, revision_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id, str(row["id"]), store._required_text(row.get("type_key"), "field.type_key"),
+                row.get("owner_entity_id"), store._required_text(row.get("label"), "field.label"),
+                store._required_text(row.get("value_type"), "field.value_type"),
+                str(row.get("config_json") or "{}"), 1 if row.get("active") else 0,
+                int(row.get("sort_order") or 0),
+                store._required_text(row.get("revision_id"), "field.revision_id"),
+                str(row.get("created_at") or _now()), str(row.get("updated_at") or _now()),
+            ),
+        )
+    for row in options:
+        connection.execute(
+            """
+            INSERT INTO story_material_options
+            (project_id, field_id, id, label, normalized_label, active, sort_order, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id, str(row["field_id"]), store._required_text(row.get("id"), "option.id"),
+                store._required_text(row.get("label"), "option.label"),
+                str(row.get("normalized_label") or row.get("label")), 1 if row.get("active") else 0,
+                int(row.get("sort_order") or 0), str(row.get("created_at") or _now()),
+            ),
+        )
+    for row in bindings:
+        connection.execute(
+            """
+            INSERT INTO story_material_field_bindings (project_id, entity_id, field_id, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                store.project_id, str(row["entity_id"]), str(row["field_id"]),
+                str(row.get("created_at") or _now()),
+            ),
+        )
+    for row in values:
+        connection.execute(
+            """
+            INSERT INTO story_material_values
+            (project_id, entity_id, field_id, value_json, target_entity_id, reference_status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id, str(row["entity_id"]), str(row["field_id"]),
+                str(row.get("value_json") or "null"), row.get("target_entity_id"),
+                str(row.get("reference_status") or "active"), str(row.get("updated_at") or _now()),
+            ),
+        )
+
+
+def _restore_material_template_rows(
+    store: Any, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+) -> None:
+    """AM18：模板随提交历史回来。旧快照没有这一把键时**不动**目录（与字段定义同一句理由）。"""
+
+    rows = snapshot.get("material_templates")
+    if rows is None:
+        return
+    connection.execute(
+        "DELETE FROM story_material_templates WHERE project_id = ?", (store.project_id,)
+    )
+    known_fields = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT id FROM story_material_fields WHERE project_id = ?", (store.project_id,)
+        ).fetchall()
+    }
+    for item in rows:
+        row = dict(item)
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project material template")
+        field_ids = [str(value) for value in json.loads(str(row.get("field_ids_json") or "[]"))]
+        missing = [field_id for field_id in field_ids if field_id not in known_fields]
+        if missing:
+            # 模板引用了快照里没有的字段定义：整份拒绝，不猜身份。
+            raise StoryStateError(
+                "commit carries a material template for a missing field definition: "
+                + ", ".join(missing[:3])
+            )
+        connection.execute(
+            """
+            INSERT INTO story_material_templates
+            (project_id, id, label, type_key, field_ids_json, active, revision_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id,
+                store._required_text(row.get("id"), "material_templates.id"),
+                store._required_text(row.get("label"), "material_templates.label"),
+                store._required_text(row.get("type_key"), "material_templates.type_key"),
+                json.dumps(field_ids, ensure_ascii=False),
+                1 if row.get("active") else 0,
+                store._required_text(row.get("revision_id"), "material_templates.revision_id"),
+                str(row.get("created_at") or _now()),
+                str(row.get("updated_at") or _now()),
+            ),
+        )

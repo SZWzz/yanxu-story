@@ -1,0 +1,450 @@
+[
+  {
+    "id": "100:135",
+    "role": "资料库",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:259",
+    "role": "人物",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:403",
+    "role": "地点",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:540",
+    "role": "组织",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:674",
+    "role": "势力",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:811",
+    "role": "物件",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:948",
+    "role": "世界",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1085",
+    "role": "世界规则",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1218",
+    "role": "术语",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1352",
+    "role": "自定义 · 航线",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1489",
+    "role": "关系",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1584",
+    "role": "故事线",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1679",
+    "role": "事件",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1764",
+    "role": "事实",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1845",
+    "role": "记忆",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:1924",
+    "role": "历史",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2005",
+    "role": "故事时点",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2093",
+    "role": "知情与披露",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2164",
+    "role": "来源",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2225",
+    "role": "类型管理",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2332",
+    "role": "字段管理",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2436",
+    "role": "模板管理",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2526",
+    "role": "新建资料",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2572",
+    "role": "编辑资料",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2606",
+    "role": "复制资料",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2636",
+    "role": "应用模板",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2655",
+    "role": "离开确认",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2672",
+    "role": "资料候选审阅",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2697",
+    "role": "归档确认",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2713",
+    "role": "恢复版本预览",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2731",
+    "role": "搜索无结果",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2782",
+    "role": "空资料库",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2824",
+    "role": "读取失败",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2872",
+    "role": "旧资料兼容",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2920",
+    "role": "保存结果未知",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2941",
+    "role": "版本冲突",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2959",
+    "role": "恢复草稿",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2975",
+    "role": "AI不可用",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:2990",
+    "role": "新建关系",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3023",
+    "role": "新建故事线",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3056",
+    "role": "新建事件",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3093",
+    "role": "新建事实",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3125",
+    "role": "新建记忆",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3149",
+    "role": "编辑字段",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3174",
+    "role": "新建类型",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3204",
+    "role": "新建模板",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3231",
+    "role": "页面切换",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3247",
+    "role": "管理菜单",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3258",
+    "role": "深色资料库",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3376",
+    "role": "窄屏人物详情",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3454",
+    "role": "复制预览失效",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3478",
+    "role": "扩展属性",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3548",
+    "role": "字段提升预览",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:3571",
+    "role": "条目操作",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "100:4170",
+    "role": "资料筛选",
+    "kind": "core",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "102:6418",
+    "role": "窄屏工作区导航",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "102:6468",
+    "role": "长项目名省略验证",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 1
+  },
+  {
+    "id": "102:6531",
+    "role": "完整项目名展开状态",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 0
+  },
+  {
+    "id": "102:6478",
+    "role": "图标标签 / Agent 对话",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 2
+  },
+  {
+    "id": "102:6484",
+    "role": "图标标签 / 文稿",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 2
+  },
+  {
+    "id": "102:6490",
+    "role": "图标标签 / 故事资料",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 2
+  },
+  {
+    "id": "102:6496",
+    "role": "图标标签 / 图谱",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 4
+  },
+  {
+    "id": "102:6504",
+    "role": "图标标签 / 项目设置",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 2
+  },
+  {
+    "id": "102:6510",
+    "role": "图标标签 / 作者账户",
+    "kind": "auxiliary",
+    "issues": [],
+    "vectorGeometryExcluded": 2
+  }
+]

@@ -2,7 +2,6 @@ import { type ReactNode } from 'react';
 import {
   ArrowDown,
   BookStack,
-  Check,
   Compass,
   Delivery,
   GraphUp,
@@ -45,11 +44,13 @@ const ATTENTION_LABEL: Record<SessionAttention, string> = {
   failed: '失败了',
 };
 
-const ATTENTION_TONE: Record<SessionAttention, 'orange' | 'red' | 'neutral'> = {
-  waiting: 'orange',
-  running: 'neutral',
-  unknown: 'orange',
-  failed: 'red',
+/** 任务行里的状态**只用圆点承担颜色**（规范 §1.5）：文字一律 ink-3，
+ * 颜色是线索不是正文。 */
+const ATTENTION_DOT: Record<SessionAttention, string> = {
+  waiting: 'bg-orange',
+  running: 'bg-ink-3',
+  unknown: 'bg-orange',
+  failed: 'bg-red',
 };
 
 export interface SidebarTask {
@@ -112,7 +113,7 @@ function ProjectMark({ name }: { name: string }) {
   return (
     <span
       aria-hidden
-      className="grid size-5 shrink-0 place-items-center rounded-[6px] bg-accent-tint text-[11px] font-medium text-accent-ink"
+      className="grid size-5 shrink-0 place-items-center rounded-chip bg-accent-tint text-meta font-medium text-accent-ink"
     >
       {initial}
     </span>
@@ -155,7 +156,7 @@ export function SidebarNav({
       <aside
         data-sidebar-collapsed="true"
         aria-label="项目与创作任务"
-        className="flex h-full flex-col items-center gap-1.5 bg-page py-3 text-ink"
+        className="flex h-full flex-col items-center gap-2 bg-page py-3 text-ink"
       >
         <button
           type="button"
@@ -188,7 +189,7 @@ export function SidebarNav({
         >
           <Plus className="size-3.5" aria-hidden />
         </button>
-        <nav aria-label="项目内容" className="flex flex-col items-center gap-1.5">
+        <nav aria-label="项目内容" className="flex flex-col items-center gap-2">
           <CollapsedAction icon={<Home className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
           <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
           <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
@@ -219,10 +220,10 @@ export function SidebarNav({
           disabled={onOpenProjectSwitcher === undefined}
           aria-label="切换项目"
           title={projectName}
-          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-control bg-surface px-1.5 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:hover:bg-surface"
+          className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-control bg-surface px-1.5 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:hover:bg-surface"
         >
           <ProjectMark name={projectName} />
-          <span className="sidebar-copy min-w-0 flex-1 truncate text-[13px] font-medium">{projectName}</span>
+          <span className="sidebar-copy min-w-0 flex-1 truncate text-ui font-medium">{projectName}</span>
           <ArrowDown className="sidebar-copy size-3.5 shrink-0 text-ink-3" aria-hidden />
         </button>
         {/* One control, two stacked icons. Two buttons would both be named
@@ -243,11 +244,11 @@ export function SidebarNav({
       </div>
 
       {/* 分组 · 对话：分组头（计数＋新建）／工具行（搜索＋归档）／列表。 */}
-      <section aria-label="对话" className="flex min-h-0 flex-1 flex-col gap-0.5">
-        <div className="sidebar-row sidebar-conversation-head flex h-7 items-center gap-1.5 rounded-control bg-hover-2 pr-0.5 pl-1.5">
+      <section aria-label="对话" className="flex min-h-0 flex-1 flex-col gap-1">
+        <div className="sidebar-row sidebar-conversation-head flex h-7 items-center gap-2 rounded-control bg-hover-2 pr-0.5 pl-1.5">
           <ArrowDown className="sidebar-copy size-3 shrink-0 text-ink-3" aria-hidden />
-          <span className="sidebar-copy text-[13px]">对话</span>
-          <span className="sidebar-copy text-[13px] text-ink-3" data-testid="conversation-count">
+          <span className="sidebar-copy text-ui">对话</span>
+          <span className="sidebar-copy text-meta font-mono text-ink-3" data-testid="conversation-count">
             {conversations}
           </span>
           <span className="flex-1" />
@@ -277,7 +278,7 @@ export function SidebarNav({
               value={searchValue}
               onChange={(event) => onSearchChange(event.target.value)}
               placeholder="搜索对话"
-              className="h-7 w-full rounded-control bg-field pr-6 pl-6 text-[12px] text-ink placeholder:text-ink-3"
+              className="h-7 w-full rounded-control bg-field pr-6 pl-6 text-ui text-ink placeholder:text-ink-3"
             />
             {searchValue && (
               <button
@@ -296,7 +297,7 @@ export function SidebarNav({
                 aria-label="任务归档筛选"
                 value={archive}
                 onChange={(event) => onArchiveChange(event.target.value as ArchiveFilter)}
-                className="h-7 w-full appearance-none rounded-control bg-field pr-4 pl-1.5 text-[12px] text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                className="h-7 w-full appearance-none rounded-control bg-field pr-4 pl-1.5 text-ui text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
                 {(['active', 'archived', 'all'] as const).map((option) => (
                   <option key={option} value={option}>
@@ -324,7 +325,7 @@ export function SidebarNav({
           ) : tasks.length === 0 ? (
             <TaskState text={searchValue ? `没有匹配「${searchValue}」的任务` : '还没有对话'} />
           ) : (
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col gap-1">
               {tasks.map((task) => {
                 const selected = task.id === selectedTaskId;
                 return (
@@ -334,32 +335,34 @@ export function SidebarNav({
                       aria-current={selected ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'sidebar-row flex min-h-12 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left',
-                        selected ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                        'sidebar-row flex h-11 w-full items-center gap-2 rounded-control border-l-2 px-2 text-left',
+                        selected
+                          ? 'border-accent bg-surface text-ink'
+                          : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink',
                       )}
                     >
                       <span className="sidebar-copy min-w-0 flex-1">
-                        <span className="block truncate text-[13px]">{task.title}</span>
-                        <span className="block truncate text-[11px] text-ink-3">
+                        <span className={cn('block truncate text-ui', selected && 'font-medium')}>
+                          {task.title}
+                        </span>
+                        <span data-testid="sidebar-task-meta" className="flex min-w-0 items-center gap-1 font-mono text-meta text-ink-3">
+                          {task.attention ? (
+                            <>
+                              <span
+                                aria-hidden
+                                className={cn('size-1.5 shrink-0 rounded-full', ATTENTION_DOT[task.attention])}
+                              />
+                              <span className="shrink-0">{ATTENTION_LABEL[task.attention]}</span>
+                              <span aria-hidden>·</span>
+                            </>
+                          ) : null}
                           {task.updatedAtLabel}
                         </span>
                       </span>
-                      {task.attention ? (
-                        <StatusPill
-                          tone={ATTENTION_TONE[task.attention]}
-                          dot={false}
-                          className="shrink-0 text-[11px]"
-                        >
-                          {ATTENTION_LABEL[task.attention]}
-                        </StatusPill>
-                      ) : null}
                       {task.archived && (
-                        <StatusPill dot={false} className="shrink-0 text-[11px]">
+                        <StatusPill dot={false} className="shrink-0 text-meta">
                           已归档
                         </StatusPill>
-                      )}
-                      {selected && !collapsed && (
-                        <Check className="size-3.5 shrink-0 text-ink-3" aria-hidden />
                       )}
                     </button>
                   </li>
@@ -386,7 +389,7 @@ export function SidebarNav({
       </section>
 
       {/* 导航 · 项目内容：文稿（开文稿栏）／故事资料／图谱／蓝图／交付。蓝图在交付之上。 */}
-      <nav aria-label="项目内容" className="sidebar-row sidebar-workspace-actions flex flex-col gap-0.5">
+      <nav aria-label="项目内容" className="sidebar-row sidebar-workspace-actions flex flex-col gap-1">
         <NavItem
           icon={<Home className="size-[18px] shrink-0" aria-hidden />}
           label="文稿"
@@ -457,7 +460,7 @@ function FooterAction({
       aria-pressed={active}
       title={label}
       className={cn(
-        'sidebar-row sidebar-footer-action flex h-8 w-full items-center gap-2 rounded-lg px-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        'sidebar-row sidebar-footer-action flex h-8 w-full items-center gap-2 rounded-control px-2 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
         active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
       )}
     >
@@ -489,14 +492,14 @@ function NavItem({
       title={label}
       onClick={onClick}
       className={cn(
-        'sidebar-row sidebar-workspace-action flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        'sidebar-row sidebar-workspace-action flex h-8 w-full cursor-pointer items-center gap-2 rounded-control px-2 text-left text-ui transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
         active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
       )}
     >
       {icon}
       <span className="sidebar-copy min-w-0 flex-1 truncate">{label}</span>
       {count !== undefined && (
-        <span className="sidebar-copy text-[13px] text-ink-3">{count}</span>
+        <span className="sidebar-copy text-ui text-ink-3">{count}</span>
       )}
     </button>
   );
@@ -521,7 +524,7 @@ function CollapsedAction({
       title={label}
       onClick={onClick}
       className={cn(
-        'grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        'grid size-7 shrink-0 place-items-center rounded-control transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
         active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
       )}
     >
@@ -537,7 +540,7 @@ function TaskState({ text, tone }: { text: string; tone?: 'red' }) {
       className={cn(
         // `sidebar-copy` collapses to zero opacity and no pointer events, so the
         // message never wraps down the 36px collapsed rail.
-        'sidebar-copy px-1 py-3 text-[13px]',
+        'sidebar-copy px-1 py-3 text-ui',
         tone === 'red' ? 'text-red' : 'text-ink-3',
       )}
     >

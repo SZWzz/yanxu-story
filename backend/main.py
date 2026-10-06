@@ -335,6 +335,9 @@ from .http.routers.story_workflows import (
     cancel_story_job,
     retry_story_job,
 )
+from .http.routers.story_materials import (
+    api_router as story_materials_api_router,
+)
 from .http.routers.story_records import (
     api_router as story_records_api_router,
     list_story_entity_types,
@@ -1390,6 +1393,9 @@ api_router.include_router(blueprints_api_router)
 
 
 api_router.include_router(story_records_api_router)
+
+# AM05：作者资料库的有界列表投影（重点/筛选/分页）。
+api_router.include_router(story_materials_api_router)
 
 
 api_router.include_router(agent_api_router)

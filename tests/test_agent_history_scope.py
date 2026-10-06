@@ -129,6 +129,45 @@ def test_missing_pov_does_not_report_withheld_history_when_history_is_empty(tmp_
     assert actions == [], "空历史没有材料可 withheld，不应产出误导性的审计事件"
 
 
+def test_missing_pov_keeps_dialogue_context_but_drops_tool_calls_and_results(tmp_path):
+    """无 POV 时不读故事资料，但同一会话的自然语言对话仍要能续上。"""
+    store, _notes, _shen, _ahe, _chapter, secret = _novel(tmp_path)
+    history = [
+        {"role": "user", "content": [{"type": "text", "text": "可以，按照你的设定来"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "我建议按方案一补充东蔷与煞气的设定。"},
+                {"type": "toolCall", "id": "read-secret", "name": "get_current_context", "arguments": {}},
+            ],
+            "stop_reason": "toolUse",
+        },
+        {
+            "role": "toolResult",
+            "tool_call_id": "read-secret",
+            "tool_name": "get_current_context",
+            "content": [{"type": "text", "text": SECRET}],
+        },
+    ]
+
+    kept, actions = scope_history_for_turn(
+        store,
+        history,
+        purpose_applied="pov_missing",
+        viewer_entity_id=None,
+        story_position_id=None,
+    )
+
+    serialized = json.dumps(kept, ensure_ascii=False)
+    assert "可以，按照你的设定来" in serialized
+    assert "我建议按方案一补充东蔷与煞气的设定。" in serialized
+    assert "read-secret" not in serialized
+    assert "get_current_context" not in serialized
+    assert SECRET not in serialized
+    assert all(item["role"] != "toolResult" for item in kept)
+    assert [item["kind"] for item in actions] == ["history_withheld"]
+
+
 def test_allowed_misbelief_in_history_is_projected_without_canonical_text(tmp_path):
     store, _notes, shen, _ahe, _chapter, fact = _novel(tmp_path)
     store.record_cognition(

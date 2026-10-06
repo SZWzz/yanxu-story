@@ -46,11 +46,11 @@ function KindChoices({
   onChange: (next: string[]) => void;
 }) {
   return (
-    <fieldset className="min-w-0 rounded-lg border border-line p-3">
-      <legend className="px-1 text-[12px] font-medium text-ink-2">{label}</legend>
+    <fieldset className="min-w-0 rounded-control border border-line p-3">
+      <legend className="px-1 text-ui font-medium text-ink-2">{label}</legend>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
         {ENTITY_KINDS.map((kind) => (
-          <label key={kind} className="flex min-w-0 items-center gap-2 text-[12px] text-ink-2">
+          <label key={kind} className="flex min-w-0 items-center gap-2 text-ui text-ink-2">
             <input
               type="checkbox"
               checked={selected.includes(kind)}
@@ -62,7 +62,7 @@ function KindChoices({
           </label>
         ))}
       </div>
-      <p className="mt-2 text-[11px] text-ink-3">留空表示不限制资料类型。</p>
+      <p className="mt-2 text-meta text-ink-3">留空表示不限制资料类型。</p>
     </fieldset>
   );
 }
@@ -191,27 +191,27 @@ export function RelationTypeManager({
             role="dialog"
             aria-modal="true"
             aria-labelledby="relation-type-manager-title"
-            className="flex max-h-[min(88vh,760px)] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-xl"
+            className="flex max-h-[min(88vh,760px)] w-full max-w-[720px] flex-col overflow-hidden rounded-window border border-line bg-surface shadow-xl"
           >
             <header className="flex items-center gap-3 border-b border-line px-5 py-4">
               <div className="min-w-0 flex-1">
-                <h2 id="relation-type-manager-title" className="text-base font-semibold text-ink">关系类型</h2>
-                <p className="mt-1 text-[12px] text-ink-3">只影响当前项目。停用类型仍保留已有关系记录。</p>
+                <h2 id="relation-type-manager-title" className="text-title font-semibold text-ink">关系类型</h2>
+                <p className="mt-1 text-ui text-ink-3">只影响当前项目。停用类型仍保留已有关系记录。</p>
               </div>
               <Button size="xs" variant="quiet" onClick={() => setOpen(false)}>关闭</Button>
             </header>
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
               <div className="flex items-center gap-2">
-                <h3 className="min-w-0 flex-1 text-[13px] font-medium text-ink">自定义类型</h3>
+                <h3 className="min-w-0 flex-1 text-ui font-medium text-ink">自定义类型</h3>
                 <Button size="xs" onClick={openCreate}>新增关系类型</Button>
               </div>
               {types.filter((type) => type.custom).length ? (
-                <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line">
+                <ul className="divide-y divide-line overflow-hidden rounded-control border border-line">
                   {types.filter((type) => type.custom).map((type) => (
                     <li key={type.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5">
                       <div className="min-w-[160px] flex-1">
-                        <p className="text-[13px] font-medium text-ink">{type.label}</p>
-                        <p className="mt-0.5 text-[11px] text-ink-3">
+                        <p className="text-ui font-medium text-ink">{type.label}</p>
+                        <p className="mt-1 text-meta text-ink-3">
                           {type.direction === 'symmetric' ? '双向' : '有向'} · {type.active === false ? '已停用' : '使用中'}
                           {type.aliases?.length ? ` · 别名：${type.aliases.join('、')}` : ''}
                         </p>
@@ -231,37 +231,37 @@ export function RelationTypeManager({
                     </li>
                   ))}
                 </ul>
-              ) : <p className="rounded-lg border border-dashed border-line px-3 py-5 text-center text-[12px] text-ink-3">还没有自定义关系类型。</p>}
-              <p className="text-[11px] leading-5 text-ink-3">内置关系类型保持可用，不能在这里改名或删除。已被关系使用的自定义类型不能删除；需要停止新建关系时请停用。</p>
+              ) : <p className="rounded-control border border-dashed border-line px-3 py-5 text-center text-ui text-ink-3">还没有自定义关系类型。</p>}
+              <p className="text-meta leading-5 text-ink-3">内置关系类型保持可用，不能在这里改名或删除。已被关系使用的自定义类型不能删除；需要停止新建关系时请停用。</p>
 
               {editing !== undefined ? (
-                <section aria-label={editing ? `编辑 ${editing.label}` : '新增关系类型'} className="space-y-3 rounded-xl border border-line bg-canvas p-4">
-                  <h3 className="text-[13px] font-medium text-ink">{editing ? '编辑关系类型' : '新增关系类型'}</h3>
-                  <label className="block text-[12px] text-ink-2">
+                <section aria-label={editing ? `编辑 ${editing.label}` : '新增关系类型'} className="space-y-3 rounded-card border border-line bg-canvas p-4">
+                  <h3 className="text-ui font-medium text-ink">{editing ? '编辑关系类型' : '新增关系类型'}</h3>
+                  <label className="block text-ui text-ink-2">
                     类型名称
                     <input
                       aria-label="类型名称"
-                      className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
+                      className="mt-1 block w-full rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink outline-none focus:border-accent"
                       value={draft.label}
                       maxLength={80}
                       onChange={(event) => setDraft((current) => ({ ...current, label: event.target.value }))}
                     />
                   </label>
-                  <label className="block text-[12px] text-ink-2">
+                  <label className="block text-ui text-ink-2">
                     别名
                     <textarea
                       aria-label="别名"
-                      className="mt-1 block min-h-16 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
+                      className="mt-1 block min-h-16 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink outline-none focus:border-accent"
                       placeholder="每行一个，也可以用逗号分隔"
                       value={draft.aliasesText}
                       onChange={(event) => setDraft((current) => ({ ...current, aliasesText: event.target.value }))}
                     />
                   </label>
-                  <label className="block max-w-[280px] text-[12px] text-ink-2">
+                  <label className="block max-w-[280px] text-ui text-ink-2">
                     关系方向
                     <select
                       aria-label="关系方向"
-                      className="mt-1 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-ink"
+                      className="mt-1 block w-full rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink"
                       value={draft.direction}
                       onChange={(event) => setDraft((current) => ({ ...current, direction: event.target.value as Direction }))}
                     >
@@ -273,7 +273,7 @@ export function RelationTypeManager({
                     <KindChoices label="允许起点资料类型" selected={draft.sourceKinds} onChange={(sourceKinds) => setDraft((current) => ({ ...current, sourceKinds }))} />
                     <KindChoices label="允许终点资料类型" selected={draft.targetKinds} onChange={(targetKinds) => setDraft((current) => ({ ...current, targetKinds }))} />
                   </div>
-                  {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
+                  {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
                   <div className="flex flex-wrap items-center gap-2">
                     <Button size="sm" disabled={!draft.label.trim() || saving} onClick={() => void save()}>
                       {saving ? '正在保存…' : '保存类型'}
@@ -282,8 +282,8 @@ export function RelationTypeManager({
                   </div>
                 </section>
               ) : null}
-              {error && editing === undefined ? <p role="alert" className="rounded-lg border border-red/30 bg-red/5 p-3 text-[12px] text-red">{error}</p> : null}
-              {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+              {error && editing === undefined ? <p role="alert" className="rounded-control border border-red/30 bg-red/5 p-3 text-ui text-red">{error}</p> : null}
+              {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
             </div>
           </section>
         </div>

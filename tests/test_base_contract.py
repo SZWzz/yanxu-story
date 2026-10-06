@@ -29,16 +29,16 @@ def test_story_state_exposes_schema_migration_and_safe_backup(tmp_path):
 
     info = store.schema_info()
     assert info["schema_name"] == "storyide-story-state"
-    assert info["schema_version"] == 2
+    assert info["schema_version"] == 7
     assert info["project_id"] == "alpha"
 
     report = store.dry_run_migration()
     assert report["status"] == "up_to_date"
-    assert report["current_version"] == report["target_version"] == 2
+    assert report["current_version"] == report["target_version"] == 7
     assert report["project_id"] == "alpha"
 
     backup = store.backup_to(tmp_path / "backups" / "story.sqlite3")
-    assert backup["schema_version"] == 2
+    assert backup["schema_version"] == 7
     assert Path(backup["path"]).exists()
     assert Path(backup["path"]).read_bytes()
 
@@ -54,6 +54,22 @@ GENERATION_TABLES = (
     "story_thread_nodes",
     "story_cognitions",
     "story_disclosures",
+    # AM04 把 story schema 推到 v3：这三张作者偏好表也属于“旧库没有、现役码要补回来”的形状差。
+    "story_material_preferences",
+    "story_material_preference_order",
+    "story_material_tags",
+    # AM10 把 story schema 推到 v4：类型目录与绑定也是“旧库没有、现役码要补回来”的形状差。
+    "story_material_types",
+    "story_material_bindings",
+    # AM11 把 story schema 推到 v5：扩展字段四表同样是“旧库没有、现役码要补回来”的形状差。
+    "story_material_fields",
+    "story_material_options",
+    "story_material_field_bindings",
+    "story_material_values",
+    # AM18 把 story schema 推到 v6：模板表也是“旧库没有、现役码要补回来”的形状差。
+    "story_material_templates",
+    # AM20 把 story schema 推到 v7：操作回执表同样要能从旧库补回来。
+    "story_material_operations",
 )
 GENERATION_COLUMNS = {"relationships": ("visibility", "direction")}
 LEGACY_MARKER = "legacy_default_project_marked"

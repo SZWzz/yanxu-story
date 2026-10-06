@@ -31,7 +31,7 @@ CLIENT = REPO / "frontend/src/services/agent.ts"
 def _client_decision_values() -> set[str]:
     """从界面源码里读出它会往线上放的 `decision` 取值，不复制常量。"""
     source = CLIENT.read_text(encoding="utf-8")
-    match = re.search(r"resolveInteraction\([\s\S]{0,400}?decision: '([a-z]+)'(?: \| '([a-z]+)')?;", source)
+    match = re.search(r"resolveInteraction\([\s\S]{0,500}?decision\??: '([a-z]+)'(?: \| '([a-z]+)')?", source)
     assert match, "界面里 resolveInteraction 的 decision 形状变了，这道守卫就该红而不是静默跳过"
     return {group for group in match.groups() if group}
 

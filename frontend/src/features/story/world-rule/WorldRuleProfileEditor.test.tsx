@@ -42,6 +42,7 @@ describe('WorldRuleProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<WorldRuleProfileEditor projectId="alpha" entity={RULE} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '适用范围' })).toHaveProperty('value', '示例世界');
     expect(screen.getByRole('textbox', { name: '生效条件' })).toHaveProperty('value', '灵气潮汐低落时');
     fireEvent.change(screen.getByRole('textbox', { name: '规则效果' }), { target: { value: '术法威力下降' } });
@@ -60,6 +61,7 @@ describe('WorldRuleProfileEditor', () => {
     vi.mocked(patchWorldRuleProfile).mockResolvedValue({ kind: 'refused', message: '版本已变化，请重新读取。' });
     render(<WorldRuleProfileEditor projectId="alpha" entity={RULE} onEntityReloaded={vi.fn()} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const effect = await screen.findByRole('textbox', { name: '规则效果' });
     fireEvent.change(effect, { target: { value: '术法威力下降' } });
     fireEvent.click(screen.getByRole('button', { name: '保存规则设定' }));
@@ -85,6 +87,7 @@ describe('WorldRuleProfileEditor', () => {
       } });
     render(<WorldRuleProfileEditor projectId="alpha" entity={RULE} onEntityReloaded={vi.fn()} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const effect = await screen.findByRole('textbox', { name: '规则效果' });
     fireEvent.change(effect, { target: { value: '术法威力下降' } });
     fireEvent.click(screen.getByRole('button', { name: '保存规则设定' }));
@@ -124,6 +127,7 @@ describe('WorldRuleProfileEditor', () => {
       .mockResolvedValueOnce({ kind: 'refused', code: 'revision_conflict', message: '版本已变化，请重新读取。' });
     const { rerender } = render(<WorldRuleProfileEditor projectId="alpha" entity={RULE} onEntityReloaded={vi.fn()} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const effect = await screen.findByRole('textbox', { name: '规则效果' });
     fireEvent.change(effect, { target: { value: '尚未保存的规则效果' } });
     rerender(<WorldRuleProfileEditor

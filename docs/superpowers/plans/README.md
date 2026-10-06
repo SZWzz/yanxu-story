@@ -1,8 +1,20 @@
 # StoryIDE 计划入口与状态
 
-更新：2026-10-05。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+更新：2026-10-06。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+
+2026-10-06 界面精修（UI 规范 v1 落地）：[设计规范](../../design/storyide-ui-spec.md) 是数值与规则的唯一真相，[实施计划](2026-10-06-ui-refinement-plan.md) 分 U01–U15 落地字阶收敛（退休 12px、补上正文档 14/1.75）、等宽数字、圆角与间距收口、三栏同构、输入区控制行重排，以及五个工作面的结构改动（故事资料分组、图谱表现、蓝图两栏与新建章节、交付告警块、设置分组）。设计稿是 Figma 页面 `StoryIDE · 前端精修 2026-10-06`（11 帧），改造前基线截图在 `.planning/2026-10-06-premium-ui-refresh/shots/`。规范 §8 列了九项代码已达标项，本轮不重复施工。
+
+2026-10-05 面向作者的故事资料体验：[完整设计草案](../specs/2026-10-05-author-materials-experience-design.md)覆盖资料列表、八类预设详情与项目自定义资料类型；提出作者重点、空字段隐藏、专属档案、关系/剧情/秘密按需展开及可选扩展属性。自定义类型可有独立模板、分组和搜索，以普通资料或明确的预设档案方式承载；类型改名保ID、已使用类型可停用。当前仅交付产品方案，A–E 均未实施，未自动取代既有已批准设计或改变当前开发主线。设计与追加边界见开发档案 DEV-20261005-019 / -020。
+
+上述资料体验已追加[DeepSeek实施方案](2026-10-05-author-materials-experience-deepseek-plan.md)与[可复制交接提示](../../implementation/author-materials-deepseek-handoff.md)：AM00–AM23分三批覆盖作者查阅/维护、自定义类型/属性/模板、复制/AI候选，固定模块、数据与接口合同、逐任务RED/GREEN和验收门。
+
+进度（2026-10-06，承接执行会话 `muva765m-lf96mk`）：**AM00–AM23 已交付**（A–C 作者查阅/维护、D 数据/生命周期/HTTP、E 复制与 AI 候选均已闭环）；AM19 检索/笔记层保护由 DEV-20261006-001 闭合；AM15/AM16/AM18/AM20/AM22 已完成（只剩 AM22 的“多 owner 一次性采用”一处已记录收窄）。最终结论见[最终验收](../../implementation/author-materials-acceptance.md)、[A–C 验收](../../implementation/author-materials-ac-acceptance.md)、[D 阶段验收](../../implementation/author-materials-d-acceptance.md)与[最终交接](../../implementation/author-materials-handoff.md)。
 
 2026-10-05 Agent 对话与输入区交互重整：[实施计划](2026-10-05-agent-composer-experience-plan.md) 的 A–F 已实施；复审问题已修正并复核。生产构建与全量浏览器 **136 passed**，Composer 最新聚焦回归 **54 passed**。全量 Vitest 与 Python `vaultguard` 最近一次完整结果仍有未归入本功能的项目级失败或 Windows 环境限制，详见[开发档案 DEV-20261005-005](../../DEVELOPMENT.md#dev-20261005-005)。改动留在 `codex/agent-composer` 隔离 worktree，未提交或推送。
+
+2026-10-05 Agent 对话与输入区交互重整：[完整方案](2026-10-05-agent-composer-experience-plan.md)已按作者意见整合回答/执行记录/产物、Codex 风格 `/` 与 `@` 弹窗、目标模式、参考资料高级入口和 `+` 文档导入；当前是待评审方案，未实施，不改变当前开发主线。
+
+2026-10-05 sqlite-vec 性能接续：[性能跟进计划](2026-10-05-sqlite-vec-performance-followup.md)覆盖同次 metadata 扫描复用、保留路径安全的 scandir 与等价资格/算分 SQL；每查询对账、原夹具和预算保持。实际进度与验证见[开发档案](../../DEVELOPMENT.md)，生产性能结论见[验收](../../implementation/sqlite-vec-acceptance.md)。
 
 2026-10-04 AI-Novel-Writer 借鉴与创作入口：[章节能力融合方案](2026-10-04-ai-novel-writer-integration-luna-plan.md)继续覆盖后端成果投影、来源冻结、指定候选审稿/修稿及指定提纲；[前端工作流/入口方案](2026-10-04-frontend-workflow-entry-luna-plan.md)已按作者要求**暂时搁置**，等待“蓝图”入口位于“交付”上方的产品思路确定后修订。F01–F09 暂不执行；融合方案中依赖前端保护和端到端接线的验收门也已标出。状态变更见开发档案 DEV-20261004-038；两份方案均未实施验收。
 

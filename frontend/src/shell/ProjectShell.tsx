@@ -261,8 +261,13 @@ export function ProjectShell({
     const node = regionRef.current;
     if (!node) return;
     const observer = new ResizeObserver(([entry]) => {
-      const box = entry.contentRect;
-      setViewport(Math.round(box.width), Math.round(box.height));
+      // 量**边框盒**，不是 `contentRect`（内容盒）：这个观察器回答的是"窗有多宽"，
+      // 而自动折叠阈值（`LAYOUT.narrowBreakpointPx`）也是按窗宽定的。用内容盒会把
+      // 根元素自己的内边距（U05 给根加的 8px × 2）从"窗宽"里扣掉，于是 1280 的视口
+      // 被算成 1264、侧栏提前 16px 自动折叠 —— `agent-tasks.spec.ts` 就是这么红起来的。
+      const width = entry.borderBoxSize?.[0]?.inlineSize ?? entry.target.getBoundingClientRect().width;
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
+      setViewport(Math.round(width), Math.round(height));
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -396,7 +401,7 @@ export function ProjectShell({
       ref={regionRef}
       data-resizing={dragging ? 'true' : 'false'}
       data-theme-frame={useFramePageSurface ? 'legacy-page' : 'theme-v2-canvas'}
-      className={`flex h-dvh gap-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
+      className={`flex h-dvh gap-2 p-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
     >
       {/* 窄窗口里展开侧栏是一层浮起来的抽屉：240px 栏 + 360px 正文放不下 390px 的窗口
           （F01 量到那一档本来就有 6px 页面级横溢）。点遮罩收起，作者永远有一条出路。 */}
@@ -414,7 +419,7 @@ export function ProjectShell({
         className={
           sidebarIsDrawer
             ? 'fixed inset-y-0 left-0 z-30 w-60 shadow-overlay'
-            : `shrink-0 overflow-hidden ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
+            : `shrink-0 overflow-hidden rounded-window bg-page shadow-card ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
         }
       >
         <SidebarNav
@@ -524,7 +529,7 @@ export function ProjectShell({
           role="alertdialog"
           aria-label="设置里有未保存的改动"
           data-testid="settings-switch-prompt"
-          className="fixed inset-x-0 bottom-4 z-30 mx-auto flex w-fit max-w-[46ch] flex-wrap items-center gap-2 rounded-control bg-surface p-3 text-[12px] shadow-card"
+          className="fixed inset-x-0 bottom-4 z-30 mx-auto flex w-fit max-w-[46ch] flex-wrap items-center gap-2 rounded-control bg-surface p-3 text-ui shadow-card"
         >
           <span>设置里有未保存的改动：先保存，或者明确放弃后再切到另一个项目。</span>
           <Button

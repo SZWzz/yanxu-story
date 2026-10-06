@@ -80,31 +80,31 @@ export function ProjectSwitcher({
       aria-modal="true"
       aria-label="项目切换器"
       data-testid="project-switcher"
-      className="flex max-h-[min(560px,86dvh)] w-full max-w-[560px] flex-col gap-3 overflow-hidden rounded-window bg-surface p-4 text-[13px] shadow-overlay"
+      className="flex max-h-[min(560px,86dvh)] w-full max-w-[560px] flex-col gap-3 overflow-hidden rounded-window bg-surface p-4 text-ui shadow-overlay"
     >
       <header className="flex items-center gap-2">
-        <h2 className="text-[15px] font-semibold">项目</h2>
-        <span className="text-[12px] text-ink-3">每个项目有自己的文稿、故事资料和对话</span>
+        <h2 className="text-title font-semibold">项目</h2>
+        <span className="text-ui text-ink-3">每个项目有自己的文稿、故事资料和对话</span>
         <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
           关闭
         </Button>
       </header>
 
       {notice ? (
-        <p role="status" data-testid="project-notice" className="text-[12px] text-ink-2">
+        <p role="status" data-testid="project-notice" className="text-ui text-ink-2">
           {notice}
         </p>
       ) : null}
 
-      {state.kind === 'loading' ? <p role="status" className="text-[12px] text-ink-3">正在读取项目…</p> : null}
-      {state.kind === 'failed' ? <p role="alert" className="text-[12px] text-red">项目读不到：{state.message}</p> : null}
+      {state.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取项目…</p> : null}
+      {state.kind === 'failed' ? <p role="alert" className="text-ui text-red">项目读不到：{state.message}</p> : null}
 
       {catalog && panel === 'list' ? (
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
           {named.length === 0 ? (
-            <div className="rounded-lg border border-line bg-inset p-3">
-              <p className="text-[13px] font-medium">还没有项目</p>
-              <p className="mt-1 text-[12px] text-ink-2">
+            <div className="rounded-control border border-line bg-inset p-3">
+              <p className="text-ui font-medium">还没有项目</p>
+              <p className="mt-1 text-ui text-ink-2">
                 你现在写的对话和文稿都属于下面这个还没命名的项目。给它起个名字，或者新建一个。
               </p>
             </div>
@@ -113,8 +113,8 @@ export function ProjectSwitcher({
               {named.map((project) => {
                 const current = project.id === currentProjectId;
                 return (
-                  <li key={project.id} className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2 py-2">
-                    <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-[6px] bg-accent-tint text-[11px] text-accent-ink">
+                  <li key={project.id} className="flex items-center gap-2 rounded-control border border-line bg-surface px-2 py-2">
+                    <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-chip bg-accent-tint text-meta text-accent-ink">
                       {[...project.name.trim()][0] ?? '·'}
                     </span>
                     <button
@@ -123,11 +123,11 @@ export function ProjectSwitcher({
                       aria-current={current ? 'true' : undefined}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <span className="block truncate text-[13px]">
+                      <span className="block truncate text-ui">
                         {project.name}
-                        {current ? <span className="ml-1 text-[11px] text-ink-3">（当前）</span> : null}
+                        {current ? <span className="ml-1 text-meta text-ink-3">（当前）</span> : null}
                       </span>
-                      <span className="block truncate text-[11px] text-ink-3">{countsLabel(project)}</span>
+                      <span className="block truncate text-meta text-ink-3">{countsLabel(project)}</span>
                     </button>
                     <Button
                       size="xs"
@@ -144,8 +144,8 @@ export function ProjectSwitcher({
           )}
 
           {unclaimed.length > 0 ? (
-            <div className="rounded-lg border border-line bg-inset p-3" data-testid="unclaimed-projects">
-              <p className="text-[12px] font-medium text-ink-2">可恢复的项目</p>
+            <div className="rounded-control border border-line bg-inset p-3" data-testid="unclaimed-projects">
+              <p className="text-ui font-medium text-ink-2">可恢复的项目</p>
               {unclaimed.map((row) => (
                 <UnclaimedRow
                   key={row.id}
@@ -220,8 +220,8 @@ function UnclaimedRow({
   };
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]" data-testid={`unclaimed-${row.id}`}>
-      <span aria-hidden className="grid size-5 place-items-center rounded-[6px] bg-hover-2 text-[11px] text-ink-2">?</span>
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-ui" data-testid={`unclaimed-${row.id}`}>
+      <span aria-hidden className="grid size-5 place-items-center rounded-chip bg-hover-2 text-meta text-ink-2">?</span>
       <span className="font-medium">{row.id}</span>
       <span className="text-ink-3">
         检测到 {countsLabel(row)}
@@ -234,7 +234,7 @@ function UnclaimedRow({
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder="项目名称"
-          className="h-7 w-40 rounded-control border border-line bg-field px-2 text-[12px] text-ink"
+          className="h-7 w-40 rounded-control border border-line bg-field px-2 text-ui text-ink"
         />
       </label>
       <Button size="xs" disabled={busy || name.trim() === ''} onClick={() => void claim()}>
@@ -294,26 +294,26 @@ function NewProjectPanel({
         void submit();
       }}
     >
-      <p className="text-[12px] text-ink-2">新项目有自己的文稿目录、故事资料和对话，和当前项目完全分开。</p>
-      <label className="block text-[12px] text-ink-2">
+      <p className="text-ui text-ink-2">新项目有自己的文稿目录、故事资料和对话，和当前项目完全分开。</p>
+      <label className="block text-ui text-ink-2">
         项目名称
         <input
           aria-label="项目名称"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-[13px] text-ink"
+          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-ui text-ink"
         />
       </label>
-      <label className="block text-[12px] text-ink-2">
+      <label className="block text-ui text-ink-2">
         项目 ID
         <input
           aria-label="项目 ID"
           value={projectId}
           onChange={(event) => setProjectId(event.target.value)}
-          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 font-mono text-[13px] text-ink"
+          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
         />
       </label>
-      <p role="status" data-testid="project-id-state" className="text-[12px]">
+      <p role="status" data-testid="project-id-state" className="text-ui">
         {idState === 'empty' ? <span className="text-ink-3">字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。</span> : null}
         {idState === 'invalid' ? <span className="text-red">这个 ID 不合规：字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。</span> : null}
         {idState === 'available' ? <span className="text-green">可用</span> : null}
@@ -328,16 +328,16 @@ function NewProjectPanel({
           </span>
         ) : null}
       </p>
-      <label className="block text-[12px] text-ink-2">
+      <label className="block text-ui text-ink-2">
         项目说明（可选）
         <input
           aria-label="项目说明"
           value={description}
           onChange={(event) => setDescription(event.target.value)}
-          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-[13px] text-ink"
+          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-ui text-ink"
         />
       </label>
-      {refusal ? <p role="alert" className="text-[12px] text-red">没有被收下：{refusal}</p> : null}
+      {refusal ? <p role="alert" className="text-ui text-red">没有被收下：{refusal}</p> : null}
       <div className="flex items-center gap-2 border-t border-line pt-3">
         <Button type="submit" size="sm" disabled={busy || name.trim() === '' || projectId.trim() === '' || idState === 'taken' || idState === 'invalid'}>
           {busy ? '正在创建…' : '创建项目'}
@@ -377,25 +377,25 @@ function DeleteProjectPanel({
 
   return (
     <div role="alertdialog" aria-label="删除项目确认" data-testid="delete-project" className="min-h-0 flex-1 space-y-3 overflow-y-auto">
-      <p className="text-[14px] font-medium">删除项目？</p>
-      <p className="text-[12px]">
+      <p className="text-ui font-medium">删除项目？</p>
+      <p className="text-ui">
         <span className="font-medium">{project.name}</span>
         <span className="text-ink-3"> · {countsLabel(project)}</span>
       </p>
-      <p className="text-[12px] text-ink-2">
+      <p className="text-ui text-ink-2">
         这个项目在磁盘上的文稿文件、回收区、交付件，以及全部 Story 数据都会删除。
       </p>
-      <p className="text-[12px] text-ink-2">不能撤销，也没有回收站。要保留就先导出这个项目。</p>
-      <label className="block text-[12px] text-ink-2">
+      <p className="text-ui text-ink-2">不能撤销，也没有回收站。要保留就先导出这个项目。</p>
+      <label className="block text-ui text-ink-2">
         输入项目名称以确认
         <input
           aria-label="输入项目名称以确认"
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
-          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-[13px] text-ink"
+          className="mt-1 h-8 w-full rounded-control border border-line bg-field px-2 text-ui text-ink"
         />
       </label>
-      {refusal ? <p role="alert" className="text-[12px] text-red">没有删掉：{refusal}</p> : null}
+      {refusal ? <p role="alert" className="text-ui text-red">没有删掉：{refusal}</p> : null}
       <div className="flex items-center gap-2 border-t border-line pt-3">
         <Button size="sm" variant="secondary" onClick={onCancel}>
           取消

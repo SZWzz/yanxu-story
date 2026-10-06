@@ -40,7 +40,7 @@ export function StoryResultPagination({
           上一页{label}
         </Button>
       ) : null}
-      <span className="text-[11px] text-ink-3" aria-live="polite">
+      <span className="text-meta text-ink-3" aria-live="polite">
         {count > 0 ? `显示 ${start + 1}–${Math.min(start + pageSize, count)} 条` : '当前页暂无结果'}
         {hasMore ? '，还有后续' : ''}
       </span>

@@ -479,12 +479,12 @@ export function ChapterReviewBody({
   }, [projection?.run?.id, sourcePath, sourceSignal, sourceRevisionChanged, validation?.state, validateLatest]);
 
   if (loaded.key !== requestKey || loaded.state === 'loading') {
-    return <Shell className="rounded-control border border-line bg-surface px-3 py-2 text-[13px] text-ink-3" role="status">读取本章最近审稿…</Shell>;
+    return <Shell className="rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink-3" role="status">读取本章最近审稿…</Shell>;
   }
   if (loaded.state === 'failed') {
     return (
       <Shell className="rounded-control border border-red/30 bg-surface px-3 py-2" data-testid="chapter-review-report">
-        <p role="alert" className="text-[13px] text-red">{loaded.message}</p>
+        <p role="alert" className="text-ui text-red">{loaded.message}</p>
         <Button className="mt-2 min-h-11" size="sm" variant="quiet" onClick={() => setRetry((value) => value + 1)}>
           重新读取审稿
         </Button>
@@ -662,47 +662,47 @@ export function ChapterReviewBody({
       data-review-run={projection.run.id}
     >
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h3 className="text-[14px] font-semibold text-ink">本章最近审稿</h3>
-        <span className={cn('text-[12px]', runTone(projection.run.status))} role="status">
+        <h3 className="text-ui font-semibold text-ink">本章最近审稿</h3>
+        <span className={cn('text-ui', runTone(projection.run.status))} role="status">
           {RUN_LABEL[projection.run.status] ?? '审稿状态未知'}
         </span>
-        <span className="text-[12px] text-ink-3">{projection.chapter.title}</span>
+        <span className="text-ui text-ink-3">{projection.chapter.title}</span>
         <Button className="ml-auto min-h-11" size="sm" variant="quiet" onClick={() => setRetry((value) => value + 1)}>
           刷新
         </Button>
       </header>
 
-      <p className="mt-1 text-[12px] text-ink-3">
+      <p className="mt-1 text-ui text-ink-3">
         {report ? '判断尚待作者核对；模型的判断不等于作者确认。' : '没有结构化目标报告，当前结果不能作为目标核对或修稿依据。'}
         {projection.run.error_code ? <span className="ml-1 font-mono">（{projection.run.error_code}）</span> : null}
       </p>
 
-      {freshnessError ? <p className="mt-2 text-[12px] text-red" role="alert">{freshnessError}</p> : null}
+      {freshnessError ? <p className="mt-2 text-ui text-red" role="alert">{freshnessError}</p> : null}
       {sourceDirty ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-[12px] text-orange" role="status">
+        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
           当前章节有未保存修改；保存后会重新核对报告。
         </p>
       ) : null}
       {sourceRevisionChanged ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-[12px] text-orange" role="status">
+        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
           章节版本已变化，正在重新核对报告。
         </p>
       ) : null}
 
       {report?.freshness.state === 'stale' ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-[12px] text-orange" role="status">
+        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
           章节版本已变化（{report.freshness.reason}）。这份旧报告仍可查看，但证据不定位到当前正文，修稿选择已锁定。
         </p>
       ) : null}
 
       {report?.goal_state === 'unconfigured' || report?.state === 'unconfigured' ? (
-        <p className="mt-2 text-[13px] text-ink-2">本章没有配置目标，模型没有补写目标。</p>
+        <p className="mt-2 text-ui text-ink-2">本章没有配置目标，模型没有补写目标。</p>
       ) : null}
 
       {report?.goals.length ? (
         <section className="mt-2" aria-label="章节目标判断">
-          <h4 className="mb-1 text-[11px] font-medium uppercase tracking-wide text-ink-3">目标与证据</h4>
-          <ul className="space-y-1.5">
+          <h4 className="mb-1 text-meta font-medium uppercase tracking-wide text-ink-3">目标与证据</h4>
+          <ul className="space-y-2">
             {report.goals.map((goal) => {
               const result = resultsById.get(goal.id);
               const status = result?.status ?? 'missing';
@@ -711,12 +711,12 @@ export function ChapterReviewBody({
               return (
                 <li key={goal.id} className="min-w-0 rounded-control bg-inset px-2.5 py-2">
                   <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-                    <p className="min-w-0 flex-1 text-[14px] leading-6 text-ink">{goal.text}</p>
-                    <span className={cn('shrink-0 text-[12px]', outcomeTone(status))}>
+                    <p className="min-w-0 flex-1 text-ui leading-6 text-ink">{goal.text}</p>
+                    <span className={cn('shrink-0 text-ui', outcomeTone(status))}>
                       {status === 'missing' ? '未返回判断' : GOAL_LABEL[status]}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[13px] leading-5 text-ink-2">
+                  <p className="mt-1 text-ui leading-5 text-ink-2">
                     {result?.reason ?? '服务端未返回此目标的判断。'}
                   </p>
                   {result?.evidence.map((evidence, index) => (
@@ -727,7 +727,7 @@ export function ChapterReviewBody({
                       onOpen={() => { void openEvidence(evidence); }}
                     />
                   ))}
-                  <label className="mt-1.5 flex min-h-11 cursor-pointer items-center gap-2 text-[13px] text-ink-2">
+                  <label className="mt-2 flex min-h-11 cursor-pointer items-center gap-2 text-ui text-ink-2">
                     <input
                       type="checkbox"
                       className="size-4 accent-accent"
@@ -741,7 +741,7 @@ export function ChapterReviewBody({
                   {choice.included ? (
                     <textarea
                       aria-label={`${goal.text}的改写意见`}
-                      className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-[14px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       rows={2}
                       maxLength={20_000}
                       value={choice.note}
@@ -758,8 +758,8 @@ export function ChapterReviewBody({
 
       {projection.findings.length ? (
         <section className="mt-2" aria-label="审稿发现">
-          <h4 className="mb-1 text-[11px] font-medium uppercase tracking-wide text-ink-3">其他发现</h4>
-          <ul className="space-y-1.5">
+          <h4 className="mb-1 text-meta font-medium uppercase tracking-wide text-ink-3">其他发现</h4>
+          <ul className="space-y-2">
             {projection.findings.map((finding, index) => (
               <FindingRow
                 key={`${finding.rule_id}:${index}`}
@@ -780,19 +780,19 @@ export function ChapterReviewBody({
         <div className="mt-2 border-t border-line pt-2">
           {hasChoices ? (
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-[12px] text-ink-2" role="status">已选 {selectedCount} 项</p>
+              <p className="text-ui text-ink-2" role="status">已选 {selectedCount} 项</p>
               <Button size="sm" variant="quiet" disabled={selectedCount === 0 || activeRevision} onClick={clearSelection}>
                 清空修稿选择
               </Button>
             </div>
           ) : null}
-          <label className="mt-2 block text-[13px] font-medium text-ink-2" htmlFor={`review-instructions-${projection.run.id}`}>
+          <label className="mt-2 block text-ui font-medium text-ink-2" htmlFor={`review-instructions-${projection.run.id}`}>
             修稿时补充要求
           </label>
           <textarea
             id={`review-instructions-${projection.run.id}`}
             aria-label="修稿时补充要求"
-            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 text-[14px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             rows={2}
             maxLength={20_000}
             value={runDraft.instructions}
@@ -802,30 +802,30 @@ export function ChapterReviewBody({
               useReviewDrafts.getState().setInstructions(projectId, chapterId, projection.run!.id, instructions);
             }}
           />
-          <p className="mt-1 text-[11px] text-ink-3">选择与意见暂存在本机，刷新或收起后仍保留；确认后快照由服务端保存，刷新后可恢复修稿状态。</p>
+          <p className="mt-1 text-meta text-ink-3">选择与意见暂存在本机，刷新或收起后仍保留；确认后快照由服务端保存，刷新后可恢复修稿状态。</p>
           <section className="mt-3 rounded-control border border-line bg-surface p-2.5" aria-label="修稿生成状态">
             {currentRevisionLoad?.state === 'loading' ? (
-              <p className="text-[12px] text-ink-3" role="status">读取已确认修稿状态…</p>
+              <p className="text-ui text-ink-3" role="status">读取已确认修稿状态…</p>
             ) : null}
             {currentRevisionLoad?.state === 'failed' ? (
-              <p className="text-[12px] text-red" role="alert">{currentRevisionLoad.message}</p>
+              <p className="text-ui text-red" role="alert">{currentRevisionLoad.message}</p>
             ) : null}
             {revisionRun ? (
               <div className="mb-2">
-                <p className="text-[13px] font-medium text-ink" role="status">
+                <p className="text-ui font-medium text-ink" role="status">
                   {revisionRun.status === 'succeeded' && currentRevision?.candidate
                     ? '修稿候选已暂存'
                     : REVISION_STATUS_LABEL[revisionRun.status] ?? `修稿状态：${revisionRun.status}`}
                 </p>
                 {currentRevisionLoad?.reportRunId !== projection.run.id ? (
-                  <p className="mt-1 text-[11px] text-ink-3">此修稿来自之前的审稿报告，刷新后仍按原报告恢复。</p>
+                  <p className="mt-1 text-meta text-ink-3">此修稿来自之前的审稿报告，刷新后仍按原报告恢复。</p>
                 ) : null}
                 {revisionRun.error_code ? (
-                  <p className="mt-1 font-mono text-[11px] text-red" role="alert">{revisionRun.error_code}</p>
+                  <p className="mt-1 font-mono text-meta text-red" role="alert">{revisionRun.error_code}</p>
                 ) : null}
                 {currentRevision?.candidate ? (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className="text-[12px] text-ink-2">候选基于章节版本 {currentRevision.candidate.source_review.chapter_revision_id}</span>
+                    <span className="text-ui text-ink-2">候选基于章节版本 {currentRevision.candidate.source_review.chapter_revision_id}</span>
                     <Button
                       size="sm"
                       variant="quiet"
@@ -838,13 +838,13 @@ export function ChapterReviewBody({
               </div>
             ) : null}
             {currentAction?.state === 'confirming' ? (
-              <p className="mb-2 text-[12px] text-ink-3" role="status">正在保存确认快照并排入修稿任务…</p>
+              <p className="mb-2 text-ui text-ink-3" role="status">正在保存确认快照并排入修稿任务…</p>
             ) : null}
             {currentAction?.state === 'executing' ? (
-              <p className="mb-2 text-[12px] text-ink-3" role="status">确认快照已保存，正在启动修稿任务…</p>
+              <p className="mb-2 text-ui text-ink-3" role="status">确认快照已保存，正在启动修稿任务…</p>
             ) : null}
             {currentAction && 'message' in currentAction ? (
-              <p className="mb-2 text-[12px] text-red" role={currentAction.state === 'unknown' ? 'status' : 'alert'}>
+              <p className="mb-2 text-ui text-red" role={currentAction.state === 'unknown' ? 'status' : 'alert'}>
                 {currentAction.message}
               </p>
             ) : null}
@@ -913,7 +913,7 @@ function EvidenceLine({
   onOpen: () => void;
 }) {
   return (
-    <div className="mt-1 flex min-w-0 flex-wrap items-start gap-2 border-l-2 border-line-strong pl-2.5 text-[13px] leading-5 text-ink-2">
+    <div className="mt-1 flex min-w-0 flex-wrap items-start gap-2 border-l-2 border-line-strong pl-2.5 text-ui leading-5 text-ink-2">
       <blockquote className="min-w-0 flex-1 break-words">“{evidence.quote}”</blockquote>
       <Button
         className="min-h-11 shrink-0"
@@ -943,9 +943,9 @@ function FindingRow({
 }) {
   return (
     <li className="rounded-control bg-inset px-2.5 py-2">
-      <p className="text-[14px] leading-6 text-ink">{finding.message}</p>
-      <p className="font-mono text-[11px] text-ink-3">{finding.rule_id} · {finding.severity}</p>
-      <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-[13px] text-ink-2">
+      <p className="text-ui leading-6 text-ink">{finding.message}</p>
+      <p className="font-mono text-meta text-ink-3">{finding.rule_id} · {finding.severity}</p>
+      <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-ui text-ink-2">
         <input
           type="checkbox"
           className="size-4 accent-accent"
@@ -959,7 +959,7 @@ function FindingRow({
       {choice.included ? (
         <textarea
           aria-label={`${finding.rule_id}的改写意见`}
-          className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-[14px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           rows={2}
           maxLength={20_000}
           value={choice.note}

@@ -32,7 +32,7 @@ export function MarkdownPreview({
 
   return (
     <div
-      className="markdown-preview min-h-0 flex-1 overflow-auto rounded-control bg-field px-4 py-3 text-[14px] leading-relaxed text-ink shadow-inset-field"
+      className="markdown-preview min-h-0 flex-1 overflow-auto rounded-control bg-field px-4 py-3 text-body text-ink shadow-inset-field"
       role="document"
       aria-label="Markdown 预览"
       tabIndex={0}

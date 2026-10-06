@@ -53,6 +53,8 @@ PROPOSAL_TOOLS = {
     "stage_thread_change",
     "stage_chapter_change",
     "stage_semantic_refactor",
+    # AM21：资料候选也走 propose/审批，模型可见（采用与否由作者定）。
+    "stage_material_change",
 }
 
 MODEL_VISIBLE_PROPOSAL_TOOLS = PROPOSAL_TOOLS - {"stage_chapter_change", "stage_semantic_refactor"}

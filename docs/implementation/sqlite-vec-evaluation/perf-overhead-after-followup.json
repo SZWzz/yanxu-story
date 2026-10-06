@@ -1,0 +1,138 @@
+{
+  "kind": "storyide-sqlite-vec-perf-overhead-v2",
+  "generated_at": "2026-10-05T05:56:39+00:00",
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "sqlite": "3.53.1"
+  },
+  "native": {
+    "status": "ready",
+    "reason": null,
+    "version": "0.1.9",
+    "extension_loading": true,
+    "sqlite": "3.53.1"
+  },
+  "sources": {
+    "scripts/sqlite_vec_perf_breakdown.py": "3a29498353bc352a98d318e062eb118d4954b92e8f426cd1bbe68955ab3422db",
+    "scripts/sqlite_vec_perf_overhead.py": "48f50b462102a883d63281c43e64d016e2e1f3c5bdd3b51895873a2f3d8dd4ea",
+    "scripts/sqlite_vec_retrieval_gate.py": "2e2ce2ea1926a38d4103cea83e293254667ec9ff6dfef45474a70d5f87943314",
+    "backend/story_rag.py": "6ad67b81369852a542dbf14f04350a68d8937a2a1ccf45b357df4f31c7a89124",
+    "backend/story_rag_index_service.py": "668c2990e670f803bc3dee81b1307966f12384d743da9cfc086b9c4a0f7347a5",
+    "backend/story_rag_index_repository.py": "256e89ce67eb6f6e922f63f60a5be2ceaab3085f7ca968bb23287d234ea2e544",
+    "backend/story_rag_native.py": "303b81e5f8b3074c34cb95c24383aac25235667de50e693d7f972bc8854d108c",
+    "backend/story_state.py": "608fb586ecd2ffaa727cc21965aea9d39e425eae39ab04b0a28e4bc612c208ca"
+  },
+  "conditions": {
+    "warmups": 3,
+    "samples": 5,
+    "embedding": "controlled-stub",
+    "query_tokens": "production builtin-local guard",
+    "fixture_root_kind": "temporary",
+    "live_vault_touched": false,
+    "empty_allowlist_is_ddl_only": false
+  },
+  "measurement": {
+    "chunks": 20000,
+    "dimensions": 768,
+    "files": 2000,
+    "fixture_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+    "backend": "sqlite-vec",
+    "calls_per_query": [
+      {
+        "dense_other": 1,
+        "walk_dense": 1,
+        "reconcile": 1,
+        "query_embed": 1,
+        "dense_backend": 1,
+        "prepare_native": 2,
+        "query_dense": 1,
+        "temp_ddl": 2,
+        "temp_insert": 2,
+        "candidate_sql": 1,
+        "temp_cleanup": 2,
+        "snippet_read": 10
+      },
+      {
+        "dense_other": 1,
+        "walk_dense": 1,
+        "reconcile": 1,
+        "query_embed": 1,
+        "dense_backend": 1,
+        "prepare_native": 2,
+        "query_dense": 1,
+        "temp_ddl": 2,
+        "temp_insert": 2,
+        "candidate_sql": 1,
+        "temp_cleanup": 2,
+        "snippet_read": 10
+      },
+      {
+        "dense_other": 1,
+        "walk_dense": 1,
+        "reconcile": 1,
+        "query_embed": 1,
+        "dense_backend": 1,
+        "prepare_native": 2,
+        "query_dense": 1,
+        "temp_ddl": 2,
+        "temp_insert": 2,
+        "candidate_sql": 1,
+        "temp_cleanup": 2,
+        "snippet_read": 10
+      },
+      {
+        "dense_other": 1,
+        "walk_dense": 1,
+        "reconcile": 1,
+        "query_embed": 1,
+        "dense_backend": 1,
+        "prepare_native": 2,
+        "query_dense": 1,
+        "temp_ddl": 2,
+        "temp_insert": 2,
+        "candidate_sql": 1,
+        "temp_cleanup": 2,
+        "snippet_read": 10
+      },
+      {
+        "dense_other": 1,
+        "walk_dense": 1,
+        "reconcile": 1,
+        "query_embed": 1,
+        "dense_backend": 1,
+        "prepare_native": 2,
+        "query_dense": 1,
+        "temp_ddl": 2,
+        "temp_insert": 2,
+        "candidate_sql": 1,
+        "temp_cleanup": 2,
+        "snippet_read": 10
+      }
+    ],
+    "prepare_native_fresh_connection_ms": {
+      "n": 5,
+      "median": 1.962,
+      "p95": 2.195,
+      "min": 1.921,
+      "max": 2.195,
+      "thin_sample": false
+    },
+    "temp_ddl_only_ms": {
+      "n": 5,
+      "median": 0.073,
+      "p95": 0.096,
+      "min": 0.072,
+      "max": 0.096,
+      "thin_sample": false
+    },
+    "query_dense_empty_allowlist_total_ms": {
+      "n": 5,
+      "median": 95.052,
+      "p95": 97.199,
+      "min": 93.474,
+      "max": 97.199,
+      "thin_sample": false
+    }
+  }
+}

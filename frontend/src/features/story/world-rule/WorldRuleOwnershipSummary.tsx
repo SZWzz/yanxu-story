@@ -67,22 +67,22 @@ export function WorldRuleOwnershipSummary({
   return (
     <section aria-label="所属世界规则" className="border-b border-line px-4 py-3">
       <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 text-[13px] font-medium text-ink">所属世界规则</h3>
-        {state.kind === 'ok' ? <span className="text-[11px] text-ink-3">{state.rules.length}{state.hasMore ? '+' : ''} 条</span> : null}
+        <h3 className="min-w-0 flex-1 text-ui font-medium text-ink">所属世界规则</h3>
+        {state.kind === 'ok' ? <span className="text-meta text-ink-3">{state.rules.length}{state.hasMore ? '+' : ''} 条</span> : null}
       </div>
-      {state.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">正在读取世界规则…</p> : null}
-      {state.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">世界规则读不到：{state.detail}</p> : null}
+      {state.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取世界规则…</p> : null}
+      {state.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">世界规则读不到：{state.detail}</p> : null}
       {state.kind === 'ok' && state.rules.length === 0 ? (
-        <p className="mt-1 text-[12px] text-ink-3">还没有绑定世界规则。打开某条世界规则，在“所属世界”中选择当前世界。</p>
+        <p className="mt-1 text-ui text-ink-3">还没有绑定世界规则。打开某条世界规则，在“所属世界”中选择当前世界。</p>
       ) : null}
       {state.kind === 'ok' && state.rules.length > 0 ? (
         <ul className="mt-2 grid gap-2 sm:grid-cols-2">
           {state.rules.map((rule) => (
-            <li key={rule.id} className="min-w-0 rounded-md border border-line bg-surface p-2">
+            <li key={rule.id} className="min-w-0 rounded-chip border border-line bg-surface p-2">
               <Button size="xs" variant="quiet" className="max-w-full truncate px-0" onClick={() => onOpenEntity(rule.id)}>
                 {rule.name}
               </Button>
-              {rule.summary ? <p className="mt-1 break-words text-[11px] text-ink-3">{rule.summary}</p> : null}
+              {rule.summary ? <p className="mt-1 break-words text-meta text-ink-3">{rule.summary}</p> : null}
             </li>
           ))}
         </ul>
@@ -92,7 +92,7 @@ export function WorldRuleOwnershipSummary({
           {loadingMore ? '正在读取…' : '加载更多世界规则'}
         </Button>
       ) : null}
-      {error ? <p role="alert" className="mt-1 text-[11px] text-red">后续世界规则读不到：{error}</p> : null}
+      {error ? <p role="alert" className="mt-1 text-meta text-red">后续世界规则读不到：{error}</p> : null}
     </section>
   );
 }

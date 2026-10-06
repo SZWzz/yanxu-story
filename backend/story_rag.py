@@ -23,6 +23,19 @@ from urllib.parse import urlsplit
 
 from .story_state import StoryStateError, StoryStateStore
 from .provider_credentials import normalize_provider_name
+from .story_material_scope import model_input_exclusion
+from .story_rag_index_contracts import (
+    PREPROCESSING_VERSION,
+    EmbeddingSpec,
+    SourceStamp,
+    config_id,
+    encode_vector,
+    notes_root_key,
+    vector_space_id,
+)
+from .story_rag_index_repository import RagIndexConflict, RagIndexRepository
+from .story_rag_index_service import NoteScan, RagIndexService, scan_notes, walk_notes
+from .story_rag_index_schema import ensure_legacy_rag_table
 from .utils import EMBEDDED_MARKER_RE, validate_path_security
 
 
@@ -577,13 +590,24 @@ def _normalize_embedding_provider(value: Any) -> str:
     return provider
 
 
-def _embedding_values(store: StoryStateStore) -> dict[str, Any]:
-    _ensure_embedding_settings_table(store)
-    with store._connect() as connection:
-        row = connection.execute(
-            "SELECT * FROM story_embedding_settings WHERE scope_id = ?",
-            (RAG_GLOBAL_SCOPE_ID,),
-        ).fetchone()
+def _embedding_values(store: StoryStateStore, *, create: bool = True) -> dict[str, Any]:
+    """Read the embedding settings; ``create=False`` never creates the settings table.
+
+    The read-only index-status route must not have a side effect just to learn the
+    current vector-space identity, so a missing settings table falls back to the
+    documented defaults instead of being created.
+    """
+
+    if create:
+        _ensure_embedding_settings_table(store)
+    try:
+        with store._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_embedding_settings WHERE scope_id = ?",
+                (RAG_GLOBAL_SCOPE_ID,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - a missing settings table on the read-only path
+        row = None
     if row:
         values = dict(row)
         values["provider"] = _normalize_embedding_provider(values.get("provider"))
@@ -597,6 +621,29 @@ def _embedding_values(store: StoryStateStore) -> dict[str, Any]:
         "model": EMBEDDING_LOCAL_MODEL,
         "timeout_seconds": EMBEDDING_DEFAULT_TIMEOUT,
     }
+
+
+def embedding_spec(store: StoryStateStore, *, create: bool = True) -> EmbeddingSpec:
+    """Read the existing embedding settings owner into the index vector contract.
+
+    The configured base URL is projected onto the actual wire endpoint (the same
+    ``_embedding_endpoint`` used by the request path), so the fingerprint names
+    what would really be called.  No key or timeout is carried into the spec.
+    """
+
+    values = _embedding_values(store, create=create)
+    provider = str(values.get("provider") or "builtin-local")
+    base_url = str(values.get("base_url") or "")
+    endpoint = _embedding_endpoint(base_url) if provider == "openai-compatible" else ""
+    return EmbeddingSpec(
+        provider=provider,
+        endpoint=endpoint,
+        model=str(values.get("model") or ""),
+        requested_dimensions=None,
+        preprocessing_version=PREPROCESSING_VERSION,
+        chunk_size=RAG_CHUNK_SIZE,
+        chunk_overlap=RAG_CHUNK_OVERLAP,
+    )
 
 
 def _validate_embedding_base_url(value: str) -> str:
@@ -866,31 +913,16 @@ def builtin_local_embeddings(
 
 
 def _ensure_rag_index_table(store: StoryStateStore) -> None:
+    """Delegate the legacy derived-table DDL to the index schema owner."""
+
     with store._connect() as connection:
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS story_rag_chunks (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL,
-                path TEXT NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                content_hash TEXT NOT NULL,
-                text TEXT NOT NULL,
-                embedding_json TEXT NOT NULL,
-                embedding_provider TEXT NOT NULL DEFAULT 'builtin-local',
-                updated_at TEXT NOT NULL,
-                UNIQUE(project_id, path, chunk_index)
-            )
-            """
-        )
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(story_rag_chunks)")}
-        if "embedding_provider" not in columns:
-            connection.execute(
-                "ALTER TABLE story_rag_chunks ADD COLUMN embedding_provider TEXT NOT NULL DEFAULT 'builtin-local'"
-            )
-        connection.execute(
-            "CREATE INDEX IF NOT EXISTS idx_story_rag_chunks_project_path ON story_rag_chunks(project_id, path)"
-        )
+        ensure_legacy_rag_table(connection)
+
+
+def rag_index_repository(store: StoryStateStore) -> RagIndexRepository:
+    """The delegation seam used by the index service and jobs (SV05/SV06)."""
+
+    return RagIndexRepository(store)
 
 
 def _note_chunks(notes_root: str | Path) -> list[dict[str, Any]]:
@@ -983,71 +1015,38 @@ def _embed_texts(store: StoryStateStore, texts: list[str]) -> tuple[list[tuple[f
     raise ValueError(f"unsupported embedding provider: {provider}")
 
 
-def ensure_rag_index(notes_root: str | Path, store: StoryStateStore) -> dict[str, Any]:
-    """Build or refresh the project-local chunk/vector index lazily."""
+def rag_index_service(store: StoryStateStore) -> "RagIndexService":
+    """Build the index service with the existing embedding/spec/tokenization owners."""
 
-    _ensure_rag_index_table(store)
-    expected = _note_chunks(notes_root)
-    with store._connect() as connection:
-        existing_rows = connection.execute(
-            "SELECT * FROM story_rag_chunks WHERE project_id = ?",
-            (store.project_id,),
-        ).fetchall()
-    existing = {(row["path"], int(row["chunk_index"])): dict(row) for row in existing_rows}
-    provider = str(_embedding_values(store).get("provider") or "builtin-local")
-    missing = []
-    for item in expected:
-        existing_item = existing.get((item["path"], item["chunk_index"]))
-        if (
-            existing_item is None
-            or existing_item["content_hash"] != item["content_hash"]
-            or existing_item["embedding_provider"] != provider
-        ):
-            missing.append(item)
-    vectors, used_provider = _embed_texts(store, [item["text"] for item in missing]) if missing else ([], provider)
-    vector_by_id = {item["id"]: vector for item, vector in zip(missing, vectors)}
-    now = _now_rag()
-    with store._connect() as connection:
-        expected_keys = {(item["path"], item["chunk_index"]) for item in expected}
-        for row in existing_rows:
-            key = (row["path"], int(row["chunk_index"]))
-            if key not in expected_keys:
-                connection.execute(
-                    "DELETE FROM story_rag_chunks WHERE id = ? AND project_id = ?",
-                    (row["id"], store.project_id),
-                )
-        for item in missing:
-            vector = vector_by_id[item["id"]]
-            # Chunk ids are derived from the note path, so the same note name
-            # in two projects would otherwise collide with the table's global
-            # primary key. The retrieval key remains project/path/chunk while
-            # the stored row id is explicitly project-scoped.
-            database_id = f"{store.project_id}:{item['id']}"
-            connection.execute(
-                """
-                INSERT INTO story_rag_chunks
-                (id, project_id, path, chunk_index, content_hash, text, embedding_json, embedding_provider, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(project_id, path, chunk_index) DO UPDATE SET
-                    id = excluded.id,
-                    content_hash = excluded.content_hash,
-                    text = excluded.text,
-                    embedding_json = excluded.embedding_json,
-                    embedding_provider = excluded.embedding_provider,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    database_id, store.project_id, item["path"], item["chunk_index"],
-                    item["content_hash"], item["text"], json.dumps(vector), used_provider, now,
-                ),
-            )
-    return {
-        "project_id": store.project_id,
-        "chunk_count": len(expected),
-        "updated_chunks": len(missing),
-        "provider": used_provider,
-        "dimensions": len(vectors[0]) if vectors else (len(json.loads(existing_rows[0]["embedding_json"])) if existing_rows else EMBEDDING_LOCAL_DIMENSIONS),
-    }
+    return RagIndexService(
+        store,
+        embed_texts=lambda texts: _embed_texts(store, list(texts)),
+        read_spec=lambda: embedding_spec(store),
+        tokenize=cjk_tokens,
+    )
+
+
+def ensure_rag_index(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    *,
+    allowed_paths: Iterable[str] | None = None,
+    full: bool = False,
+    snapshot: "NoteScan | None" = None,
+) -> dict[str, Any]:
+    """Public compatibility entry: the index service now owns the reconcile.
+
+    ``allowed_paths`` restricts which sources may be embedded this call (the remote
+    embedding input scope); ``full`` forces the deep content reconcile.
+    """
+
+    return rag_index_service(store).ensure_current(
+        notes_root,
+        allowed_paths=None if allowed_paths is None else list(allowed_paths),
+        allow_remote=True,
+        full=full,
+        snapshot=snapshot,
+    )
 
 
 def _now_rag() -> str:
@@ -1175,6 +1174,12 @@ def _note_is_excluded(
 
     只在**取数层**用：裁掉的名额要留给可给的那一条，不许等到截断之后再丢（片 16/17 同一族）。
     """
+    # 作者资料文档（`自定义资料.md` 等四份）一律不进模型输入。判定与固定理由都在材料专属模块里，
+    # 这里只问一句；作者侧（编辑器/接口）读原文不经过这个谓词，所以不受影响。
+    if model_input_exclusion(relative) is not None:
+        if counter is not None:
+            counter["author_material_documents"] = counter.get("author_material_documents", 0) + 1
+        return True
     if not roots or not _within_any_root(root / str(relative or ""), roots):
         return False
     if counter is not None:
@@ -1454,74 +1459,89 @@ def _dense_search(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     try:
         root = Path(notes_root).expanduser().resolve()
-        index = ensure_rag_index(notes_root, store)
-        query_vector, provider = _embed_texts(store, [query])
-        vector = query_vector[0]
-        with store._connect() as connection:
-            rows = connection.execute(
-                "SELECT path, chunk_index, text, embedding_json FROM story_rag_chunks WHERE project_id = ?",
-                (store.project_id,),
-            ).fetchall()
-        best: dict[str, dict[str, Any]] = {}
+        # 资格在先：被排除的来源既不进候选集，也不进这一趟的 embedding 输入范围。
         excluded_roots = tuple(exclude_paths)
-        counted: set[str] = set()
+        snapshot = scan_notes(root)
+        allowed_paths = [
+            path for path in snapshot.paths
+            if snapshot.metadata[path] is not None
+            and not _note_is_excluded(root, path, excluded_roots, excluded_counter)
+        ]
+        index = ensure_rag_index(notes_root, store, allowed_paths=allowed_paths, snapshot=snapshot)
+        provider = str(index.get("provider") or "builtin-local")
+        if not index.get("generation_id") or not index.get("ready_documents"):
+            return [], {
+                "status": "unavailable", "provider": provider, "error": "index_not_ready",
+                "detail": str(index.get("status") or ""), "result_count": 0,
+                "phase": index.get("phase"), "refresh_required": index.get("refresh_required"),
+            }, index
+        generation = str(index["generation_id"])
+        space = str(index["space_id"])
+        dimensions = int(index["dimensions"])
+        repo = rag_index_repository(store)
+
+        query_vector, used_provider = _embed_texts(store, [query])
+        query_blob = encode_vector(list(query_vector[0]), dimensions)
         # 本地那一臂的向量是 `cjk_tokens` 的**特征哈希**：两段毫无共同 token 的文本也会因碰撞得到
-        # 一个小而正的余弦（实测 0.0256），于是 `(余弦+1)/2` 给任何查询都发一张 ~0.5 的入场券，
-        # 毫不相关的稿子就这样被当成"交给模型的参考资料"（DEC-012 裁的不是阈值，是这向量自己的构造）。
-        # 远端语义向量不走这一步：字面不重合而意思相近是正当情形，要不要 `min_similarity` 得作者给数。
-        local_query_tokens = cjk_tokens(query) if provider == "builtin-local" else None
-        for row in rows:
-            path = str(row["path"])
-            if path not in counted and _note_is_excluded(root, path, excluded_roots, excluded_counter):
-                counted.add(path)
-                continue
-            if local_query_tokens is not None and not (local_query_tokens & cjk_tokens(str(row["text"] or ""))):
-                continue
-            try:
-                candidate_vector = tuple(float(value) for value in json.loads(row["embedding_json"]))
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            similarity = max(-1.0, min(1.0, _cosine(vector, candidate_vector)))
-            score = max(0.0, (similarity + 1.0) / 2.0)
-            current = best.get(path)
-            if current is None or score > current["dense_score"]:
-                best[path] = {
-                    "id": f"note:{path}",
-                    "type": "note",
-                    "path": path,
-                    "title": Path(path).stem,
-                    "score": score,
-                    "dense_score": score,
-                    "source": "note-index-dense",
-                    "chunk_index": int(row["chunk_index"]),
-                    "chunk_start": int(row["chunk_index"]) * (RAG_CHUNK_SIZE - RAG_CHUNK_OVERLAP),
-                }
-        results = sorted(best.values(), key=lambda item: (-float(item["dense_score"]), item["path"]))[:limit]
-        for item in results:
-            content = _read_note_text(notes_root, str(item.get("path") or ""))
+        # 一个小而正的余弦，于是 `(余弦+1)/2` 给任何查询都发一张 ~0.5 的入场券，毫不相关的稿子就这样
+        # 被当成"交给模型的参考资料"（DEC-012 裁的不是阈值，是这向量自己的构造）。远端语义向量不走
+        # 这一步：字面不重合而意思相近是正当情形，要不要 `min_similarity` 得作者给数。
+        local_query_tokens = sorted(cjk_tokens(query)) if used_provider == "builtin-local" else None
+        resolution = repo.dense_backend()
+        hits = repo.query_dense(
+            generation_id=generation, space_id=space, query_blob=query_blob,
+            allowed_paths=allowed_paths, query_tokens=local_query_tokens,
+            limit=limit, backend="auto",
+        )
+
+        results: list[dict[str, Any]] = []
+        for hit in hits:
+            content = _read_note_text(notes_root, hit.path)
             if not content:
                 continue
-            hint = int(item.get("chunk_start") or 0) + RAG_CHUNK_SIZE // 2
+            if hashlib.sha256(content.encode("utf-8")).hexdigest() != hit.content_hash:
+                # 正文在 stage 之后又变了：旧向量配上新原文就是拼接，宁可这一趟不答它。
+                continue
+            similarity = max(-1.0, min(1.0, float(hit.similarity)))
+            score = max(0.0, (similarity + 1.0) / 2.0)
+            hint = int(hit.chunk_start) + RAG_CHUNK_SIZE // 2
             snippet, start, end = _snippet_window(content, query, anchor_hint=hint)
-            item.update(
-                {
-                    "snippet": snippet,
-                    "snippet_start": start,
-                    "snippet_end": end,
-                    "context_window_atomic": True,
-                }
-            )
+            results.append({
+                "id": f"note:{hit.path}",
+                "type": "note",
+                "path": hit.path,
+                "title": Path(hit.path).stem,
+                "score": score,
+                "dense_score": score,
+                "source": "note-index-dense",
+                "chunk_index": int(hit.chunk_index),
+                "chunk_start": int(hit.chunk_start),
+                "snippet": snippet,
+                "snippet_start": start,
+                "snippet_end": end,
+                "context_window_atomic": True,
+            })
         return results, {
             "status": "succeeded",
-            "provider": provider,
+            "provider": used_provider,
             "result_count": len(results),
+            "backend": resolution["backend"],
+            "backend_reason": resolution["reason"],
+            "generation_id": generation,
+            "space_id": space,
+            "dimensions": dimensions,
+            "phase": index.get("phase"),
+            "coverage": index.get("coverage"),
+            "refresh_required": index.get("refresh_required"),
+            "deep_reconciled": index.get("deep_reconciled"),
         }, index
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, RagIndexConflict) as exc:
         return [], {
             "status": "unavailable",
             "provider": str(_embedding_values(store).get("provider") or "builtin-local"),
             "error": "embedding_unavailable",
             "detail": str(exc),
+            "result_count": 0,
         }, {"project_id": store.project_id, "chunk_count": 0, "updated_chunks": 0, "status": "unavailable"}
 
 

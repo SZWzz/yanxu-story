@@ -899,3 +899,109 @@ def test_a_restored_project_still_reads_its_conversation_and_its_commit_history(
     assert [row["id"] for row in diff["entities"]["added"]] == [entity["id"]], (
         f"差分读不回那一笔新增：{diff['entities']}"
     )
+
+
+# ── SV08：派生索引也是项目数据，也不能冒充恢复后就绪 ──────────────────────────────
+
+INDEX_TABLES_FOR_GATES = (
+    "story_rag_index_heads",
+    "story_rag_index_documents",
+    "story_rag_index_vectors",
+    "story_rag_index_tokens",
+)
+
+
+def test_a_project_backup_carries_only_this_projects_index_rows(tmp_path):
+    """索引行也是项目数据：不许以"派生"为由把别的项目的切片带出去。"""
+
+    from backend.story_rag import ensure_rag_index
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    alpha.get_project()
+    beta = StoryStateStore(tmp_path, project_id="beta")
+    beta.get_project()
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("灯塔规则。", encoding="utf-8")
+    ensure_rag_index(notes, alpha, full=True)
+    ensure_rag_index(notes, beta, full=True)
+
+    artifact = create_story_backup(alpha, tmp_path, tmp_path / "index-scope.zip")
+    restored = tmp_path / "restored-index-scope"
+    restore_story_backup(artifact, restored, project_id="alpha")
+    restored_store = StoryStateStore(restored, project_id="alpha")
+
+    with restored_store._connect() as connection:
+        for table in INDEX_TABLES_FOR_GATES:
+            rows = connection.execute(f'SELECT project_id FROM "{table}"').fetchall()
+            assert rows, f"{table} 的索引行没进备份"
+            assert {str(row["project_id"]) for row in rows} == {"alpha"}, (table, rows)
+
+
+def test_a_restored_index_is_not_ready_until_it_is_rebuilt(tmp_path):
+    """换了一棵树（root 变了）的索引只能是 dirty/missing，不许标 ready。"""
+
+    from backend.story_rag import embedding_spec, ensure_rag_index
+    from backend.story_rag_index_contracts import config_id, notes_root_key
+    from backend.story_rag_index_repository import RagIndexRepository
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("灯塔规则。", encoding="utf-8")
+    ensure_rag_index(notes, store, full=True)
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "index-root.zip")
+    restored = tmp_path / "restored-index-root"
+    restore_story_backup(artifact, restored, project_id="alpha")
+    restored_store = StoryStateStore(restored, project_id="alpha")
+
+    repo = RagIndexRepository(restored_store)
+    restored_notes = restored / "notes"
+    if restored_notes.is_dir():
+        status = repo.read_status(notes_root_key(restored_notes), config_id(embedding_spec(restored_store, create=False)))
+    else:
+        status = repo.read_status(notes_root_key(notes), config_id(embedding_spec(restored_store, create=False)))
+    assert status["phase"] in {"dirty", "missing"}, status
+
+
+def test_a_restored_index_with_a_corrupt_blob_never_answers_from_it(tmp_path):
+    """恢复出来的库里要是有坏 BLOB：宁可不答，也不许按"就绪"拿它排序。"""
+
+    from backend.story_rag import _dense_search, ensure_rag_index
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("灯塔规则：潮汐改变时，灯火必须熄灭。", encoding="utf-8")
+    ensure_rag_index(notes, store, full=True)
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "index-blob.zip")
+    restored = tmp_path / "restored-index-blob"
+    restore_story_backup(artifact, restored, project_id="alpha")
+    restored_store = StoryStateStore(restored, project_id="alpha")
+    restored_notes = next(
+        path for path in (restored / "notes", restored) if path.is_dir()
+    )
+    # 把 stamp 对上当前文件，让 reconcile 认为这篇没变 —— 否则它会先把坏 BLOB 重建成好向量，
+    # 那就量不到“坏数据不得被拿来排序”这一条了。
+    from backend.story_rag_index_contracts import notes_root_key
+
+    info = (restored_notes / "a.md").stat()
+    with restored_store.transaction(immediate=True) as connection:
+        # 让 root/config 也“对得上”：否则 reconcile 会把这棵树当成新根，重建出一个
+        # 干净 generation，那这一条就又量不到坏数据了。
+        connection.execute(
+            "UPDATE story_rag_index_heads SET root_key = ?", (notes_root_key(restored_notes),)
+        )
+        connection.execute(
+            "UPDATE story_rag_index_documents SET size = ?, mtime_ns = ?, ctime_ns = ?",
+            (int(info.st_size), int(info.st_mtime_ns), int(info.st_ctime_ns)),
+        )
+        connection.execute("UPDATE story_rag_index_vectors SET embedding_blob = x'000102'")
+
+    dense, trace, index = _dense_search(restored_notes, restored_store, "灯塔", limit=5)
+    assert dense == [], f"坏 BLOB 被拿来排序了：{dense}"
+    assert trace["status"] == "unavailable", trace

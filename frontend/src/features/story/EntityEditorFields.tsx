@@ -27,24 +27,24 @@ export function EntityEditorFields({
   const summaryCopy = SUMMARY_COPY[kind] ?? { label: '简介', hint: '用一段话记录这条资料的主要设定。' };
   return (
     <div className="space-y-2">
-      <label className="block text-[11px] text-ink-3">
+      <label className="block text-meta text-ink-3">
         名称
         <input
           aria-label="资料名称"
-          className="mt-1 w-full rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+          className="mt-1 w-full rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
           value={name}
           onChange={(event) => onNameChange(event.target.value)}
         />
       </label>
-      <label className="block text-[11px] text-ink-3">
+      <label className="block text-meta text-ink-3">
         {summaryCopy.label}
         <textarea
           aria-label="资料简介"
-          className="mt-1 min-h-16 w-full resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+          className="mt-1 min-h-16 w-full resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
           value={summary}
           onChange={(event) => onSummaryChange(event.target.value)}
         />
-        <span className="mt-1 block text-[11px] text-ink-3">{summaryCopy.hint}</span>
+        <span className="mt-1 block text-meta text-ink-3">{summaryCopy.hint}</span>
       </label>
     </div>
   );

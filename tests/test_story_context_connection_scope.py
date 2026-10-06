@@ -80,7 +80,7 @@ def test_connection_scope_keeps_rag_index_refreshes_persisted(tmp_path):
     assert second["updated_chunks"] == 1
     with store._connect() as connection:
         row = connection.execute(
-            "SELECT text FROM story_rag_chunks WHERE project_id = ? AND path = ?",
+            "SELECT text FROM story_rag_index_vectors WHERE project_id = ? AND path = ?",
             (store.project_id, "clue.md"),
         ).fetchone()
     assert row["text"] == "新线索：红色钟楼"

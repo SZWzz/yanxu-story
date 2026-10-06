@@ -18,6 +18,7 @@ from .ai import (
     validate_story_output,
 )
 from .story_jobs import DurableJobService, JobError
+from .story_rag_index_jobs import RAG_INDEX_REFRESH_TASK, run_index_refresh
 from .story_review import CHAPTER_GOAL_REPORT_BYTES, ReviewError, ReviewService
 
 
@@ -27,6 +28,11 @@ class StoryJobWorker:
     The worker deliberately has no side effect other than the job record. A
     caller must take the staged result through the review/author-commit path
     before it can change a chapter or the canon.
+
+    One explicit exception is ``story.rag_index.refresh``: it is dispatched to its
+    own handler before any ModelRequest is built, and it only updates the
+    **rebuildable derived index** (staging plus active-pointer publication).
+    Author prose and canon still move only through the author-commit path.
     """
 
     def __init__(
@@ -306,6 +312,10 @@ class StoryJobWorker:
             return None
         job, lease_token = claimed
         try:
+            # 显式索引刷新有自己的专责任务处理：在创建 ModelRequest / 调 provider.generate
+            # 之前分发，不进入主模型输出协议，也不复制 jobs 的 claim/finish/取消逻辑。
+            if str(job.get("task") or "").strip() == RAG_INDEX_REFRESH_TASK:
+                return run_index_refresh(self, job, lease_token)
             context_error = self._narrative_context_error(job)
             if context_error:
                 return self._finish_claimed_job(

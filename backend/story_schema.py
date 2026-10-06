@@ -9,6 +9,13 @@ from __future__ import annotations
 from typing import Any
 
 from .story_blueprint_schema import initialize_blueprint_schema
+from .story_material_preferences_schema import MATERIAL_PREFERENCES_SCHEMA
+from .story_material_schema import (
+    MATERIAL_FIELD_SCHEMA,
+    MATERIAL_OPERATION_SCHEMA,
+    MATERIAL_TEMPLATE_SCHEMA,
+    MATERIAL_TYPE_SCHEMA,
+)
 
 
 NARRATIVE_SCHEMA = """\
@@ -453,6 +460,16 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(TERM_PROFILE_SCHEMA)
     connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
+    # AM04：重点/标签/列表字段偏好。三张表都由本初始 owner 建立，服务构造与读取都不建表。
+    connection.executescript(MATERIAL_PREFERENCES_SCHEMA)
+    # AM10：作者类型目录与条目绑定。
+    connection.executescript(MATERIAL_TYPE_SCHEMA)
+    # AM11：扩展字段定义、选项、条目绑定与值。
+    connection.executescript(MATERIAL_FIELD_SCHEMA)
+    # AM18：作者模板（只引用字段定义，不复制值）。
+    connection.executescript(MATERIAL_TEMPLATE_SCHEMA)
+    # AM20：有副作用的资料操作回执（持久幂等账本）。
+    connection.executescript(MATERIAL_OPERATION_SCHEMA)
     # 蓝图四表与本文件其余 DDL 同属一个初始化 owner：服务构造与读取都不建表。
     initialize_blueprint_schema(connection)
     _add_column_if_missing(

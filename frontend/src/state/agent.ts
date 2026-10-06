@@ -62,6 +62,7 @@ export interface AgentContextSelection {
   excludedSourceIds: string[];
   storyPositionId?: string;
   readerPositionId?: string;
+  viewerEntityId?: string;
   contextPreparationId?: string;
   contextFingerprint?: string;
   targetSelection?: { kind: 'chapter' | 'document'; id: string };
@@ -161,7 +162,13 @@ interface AgentState {
     projectId: string,
     sessionId: string,
     turnId: string,
-    decision: 'approve' | 'reject',
+    interaction: {
+      decision?: 'approve' | 'reject';
+      answer?: string;
+      interactionId?: string;
+      toolCallId?: string;
+      version?: number;
+    },
   ) => Promise<ActionOutcome>;
 
   createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
@@ -413,6 +420,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         ...(contextSelection?.readerPositionId
           ? { reader_position_id: contextSelection.readerPositionId }
           : {}),
+        ...(contextSelection?.viewerEntityId
+          ? { viewer_entity_id: contextSelection.viewerEntityId }
+          : {}),
         ...(contextSelection?.contextPreparationId
           ? { context_preparation_id: contextSelection.contextPreparationId }
           : {}),
@@ -542,11 +552,15 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return 'ok';
     },
 
-    requestInteraction: async (projectId, sessionId, turnId, decision) => {
-      const result = await resolveInteraction(projectId, { sessionId, turnId, decision });
+    requestInteraction: async (projectId, sessionId, turnId, interaction) => {
+      const result = await resolveInteraction(projectId, { sessionId, turnId, ...interaction });
       if (result.kind !== 'ok') {
         set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return result.kind === 'not-found' ? 'not-found' : 'failed';
+        return result.kind === 'not-found'
+          ? 'not-found'
+          : result.kind === 'unauthorized'
+            ? 'unauthorized'
+            : 'failed';
       }
       // The server's own event says the turn moved on; do not guess it here.
       set({ detail: '' });

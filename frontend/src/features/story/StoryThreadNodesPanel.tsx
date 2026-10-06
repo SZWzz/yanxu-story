@@ -416,23 +416,23 @@ export function StoryThreadNodesPanel({
           重新读取进展与事件选项
         </Button>
         {nodeNeedsReconcile ? (
-          <p role="status" className="text-[11px] text-red">上次进展写入的结果未知。完成重新读取前不能再次编辑。</p>
+          <p role="status" className="text-meta text-red">上次进展写入的结果未知。完成重新读取前不能再次编辑。</p>
         ) : null}
-        {nodes.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">读取故事线进展中…</p> : null}
-        {nodes.kind === 'failed' ? <p role="status" className="text-[11px] text-red">进展记录读不到：{nodes.detail}</p> : null}
-        {nodes.kind === 'ok' && nodes.rows.length === 0 ? <p className="text-[11px] text-ink-3">这条故事线还没有进展记录。</p> : null}
+        {nodes.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">读取故事线进展中…</p> : null}
+        {nodes.kind === 'failed' ? <p role="status" className="text-meta text-red">进展记录读不到：{nodes.detail}</p> : null}
+        {nodes.kind === 'ok' && nodes.rows.length === 0 ? <p className="text-meta text-ink-3">这条故事线还没有进展记录。</p> : null}
         {chapters.kind === 'failed' ? (
-          <p role="status" className="text-[11px] text-red">章节列表读不到，不能核对进展所属章节：{chapters.detail}</p>
+          <p role="status" className="text-meta text-red">章节列表读不到，不能核对进展所属章节：{chapters.detail}</p>
         ) : null}
         {positions.kind === 'failed' ? (
-          <p role="status" className="text-[11px] text-red">故事时点读不到，不能核对进展所属章节：{positions.detail}</p>
+          <p role="status" className="text-meta text-red">故事时点读不到，不能核对进展所属章节：{positions.detail}</p>
         ) : null}
         {nodes.kind === 'ok' && nodes.rows.length > 0 ? (
-          <label className="grid max-w-sm gap-1 text-[11px] text-ink-2">
+          <label className="grid max-w-sm gap-1 text-meta text-ink-2">
             按章节筛选进展
             <select
               aria-label="按章节筛选进展"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={chapterFilter}
               disabled={chapters.kind !== 'ok' || positions.kind !== 'ok'}
               onChange={(event) => {
@@ -448,12 +448,12 @@ export function StoryThreadNodesPanel({
           </label>
         ) : null}
         {chapterFilter && nodesWithoutKnownPosition > 0 ? (
-          <p role="status" className="text-[11px] text-ink-3">
+          <p role="status" className="text-meta text-ink-3">
             有 {nodesWithoutKnownPosition} 条进展未绑定可读故事时点，当前章节筛选不包含这些进展。
           </p>
         ) : null}
         {chapterFilter && pendingLinkedEventIds.length > 0 ? (
-          <p role="status" className="text-[11px] text-ink-3">
+          <p role="status" className="text-meta text-ink-3">
             还有 {pendingLinkedEventIds.length} 条进展关联事件正在读取，当前章节筛选结果尚未完整。
           </p>
         ) : null}
@@ -464,11 +464,11 @@ export function StoryThreadNodesPanel({
               const groupLabel = occurrence === 'occurred' ? '已发生' : '计划中';
               return (
                 <section key={occurrence} aria-label={occurrence === 'occurred' ? '已发生进展' : '计划中进展'}>
-                  <h4 className="mb-1 text-[11px] font-medium text-ink-2">
+                  <h4 className="mb-1 text-meta font-medium text-ink-2">
                     {occurrence === 'occurred' ? '已发生进展' : '计划中，尚未发生'}
                   </h4>
                   {groupNodes.length === 0 ? (
-              <p className="text-[11px] text-ink-3">
+              <p className="text-meta text-ink-3">
                 {chapterFilter
                   ? nodes.hasMore
                     ? `当前已读取进展中暂无${groupLabel}项；还有后续进展未读取。`
@@ -486,7 +486,7 @@ export function StoryThreadNodesPanel({
               const resolvedPosition = position ?? eventPosition;
               const chapter = resolvedPosition?.chapter_id ? chaptersById.get(resolvedPosition.chapter_id) : undefined;
               return (
-                <li key={node.id} className="rounded-md border border-line bg-surface p-2 text-[11px]" data-story-result-card>
+                <li key={node.id} className="rounded-chip border border-line bg-surface p-2 text-meta" data-story-result-card>
                   <p className="font-medium">{STAGE_LABELS[node.stage]} · {occurrenceLabel(node.occurrence)}</p>
                   <p className="mt-1 break-words text-ink-2">
                     关联事件：{event ? (
@@ -515,7 +515,7 @@ export function StoryThreadNodesPanel({
                       onOpenEvidence={onOpenEvidence}
                     />
                   ) : null}
-                  <div className="mt-2 flex flex-wrap gap-1.5">
+                  <div className="mt-2 flex flex-wrap gap-2">
                     <Button
                       size="xs"
                       variant="quiet"
@@ -545,7 +545,7 @@ export function StoryThreadNodesPanel({
                         移除进展提交说明（Story Commit）
                         <input
                           aria-label="进展移除提交说明"
-                          className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                          className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
                           value={removeNodeMessage}
                           onChange={(input) => setRemoveNodeMessage(input.target.value)}
                         />
@@ -581,8 +581,8 @@ export function StoryThreadNodesPanel({
           onPageStartChange={setNodePageStart}
           onLoadMore={loadNextNodePage}
         /> : null}
-        {events.kind === 'failed' ? <p role="status" className="text-[11px] text-ink-3">事件选项读不到：{events.detail}。仍可登记未关联事件的进展。</p> : null}
-        {positions.kind === 'failed' ? <p role="status" className="text-[11px] text-ink-3">故事位置选项读不到：{positions.detail}。仍可登记未标故事时点的进展。</p> : null}
+        {events.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">事件选项读不到：{events.detail}。仍可登记未关联事件的进展。</p> : null}
+        {positions.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">故事位置选项读不到：{positions.detail}。仍可登记未标故事时点的进展。</p> : null}
         <div className="flex flex-wrap gap-2">
           {events.kind === 'ok' && events.hasMore ? (
             <Button size="xs" variant="ghost" disabled={loadingMoreEvents} onClick={() => void loadMoreEvents()}>
@@ -595,7 +595,7 @@ export function StoryThreadNodesPanel({
             </Button>
           ) : null}
         </div>
-        <section className="rounded-md border border-line p-2" aria-label="本线事件卡片">
+        <section className="rounded-chip border border-line p-2" aria-label="本线事件卡片">
           {nodes.kind === 'ok' ? (
             linkedEventIds.length > 0 ? (
               <>
@@ -605,7 +605,7 @@ export function StoryThreadNodesPanel({
                   if (!event) {
                     const pending = pendingLinkedEventIds.includes(eventId);
                     return (
-                      <li key={eventId} className="rounded-md bg-inset p-2 text-[11px] text-ink-3" data-story-result-card>
+                      <li key={eventId} className="rounded-chip bg-inset p-2 text-meta text-ink-3" data-story-result-card>
                         {pending ? '正在读取关联事件：' : '关联事件详情读不到：'}{eventId}
                       </li>
                     );
@@ -613,8 +613,8 @@ export function StoryThreadNodesPanel({
                   const position = event.position_id ? positionsById.get(event.position_id) : undefined;
                   const chapter = position?.chapter_id ? chaptersById.get(position.chapter_id) : undefined;
                   return (
-                    <li key={event.id} className="rounded-md bg-inset p-2 text-[11px]" data-story-result-card>
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <li key={event.id} className="rounded-chip bg-inset p-2 text-meta" data-story-result-card>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <span className="min-w-0 flex-1 break-words font-medium" title={event.title}>
                           {event.title} · {event.occurrence === 'planned' ? '计划中，尚未发生' : '已发生'}
                         </span>
@@ -645,7 +645,7 @@ export function StoryThreadNodesPanel({
                           chaptersError={chapters.kind === 'failed' ? '章节列表读取失败' : null}
                           onOpenEvidence={onOpenEvidence}
                         />
-                      ) : <p className="mt-1 text-[11px] text-ink-3">暂无登记的原文证据。</p>}
+                      ) : <p className="mt-1 text-meta text-ink-3">暂无登记的原文证据。</p>}
                     </li>
                   );
                 })}
@@ -660,26 +660,26 @@ export function StoryThreadNodesPanel({
                 onLoadMore={async () => null}
               />
               </>
-            ) : <p className="text-[11px] text-ink-3">当前故事线还没有关联事件。</p>
-          ) : <p className="text-[11px] text-ink-3">读取当前故事线的事件引用中…</p>}
+            ) : <p className="text-meta text-ink-3">当前故事线还没有关联事件。</p>
+          ) : <p className="text-meta text-ink-3">读取当前故事线的事件引用中…</p>}
         </section>
-        <div className="grid gap-2 rounded-md bg-inset p-2 sm:grid-cols-2">
-          <label className="grid gap-1 text-[11px] text-ink-2">
+        <div className="grid gap-2 rounded-chip bg-inset p-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             进展阶段
             <select
               aria-label="进展阶段"
-              className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={form.stage}
               onChange={(event) => setForm((current) => ({ ...current, stage: event.target.value as (typeof THREAD_NODE_STAGES)[number] }))}
             >
               {THREAD_NODE_STAGES.map((stage) => <option key={stage} value={stage}>{STAGE_LABELS[stage]}</option>)}
             </select>
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             关联事件（可选）
             <select
               aria-label="关联事件"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={form.eventId}
               disabled={events.kind !== 'ok'}
               onChange={(event) => setForm((current) => ({ ...current, eventId: event.target.value }))}
@@ -692,11 +692,11 @@ export function StoryThreadNodesPanel({
               ))}
             </select>
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             故事位置（故事内顺序，可选）
             <select
               aria-label="进展故事时点"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={form.positionId}
               disabled={positions.kind !== 'ok'}
               onChange={(event) => setForm((current) => ({ ...current, positionId: event.target.value }))}
@@ -708,15 +708,15 @@ export function StoryThreadNodesPanel({
             </select>
           </label>
           {selectedEvent ? (
-            <p className="self-end pb-1 text-[11px] text-ink-3">
+            <p className="self-end pb-1 text-meta text-ink-3">
               这条进展将跟随事件记为“{selectedEvent.occurrence === 'planned' ? '计划中，尚未发生' : '已发生'}”。
             </p>
           ) : (
-            <label className="grid gap-1 text-[11px] text-ink-2">
+            <label className="grid gap-1 text-meta text-ink-2">
               是否已经发生
               <select
                 aria-label="进展发生状态"
-                className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
                 value={form.occurrence}
                 onChange={(event) => setForm((current) => ({ ...current, occurrence: event.target.value as 'occurred' | 'planned' }))}
               >
@@ -725,20 +725,20 @@ export function StoryThreadNodesPanel({
               </select>
             </label>
           )}
-          <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
             进展说明
             <textarea
               aria-label="进展说明"
-              className="min-h-14 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-h-14 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={form.note}
               onChange={(event) => setForm((current) => ({ ...current, note: event.target.value }))}
             />
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
             {editingNodeId ? '本次进展修改说明（Story Commit）' : '本次进展提交说明（Story Commit）'}
             <textarea
               aria-label="进展提交说明"
-              className="min-h-12 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={form.message}
               onChange={(event) => setForm((current) => ({ ...current, message: event.target.value }))}
             />
@@ -750,7 +750,7 @@ export function StoryThreadNodesPanel({
             {editingNodeId ? (
               <Button size="sm" variant="ghost" disabled={saving} onClick={resetNodeForm}>取消编辑进展</Button>
             ) : null}
-            {notice ? <span role="status" className="text-[11px] text-ink-2">{notice}</span> : null}
+            {notice ? <span role="status" className="text-meta text-ink-2">{notice}</span> : null}
           </div>
         </div>
       </div> : null}

@@ -296,12 +296,12 @@ export function StoryEventsPanel({
     <section
       ref={panelRef}
       tabIndex={-1}
-      className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-line p-3"
+      className="flex min-h-0 flex-1 flex-col overflow-auto rounded-chip border border-line p-3"
       aria-label="项目事件"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="ghost" onClick={onBack}>返回故事线</Button>
-        <h3 className="text-sm font-medium">项目事件</h3>
+        <h3 className="text-ui font-medium">项目事件</h3>
         <Button
           size="sm"
           variant="quiet"
@@ -322,32 +322,32 @@ export function StoryEventsPanel({
         <Button size="sm" variant="quiet" disabled={saving} onClick={() => void load(selectedEventId)}>
           重新读取事件列表
         </Button>
-        <span className="text-[11px] text-ink-3">事件可供多条故事线引用；登记事件不会自动生成进展。</span>
+        <span className="text-meta text-ink-3">事件可供多条故事线引用；登记事件不会自动生成进展。</span>
       </div>
-      {notice ? <p role="status" className="mt-2 text-[11px] text-ink-2">{notice}</p> : null}
-      {needsReconcile ? <p role="status" className="mt-2 text-[11px] text-red">完成重新读取前不能再次写入。</p> : null}
+      {notice ? <p role="status" className="mt-2 text-meta text-ink-2">{notice}</p> : null}
+      {needsReconcile ? <p role="status" className="mt-2 text-meta text-red">完成重新读取前不能再次写入。</p> : null}
       {chapters.kind === 'failed' ? (
-        <p role="status" className="mt-2 text-[11px] text-red">章节来源列表读不到：{chapters.detail}</p>
+        <p role="status" className="mt-2 text-meta text-red">章节来源列表读不到：{chapters.detail}</p>
       ) : null}
       {positions.kind === 'failed' ? (
-        <p role="status" className="mt-2 text-[11px] text-red">故事时点读不到：{positions.detail}</p>
+        <p role="status" className="mt-2 text-meta text-red">故事时点读不到：{positions.detail}</p>
       ) : null}
       {eventFormOpen ? (
-        <div className="mt-3 grid gap-2 rounded-md bg-inset p-2 sm:grid-cols-2">
-          <label className="grid gap-1 text-[11px] text-ink-2">
+        <div className="mt-3 grid gap-2 rounded-chip bg-inset p-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             事件标题
             <input
               aria-label="事件标题"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={eventForm.title}
               onChange={(event) => setEventForm((current) => ({ ...current, title: event.target.value }))}
             />
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             事件发生状态
             <select
               aria-label="事件发生状态"
-              className="rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={eventForm.occurrence}
               onChange={(event) => setEventForm((current) => ({ ...current, occurrence: event.target.value as 'occurred' | 'planned' }))}
             >
@@ -355,20 +355,20 @@ export function StoryEventsPanel({
               <option value="planned">计划中，尚未发生</option>
             </select>
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
             事件简介
             <textarea
               aria-label="事件简介"
-              className="min-h-12 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={eventForm.summary}
               onChange={(event) => setEventForm((current) => ({ ...current, summary: event.target.value }))}
             />
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2">
+          <label className="grid gap-1 text-meta text-ink-2">
             故事时点（故事内顺序，可选）
             <select
               aria-label="事件故事位置"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={eventForm.positionId}
               disabled={positions.kind !== 'ok'}
               onChange={(event) => setEventForm((current) => ({ ...current, positionId: event.target.value }))}
@@ -379,17 +379,17 @@ export function StoryEventsPanel({
               ))}
             </select>
           </label>
-          <label className="grid gap-1 text-[11px] text-ink-2 sm:col-span-2">
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
             {editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
             <textarea
               aria-label="事件提交说明"
-              className="min-h-12 resize-y rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
               value={eventForm.message}
               onChange={(event) => setEventForm((current) => ({ ...current, message: event.target.value }))}
             />
           </label>
           {events.kind !== 'ok' ? (
-            <p className="text-[11px] text-ink-3 sm:col-span-2">先成功读取同项目事件，再登记；这也用于核对上次写入是否已落库。</p>
+            <p className="text-meta text-ink-3 sm:col-span-2">先成功读取同项目事件，再登记；这也用于核对上次写入是否已落库。</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
             <Button
@@ -399,14 +399,14 @@ export function StoryEventsPanel({
             >
               {saving ? '正在保存事件…' : editingEventId ? '保存事件' : '登记事件'}
             </Button>
-            {editingEventId ? <span className="self-center text-[11px] text-ink-3">更新需匹配当前版本；发生状态变化会同步相关进展并轮换版本。</span> : null}
+            {editingEventId ? <span className="self-center text-meta text-ink-3">更新需匹配当前版本；发生状态变化会同步相关进展并轮换版本。</span> : null}
           </div>
         </div>
       ) : null}
-      {events.kind === 'loading' ? <p role="status" className="mt-3 text-[11px] text-ink-3">读取项目事件中…</p> : null}
-      {events.kind === 'failed' ? <p role="status" className="mt-3 text-[11px] text-red">项目事件读不到：{events.detail}</p> : null}
+      {events.kind === 'loading' ? <p role="status" className="mt-3 text-meta text-ink-3">读取项目事件中…</p> : null}
+      {events.kind === 'failed' ? <p role="status" className="mt-3 text-meta text-red">项目事件读不到：{events.detail}</p> : null}
       {events.kind === 'ok' && events.rows.length === 0 ? (
-        <p className="mt-3 text-[11px] text-ink-3">项目里还没有事件。</p>
+        <p className="mt-3 text-meta text-ink-3">项目里还没有事件。</p>
       ) : null}
       {events.kind === 'ok' && events.rows.length > 0 ? (
         <ul className="mt-3 space-y-2" aria-label="项目事件列表">
@@ -416,10 +416,10 @@ export function StoryEventsPanel({
             return (
               <li
                 key={event.id}
-                className={`rounded-md border p-2 text-[11px] ${selectedEventId === event.id ? 'border-line-strong bg-inset' : 'border-line bg-surface'}`}
+                className={`rounded-chip border p-2 text-meta ${selectedEventId === event.id ? 'border-line-strong bg-inset' : 'border-line bg-surface'}`}
                 data-story-result-card
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <button
                     ref={(element) => {
                       if (element) eventTitleButtons.current.set(event.id, element);
@@ -465,14 +465,14 @@ export function StoryEventsPanel({
                     chaptersError={chapters.kind === 'failed' ? '章节列表读取失败' : null}
                     onOpenEvidence={onOpenEvidence}
                   />
-                ) : <p className="mt-1 text-[11px] text-ink-3">暂无登记的原文证据。</p>}
+                ) : <p className="mt-1 text-meta text-ink-3">暂无登记的原文证据。</p>}
                 {removingEventId === event.id ? (
                   <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
                     <label className="grid gap-1 text-ink-2">
                       事件移除提交说明（Story Commit）
                       <input
                         aria-label="事件移除提交说明"
-                        className="min-w-0 rounded border border-line bg-surface px-2 py-1 text-[13px] text-ink"
+                        className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
                         value={removeMessage}
                         onChange={(input) => setRemoveMessage(input.target.value)}
                       />
@@ -509,7 +509,7 @@ export function StoryEventsPanel({
         </Button>
       ) : null}
       {selectedEventId && !selectedEvent && events.kind === 'ok' && events.rows.length > 0 ? (
-        <p role="status" className="mt-2 text-[11px] text-ink-3">正在读取所选事件；如果它不在已读列表，将按事件 ID 精确读取。</p>
+        <p role="status" className="mt-2 text-meta text-ink-3">正在读取所选事件；如果它不在已读列表，将按事件 ID 精确读取。</p>
       ) : null}
       {selectedEvent ? <span className="sr-only" aria-live="polite">当前事件：{selectedEvent.title}</span> : null}
     </section>

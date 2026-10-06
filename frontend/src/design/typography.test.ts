@@ -23,13 +23,17 @@ describe('Figma typography', () => {
     expect(firstFontFamily('mono')).toBe('JetBrains Mono');
   });
 
-  it('renders the story detail title with Figma bold weight', () => {
-    expect(entityTitleTag).toMatch(/text-\[17px\]\s+font-bold/);
+  it('故事资料详情的主标题走 display 档（20px / 600）', () => {
+    // 契约变更（2026-10-06，U02）：旧断言钉的是 `text-[17px] font-bold`（早先的 Figma 帧）。
+    // 设计规范 §2.1/§2.2 把卡内主标题定在 display 20，且字重只留 400/500/600 —— 不再有 bold。
+    expect(entityTitleTag).toMatch(/text-display\s+font-semibold/);
+    expect(entityTitleTag).not.toMatch(/font-bold/);
   });
 
-  it('matches Figma 204 association labels and values without bold weight', () => {
-    expect(relationSummary.match(/<dt className="w-16 shrink-0 text-ink">/g)).toHaveLength(4);
-    expect(relationSummary.match(/<dd className="[^"]*text-\[11px\][^"]*text-ink-3[^"]*">/g)).toHaveLength(4);
+  it('关联摘要的标签与取值都不用字重，取值走 UI 阅读档', () => {
+    // 当前草图 16:1218 的关联值使用 13px；四行摘要保持可读正文层级。
+    expect(relationSummary.match(/<dt className="w-16 shrink-0 text-ink-2 md:w-30">/g)).toHaveLength(4);
+    expect(relationSummary.match(/<dd className="[^"]*text-ui[^"]*text-ink">/g)).toHaveLength(4);
     expect(relationSummary).not.toMatch(/<(?:dt|dd)\b[^>]*font-(?:bold|semibold)/);
   });
 });

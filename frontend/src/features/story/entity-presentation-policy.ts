@@ -118,11 +118,30 @@ const POLICIES: Readonly<Record<PersistedStoryEntityKind, EntityPresentationPoli
   },
 };
 
+/**
+ * 普通资料（`generic`，也就是自定义类型默认的底）：作者能读简介、能加**扩展属性**、能允许关联、能看来源；
+ * 不冒充任何预设档案（没有档案编辑器、没有认知/时间线/事实/世界规则归属）。
+ *
+ * 它不在 `ENTITY_PRESENTATION_KINDS`（那 13 个是历史持久 kind）里，所以不走那张表，单独一支。
+ */
+const GENERIC_SECTIONS: EntityDetailSections = {
+  relationshipSummary: false, evidence: true, timeline: false, scope: false,
+  relationships: true, cognitions: false, facts: false, worldRuleOwnershipSummary: false,
+};
+
+const GENERIC_POLICY: EntityPresentationPolicy = {
+  kind: 'unknown', canonicalKind: null, profileEditor: 'none', readOnlyCompatibility: false,
+  legacyEntry: null, legacyManager: null, sections: GENERIC_SECTIONS,
+};
+
 const UNKNOWN_POLICY: EntityPresentationPolicy = {
   kind: 'unknown', canonicalKind: null, profileEditor: 'none', readOnlyCompatibility: true,
   legacyEntry: null, legacyManager: null, sections: SPECIALIZED_COMPATIBILITY_SECTIONS,
 };
 
 export function getEntityPresentationPolicy(kind: string): EntityPresentationPolicy {
-  return POLICIES[kind as PersistedStoryEntityKind] ?? UNKNOWN_POLICY;
+  const clean = String(kind || '').trim().toLowerCase();
+  // 普通资料是“正典以外”的通用档：不落进未知档（那会让作者连扩展属性都加不了）。
+  if (clean === 'generic') return GENERIC_POLICY;
+  return POLICIES[clean as PersistedStoryEntityKind] ?? UNKNOWN_POLICY;
 }

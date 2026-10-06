@@ -57,6 +57,27 @@ jobs:
           python scripts/docs_anchor_check.py
           python scripts/p02_mutation_proof.py --check-anchors
 
+  # 可选 native 检索引擎：基础 job 不装 extra，这一支装上 `retrieval-native` 后**必须真的跑**
+  # 真 native 用例（`STORYIDE_REQUIRE_NATIVE=1` 把缺包/跳过当失败）。之所以单独一支而不是
+  # 塞进上面的 `python` job：基础安装不装 sqlite-vec 也要能打开、检索回退、备份与创作，
+  # 两个答案是两个 job，不能靠“装了就绿”。
+  retrieval-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx sqlite-vec==0.1.9
+      - name: native distance and fallback gates (no skip counts as pass)
+        env:
+          STORYIDE_REQUIRE_NATIVE: "1"
+        run: |
+          python -m pytest -q tests/test_story_rag_native.py tests/test_story_rag_dense_parity.py tests/test_story_rag_installation.py
+
   # `requires-python = ">=3.10"` 是发布矩阵，不是一个形容词。P01 打包基线 §2.6 量过：
   # 3.12 之前没有任何 job 跑过测试，所以那条下界当时不可证；0.6.0 P10 移除 PydanticAI 之后
   # 它也不再由依赖（pydantic-ai-slim/fastapi 的 Requires-Python）替我们背书。

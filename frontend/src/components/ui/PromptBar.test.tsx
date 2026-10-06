@@ -18,6 +18,12 @@ function renderBar(overrides: Partial<PromptBarProps> = {}) {
 }
 
 describe('PromptBar', () => {
+  it('不再常驻输入字数：字数是可推导的，窄栏里它占的位置比它值钱', () => {
+    // 设计规范规则 11。作者 2026-10-06 审设计稿时点掉的那一格。
+    renderBar({ value: '把结尾改得更克制' });
+    expect(screen.queryByText(/\d+ 字/)).toBeNull();
+  });
+
   it('refuses to send an empty or whitespace draft', () => {
     const props = renderBar({ value: '   ' });
     const send = screen.getByRole('button', { name: '发送' });

@@ -1,4 +1,4 @@
-import { type Ref, useCallback, useEffect, useState } from 'react';
+import { type Ref, useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -9,11 +9,16 @@ import { useThemeStore } from '../../state/theme';
 import {
   runRetrievalTrial,
   type RetrievalTrial,
+  cancelIndexJob,
   fetchAgenticRagSettings,
   fetchEmbeddingSettings,
+  fetchIndexJob,
+  fetchIndexStatus,
   fetchRerankerSettings,
   fetchRetrievalSettings,
   fetchStoryProject,
+  requestIndexRefresh,
+  runIndexJob,
   saveAgenticRagSettings,
   saveEmbeddingSettings,
   saveRerankerSettings,
@@ -21,6 +26,9 @@ import {
   saveStoryProject,
   type AgenticRagSettings,
   type EmbeddingSettings,
+  type IndexJob,
+  type IndexPhase,
+  type IndexStatus,
   type RerankerSettings,
   type RetrievalSettings,
   type StoryProject,
@@ -125,27 +133,177 @@ function GroupFrame({
   children: React.ReactNode;
 }) {
   return (
-    <section aria-label={title} className="max-w-[760px] text-[13px]">
-      <h2 className="text-[15px] font-semibold">{title}</h2>
-      <p className="mt-1 text-[12px] text-ink-2">{description}</p>
-      {notice ? <p role="status" data-testid="settings-group-notice" className="mt-2 text-[12px] text-ink-2">{notice}</p> : null}
+    <section aria-label={title} className="max-w-[760px] text-ui">
+      <h2 className="text-title font-semibold">{title}</h2>
+      <p className="mt-1 text-ui text-ink-2">{description}</p>
+      {notice ? <p role="status" data-testid="settings-group-notice" className="mt-2 text-ui text-ink-2">{notice}</p> : null}
       <div className="mt-3 space-y-3">{children}</div>
       {footer ? <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">{footer}</div> : null}
     </section>
   );
 }
 
+/**
+ * 设置项的字段语法（设计规范 §11.08）：**标签在上（11 / ink-3）→ 控件 → 提示句在下（11 / ink-3）**。
+ * 提示句原来夹在标签与控件之间，读起来像"这句属于标签"；放到控件下面它才是"这条设置的说明"。
+ */
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-ink-2">{label}</span>
-      {hint ? <span className="text-[11px] text-ink-3">{hint}</span> : null}
+      <span className="text-meta text-ink-3">{label}</span>
       {children}
+      {hint ? <span className="text-meta text-ink-3">{hint}</span> : null}
     </label>
   );
 }
 
-const inputClass = 'rounded border border-line bg-inset px-2 py-1 text-ink';
+// 与全应用的输入语法一致：`field` 底 ＋ 36px 固定高 ＋ control 圆角，不画 1px 全描边
+// （规范 §1.3 / §3.3）。原来这里是 `inset` 底 ＋ 描边 ＋ chip 圆角 ＋ 内容撑高。
+const inputClass = 'h-9 w-full rounded-control bg-field px-2 text-ui text-ink';
+
+const INDEX_PHASE_TEXT: Record<IndexPhase, string> = {
+  missing: '还没建索引',
+  ready: '已就绪',
+  dirty: '待刷新',
+  refreshing: '刷新中',
+  unavailable: '无法核实',
+};
+
+const INDEX_JOB_TEXT: Record<IndexJob['status'], string> = {
+  queued: '已入队',
+  running: '正在刷新',
+  succeeded: '已完成',
+  failed: '失败',
+  canceled: '已取消',
+  outcome_unknown: '结果未知',
+};
+
+/**
+ * 索引状态与刷新（SV07）。
+ *
+ * 打开这一组只读一次状态；刷新是作者点击后的显式动作（默认 changed，作者可选完整重建）。
+ * 回执丢失时不宣告成功、也不自动重发：先按原 job_id 核对。异步结果一律绑定当前项目，
+ * 切项目后旧响应直接丢弃。
+ */
+function IndexPanel({ projectId }: { projectId: string }) {
+  const [status, setStatus] = useState<IndexStatus | null>(null);
+  const [job, setJob] = useState<IndexJob | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const activeProject = useRef(projectId);
+
+  const load = useCallback(async () => {
+    const requested = projectId;
+    const result = await fetchIndexStatus(requested);
+    if (activeProject.current !== requested) return;
+    if (result.kind !== 'ok') {
+      setStatus(null);
+      setProblem(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      return;
+    }
+    setStatus(result.status);
+    setProblem(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    activeProject.current = projectId;
+    setStatus(null);
+    setJob(null);
+    setProblem(null);
+    void load();
+  }, [projectId, load]);
+
+  const runJob = async (jobId: string) => {
+    const requested = projectId;
+    setBusy(true);
+    const ran = await runIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (ran.kind === 'ok') setJob(ran.job);
+    await load();
+    if (activeProject.current !== requested) return;
+    setBusy(false);
+    if (ran.kind !== 'ok') {
+      setProblem(ran.kind === 'unauthorized' ? '需要登录。' : ('message' in ran ? ran.message : ran.detail));
+    }
+  };
+
+  const refresh = async (mode: 'changed' | 'full') => {
+    const requested = projectId;
+    setBusy(true);
+    setProblem(null);
+    const requestId = `${requested}:${mode}:${Date.now()}`;
+    const queued = await requestIndexRefresh(requested, requestId, mode);
+    if (activeProject.current !== requested) return;
+    if (queued.kind !== 'ok') {
+      setBusy(false);
+      await load();
+      if (activeProject.current !== requested) return;
+      setProblem(queued.kind === 'unauthorized' ? '需要登录。' : ('message' in queued ? queued.message : queued.detail));
+      return;
+    }
+    setJob(queued.job);
+    await runJob(queued.job.jobId);
+  };
+
+  const checkJob = async (jobId: string) => {
+    const requested = projectId;
+    const found = await fetchIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (found.kind === 'ok') {
+      setJob(found.job);
+      setProblem(null);
+      return;
+    }
+    setProblem(found.kind === 'unauthorized' ? '需要登录。' : ('message' in found ? found.message : found.detail));
+  };
+
+  const cancelJob = async (jobId: string) => {
+    const requested = projectId;
+    const canceled = await cancelIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (canceled.kind === 'ok') {
+      setJob(canceled.job);
+      setProblem(null);
+    } else {
+      setProblem(canceled.kind === 'unauthorized' ? '需要登录。' : ('message' in canceled ? canceled.message : canceled.detail));
+    }
+    await load();
+  };
+
+  const activeJobId = job?.jobId ?? status?.refreshJobId ?? null;
+  const jobActive = job !== null && (job.status === 'queued' || job.status === 'running');
+  return (
+    <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-index">
+      <legend className="px-1 text-ui text-ink-2">索引</legend>
+      {status === null ? (
+        <p role="status" className="text-ui text-ink-3">读取索引状态中…</p>
+      ) : (
+        <dl className="space-y-1 text-ui" data-testid="retrieval-index-status">
+          <div className="flex gap-2">
+            <dt className="w-24 shrink-0 text-ink-3">加速</dt>
+            <dd>{status.backend === 'sqlite-vec'
+              ? '已启用本地加速'
+              : `基础模式${status.backendReason ? `（${status.backendReason}）` : ''}`}</dd>
+          </div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">状态</dt><dd>{INDEX_PHASE_TEXT[status.phase]}</dd></div>
+          <div className="flex gap-2">
+            <dt className="w-24 shrink-0 text-ink-3">覆盖</dt>
+            <dd>{status.readyDocuments} 篇就绪 · {status.dirtyDocuments} 篇待刷新 · {status.chunkCount} 段 · {Math.round(status.coverage * 100)}%</dd>
+          </div>
+        </dl>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void refresh('changed')}>{busy ? '正在刷新…' : '刷新索引'}</Button>
+        <Button size="sm" disabled={busy} onClick={() => void refresh('full')}>完整重建</Button>
+        {jobActive && job ? <Button size="sm" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
+        {activeJobId ? <Button size="sm" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
+      </div>
+      <p className="mt-2 text-meta text-ink-3">刷新走的是一次性任务队列；失败或结果未知不会自动重试，先核对原任务再决定下一步。</p>
+      {job ? <p className="mt-1 text-ui text-ink-2">刷新任务：{INDEX_JOB_TEXT[job.status]}{job.errorCode ? `（${job.errorCode}）` : ''}</p> : null}
+      {problem ? <p role="alert" className="mt-1 text-ui text-red">{problem}</p> : null}
+    </fieldset>
+  );
+}
 
 function RetrievalGroup({ projectId }: { projectId: string }) {
   const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<RetrievalSettings>(
@@ -169,8 +327,8 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
     setTrial(null);
     setTrialError(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
   };
-  if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取检索策略中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">检索策略读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取检索策略中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">检索策略读不到：{state.message}</p>;
   const value = state.value;
   const patch = (next: Parameters<typeof saveRetrievalSettings>[1]) => {
     setSaving(true);
@@ -187,7 +345,7 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
     >
       <div className="flex items-center gap-2">
         <Switch checked={value.enabled} onChange={(checked) => patch({ enabled: checked })} label="启用检索" />
-        <span className="text-[11px] text-ink-3">关掉后取稿不再读手稿与故事资料，重排与索引一并停用。</span>
+        <span className="text-meta text-ink-3">关掉后取稿不再读手稿与故事资料，重排与索引一并停用。</span>
       </div>
       <Row label="检索方式" hint="混合 = 词面 + 向量 + 图三条路，按下面三个权重合成一份排序。">
         <select
@@ -217,10 +375,10 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
           onChange={(checked) => patch({ includeStoryData: checked })}
           label="把故事资料一起检索"
         />
-        <span className="text-[11px] text-ink-3">除手稿外，把人物、地点、事实、故事线一并纳入取回。</span>
+        <span className="text-meta text-ink-3">除手稿外，把人物、地点、事实、故事线一并纳入取回。</span>
       </div>
       <fieldset className="rounded-control border border-line p-3">
-        <legend className="px-1 text-[12px] text-ink-2">三路权重</legend>
+        <legend className="px-1 text-ui text-ink-2">三路权重</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {(['lexical', 'dense', 'graph'] as const).map((key) => (
             <Row key={key} label={key === 'lexical' ? '词面 lexical' : key === 'dense' ? '向量 dense' : '图 graph'}>
@@ -243,18 +401,18 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
             </Row>
           ))}
         </div>
-        <p className="mt-2 text-[11px] text-ink-3">
+        <p className="mt-2 text-meta text-ink-3">
           这三个数是相对权重：不要求和为 1，但必须非负、不能全为 0（全 0 服务端拒收）。
         </p>
       </fieldset>
-      <p className="text-[11px] text-ink-3">
+      <p className="text-meta text-ink-3">
         索引范围 {value.indexScope || '未报'} · 中文分词{value.cjkSupport ? '已启用' : '未启用'}
       </p>
 
       {/* 检索试跑（Figma 210）：权重和方式靠这个调，不靠猜。 */}
       <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-trial">
-        <legend className="px-1 text-[12px] text-ink-2">检索试跑</legend>
-        <p className="text-[11px] text-ink-3">拿一句话试一次，看现在的设置到底取回了什么。</p>
+        <legend className="px-1 text-ui text-ink-2">检索试跑</legend>
+        <p className="text-meta text-ink-3">拿一句话试一次，看现在的设置到底取回了什么。</p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
             aria-label="试跑用的一句话"
@@ -271,9 +429,9 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
             {trialBusy ? '正在试跑…' : '试跑'}
           </Button>
         </div>
-        {trialError ? <p role="alert" className="mt-2 text-[12px] text-red">试跑读不到：{trialError}</p> : null}
+        {trialError ? <p role="alert" className="mt-2 text-ui text-red">试跑读不到：{trialError}</p> : null}
         {trial ? (
-          <dl className="mt-2 space-y-0.5 text-[12px]" data-testid="retrieval-trial-result">
+          <dl className="mt-2 space-y-1 text-ui" data-testid="retrieval-trial-result">
             <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">方式</dt><dd>{trial.retrievalMode}</dd></div>
             <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">索引</dt><dd>{trial.index.chunkCount} 段</dd></div>
             <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">重排</dt><dd>{trial.reranker.status === 'applied' ? '已应用' : trial.reranker.status}</dd></div>
@@ -292,7 +450,8 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
           </dl>
         ) : null}
       </fieldset>
-      {saving ? <p role="status" className="text-[12px] text-ink-3">正在保存…</p> : null}
+      <IndexPanel projectId={projectId} />
+      {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>
   );
 }
@@ -324,8 +483,8 @@ function ProviderGroup({
     setApiKey('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
-  if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
   const value = state.value;
   const isBuiltin = value.runtime === 'builtin';
   const save = (patch: Parameters<typeof saveEmbeddingSettings>[1]) => {
@@ -358,17 +517,17 @@ function ProviderGroup({
       </Row>
       {isBuiltin ? (
         <>
-          <dl className="space-y-0.5 text-[12px]">
+          <dl className="space-y-1 text-ui">
             <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">模型</dt><dd>{value.model}</dd></div>
             <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">Base URL</dt><dd>（空）</dd></div>
             {kind === 'embedding' && 'dimensions' in value ? (
               <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">维度</dt><dd>{value.dimensions ?? '—'}</dd></div>
             ) : null}
           </dl>
-          <p className="text-[11px] text-ink-3">
+          <p className="text-meta text-ink-3">
             内置是本地算的：不联网、不要密钥、开箱就是 ready。这两格由服务端覆写，所以画成只读。
           </p>
-          <p className="text-[11px] text-ink-3">密钥：不需要密钥。</p>
+          <p className="text-meta text-ink-3">密钥：不需要密钥。</p>
         </>
       ) : (
         <>
@@ -422,7 +581,7 @@ function ProviderGroup({
             />
           </Row>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-ink-3">
+            <span className="text-ui text-ink-3">
               密钥只活在服务端进程内存里（secret_storage = {value.secretStorage}），重启后要重填。
             </span>
             {value.hasApiKey ? (
@@ -433,7 +592,7 @@ function ProviderGroup({
           </div>
         </>
       )}
-      {saving ? <p role="status" className="text-[12px] text-ink-3">正在保存…</p> : null}
+      {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>
   );
 }
@@ -461,8 +620,8 @@ function AgenticGroup({
     setApiKey('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
-  if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取 Agentic 检索设置中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取 Agentic 检索设置中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
   const value = state.value;
   const save = (patch: Parameters<typeof saveAgenticRagSettings>[1]) => {
     setSaving(true);
@@ -481,7 +640,7 @@ function AgenticGroup({
     >
       <div className="flex items-center gap-2">
         <Switch checked={value.enabled} onChange={(checked) => save({ enabled: checked })} label="启用 Agentic 检索" />
-        <span className="text-[11px] text-ink-3">关着时这一组完全不参与取稿。</span>
+        <span className="text-meta text-ink-3">关着时这一组完全不参与取稿。</span>
       </div>
       <Row label="Provider">
         <input
@@ -542,8 +701,8 @@ function AgenticGroup({
       </Row>
 
       <fieldset className="rounded-control border border-line p-3" data-testid="context-budget">
-        <legend className="px-1 text-[12px] text-ink-2">上下文预算（服务端当场算的只读事实）</legend>
-        <dl className="grid gap-x-4 gap-y-0.5 text-[12px] sm:grid-cols-2">
+        <legend className="px-1 text-ui text-ink-2">上下文预算（服务端当场算的只读事实）</legend>
+        <dl className="grid gap-x-4 gap-y-1 text-ui sm:grid-cols-2">
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">上下文窗口</dt><dd>{value.contextWindow ?? '未报'}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">最大输出</dt><dd>{value.maxOutputTokens ?? '未报'}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入</dt><dd>{value.effectiveInputTokens === null ? '未报' : `${value.effectiveInputTokens} tokens`}</dd></div>
@@ -551,15 +710,15 @@ function AgenticGroup({
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入字符</dt><dd>{value.effectiveInputChars === null ? '未报' : `${value.effectiveInputChars} 字`}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">来源</dt><dd>{value.contextWindowSource || '未报'}</dd></div>
         </dl>
-        <p className="mt-2 text-[11px] text-ink-3">
+        <p className="mt-2 text-meta text-ink-3">
           这几行是 `context_budget_details` 的投影：设置页、排队回合快照、模型工厂三处读的是同一个数。
         </p>
       </fieldset>
 
       <fieldset className="rounded-control border border-line p-3">
-        <legend className="px-1 text-[12px] text-ink-2">只读事实</legend>
-        <p className="text-[12px] text-ink-2">状态：{value.status}（provider = offline 时不需要密钥）</p>
-        <p className="mt-1 text-[12px] text-ink-2">
+        <legend className="px-1 text-ui text-ink-2">只读事实</legend>
+        <p className="text-ui text-ink-2">状态：{value.status}（provider = offline 时不需要密钥）</p>
+        <p className="mt-1 text-ui text-ink-2">
           每个 provider 的密钥：
           {credentialRows.length === 0
             ? '未报'
@@ -567,9 +726,9 @@ function AgenticGroup({
               .map(([name, row]) => `${name} ${row.hasApiKey ? '已配置' : '不需要或未配置'}`)
               .join(' · ')}
         </p>
-        <p className="mt-1 text-[12px] text-ink-2">最多检索轮数：{value.maxRounds}（服务端写死，不可改）</p>
+        <p className="mt-1 text-ui text-ink-2">最多检索轮数：{value.maxRounds}（服务端写死，不可改）</p>
       </fieldset>
-      {saving ? <p role="status" className="text-[12px] text-ink-3">正在保存…</p> : null}
+      {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>
   );
 }
@@ -612,8 +771,8 @@ function ProjectGroup({
     setDescription(state.value.description);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
-  if (state.kind === 'loading') return <p role="status" className="text-[12px] text-ink-3">读取项目中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-[12px] text-red">项目读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取项目中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">项目读不到：{state.message}</p>;
   const value = state.value;
   const save = () => {
     setSaving(true);
@@ -639,7 +798,7 @@ function ProjectGroup({
           onChange={(event) => setDescription(event.target.value)}
         />
       </Row>
-      <div className="flex gap-2 text-[12px]">
+      <div className="flex gap-2 text-ui">
         <span className="w-28 shrink-0 text-ink-3">项目 id</span>
         <span>{value.id}{value.isImplicit ? '（还没命名）' : ''}</span>
       </div>
@@ -668,7 +827,7 @@ function AppearanceGroup() {
       notice={null}
     >
       <div className="flex items-center gap-2" data-testid="theme-row">
-        <span className="w-28 shrink-0 text-[12px] text-ink-2">主题</span>
+        <span className="w-28 shrink-0 text-ui text-ink-2">主题</span>
         <SegmentedControl
           ariaLabel="主题"
           options={['浅色', '深色', '跟随系统']}
@@ -692,7 +851,7 @@ function AppearanceGroup() {
         />
       </Row>
       <div className="flex items-center gap-2" data-testid="dock-side-row">
-        <span className="w-28 shrink-0 text-[12px] text-ink-2">左右互换</span>
+        <span className="w-28 shrink-0 text-ui text-ink-2">左右互换</span>
         <SegmentedControl
           ariaLabel="文稿栏停靠方向"
           options={['left', 'right'] as const}
@@ -700,7 +859,7 @@ function AppearanceGroup() {
           labels={{ left: '写作区在左', right: '写作区在右' }}
           onChange={(side) => setDockSide(side)}
         />
-        <span className="text-[11px] text-ink-3">对应 `state/layout.ts` 的 dockSide：写作区在左还是在右，跟项目存本地。</span>
+        <span className="text-meta text-ink-3">对应 `state/layout.ts` 的 dockSide：写作区在左还是在右，跟项目存本地。</span>
       </div>
     </GroupFrame>
   );
@@ -750,11 +909,11 @@ export function SettingsPage({
       tabIndex={-1}
       ref={ref}
       data-layout={wideLayout ? 'wide-three-group' : 'group-navigation'}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-canvas p-3 text-[13px]"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-window bg-surface p-3 text-ui shadow-card"
     >
       <header className="flex shrink-0 items-center gap-2">
-        <h1 className="text-[15px] font-semibold">设置</h1>
-        <span className="text-[12px] text-ink-3">
+        <h1 className="text-display font-semibold">设置</h1>
+        <span className="text-ui text-ink-3">
           {projectName} · 存在项目库里，跟随这个项目 · 全部改动即时生效
         </span>
         <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
@@ -764,7 +923,7 @@ export function SettingsPage({
       {wideLayout ? (
         <div className="grid min-h-0 flex-1 grid-cols-3 gap-3" data-testid="settings-wide-groups">
           <section aria-label="模型与连接" className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
-            <h2 className="shrink-0 text-[13px] font-semibold">模型与连接</h2>
+            <h2 className="shrink-0 text-ui font-semibold">模型与连接</h2>
             <div className="flex min-h-0 min-w-0 flex-1 gap-3">
               <nav aria-label="模型与连接设置分组" className="w-32 shrink-0 space-y-1 overflow-y-auto">
                 {WIDE_MODEL_GROUPS.map((row) => (
@@ -775,13 +934,16 @@ export function SettingsPage({
                     aria-pressed={activeWideGroup === row.id}
                     onClick={() => setGroup(row.id)}
                     className={
-                      activeWideGroup === row.id
-                        ? 'block w-full rounded-control bg-hover-2 px-2 py-1.5 text-left text-ink'
-                        : 'block w-full rounded-control px-2 py-1.5 text-left text-ink-2 hover:bg-hover hover:text-ink'
+                      // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
+                      // 边框常驻 2px，选中时不会横向跳动。
+                      'block w-full rounded-control border-l-2 px-2 py-1.5 text-left ' +
+                      (activeWideGroup === row.id
+                        ? 'border-accent bg-surface font-medium text-ink'
+                        : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')
                     }
                   >
                     <span className="block">{row.label}</span>
-                    <span className="block text-[11px] text-ink-3">{row.hint}</span>
+                    <span className="block text-meta text-ink-3">{row.hint}</span>
                   </button>
                 ))}
               </nav>
@@ -822,7 +984,7 @@ export function SettingsPage({
                 }
               >
                 <span className="block">{row.label}</span>
-                <span className="block text-[11px] text-ink-3">{row.hint}</span>
+                <span className="block text-meta text-ink-3">{row.hint}</span>
               </button>
             ))}
           </nav>

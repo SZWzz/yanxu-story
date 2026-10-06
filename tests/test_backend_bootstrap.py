@@ -489,3 +489,40 @@ def test_bootstrap_probe_payloads_have_no_secrets(main_module, static_root):
     payload = _client(main_module).get("/health").json()
 
     assert "password" not in json.dumps(payload).lower()
+
+
+def test_material_routes_are_registered_once(tmp_path):
+    """AM14：作者资料路由完整、挂在唯一的 app 上，且静态路径没有被参数路由抢走。
+
+    路由表是**装配时**铺开的（import 时还没有），所以用 TestClient 跑一次真实请求面：
+    直接读 `/openapi.json`，那里就是服务端真正对外声明的东西。
+    """
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend import main
+
+    assert isinstance(main.app, FastAPI)
+    assert not [name for name in dir(main) if name in {"app2", "second_app"}]
+
+    main.config["storage"]["notes_dir"] = str(tmp_path)
+    main.config["storage"]["plugins_dir"] = str(tmp_path / "plugins")
+    with TestClient(main.app) as client:
+        spec = client.get("/openapi.json")
+        assert spec.status_code == 200, spec.text
+        paths = set(spec.json()["paths"])
+
+    for expected in (
+        "/api/story/materials/types",
+        "/api/story/materials/fields",
+        "/api/story/materials/",
+        "/api/story/materials/highlights",
+        "/api/story/materials/{entity_id}/preferences",
+        "/api/story/materials/{entity_id}/values",
+        "/api/story/materials/{entity_id}/fields",
+    ):
+        assert expected in paths, f"缺少作者资料路由：{expected}"
+
+    # 静态路径只声明一次（没有被参数路由重复吞掉）。
+    assert sum(1 for path in paths if path == "/api/story/materials/types") == 1

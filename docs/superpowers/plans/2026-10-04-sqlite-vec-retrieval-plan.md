@@ -248,13 +248,13 @@ settings 仅显示“已启用本地加速 / 基础模式”“索引待刷新 /
 
 **Interfaces:** 提供当前 public RAG/connection/job/backup 行为、canonical helper owner、native/fallback 环境与失败名集合。后续任务不能沿用研究解释器或 B00 当时数据。
 
-- [ ] 采集 `git rev-parse HEAD`、`git status --short`、B14 退出状态；逐文件记录既有修改。确认当前 schema/canonical helper/context/job owners，不将新计划符号当现有代码。
-- [ ] 执行 `.venv/bin/python -c 'import sys,sqlite3; print(sys.version); print(sqlite3.sqlite_version); print(hasattr(sqlite3.Connection,"enable_load_extension"))'`；缺失时记录精确错误和实际替代 Python 3.12，不调整全局解释器。
-- [ ] 运行基线：`.venv/bin/python -m pytest -q tests/test_story_rag_invalidation.py tests/test_ai_jobs_rag.py tests/test_story_context_connection_scope.py tests/test_job_late_result.py`，保存失败名及原因，不以旧绿色数字替代。
-- [ ] 运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py`；记录真实 vault guard 结论与失败名。
-- [ ] 采集现有检索设置基线：`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx`；记录全部结果与是否为环境错误。
-- [ ] 为测量仪器先写输出 shape、实际 public 函数调用、无 live vault、固定 seed/fixture、非零退出与源码 digest 测试，运行 `.venv/bin/python -m pytest -q tests/test_sqlite_vec_retrieval_gate.py`；行为 RED 后实现 baseline 模式。固定 §SV09 的片段/维度/文档布局和采样规则，在未改产品前运行 `.venv/bin/python scripts/sqlite_vec_retrieval_gate.py --mode baseline --out /tmp/storyide-sqlite-vec-gate/baseline.json`，保留净化后的 `product-baseline.json`。baseline 模式不要求 native；正式 gate 模式仍须强制核实 native。仪器仅在临时 fixture 用受控 embedding stub，不给产品增加 profile 分支。
-- [ ] 在隔离依赖环境重跑已有内核仪器，native 0.1.9 加载能力与 fallback 分开登记；写基线/DEV。后续生产性能 gate 以 SV09 为准。
+- [x] 采集 `git rev-parse HEAD`、`git status --short`、B14 退出状态；逐文件记录既有修改。确认当前 schema/canonical helper/context/job owners，不将新计划符号当现有代码。
+- [x] 执行 `.venv/bin/python -c 'import sys,sqlite3; print(sys.version); print(sqlite3.sqlite_version); print(hasattr(sqlite3.Connection,"enable_load_extension"))'`；缺失时记录精确错误和实际替代 Python 3.12，不调整全局解释器。
+- [x] 运行基线：`.venv/bin/python -m pytest -q tests/test_story_rag_invalidation.py tests/test_ai_jobs_rag.py tests/test_story_context_connection_scope.py tests/test_job_late_result.py`，保存失败名及原因，不以旧绿色数字替代。
+- [x] 运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py`；记录真实 vault guard 结论与失败名。
+- [x] 采集现有检索设置基线：`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx`；记录全部结果与是否为环境错误。
+- [x] 为测量仪器先写输出 shape、实际 public 函数调用、无 live vault、固定 seed/fixture、非零退出与源码 digest 测试，运行 `.venv/bin/python -m pytest -q tests/test_sqlite_vec_retrieval_gate.py`；行为 RED 后实现 baseline 模式。固定 §SV09 的片段/维度/文档布局和采样规则，在未改产品前运行 `.venv/bin/python scripts/sqlite_vec_retrieval_gate.py --mode baseline --out /tmp/storyide-sqlite-vec-gate/baseline.json`，保留净化后的 `product-baseline.json`。baseline 模式不要求 native；正式 gate 模式仍须强制核实 native。仪器仅在临时 fixture 用受控 embedding stub，不给产品增加 profile 分支。
+- [x] 在隔离依赖环境重跑已有内核仪器，native 0.1.9 加载能力与 fallback 分开登记；写基线/DEV。后续生产性能 gate 以 SV09 为准。
 
 **Exit:** B14 已交接；生产环境、新失败集合和改造前实际路径性能基线可核实；不把安装/import 失败当后续行为 RED。
 
@@ -264,7 +264,7 @@ settings 仅显示“已启用本地加速 / 基础模式”“索引待刷新 /
 
 **Interfaces:** 定义 §3.2 全部 dataclass、codec/config_id/vector_space_id；输入来自既有 settings owner，禁止保管 key。config helper 调用 SV00 确认的 canonical owner。
 
-- [ ] 先写纯行为测试：正确 float32 往返、维度错误、bool/NaN/Inf/溢出/零向量拒绝；相同 endpoint 规范化身份相同，同 provider 的 model/维度/预处理/切片变化身份不同；key/timeout 不改变向量空间。
+- [x] 先写纯行为测试：正确 float32 往返、维度错误、bool/NaN/Inf/溢出/零向量拒绝；相同 endpoint 规范化身份相同，同 provider 的 model/维度/预处理/切片变化身份不同；key/timeout 不改变向量空间。
 
 ```python
 def test_float32_round_trip_and_wrong_dimension():
@@ -279,10 +279,10 @@ def test_invalid_vector_is_not_encoded_as_success(vector):
         encode_vector(vector, 2)
 ```
 
-- [ ] 运行 `.venv/bin/python -m pytest -q tests/test_story_rag_vector_contracts.py`；完成最小可收集接口后记录行为 RED。
-- [ ] 实现校验与 `<f` 编码：先验证 numeric/finite，再 pack，再验证 float32 有限且非零；decode 必须恰好 `4*dimensions` bytes。维度须为正整数且拒绝 bool。
-- [ ] 实现两个 fingerprint 层级，不用 endpoint/model 以外的任意标签猜维度；测试首次未知维度转 actual_dimensions=768 不会落到 384。保留 `cjk_tokens` 的唯一算法 owner，以 callback 注入后续服务。
-- [ ] GREEN 后重跑 `tests/test_ai_jobs_rag.py` 的现有 embedding/零重合用例，更新 DEV 与本任务勾选；提交仅按执行时既有授权逐范围处理。
+- [x] 运行 `.venv/bin/python -m pytest -q tests/test_story_rag_vector_contracts.py`；完成最小可收集接口后记录行为 RED。
+- [x] 实现校验与 `<f` 编码：先验证 numeric/finite，再 pack，再验证 float32 有限且非零；decode 必须恰好 `4*dimensions` bytes。维度须为正整数且拒绝 bool。
+- [x] 实现两个 fingerprint 层级，不用 endpoint/model 以外的任意标签猜维度；测试首次未知维度转 actual_dimensions=768 不会落到 384。保留 `cjk_tokens` 的唯一算法 owner，以 callback 注入后续服务。
+- [x] GREEN 后重跑 `tests/test_ai_jobs_rag.py` 的现有 embedding/零重合用例，更新 DEV 与本任务勾选；提交仅按执行时既有授权逐范围处理。
 
 **Exit:** 无效向量不可进入仓储；同 provider 换模型可区分；编码不依赖 native/numpy；无 key 落库。
 
@@ -292,13 +292,13 @@ def test_invalid_vector_is_not_encoded_as_success(vector):
 
 **Interfaces:** 实现 §3.3 四表和 RagIndexRepository；读状态不创建表；迁移初始化/事务使用现有 store，不另建 author DB 或连接池。
 
-- [ ] 先用当前 `ensure_rag_index` 创建 legacy fixture，测试新 reader 不将其 provider-only rows 标 ready；测试 mixed projects 只升级/清理指定项目；保留原 Markdown、chapter/blueprint/commit 行哈希。
-- [ ] 写中断测试：迁移 DDL/重建 stage 中途异常时旧表和当前 author data 保留；未发布的 generation 不可查询；新表在没有 sqlite-vec 的普通连接能 `PRAGMA table_info/SELECT/backup`。
-- [ ] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_index_repository.py tests/test_story_rag_index_migration.py`。
-- [ ] 建四张普通表与 §3.3 索引，DDL 每条明确 project scope；repository 用 codec 验证 BLOB，state/hash/generation join 前置；读查询只选择所需字段，不继续 `SELECT *` 拉整个向量表。
-- [ ] 实现 `replace_document` 的 revision CAS、source/hash 和 vectors/tokens 同事务替换；`publish_generation` 校验 project/root/config/revision 与 stage 完整性，再切 active pointer。无外层事务时自身事务，有外层事务时必须复用。
-- [ ] 通过模型回调重建 legacy，不凭 JSON 转 BLOB 宣称模型身份已知；成功发布后清理当前项目 legacy 行，失败保留；无定时 VACUUM、无全库 DELETE。
-- [ ] GREEN 后运行 `tests/test_story_context_connection_scope.py`，证明 helper 不偷偷 commit 外层事务、正常 lazy helper 写入仍可持久化；记录迁移 SQL 与 DEV。
+- [x] 先用当前 `ensure_rag_index` 创建 legacy fixture，测试新 reader 不将其 provider-only rows 标 ready；测试 mixed projects 只升级/清理指定项目；保留原 Markdown、chapter/blueprint/commit 行哈希。
+- [x] 写中断测试：迁移 DDL/重建 stage 中途异常时旧表和当前 author data 保留；未发布的 generation 不可查询；新表在没有 sqlite-vec 的普通连接能 `PRAGMA table_info/SELECT/backup`。
+- [x] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_index_repository.py tests/test_story_rag_index_migration.py`。
+- [x] 建四张普通表与 §3.3 索引，DDL 每条明确 project scope；repository 用 codec 验证 BLOB，state/hash/generation join 前置；读查询只选择所需字段，不继续 `SELECT *` 拉整个向量表。
+- [x] 实现 `replace_document` 的 revision CAS、source/hash 和 vectors/tokens 同事务替换；`publish_generation` 校验 project/root/config/revision 与 stage 完整性，再切 active pointer。无外层事务时自身事务，有外层事务时必须复用。
+- [x] 通过模型回调重建 legacy，不凭 JSON 转 BLOB 宣称模型身份已知；成功发布后清理当前项目 legacy 行，失败保留；无定时 VACUUM、无全库 DELETE。
+- [x] GREEN 后运行 `tests/test_story_context_connection_scope.py`，证明 helper 不偷偷 commit 外层事务、正常 lazy helper 写入仍可持久化；记录迁移 SQL 与 DEV。
 
 **Exit:** 普通库无扩展可维护；没有长期双存 JSON；未发布数据不参与检索；旧项目与作者权威数据未变。
 
@@ -308,12 +308,12 @@ def test_invalid_vector_is_not_encoded_as_success(vector):
 
 **Interfaces:** `prepare_native(connection, policy=...)` 返回 `{backend:'sqlite-vec'|'python', status:'ready'|'unavailable', reason, version}`；repository 对真实 native 使用 scalar 函数，对 Python 使用同一 codec/余弦合同。
 
-- [ ] 写测试：auto + 包缺失/禁止加载/错误 ABI 返回 python 并给出原因；python policy 从不 import/load 原生包；已加载连接不反复 load；加载异常也恢复禁止任意 extension loading。
-- [ ] real-native 测试用独立 optional extra 环境实际执行 `SELECT vec_version(),vec_distance_cosine(?,?)`；缺包时基础套件可显式 skip 这些专门用例，但 native 安装 gate 必须要求它们执行，skip 不计通过。
-- [ ] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_native.py`。
-- [ ] adapter 用受信任安装包的 `sqlite_vec.load`；每条 RAG 查询连接先检查已注册函数，再按 policy 准备。加载前启用、finally 关闭；不接受客户端 extension path，不全局替换 sqlite3，不修改 StoryStateStore 普通连接的默认行为。
-- [ ] 加 `retrieval-native = ['sqlite-vec==0.1.9']` extra。推荐安装 `.venv/bin/python -m pip install -e '.[dev,retrieval-native]'`；基础 `.[dev]` 保持可用。不增 numpy 或在运行请求中 pip install；Docker 本轮不改为强制 native 镜像。
-- [ ] GREEN：同一固定 float32 查询 native 与 Python 距离在 1e-5 内一致；零向量/损坏 BLOB 不能由 native NaN 排进结果。记录实际加载版本和回退 trace。
+- [x] 写测试：auto + 包缺失/禁止加载/错误 ABI 返回 python 并给出原因；python policy 从不 import/load 原生包；已加载连接不反复 load；加载异常也恢复禁止任意 extension loading。
+- [x] real-native 测试用独立 optional extra 环境实际执行 `SELECT vec_version(),vec_distance_cosine(?,?)`；缺包时基础套件可显式 skip 这些专门用例，但 native 安装 gate 必须要求它们执行，skip 不计通过。
+- [x] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_native.py`。
+- [x] adapter 用受信任安装包的 `sqlite_vec.load`；每条 RAG 查询连接先检查已注册函数，再按 policy 准备。加载前启用、finally 关闭；不接受客户端 extension path，不全局替换 sqlite3，不修改 StoryStateStore 普通连接的默认行为。
+- [x] 加 `retrieval-native = ['sqlite-vec==0.1.9']` extra。推荐安装 `.venv/bin/python -m pip install -e '.[dev,retrieval-native]'`；基础 `.[dev]` 保持可用。不增 numpy 或在运行请求中 pip install；Docker 本轮不改为强制 native 镜像。
+- [x] GREEN：同一固定 float32 查询 native 与 Python 距离在 1e-5 内一致；零向量/损坏 BLOB 不能由 native NaN 排进结果。记录实际加载版本和回退 trace。
 
 **Exit:** 功能准备按连接而非按安装全局猜测；回退没有假 native label；普通数据读取不依赖扩展。
 
@@ -323,8 +323,8 @@ def test_invalid_vector_is_not_encoded_as_success(vector):
 
 **Interfaces:** repository 返回 DenseHit；`_dense_search` 沿用结果 path/score/chunk_index/chunk_start/snippet offsets，trace 添加 backend/space/generation 状态，hybrid 权重/rerank owner 不变。
 
-- [ ] 测试两个项目同名文件但内容不同、排除文件得分最高、超过数据库参数限额的 allowlist、本地零词元重合、远端同义但无字面重合，以及一篇文档超过 100 个高分片段不会挤掉第二篇文档。
-- [ ] 用现有 `_dense_search` 入口写 dense arm 的本地资格回归；另以 `retrieve_story_context` 验证混合检索的正当结果继续保留：
+- [x] 测试两个项目同名文件但内容不同、排除文件得分最高、超过数据库参数限额的 allowlist、本地零词元重合、远端同义但无字面重合，以及一篇文档超过 100 个高分片段不会挤掉第二篇文档。
+- [x] 用现有 `_dense_search` 入口写 dense arm 的本地资格回归；另以 `retrieve_story_context` 验证混合检索的正当结果继续保留：
 
 ```python
 from backend.story_rag import _dense_search
@@ -343,10 +343,10 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 该例锁住现有规则，不能单独充当新行为 RED。新增前置过滤/模型身份/最佳片段用例须先行为失败；native gate 还要断言 auto 的 trace backend 确为 sqlite-vec，不能把 auto 回退算作 native 验收。不得用 Provider 不可用使所有渠道都失败来制造绿色。
 
-- [ ] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_dense_parity.py tests/test_ai_jobs_rag.py -k 'rag or dense or lexical or rerank'`。
-- [ ] 实现 §3.4 前置资格 SQL/有界 Python fallback，任意文档长度精确最佳 chunk；禁止固定 100 候选后删隐藏资料。query_tokens 仅 builtin-local，token 表来自同一 callback。
-- [ ] 命中后读取当前原文并比 content_hash，不匹配则 dirty/排除，保留不可用原因；snippet 用获胜 chunk 起点，不把新正文与旧 embedding 位置混搭。
-- [ ] GREEN：native/fallback 相同非并列 top-k、近似并列容差正确、路径排除计数无名字泄露；运行 connection_scope suite 与现有 hybrid/rerank 回归，记录 DEV。
+- [x] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_dense_parity.py tests/test_ai_jobs_rag.py -k 'rag or dense or lexical or rerank'`。
+- [x] 实现 §3.4 前置资格 SQL/有界 Python fallback，任意文档长度精确最佳 chunk；禁止固定 100 候选后删隐藏资料。query_tokens 仅 builtin-local，token 表来自同一 callback。
+- [x] 命中后读取当前原文并比 content_hash，不匹配则 dirty/排除，保留不可用原因；snippet 用获胜 chunk 起点，不把新正文与旧 embedding 位置混搭。
+- [x] GREEN：native/fallback 相同非并列 top-k、近似并列容差正确、路径排除计数无名字泄露；运行 connection_scope suite 与现有 hybrid/rerank 回归，记录 DEV。
 
 **Exit:** native 不改变本地无信号规则、远端语义规则、项目范围或来源位置；新查询不拉全项目 JSON/BLOB 到 Python。
 
@@ -356,13 +356,13 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 **Interfaces:** RagIndexService 的 invalidate_paths/ensure_current，SourceStamp/文档 CAS，§3.4 inline/深度对账预算。service callbacks 来自原 embedding/spec/tokenization owner，repository 不做文件或 Provider I/O。
 
-- [ ] 测试首次建索引后第二次查询不读未改文件正文、不 SELECT 所有 vector 数据；只改一篇时 embed spy 只收到该篇变化 chunk。当前已有“只重算触碰笔记”测试须扩展到正文读取，不把仅 embedding 次数少当整个刷新增量。
-- [ ] 测试外部编辑无 API 写入、同大小/恢复 mtime、目录 rename/delete、DocumentService 保存/垃圾箱恢复、跨项目相同路径及读取失败；source/hash 变化不能继续给旧 snippet。
-- [ ] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_incremental.py tests/test_story_rag_invalidation.py`。
-- [ ] reconcile 只比较路径/stat metadata 与已存文档 stamp；只读取变化文件，空文档不请求 embedding。首次/显式full/300秒深度校验单独计时，文件异常记录 coverage，不将被拒绝路径或不存在根标为空的成功库。
-- [ ] DocumentService 在成功文件动作后标对应项目 dirty，失败不反转作者保存；外部/低层路径由同一 reconcile 兜底。provider callback 只在 author-triggered retrieval/refresh 执行，保存 spy 的网络次数必须为零。
-- [ ] changed doc 先标 dirty，stage 完成后 CAS 替换；配置变化创建新 generation，旧空间不可查询；file hash/revision 已变化则丢弃迟到批次。超 inline cap 给 refresh_required，不全库阻塞或静默截断。
-- [ ] GREEN 并运行 `tests/test_story_context_connection_scope.py`，记录 warm正文读取次数、变更文件 embed batch 数量与错误/coverage状态。
+- [x] 测试首次建索引后第二次查询不读未改文件正文、不 SELECT 所有 vector 数据；只改一篇时 embed spy 只收到该篇变化 chunk。当前已有“只重算触碰笔记”测试须扩展到正文读取，不把仅 embedding 次数少当整个刷新增量。
+- [x] 测试外部编辑无 API 写入、同大小/恢复 mtime、目录 rename/delete、DocumentService 保存/垃圾箱恢复、跨项目相同路径及读取失败；source/hash 变化不能继续给旧 snippet。
+- [x] RED：`.venv/bin/python -m pytest -q tests/test_story_rag_incremental.py tests/test_story_rag_invalidation.py`。
+- [x] reconcile 只比较路径/stat metadata 与已存文档 stamp；只读取变化文件，空文档不请求 embedding。首次/显式full/300秒深度校验单独计时，文件异常记录 coverage，不将被拒绝路径或不存在根标为空的成功库。
+- [x] DocumentService 在成功文件动作后标对应项目 dirty，失败不反转作者保存；外部/低层路径由同一 reconcile 兜底。provider callback 只在 author-triggered retrieval/refresh 执行，保存 spy 的网络次数必须为零。
+- [x] changed doc 先标 dirty，stage 完成后 CAS 替换；配置变化创建新 generation，旧空间不可查询；file hash/revision 已变化则丢弃迟到批次。超 inline cap 给 refresh_required，不全库阻塞或静默截断。
+- [x] GREEN 并运行 `tests/test_story_context_connection_scope.py`，记录 warm正文读取次数、变更文件 embed batch 数量与错误/coverage状态。
 
 **Exit:** 暖查询未读取所有正文/向量；常见外部改动立即识别；失效与保存不调用远端；更新期间没有旧 snippet/新原文拼接。
 
@@ -372,13 +372,13 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 **Interfaces:** §3.5 状态/刷新 API、`story.rag_index.refresh` job，复用现有 jobs run/get/cancel/retry；index publication + jobs.finish 共用同一 store 事务。
 
-- [ ] 写服务/HTTP测试：状态 GET 不创建表/项目、零 Provider；同 request_id replay 无重复 embedding，不同 payload 409；同项目多 refresh 请求绑定同活动 job；请求超 4 KiB 和无效 mode 明确拒绝。
-- [ ] 写 barrier 竞态：embedding期间改模型/源文/删除项目/取消/租约过期、publication 与 finish 之间失败、客户端响应丢失后核对；原 active pointer和author row不受失败污染。分别注入 provider-unavailable、timeout、invalid-output 与已发送但无法确认的请求，验证 explicit failed/outcome_unknown 和无自动 retry。
-- [ ] RED：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_story_rag_index_jobs.py tests/test_story_rag_index_api.py tests/test_job_late_result.py`。
-- [ ] 在 StoryJobWorker claim 后、创建 ModelRequest/provider.generate 前按明确 task 分发；仅委托 index job handler，不让新任务进入主模型输出协议，也不复制 jobs claim/finish/取消逻辑。同步更新 worker 的职责说明，明确派生缓存可更新、作者正文/正典仍由既有作者提交流程控制。
-- [ ] 使用每批≤16 chunk 的 stage/heartbeat，返回有界 counts/progress；外部正文不得塞 job input/events/result。完整源 manifest校验通过才允许在 §3.5 事务发布与 finish；CAS/lease失败回滚，不在错误处理里再次强行完成。
-- [ ] 接 HTTP route 预算 owner、read-only status 和 refresh enqueue；result/errors 无 key/endpoint/原文/绝对路径。remote full 操作只发送作者此次明确刷新的项目范围，单次查询 inline 只发送本次允许来源。
-- [ ] GREEN 后跑 `tests/test_ai_jobs_rag.py tests/test_agent_admission.py tests/test_story_context_connection_scope.py`，证明原 narrative jobs/共享容量与事务纪律不退化。更新 DEV；未知请求的恢复用旧 job 核对而非新 request_id。
+- [x] 写服务/HTTP测试：状态 GET 不创建表/项目、零 Provider；同 request_id replay 无重复 embedding，不同 payload 409；同项目多 refresh 请求绑定同活动 job；请求超 4 KiB 和无效 mode 明确拒绝。
+- [x] 写 barrier 竞态：embedding期间改模型/源文/删除项目/取消/租约过期、publication 与 finish 之间失败、客户端响应丢失后核对；原 active pointer和author row不受失败污染。分别注入 provider-unavailable、timeout、invalid-output 与已发送但无法确认的请求，验证 explicit failed/outcome_unknown 和无自动 retry。
+- [x] RED：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_story_rag_index_jobs.py tests/test_story_rag_index_api.py tests/test_job_late_result.py`。
+- [x] 在 StoryJobWorker claim 后、创建 ModelRequest/provider.generate 前按明确 task 分发；仅委托 index job handler，不让新任务进入主模型输出协议，也不复制 jobs claim/finish/取消逻辑。同步更新 worker 的职责说明，明确派生缓存可更新、作者正文/正典仍由既有作者提交流程控制。
+- [x] 使用每批≤16 chunk 的 stage/heartbeat，返回有界 counts/progress；外部正文不得塞 job input/events/result。完整源 manifest校验通过才允许在 §3.5 事务发布与 finish；CAS/lease失败回滚，不在错误处理里再次强行完成。
+- [x] 接 HTTP route 预算 owner、read-only status 和 refresh enqueue；result/errors 无 key/endpoint/原文/绝对路径。remote full 操作只发送作者此次明确刷新的项目范围，单次查询 inline 只发送本次允许来源。
+- [x] GREEN 后跑 `tests/test_ai_jobs_rag.py tests/test_agent_admission.py tests/test_story_context_connection_scope.py`，证明原 narrative jobs/共享容量与事务纪律不退化。更新 DEV；未知请求的恢复用旧 job 核对而非新 request_id。
 
 **Exit:** 无第二调度器/模型循环；取消和过期 lease 不可发布；任务成功与 active pointer同事务；状态读取无模型副作用。
 
@@ -388,11 +388,11 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 **Interfaces:** typed IndexStatus/refresh返回；刷新成功enqueue后调用现有 job run API，读取/取消/重试均使用原 job_id/project_id。来自 SV06 的 unknown/failed和indexphase保持分别表达。
 
-- [ ] 写 Vitest：打开检索组只 GET 状态，不 POST/调用模型；显示 acceleration/fallback/dirty/missing/refreshing；作者点击刷新才 enqueue/run；响应丢失先读原 job，unknown 不自动 retry；切项目后旧响应不能写新项目。
-- [ ] RED：`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx src/services/retrieval-index.test.ts`。
-- [ ] services 使用既有 withProject/send 边界解析字段，严格拒绝缺 project/job身份的伪成功。任务id与请求generation绑定；重试按既有 jobs 状态规则，仅可靠 failed/canceled 等可用，不将 unknown 作为失败。
-- [ ] 现有检索组显示产品状态及刷新/取消/核对；默认刷新changed，作者选择“完整重建”时用 mode full。保留当前向量/重排设置，无 SQL 参数、扩展路径或新左栏入口。JSON异常/网络失败留可核对状态，不能显示索引就绪。
-- [ ] GREEN + `npm --prefix frontend run typecheck` + `npm --prefix frontend run build`；临时 vault browser覆盖项目切换、取消、网络回执丢失、基础安装回退。测试fixture只用stub embedding，文案不声称真实语义质量。
+- [x] 写 Vitest：打开检索组只 GET 状态，不 POST/调用模型；显示 acceleration/fallback/dirty/missing/refreshing；作者点击刷新才 enqueue/run；响应丢失先读原 job，unknown 不自动 retry；切项目后旧响应不能写新项目。
+- [x] RED：`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx src/services/retrieval-index.test.ts`。
+- [x] services 使用既有 withProject/send 边界解析字段，严格拒绝缺 project/job身份的伪成功。任务id与请求generation绑定；重试按既有 jobs 状态规则，仅可靠 failed/canceled 等可用，不将 unknown 作为失败。
+- [x] 现有检索组显示产品状态及刷新/取消/核对；默认刷新changed，作者选择“完整重建”时用 mode full。保留当前向量/重排设置，无 SQL 参数、扩展路径或新左栏入口。JSON异常/网络失败留可核对状态，不能显示索引就绪。
+- [x] GREEN + `npm --prefix frontend run typecheck` + `npm --prefix frontend run build`；临时 vault browser覆盖项目切换、取消、网络回执丢失、基础安装回退。测试fixture只用stub embedding，文案不声称真实语义质量。
 
 **Exit:** 刷新是作者动作；页面读取不调用模型；任何异步绑定项目/job；unknown能核对。
 
@@ -402,13 +402,13 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 **Interfaces:** 四张普通派生表记入既有 BACKUP_EXCLUSIONS（缓存不参加正典行数对账）；是否快照携带索引不改变作者备份合同。恢复 root/config/版本检查失效；删除清理所有 generation/tokens/stage及任务关联。
 
-- [ ] 写临时库跨项目备份字节与行检查，索引正文也是项目数据，不能以派生为由带出其他项目；新四表均经既有 `_scope_snapshot` 普通 connection 范围清理。含不同根/缺表/legacy/坏BLOB的恢复不得标ready。
-- [ ] 写删除竞态：项目已删除后延迟job拒绝发布、不重建project/heads；另项目同名notes、索引与安装级settings/key不受影响；backup/import无native正常读取。
-- [ ] RED：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py tests/test_story_rag_installation.py`。
-- [ ] 项目删除/恢复委托索引owner，不另写一套清理SQL到 facade；新表均有project_id，核实既有表发现/删除顺序。root/manifest不可核实的索引先missing/dirty，再经作者操作重建；不要求模型才能恢复作者书稿。
-- [ ] 基础 wheel安装 + 强制python：打开/备份/恢复/手工蓝图与queryfallback；native extra wheel安装：真实native距离计算及缺包/禁止加载时回退。Linux x86_64、Windows x86_64、macOS ARM64是首批实跑目标；macOS x86_64/Linux ARM64仅有wheel不等于已验收，环境缺失明确记名。
-- [ ] CI 基础job不新增必装native，另加有extra的矩阵；真实native测试未执行/skip必须使native gate失败。测平台版本与extensionloading，不靠mock标签证明加载。`docker compose config --quiet`，Docker本轮不强制改安装策略。
-- [ ] GREEN + bootstrap gate `tests/test_backend_bootstrap.py` + release paths；记录已通过/环境阻塞平台与安装命令，不运行真实 Provider。
+- [x] 写临时库跨项目备份字节与行检查，索引正文也是项目数据，不能以派生为由带出其他项目；新四表均经既有 `_scope_snapshot` 普通 connection 范围清理。含不同根/缺表/legacy/坏BLOB的恢复不得标ready。
+- [x] 写删除竞态：项目已删除后延迟job拒绝发布、不重建project/heads；另项目同名notes、索引与安装级settings/key不受影响；backup/import无native正常读取。
+- [x] RED：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py tests/test_story_rag_installation.py`。
+- [x] 项目删除/恢复委托索引owner，不另写一套清理SQL到 facade；新表均有project_id，核实既有表发现/删除顺序。root/manifest不可核实的索引先missing/dirty，再经作者操作重建；不要求模型才能恢复作者书稿。
+- [x] 基础 wheel安装 + 强制python：打开/备份/恢复/手工蓝图与queryfallback；native extra wheel安装：真实native距离计算及缺包/禁止加载时回退。Linux x86_64、Windows x86_64、macOS ARM64是首批实跑目标；macOS x86_64/Linux ARM64仅有wheel不等于已验收，环境缺失明确记名。
+- [x] CI 基础job不新增必装native，另加有extra的矩阵；真实native测试未执行/skip必须使native gate失败。测平台版本与extensionloading，不靠mock标签证明加载。`docker compose config --quiet`，Docker本轮不强制改安装策略。
+- [x] GREEN + bootstrap gate `tests/test_backend_bootstrap.py` + release paths；记录已通过/环境阻塞平台与安装命令，不运行真实 Provider。
 
 **Exit:** 无native可恢复/创作；索引也严格项目隔离；删除不会被迟到任务复活；native平台证明与基础fallback证明分开。
 
@@ -418,14 +418,16 @@ def test_dense_keeps_local_zero_overlap_rule(tmp_path, monkeypatch, policy):
 
 **Interfaces:** 临时合成vault在native/fallback两种policy跑真正 ensure/retrieve/context 路径；记录源/脚本digest、维度/片段数/notes数、冷暖/网络条件与各阶段成本。报告净化，不存绝对路径/key/作者正文。
 
-- [ ] 扩展 SV00 仪器，用项目3.12执行；沿用 baseline fixture 1k/5k/20k × 384/768 和相同片段/文档布局，补中文本地资格、远端接口stub、排除最高分、长章、多项目与源修改。扩展 `tests/test_sqlite_vec_retrieval_gate.py`，验证篡改backend标签不能通过nativegate。基线的 seed/采样/硬件条件不可核实时，记录同条件比较未完成，不能事后用新实现冒充旧基线。
-- [ ] RED 后实现gate，warm每场景至少30次、至少3次预热；cold首次建索引/深度对账单列，不把embedding delay=0称远端实测。分别计 metadata、正文读取、embedding、dense、snippet、hybrid/rerank/context总耗时及状态/trace。
+- [x] 扩展 SV00 仪器，用项目3.12执行；沿用 baseline fixture 1k/5k/20k × 384/768 和相同片段/文档布局，补中文本地资格、远端接口stub、排除最高分、长章、多项目与源修改。扩展 `tests/test_sqlite_vec_retrieval_gate.py`，验证篡改backend标签不能通过nativegate。基线的 seed/采样/硬件条件不可核实时，记录同条件比较未完成，不能事后用新实现冒充旧基线。
+- [x] RED 后实现gate，warm每场景至少30次、至少3次预热；cold首次建索引/深度对账单列，不把embedding delay=0称远端实测。分别计 metadata、正文读取、embedding、dense、snippet、hybrid/rerank/context总耗时及状态/trace。
 - [ ] **拟定新验收预算**：native dense warm p95，5k×384≤50 ms、20k×768≤150 ms；同机同fixture当前基线与native相较，5k以上dense中位数至少快5倍。暖查询无未改全文读取、无完整vectorfetch，单文件更新只embed其变化片段，普通保存embedding次数为0。这些是计划目标，不是现有通过结论；受硬件影响时先核实原因、记录预算未通过，不能靠修改fixture/删结果换绿。
-- [ ] 采集普通表整个索引（含text/doc/tokens）空间，不能继续只报向量列76%缩小；采集全库备份/恢复及单文件写入成本。若tokens/维护成本抵消收益，保留数据并回到相关owner修正，不自动升级vec0/换数据库。
+- [x] 采集普通表整个索引（含text/doc/tokens）空间，不能继续只报向量列76%缩小；采集全库备份/恢复及单文件写入成本。若tokens/维护成本抵消收益，保留数据并回到相关owner修正，不自动升级vec0/换数据库。
 - [ ] 运行 `.venv/bin/python scripts/sqlite_vec_retrieval_gate.py --mode gate --baseline docs/implementation/sqlite-vec-evaluation/product-baseline.json --out /tmp/storyide-sqlite-vec-gate/raw.json`（仪器创建父目录，原始报告留临时目录）；形成无机器路径/令牌的 `docs/implementation/sqlite-vec-evaluation/production-gate.json`，不向受既有 sweep 管理的 `fixtures/` 加额外样本。无native/预算失败/identity泄露退出非0；性能报告缺数据不判pass。
-- [ ] 全量后端 `.venv/bin/python -m pytest -q`，含启动/TestClient的组合独立vaultguard；前端 `npm --prefix frontend test`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser`。失败按SV00/B14最新名称与原因比较，不沿用旧99/19、不要skip缺陷换绿。
-- [ ] `.venv/bin/python scripts/docs_anchor_check.py`、`git diff --check`、基础/native安装矩阵与docker config逐项核对；无法运行记录精确错误，不写验收通过。无Tauri/Rust gate，无真实Provider canary。
-- [ ] handoff列SV00–SV09实际结果、RED/GREEN命令、Schema/HTTP/回退合同、各平台、性能报告、失败集合、未验证语义质量、legacy清理与WIP/提交状态。全部本范围退出条件满足才勾完整完成。
+- [x] 全量后端 `.venv/bin/python -m pytest -q`，含启动/TestClient的组合独立vaultguard；前端 `npm --prefix frontend test`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser`。失败按SV00/B14最新名称与原因比较，不沿用旧99/19、不要skip缺陷换绿。
+- [x] `.venv/bin/python scripts/docs_anchor_check.py`、`git diff --check`、基础/native安装矩阵与docker config逐项核对；无法运行记录精确错误，不写验收通过。无Tauri/Rust gate，无真实Provider canary。
+- [x] handoff列SV00–SV09实际结果、RED/GREEN命令、Schema/HTTP/回退合同、各平台、性能报告、失败集合、未验证语义质量、legacy清理与WIP/提交状态。全部本范围退出条件满足才勾完整完成。
+
+> SV09及性能跟进实测（2026-10-05）：原门绝对预算**仍未通过**，5k×384 p95 **70.3ms** /≤50、20k×768 **234.8ms** /≤150；exit1、`gate-failed`、violations=2。相对SV00中位数目标与暖读/重嵌、正确性5/5保持。扫描复用与一次计分已实施，契约未改；无收益SQL/index实验不采用。预算失败时对应两项保持未勾选，不改fixture/样本/资格换绿。完整证据见[验收](../../implementation/sqlite-vec-acceptance.md)、[交接](../../implementation/sqlite-vec-handoff.md)、[性能跟进](../../implementation/sqlite-vec-perf-gap.md)。
 
 **Exit:** 真实产品路径满足新目标、确定性范围/来源/取消安全成立，基础与native分发证据完整；语义模型质量仍明确未宣称。
 

@@ -5,6 +5,7 @@ import {
   createSession,
   fetchSessionPage,
   fetchTimeline,
+  resolveInteraction,
   patchSession,
   retryTurn,
   sendMessage,
@@ -519,6 +520,30 @@ describe('session mutations', () => {
       '/api/agent/sessions/s1/turns/t1/cancel?project_id=alpha',
       '/api/agent/sessions/s1/turns/t1/retry?project_id=alpha',
     ]);
+  });
+
+  it('sends an exact interaction identity and the right decision shape', async () => {
+    respond(200, { id: 't1', status: 'queued' });
+    await resolveInteraction('alpha', {
+      sessionId: 's1', turnId: 't1', answer: '补全设定',
+      interactionId: 'int_q1', toolCallId: 'call_q1', version: 2,
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions/s1/turns/t1/interaction?project_id=alpha',
+      body: {
+        answer: '补全设定', interaction_id: 'int_q1', tool_call_id: 'call_q1', version: 2,
+      },
+    });
+
+    respond(200, { id: 't1', status: 'queued' });
+    await resolveInteraction('alpha', {
+      sessionId: 's1', turnId: 't1', decision: 'approve',
+      interactionId: 'int_a1', toolCallId: 'call_a1', version: 4,
+    });
+    expect(calls[1].body).toEqual({
+      approved: true, decision: 'approve', interaction_id: 'int_a1', tool_call_id: 'call_a1', version: 4,
+    });
   });
 
   it('reads a timeline with the cursor the reconnect needs', async () => {

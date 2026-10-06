@@ -481,7 +481,7 @@ describe('composer project context mentions', () => {
     expect(vi.mocked(fetchAgentContextSuggestions).mock.calls).toEqual([
       ['alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) })],
     ]);
-    fireEvent.click(await screen.findByRole('option', { name: /示例人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /^示例人物\s+角色$/ }));
     expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
     expect(vi.mocked(fetchAgentContextSuggestions)).toHaveBeenCalledWith(
       'alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) }),
@@ -504,6 +504,77 @@ describe('composer project context mentions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '移除上下文 角色：示例人物' }));
     expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull();
+  });
+
+  it('sets a character POV from the slash palette and carries it through preview, skills, and submission', async () => {
+    const { fetchAgentContextSuggestions, fetchAgentSkills, previewAgentContext, sendMessage } =
+      await import('../../services/agent');
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
+      kind: 'ok',
+      items: [{ sourceId: 'entity:ent_character', kind: 'character', label: '示例人物', detail: '角色', selectable: true }],
+      hasMore: false,
+    });
+    vi.mocked(fetchAgentSkills).mockResolvedValue({ kind: 'ok', items: [], hasMore: false });
+    vi.mocked(sendMessage).mockResolvedValue({ kind: 'accepted', turn: { id: 'turn_pov' } } as never);
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '继续写 /视角');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('option', { name: /视角.*示例人物/ }));
+    expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
+
+    const skillsInput = composerInput();
+    fireEvent.change(skillsInput, { target: { value: '继续写 /' } });
+    skillsInput.setSelectionRange(skillsInput.value.length, skillsInput.value.length);
+    fireEvent.select(skillsInput);
+    await waitFor(() => expect(vi.mocked(fetchAgentSkills)).toHaveBeenCalledWith(
+      'alpha', 's1', expect.objectContaining({ viewer_entity_id: 'ent_character' }), '',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ));
+
+    fireEvent.change(composerInput(), { target: { value: '继续写这一章' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(vi.mocked(previewAgentContext)).toHaveBeenCalled());
+    expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
+      viewer_entity_id: 'ent_character',
+    });
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalled());
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
+      viewer_entity_id: 'ent_character',
+      source_ids: ['entity:ent_character'],
+    });
+  });
+
+  it('keeps a plain @ character as a reference and offers a separate explicit POV action', async () => {
+    const { fetchAgentContextSuggestions } = await import('../../services/agent');
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
+      kind: 'ok',
+      items: [{ sourceId: 'entity:ent_character', kind: 'character', label: '示例人物', detail: '角色', selectable: true }],
+      hasMore: false,
+    });
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '读取 @沈');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('option', { name: /^示例人物/ }));
+    expect(screen.getByTestId('pov-status').textContent).toContain('沿用章节');
+
+    const input = composerInput();
+    fireEvent.change(input, { target: { value: '读取 @沈' } });
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.select(input);
+    fireEvent.click(await screen.findByRole('option', { name: /设为本次视角.*示例人物/ }));
+    expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
   });
 });
 

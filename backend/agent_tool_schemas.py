@@ -612,3 +612,23 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     )
     expected_adopted_revision_id: str | None = Field(default=None, max_length=200)
     expected_book_revision_id: str | None = Field(default=None, max_length=200)
+
+
+class StageMaterialChangeArgs(StrictToolArgs):
+    """资料候选的模型侧输入：只有目标、来源版本、候选内容与理由。
+
+    项目、Provider、模型由服务端决定，模型提交不了；扩展值也不在这张表里 ——
+    候选只写正典的 name/summary 与新属性**建议**，采用与否由作者定。
+    """
+
+    entity_id: str = Field(max_length=200, description="Target material entity id")
+    source_revision: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Revision the model saw; the server binds the stored revision and refuses a stale one",
+    )
+    changes: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Bounded change: name, summary, new_attribute_suggestions",
+    )
+    reason: str = Field(default="", max_length=500, description="Why the candidate is proposed")

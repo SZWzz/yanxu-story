@@ -5,7 +5,7 @@ import { cn } from '../../lib/utils';
 /** Ported from beautiful-ui `components/atoms/StatusPill.tsx` @ ff0f74d. */
 
 const statusPillVariants = cva(
-  'inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium leading-none',
+  'inline-flex h-6 items-center gap-2 rounded-full px-2.5 text-ui font-medium leading-none',
   {
     variants: {
       tone: {

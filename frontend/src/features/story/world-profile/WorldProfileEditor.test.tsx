@@ -40,6 +40,7 @@ describe('WorldProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<WorldProfileEditor projectId="alpha" entity={WORLD} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '时代背景' })).toHaveProperty('value', '灵气衰退时期');
     expect(screen.getByRole('textbox', { name: '地理格局' })).toHaveProperty('value', '九州');
     expect(screen.queryByRole('textbox', { name: '规则效果' })).toBeNull();
@@ -66,6 +67,7 @@ describe('WorldProfileEditor', () => {
       } });
     render(<WorldProfileEditor projectId="alpha" entity={WORLD} onEntityReloaded={vi.fn()} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     const geography = await screen.findByRole('textbox', { name: '地理格局' });
     fireEvent.change(geography, { target: { value: '九州与海外群岛' } });
     fireEvent.click(screen.getByRole('button', { name: '保存世界资料' }));

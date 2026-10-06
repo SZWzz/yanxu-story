@@ -17,6 +17,8 @@ def test_context_routes_live_in_a_main_independent_router():
         ("/story/agentic-rag-settings/models", ["POST"]),
         ("/story/embedding-settings", ["GET"]),
         ("/story/embedding-settings", ["PUT"]),
+        ("/story/rag/index/status", ["GET"]),
+        ("/story/rag/index/refresh", ["POST"]),
         ("/story/reranker-settings", ["GET"]),
         ("/story/reranker-settings", ["PUT"]),
     ]

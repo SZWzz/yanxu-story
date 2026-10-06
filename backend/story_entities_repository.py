@@ -207,6 +207,18 @@ def update_entity(store: Any, entity_id: str, *, expected_revision_id: str | Non
                 values["metadata_json"] = json.dumps(dict(value or {}), ensure_ascii=False)
             elif field == "source_stamp":
                 values["source_stamp"] = value
+        if "kind" in values and values["kind"] != current["kind"]:
+            # AM10：有作者类型绑定的条目，它的 kind 由类型（base_kind）拥有 —— 直接改 kind
+            # 就是绕过类型目录换能力（也就是绕过“类型建好之后 base_kind 不可改”）。
+            with store._connect() as connection:
+                bound = connection.execute(
+                    "SELECT 1 FROM story_material_bindings WHERE project_id = ? AND entity_id = ?",
+                    (store.project_id, current["id"]),
+                ).fetchone()
+            if bound is not None:
+                raise StoryStateError(
+                    "material entry kind is owned by its material type; change the type instead"
+                )
         if not values:
             raise StoryRevisionError("empty_patch", "PATCH must contain at least one supported change")
         values["revision_id"] = store._new_id("rev")
@@ -272,6 +284,17 @@ def delete_entity(
     )
     with store.transaction(immediate=True) as connection:
         story_world_rule_ownership.assert_entity_delete_allowed(connection, store, current)
+        # AM17：被别人当关联目标的资料不能静默删掉 —— 先把受影响的属性列出来，
+        # 作者显式解除（把那些值清空）之后再删。
+        from .story_material_field_repository import references_to
+
+        inbound = references_to(connection, store, entity_id)
+        if inbound:
+            labels = "、".join(sorted({str(row["field_label"]) for row in inbound}))
+            raise StoryStateError(
+                f"reference_in_use: {len(inbound)} extension attribute(s) still point at this "
+                f"entry ({labels}); clear them before deleting"
+            )
         story_entity_reference_repository.delete_record_references(
             connection, store, "entity", entity_id
         )

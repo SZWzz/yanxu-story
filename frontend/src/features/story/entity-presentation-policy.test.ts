@@ -16,6 +16,13 @@ describe('entity presentation policy', () => {
     expect(getEntityPresentationPolicy('item').canonicalKind).toBe('object');
   });
 
+  it('八类预设资料各自有可挂载的档案编辑器（AM01 阅读态的前提）', () => {
+    for (const kind of ['character', 'world', 'organization', 'faction', 'place', 'object', 'term', 'world_rule']) {
+      expect(getEntityPresentationPolicy(kind).profileEditor).toBe(kind);
+      expect(getEntityPresentationPolicy(kind).readOnlyCompatibility).toBe(false);
+    }
+  });
+
   it('keeps character and world-rule sections as they currently work', () => {
     expect(getEntityPresentationPolicy('character').sections).toEqual({
       relationshipSummary: true, evidence: true, timeline: true, scope: true,
@@ -69,5 +76,33 @@ describe('entity presentation policy', () => {
       expect(getEntityPresentationPolicy(kind).legacyManager).toBeNull();
     }
     expect(getEntityPresentationPolicy('not-a-kind')).toMatchObject({ kind: 'unknown', legacyManager: null });
+  });
+});
+
+
+describe('普通资料（generic）的档位', () => {
+  it('不落进未知只读档：留简介、扩展属性、允许关联与来源，不挂认知/时间线/事实', () => {
+    const policy = getEntityPresentationPolicy('generic');
+
+    expect(policy.readOnlyCompatibility).toBe(false);
+    expect(policy.profileEditor).toBe('none');
+    expect(policy.legacyManager).toBeNull();
+    expect(policy.sections).toEqual({
+      relationshipSummary: false,
+      evidence: true,
+      timeline: false,
+      scope: false,
+      relationships: true,
+      cognitions: false,
+      facts: false,
+      worldRuleOwnershipSummary: false,
+    });
+  });
+
+  it('真未知的 kind 仍旧是只读未知档（没有跟着一起放开）', () => {
+    const policy = getEntityPresentationPolicy('mystery-kind');
+
+    expect(policy.readOnlyCompatibility).toBe(true);
+    expect(policy.profileEditor).toBe('none');
   });
 });

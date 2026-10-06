@@ -448,7 +448,7 @@ export function DraftCandidateReview({
   return (
     <section className="mt-3 rounded-control border border-line bg-surface p-3" aria-label="修稿候选审阅">
       <header className="flex flex-wrap items-center gap-2">
-        <h4 className="text-[14px] font-semibold text-ink">
+        <h4 className="text-ui font-semibold text-ink">
           {resolved ? '修稿候选（已处理）' : '修稿候选（尚未应用）'}
         </h4>
         <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void reload(); }} disabled={load.state === 'loading'}>
@@ -457,26 +457,26 @@ export function DraftCandidateReview({
         {onClose ? <Button size="sm" variant="quiet" onClick={onClose}>收起</Button> : null}
       </header>
 
-      {load.state === 'loading' ? <p className="mt-2 text-[12px] text-ink-3" role="status">读取候选和章节正文…</p> : null}
-      {load.state === 'failed' ? <p className="mt-2 text-[12px] text-red" role="alert">{load.message}</p> : null}
+      {load.state === 'loading' ? <p className="mt-2 text-ui text-ink-3" role="status">读取候选和章节正文…</p> : null}
+      {load.state === 'failed' ? <p className="mt-2 text-ui text-red" role="alert">{load.message}</p> : null}
 
       {ready ? (
         <>
           {resolved ? (
-            <p className="mt-2 text-[13px] text-ink-3" role="status">候选已处理，当前为只读。</p>
+            <p className="mt-2 text-ui text-ink-3" role="status">候选已处理，当前为只读。</p>
           ) : null}
           {stale ? (
-            <p className="mt-2 rounded-control bg-inset p-2 text-[13px] text-orange" role="alert">
+            <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="alert">
               章节版本已变化或来源无法核验；候选仅可查看，不能保存或写入正文。
             </p>
           ) : null}
           {remoteChanged ? (
-            <p className="mt-2 rounded-control bg-inset p-2 text-[13px] text-orange" role="status">
+            <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="status">
               服务端候选已变化；已保留你的本地编辑，请比较后再决定。
             </p>
           ) : null}
           {ready.diff.coarse ? (
-            <p className="mt-2 rounded-control bg-inset p-2 text-[13px] text-orange" role="status">
+            <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="status">
               正文超过段落对比预算，未省略差异或执行自动合并。当前以完整原稿和候选作为手动编辑区；保存请求超过 512 KiB 时会明确拒绝。
             </p>
           ) : null}
@@ -484,8 +484,8 @@ export function DraftCandidateReview({
           {!ready.diff.coarse && ready.diff.changes.length > 0 ? (
             <section className="mt-3" aria-label="段落修改选择">
               <div className="flex flex-wrap items-center gap-2">
-                <h5 className="text-[13px] font-semibold text-ink">逐段采用或保留</h5>
-                <span className="text-[12px] text-ink-3">
+                <h5 className="text-ui font-semibold text-ink">逐段采用或保留</h5>
+                <span className="text-ui text-ink-3">
                   默认保留原稿；拆分和合并作为一个整体选择，唯一移动段落联动处理。
                 </span>
               </div>
@@ -496,7 +496,7 @@ export function DraftCandidateReview({
                   const excerpt = (change.draftText || change.originalText).replace(/\s+/gu, ' ').slice(0, 70);
                   return (
                     <article key={change.id} className="rounded-control border border-line p-2">
-                      <label className="flex min-h-11 items-center gap-2 text-[13px] text-ink">
+                      <label className="flex min-h-11 items-center gap-2 text-ui text-ink">
                         <input
                           type="checkbox"
                           aria-label={`接受修稿：${label}第 ${absoluteIndex} 处`}
@@ -506,7 +506,7 @@ export function DraftCandidateReview({
                         />
                         <span>接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
                       </label>
-                      <details className="mt-1 text-[12px]">
+                      <details className="mt-1 text-ui">
                         <summary className="cursor-pointer text-ink-3">查看原稿与修稿</summary>
                         <div className="mt-2 grid gap-2 md:grid-cols-2">
                           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2">{change.originalText || '（无原段）'}</pre>
@@ -520,12 +520,12 @@ export function DraftCandidateReview({
               {pageCount > 1 ? (
                 <div className="mt-2 flex items-center gap-2">
                   <Button size="sm" variant="quiet" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上页</Button>
-                  <span className="text-[12px] text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
+                  <span className="text-ui text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
                   <Button size="sm" variant="quiet" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => value + 1)}>下页</Button>
                 </div>
               ) : null}
               {manualEdit ? (
-                <p className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+                <p className="mt-2 flex flex-wrap items-center gap-2 text-ui text-ink-3">
                   手工编辑已保留；段落选择暂时锁定。
                   <Button size="xs" variant="quiet" onClick={discardManualEdit}>放弃手工编辑并重算段落选择</Button>
                 </p>
@@ -540,41 +540,41 @@ export function DraftCandidateReview({
             </div>
             <div className="grid gap-2 md:grid-cols-2">
               <section className={cn(comparisonSide !== 'original' && 'hidden md:block')} aria-label="章节原稿">
-                <h5 className="text-[12px] font-semibold text-ink-2">原稿 · {ready.chapter.current_revision_id}</h5>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-[12px] leading-5 text-ink">{ready.chapter.content}</pre>
+                <h5 className="text-ui font-semibold text-ink-2">原稿 · {ready.chapter.current_revision_id}</h5>
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-ui leading-5 text-ink">{ready.chapter.content}</pre>
               </section>
               <section className={cn(comparisonSide !== 'draft' && 'hidden md:block')} aria-label="修稿候选原文">
-                <h5 className="text-[12px] font-semibold text-ink-2">当前候选内容</h5>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-[12px] leading-5 text-ink">{ready.candidate.content}</pre>
+                <h5 className="text-ui font-semibold text-ink-2">当前候选内容</h5>
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-ui leading-5 text-ink">{ready.candidate.content}</pre>
               </section>
             </div>
           </section>
 
-          <label className="mt-3 block text-[13px] font-semibold text-ink" htmlFor={`candidate-editor-${candidateId}`}>
+          <label className="mt-3 block text-ui font-semibold text-ink" htmlFor={`candidate-editor-${candidateId}`}>
             混合修订正文
           </label>
           <textarea
             id={`candidate-editor-${candidateId}`}
             aria-label="混合修订正文"
-            className="mt-1 min-h-64 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 font-mono text-[13px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="mt-1 min-h-64 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 font-mono text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={pendingContent}
             disabled={stale || resolved || saving || applying}
             onChange={(event) => editManually(event.currentTarget.value)}
           />
 
-          {message ? <p className="mt-2 text-[13px] text-ink-2" role="status">{message}</p> : null}
+          {message ? <p className="mt-2 text-ui text-ink-2" role="status">{message}</p> : null}
           {dirty && !withinRequestLimit ? (
-            <p className="mt-2 text-[13px] text-red" role="alert">混合稿保存请求超过 512 KiB；已保留当前本地全文，请缩减后重试。</p>
+            <p className="mt-2 text-ui text-red" role="alert">混合稿保存请求超过 512 KiB；已保留当前本地全文，请缩减后重试。</p>
           ) : null}
           {previewHash && previewHash === ready.candidate.content_hash ? (
             <section className="mt-3 rounded-control border border-line bg-inset p-2" aria-label="改动预览">
-              <p className="text-[12px] text-ink-3">预览版本 {previewHash} · 目标章节版本 {ready.chapter.current_revision_id}</p>
+              <p className="text-ui text-ink-3">预览版本 {previewHash} · 目标章节版本 {ready.chapter.current_revision_id}</p>
               {currentPreview !== null ? (
-                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-[12px] leading-5 text-ink">{currentPreview}</pre>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui leading-5 text-ink">{currentPreview}</pre>
               ) : null}
             </section>
           ) : (
-            <p className="mt-2 text-[12px] text-ink-3" role="status">当前结果尚未保存；保存后会生成绑定候选 hash 与章节版本的预览。</p>
+            <p className="mt-2 text-ui text-ink-3" role="status">当前结果尚未保存；保存后会生成绑定候选 hash 与章节版本的预览。</p>
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -586,7 +586,7 @@ export function DraftCandidateReview({
               {applying ? '正在核对并写入…' : '确认并写入正文'}
             </Button>
           </div>
-          <p className="mt-2 text-[12px] text-ink-3">
+          <p className="mt-2 text-ui text-ink-3">
             写入前会再次核对章节版本；按钮只在保存后的预览 hash 与当前候选一致时可用。
           </p>
         </>

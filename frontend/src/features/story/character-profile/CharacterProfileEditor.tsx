@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
 import {
@@ -8,6 +8,19 @@ import {
   type StoryCharacterProfile,
   type StoryEntityRow,
 } from '../../../services/story';
+import { presentFilledFields } from '../material-library/materialPresentation';
+import { PROFILE_SECTION_ID, StructuredProfileReadView } from '../profile/StructuredProfileEditor';
+import {
+  useMaterialEditSection,
+  type MaterialKeepOutcome,
+  type MaterialSaveOutcome,
+} from '../material-editing/materialEditCoordinator';
+import {
+  discardDraft as removeStoredDraft,
+  loadDraft,
+  saveDraft,
+  type MaterialDraft,
+} from '../material-editing/materialDrafts';
 import {
   CHARACTER_PROFILE_FIELDS,
   characterProfileFromDraft,
@@ -18,6 +31,16 @@ import {
 } from './characterProfileFields';
 
 type LoadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; detail: string };
+
+/** 只有作者「保留草稿」过的那几份输入才会落盘，所以恢复时也只认自己声明过的字段。 */
+function storableCharacterDraft(stored: MaterialDraft): CharacterProfileDraft {
+  const draft = emptyCharacterProfileDraft();
+  for (const field of CHARACTER_PROFILE_FIELDS) {
+    const value = stored.payload[field.id];
+    if (typeof value === 'string') draft[field.id] = value;
+  }
+  return draft;
+}
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }): string {
   if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
@@ -38,13 +61,20 @@ export function CharacterProfileEditor({
 }) {
   const [loaded, setLoaded] = useState<LoadState<StoryCharacterProfile>>({ kind: 'loading' });
   const [draft, setDraft] = useState<CharacterProfileDraft>(emptyCharacterProfileDraft);
+  const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const identityRef = useRef(`${projectId}:${entity.id}`);
 
   useEffect(() => {
     let active = true;
+    const identity = `${projectId}:${entity.id}`;
+    if (identityRef.current !== identity) {
+      identityRef.current = identity;
+      setMode('read');
+    }
     setLoaded({ kind: 'loading' });
     setError(null);
     setNotice(null);
@@ -52,7 +82,18 @@ export function CharacterProfileEditor({
       if (!active) return;
       if (result.kind === 'ok') {
         setLoaded({ kind: 'ready', value: result.profile });
-        setDraft(characterProfileToDraft(result.profile.profile));
+        const stored = loadDraft(projectId, entity.id, PROFILE_SECTION_ID);
+        if (stored === null) {
+          setDraft(characterProfileToDraft(result.profile.profile));
+        } else {
+          setDraft(storableCharacterDraft(stored));
+          setMode('edit');
+          if (stored.baseRevision === result.profile.revision_id) {
+            setNotice('已恢复上次保留的人物设定草稿；确认后再保存。');
+          } else {
+            setError('资料版本已变化；保留的草稿仍可编辑，保存时会检测版本冲突。');
+          }
+        }
       } else {
         setLoaded({ kind: 'failed', detail: resultMessage(result) });
       }
@@ -62,8 +103,8 @@ export function CharacterProfileEditor({
     return () => { active = false; };
   }, [projectId, entity.id, entity.revision_id, reloadToken]);
 
-  const save = async () => {
-    if (loaded.kind !== 'ready' || saving) return;
+  const save = async (): Promise<MaterialSaveOutcome> => {
+    if (loaded.kind !== 'ready' || saving) return 'failed';
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -81,66 +122,143 @@ export function CharacterProfileEditor({
         setLoaded({ kind: 'ready', value: reconciled.profile });
         setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
       }
-      return;
+      return 'unknown';
     }
     if (result.kind !== 'ok') {
       setError(resultMessage(result));
-      return;
+      return 'failed';
     }
     setLoaded({ kind: 'ready', value: result.profile });
     setDraft(characterProfileToDraft(result.profile.profile));
     setNotice('人物设定已保存。');
+    removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
     const latestEntity = await fetchEntity(projectId, entity.id);
     if (latestEntity.kind === 'ok') onEntityReloaded(latestEntity.entity);
     else setError('设定已保存，但人物版本刷新失败；重新打开此资料可读取最新版本。');
+    return 'saved';
+  };
+
+  /** 协调器要这一区把输入留成草稿时用；留不下就如实说。 */
+  const keepDraftAsStored = (): MaterialKeepOutcome => {
+    if (loaded.kind !== 'ready') return 'failed';
+    const result = saveDraft(projectId, entity.id, PROFILE_SECTION_ID, {
+      baseRevision: loaded.value.revision_id,
+      payload: characterProfileFromDraft(draft),
+    });
+    if (result.kind === 'too-large') return 'too-large';
+    if (result.kind === 'too-many') return 'too-many';
+    setNotice('未保存的人物设定已保留为草稿，下次打开这条资料会恢复。');
+    setMode('read');
+    return 'kept';
+  };
+
+  const sectionDirty = mode === 'edit' && loaded.kind === 'ready'
+    && !sameCharacterProfileDraft(draft, loaded.value.profile);
+  const section = useMaterialEditSection({
+    projectId,
+    entityId: entity.id,
+    sectionId: PROFILE_SECTION_ID,
+    dirty: sectionDirty,
+    save: () => save(),
+    keep: () => keepDraftAsStored(),
+    discard: () => {
+      removeStoredDraft(projectId, entity.id, PROFILE_SECTION_ID);
+      if (loaded.kind === 'ready') setDraft(characterProfileToDraft(loaded.value.profile));
+      setError(null);
+      setNotice(null);
+      setMode('read');
+    },
+  });
+
+  /** 进编辑态前先过协调器；没被挡住的常见路径保持同步。 */
+  const beginEdit = () => {
+    const claim = section.enter();
+    if (typeof claim === 'string') {
+      if (claim !== 'blocked') setMode('edit');
+      return;
+    }
+    void claim.then((resolved) => {
+      if (resolved !== 'blocked') setMode('edit');
+    });
+  };
+
+  const hasFilledFields = loaded.kind === 'ready'
+    && presentFilledFields(CHARACTER_PROFILE_FIELDS, loaded.value.profile).length > 0;
+
+  const cancelEdit = () => {
+    if (loaded.kind === 'ready') setDraft(characterProfileToDraft(loaded.value.profile));
+    setError(null);
+    setNotice(null);
+    setMode('read');
+    section.leave();
   };
 
   return (
-    <section aria-labelledby="character-profile-title" className="space-y-2 border-b border-line px-4 py-3">
+    <section aria-labelledby="character-profile-title" className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 id="character-profile-title" className="text-[13px] font-medium text-ink">人物设定</h3>
-          <p className="mt-1 text-[11px] text-ink-3">简介单独保留；这里逐步补充稳定设定，不记录剧情事实或人物认知。</p>
+          <h3 id="character-profile-title" className="text-ui font-medium text-ink">人物设定</h3>
+          {mode === 'edit' ? <p className="mt-1 text-meta text-ink-3">简介单独保留；这里逐步补充稳定设定，不记录剧情事实或人物认知。</p> : null}
         </div>
-        <Button
-          size="sm"
-          disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameCharacterProfileDraft(draft, loaded.value.profile))}
-          onClick={() => void save()}
-        >
-          {saving ? '正在保存…' : '保存人物设定'}
-        </Button>
+        {mode === 'read' ? (
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={loaded.kind === 'loading'}
+            onClick={() => beginEdit()}
+          >
+            {hasFilledFields ? '编辑' : '补充档案'}
+          </Button>
+        ) : (
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="quiet" onClick={cancelEdit}>取消编辑</Button>
+            <Button
+              size="sm"
+              disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameCharacterProfileDraft(draft, loaded.value.profile))}
+              onClick={() => void save()}
+            >
+              {saving ? '正在保存…' : '保存人物设定'}
+            </Button>
+          </div>
+        )}
       </div>
-      <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 2xl:grid-cols-3">
-        {CHARACTER_PROFILE_FIELDS.map((field) => (
-          <label key={field.id} className="min-w-0 text-[11px] text-ink-3">
-            {field.label}
-            <input
-              aria-label={field.label}
-              autoComplete="off"
-              className="mt-1 block h-8 w-full min-w-0 rounded-md border border-line bg-inset px-2 text-[12px] text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-              disabled={loaded.kind !== 'ready' || saving}
-              maxLength={field.maxLength}
-              placeholder={`补充${field.label}（可留空）`}
-              value={draft[field.id]}
-              onChange={(event) => {
-                const value = event.target.value;
-                setDraft((current) => ({ ...current, [field.id]: value }));
-                setError(null);
-                setNotice(null);
-              }}
-            />
-          </label>
-        ))}
-      </div>
-      {loaded.kind === 'loading' ? <p role="status" className="text-[11px] text-ink-3">正在读取人物设定…</p> : null}
+      {mode === 'read' ? (
+        loaded.kind === 'ready'
+          ? <StructuredProfileReadView title="人物设定" fields={CHARACTER_PROFILE_FIELDS} profile={loaded.value.profile} />
+          : null
+      ) : (
+        <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 2xl:grid-cols-3">
+          {CHARACTER_PROFILE_FIELDS.map((field) => (
+            <label key={field.id} className="min-w-0 text-meta text-ink-3">
+              {field.label}
+              <input
+                aria-label={field.label}
+                autoComplete="off"
+                className="mt-1 block h-8 w-full min-w-0 rounded-chip border border-line bg-inset px-2 text-ui text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                disabled={loaded.kind !== 'ready' || saving}
+                maxLength={field.maxLength}
+                placeholder={`补充${field.label}（可留空）`}
+                value={draft[field.id]}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setDraft((current) => ({ ...current, [field.id]: value }));
+                  setError(null);
+                  setNotice(null);
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      )}
+      {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取人物设定…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-[12px] text-red">人物设定读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">人物设定读取失败：{loaded.detail}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
-      {error ? <p role="alert" className="text-[12px] text-red">{error}</p> : null}
-      {notice ? <p role="status" className="text-[12px] text-green">{notice}</p> : null}
+      {error ? <p role="alert" className="text-ui text-red">{error}</p> : null}
+      {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
     </section>
   );
 }

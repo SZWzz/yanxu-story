@@ -35,7 +35,7 @@ const FRESHNESS_WORDS: Record<string, string> = {
 function StatusLine({ item }: { item: ChapterWorkflowItem }) {
   const state = item.freshness?.state ?? 'unverifiable';
   return (
-    <span className={`shrink-0 text-[11px] ${state === 'fresh' ? 'text-green' : 'text-orange'}`}>
+    <span className={`shrink-0 text-meta ${state === 'fresh' ? 'text-green' : 'text-orange'}`}>
       {FRESHNESS_WORDS[state] ?? state}
     </span>
   );
@@ -130,8 +130,8 @@ export function ChapterWorkflowPanel({
   return (
     <section aria-label="本章成果" className="mt-2 rounded-control border border-line p-2" data-testid="chapter-workflow">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">本章成果</h3>
-        <span className="text-[12px] text-ink-3">
+        <h3 className="text-ui font-semibold text-ink">本章成果</h3>
+        <span className="text-ui text-ink-3">
           {items === null ? '正在读取…' : `已加载 ${items.length} 项`}
         </span>
         <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void load(null); }}>刷新成果</Button>
@@ -139,7 +139,7 @@ export function ChapterWorkflowPanel({
 
       {latest ? (
         <div
-          className={`mt-1 rounded-control p-2 text-[12px] ${isFailedAttempt(latest) ? 'bg-inset text-orange' : 'text-ink-2'}`}
+          className={`mt-1 rounded-control p-2 text-ui ${isFailedAttempt(latest) ? 'bg-inset text-orange' : 'text-ink-2'}`}
           data-testid="chapter-workflow-latest"
           role={isFailedAttempt(latest) ? 'alert' : 'status'}
         >
@@ -153,22 +153,22 @@ export function ChapterWorkflowPanel({
           <Button size="xs" variant="quiet" disabled={retrying} onClick={() => { void retryLatest(); }}>
             {retrying ? '正在重试…' : '重试最近一次'}
           </Button>
-          {retrying ? <span role="status" className="text-[12px] text-ink-3">正在按原运行输入重试；结果尚未完成前不会重复提交。</span> : null}
+          {retrying ? <span role="status" className="text-ui text-ink-3">正在按原运行输入重试；结果尚未完成前不会重复提交。</span> : null}
         </div>
       ) : null}
 
-      {status === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">正在读取本章成果…</p> : null}
+      {status === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取本章成果…</p> : null}
       {status === 'failed' ? (
-        <div role="alert" className="mt-1 text-[12px] text-red">
+        <div role="alert" className="mt-1 text-ui text-red">
           <p>{message}</p>
           <Button className="mt-1" size="xs" variant="quiet" onClick={() => { void load(null); }}>重新读取成果</Button>
         </div>
       ) : null}
       {status === 'unauthorized' || status === 'not-found' ? (
-        <p role="alert" className="mt-1 text-[12px] text-ink-2">{message}</p>
+        <p role="alert" className="mt-1 text-ui text-ink-2">{message}</p>
       ) : null}
       {status === 'empty' ? (
-        <p className="mt-1 text-[12px] text-ink-3">这一章还没有任何方向/提纲/候选/审稿成果。</p>
+        <p className="mt-1 text-ui text-ink-3">这一章还没有任何方向/提纲/候选/审稿成果。</p>
       ) : null}
 
       {items?.length ? (
@@ -176,7 +176,7 @@ export function ChapterWorkflowPanel({
           {items.map((item) => (
             <li
               key={item.key}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-[12px] first:border-t-0"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-ui first:border-t-0"
             >
               <span className="shrink-0 text-ink-3">{KIND_WORDS[item.kind] ?? item.kind}</span>
               <span className="min-w-0 flex-1 truncate text-ink">{item.title || locatorLabel(item.locator)}</span>
@@ -196,8 +196,8 @@ export function ChapterWorkflowPanel({
       {cursor ? (
         <Button className="mt-2" size="sm" variant="quiet" onClick={() => { void load(cursor); }}>加载更多成果</Button>
       ) : null}
-      {message && status === 'ready' ? <p role="status" className="mt-1 text-[12px] text-orange">{message}</p> : null}
-      <p className="mt-1 text-[11px] text-ink-3">
+      {message && status === 'ready' ? <p role="status" className="mt-1 text-ui text-orange">{message}</p> : null}
+      <p className="mt-1 text-meta text-ink-3">
         这里列出的是已保存的成果；采用/写入正文仍要你在编辑器或候选面板里明确确认。
       </p>
     </section>

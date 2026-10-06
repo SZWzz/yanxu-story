@@ -40,6 +40,7 @@ describe('PlaceProfileEditor', () => {
     const onEntityReloaded = vi.fn();
     render(<PlaceProfileEditor projectId="alpha" entity={LOCATION} onEntityReloaded={onEntityReloaded} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
     expect(await screen.findByRole('textbox', { name: '地点类别' })).toHaveProperty('value', '灯塔');
     expect(screen.getByRole('textbox', { name: '环境' })).toHaveProperty('value', '常年海雾');
     expect(screen.getByRole('textbox', { name: '显著特征' })).toBeTruthy();

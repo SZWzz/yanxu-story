@@ -25,6 +25,18 @@ function stamp(info: import('@playwright/test').TestInfo) {
 }
 
 /** 左栏「蓝图」在收起/展开两种摆法下各有一个同名入口：点可见的那一个。 */
+/**
+ * 流程机器默认收起（设计规范 §6.3）：状态条只说事实，要碰提案 / 采用 / 历史的用例
+ * 先展开「版本与提案」那一组。已经展开时不重复点（`details` 的 open 是 DOM 属性）。
+ */
+async function openVersionsPanel(workspace: Locator) {
+  const panel = workspace.locator('details').filter({ hasText: '版本与提案' }).first();
+  await expect(panel).toBeAttached();
+  const alreadyOpen = await panel.evaluate((el) => (el as HTMLDetailsElement).open);
+  if (!alreadyOpen) await panel.locator('summary').click();
+  await expect(panel).toHaveAttribute('open', '');
+}
+
 async function openBlueprintSection(page: Page) {
   if (await page.getByTestId('blueprint-workspace').isVisible().catch(() => false)) return;
   const buttons = page.getByRole('button', { name: '蓝图', exact: true });
@@ -141,7 +153,9 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
   await openBlueprintSection(page);
 
   // 固定空态：没有全书蓝图不是错误，也没有替作者补造任何内容。
-  await expect(page.getByRole('heading', { name: '全书蓝图' })).toBeVisible();
+  // `name` 默认按子串匹配，而 `全书蓝图工作副本`（BlueprintEditor 里的 h3）也含这四个字，
+  // 于是这句命中两个标题、strict 模式直接报错。意图是工作区那个 h2，所以收紧成 exact。
+  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
   await expect(page.getByText('这个项目还没有写过全书蓝图；下面是空态，不是错误。')).toBeVisible();
   await expect(page.getByText('尚未采用任何版本')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('blueprint-book-empty-1280.png'), fullPage: true });
@@ -316,7 +330,9 @@ test('深色键盘路径：进目录、编辑采用、打开引用并返回；�
   await expect(settingsButton).toBeFocused();
 
   await keyboardActivate(page, page.getByRole('button', { name: '蓝图', exact: true }));
-  await expect(page.getByRole('heading', { name: '全书蓝图' })).toBeVisible();
+  // `name` 默认按子串匹配，而 `全书蓝图工作副本`（BlueprintEditor 里的 h3）也含这四个字，
+  // 于是这句命中两个标题、strict 模式直接报错。意图是工作区那个 h2，所以收紧成 exact。
+  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
   const chapterRow = page.getByTestId('blueprint-workspace').getByRole('button', { name: title, exact: true });
   await expect(chapterRow).toBeVisible();
   await keyboardActivate(page, chapterRow);
@@ -546,6 +562,7 @@ async function exerciseAiProposalFlow(
       await workspace.getByRole('button', { name: title, exact: true }).click();
       await expect(workspace.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
     }
+    await openVersionsPanel(workspace);
     await workspace.getByRole('button', {
       name: scope === 'book' ? '拟定全书蓝图提案' : '拟定章节蓝图提案',
     }).click();
@@ -600,6 +617,7 @@ async function exerciseAiProposalFlow(
       await reviewWorkspace.getByRole('button', { name: title, exact: true }).click();
       await expect(reviewWorkspace.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
     }
+    await openVersionsPanel(reviewWorkspace);
     const proposals = reviewWorkspace.getByTestId('blueprint-proposals');
     await proposals.getByRole('button', { name: '刷新提案' }).click();
     await expect(proposals).toContainText('1 份待处理提案');

@@ -493,7 +493,7 @@ export function TaskContextPanel({
   return (
     <section aria-label="多目标任务" className="space-y-3 border-b border-line pb-3">
       <div className="flex flex-wrap items-center gap-2">
-        <label className="text-[12px] font-medium" htmlFor="agent-task-select">多目标任务</label>
+        <label className="text-ui font-medium" htmlFor="agent-task-select">多目标任务</label>
         <select
           id="agent-task-select"
           aria-label="选择多目标任务"
@@ -503,7 +503,7 @@ export function TaskContextPanel({
             setNotice('');
           }}
           disabled={tasksLoading || tasks.length === 0}
-          className="h-8 min-w-40 max-w-[24ch] rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field"
+          className="h-8 min-w-40 max-w-[24ch] rounded-control bg-field px-2 text-ui text-ink shadow-inset-field"
         >
           {tasksLoading ? <option key="loading" value="">正在载入任务…</option> : null}
           {!tasksLoading && tasks.length === 0 ? <option key="empty" value="">还没有多目标任务</option> : null}
@@ -526,7 +526,7 @@ export function TaskContextPanel({
 
       {createOpen ? (
         <div className="space-y-2 rounded-card border border-line bg-inset p-3">
-          <label className="block text-[12px] font-medium" htmlFor="agent-task-title">任务名称</label>
+          <label className="block text-ui font-medium" htmlFor="agent-task-title">任务名称</label>
           <input
             id="agent-task-title"
             aria-label="多目标任务名称"
@@ -535,10 +535,10 @@ export function TaskContextPanel({
             disabled={busy || createOutcomeUnknown}
             onChange={(event) => setTitle(event.target.value)}
             placeholder="例如：检查三章中的失踪线索"
-            className="h-9 w-full rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field placeholder:text-ink-3"
+            className="h-9 w-full rounded-control bg-field px-2 text-ui text-ink shadow-inset-field placeholder:text-ink-3"
           />
           <div className="space-y-1">
-            <p className="text-[12px] font-medium">绑定文稿目标</p>
+            <p className="text-ui font-medium">绑定文稿目标</p>
             <label className="sr-only" htmlFor="agent-task-target-search">搜索文稿目标</label>
             <input
               id="agent-task-target-search"
@@ -548,21 +548,21 @@ export function TaskContextPanel({
               disabled={busy || createOutcomeUnknown}
               onChange={(event) => setTargetSearch(event.target.value)}
               placeholder="按名称或路径筛选"
-              className="h-8 w-full rounded-control bg-field px-2 text-[12px] text-ink shadow-inset-field placeholder:text-ink-3"
+              className="h-8 w-full rounded-control bg-field px-2 text-ui text-ink shadow-inset-field placeholder:text-ink-3"
             />
             {treeStatus === 'loading' || treeStatus === 'idle' ? (
-              <p className="text-[12px] text-ink-2">正在读取文稿…</p>
+              <p className="text-ui text-ink-2">正在读取文稿…</p>
             ) : treeStatus !== 'ready' ? (
-              <p role="alert" className="text-[12px] text-red">文稿列表载入失败，请先重试文稿工作区。</p>
+              <p role="alert" className="text-ui text-red">文稿列表载入失败，请先重试文稿工作区。</p>
             ) : documents.length === 0 ? (
-              <p className="text-[12px] text-ink-2">没有已登记的文稿可绑定。先在文稿工作区扫描文件。</p>
+              <p className="text-ui text-ink-2">没有已登记的文稿可绑定。先在文稿工作区扫描文件。</p>
             ) : matchingDocuments.length === 0 ? (
-              <p className="text-[12px] text-ink-2">没有匹配的文稿。</p>
+              <p className="text-ui text-ink-2">没有匹配的文稿。</p>
             ) : (
               <ul className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
                 {visibleDocuments.map((document) => (
                   <li key={document.documentId}>
-                    <label className="flex min-w-0 items-start gap-2 rounded-control px-1 py-1 text-[12px] hover:bg-hover">
+                    <label className="flex min-w-0 items-start gap-2 rounded-control px-1 py-1 text-ui hover:bg-hover">
                       <input
                         type="checkbox"
                         checked={selectedDocumentIds.includes(document.documentId ?? '')}
@@ -581,10 +581,10 @@ export function TaskContextPanel({
               </ul>
             )}
             {matchingDocuments.length > visibleDocuments.length ? (
-              <p className="text-[11px] text-ink-2">当前列出前 32 份文稿，继续输入名称或路径以筛选更多。</p>
+              <p className="text-meta text-ink-2">当前列出前 32 份文稿，继续输入名称或路径以筛选更多。</p>
             ) : null}
           </div>
-          <p className="text-[11px] text-ink-2">创建时读取每份文稿的当前指纹。此操作只登记目标，不运行模型或写入文稿。</p>
+          <p className="text-meta text-ink-2">创建时读取每份文稿的当前指纹。此操作只登记目标，不运行模型或写入文稿。</p>
           <Button
             variant="primary"
             size="sm"
@@ -600,30 +600,30 @@ export function TaskContextPanel({
       {selectedTask ? (
         <div className="grid gap-4 md:grid-cols-2">
           <section aria-label="目标文稿" className="min-w-0">
-            <h2 className="text-[13px] font-semibold">目标文稿 <span className="font-normal text-ink-2">{selectedTask.items.length}</span></h2>
+            <h2 className="text-ui font-semibold">目标文稿 <span className="font-normal text-ink-2">{selectedTask.items.length}</span></h2>
             {selectedTask.items.length === 0 ? (
-              <p className="mt-1 text-[12px] text-ink-2">这个任务还没有目标。</p>
+              <p className="mt-1 text-ui text-ink-2">这个任务还没有目标。</p>
             ) : (
               <ol className="mt-1 space-y-1">
                 {selectedTask.items.map((item) => (
-                  <li key={item.item_id} className="flex min-w-0 items-baseline gap-2 text-[12px]">
+                  <li key={item.item_id} className="flex min-w-0 items-baseline gap-2 text-ui">
                     <span className="shrink-0 text-ink-2">{item.ordinal + 1}.</span>
                     <span className="min-w-0 truncate">{item.label || item.target_id}</span>
                     <span className="shrink-0 text-ink-2">{item.target_kind === 'chapter' ? '章节' : '文稿'}</span>
-                    <code className="max-w-24 truncate text-[10px] text-ink-2" title={item.base_version}>{item.base_version}</code>
+                    <code className="max-w-24 truncate text-meta text-ink-2" title={item.base_version}>{item.base_version}</code>
                   </li>
                 ))}
               </ol>
             )}
-            <h3 className="mt-3 text-[12px] font-semibold">关联会话</h3>
+            <h3 className="mt-3 text-ui font-semibold">关联会话</h3>
             {selectedTask.sessions.length === 0 ? (
-              <p className="mt-1 text-[12px] text-ink-2">尚未关联会话。可先从左侧打开或新建会话，再关联到此任务。</p>
+              <p className="mt-1 text-ui text-ink-2">尚未关联会话。可先从左侧打开或新建会话，再关联到此任务。</p>
             ) : (
               <ul className="mt-1 space-y-1">
                 {selectedTask.sessions.map((link) => {
                   const session = sessionRows.find((row) => row.id === link.session_id);
                   return (
-                    <li key={link.link_id} className="truncate text-[12px] text-ink-2">
+                    <li key={link.link_id} className="truncate text-ui text-ink-2">
                       {session?.title || link.session_id} · {link.relation === 'review' ? '审阅' : link.relation === 'item_work' ? '处理目标' : '继续'}
                     </li>
                   );
@@ -632,18 +632,18 @@ export function TaskContextPanel({
             )}
             <section aria-label="执行批次" className="mt-3 border-t border-line pt-3">
               <div className="flex items-center gap-2">
-                <h3 className="text-[12px] font-semibold">执行批次</h3>
+                <h3 className="text-ui font-semibold">执行批次</h3>
                 <Button variant="quiet" size="xs" disabled={batchesLoading} onClick={() => void refreshBatches()}>
                   {batchesLoading ? '正在刷新…' : '刷新进度'}
                 </Button>
               </div>
-              {batchesLoading && batches.length === 0 ? <p role="status" className="mt-1 text-[11px] text-ink-2">正在恢复批次进度…</p> : null}
-              {!batchesLoading && batches.length === 0 ? <p className="mt-1 text-[11px] text-ink-2">尚无执行批次。选择未分批的目标后创建；创建批次不会自动调用模型。</p> : null}
+              {batchesLoading && batches.length === 0 ? <p role="status" className="mt-1 text-meta text-ink-2">正在恢复批次进度…</p> : null}
+              {!batchesLoading && batches.length === 0 ? <p className="mt-1 text-meta text-ink-2">尚无执行批次。选择未分批的目标后创建；创建批次不会自动调用模型。</p> : null}
               {availableBatchItems.length > 0 ? (
                 <div className="mt-2 space-y-1 rounded-control bg-inset p-2">
-                  <p className="text-[11px] text-ink-2">加入新批次</p>
+                  <p className="text-meta text-ink-2">加入新批次</p>
                   {availableBatchItems.map((item) => (
-                    <label key={item.item_id} className="flex items-center gap-2 text-[11px]">
+                    <label key={item.item_id} className="flex items-center gap-2 text-meta">
                       <input
                         type="checkbox"
                         aria-label={`加入批次：${item.label || item.target_id}`}
@@ -676,18 +676,18 @@ export function TaskContextPanel({
                     return (
                       <li key={batch.batch_id} className="rounded-control border border-line bg-surface p-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-[11px] font-medium">{batchStatus(batch.status)} · {batch.progress.completed}/{batch.progress.total}</p>
+                          <p className="text-meta font-medium">{batchStatus(batch.status)} · {batch.progress.completed}/{batch.progress.total}</p>
                           {canPause ? <Button variant="quiet" size="xs" disabled={busy} onClick={() => void controlBatch(batch, 'pause')}>暂停批次</Button> : null}
                           {batch.status === 'paused' ? <Button variant="secondary" size="xs" disabled={busy} onClick={() => void controlBatch(batch, 'resume')}>继续批次</Button> : null}
                         </div>
-                        <p className="mt-1 text-[10px] text-ink-2">
+                        <p className="mt-1 text-meta text-ink-2">
                           状态计数：{Object.entries(batch.progress.counts).filter(([, count]) => count > 0)
                             .map(([status, count]) => `${batchItemStatus(status)} ${count}`).join(' · ') || '0'}
                         </p>
-                        <p className="mt-1 text-[10px] text-ink-3" data-testid="task-batch-usage">
+                        <p className="mt-1 text-meta text-ink-3" data-testid="task-batch-usage">
                           累计用量：{usageText(batch.usage)}
                         </p>
-                        {batch.status === 'pause_requested' ? <p role="status" className="mt-1 text-[10px] text-ink-2">等待当前操作到达安全边界。</p> : null}
+                        {batch.status === 'pause_requested' ? <p role="status" className="mt-1 text-meta text-ink-2">等待当前操作到达安全边界。</p> : null}
                         <ol className="mt-1 space-y-1">
                           {batch.items.map((batchItem) => {
                             const taskItem = selectedTask.items.find((item) => item.item_id === batchItem.item_id);
@@ -695,7 +695,7 @@ export function TaskContextPanel({
                             const earlierSucceeded = batch.items.filter((item) => item.ordinal < batchItem.ordinal).every((item) => item.status === 'succeeded');
                             const canBind = isNext && earlierSucceeded && eligibleStatuses.has(batch.status) && currentSessionLinked && Boolean(sessionId);
                             return (
-                              <li key={batchItem.batch_item_id} className="flex flex-wrap items-center gap-2 text-[10px] text-ink-2">
+                              <li key={batchItem.batch_item_id} className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
                                 <span>{batchItem.ordinal + 1}. {taskItem?.label || batchItem.item_id} · {batchItemStatus(batchItem.status)}</span>
                                 {batchItem.attempts && batchItem.attempts.length > 1 ? (
                                   <span className="text-ink-3">
@@ -720,7 +720,7 @@ export function TaskContextPanel({
                             );
                           })}
                         </ol>
-                        {!currentSessionLinked ? <p className="mt-1 text-[10px] text-ink-2">关联当前会话后才能从这里选择执行目标。</p> : null}
+                        {!currentSessionLinked ? <p className="mt-1 text-meta text-ink-2">关联当前会话后才能从这里选择执行目标。</p> : null}
                       </li>
                     );
                   })}
@@ -731,7 +731,7 @@ export function TaskContextPanel({
 
           <section aria-label="任务摘要与决定" className="min-w-0 space-y-3">
             <div>
-              <h2 className="text-[13px] font-semibold">任务摘要</h2>
+              <h2 className="text-ui font-semibold">任务摘要</h2>
               <label className="sr-only" htmlFor="task-summary-draft">任务摘要</label>
               <textarea
                 id="task-summary-draft"
@@ -741,7 +741,7 @@ export function TaskContextPanel({
                 value={summaryDraft}
                 onChange={(event) => setSummaryDraft(event.target.value)}
                 placeholder="手工记录已核实的进展或需要延续的线索"
-                className="mt-1 w-full resize-y rounded-control bg-field p-2 text-[12px] text-ink shadow-inset-field placeholder:text-ink-3"
+                className="mt-1 w-full resize-y rounded-control bg-field p-2 text-ui text-ink shadow-inset-field placeholder:text-ink-3"
               />
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor="task-summary-item">摘要对应的目标</label>
@@ -750,7 +750,7 @@ export function TaskContextPanel({
                   aria-label="摘要对应的目标"
                   value={summaryItemId}
                   onChange={(event) => setSummaryItemId(event.target.value)}
-                  className="h-8 max-w-56 rounded-control bg-field px-2 text-[12px] text-ink shadow-inset-field"
+                  className="h-8 max-w-56 rounded-control bg-field px-2 text-ui text-ink shadow-inset-field"
                 >
                   <option key="whole-task" value="">整个任务</option>
                   {selectedTask.items.map((item) => <option key={item.item_id} value={item.item_id}>{item.label || item.target_id}</option>)}
@@ -759,11 +759,11 @@ export function TaskContextPanel({
                   保存待审摘要
                 </Button>
               </div>
-              {summaries.length === 0 ? <p className="mt-2 text-[12px] text-ink-2">还没有摘要。手工保存的摘要会保持待审，接受后才成为作者决定。</p> : (
+              {summaries.length === 0 ? <p className="mt-2 text-ui text-ink-2">还没有摘要。手工保存的摘要会保持待审，接受后才成为作者决定。</p> : (
                 <ul className="mt-2 space-y-2">
                   {summaries.map((summary) => (
                     <li key={summary.summary_id} className="border-t border-line pt-2">
-                      <div className="flex items-center gap-2 text-[11px] text-ink-2">
+                      <div className="flex items-center gap-2 text-meta text-ink-2">
                         <span>{summaryStatus(summary.status)}</span>
                         <span>修订 {summary.revision}</span>
                         {summary.source_turn_id ? <span>回合 {summary.source_turn_id} · v{summary.source_version}</span> : null}
@@ -777,15 +777,15 @@ export function TaskContextPanel({
                             rows={3}
                             value={editingSummary.text}
                             onChange={(event) => setEditingSummary({ ...editingSummary, text: event.target.value })}
-                            className="w-full resize-y rounded-control bg-field p-2 text-[12px] text-ink shadow-inset-field"
+                            className="w-full resize-y rounded-control bg-field p-2 text-ui text-ink shadow-inset-field"
                           />
                           <div className="flex gap-2">
                             <Button variant="secondary" size="xs" disabled={busy || !editingSummary.text.trim()} onClick={() => void saveSummaryRevision()}>保存修订</Button>
                             <Button variant="quiet" size="xs" onClick={() => setEditingSummary(null)}>取消</Button>
                           </div>
                         </div>
-                      ) : <p className="mt-1 whitespace-pre-wrap text-[12px]">{summary.content_text}</p>}
-                      {summary.stale_reason ? <p className="mt-1 text-[11px] text-orange">来源已变化：{summary.stale_reason}</p> : null}
+                      ) : <p className="mt-1 whitespace-pre-wrap text-ui">{summary.content_text}</p>}
+                      {summary.stale_reason ? <p className="mt-1 text-meta text-orange">来源已变化：{summary.stale_reason}</p> : null}
                       {summary.status === 'pending_review' && editingSummary?.id !== summary.summary_id ? (
                         <div className="mt-1 flex gap-2">
                           <Button variant="quiet" size="xs" disabled={busy} onClick={() => setEditingSummary({ id: summary.summary_id, version: summary.version, text: summary.content_text })}>编辑摘要</Button>
@@ -799,12 +799,12 @@ export function TaskContextPanel({
             </div>
 
             <div>
-              <h2 className="text-[13px] font-semibold">作者决定</h2>
-              {decisions.length === 0 ? <p className="mt-1 text-[12px] text-ink-2">接受摘要后，决定会显示在这里。</p> : (
+              <h2 className="text-ui font-semibold">作者决定</h2>
+              {decisions.length === 0 ? <p className="mt-1 text-ui text-ink-2">接受摘要后，决定会显示在这里。</p> : (
                 <ul className="mt-1 space-y-2">
                   {decisions.map((decision) => (
                     <li key={decision.decision_id} className="border-t border-line pt-2">
-                      <div className="flex items-center gap-2 text-[11px] text-ink-2">
+                      <div className="flex items-center gap-2 text-meta text-ink-2">
                         <span>{decisionStatus(decision.status)}</span>
                         <span>修订 {decision.revision}</span>
                         {decision.source_summary_id ? <span>摘要 {decision.source_summary_id}</span> : null}
@@ -816,15 +816,15 @@ export function TaskContextPanel({
                             rows={3}
                             value={editingDecision.text}
                             onChange={(event) => setEditingDecision({ ...editingDecision, text: event.target.value })}
-                            className="w-full resize-y rounded-control bg-field p-2 text-[12px] text-ink shadow-inset-field"
+                            className="w-full resize-y rounded-control bg-field p-2 text-ui text-ink shadow-inset-field"
                           />
                           <div className="flex gap-2">
                             <Button variant="secondary" size="xs" disabled={busy || !editingDecision.text.trim()} onClick={() => void saveDecisionRevision()}>保存决定修订</Button>
                             <Button variant="quiet" size="xs" onClick={() => setEditingDecision(null)}>取消</Button>
                           </div>
                         </div>
-                      ) : <p className="mt-1 whitespace-pre-wrap text-[12px]">{decision.content_text}</p>}
-                      {decision.stale_reason ? <p className="mt-1 text-[11px] text-orange">来源已变化：{decision.stale_reason}</p> : null}
+                      ) : <p className="mt-1 whitespace-pre-wrap text-ui">{decision.content_text}</p>}
+                      {decision.stale_reason ? <p className="mt-1 text-meta text-orange">来源已变化：{decision.stale_reason}</p> : null}
                       {decision.status === 'proposed' && editingDecision?.id !== decision.decision_id ? (
                         <div className="mt-1 flex gap-2">
                           <Button variant="quiet" size="xs" disabled={busy} onClick={() => setEditingDecision({ id: decision.decision_id, version: decision.version, text: decision.content_text })}>编辑决定</Button>
@@ -842,10 +842,10 @@ export function TaskContextPanel({
           </section>
         </div>
       ) : !tasksLoading && tasks.length === 0 ? (
-        <p className="text-[12px] text-ink-2">多目标任务用于把数份文稿与多个会话关联起来，创建时不会启动模型。</p>
+        <p className="text-ui text-ink-2">多目标任务用于把数份文稿与多个会话关联起来，创建时不会启动模型。</p>
       ) : null}
 
-      {notice ? <p role="status" aria-live="polite" className="text-[12px] text-ink-2">{notice}</p> : null}
+      {notice ? <p role="status" aria-live="polite" className="text-ui text-ink-2">{notice}</p> : null}
     </section>
   );
 }

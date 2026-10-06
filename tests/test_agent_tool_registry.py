@@ -12,7 +12,8 @@ def test_catalog_module_owns_the_registered_tool_definitions():
 
     assert build_story_tool_catalog.__module__ == "backend.agent_tool_registry"
     assert facade.AgentToolRegistry.__module__ == "backend.agent_tools"
-    assert len(catalog_names) == 78
+    # AM21 把 `stage_material_change` 加进目录：78 → 79。
+    assert len(catalog_names) == 79
     assert len(set(catalog_names)) == len(catalog_names)
     assert registry_names == catalog_names
     assert definitions == registry.definitions()

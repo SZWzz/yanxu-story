@@ -343,24 +343,24 @@ export function StoryGraphWorkspace({
   }
 
   return (
-    <section aria-label="图谱工作面" className="flex h-full min-w-0 flex-col gap-3 overflow-hidden p-3">
+    <section aria-label="图谱工作面" className="flex h-full min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-surface p-3 shadow-card">
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <h1 className="text-[17px] font-semibold">图谱</h1>
-        <span data-testid="graph-summary" className="text-[12px] text-ink-3">
+        <h1 className="text-display font-semibold">图谱</h1>
+        <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
           {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
         </span>
-        <label className="ml-auto flex items-center gap-2 text-[12px] text-ink-2">
+        <label className="ml-auto flex items-center gap-2 text-ui text-ink-2">
           搜索节点
           <input
             type="search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="h-7 w-50 rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field placeholder:text-ink-3"
+            className="h-7 w-50 rounded-control bg-field px-2 text-ui text-ink shadow-inset-field placeholder:text-ink-3"
           />
         </label>
       </header>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-ink-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-ui text-ink-2">
         <span>范围</span>
         <SegmentedControl
           ariaLabel="图谱范围"
@@ -378,7 +378,7 @@ export function StoryGraphWorkspace({
             视角人物
             <select
               aria-label="视角人物"
-              className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
               value={viewerEntityId}
               onChange={(event) => {
                 setViewerEntityId(event.target.value);
@@ -396,7 +396,7 @@ export function StoryGraphWorkspace({
               展开深度
               <select
                 aria-label="图谱展开深度"
-                className="min-w-0 rounded border border-line bg-surface px-2 py-1"
+                className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
                 value={depth}
                 onChange={(event) => setDepth(Number(event.target.value))}
               >
@@ -422,7 +422,7 @@ export function StoryGraphWorkspace({
                 current.includes(type) ? current.filter((item) => item !== type) : [...current, type]
               ))}
               className={cn(
-                'rounded-full px-2 py-0.5 text-[12px] transition-colors',
+                'rounded-full px-2 py-0.5 text-ui transition-colors',
                 hidden ? 'bg-inset text-ink-3 line-through' : 'bg-accent-tint text-accent-ink',
               )}
             >
@@ -431,7 +431,7 @@ export function StoryGraphWorkspace({
           );
         })}
 
-        <span className="ml-auto text-[11px] text-ink-3">
+        <span className="ml-auto text-meta text-ink-3">
           {graph?.page
             ? `节点上限 ${graph.page.node_limit ?? '—'} · 边上限 ${graph.page.edge_limit ?? '—'} 只在焦点图生效；全量图不分页`
             : '节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页'}
@@ -439,7 +439,7 @@ export function StoryGraphWorkspace({
       </div>
 
       {graph?.scope.filtered ? (
-        <p role="status" className="shrink-0 rounded-control bg-inset px-3 py-2 text-[12px] text-ink-2">
+        <p role="status" className="shrink-0 rounded-control bg-inset px-3 py-2 text-ui text-ink-2">
           已按所选人物视角过滤。部分资料受当前范围限制，隐藏身份不会显示。
         </p>
       ) : null}
@@ -449,7 +449,7 @@ export function StoryGraphWorkspace({
         <div
           data-testid="graph-truncated"
           role="status"
-          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-control border border-line-strong bg-inset px-3 py-2 text-[12px] text-ink-2"
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-control border border-line-strong bg-inset px-3 py-2 text-ui text-ink-2"
         >
           <span>
             这一屏到了上限：节点上限 {graph.page.node_limit ?? '—'}、边上限 {graph.page.edge_limit ?? '—'}，
@@ -461,20 +461,20 @@ export function StoryGraphWorkspace({
         </div>
       ) : null}
 
-      {listing.kind === 'loading' ? <p role="status" className="text-[12px] text-ink-3">正在读取图谱…</p> : null}
+      {listing.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取图谱…</p> : null}
       {listing.kind === 'failed' ? (
-        <p role="alert" className="text-[12px] text-red">图谱读不到：{listing.message}</p>
+        <p role="alert" className="text-ui text-red">图谱读不到：{listing.message}</p>
       ) : null}
 
       {graph ? (
         <div className="flex min-h-0 flex-1 gap-3">
           <div
             data-testid="graph-canvas"
-            className="relative min-h-0 min-w-0 flex-1 overflow-auto rounded-[10px] border border-line bg-surface"
+            className="relative min-h-0 min-w-0 flex-1 overflow-auto rounded-card bg-surface shadow-card"
           >
-            {refreshing ? <p role="status" className="absolute top-2 left-3 text-[11px] text-ink-3">正在更新图谱…</p> : null}
+            {refreshing ? <p role="status" className="absolute top-2 left-3 text-meta text-ink-3">正在更新图谱…</p> : null}
             {visibleNodes.length === 0 ? (
-              <p className="p-4 text-[12px] text-ink-3">
+              <p className="p-4 text-ui text-ink-3">
                 {search.trim() === '' ? '这个范围里没有可画的资料。' : `没有名字里带「${search.trim()}」的节点。`}
               </p>
             ) : null}
@@ -532,13 +532,13 @@ export function StoryGraphWorkspace({
                     onClick={() => selectNode(nodeKey(node))}
                     style={{ left: point.x, top: point.y, transform: 'translate(-50%, -50%)' }}
                     className={cn(
-                      'absolute flex items-center gap-1.5 rounded-full border bg-surface px-2.5 py-1 text-[12px] whitespace-nowrap transition-colors',
+                      'absolute flex h-7 items-center gap-2 rounded-control border bg-surface px-2 text-ui whitespace-nowrap transition-colors',
                       isSelected ? 'border-accent text-ink ring-2 ring-accent' : 'border-line-strong text-ink hover:bg-hover',
                     )}
                   >
                     {/* 点用 accent（设计 214 把每个节点的点都绑到 accent/default）；
                         类型由工具条的「资料 8 / 章节 3 / 故事线 1」与侧栏说，不靠点色猜。 */}
-                    <span aria-hidden className="size-2.5 shrink-0 rounded-full bg-accent" />
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
                     {node.label}
                   </button>
                 );
@@ -560,11 +560,11 @@ export function StoryGraphWorkspace({
                       transform: 'translate(-50%, -50%)',
                     }}
                     className={cn(
-                      'absolute flex items-center gap-1.5 rounded-full border border-dashed bg-surface px-2.5 py-1 text-[12px] whitespace-nowrap',
+                      'absolute flex h-7 items-center gap-2 rounded-control border border-dashed bg-surface px-2 text-ui whitespace-nowrap',
                       selected === key ? 'border-accent text-ink' : 'border-line-strong text-ink-3 hover:text-ink-2',
                     )}
                   >
-                    <span aria-hidden className="size-2.5 shrink-0 rounded-full border border-dashed border-line-strong" />
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full border border-dashed border-line-strong" />
                     身份未披露
                   </button>
                 );
@@ -575,7 +575,7 @@ export function StoryGraphWorkspace({
           {selectedWithheld || selectedNode ? (
             <aside
               aria-label="选中节点"
-              className="w-80 shrink-0 overflow-y-auto rounded-control border border-line bg-surface p-4"
+              className="w-60 shrink-0 overflow-y-auto rounded-card bg-surface p-4 shadow-card"
             >
               {selectedWithheld ? (
                 <WithheldDetail row={selectedWithheld} onBackToFull={backToFull} />
@@ -624,9 +624,9 @@ function LinkList({
 }) {
   return (
     <section className="py-3">
-      <h3 className="text-[12px] font-medium text-ink-2">{title}</h3>
+      <h3 className="text-ui font-medium text-ink-2">{title}</h3>
       {rows.length === 0 ? (
-        <p className="mt-1 text-[12px] text-ink-3">没有。</p>
+        <p className="mt-1 text-ui text-ink-3">没有。</p>
       ) : (
         <ul className="mt-1">
           {rows.map((edge) => {
@@ -635,7 +635,7 @@ function LinkList({
               : `${edge.source_type}:${edge.source}`;
             const node = key === selectedKey ? null : byKey.get(key) ?? null;
             return (
-              <li key={edge.id} className="flex items-center gap-2 border-b border-line py-1.5 text-[12px]">
+              <li key={edge.id} className="flex items-center gap-2 border-b border-line py-1.5 text-ui">
                 <button
                   type="button"
                   className="min-w-0 flex-1 truncate text-left hover:text-ink"
@@ -679,10 +679,10 @@ function NodeDetail({
     <div>
       <header className="flex items-center gap-2">
         <span aria-hidden className="size-3 shrink-0 rounded-full bg-accent" />
-        <h2 className="truncate text-[15px] font-semibold">{node.label}</h2>
-        <span className="ml-auto shrink-0 text-[12px] text-ink-2">中心度 {degree}</span>
+        <h2 className="truncate text-display font-semibold">{node.label}</h2>
+        <span className="ml-auto shrink-0 text-ui text-ink-2">中心度 {degree}</span>
       </header>
-      <div className="mt-2 flex flex-wrap gap-1.5 text-[12px]">
+      <div className="mt-2 flex flex-wrap gap-2 text-ui">
         <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{kindLabel(node)}</span>
         <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{statusLabel(node.status)}</span>
         <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{TYPE_LABEL[node.type]}</span>
@@ -694,7 +694,7 @@ function NodeDetail({
         <LinkList title="谁指向它" rows={incoming} direction="in" selectedKey={nodeKey(node)} byKey={byKey} relationLabels={relationLabels} onSelect={onSelect} />
       </div>
       {graph.scope.limited ? (
-        <p className="border-t border-line py-2 text-[11px] text-orange">
+        <p className="border-t border-line py-2 text-meta text-orange">
           这一屏有 {graph.withheld.filter((row) => row.graph_kind !== 'edge').length} 条记录受当前范围限制，只显示形态。
         </p>
       ) : null}
@@ -714,18 +714,18 @@ function WithheldDetail({ row, onBackToFull }: { row: StoryGraphWithheld; onBack
     <div>
       <header className="flex items-center gap-2">
         <span aria-hidden className="size-3 shrink-0 rounded-full border border-dashed border-line-strong" />
-        <h2 className="truncate text-[15px] font-semibold text-ink-2">身份未披露</h2>
+        <h2 className="truncate text-title font-semibold text-ink-2">身份未披露</h2>
       </header>
-      <div className="mt-2 flex flex-wrap gap-1.5 text-[12px]">
+      <div className="mt-2 flex flex-wrap gap-2 text-ui">
         <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">受限</span>
         <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{recordTypeLabel(row.record_type)}</span>
       </div>
-      <p className="mt-3 text-[12px] text-ink-2">
+      <p className="mt-3 text-ui text-ink-2">
         能看到的只有形态：节点在图上、边在图上，但名字与简介不下发。
       </p>
       <section className="mt-3 border-t border-line pt-3">
-        <h3 className="text-[12px] font-medium text-ink-2">为什么看不到</h3>
-        <p className="mt-1 text-[12px] text-ink-2">{reason}</p>
+        <h3 className="text-ui font-medium text-ink-2">为什么看不到</h3>
+        <p className="mt-1 text-ui text-ink-2">{reason}</p>
       </section>
       <div className="mt-3 border-t border-line pt-3">
         <Button size="sm" variant="secondary" onClick={onBackToFull}>切回全项目</Button>

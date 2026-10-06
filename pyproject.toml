@@ -64,6 +64,12 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "httpx>=0.25.0",
 ]
+# 可选本地加速：sqlite-vec 只提供原生距离函数。基础安装不装它也能建表、检索（Python BLOB 回退）、
+# 备份、恢复与创作；操作员可用 STORYIDE_RAG_BACKEND=python 显式关闭。版本钉死：pre-v1，升级前
+# 必须重验向量格式、过滤与恢复。守卫见 tests/test_story_rag_native.py#test_the_native_extra_is_optional_and_the_adapter_imports_it_lazily。
+retrieval-native = [
+    "sqlite-vec==0.1.9",
+]
 
 [project.urls]
 Homepage = "https://github.com/gamosoft/StoryIDE"

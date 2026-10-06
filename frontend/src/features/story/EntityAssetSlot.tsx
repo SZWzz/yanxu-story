@@ -141,7 +141,7 @@ export function EntityAssetSlot({
       {state.kind === 'ready' ? (
         asset ? (
           <div
-            className="overflow-hidden rounded border border-line bg-inset"
+            className="overflow-hidden rounded-chip border border-line bg-inset"
             style={{ width: 72, height: boxHeight }}
           >
             {/* 永不裁切：contain 而不是 cover，留边由 inset 底填。 */}
@@ -159,19 +159,19 @@ export function EntityAssetSlot({
             data-testid="entity-asset-empty"
             disabled={busy}
             onClick={() => fileRef.current?.click()}
-            className="grid place-items-center rounded bg-inset text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            className="grid place-items-center rounded-chip bg-inset text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
             style={{ width: 72, height: 96 }}
           >
-            {initial ? <span className="text-[17px] text-ink-2">{initial}</span> : null}
-            <span className="text-[11px]">＋ {spec.label}</span>
+            {initial ? <span className="text-title text-ink-2">{initial}</span> : null}
+            <span className="text-meta">＋ {spec.label}</span>
           </button>
         )
       ) : null}
 
       {state.kind === 'loading' ? (
-        <p className="text-[11px] text-ink-3">读取图片槽…</p>
+        <p className="text-meta text-ink-3">读取图片槽…</p>
       ) : null}
-      {state.kind === 'failed' ? <p role="alert" className="text-[11px] text-red">{state.message}</p> : null}
+      {state.kind === 'failed' ? <p role="alert" className="text-meta text-red">{state.message}</p> : null}
 
       {state.kind === 'ready' ? (
         <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -197,7 +197,7 @@ export function EntityAssetSlot({
       ) : null}
 
       {notice ? (
-        <p data-testid="asset-notice" className="mt-1 max-w-[160px] text-[11px] text-ink-3">
+        <p data-testid="asset-notice" className="mt-1 max-w-[160px] text-meta text-ink-3">
           {notice}
         </p>
       ) : null}

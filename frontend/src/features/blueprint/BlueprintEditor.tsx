@@ -280,10 +280,10 @@ export function BlueprintEditor({
   return (
     <section aria-label="蓝图编辑" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-editor">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">
+        <h3 className="text-ui font-semibold text-ink">
           {current.scope.kind === 'book' ? '全书蓝图工作副本' : '本章蓝图工作副本'}
         </h3>
-        <span className="text-[12px] text-ink-3">
+        <span className="text-ui text-ink-3">
           {current.adopted_revision_id ? `采用版本 ${current.adopted_revision_id}` : '尚无采用版本'}
           {dirty ? ' · 有未保存修改' : ''}
         </span>
@@ -311,7 +311,7 @@ export function BlueprintEditor({
 
       {editing && buffer && baseMoved ? (
         <div className="mt-2 rounded-control bg-inset p-2" role="status" data-testid="blueprint-base-moved">
-          <p className="text-[12px] text-orange">
+          <p className="text-ui text-orange">
             基础规划已在其他入口变化（服务端当前 {current.content_hash.slice(0, 12)}，本地副本基于{' '}
             {buffer.baseContentHash.slice(0, 12)}）；旧稿保留，不会自动改写。
           </p>
@@ -324,20 +324,20 @@ export function BlueprintEditor({
           {showCompare ? (
             <div className="mt-2 grid gap-2 md:grid-cols-2" data-testid="blueprint-base-compare">
               <div>
-                <p className="text-[11px] font-medium text-ink-2">服务端当前版本</p>
-                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-[12px] text-ink">{JSON.stringify(current.content, null, 2)}</pre>
+                <p className="text-meta font-medium text-ink-2">服务端当前版本</p>
+                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui text-ink">{JSON.stringify(current.content, null, 2)}</pre>
               </div>
               <div>
-                <p className="text-[11px] font-medium text-ink-2">本地工作副本</p>
-                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-[12px] text-ink">{JSON.stringify(buffer.content, null, 2)}</pre>
+                <p className="text-meta font-medium text-ink-2">本地工作副本</p>
+                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui text-ink">{JSON.stringify(buffer.content, null, 2)}</pre>
               </div>
             </div>
           ) : null}
         </div>
       ) : null}
-      {message ? <p className="mt-2 text-[12px] text-ink-2" role="status">{message}</p> : null}
+      {message ? <p className="mt-2 text-ui text-ink-2" role="status">{message}</p> : null}
       {buffer?.unknown ? (
-        <p className="mt-1 text-[12px] text-orange" role="alert">
+        <p className="mt-1 text-ui text-orange" role="alert">
           上一次写入的结果未知；在核对之前不会重复提交。
         </p>
       ) : null}
@@ -359,7 +359,7 @@ export function BlueprintEditor({
         </div>
       ) : null}
       {!editing && dirty ? (
-        <p className="mt-2 text-[12px] text-orange" role="status">
+        <p className="mt-2 text-ui text-orange" role="status">
           本地还有未保存的蓝图修改；保存后才能采用。
         </p>
       ) : null}

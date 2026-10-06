@@ -36,12 +36,12 @@ export function ChapterBlueprintFields({
 
   return (
     <div className="grid gap-2" data-testid="chapter-blueprint-editor">
-      <label className="grid gap-0.5 text-[12px] font-medium text-ink-2">
+      <label className="grid gap-1 text-ui font-medium text-ink-2">
         章节标题
         <input
           type="text"
           aria-label="章节标题"
-          className="mt-0.5 min-h-9 w-full rounded-control border border-line bg-inset px-2 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+          className="mt-1 min-h-9 w-full rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
           value={content.title}
           disabled={disabled}
           onChange={(event) => changeText('title', event.currentTarget.value)}
@@ -49,11 +49,11 @@ export function ChapterBlueprintFields({
       </label>
 
       {TEXT_FIELDS.map((field) => (
-        <label key={String(field.key)} className="grid gap-0.5 text-[12px] font-medium text-ink-2">
+        <label key={String(field.key)} className="grid gap-1 text-ui font-medium text-ink-2">
           {field.label}
           <textarea
             aria-label={field.label}
-            className="mt-0.5 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-[13px] leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
             rows={field.rows}
             value={String(content[field.key] ?? '')}
             disabled={disabled}
@@ -64,7 +64,7 @@ export function ChapterBlueprintFields({
 
       <section aria-label="本章目标" className="rounded-control border border-line p-2">
         <div className="flex items-center gap-2">
-          <h4 className="text-[12px] font-semibold text-ink-2">本章目标</h4>
+          <h4 className="text-ui font-semibold text-ink-2">本章目标</h4>
           <Button
             className="ml-auto"
             size="xs"
@@ -79,7 +79,7 @@ export function ChapterBlueprintFields({
           </Button>
         </div>
         {content.goals.length === 0 ? (
-          <p className="mt-1 text-[12px] text-ink-3">未设置目标；作者可以不填就采用。</p>
+          <p className="mt-1 text-ui text-ink-3">未设置目标；作者可以不填就采用。</p>
         ) : null}
         <ul className="mt-1 grid gap-1">
           {content.goals.map((goal, index) => (
@@ -87,7 +87,7 @@ export function ChapterBlueprintFields({
               <input
                 type="text"
                 aria-label={`目标 ${index + 1}`}
-                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={goal.text}
                 disabled={disabled}
                 onChange={(event) => onChange({
@@ -112,7 +112,7 @@ export function ChapterBlueprintFields({
 
       <section aria-label="情节节拍" className="rounded-control border border-line p-2">
         <div className="flex items-center gap-2">
-          <h4 className="text-[12px] font-semibold text-ink-2">提纲 / 情节节拍</h4>
+          <h4 className="text-ui font-semibold text-ink-2">提纲 / 情节节拍</h4>
           <Button
             className="ml-auto"
             size="xs"
@@ -126,15 +126,15 @@ export function ChapterBlueprintFields({
             添加节拍
           </Button>
         </div>
-        {content.outline.length === 0 ? <p className="mt-1 text-[12px] text-ink-3">未填写</p> : null}
+        {content.outline.length === 0 ? <p className="mt-1 text-ui text-ink-3">未填写</p> : null}
         <ul className="mt-1 grid gap-1">
           {content.outline.map((beat, index) => (
             <li key={beat.id} className="flex items-center gap-1">
-              <span className="shrink-0 text-[12px] text-ink-3">{index + 1}.</span>
+              <span className="shrink-0 text-ui text-ink-3">{index + 1}.</span>
               <input
                 type="text"
                 aria-label={`节拍 ${index + 1}`}
-                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-[13px] text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={beat.text}
                 disabled={disabled}
                 onChange={(event) => onChange({
@@ -157,7 +157,7 @@ export function ChapterBlueprintFields({
         </ul>
       </section>
 
-      <p className="text-[11px] text-ink-3">
+      <p className="text-meta text-ink-3">
         视角人物 {content.pov_entity_id ?? '未指定'} · 出场人物 {content.participant_entity_ids.length} 人 ·
         资料引用 {content.references.length} 条（人物与引用在各自的资料面维护）
       </p>

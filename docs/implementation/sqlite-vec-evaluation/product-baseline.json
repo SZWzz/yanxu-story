@@ -1,0 +1,270 @@
+{
+  "kind": "storyide-sqlite-vec-retrieval-gate-v1",
+  "mode": "baseline",
+  "generated_at": "2026-10-05T00:14:05+00:00",
+  "native": {
+    "status": "unavailable",
+    "reason": "import-ModuleNotFoundError",
+    "version": null,
+    "extension_loading": true,
+    "sqlite": "3.53.1"
+  },
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "sqlite": "3.53.1",
+    "backend_policy": "auto"
+  },
+  "sources": {
+    "backend/story_rag.py": "fe4a17370ffff03c162d65976f2de87dd7ec38bf895179b5146087d3412e03d4",
+    "scripts/sqlite_vec_retrieval_gate.py": "ee4e1090c7844daa6310153b010e3badb52a05c1616d3ce10e9c5defcac92338"
+  },
+  "conditions": {
+    "seed": 20261004,
+    "query": "人物的星图与秘密 clue-7",
+    "chunks_per_document": 10,
+    "chunk_size": 1200,
+    "chunk_overlap": 120,
+    "top_documents": 10,
+    "warmups": 3,
+    "samples": 30,
+    "entrypoints": [
+      "backend.story_rag._dense_search",
+      "backend.story_rag.ensure_rag_index",
+      "backend.story_rag.retrieve_story_context"
+    ],
+    "expected_entrypoints": [
+      "backend.story_rag.ensure_rag_index",
+      "backend.story_rag._dense_search",
+      "backend.story_rag.retrieve_story_context"
+    ],
+    "embedding": "controlled-stub",
+    "fixture_root_kind": "temporary",
+    "live_vault_touched": false,
+    "excluded": [
+      "embedding network latency",
+      "live vault",
+      "author text",
+      "sqlite-vec native distance (baseline mode)"
+    ]
+  },
+  "cases": [
+    {
+      "chunks": 1000,
+      "dimensions": 384,
+      "documents": 100,
+      "notes_bytes": 2173292,
+      "fixture_sha256": "7d921663277d99d6a1ba20117cf93a99c326951cc61fcfc756baec9099d01459",
+      "cold_index_chunks": 1000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 669.303,
+      "dense_ms": {
+        "n": 30,
+        "median": 348.728,
+        "p95": 355.278,
+        "min": 340.064,
+        "max": 356.116,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 668.844,
+        "p95": 678.581,
+        "min": 648.989,
+        "max": 682.238,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 384,
+      "documents": 500,
+      "notes_bytes": 10756884,
+      "fixture_sha256": "df656c8d51ca3b96a7a5f5e57f175beb195b81a8781ff8a110bf2562f1397fa6",
+      "cold_index_chunks": 5000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 3315.115,
+      "dense_ms": {
+        "n": 30,
+        "median": 1635.086,
+        "p95": 1666.808,
+        "min": 1607.424,
+        "max": 1681.224,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 2772.48,
+        "p95": 2824.626,
+        "min": 2735.139,
+        "max": 2827.587,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 384,
+      "documents": 2000,
+      "notes_bytes": 42715398,
+      "fixture_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+      "cold_index_chunks": 20000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 13219.435,
+      "dense_ms": {
+        "n": 30,
+        "median": 6569.425,
+        "p95": 6639.556,
+        "min": 6515.861,
+        "max": 6649.151,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 10740.291,
+        "p95": 10875.838,
+        "min": 10610.666,
+        "max": 10889.175,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 1000,
+      "dimensions": 768,
+      "documents": 100,
+      "notes_bytes": 2173292,
+      "fixture_sha256": "7d921663277d99d6a1ba20117cf93a99c326951cc61fcfc756baec9099d01459",
+      "cold_index_chunks": 1000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 931.03,
+      "dense_ms": {
+        "n": 30,
+        "median": 465.044,
+        "p95": 472.191,
+        "min": 454.087,
+        "max": 480.731,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 789.611,
+        "p95": 801.947,
+        "min": 774.313,
+        "max": 802.002,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 768,
+      "documents": 500,
+      "notes_bytes": 10756884,
+      "fixture_sha256": "df656c8d51ca3b96a7a5f5e57f175beb195b81a8781ff8a110bf2562f1397fa6",
+      "cold_index_chunks": 5000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 4663.528,
+      "dense_ms": {
+        "n": 30,
+        "median": 2269.727,
+        "p95": 2307.121,
+        "min": 2241.192,
+        "max": 2309.298,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 3420.02,
+        "p95": 3484.889,
+        "min": 3370.706,
+        "max": 3490.249,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 768,
+      "documents": 2000,
+      "notes_bytes": 42715398,
+      "fixture_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+      "cold_index_chunks": 20000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 18498.672,
+      "dense_ms": {
+        "n": 30,
+        "median": 9155.833,
+        "p95": 9212.886,
+        "min": 9074.557,
+        "max": 9222.606,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 13393.202,
+        "p95": 13470.9,
+        "min": 13188.399,
+        "max": 13523.165,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    }
+  ],
+  "verdict": "baseline-only",
+  "provenance": {
+    "instrument": "scripts/sqlite_vec_retrieval_gate.py",
+    "mode": "baseline",
+    "raw_report": "sanitized copy; the raw collection stayed in a temporary directory",
+    "plan": "docs/superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md"
+  }
+}

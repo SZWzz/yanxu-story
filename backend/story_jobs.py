@@ -46,6 +46,30 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def job_payload_hash(
+    *, task: str, input: Mapping[str, Any], input_fingerprint: str = "",
+    chapter_id: str | None = None, chapter_revision_id: str | None = None,
+    story_commit_id: str | None = None,
+) -> str:
+    """The exact fingerprint an idempotency key is bound to.
+
+    Exposed so a caller that has to decide *before* enqueueing whether a key is being
+    replayed with a different payload compares apples to apples instead of copying the
+    formula (a second copy is how "same request, different body" stops being a conflict).
+    """
+
+    return hashlib.sha256(
+        _json({
+            "task": task,
+            "input": dict(input),
+            "input_fingerprint": input_fingerprint,
+            "chapter_id": chapter_id,
+            "chapter_revision_id": chapter_revision_id,
+            "story_commit_id": story_commit_id,
+        }).encode("utf-8")
+    ).hexdigest()
+
+
 def _parse(value: str | None, default: Any) -> Any:
     if not value:
         return default
@@ -114,18 +138,14 @@ class DurableJobService:
         input_dict = dict(input)
         if not input_fingerprint:
             input_fingerprint = hashlib.sha256(_json(input_dict).encode("utf-8")).hexdigest()
-        payload_hash = hashlib.sha256(
-            _json(
-                {
-                    "task": task,
-                    "input": input_dict,
-                    "input_fingerprint": input_fingerprint,
-                    "chapter_id": chapter_id,
-                    "chapter_revision_id": chapter_revision_id,
-                    "story_commit_id": story_commit_id,
-                }
-            ).encode("utf-8")
-        ).hexdigest()
+        payload_hash = job_payload_hash(
+            task=task,
+            input=input_dict,
+            input_fingerprint=input_fingerprint,
+            chapter_id=chapter_id,
+            chapter_revision_id=chapter_revision_id,
+            story_commit_id=story_commit_id,
+        )
         previous = connection.execute(
             "SELECT payload_sha256, job_id FROM story_job_idempotency WHERE project_id = ? AND idempotency_key = ?",
             (self.store.project_id, idempotency_key),

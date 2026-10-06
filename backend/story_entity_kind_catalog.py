@@ -19,6 +19,8 @@ class EntityKindDefinition:
 
 
 _DEFINITIONS = (
+    # AM09：普通资料由作者类型服务创建（AM10 起），旧 POST entities 不放行。
+    EntityKindDefinition("generic", "普通资料", "specialized", "generic"),
     EntityKindDefinition("world", "世界", "entity", "world"),
     EntityKindDefinition("character", "人物", "entity", "character"),
     EntityKindDefinition("organization", "组织", "entity", "organization"),

@@ -115,7 +115,10 @@ const editorTheme = EditorView.theme({
   '.cm-scroller': {
     overflow: 'auto',
     fontFamily: 'var(--font-mono)',
-    lineHeight: '1.75',
+    // 手稿是**单独一档**行高（设计规范 §2.1）：连写几小时的那个面，行距比对话更松。
+    // 字号原来靠继承，等于没人负责；这里按 token 写死（15px / 1.9）。
+    fontSize: '15px',
+    lineHeight: '1.9',
   },
   '.cm-content': { padding: '10px 12px', caretColor: 'var(--color-orange)' },
   // 行号栏 36px（设计 102/103）：正文从第 37px 起，正文行宽因此才是量过的那个数。

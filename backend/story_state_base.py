@@ -20,6 +20,9 @@ PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 ENTITY_KINDS = {
+    # AM09：`generic` 是新的**有限后台 kind**，承载项目自定义资料类型；它不由旧
+    # `POST /story/entities` 自由新建（见 story_entity_kind_catalog 的 creation_mode）。
+    "generic",
     "world",
     "character",
     "organization",

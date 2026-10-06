@@ -46,8 +46,8 @@ export function BlueprintAgentActions({
   return (
     <section aria-label="蓝图 AI 动作" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-agent-actions">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-[13px] font-semibold text-ink">让 AI 拟定提案</h3>
-        <span className="text-[12px] text-ink-3">
+        <h3 className="text-ui font-semibold text-ink">让 AI 拟定提案</h3>
+        <span className="text-ui text-ink-3">
           {sessionId ? '只填入输入区，由你决定是否发送' : '先在左侧选择或新建一个任务'}
         </span>
         <Button
@@ -60,14 +60,14 @@ export function BlueprintAgentActions({
           {book ? '拟定全书蓝图提案' : '拟定章节蓝图提案'}
         </Button>
       </div>
-      <p className="mt-1 text-[11px] text-ink-3">
+      <p className="mt-1 text-meta text-ink-3">
         {sessionId
           ? (appended
             ? '会在你现有输入后面追加这段请求，不会替换它，也不会自动发送。'
             : '会把这段请求填入输入区，你可以先改写再发送。')
           : '没有任务就没有可编辑的输入区；蓝图仍可手工编辑与采用。'}
       </p>
-      <p className="mt-1 text-[11px] text-ink-3" data-testid="blueprint-request-text">
+      <p className="mt-1 text-meta text-ink-3" data-testid="blueprint-request-text">
         请求预览：{request}
       </p>
     </section>

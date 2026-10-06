@@ -104,6 +104,7 @@ from .agent_tool_schemas import (
     StageEntityChangeArgs,
     StageRelationshipChangeArgs,
     StageFactChangeArgs,
+    StageMaterialChangeArgs,
     StageThreadChangeArgs,
     StageChapterChangeArgs,
     StageSemanticRefactorArgs,
@@ -232,6 +233,7 @@ from .agent_tool_proposals import (
     _stage_chapter_change,
     _stage_entity_change,
     _stage_fact_change,
+    _stage_material_change,
     _stage_relationship_change,
     _stage_semantic_refactor,
     _stage_story_change,
@@ -239,6 +241,7 @@ from .agent_tool_proposals import (
     _stage_typed_proposal,
     _thread_change_values,
 )
+from .story_material_candidates import bounded_changes as bounded_material_changes
 from .agent_tool_skills import (
     list_skills as _list_skills,
     manage_skill as _manage_skill,
@@ -1193,6 +1196,9 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
     elif isinstance(args, StageFactChangeArgs):
         resource_getter = ("fact", ctx.store.get_fact)
         reserved = {"action", "fact_id", "expected_revision_id", "commit_message"}
+    elif isinstance(args, StageMaterialChangeArgs):
+        resource_getter = ("entity", ctx.store.get_entity)
+        reserved = {"entity_id", "source_revision", "reason"}
     elif isinstance(args, StageThreadChangeArgs):
         resource_getter = ("thread", ctx.store.get_thread)
         reserved = {"action", "thread_id", "expected_revision_id", "commit_message"}
@@ -1236,6 +1242,8 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
                 normalized_after = _thread_change_values(current or None, args)
             elif isinstance(args, StageChapterChangeArgs):
                 normalized_after = _chapter_change_values(ctx, current or None, args)
+            elif isinstance(args, StageMaterialChangeArgs):
+                normalized_after = bounded_material_changes(args.changes)
         if action == "create":
             before: Mapping[str, Any] = {}
             if isinstance(args, StageEntityChangeArgs):
@@ -1816,6 +1824,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_stage_chapter_change', _stage_chapter_change),
         ('_stage_entity_change', _stage_entity_change),
         ('_stage_fact_change', _stage_fact_change),
+        ('_stage_material_change', _stage_material_change),
         ('_stage_relationship_change', _stage_relationship_change),
         ('_stage_semantic_refactor', _stage_semantic_refactor),
         ('_stage_story_change', _stage_story_change),

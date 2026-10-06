@@ -1,0 +1,412 @@
+{
+  "kind": "storyide-sqlite-vec-retrieval-gate-v1",
+  "mode": "gate",
+  "generated_at": "2026-10-05T01:57:55+00:00",
+  "native": {
+    "status": "ready",
+    "reason": null,
+    "version": "0.1.9",
+    "extension_loading": true,
+    "sqlite": "3.53.1"
+  },
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "sqlite": "3.53.1",
+    "backend_policy": "auto"
+  },
+  "sources": {
+    "backend/story_rag.py": "35ef2e2a75105638de86a6baef6388831c3a2a9597080e3d47b8a27aa4b00399",
+    "scripts/sqlite_vec_retrieval_gate.py": "2e2ce2ea1926a38d4103cea83e293254667ec9ff6dfef45474a70d5f87943314"
+  },
+  "conditions": {
+    "seed": 20261004,
+    "query": "人物的星图与秘密 clue-7",
+    "chunks_per_document": 10,
+    "chunk_size": 1200,
+    "chunk_overlap": 120,
+    "top_documents": 10,
+    "warmups": 3,
+    "samples": 30,
+    "entrypoints": [
+      "backend.story_rag._dense_search",
+      "backend.story_rag.ensure_rag_index",
+      "backend.story_rag.retrieve_story_context"
+    ],
+    "expected_entrypoints": [
+      "backend.story_rag.ensure_rag_index",
+      "backend.story_rag._dense_search",
+      "backend.story_rag.retrieve_story_context"
+    ],
+    "embedding": "controlled-stub",
+    "fixture_root_kind": "temporary",
+    "live_vault_touched": false,
+    "excluded": [
+      "embedding network latency",
+      "live vault",
+      "author text",
+      "sqlite-vec native distance (baseline mode)"
+    ]
+  },
+  "cases": [
+    {
+      "chunks": 1000,
+      "dimensions": 384,
+      "documents": 100,
+      "notes_bytes": 2173292,
+      "fixture_sha256": "7d921663277d99d6a1ba20117cf93a99c326951cc61fcfc756baec9099d01459",
+      "cold_index_chunks": 1000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 1751.512,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 1749.459,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-284db212121f-1",
+      "space_id": "284db212121ff436ea63ed8fbe94464245830ebeeb309e028c8ff0082e2dfc25",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 228,
+      "warm_updated_chunks": 0,
+      "index_bytes": 15446016,
+      "vector_bytes": 1536000,
+      "token_rows": 40471,
+      "document_rows": 100,
+      "dense_ms": {
+        "n": 30,
+        "median": 76.038,
+        "p95": 77.704,
+        "min": 74.571,
+        "max": 79.227,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 354.275,
+        "p95": 363.698,
+        "min": 347.724,
+        "max": 365.125,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 384,
+      "documents": 500,
+      "notes_bytes": 10756884,
+      "fixture_sha256": "df656c8d51ca3b96a7a5f5e57f175beb195b81a8781ff8a110bf2562f1397fa6",
+      "cold_index_chunks": 5000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 9215.72,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 9206.421,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-284db212121f-1",
+      "space_id": "284db212121ff436ea63ed8fbe94464245830ebeeb309e028c8ff0082e2dfc25",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 645,
+      "warm_updated_chunks": 0,
+      "index_bytes": 73945088,
+      "vector_bytes": 7680000,
+      "token_rows": 202091,
+      "document_rows": 500,
+      "dense_ms": {
+        "n": 30,
+        "median": 293.66,
+        "p95": 299.335,
+        "min": 291.981,
+        "max": 299.694,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 1298.031,
+        "p95": 1304.141,
+        "min": 1283.878,
+        "max": 1308.185,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ],
+      "dense_speedup_vs_baseline": 5.568
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 384,
+      "documents": 2000,
+      "notes_bytes": 42715398,
+      "fixture_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+      "cold_index_chunks": 20000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 42358.724,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 42318.026,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-284db212121f-1",
+      "space_id": "284db212121ff436ea63ed8fbe94464245830ebeeb309e028c8ff0082e2dfc25",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 2149,
+      "warm_updated_chunks": 0,
+      "index_bytes": 291786752,
+      "vector_bytes": 30720000,
+      "token_rows": 806123,
+      "document_rows": 2000,
+      "dense_ms": {
+        "n": 30,
+        "median": 1126.826,
+        "p95": 1147.202,
+        "min": 1103.251,
+        "max": 1263.317,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 4763.208,
+        "p95": 4815.88,
+        "min": 4673.915,
+        "max": 4816.763,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ],
+      "dense_speedup_vs_baseline": 5.83
+    },
+    {
+      "chunks": 1000,
+      "dimensions": 768,
+      "documents": 100,
+      "notes_bytes": 2173292,
+      "fixture_sha256": "7d921663277d99d6a1ba20117cf93a99c326951cc61fcfc756baec9099d01459",
+      "cold_index_chunks": 1000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 1856.506,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 1853.09,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-f044101d2b34-1",
+      "space_id": "f044101d2b34ea6cf8f118c6ca9875be770b330488f842c02d663036f16d3cef",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 228,
+      "warm_updated_chunks": 0,
+      "index_bytes": 16982016,
+      "vector_bytes": 3072000,
+      "token_rows": 40471,
+      "document_rows": 100,
+      "dense_ms": {
+        "n": 30,
+        "median": 78.727,
+        "p95": 80.877,
+        "min": 77.402,
+        "max": 81.3,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 362.635,
+        "p95": 375.453,
+        "min": 355.93,
+        "max": 400.49,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ]
+    },
+    {
+      "chunks": 5000,
+      "dimensions": 768,
+      "documents": 500,
+      "notes_bytes": 10756884,
+      "fixture_sha256": "df656c8d51ca3b96a7a5f5e57f175beb195b81a8781ff8a110bf2562f1397fa6",
+      "cold_index_chunks": 5000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 9916.024,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 9898.169,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-f044101d2b34-1",
+      "space_id": "f044101d2b34ea6cf8f118c6ca9875be770b330488f842c02d663036f16d3cef",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 648,
+      "warm_updated_chunks": 0,
+      "index_bytes": 81641472,
+      "vector_bytes": 15360000,
+      "token_rows": 202091,
+      "document_rows": 500,
+      "dense_ms": {
+        "n": 30,
+        "median": 304.213,
+        "p95": 309.06,
+        "min": 296.605,
+        "max": 310.846,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 1320.795,
+        "p95": 1337.807,
+        "min": 1309.242,
+        "max": 1337.947,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ],
+      "dense_speedup_vs_baseline": 7.461
+    },
+    {
+      "chunks": 20000,
+      "dimensions": 768,
+      "documents": 2000,
+      "notes_bytes": 42715398,
+      "fixture_sha256": "d0494714a8a8256630db8d9dcd65764cc5f0f6c81228ad1831dd042ab916a48d",
+      "cold_index_chunks": 20000,
+      "cold_index_provider": "builtin-local",
+      "cold_index_ms": 45556.16,
+      "cold_deep_reconciled": true,
+      "cold_reconcile_ms": 45481.802,
+      "phase": "ready",
+      "generation_id": "rag-c367e5dd4b6a-f044101d2b34-1",
+      "space_id": "f044101d2b34ea6cf8f118c6ca9875be770b330488f842c02d663036f16d3cef",
+      "dense_backend": "sqlite-vec",
+      "dense_backend_reason": null,
+      "warm_text_reads": 10,
+      "warm_context_text_reads": 2149,
+      "warm_updated_chunks": 0,
+      "index_bytes": 325554176,
+      "vector_bytes": 61440000,
+      "token_rows": 806123,
+      "document_rows": 2000,
+      "dense_ms": {
+        "n": 30,
+        "median": 1152.614,
+        "p95": 1187.295,
+        "min": 1140.166,
+        "max": 2564.292,
+        "thin_sample": false
+      },
+      "context_ms": {
+        "n": 30,
+        "median": 4795.413,
+        "p95": 4856.328,
+        "min": 4751.129,
+        "max": 9021.919,
+        "thin_sample": false
+      },
+      "dense_result_documents": 10,
+      "context_result_documents": 10,
+      "dense_trace_status": "succeeded",
+      "context_provider_status": "offline",
+      "entrypoints": [
+        "backend.story_rag._dense_search",
+        "backend.story_rag.ensure_rag_index",
+        "backend.story_rag.retrieve_story_context"
+      ],
+      "dense_speedup_vs_baseline": 7.944
+    }
+  ],
+  "correctness": {
+    "local_token_rule_kept": true,
+    "excluded_highest_filtered": true,
+    "long_chapter_keeps_second_document": true,
+    "projects_isolated": true,
+    "changed_source_not_answered": true
+  },
+  "baseline": {
+    "instrument": "scripts/sqlite_vec_retrieval_gate.py",
+    "generated_at": "2026-10-05T00:14:05+00:00",
+    "cases": [
+      "1000x384",
+      "1000x768",
+      "20000x384",
+      "20000x768",
+      "5000x384",
+      "5000x768"
+    ]
+  },
+  "verdict": "gate-failed",
+  "gate": {
+    "status": "failed",
+    "violations": [
+      {
+        "code": "p95_over_budget",
+        "case": [
+          5000,
+          384
+        ],
+        "p95_ms": 299.335,
+        "budget_ms": 50.0
+      },
+      {
+        "code": "p95_over_budget",
+        "case": [
+          20000,
+          768
+        ],
+        "p95_ms": 1187.295,
+        "budget_ms": 150.0
+      }
+    ],
+    "budgets": {
+      "dense_p95_ms": {
+        "5000x384": 50.0,
+        "20000x768": 150.0
+      },
+      "min_dense_speedup": 5.0,
+      "min_speedup_chunks": 5000,
+      "warm_text_read_limit": 10
+    },
+    "baseline_compared": true
+  },
+  "provenance": {
+    "instrument": "scripts/sqlite_vec_retrieval_gate.py",
+    "mode": "gate",
+    "baseline": "docs/implementation/sqlite-vec-evaluation/product-baseline.json",
+    "raw_report": "sanitized copy; the raw collection stayed in a temporary directory",
+    "native_env": "project venv + sqlite-vec==0.1.9 (retrieval-native extra)",
+    "plan": "docs/superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md"
+  }
+}

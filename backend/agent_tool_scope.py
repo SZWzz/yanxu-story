@@ -329,20 +329,70 @@ def scope_history_for_turn(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
 
-    只动 `toolResult` 那一格，且只动内容：角色序列与 `tool_call_id` 配对原样保留 ——
-    provider 把"有结果没调用"或反过来的历史当坏请求拒收，一次净化不该把整回合变成发不出去。
+    有 POV 时只替换 `toolResult` 内容：角色序列与 `tool_call_id` 配对原样保留 —— provider 把
+    "有结果没调用"或反过来的历史当坏请求拒收，一次净化不该把整回合变成发不出去。没有 POV 时，
+    保留作者/Agent 对话文本并一并移除工具调用，避免丢失会话指代，也避免故事资料随工具历史流入。
 
     模型自己复述过的那段话（assistant/user 文本）**不擦**：按关键词改写会造出
     "历史已净化"的假保证，而这一层恰恰给不出那个保证。那一格只报 `history_prose_unbounded`。
     """
 
     if purpose_applied == "pov_missing":
+        # The missing-POV boundary is about project/story material, not about
+        # forgetting what the author and Agent just said to each other. Keep the
+        # readable dialogue text so follow-up instructions such as “按方案一来”
+        # still have a referent; strip tool calls/results so a prior read cannot
+        # smuggle story data into a turn whose reader is unknown.
+        kept: list[dict[str, Any]] = []
+        withheld = False
+        for item in history:
+            message = dict(item)
+            role = str(message.get("role") or "")
+            if role == "user":
+                kept.append(message)
+                continue
+            if role != "assistant":
+                withheld = True
+                continue
+
+            content = message.get("content")
+            if isinstance(content, str):
+                text = content.strip()
+                if text:
+                    message["content"] = content
+                    kept.append(message)
+                elif content:
+                    withheld = True
+                continue
+            if not isinstance(content, list):
+                withheld = withheld or bool(content)
+                continue
+
+            text_blocks = [
+                dict(block)
+                for block in content
+                if isinstance(block, Mapping) and str(block.get("type") or "") == "text"
+            ]
+            if len(text_blocks) != len(content):
+                withheld = True
+            if not text_blocks:
+                continue
+            message["content"] = text_blocks
+            if message.get("stop_reason") == "toolUse":
+                message["stop_reason"] = "stop"
+            # Some migrated transcripts keep these at the message level.
+            if message.pop("tool_calls", None):
+                withheld = True
+            if message.pop("deferred", None):
+                withheld = True
+            kept.append(message)
+
         actions = (
-            [{"kind": "history_withheld", "note": "POV 未设置，本轮不复用历史工具材料"}]
-            if history
+            [{"kind": "history_withheld", "note": "POV 未设置，本轮保留对话文本，移除历史工具调用与结果"}]
+            if withheld
             else []
         )
-        return [], actions
+        return kept, actions
     if purpose_applied != "pov_generation" or not viewer_entity_id:
         return [dict(item) for item in history], []
     kept: list[dict[str, Any]] = []

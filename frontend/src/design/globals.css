@@ -138,6 +138,10 @@
   --color-field: var(--field);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
+  /* `--line-soft` 一直只有裸变量、没有暴露成颜色类（而 `line` / `line-strong` 都有），
+   * 于是“卡内行分隔用更淡的线”这件事在代码里无法表达 —— 2026-10-06 用到 `border-line-soft`
+   * 被颜色守卫当场拦住（一个用了但色板里没有的类名正是它存在的理由）。补上映射。 */
+  --color-line-soft: var(--line-soft);
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-tint: var(--accent-tint);
@@ -168,8 +172,37 @@
   --radius-card: 10px;
   --radius-window: 14px;
 
+  /* 字阶五档（设计规范 `docs/design/storyide-ui-spec.md` §2.1）。
+   * 2026-10-06 的实施前实测：全仓同时存在 10/11/12/13/14/15/16/17/19（＋markdown 预览的 21）十档字号，
+   * 底部 11/12/13 三档挤在 2px 里（共 919 处，其中 12px 454 处），顶部又跳到 17/19/21，
+   * 而预览的 h1（21px）比应用自己的页头（17px）还大。
+   * 这里把「允许的字号」收成五档、档差 2px，散值由 `design/scale-guard.test.ts` 挡住。
+   * 12px 已退休：UI 基准抬到 13px；正文档用 15px（沿用 `browser-tests/answer-typography.spec.ts`
+   * 里已批准的「正文 15–16px」，不拿设计帧的 14 去覆盖一个量过的要求）。 */
+  --text-display: 20px;
+  --text-display--line-height: 1.4;
+  --text-title: 17px;
+  --text-title--line-height: 1.4;
+  --text-body: 15px;
+  --text-body--line-height: 1.75;
+  /* 手稿单独一档行高：连写几小时的那个面，行距是产品的一部分。 */
+  --text-manuscript: 15px;
+  --text-manuscript--line-height: 1.9;
+  --text-ui: 13px;
+  --text-ui--line-height: 1.5;
+  --text-meta: 11px;
+  --text-meta--line-height: 1.5;
+
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* 等宽数字（设计规范 §4）。
+ * 读数（时间、字数、次数、版本号、计数、序号、章节号、字节数）默认走 `font-mono`；
+ * 但有些读数必须留在无衬线字体里（例如带标签的同一行），那里数字是比例宽度，多行之间对不齐 ——
+ * 这个工具就是给那些地方用的。JetBrains Mono 本身已经是等宽数字，所以 mono 那边不需要它。 */
+@utility numeric {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Workspace roots choose the Figma frame family. Semantic colors remain the
@@ -186,13 +219,6 @@
 [data-theme-frame='legacy-page'] {
   --canvas: var(--figma-frame-page);
   --page: var(--figma-frame-page);
-}
-
-.figma-task-title {
-  font-family: var(--font-sans);
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1.5;
 }
 
 @layer base {
@@ -364,6 +390,11 @@
 .markdown-preview > :last-child {
   margin-bottom: 0;
 }
+/* 预览面是散文：正文档 15 / 1.75（设计规范 §2.1）。 */
+.markdown-preview {
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
 .markdown-preview h1,
 .markdown-preview h2,
 .markdown-preview h3,
@@ -374,19 +405,21 @@
   font-weight: 600;
   line-height: 1.4;
 }
+/* 预览面的标题封顶在 display：工具不该比它展示的文档还低调，
+ * 但预览的 h1 也不能超过应用自己的页头（原来是 21px > 页头 20px）。 */
 .markdown-preview h1 {
-  font-size: 21px;
+  font-size: var(--text-display);
 }
 .markdown-preview h2 {
-  font-size: 18px;
+  font-size: var(--text-title);
 }
 .markdown-preview h3 {
-  font-size: 16px;
+  font-size: var(--text-body);
 }
 .markdown-preview h4,
 .markdown-preview h5,
 .markdown-preview h6 {
-  font-size: 14px;
+  font-size: var(--text-ui);
 }
 .markdown-preview p {
   margin: 0.7em 0;

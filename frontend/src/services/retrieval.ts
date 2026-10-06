@@ -514,3 +514,147 @@ export async function runRetrievalTrial(
   if (!trial) return { kind: 'failed', detail: 'rag/search 响应缺少 results' };
   return { kind: 'ok', trial };
 }
+
+// ── 索引状态 / 刷新（SV06 后端 + SV07 界面）─────────────────────────────────
+// 状态是派生投影：只显示会影响动作的事实（本地加速/基础模式、待刷新/刷新中/无法核实）。
+// 打开检索组只读一次状态，不建任务、不调用模型；刷新是作者动作，回执丢失先读原任务核对。
+
+export type IndexPhase = 'missing' | 'dirty' | 'refreshing' | 'ready' | 'unavailable';
+export type IndexBackend = 'python' | 'sqlite-vec';
+export type IndexJobStatus =
+  | 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'outcome_unknown';
+
+export interface IndexStatus {
+  projectId: string;
+  phase: IndexPhase;
+  backend: IndexBackend;
+  backendReason: string | null;
+  generationId: string | null;
+  indexRevision: number;
+  readyDocuments: number;
+  dirtyDocuments: number;
+  chunkCount: number;
+  coverage: number;
+  refreshJobId: string | null;
+}
+
+export interface IndexJob {
+  projectId: string;
+  jobId: string;
+  status: IndexJobStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export type IndexStatusResult = { kind: 'ok'; status: IndexStatus } | Unauthorized | Failure;
+export type IndexJobResult = { kind: 'ok'; job: IndexJob } | Refused | Unauthorized | Failure;
+
+const INDEX_PHASES: readonly string[] = ['missing', 'dirty', 'refreshing', 'ready', 'unavailable'];
+const INDEX_BACKENDS: readonly string[] = ['python', 'sqlite-vec'];
+const INDEX_JOB_STATUSES: readonly string[] = [
+  'queued', 'running', 'succeeded', 'failed', 'canceled', 'outcome_unknown',
+];
+
+function indexStatusOf(projectId: string, value: unknown): IndexStatus | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const body = value as Record<string, unknown>;
+  // 缺项目身份、或身份不是这次请求的项目 ⇒ 伪成功，一律拒绝（切项目后旧响应不许写新项目）。
+  if (stringOr(body.project_id) !== projectId) return null;
+  const phase = stringOr(body.phase);
+  const backend = stringOr(body.backend);
+  if (!INDEX_PHASES.includes(phase) || !INDEX_BACKENDS.includes(backend)) return null;
+  return {
+    projectId,
+    phase: phase as IndexPhase,
+    backend: backend as IndexBackend,
+    backendReason: typeof body.backend_reason === 'string' ? body.backend_reason : null,
+    generationId: typeof body.generation_id === 'string' ? body.generation_id : null,
+    indexRevision: numberOr(body.index_revision, 0),
+    readyDocuments: numberOr(body.ready_documents, 0),
+    dirtyDocuments: numberOr(body.dirty_documents, 0),
+    chunkCount: numberOr(body.chunk_count, 0),
+    coverage: numberOr(body.coverage, 0),
+    refreshJobId: typeof body.refresh_job_id === 'string' ? body.refresh_job_id : null,
+  };
+}
+
+function indexJobOf(projectId: string, value: unknown): IndexJob | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const body = value as Record<string, unknown>;
+  if (stringOr(body.project_id) !== projectId) return null;
+  const jobId = stringOr(body.job_id) || stringOr(body.id);
+  const status = stringOr(body.status);
+  // 不认识的 job 状态就是「无法核实」，绝不折算成成功或失败。
+  if (!jobId || !INDEX_JOB_STATUSES.includes(status)) return null;
+  const error = (body.error ?? null) as Record<string, unknown> | null;
+  return {
+    projectId,
+    jobId,
+    status: status as IndexJobStatus,
+    errorCode: error && typeof error.code === 'string' ? error.code : null,
+    errorMessage: error && typeof error.message === 'string' ? error.message : null,
+  };
+}
+
+function refusedIndex(error: { response: Response; payload: unknown }) {
+  const code = (error.payload as { detail?: { code?: string } } | null)?.detail?.code ?? 'index_rejected';
+  return { kind: 'refused' as const, message: reason(error.payload), code };
+}
+
+/** 打开检索组只读一次索引状态：不建任务、不建索引、不调用模型。 */
+export async function fetchIndexStatus(projectId: string): Promise<IndexStatusResult> {
+  const result = await send('GET', withProject(projectId, `${BASE}/rag/index/status`));
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const status = indexStatusOf(projectId, result.payload);
+  if (!status) return { kind: 'failed', detail: '索引状态响应缺项目身份或形状不认识' };
+  return { kind: 'ok', status };
+}
+
+/** 作者显式刷新：默认只补变化（changed），也可以请求完整重建（full）。 */
+export async function requestIndexRefresh(
+  projectId: string,
+  requestId: string,
+  mode: 'changed' | 'full' = 'changed',
+): Promise<IndexJobResult> {
+  const result = await send('POST', withProject(projectId, `${BASE}/rag/index/refresh`), {
+    request_id: requestId,
+    mode,
+  });
+  if (isTransport(result)) return result;
+  if (result.response.status >= 400) return refusedIndex(result);
+  const job = indexJobOf(projectId, result.payload);
+  if (!job) return { kind: 'failed', detail: '刷新入队响应缺任务身份' };
+  return { kind: 'ok', job };
+}
+
+async function jobRequest(
+  method: string,
+  projectId: string,
+  jobId: string,
+  suffix = '',
+  body?: Record<string, unknown>,
+): Promise<IndexJobResult> {
+  const result = await send(
+    method,
+    withProject(projectId, `${BASE}/jobs/${encodeURIComponent(jobId)}${suffix}`),
+    body,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status >= 400) return refusedIndex(result);
+  const job = indexJobOf(projectId, result.payload);
+  if (!job || job.jobId !== jobId) return { kind: 'failed', detail: '任务响应缺任务身份' };
+  return { kind: 'ok', job };
+}
+
+/** 核对一个任务：回执丢失后先读原任务，不新发请求。 */
+export const fetchIndexJob = (projectId: string, jobId: string) =>
+  jobRequest('GET', projectId, jobId);
+
+/** 执行一个已入队的刷新任务（服务端既有 worker 边界）。 */
+export const runIndexJob = (projectId: string, jobId: string) =>
+  jobRequest('POST', projectId, jobId, '/run', {});
+
+/** 取消一个刷新任务。 */
+export const cancelIndexJob = (projectId: string, jobId: string) =>
+  jobRequest('POST', projectId, jobId, '/cancel');

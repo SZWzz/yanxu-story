@@ -43,7 +43,7 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       // 设计 204 的页头只有「故事资料」这一行：没有标签条。
       await expect(panel.getByRole('tablist')).toHaveCount(0);
 
-      for (const face of ['人物与地点', '关系', '故事线', '事实', '记忆', '历史'] as const) {
+      for (const face of ['资料库', '关系', '故事线', '事实', '记忆', '历史'] as const) {
         await page.getByRole('button', { name: '切换资料面' }).click();
         const menu = page.getByRole('menu', { name: '资料面' });
         const item = menu.getByRole('menuitem', { name: face, exact: true });
@@ -60,7 +60,7 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
 
       // 回到资料面：体量那一行写着服务端给的数，不是空壳。
       await page.getByRole('button', { name: '切换资料面' }).click();
-      await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '人物与地点' }).click();
+      await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '资料库' }).click();
       await expect(page.getByTestId('story-entity-tally')).toBeVisible();
     }
   });

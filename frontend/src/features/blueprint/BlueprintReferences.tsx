@@ -107,9 +107,9 @@ export function BlueprintReferences({
 
   return (
     <section aria-label="蓝图引用" data-testid="blueprint-references" className="mt-3 grid gap-1">
-      <h3 className="text-[12px] font-medium text-ink-2">引用与故事线</h3>
-      {empty ? <p className="text-[13px] text-ink-3">还没有引用任何资料或故事线。</p> : null}
-      <ul className="grid gap-1 text-[12px] text-ink-2">
+      <h3 className="text-ui font-medium text-ink-2">引用与故事线</h3>
+      {empty ? <p className="text-ui text-ink-3">还没有引用任何资料或故事线。</p> : null}
+      <ul className="grid gap-1 text-ui text-ink-2">
         {references.map((row) => (
           <li key={identity(row.kind, row.id)} className="flex flex-wrap items-center gap-2">
             <span className="text-ink-3">{row.kind === 'entity' ? '资料' : '故事线'}</span>
@@ -156,7 +156,7 @@ export function BlueprintReferences({
         ))}
       </ul>
       {chapterNotes.length ? (
-        <ul data-testid="blueprint-chapter-notes" className="grid gap-1 text-[12px] text-ink-2">
+        <ul data-testid="blueprint-chapter-notes" className="grid gap-1 text-ui text-ink-2">
           {chapterNotes.map((row) => (
             <li key={row.chapter_id} className="flex flex-wrap items-center gap-2">
               <span className="text-ink-3">章节备注</span>

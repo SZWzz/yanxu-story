@@ -189,7 +189,7 @@ export function App() {
         action={
           <button
             type="button"
-            className="mt-1 inline-flex h-9 items-center justify-center rounded-full bg-ink px-4 text-[13px] text-surface hover:opacity-90"
+            className="mt-1 inline-flex h-9 items-center justify-center rounded-full bg-ink px-4 text-ui text-surface hover:opacity-90"
             onClick={() => setConfigAttempt((attempt) => attempt + 1)}
           >
             重新连接
@@ -252,8 +252,8 @@ function CenterNotice({
 }) {
   return (
     <main className="grid min-h-dvh place-content-center gap-2 bg-canvas p-8 text-ink">
-      <h1 className="text-[17px] font-semibold">{title}</h1>
-      <p className="max-w-[46ch] text-[13px] text-ink-2">{body}</p>
+      <h1 className="text-display font-semibold">{title}</h1>
+      <p className="max-w-[46ch] text-ui text-ink-2">{body}</p>
       {action}
     </main>
   );

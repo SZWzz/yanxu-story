@@ -67,6 +67,15 @@ _RESTORE_ORDER: dict[str, tuple[str, ...]] = {
         "story_object_profiles",
         "story_world_rule_profiles",
         "story_world_rule_owners",
+        # AM04 的作者偏好与标签：实体一没，它们就跟着没（外键级联），粘回时得一起回来。
+        "story_material_preferences",
+        "story_material_tags",
+        "story_material_bindings",
+        # AM11：私有字段、它的选项、条目绑定与值都随这条资料消失，粘回时要一起回来。
+        "story_material_fields",
+        "story_material_options",
+        "story_material_field_bindings",
+        "story_material_values",
     ),
     "relationship": (
         "relationships",
@@ -430,6 +439,57 @@ def _snapshot(
                 "SELECT * FROM story_world_rule_owners WHERE project_id = ?"
                 " AND (rule_id = ? OR owner_world_id = ?)",
                 (project_id, record_id, record_id),
+            ),
+            "story_material_preferences": _maybe_rows(
+                connection,
+                tables,
+                "story_material_preferences",
+                "SELECT * FROM story_material_preferences WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_bindings": _maybe_rows(
+                connection,
+                tables,
+                "story_material_bindings",
+                "SELECT * FROM story_material_bindings WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_fields": _maybe_rows(
+                connection,
+                tables,
+                "story_material_fields",
+                "SELECT * FROM story_material_fields WHERE project_id = ? AND owner_entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_options": _maybe_rows(
+                connection,
+                tables,
+                "story_material_options",
+                "SELECT o.* FROM story_material_options o JOIN story_material_fields f"
+                " ON f.project_id = o.project_id AND f.id = o.field_id"
+                " WHERE o.project_id = ? AND f.owner_entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_field_bindings": _maybe_rows(
+                connection,
+                tables,
+                "story_material_field_bindings",
+                "SELECT * FROM story_material_field_bindings WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_values": _maybe_rows(
+                connection,
+                tables,
+                "story_material_values",
+                "SELECT * FROM story_material_values WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_material_tags": _maybe_rows(
+                connection,
+                tables,
+                "story_material_tags",
+                "SELECT * FROM story_material_tags WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
             ),
             "thread_memberships": _thread_memberships(connection, project_id, record_id),
         }

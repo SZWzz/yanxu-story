@@ -22,7 +22,7 @@ export function Chip({
 }) {
   return (
     <code
-      className={`inline rounded-md px-1.5 py-0.5 font-mono text-[12px]
+      className={`inline rounded-chip px-1.5 py-0.5 font-mono text-ui
         leading-none align-[-1px] ${tones[tone]} ${className}`}
     >
       {children}

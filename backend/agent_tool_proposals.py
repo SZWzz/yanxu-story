@@ -10,6 +10,7 @@ from .agent_tool_schemas import (
     StageChapterChangeArgs,
     StageEntityChangeArgs,
     StageFactChangeArgs,
+    StageMaterialChangeArgs,
     StageRelationshipChangeArgs,
     StageSemanticRefactorArgs,
     StageStoryChangeArgs,
@@ -17,6 +18,8 @@ from .agent_tool_schemas import (
     _validate_nested_payload,
 )
 from .agent_tool_workspace import workspace_path as _workspace_path
+from .story_material_candidates import result_payload as material_candidate_result
+from .story_material_candidates import stage as stage_material_candidate
 from .story_semantics import SemanticError, preview_refactor
 from .story_state import (
     CHAPTER_STATUSES,
@@ -264,6 +267,25 @@ def _fact_values(current: Mapping[str, Any] | None, args: StageFactChangeArgs) -
         if value is not None:
             values[key] = value
     return values
+
+
+async def _stage_material_change(
+    ctx: AgentToolContext, args: StageMaterialChangeArgs
+) -> dict[str, Any]:
+    """资料候选：只暂存 pending，不改资料（采用走作者审批路径）。"""
+
+    operation_id = f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or 'material_update'}"
+    proposal = stage_material_candidate(
+        ctx.store,
+        args.entity_id,
+        args.source_revision,
+        args.changes,
+        reason=args.reason,
+        operation_id=operation_id,
+        # 同一个工具调用重放不会建出第二张候选；换了参数则按指纹冲突拒绝。
+        idempotency_key=operation_id,
+    )
+    return material_candidate_result(proposal, project_id=ctx.project_id)
 
 
 async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -> dict[str, Any]:
