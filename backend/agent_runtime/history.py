@@ -376,6 +376,10 @@ class MigrationSummary:
 def _envelope_payload(result: MigrationResult) -> dict[str, Any]:
     return {
         "schema_version": result.schema_version,
+        # Optional metadata capability marker. Readers intentionally accept
+        # envelopes created before this key existed; their missing per-message
+        # provenance is treated as unclassified by the history boundary.
+        "provenance_version": 1,
         "source_engine": result.source_engine,
         "engine_id": result.engine_id,
         "session_id": result.session_id,

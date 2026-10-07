@@ -108,6 +108,8 @@ _DIRECT_SCOPE_LOOKUP_NOT_FOUND = {
     "read_chapter": "chapter not found",
     "analyze_chapter_semantics": "chapter not found",
     "get_story_entity": "entity not found",
+    "get_material_schema": "entity not found",
+    "get_material_detail": "entity not found",
     "get_story_fact": "fact not found",
     "get_story_relationship": "relationship not found",
     "get_story_thread": "thread not found",

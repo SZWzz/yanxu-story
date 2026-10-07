@@ -41,11 +41,11 @@ const PLACE: StoryEntityRow = {
   created_at: '', updated_at: '',
 };
 
-function renderPanel() {
+function renderPanel(entity = PLACE) {
   render(
     <EntityDetailPanel
       projectId="alpha"
-      entity={PLACE}
+      entity={entity}
       namesById={new Map([['ent_other', '守灯人']])}
       entitySummaries={{ ent_other: '这是一段很长的关联资料简介，不应复制进关系摘要。'.repeat(30) }}
       relationTypes={[{ id: 'custom_guard', label: '守护' }]}
@@ -77,6 +77,34 @@ beforeEach(() => {
 });
 
 describe('EntityDetailPanel 简介与档案互不拼接', () => {
+  it('长版本号缩写展示，悬停与辅助技术仍可读取完整版本', async () => {
+    const revision = 'rev_header_long_1234567890abcdef';
+    renderPanel({ ...PLACE, revision_id: revision });
+    const meta = await screen.findByTestId('entity-header-meta');
+    const version = within(meta).getByTitle(revision);
+    expect(version.textContent).toBe(revision.slice(0, 12));
+    expect(version.getAttribute('aria-label')).toBe(`资料版本 ${revision}`);
+  });
+
+  it('卡头使用真实版本，依据读取失败时不显示零条成功摘要', async () => {
+    vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
+    renderPanel();
+    const meta = await screen.findByTestId('entity-header-meta');
+    await waitFor(() => expect(meta.textContent).toContain('关联读取失败'));
+    expect(meta.textContent).toContain(PLACE.revision_id);
+    expect(meta.textContent).toContain('证据未完整读取');
+    expect(meta.textContent).not.toContain('0 条关联');
+    expect(meta.textContent).not.toContain('0 条证据');
+  });
+
+  it('关联有后续页时卡头只报告已读数量', async () => {
+    vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [], hasMore: true });
+    renderPanel();
+    const meta = await screen.findByTestId('entity-header-meta');
+    await waitFor(() => expect(meta.textContent).toContain('已读 0 条关联'));
+    expect(meta.textContent).toContain('已读 0 条证据');
+  });
+
   it('关联摘要展示对象与关系类型，不把关联资料正文复制进摘要', async () => {
     vi.mocked(fetchRelationships).mockResolvedValueOnce({
       kind: 'ok', relationships: [{

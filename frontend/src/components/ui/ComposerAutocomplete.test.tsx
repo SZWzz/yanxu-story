@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import {
   ComposerAutocomplete,
+  filterComposerAutocompleteItems,
   matchComposerTrigger,
   type ComposerAutocompleteItem,
 } from './ComposerAutocomplete';
@@ -22,6 +23,30 @@ describe('ComposerAutocomplete', () => {
     expect(matchComposerTrigger('/tmp', 4, false, items)).toBeNull();
     expect(matchComposerTrigger('name@example.com', 16)).toBeNull();
     expect(matchComposerTrigger('/续写', 3, true)).toBeNull();
+  });
+
+  it('keeps the slash trigger open for a searchable character POV query', () => {
+    const slashItems = [
+      ...items,
+      {
+        id: 'agent:pov:author',
+        label: '知识范围 · 作者',
+        description: '不继承上一条任务的人物 POV',
+        group: '叙事视角',
+      },
+    ];
+
+    expect(matchComposerTrigger('/视角示例人物', 5, false, slashItems)).toEqual({
+      trigger: '/', start: 0, end: 5, query: '视角示例人物',
+    });
+    expect(matchComposerTrigger('/tmp', 4, false, slashItems)).toBeNull();
+    const character = {
+      id: 'agent:pov:shen',
+      label: '知识范围 · 人物 · 示例人物',
+      description: '本次请求以示例人物为叙述视角',
+      group: '叙事视角',
+    };
+    expect(filterComposerAutocompleteItems([character], '视角示例人物', '/')).toEqual([character]);
   });
 
   it('filters options while preserving groups and exposes the active option accessibly', () => {

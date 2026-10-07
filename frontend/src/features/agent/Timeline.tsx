@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
@@ -160,8 +160,17 @@ function TurnRow({
   const [interactionResults, setInteractionResults] = useState<
     Record<string, { message: string; answer?: string }>
   >({});
+  const [retryNeedsReview, setRetryNeedsReview] = useState(false);
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
+
+  async function requestRetry() {
+    const result = await retry(projectId, sessionId, turn.turnId);
+    const detail = useAgentStore.getState().detail;
+    if (result === 'failed' && detail.includes('retry_requires_reconciliation')) {
+      setRetryNeedsReview(true);
+    }
+  }
 
   const resolveItem = async (
     item: Record<string, unknown>,
@@ -235,6 +244,10 @@ function TurnRow({
         />
       ) : null}
 
+      {retryNeedsReview ? (
+        <AppliedOperationReview projectId={projectId} sessionId={sessionId} turnId={turn.turnId} />
+      ) : null}
+
       <p className={cn('flex flex-wrap items-center gap-2 text-ui', toneOf(turn.outcome))}>
         <span>{outcomeLabel(turn.outcome)}</span>
         {turn.errorCode ? <span className="font-mono">（{turn.errorCode}）</span> : null}
@@ -247,8 +260,8 @@ function TurnRow({
               取消
             </Button>
           ) : null}
-          {finished && turn.outcome !== 'succeeded' && turn.outcome !== 'unknown' ? (
-            <Button size="xs" variant="quiet" onClick={() => void retry(projectId, sessionId, turn.turnId)}>
+          {finished && turn.outcome !== 'succeeded' && turn.outcome !== 'unknown' && !retryNeedsReview ? (
+            <Button size="xs" variant="quiet" onClick={() => void requestRetry()}>
               重试
             </Button>
           ) : null}
@@ -266,6 +279,81 @@ function TurnRow({
 
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
+  );
+}
+
+function AppliedOperationReview({
+  projectId,
+  sessionId,
+  turnId,
+}: {
+  projectId: string;
+  sessionId: string;
+  turnId: string;
+}) {
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [operations, setOperations] = useState<AgentOperationRow[]>([]);
+  const [error, setError] = useState('');
+
+  async function load() {
+    setPhase('loading');
+    const result = await fetchTurnOperations(projectId, sessionId, turnId);
+    if (result.kind === 'ok') {
+      setOperations(result.operations);
+      setPhase('ready');
+      return;
+    }
+    setError(result.kind === 'failed' ? result.detail : result.kind === 'unauthorized' ? '未授权' : '这一回合已经不在了');
+    setPhase('failed');
+  }
+
+  useEffect(() => {
+    void load();
+    // The panel is mounted only after the server explicitly refuses an unsafe retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, sessionId, turnId]);
+
+  const applied = operations.filter((operation) => {
+    if (operation.status === 'applied') return true;
+    if (operation.status !== 'reconciled' || !operation.result || typeof operation.result !== 'object') return false;
+    return (operation.result as Record<string, unknown>).reconciled_as === 'applied';
+  });
+
+  return (
+    <section
+      data-testid="applied-operation-review"
+      className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-ink"
+    >
+      <p role="status">这个旧回合缺少安全的继续记录。下面列出已经落地的操作结果；请核对后新建请求继续。</p>
+      {phase === 'loading' ? <p className="text-ink-2">正在读取已落地内容…</p> : null}
+      {phase === 'failed' ? (
+        <p role="alert" className="text-red">
+          读取已落地内容失败：{error}{' '}
+          <Button size="xs" variant="quiet" onClick={() => void load()}>重新读取</Button>
+        </p>
+      ) : null}
+      {phase === 'ready' ? (
+        applied.length === 0 ? (
+          <p className="text-ink-2">账本中没有已确认落地的操作。</p>
+        ) : (
+          <ol className="flex flex-col gap-2" aria-label="已落地的操作结果">
+            {applied.map((operation) => {
+              const result = typeof operation.result === 'string'
+                ? operation.result
+                : JSON.stringify(operation.result ?? null, null, 2);
+              return (
+                <li key={operation.operation_id} className="flex flex-col gap-1 border-t border-ink/10 pt-1">
+                  <span className="font-mono">{operation.tool_name} · 已落地</span>
+                  {operation.preview?.target ? <span className="break-all">目标：{operation.preview.target}</span> : null}
+                  {operation.preview?.summary ? <span className="text-ink-2">{operation.preview.summary}</span> : null}
+                  {result ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">{result.slice(0, 8_000)}{result.length > 8_000 ? '…（已截断）' : ''}</pre> : null}
+                </li>
+              );
+            })}
+          </ol>
+        )
+      ) : null}
+    </section>
   );
 }
 

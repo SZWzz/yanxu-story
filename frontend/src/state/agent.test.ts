@@ -4,6 +4,7 @@ import { useAgentStore } from '../state/agent';
 import {
   cancelTurn,
   createSession,
+  deleteSession,
   fetchSessionPage,
   fetchTimeline,
   patchSession,
@@ -19,6 +20,7 @@ vi.mock('../services/agent', () => ({
   fetchTimeline: vi.fn(),
   createSession: vi.fn(),
   patchSession: vi.fn(),
+  deleteSession: vi.fn(),
   setAuthorizationMode: vi.fn(),
   sendMessage: vi.fn(),
   cancelTurn: vi.fn(),
@@ -373,6 +375,9 @@ describe('composer and turn actions', () => {
     });
     const args = vi.mocked(sendMessage).mock.calls.at(-1)![1];
     expect(args.context).toEqual({
+      context_version: 2,
+      work_scope: 'selection',
+      knowledge_mode: 'author',
       selection: {
         document_id: 'd1',
         path: '章节/第一章.md',
@@ -408,6 +413,9 @@ describe('composer and turn actions', () => {
     });
 
     expect(vi.mocked(sendMessage).mock.calls.at(-1)![1].context).toEqual({
+      context_version: 2,
+      work_scope: 'project',
+      knowledge_mode: 'author',
       scene: 'continuity_review',
       query: '检查这条线索',
       source_ids: ['event:evt_1'],
@@ -481,6 +489,29 @@ describe('archive and rename', () => {
     vi.mocked(patchSession).mockResolvedValueOnce({ kind: 'running' });
     expect(await useAgentStore.getState().setArchived('alpha', 's1', true)).toBe('running');
     expect(useAgentStore.getState().sessions.find((row) => row.id === 's1')?.archived).toBe(false);
+  });
+
+  it('deletes only archived rows, closes their stream and clears session drafts', async () => {
+    const archived = session('s1', { archived: true });
+    vi.mocked(fetchSessionPage).mockResolvedValue(page([archived, session('s2')]));
+    await useAgentStore.getState().loadSessions('alpha');
+    await useAgentStore.getState().openSession('alpha', 's1');
+    useAgentStore.getState().setDraft('s1', '稍后继续的草稿');
+    vi.mocked(deleteSession).mockResolvedValueOnce({ kind: 'ok' });
+    vi.mocked(fetchSessionPage).mockResolvedValue(page([session('s2')]));
+
+    expect(await useAgentStore.getState().deleteSession('alpha', 's1')).toBe('ok');
+    expect(deleteSession).toHaveBeenCalledWith('alpha', 's1', archived.updated_at);
+    expect(useAgentStore.getState().sessions.map((row) => row.id)).toEqual(['s2']);
+    expect(useAgentStore.getState().activeSessionId).toBeNull();
+    expect(useAgentStore.getState().streams.s1).toBeUndefined();
+    expect(useAgentStore.getState().drafts.s1).toBeUndefined();
+  });
+
+  it('refuses to call the server for a conversation that is still active', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    expect(await useAgentStore.getState().deleteSession('alpha', 's1')).toBe('not-archived');
+    expect(deleteSession).not.toHaveBeenCalled();
   });
 
   it('creates a session and opens it, rather than queueing an invisible task', async () => {

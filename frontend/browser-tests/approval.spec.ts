@@ -95,7 +95,7 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
   await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
   const sent = page.waitForRequest(
@@ -219,7 +219,7 @@ test.describe('作者按下拒绝之后', () => {
     await page.getByLabel('搜索对话').fill('拒绝这一格');
     const row = page.locator('#sidebar-task-list li').filter({ hasText: '拒绝这一格' });
     await expect(row).toHaveCount(1);
-    await row.getByRole('button').click();
+    await row.getByTestId('sidebar-task-select').click();
     await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
     await page.getByLabel('创作要求').fill('记一条记忆');

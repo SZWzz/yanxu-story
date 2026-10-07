@@ -5,7 +5,7 @@ import { MarkdownPreview } from '../components/editor/MarkdownPreview';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button } from '../components/ui/Button';
-import { SidebarCollapse, SidebarExpand } from 'iconoir-react';
+import { LayoutLeft, LayoutRight, SidebarCollapse, SidebarExpand } from 'iconoir-react';
 import { mediaUrl } from '../domain/preview';
 import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
@@ -67,7 +67,7 @@ export function DocumentDock({
   /** 写作区在会话栏的哪一边（`state/layout`，跟项目存在本地）。 */
   dockSide?: 'right' | 'left';
   onToggleDockSide?: () => void;
-  /** 只显示一栏时停靠方向没意义：按钮灰着，并把这个理由写在旁边。 */
+  /** 只显示一栏时停靠方向不可用：按钮置灰，理由保留在提示属性里。 */
   dockSideLockedReason?: string | null;
 }) {
   const openDocuments = useDocumentsStore((state) => state.openDocuments);
@@ -297,9 +297,9 @@ export function DocumentDock({
     <section
       id="document-panel"
       aria-label="文稿工作区"
-      className="flex h-full min-w-0 flex-col gap-2 rounded-window bg-surface p-3 shadow-card"
+      className="@container flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 text-ink shadow-figma-workspace md:p-4"
     >
-      <header className="flex items-center gap-2">
+      <header className="flex min-h-8 shrink-0 items-center gap-2">
         <Button
           variant="quiet"
           size="xs"
@@ -308,14 +308,10 @@ export function DocumentDock({
           title={dockSideLockedReason ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`}
           disabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
           onClick={() => onToggleDockSide?.()}
+          className="h-8! w-8! shrink-0 rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover"
         >
-          {dockSide === 'left' ? '靠左' : '靠右'}
+          {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
         </Button>
-        {dockSideLockedReason ? (
-          <span role="status" data-testid="dock-side-locked" className="text-meta text-ink-3">
-            {dockSideLockedReason}
-          </span>
-        ) : null}
         <Button
           variant="quiet"
           size="xs"
@@ -323,13 +319,13 @@ export function DocumentDock({
           aria-pressed={treeCollapsed}
           title={treeCollapsed ? '展开草稿树（作者嫌正文太窄时收着）' : '收起草稿树，把宽度还给正文'}
           onClick={() => setTreeCollapsed((collapsed) => !collapsed)}
-          className="shrink-0"
+          className="h-8! w-8! shrink-0 rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover"
         >
           <SidebarExpand className={treeCollapsed ? 'size-4' : 'size-4 hidden'} aria-hidden />
           <SidebarCollapse className={treeCollapsed ? 'size-4 hidden' : 'size-4'} aria-hidden />
         </Button>
         <h2 className="text-title font-semibold">文稿</h2>
-        <span className="ml-auto flex items-center gap-1">
+        <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto">
           <Button
             variant="quiet"
             size="xs"
@@ -418,7 +414,7 @@ export function DocumentDock({
         />
       )}
 
-      <div className="flex min-h-0 flex-1 gap-2">
+      <div className="flex min-h-0 flex-1 gap-3">
         {treeCollapsed ? null : (
           // No `hidden md:flex` here: below 768px the tree was the only way to reach a
           // file, and hiding it left a narrow-window author with a document workspace
@@ -432,84 +428,90 @@ export function DocumentDock({
             <DocumentTree projectId={projectId} onOpenDocument={openFromTree} />
           </div>
         )}
-        {active ? (
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            {preview ? (
-              <MarkdownPreview
-                source={active.draft}
-                currentPath={active.path}
-                projectId={projectId}
-                onOpenDocument={(path) => {
-                  // Following a link out of a preview means "open that document", so the
-                  // author lands back on the editing surface, not on another preview.
-                  setPreview(false);
-                  void openByPath(path);
-                }}
-                onOpenAttachment={(path) => {
-                  window.open(mediaUrl(projectId, path), '_blank', 'noopener');
-                }}
-                onBlocked={(reason) => setFeedback({ tone: 'warn', text: `该链接已被拦截：${reason}` })}
-              />
-            ) : (
-              <MarkdownEditor
-                documentId={active.documentId}
-                value={active.draft}
-                scrollTop={active.scrollTop}
-                onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
-                onSelect={(selection) => setSelection(active.documentId, selection)}
-                onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
-                onSave={() => void saveNow()}
-                selectionRequest={editorSelectionRequest && {
-                  start: editorSelectionRequest.start,
-                  end: editorSelectionRequest.end,
-                  token: editorSelectionRequest.token,
-                }}
-                onSelectionRequestHandled={(token) =>
-                  useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
-                }
-                editRequest={
-                  editorEditRequest?.documentId === active.documentId ? editorEditRequest : null
-                }
-                onEditRequestHandled={(token, outcome) => {
-                  useDocumentsStore.getState().clearEditorEditRequest(active.documentId, token);
-                  if (outcome === 'conflict') {
-                    setFeedback({
-                      tone: 'warn',
-                      text: '规则补写没能自动合入当前正文；你的草稿保持不变',
-                    });
-                  }
-                }}
-              />
-            )}
-            <p className="flex items-center gap-2 font-mono text-meta text-ink-3" role="status">
-              <span>{savePhaseText(active.dirty, saveState)}</span>
-              <span>·</span>
-              <span>{stats.words} 词 / {stats.characters} 字</span>
-              <span>·</span>
-              <span>
-                {active.selection && active.selection.end > active.selection.start
-                  ? `选中 ${active.selection.end - active.selection.start} 字`
-                  : '未选中'}
-              </span>
-              {feedback && (
-                <span
-                  className={cn(
-                    'ml-auto',
-                    feedback.tone === 'ok' && 'text-green',
-                    feedback.tone === 'warn' && 'text-orange',
-                    feedback.tone === 'error' && 'text-red',
-                  )}
-                >
-                  {feedback.text}
-                </span>
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card">
+          {active ? (
+            <>
+              {preview ? (
+                <div className="flex min-h-0 flex-1 flex-col p-3">
+                  <MarkdownPreview
+                    source={active.draft}
+                    currentPath={active.path}
+                    projectId={projectId}
+                    onOpenDocument={(path) => {
+                      // Following a link out of a preview means "open that document", so the
+                      // author lands back on the editing surface, not on another preview.
+                      setPreview(false);
+                      void openByPath(path);
+                    }}
+                    onOpenAttachment={(path) => {
+                      window.open(mediaUrl(projectId, path), '_blank', 'noopener');
+                    }}
+                    onBlocked={(reason) => setFeedback({ tone: 'warn', text: `该链接已被拦截：${reason}` })}
+                  />
+                </div>
+              ) : (
+                <div className="flex min-h-0 flex-1 flex-col pt-4">
+                  <MarkdownEditor
+                    documentId={active.documentId}
+                    value={active.draft}
+                    scrollTop={active.scrollTop}
+                    onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
+                    onSelect={(selection) => setSelection(active.documentId, selection)}
+                    onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
+                    onSave={() => void saveNow()}
+                    selectionRequest={editorSelectionRequest && {
+                      start: editorSelectionRequest.start,
+                      end: editorSelectionRequest.end,
+                      token: editorSelectionRequest.token,
+                    }}
+                    onSelectionRequestHandled={(token) =>
+                      useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
+                    }
+                    editRequest={
+                      editorEditRequest?.documentId === active.documentId ? editorEditRequest : null
+                    }
+                    onEditRequestHandled={(token, outcome) => {
+                      useDocumentsStore.getState().clearEditorEditRequest(active.documentId, token);
+                      if (outcome === 'conflict') {
+                        setFeedback({
+                          tone: 'warn',
+                          text: '规则补写没能自动合入当前正文；你的草稿保持不变',
+                        });
+                      }
+                    }}
+                  />
+                </div>
               )}
+              <p className="mx-4 flex min-h-8 shrink-0 items-center gap-2 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
+                <span>{savePhaseText(active.dirty, saveState)}</span>
+                <span>·</span>
+                <span>{stats.words} 词 / {stats.characters} 字</span>
+                <span>·</span>
+                <span>
+                  {active.selection && active.selection.end > active.selection.start
+                    ? `选中 ${active.selection.end - active.selection.start} 字`
+                    : '未选中'}
+                </span>
+                {feedback && (
+                  <span
+                    className={cn(
+                      'ml-auto',
+                      feedback.tone === 'ok' && 'text-green',
+                      feedback.tone === 'warn' && 'text-orange',
+                      feedback.tone === 'error' && 'text-red',
+                    )}
+                  >
+                    {feedback.text}
+                  </span>
+                )}
+              </p>
+            </>
+          ) : (
+            <p role="status" className="grid min-h-0 flex-1 place-content-center text-ui text-ink-3">
+              没有打开的文档。
             </p>
-          </div>
-        ) : (
-          <p role="status" className="grid flex-1 place-content-center text-ui text-ink-3">
-            没有打开的文档。
-          </p>
-        )}
+          )}
+        </div>
       </div>
     </section>
   );
@@ -587,15 +589,15 @@ function DocumentTabs({
 }) {
   if (documents.length === 0) return null;
   return (
-    <ul className="flex flex-wrap gap-1" aria-label="已打开文档">
+    <ul className="flex min-h-8 shrink-0 flex-nowrap gap-1 overflow-x-auto" aria-label="已打开文档">
       {documents.map((document) => {
         const selected = document.documentId === activeDocumentId;
         return (
-          <li key={document.documentId} className="min-w-0">
+          <li key={document.documentId} className="min-w-0 shrink-0">
             <span
               className={cn(
-                'inline-flex max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
-                selected ? 'bg-inset text-ink' : 'text-ink-2 hover:bg-hover',
+                'inline-flex h-8 max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
+                selected ? 'bg-surface text-ink shadow-card' : 'text-ink-2 hover:bg-hover',
               )}
             >
               <button type="button" onClick={() => onSelect(document.documentId)} className="truncate">

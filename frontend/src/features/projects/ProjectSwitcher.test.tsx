@@ -124,6 +124,15 @@ describe('ProjectSwitcher', () => {
     expect((await screen.findByTestId('project-notice')).textContent).toContain('已删除');
   });
 
+  it('replaces the project list with the delete confirmation so the prompt stays visible', async () => {
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('button', { name: '删除项目 雨夜的三封信' }));
+
+    expect(await screen.findByRole('alertdialog', { name: '删除项目确认' })).toBeTruthy();
+    expect(screen.queryByRole('list', { name: '已有项目' })).toBeNull();
+  });
+
   it('repeats the server’s refusal instead of pretending the delete happened', async () => {
     vi.mocked(deleteProject).mockResolvedValue({
       kind: 'refused', message: 'default project cannot be deleted',

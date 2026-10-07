@@ -134,7 +134,7 @@ test('审批卡挂到过期：屏幕上收成一个说得出原因的显式状�
   await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
   await page.getByLabel('创作要求').fill('记一条记忆');

@@ -180,6 +180,8 @@ class ToolResultMessage:
     is_error: bool = False
     usage: Usage | None = None
     timestamp: int = field(default_factory=now_ms)
+    # StoryIDE host-only history metadata. Provider adapters must not serialize it.
+    source_provenance: Any = None
 
 
 Message = SystemMessage | UserMessage | AssistantMessage | ToolResultMessage
@@ -381,7 +383,7 @@ def message_to_json(message: Any) -> dict[str, Any]:
             "timestamp": message.timestamp,
         }
     if role == "toolResult":
-        return {
+        payload = {
             "role": "toolResult",
             "tool_call_id": message.tool_call_id,
             "tool_name": message.tool_name,
@@ -391,6 +393,9 @@ def message_to_json(message: Any) -> dict[str, Any]:
             "usage": usage_to_json(message.usage),
             "timestamp": message.timestamp,
         }
+        if message.source_provenance is not None:
+            payload["storyide_source_provenance"] = message.source_provenance
+        return payload
     raise ValueError(f"未知 message role {role!r}；自定义消息要走 CustomMessageRegistry，不进 core codec")
 
 
@@ -441,5 +446,6 @@ def message_from_json(payload: Mapping[str, Any]) -> Any:
             is_error=bool(payload.get("is_error", False)),
             usage=usage_from_json(payload.get("usage")),
             timestamp=payload.get("timestamp", 0),
+            source_provenance=payload.get("storyide_source_provenance"),
         )
     raise ValueError(f"未知 message role {role!r}")

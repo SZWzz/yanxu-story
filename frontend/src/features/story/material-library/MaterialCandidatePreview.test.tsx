@@ -124,6 +124,41 @@ describe('MaterialCandidatePreview', () => {
     expect(screen.getByText(/不会被自动采用/)).toBeTruthy();
   });
 
+  it('展示并逐项采用稳定 builtin 档案字段，列表值使用中文分隔', async () => {
+    const profilePreview = {
+      ...PREVIEW,
+      available_paths: ['builtin:appearance', 'builtin:aliases'],
+      selected_paths: ['builtin:appearance', 'builtin:aliases'],
+      fields: [
+        { path: 'builtin:appearance', label: '外貌', before: '旧外貌', after: '银灰色长发' },
+        { path: 'builtin:aliases', label: '术语别名', before: [], after: ['雾港', '北岸旧城'] },
+      ],
+      requested: {
+        'builtin:appearance': '银灰色长发',
+        'builtin:aliases': ['雾港', '北岸旧城'],
+      },
+    };
+    const { calls } = renderSection({
+      onCandidates: () => jsonResponse({
+        candidates: [{ ...ROW, changed_fields: ['builtin:appearance', 'builtin:aliases'] }],
+      }),
+      onPreview: () => jsonResponse(profilePreview),
+    });
+    await screen.findByText('雾港、北岸旧城');
+    expect(screen.getByText('旧外貌')).toBeTruthy();
+    expect(screen.getByText('银灰色长发')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('采用外貌'));
+    await waitFor(() => {
+      const previews = calls.filter((call) => call.url.includes('/preview'));
+      expect(previews.at(-1)?.url).toContain('selected_paths=builtin%3Aaliases');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '采用所选' }));
+    await waitFor(() => expect(calls.some((call) => call.url.includes('/apply'))).toBe(true));
+    const applyCall = calls.find((call) => call.url.includes('/apply'));
+    expect(applyCall?.body).toMatchObject({ selected_paths: ['builtin:aliases'] });
+  });
+
   it('只发作者勾中的字段，并带上预览的版本与指纹', async () => {
     const { calls } = renderSection();
     await screen.findByText('资料候选（来自 Agent，尚未写入）');

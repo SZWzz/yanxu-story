@@ -11,6 +11,7 @@ import {
 import {
   cancelTurn,
   createSession,
+  deleteSession as deleteAgentSession,
   resolveInteraction,
   fetchSessionPage,
   fetchTimeline,
@@ -58,6 +59,9 @@ export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
 
 export interface AgentContextSelection {
   scene: 'chapter_generation' | 'continuity_review';
+  knowledgeMode?: 'author' | 'character' | 'inherit';
+  workScope?: 'project' | 'chapter' | 'selection';
+  chapterId?: string;
   sourceIds: string[];
   excludedSourceIds: string[];
   storyPositionId?: string;
@@ -174,6 +178,7 @@ interface AgentState {
   createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
   renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
+  deleteSession: (projectId: string, sessionId: string) => Promise<'ok' | 'not-found' | 'not-archived' | 'running' | 'conflict' | 'failed'>;
 }
 
 /**
@@ -406,7 +411,21 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
+      const knowledgeMode = contextSelection?.knowledgeMode ?? (
+        workflow === 'continue_chapter' || workflow === 'rewrite_selection' ? 'inherit' : 'author'
+      );
+      const workScope = contextSelection?.workScope ?? (
+        selection
+          ? 'selection'
+          : (workflow === 'continue_chapter' || workflow === 'rewrite_selection') && contextSelection?.chapterId
+            ? 'chapter'
+            : 'project'
+      );
       const context: Record<string, unknown> = {
+        context_version: 2,
+        work_scope: workScope,
+        knowledge_mode: knowledgeMode,
+        ...(contextSelection?.chapterId ? { chapter_id: contextSelection.chapterId } : {}),
         scene,
         query: content,
         ...(get().authorWorkflowSource
@@ -422,6 +441,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           : {}),
         ...(contextSelection?.viewerEntityId
           ? { viewer_entity_id: contextSelection.viewerEntityId }
+          : {}),
+        ...(contextSelection?.targetSelection
+          ? { target_selection: { ...contextSelection.targetSelection } }
           : {}),
         ...(contextSelection?.contextPreparationId
           ? { context_preparation_id: contextSelection.contextPreparationId }
@@ -607,6 +629,32 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (result.kind === 'running') return 'running';
       if (result.kind === 'conflict') return 'conflict';
       if (result.kind !== 'ok') return 'failed';
+      await get().loadSessions(projectId);
+      return 'ok';
+    },
+
+    deleteSession: async (projectId, sessionId) => {
+      const row = get().sessions.find((item) => item.id === sessionId);
+      if (!row) return 'not-found';
+      if (!row.archived) return 'not-archived';
+
+      const result = await deleteAgentSession(projectId, sessionId, row.updated_at);
+      if (result.kind === 'running') return 'running';
+      if (result.kind === 'not-archived') return 'not-archived';
+      if (result.kind === 'conflict') return 'conflict';
+      if (result.kind !== 'ok' && result.kind !== 'not-found') return 'failed';
+
+      if (get().activeSessionId === sessionId) get().closeStream(sessionId);
+      const omitSession = <T,>(records: Record<string, T>) =>
+        Object.fromEntries(Object.entries(records).filter(([id]) => id !== sessionId)) as Record<string, T>;
+      set({
+        sessions: get().sessions.filter((item) => item.id !== sessionId),
+        streams: omitSession(get().streams),
+        drafts: omitSession(get().drafts),
+        pending: omitSession(get().pending),
+        submitting: omitSession(get().submitting),
+        activeSessionId: get().activeSessionId === sessionId ? null : get().activeSessionId,
+      });
       await get().loadSessions(projectId);
       return 'ok';
     },

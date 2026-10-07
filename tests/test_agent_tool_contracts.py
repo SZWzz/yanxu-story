@@ -31,6 +31,7 @@ def test_agent_tool_contracts_are_shared_with_the_compatibility_facade():
         "authorization_mode",
         "loop_guard",
         "operation_id",
+        "approval_baseline",
         "defer_unapproved",
     )
 

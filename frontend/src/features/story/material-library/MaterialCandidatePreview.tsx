@@ -22,6 +22,12 @@ export function newCandidateOperationId(proposalId: string): string {
   return `${proposalId}:${Date.now().toString(36)}-${operationCounter.toString(36)}`;
 }
 
+function displayCandidateValue(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => String(item)).join('、');
+  if (value === null || value === undefined || value === '') return '（空）';
+  return String(value);
+}
+
 /**
  * 资料候选（AM22）：Agent 只暂存候选，**采用与否是作者的选择**。
  *
@@ -263,8 +269,8 @@ export function MaterialCandidatePreview({
             />
             <label htmlFor={`candidate-${field.path}`} className="text-ui text-ink">
               <span className="text-ink-2">{field.label}</span>
-              <span className="ml-2 text-ink-2 line-through">{String(field.before ?? '（空）')}</span>
-              <span className="ml-2">{String(field.after ?? '（空）')}</span>
+              <span className="ml-2 text-ink-2 line-through">{displayCandidateValue(field.before)}</span>
+              <span className="ml-2">{displayCandidateValue(field.after)}</span>
             </label>
           </li>
         ))}

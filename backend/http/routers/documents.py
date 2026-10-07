@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -23,8 +24,11 @@ from ...story_save_receipts import (
     story_rule_receipt_id,
 )
 from ...story_state import StoryStateError
-from ..errors import safe_error_message
 from ..rate_limits import rate_limit
+from ...story_write_coordinator import (
+    coordinate_rule_document_write,
+    preflight_rule_document_write,
+)
 
 logger = logging.getLogger("uvicorn.error")
 api_router = APIRouter()
@@ -57,25 +61,9 @@ def sync_saved_story_rule_document(
     if module is None:
         return None
     resolved_project_id = project_id or _runtime_project_id()
-    try:
-        result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
-        result["trigger_module"] = module
-        return result
-    except Exception as exc:
-        logger.exception("Story rule sync failed for project %s (%s)", resolved_project_id, module)
-        return {
-            "project_id": resolved_project_id,
-            "trigger_module": module,
-            "status": "error",
-            "changed": False,
-            "created": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "updated": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "deleted": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "errors": [safe_error_message(exc, "规则文档未能同步到故事数据")],
-            "warnings": [],
-            "documents": {},
-        }
+    result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
+    result["trigger_module"] = module
+    return result
 
 
 def _public_story_receipt(service, result, content: str, story_sync) -> dict | None:
@@ -271,6 +259,9 @@ async def save_document_content(
         # is what lets the read route tell "new protocol, receipt not written yet" from
         # "this operation predates receipts". Ordinary documents declare nothing.
         module = story_rule_module_for_path(str(document.get("path") or ""))
+        rule_source = preflight_rule_document_write(
+            service.store, str(document.get("path") or ""), content
+        )
         operation_result_extra = None
         if module is not None:
             operation_result_extra = {
@@ -279,19 +270,24 @@ async def save_document_content(
                     service.store.project_id, document_id, operation_id
                 ),
             }
+        coordinated_story_sync: dict[str, Any] = {}
+
+        def coordinate_rule_source(operation_result: dict) -> None:
+            story_sync = coordinate_rule_document_write(
+                service, operation_result, sync_fn=sync_story_rule_documents
+            )
+            if story_sync is not None:
+                coordinated_story_sync["result"] = story_sync
+
         result = service.save(
             document_id, content,
             expected_fingerprint=expected_fingerprint,
             operation_id=operation_id,
             operation_result_extra=operation_result_extra,
+            before_finalize=coordinate_rule_source if rule_source is not None else None,
         )
         response = {"project_id": service.store.project_id, **result}
-        # 这条路由是编辑器唯一的写路径，所以根规则文档的反向同步必须挂在这里。
-        # 0.3.3 只把它挂在 `/api/notes/{path}` 上，0.4.0 换写路径时漏了：作者在文稿里
-        # 改 `人物.md`，盘上是新的一版，故事资料读的索引却一直是旧的。
-        story_sync = sync_saved_story_rule_document(
-            str(service.notes_root), str(result.get("path") or ""), project_id
-        )
+        story_sync = coordinated_story_sync.get("result", result.get("story_sync"))
         if story_sync is not None:
             response["story_sync"] = story_sync
         if module is not None:
@@ -320,7 +316,7 @@ def _document_write_error(exc: StoryStateError) -> HTTPException:
         # fingerprint, so a client treats it as "re-read before trying again".
         return HTTPException(status_code=409, detail={'code': 'conflict_revision', 'message': message})
     if 'outcome unknown' in message:
-        return HTTPException(status_code=409, detail={'code': 'outcome_unknown', 'message': message})
+        return HTTPException(status_code=503, detail={'code': 'outcome_unknown', 'message': message})
     if 'operation id already used' in message or 'failed outcome' in message:
         return HTTPException(status_code=400, detail={'code': 'operation_id_reused', 'message': message})
     if 'restore target exists' in message:

@@ -217,7 +217,9 @@ def test_harness_emits_plan_before_model_events(tmp_path):
     assert events[0].payload["mode"] == "plan_execute"
     assert events[0].payload["mutation_budget"] >= 12
     # 计划事件必须先于任何模型/工具事件：作者先看见「这一跑打算怎么做」，再看见它做的事。
-    assert events[1].type in {"tool_requested", "assistant_message_delta"}, events[1:]
+    assert events[1].type == "request_budget", events[1:]
+    assert events[1].payload["fit"] in {True, None}
+    assert events[2].type in {"tool_requested", "assistant_message_delta", "assistant_message_completed"}, events[2:]
 
 
 def test_resume_keeps_original_plan_when_model_prompt_is_none(tmp_path):
@@ -355,6 +357,23 @@ def test_chapter_write_preflights_current_revision_when_model_skips_visible_read
         notes_root=tmp_path,
         authorization_mode="full",
         context_snapshot={"chapter_id": chapter["id"]},
+    )
+    args = {
+        "chapter_id": chapter["id"],
+        "content": updated,
+        "expected_revision_id": chapter["current_revision_id"],
+        "author_message": "作者确认写入",
+    }
+    preview = harness.registry.preview_call(
+        "write_chapter",
+        context,
+        args,
+        operation_id="session-1:turn-1:planned-write",
+    )
+    context = replace(
+        context,
+        operation_id="session-1:turn-1:planned-write",
+        approval_baseline=preview["approval_baseline"],
     )
 
     events = _Events()

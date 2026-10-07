@@ -74,6 +74,57 @@ describe('SidebarNav', () => {
     expect(props.onCollapsedChange).toHaveBeenCalledWith(true);
   });
 
+  it('collapses only the conversation section and keeps its header actions available', () => {
+    const props = renderShell();
+    const disclosure = screen.getByRole('button', { name: '折叠对话列表' });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(disclosure.getAttribute('aria-controls')).toBe('sidebar-conversation-content');
+
+    fireEvent.click(disclosure);
+    expect(screen.getByRole('button', { name: '展开对话列表' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByLabelText('搜索对话').closest('[hidden]')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
+    expect(props.onNewTask).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '展开对话列表' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('offers archive and restore actions on a conversation, with permanent deletion for archived rows', async () => {
+    const onSetTaskArchived = vi.fn(async () => 'ok' as const);
+    const onDeleteTask = vi.fn(async () => 'ok' as const);
+    renderShell({ onSetTaskArchived, onDeleteTask });
+
+    const activeRow = screen.getByRole('button', { name: /续写第八章/ }).closest('li');
+    expect(activeRow).not.toBeNull();
+    fireEvent.click(within(activeRow as HTMLElement).getByRole('button', { name: '更多对话操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档对话' }));
+    expect(onSetTaskArchived).toHaveBeenCalledWith('s1', true);
+
+    cleanup();
+    renderShell({
+      tasks: [{ id: 's3', title: '归档对话示例', updatedAtLabel: '2026-09-01', archived: true }],
+      onSetTaskArchived,
+      onDeleteTask,
+    });
+    const archivedRow = screen.getByRole('button', { name: /归档对话示例/ }).closest('li');
+    expect(archivedRow).not.toBeNull();
+    fireEvent.click(within(archivedRow as HTMLElement).getByRole('button', { name: '更多对话操作' }));
+    expect(screen.getByRole('menuitem', { name: '移出归档' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: '移出归档' }));
+    expect(onSetTaskArchived).toHaveBeenLastCalledWith('s3', false);
+    fireEvent.click(within(archivedRow as HTMLElement).getByRole('button', { name: '更多对话操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除对话' }));
+    expect(screen.getByRole('alertdialog', { name: '删除对话？' })).toBeTruthy();
+    expect(screen.getByText(/消息、执行记录、候选内容/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onDeleteTask).not.toHaveBeenCalled();
+    fireEvent.click(within(archivedRow as HTMLElement).getByRole('button', { name: '更多对话操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除对话' }));
+    fireEvent.click(screen.getByRole('button', { name: '永久删除对话' }));
+    expect(onDeleteTask).toHaveBeenCalledWith('s3');
+  });
+
   it('renders a dedicated collapsed rail instead of hiding text in place', () => {
     // F01 在真浏览器里量到的：折叠成 36px 之后，搜索框与三条任务行仍然 tabIndex>=0，
     // 键盘作者会 Tab 进一条看不见任何文字的窄栏。Figma 201 的答案是**换一套摆法**：
@@ -114,6 +165,23 @@ describe('SidebarNav', () => {
     expect(within(workspaces).getByRole('button', { name: '故事资料' }).getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(within(workspaces).getByRole('button', { name: '故事资料' }));
     expect(props.onWorkspaceSelect).toHaveBeenCalledWith('story');
+  });
+
+  it('keeps only 文稿 active when it is the only visible workspace, in either rail layout', () => {
+    for (const collapsed of [false, true]) {
+      cleanup();
+      renderShell({
+        collapsed,
+        workspaceSection: 'graph',
+        documentsOpen: true,
+        documentsOnlyPane: true,
+      });
+      const nav = screen.getByRole('navigation', { name: '项目内容' });
+      expect(within(nav).getByRole('button', { name: '文稿' }).getAttribute('aria-pressed')).toBe('true');
+      for (const label of ['故事资料', '图谱', '蓝图', '交付']) {
+        expect(within(nav).getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('false');
+      }
+    }
   });
 
   it('marks 设置 as active while the settings surface is open', () => {

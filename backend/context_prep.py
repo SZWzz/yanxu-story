@@ -665,11 +665,14 @@ def _clip_embedded_records(
     clipped: list[str] = []
     for row, marks in zip(rows, markers_per_row):
         blocked_hits = [mark for mark in marks if (mark.group(1), mark.group(2)) in blocked]
+        # An author can use the original canon. Belief projection is a POV-only
+        # boundary and must not erase author prose or receive author epistemics.
         projected = {
             mark.start(): (mark, allowed[(mark.group(1), mark.group(2))])
             for mark in marks
             if (mark.group(1), mark.group(2)) in allowed
             and mark.group(1) in COGNITION_BEARING_RECORD_TYPES
+            and viewer_entity_id is not None
         }
         if not blocked_hits and not projected:
             kept.append(row)
@@ -722,7 +725,6 @@ def _apply_scope(
     story_position_id: str | None,
     reader_position_id: str | None,
     notes_root: str | Path,
-    enabled: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int, int]:
     """§5.2 第 3 步：过滤发生在打包之前，也就是模型接触内容之前。
 
@@ -733,8 +735,6 @@ def _apply_scope(
     `notes_root` 用的是发现那一层同一个根（`#collect_context_candidates`）：按路径挡就得按
     行里那个相对路径被解释成绝对路径的那一挡来比，另起一个根会挡错方向。
     """
-    if not enabled:
-        return rows, [], 0, 0, 0, 0
     if purpose == "pov_missing":
         # A missing POV is not an author-view request. Retain only the current
         # on-scene text, the author's own instruction, and an explicit selection;
@@ -748,7 +748,7 @@ def _apply_scope(
         return safe, [], 0, 0, 0, 0
     # 两档都要问判定，只是问的东西不一样：`private` 那一类记录连作者档也不进模型（DEC-007），
     # 而 DEC-005 那些"判定给不出答案"的自由文本（记忆正文、作者规则文档、项目自带技能）只在按视角
-    # 读的那一趟裁 —— 那句裁定本身就写着"作者界面保留原文"。`enabled` 从这一片起只关后一类。
+    # 读的那一趟裁 —— 那句裁定本身就写着"作者界面保留原文"。调用方不能关闭记录资格判定。
     # 没有视角人物时判定走的就是作者那一支，它只会挡 `visibility`，所以产物不会假装"按视角筛过"。
     pov_pass = purpose == "pov_generation" and bool(viewer_entity_id)
     judge_viewer = viewer_entity_id if pov_pass else None
@@ -1279,8 +1279,15 @@ def prepare_task_context(
     apply_viewer_filter: bool = True,
     agent_memory_sources_sink: list[dict[str, Any]] | None = None,
     agent_memory_source_count_sink: list[int] | None = None,
+    include_agent_working_memory_candidates: bool = True,
 ) -> dict[str, Any]:
-    """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。"""
+    """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。
+
+    ``apply_viewer_filter`` remains in the request shape for compatibility and
+    provenance. It is not an escape hatch for model eligibility: global record
+    visibility is always checked, while ``purpose`` decides whether POV-specific
+    restrictions and belief projection apply.
+    """
     clean_task = _text(task_type)
     if clean_task not in TASK_TYPES:
         raise ContextRequestError(
@@ -1346,9 +1353,8 @@ def prepare_task_context(
         story_position_id=clean_position,
         agent_memory_sources_sink=agent_memory_sources_sink,
         agent_memory_source_count_sink=agent_memory_source_count_sink,
-        include_agent_memory_candidates=not (
-            apply_viewer_filter and effective_purpose == "pov_missing"
-        ),
+        include_agent_memory_candidates=effective_purpose != "pov_missing",
+        include_agent_working_memory_candidates=include_agent_working_memory_candidates,
     )
     rows: list[dict[str, Any]] = []
     rows += _current_text_candidates(
@@ -1417,9 +1423,6 @@ def prepare_task_context(
         story_position_id=clean_position,
         reader_position_id=clean_reader_position,
         notes_root=notes_root,
-        # An explicit POV generation purpose cannot turn its security filter off.
-        # Author/project scopes are selected by purpose, never by a false filter flag.
-        enabled=apply_viewer_filter or clean_purpose == "pov_generation" or effective_purpose == "pov_missing",
     )
 
     excluded = {_text(item) for item in excluded_source_ids if _text(item)}
@@ -1657,7 +1660,7 @@ def prepare_task_context(
         "coverage_gaps": gaps,
         "dedupe": {key: count for key, count in dedupe_counts.items() if count > 1},
         # 只有真的按视角筛过才说"已过滤"：适配层关掉这一格、或降级成作者范围读时，产物自己承认
-        "viewer_filter_applied": bool(apply_viewer_filter and effective_purpose == "pov_generation"),
+        "viewer_filter_applied": effective_purpose == "pov_generation",
         "retrieval_source": rag_trace,
         # 作者点名的来源钉住了哪几格、哪几格被拒（不存在/别的项目）—— §8-3 要的就是这个可见性
         "pins": {"resolved": list(pin_report["resolved"]), "refused": list(pin_report["refused"])},

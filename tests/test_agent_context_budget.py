@@ -255,9 +255,12 @@ def test_the_output_reserve_shrinks_with_the_input_inside_the_window(monkeypatch
         id=settings["model"], provider=settings["provider"],
         context_window=settings["context_window"], max_output_tokens=settings["max_output_tokens"],
     )
-    messages = [{"role": "user", "content": "问"}]
+    payload = {"model": settings["model"], "messages": [{"role": "user", "content": "问"}], "stream": True}
 
-    assert _max_tokens_for(model, messages) == 2_048
+    assert _max_tokens_for(model, payload) == 2_048
     # 输入变长，输出预算就得跟着缩：窗口是整次请求的 envelope，不是每项独立
-    crowded = _max_tokens_for(model, [{"role": "user", "content": "长" * 60_000}])
+    crowded = _max_tokens_for(
+        model,
+        {"model": settings["model"], "messages": [{"role": "user", "content": "长" * 60_000}], "stream": True},
+    )
     assert 0 < crowded < 2_048, crowded

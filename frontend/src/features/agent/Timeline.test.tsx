@@ -683,6 +683,35 @@ function seedUnknownTurn() {
   ]);
 }
 
+it('unsafe legacy retry refusal loads and displays the recorded applied result', async () => {
+  vi.mocked(retryTurn).mockResolvedValueOnce({
+    kind: 'failed',
+    detail: 'retry_requires_reconciliation: review the applied result before continuing',
+  });
+  vi.mocked(fetchTurnOperations).mockResolvedValueOnce({
+    kind: 'ok',
+    operations: [operation({
+      status: 'applied',
+      preview: { target: 'story://characters/gu-ning', summary: '创建顾宁的人物资料' },
+      result: { entity_id: 'entity_gu_ning', name: '顾宁', summary: '已经落地的人物设定' },
+    })],
+  });
+  seed([
+    { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '创建顾宁' } },
+    { sequence: 2, type: 'run_failed', turn_id: 't1', payload: { code: 'provider_unavailable', message: '模型服务不可用' } },
+  ]);
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+  const review = await screen.findByTestId('applied-operation-review');
+  await waitFor(() => expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1'));
+  expect(review.textContent).toContain('story://characters/gu-ning');
+  expect(review.textContent).toContain('已经落地的人物设定');
+  expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1');
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+});
+
 describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
   it('落盘记录要点开才读，界面自己不会碰任何写入', async () => {
     seedUnknownTurn();

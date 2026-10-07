@@ -58,10 +58,11 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
         expect(overflow, `${width}px 下「${face}」面横向溢出`).toBeLessThanOrEqual(1);
       }
 
-      // 回到资料面：体量那一行写着服务端给的数，不是空壳。
+      // 回到资料面：标题旁不显示类别/条数，统计仍留在列表分组与分页。
       await page.getByRole('button', { name: '切换资料面' }).click();
       await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '资料库' }).click();
-      await expect(page.getByTestId('story-entity-tally')).toBeVisible();
+      await expect(panel.getByRole('heading', { name: '故事资料', exact: true })).toBeVisible();
+      await expect(page.getByTestId('story-entity-tally')).toHaveCount(0);
     }
   });
 

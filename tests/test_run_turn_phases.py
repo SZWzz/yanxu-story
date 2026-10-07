@@ -6,8 +6,8 @@ Step 5 lifts those phases into methods (admission, context assembly, provider
 stream, tool-event handling, persistence, terminal settle).  That is a
 *refactor*, so the gate is behavioural:
 
-* the persisted event-type sequence and the terminal status of a turn must not
-  change (``GOLDEN``, captured before the lift with ``TURN_PHASE_CAPTURE=1``);
+* the persisted event-type sequence and terminal status stay fixed, including
+  the AW07 ``request_budget`` event added before each model dispatch;
 * the phases must actually be used (each lifted phase method is called during a
   turn) -- otherwise "staging" would be a rename with the old block still inline.
 
@@ -181,5 +181,5 @@ def test_the_lifted_phase_methods_are_used_by_a_turn(tmp_path, monkeypatch) -> N
 
 # A plain answer remains in the timeline and does not create an artifact event.
 GOLDEN: dict[str, Any] = json.loads(
-    "{\"canceled\": {\"attempt_error_code\": \"canceled\", \"attempt_status\": \"canceled\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"run_cancel_requested\", \"execution_plan\", \"run_canceled\"], \"turn_status\": \"canceled\"}, \"refused\": {\"attempt_error_code\": \"provider_unavailable\", \"attempt_status\": \"failed\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"run_failed\"], \"turn_status\": \"failed\"}, \"success\": {\"attempt_error_code\": null, \"attempt_status\": \"succeeded\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"assistant_message_delta\", \"run_usage\", \"assistant_message_completed\", \"run_finished\"], \"turn_status\": \"succeeded\"}}"
+    "{\"canceled\": {\"attempt_error_code\": \"canceled\", \"attempt_status\": \"canceled\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"run_cancel_requested\", \"execution_plan\", \"request_budget\", \"run_canceled\"], \"turn_status\": \"canceled\"}, \"refused\": {\"attempt_error_code\": \"provider_unavailable\", \"attempt_status\": \"failed\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"run_failed\"], \"turn_status\": \"failed\"}, \"success\": {\"attempt_error_code\": null, \"attempt_status\": \"succeeded\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"assistant_message_delta\", \"run_usage\", \"assistant_message_completed\", \"run_finished\"], \"turn_status\": \"succeeded\"}}"
 )

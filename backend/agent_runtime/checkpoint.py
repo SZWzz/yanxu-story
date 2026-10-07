@@ -24,8 +24,6 @@ from typing import Any, Mapping, Sequence
 from ..agent_core.types import (
     ToolCall,
     ToolResultMessage,
-    TextContent,
-    block_from_json,
     block_to_json,
     message_from_json,
     message_to_json,
@@ -34,7 +32,8 @@ from ..agent_store import AgentConflict
 from ..agent_tools import AgentToolContext, AgentToolRegistry, _tool_args_hash
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolCancelled, ToolRejected
 from .envelope import CHECKPOINT_SCHEMA_VERSION, ENGINE_ID, HostOutcome, PendingInteraction, RunCheckpoint
-from .tools import run_gateway_tool
+from .resume_messages import assemble_resume_messages
+from .tools import SUSPEND_KEY, run_gateway_tool
 
 __all__ = [
     "MAX_KNOWN_SCHEMA_VERSION",
@@ -42,6 +41,7 @@ __all__ = [
     "ResumePlan",
     "as_record",
     "checkpoint_from_pause",
+    "fingerprint_value",
     "from_record",
     "load_checkpoint",
     "plan_resume",
@@ -50,6 +50,13 @@ __all__ = [
 ]
 
 MAX_KNOWN_SCHEMA_VERSION = CHECKPOINT_SCHEMA_VERSION
+
+
+def fingerprint_value(value: Any) -> str:
+    """Hash a non-secret checkpoint contract value without persisting its contents."""
+
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def tools_fingerprint(registry: AgentToolRegistry, context: AgentToolContext) -> str:
@@ -78,6 +85,7 @@ def checkpoint_from_pause(
     outcome_status: str = "suspended",
     config_fingerprint: str = "",
     instructions_fingerprint: str = "",
+    policy_fingerprint: str = "",
 ) -> RunCheckpoint:
     """把一次暂停打包成恢复够用的事实（§5.1#1：批次、已完成、未执行、工具/配置版本）。"""
 
@@ -112,6 +120,7 @@ def checkpoint_from_pause(
         config_fingerprint=config_fingerprint,
         tools_fingerprint=tools_fingerprint(registry, context) if registry is not None else "",
         instructions_fingerprint=instructions_fingerprint,
+        policy_fingerprint=policy_fingerprint,
     )
 
 
@@ -179,6 +188,7 @@ def checkpoint_from_legacy_batch(
         config_fingerprint=config_fingerprint,
         tools_fingerprint="",
         instructions_fingerprint="",
+        policy_fingerprint="",
     )
 
 
@@ -210,6 +220,7 @@ def as_record(checkpoint: RunCheckpoint) -> dict[str, Any]:
             "config_fingerprint": checkpoint.config_fingerprint,
             "tools_fingerprint": checkpoint.tools_fingerprint,
             "instructions_fingerprint": checkpoint.instructions_fingerprint,
+            "policy_fingerprint": checkpoint.policy_fingerprint,
         },
     }
 
@@ -257,6 +268,7 @@ def from_record(record: Mapping[str, Any]) -> RunCheckpoint:
         config_fingerprint=str(payload.get("config_fingerprint") or ""),
         tools_fingerprint=str(payload.get("tools_fingerprint") or ""),
         instructions_fingerprint=str(payload.get("instructions_fingerprint") or ""),
+        policy_fingerprint=str(payload.get("policy_fingerprint") or ""),
     )
 
 
@@ -273,6 +285,7 @@ class ResumePlan:
     checkpoint: RunCheckpoint
     # 暂停那一批的全部调用：判定「配平了没有」要有分母，不能只看剩下的队列。
     calls: tuple[ToolCall, ...] = ()
+    blocked_reasons: tuple[str, ...] = ()
 
     @property
     def replayed_tool_call_ids(self) -> tuple[str, ...]:
@@ -285,22 +298,8 @@ class ResumeOutcome:
     results: tuple[Mapping[str, Any], ...]
     replayed: tuple[ToolResultMessage, ...]
     complete: bool
-
-
-def _replayed_result(call: ToolCall, operation: Mapping[str, Any] | None) -> ToolResultMessage:
-    """重放 journal 里那份已确认结果 —— 原样，不重新拼。"""
-    stored = (operation or {}).get("result")
-    return ToolResultMessage(
-        tool_call_id=call.id,
-        tool_name=call.name,
-        content=[TextContent(text="" if stored is None else json.dumps(stored, ensure_ascii=False, separators=(",", ":"), default=str))],
-        details={
-            "replayed": True,
-            "operation_id": str((operation or {}).get("operation_id") or ""),
-            "args_hash": str((operation or {}).get("args_hash") or ""),
-        },
-        is_error=stored is None,
-    )
+    blocked_reasons: tuple[str, ...] = ()
+    deferred_results: tuple[tuple[ToolCall, Mapping[str, Any]], ...] = ()
 
 
 def plan_resume(
@@ -309,6 +308,9 @@ def plan_resume(
     *,
     turn_id: str,
     tools_fingerprint: str,
+    config_fingerprint: str = "",
+    instructions_fingerprint: str = "",
+    policy_fingerprint: str = "",
 ) -> ResumePlan:
     """先重放已确认结果，其余才算未执行 —— 恢复的正确性全在这一步。
 
@@ -322,23 +324,36 @@ def plan_resume(
             f"工具集指纹与暂停时不一致（{typed.tools_fingerprint} → {tools_fingerprint}）；"
             "拿旧批次在新工具集上续跑等于再写一次"
         )
-    calls = tuple(block_from_json(payload) if isinstance(payload, Mapping) else payload for payload in typed.tool_calls)
-    applied = {
-        str(row.get("tool_call_id") or ""): row
-        for row in store.list_operations(turn_id=turn_id)
-        if row.get("status") == "applied"
-    }
-    executed_ids = set(typed.executed_tool_call_ids) | set(applied)
-    replayed = tuple(
-        _replayed_result(call, applied.get(call.id)) for call in calls if call.id in executed_ids
+    legacy_contract_unavailable = (
+        not typed.tools_fingerprint
+        and not typed.instructions_fingerprint
+        and not typed.policy_fingerprint
     )
-    unexecuted = tuple(call for call in calls if call.id not in executed_ids)
-    return ResumePlan(
-        transcript=tuple(typed.messages),
-        replayed_results=replayed,
-        unexecuted=unexecuted,
+    for label, expected, captured in (
+        ("配置", config_fingerprint, typed.config_fingerprint),
+        ("指令", instructions_fingerprint, typed.instructions_fingerprint),
+        ("知识政策", policy_fingerprint, typed.policy_fingerprint),
+    ):
+        # A legacy migrated batch has no comparable tool fingerprint or any of
+        # the newer resume-contract fingerprints. Preserve its existing
+        # compatibility path; newly written native checkpoints always capture
+        # these values and must match them exactly.
+        if expected and not captured and not legacy_contract_unavailable:
+            raise AgentConflict(f"checkpoint 的{label}指纹为空或已变化，不能按旧快照恢复")
+        if expected and captured and captured != expected:
+            raise AgentConflict(f"checkpoint 的{label}指纹为空或已变化，不能按旧快照恢复")
+    assembled = assemble_resume_messages(
         checkpoint=typed,
-        calls=calls,
+        operations=store.list_operations(turn_id=turn_id),
+        interactions=store.list_interactions(turn_id),
+    )
+    return ResumePlan(
+        transcript=assembled.transcript,
+        replayed_results=assembled.terminal_results,
+        unexecuted=assembled.execute_calls,
+        checkpoint=typed,
+        calls=assembled.calls,
+        blocked_reasons=assembled.blocked_reasons,
     )
 
 
@@ -349,6 +364,9 @@ async def resume_suspended_turn(
     context: AgentToolContext,
     turn_id: str,
     expected_tools_fingerprint: str | None = None,
+    expected_config_fingerprint: str = "",
+    expected_instructions_fingerprint: str = "",
+    expected_policy_fingerprint: str = "",
 ) -> ResumeOutcome:
     """恢复一个暂停批次：重放 → 只跑未执行 → 报「这批配平了没有」。
 
@@ -362,9 +380,21 @@ async def resume_suspended_turn(
         record,
         turn_id=turn_id,
         tools_fingerprint=expected_tools_fingerprint or tools_fingerprint(registry, context),
+        config_fingerprint=expected_config_fingerprint,
+        instructions_fingerprint=expected_instructions_fingerprint,
+        policy_fingerprint=expected_policy_fingerprint,
     )
+    if plan.blocked_reasons:
+        return ResumeOutcome(
+            executed=(),
+            results=(),
+            replayed=plan.replayed_results,
+            complete=False,
+            blocked_reasons=plan.blocked_reasons,
+        )
     executed: list[ToolCall] = []
     results: list[Mapping[str, Any]] = []
+    deferred_results: list[tuple[ToolCall, Mapping[str, Any]]] = []
     for call in plan.unexecuted:
         try:
             result = await run_gateway_tool(
@@ -380,13 +410,21 @@ async def resume_suspended_turn(
                 "terminate": None,
                 "is_error": True,
             }
+        details = result.get("details") if isinstance(result, Mapping) else None
+        if isinstance(details, Mapping) and details.get(SUSPEND_KEY) is not None:
+            deferred_results.append((call, result))
+            continue
         results.append(result)
         executed.append(call)
     paired_ids = {message.tool_call_id for message in plan.replayed_results} | {call.id for call in executed}
+    blocked_reasons = [*plan.blocked_reasons]
+    blocked_reasons.extend(f"tool call {call.id} was deferred again" for call, _result in deferred_results)
     return ResumeOutcome(
         executed=tuple(executed),
         results=tuple(results),
         replayed=plan.replayed_results,
         # 空批次不算配平：没有调用要配对时的 True 会让上层误发续跑请求。
-        complete=bool(plan.calls) and all(call.id in paired_ids for call in plan.calls),
+        complete=bool(plan.calls) and not deferred_results and all(call.id in paired_ids for call in plan.calls),
+        blocked_reasons=tuple(blocked_reasons),
+        deferred_results=tuple(deferred_results),
     )

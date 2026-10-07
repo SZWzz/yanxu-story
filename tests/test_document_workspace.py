@@ -2359,6 +2359,9 @@ def test_the_editor_save_of_a_root_rule_document_reaches_story_materials(monkeyp
 
     assert saved.status_code == 200, saved.text
     assert saved.json()["story_sync"]["created"]["entities"] == 2
+    assert saved.json()["story_commit"]["message"].endswith(
+        "[document-operation:rule-doc-save-1]"
+    )
     assert entity_names() == {"顾宁", "紫月"}
     # 保存之后盘上的那份**不再等于**作者发来的版本：回执里的 promotion 会补写 marker。
     # 于是回执必须同时给两个指纹（§1.2）：`source_fingerprint` 是作者这次保存的快照
@@ -2379,13 +2382,8 @@ def test_the_editor_save_of_a_root_rule_document_reaches_story_materials(monkeyp
     assert entity_names() == {"顾宁", "紫月"}
 
 
-def test_a_failed_rule_sync_does_not_fail_the_editor_save(monkeypatch, tmp_path):
-    """同步是保存的附加值，不是它的前置条件：索引同步炸了，作者刚写的字也要留下。
-
-    `/api/notes` 那条路径一直有这个性质（`sync_saved_story_rule_document` 吞掉异常并
-    在 `story_sync.errors` 里说明）。编辑器这条路现在也要有，否则以后同步里任何一个
-    解析异常都会让作者在编辑器里按下的 Ctrl+S 变成"保存失败"。
-    """
+def test_a_failed_rule_sync_rolls_back_the_editor_save(monkeypatch, tmp_path):
+    """文件和索引共用一个操作结果；可验证回滚时不能宣称规则保存成功。"""
     from backend.http.routers import documents as documents_router
 
     client, project_id, notes = _notes_client(monkeypatch, tmp_path, "rule-doc-sync-error")
@@ -2412,10 +2410,15 @@ def test_a_failed_rule_sync_does_not_fail_the_editor_save(monkeypatch, tmp_path)
         },
     )
 
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["story_sync"]["status"] == "error"
-    assert saved.json()["story_sync"]["errors"]
-    assert "紫月" in (notes / "人物.md").read_text(encoding="utf-8")
+    assert saved.status_code == 400, saved.text
+    assert saved.json()["detail"]["code"] == "document_error"
+    assert "紫月" not in (notes / "人物.md").read_text(encoding="utf-8")
+    from backend.document_service import DocumentService
+
+    operation = DocumentService(documents_router.get_story_store(project_id), notes).operation_status(
+        "rule-doc-sync-error-1"
+    )
+    assert operation is not None and operation["status"] == "failed"
 
 
 def test_a_lost_chapter_chain_race_answers_conflict_revision(monkeypatch, tmp_path):

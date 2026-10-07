@@ -35,6 +35,7 @@ from backend.agent_tools import (  # noqa: E402
     AgentToolContext,
     AgentToolRegistry,
     ToolDefinition,
+    _freeze_approval_baseline,
     _tool_args_hash,
     build_story_tool_registry,
 )
@@ -73,7 +74,8 @@ def test_queued_attempt_is_claimed_after_service_restart(tmp_path):
     )
     session = first.create_session("alpha")
     queued = first._store("alpha").create_turn(
-        session["id"], request_id="restart-queued", prompt="继续", provider="fake"
+        session["id"], request_id="restart-queued", prompt="继续", provider="fake",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
     )
 
     second = AgentService(
@@ -1884,7 +1886,13 @@ def test_operation_after_hash_mismatch_remains_outcome_unknown(tmp_path):
     )
     registry = build_story_tool_registry()
     raw_args = {"path": "draft.md", "content": "after"}
-    preview = {**registry.preview_call("write_file", context, raw_args, operation_id="unknown-result"), "after_hash": "stale"}
+    preview = _freeze_approval_baseline(
+        {
+            **registry.preview_call("write_file", context, raw_args, operation_id="unknown-result"),
+            "after_hash": "stale",
+        },
+        raw_args,
+    )
     bound_context = replace(
         context,
         approved_interactions={

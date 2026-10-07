@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { Search } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import {
@@ -31,9 +32,17 @@ type ReadState<T> =
 
 type Focus = Pick<StoryGraphNode, 'id' | 'type' | 'label'>;
 
-const CANVAS_WIDTH = 840;
+const CANVAS_WIDTH = 880;
 /** 力导向布图的迭代次数：固定值 ⇒ 同一张图每次落点相同（量具要的是可重复，不是随机好看）。 */
 const LAYOUT_ITERATIONS = 140;
+
+function estimateNodeWidth(label: string) {
+  const textWidth = [...label].reduce(
+    (width, character) => width + (character <= '\u00ff' ? 7 : 14),
+    0,
+  );
+  return Math.ceil(textWidth + 32);
+}
 
 const TYPE_LABEL: Record<StoryGraphNode['type'], string> = {
   entity: '资料',
@@ -92,11 +101,6 @@ function statusLabel(status: string) {
   return STATUS_LABEL[status] ?? status;
 }
 
-function shortLabel(value: string, max = 22) {
-  const chars = [...value];
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : value;
-}
-
 /**
  * 布图（Figma 214/215 的「图布 · 力导向」）。
  *
@@ -113,18 +117,20 @@ function hashSeed(value: string): number {
 }
 
 function layoutGraph(
-  nodes: { id: string; type: string }[],
+  nodes: { id: string; type: string; label: string }[],
   edges: StoryGraphEdge[],
   width: number,
   height: number,
-): { byKey: Map<string, { x: number; y: number }>; height: number } {
+): { byKey: Map<string, { x: number; y: number }>; width: number; height: number } {
   const padX = 96;
   const padY = 64;
-  if (nodes.length === 0) return { byKey: new Map(), height: Math.max(320, height) };
+  if (nodes.length === 0) return { byKey: new Map(), width, height: Math.max(320, height) };
 
-  const usableW = Math.max(width - padX * 2, 120);
+  const nodeWidths = nodes.map(({ label }) => estimateNodeWidth(label));
+  const layoutWidth = Math.max(width, ...nodeWidths.map((nodeWidth) => nodeWidth + padX * 2));
+  const usableW = Math.max(layoutWidth - padX * 2, 120);
   const usableH = Math.max(height - padY * 2, 120);
-  const centre = { x: width / 2, y: height / 2 };
+  const centre = { x: layoutWidth / 2, y: height / 2 };
   const positions = nodes.map((node, index) => {
     const seed = hashSeed(`${node.type}:${node.id}`);
     // 起点落在一条椭圆上：足够分散，又不会有两条从同一处出发。
@@ -132,6 +138,7 @@ function layoutGraph(
     const radius = 0.34 + ((seed % 23) / 23) * 0.28;
     return {
       key: nodeKey(node),
+      halfWidth: nodeWidths[index] / 2,
       x: centre.x + Math.cos(angle) * usableW * radius,
       y: centre.y + Math.sin(angle) * usableH * radius,
     };
@@ -181,11 +188,57 @@ function layoutGraph(
     for (const point of positions) {
       point.x += (centre.x - point.x) * gravity;
       point.y += (centre.y - point.y) * gravity;
-      point.x = Math.min(Math.max(point.x, padX), width - padX);
+      point.x = Math.min(Math.max(point.x, padX + point.halfWidth), layoutWidth - padX - point.halfWidth);
       point.y = Math.min(Math.max(point.y, padY), height - padY);
     }
   }
-  return { byKey: new Map(positions.map((point) => [point.key, { x: point.x, y: point.y }])), height };
+
+  // Force repulsion is center-based; settle remaining pill collisions using their visible label widths.
+  const halfHeight = 14;
+  const gap = 10;
+  for (let pass = 0; pass < Math.min(nodes.length, 16); pass += 1) {
+    let moved = false;
+    for (let a = 0; a < positions.length; a += 1) {
+      for (let b = a + 1; b < positions.length; b += 1) {
+        const first = positions[a];
+        const second = positions[b];
+        const dx = second.x - first.x;
+        const dy = second.y - first.y;
+        const overlapX = first.halfWidth + second.halfWidth + gap - Math.abs(dx);
+        const overlapY = halfHeight * 2 + gap - Math.abs(dy);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+
+        const pairSeed = hashSeed(`${first.key}:${second.key}`);
+        const directionX = dx === 0 ? (pairSeed % 2 === 0 ? 1 : -1) : Math.sign(dx);
+        const directionY = dy === 0 ? (pairSeed % 2 === 0 ? 1 : -1) : Math.sign(dy);
+        let axis: 'x' | 'y' = overlapY <= overlapX ? 'y' : 'x';
+        const distance = (axis === 'y' ? overlapY : overlapX) / 2 + 0.5;
+        if (axis === 'y') {
+          const minY = padY + halfHeight;
+          const maxY = height - padY - halfHeight;
+          const nextFirstY = first.y - directionY * distance;
+          const nextSecondY = second.y + directionY * distance;
+          if (nextFirstY < minY || nextFirstY > maxY || nextSecondY < minY || nextSecondY > maxY) axis = 'x';
+        }
+        if (axis === 'x') {
+          const xDistance = overlapX / 2 + 0.5;
+          first.x = Math.min(Math.max(first.x - directionX * xDistance, padX + first.halfWidth), layoutWidth - padX - first.halfWidth);
+          second.x = Math.min(Math.max(second.x + directionX * xDistance, padX + second.halfWidth), layoutWidth - padX - second.halfWidth);
+        } else {
+          first.y = Math.min(Math.max(first.y - directionY * distance, padY + halfHeight), height - padY - halfHeight);
+          second.y = Math.min(Math.max(second.y + directionY * distance, padY + halfHeight), height - padY - halfHeight);
+        }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  return {
+    byKey: new Map(positions.map((point) => [point.key, { x: point.x, y: point.y }])),
+    width: layoutWidth,
+    height,
+  };
 }
 
 function failureMessage(result: { kind: string; message?: string; detail?: string }) {
@@ -217,6 +270,8 @@ export function StoryGraphWorkspace({
   const [refreshing, setRefreshing] = useState(false);
   /** 焦点读法是有上限的；重读用的是同一个焦点，不是「换一个更小的范围」。 */
   const [reloadToken, setReloadToken] = useState(0);
+  const graphCanvas = useRef<HTMLDivElement | null>(null);
+  const [canvasWidth, setCanvasWidth] = useState(CANVAS_WIDTH);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -258,6 +313,18 @@ export function StoryGraphWorkspace({
 
   const graph = listing.kind === 'ready' ? listing.value : null;
   const withheld = graph?.withheld ?? [];
+  const hasGraph = graph !== null;
+
+  useEffect(() => {
+    const element = graphCanvas.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      setCanvasWidth(Math.max(320, Math.round(entry.contentRect.width)));
+    });
+    resizeObserver.observe(element);
+    setCanvasWidth(Math.max(320, Math.round(element.getBoundingClientRect().width)));
+    return () => resizeObserver.disconnect();
+  }, [hasGraph]);
 
   /** 视角人物选项只能来自服务端已经给过的资料节点，不在前端编名单。 */
   const viewerOptions = useMemo(() => {
@@ -298,15 +365,17 @@ export function StoryGraphWorkspace({
     // 受限记录也是布图的参与者：不给他们落点，指向他们的边就没有另一头可连
     // （设计 215 那条"指向未披露者的虚线"正是这么画出来的）。
     const layoutNodes = [
-      ...visibleNodes.map((node) => ({ id: node.id, type: node.type as string })),
+      ...visibleNodes.map((node) => ({ id: node.id, type: node.type as string, label: node.label })),
       ...withheld
         .filter((row) => row.graph_kind !== 'edge')
-        .map((row) => ({ id: row.record_id, type: row.record_type })),
+        .map((row) => ({ id: row.record_id, type: row.record_type, label: '身份未披露' })),
     ];
-    // 画布高度跟着节点数长：力导向布图要的是"散得开"，不是把 30 个节点挤进 320px。
-    const height = Math.max(360, 120 + Math.ceil(layoutNodes.length / 3) * 96);
-    return layoutGraph(layoutNodes, visibleEdges, CANVAS_WIDTH, height);
-  }, [visibleNodes, visibleEdges, withheld]);
+    // 画布高度随可容纳列数变化，避免长标签把节点挤成重叠的一团。
+    const widestNode = Math.max(estimateNodeWidth('身份未披露'), ...layoutNodes.map(({ label }) => estimateNodeWidth(label)));
+    const columns = Math.max(1, Math.floor(Math.max(120, canvasWidth - 192) / (widestNode + 16)));
+    const height = Math.max(360, 120 + Math.ceil(layoutNodes.length / columns) * 120);
+    return layoutGraph(layoutNodes, visibleEdges, canvasWidth, height);
+  }, [visibleNodes, visibleEdges, withheld, canvasWidth]);
 
   const typeCounts = useMemo(() => {
     const counts = new Map<StoryGraphNode['type'], number>();
@@ -343,36 +412,40 @@ export function StoryGraphWorkspace({
   }
 
   return (
-    <section aria-label="图谱工作面" className="flex h-full min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-surface p-3 shadow-card">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
+    <section aria-label="图谱工作面" data-theme-frame="theme-v2-canvas" className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5">
+      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="text-display font-semibold">图谱</h1>
         <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
           {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
         </span>
-        <label className="ml-auto flex items-center gap-2 text-ui text-ink-2">
-          搜索节点
+        <label className="ml-auto flex h-8 w-full max-w-[220px] shrink-0 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3 md:w-[220px]">
+          <Search aria-hidden className="size-3.5 shrink-0" />
           <input
+            aria-label="搜索节点"
             type="search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="h-7 w-50 rounded-control bg-field px-2 text-ui text-ink shadow-inset-field placeholder:text-ink-3"
+            placeholder="搜索节点"
+            className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
           />
         </label>
       </header>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-ui text-ink-2">
-        <span>范围</span>
-        <SegmentedControl
-          ariaLabel="图谱范围"
-          options={['full', 'pov'] as const}
-          value={focus ? 'full' : range}
-          labels={{ full: '全项目', pov: '按视角人物' }}
-          onChange={(value) => {
-            setFocus(null);
-            setRange(value);
-            setSelected(null);
-          }}
-        />
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 text-ui text-ink-2">
+        <div className="flex h-8 items-center gap-2">
+          <span>范围</span>
+          <SegmentedControl
+            ariaLabel="图谱范围"
+            options={['full', 'pov'] as const}
+            value={focus ? 'full' : range}
+            labels={{ full: '全项目', pov: '按视角人物' }}
+            onChange={(value) => {
+              setFocus(null);
+              setRange(value);
+              setSelected(null);
+            }}
+          />
+        </div>
         {range === 'pov' && !focus ? (
           <label className="flex items-center gap-2">
             视角人物
@@ -408,28 +481,30 @@ export function StoryGraphWorkspace({
           </>
         ) : null}
 
-        <span className="ml-2">只看</span>
-        {GRAPH_NODE_TYPES.map((type) => {
-          const count = typeCounts.get(type) ?? 0;
-          if (count === 0) return null;
-          const hidden = hiddenTypes.includes(type);
-          return (
-            <button
-              key={type}
-              type="button"
-              aria-pressed={!hidden}
-              onClick={() => setHiddenTypes((current) => (
-                current.includes(type) ? current.filter((item) => item !== type) : [...current, type]
-              ))}
-              className={cn(
-                'rounded-full px-2 py-0.5 text-ui transition-colors',
-                hidden ? 'bg-inset text-ink-3 line-through' : 'bg-accent-tint text-accent-ink',
-              )}
-            >
-              {TYPE_LABEL[type]} {count}
-            </button>
-          );
-        })}
+        <div className="flex min-h-8 items-center gap-2">
+          <span>只看</span>
+          {GRAPH_NODE_TYPES.map((type) => {
+            const count = typeCounts.get(type) ?? 0;
+            if (count === 0) return null;
+            const hidden = hiddenTypes.includes(type);
+            return (
+              <button
+                key={type}
+                type="button"
+                aria-pressed={!hidden}
+                onClick={() => setHiddenTypes((current) => (
+                  current.includes(type) ? current.filter((item) => item !== type) : [...current, type]
+                ))}
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors',
+                  hidden ? 'bg-inset text-ink-3 line-through' : 'bg-accent-tint text-accent-ink',
+                )}
+              >
+                {TYPE_LABEL[type]} <span className="font-mono text-meta">{count}</span>
+              </button>
+            );
+          })}
+        </div>
 
         <span className="ml-auto text-meta text-ink-3">
           {graph?.page
@@ -467,10 +542,11 @@ export function StoryGraphWorkspace({
       ) : null}
 
       {graph ? (
-        <div className="flex min-h-0 flex-1 gap-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto @3xl:flex-row @3xl:overflow-hidden">
           <div
+            ref={graphCanvas}
             data-testid="graph-canvas"
-            className="relative min-h-0 min-w-0 flex-1 overflow-auto rounded-card bg-surface shadow-card"
+            className="relative min-h-[360px] min-w-0 flex-1 overflow-auto rounded-card bg-surface shadow-card @3xl:min-h-0"
           >
             {refreshing ? <p role="status" className="absolute top-2 left-3 text-meta text-ink-3">正在更新图谱…</p> : null}
             {visibleNodes.length === 0 ? (
@@ -478,10 +554,10 @@ export function StoryGraphWorkspace({
                 {search.trim() === '' ? '这个范围里没有可画的资料。' : `没有名字里带「${search.trim()}」的节点。`}
               </p>
             ) : null}
-            <div className="relative mx-auto" style={{ height: points.height, minWidth: CANVAS_WIDTH }}>
+            <div className="relative mx-auto" style={{ height: points.height, width: points.width }}>
               <svg
                 className="absolute inset-0 h-full w-full"
-                viewBox={`0 0 ${CANVAS_WIDTH} ${points.height}`}
+                viewBox={`0 0 ${points.width} ${points.height}`}
                 preserveAspectRatio="none"
                 role="presentation"
                 aria-hidden="true"
@@ -503,18 +579,9 @@ export function StoryGraphWorkspace({
                         x2={target.x}
                         y2={target.y}
                         stroke={highlight ? 'var(--accent)' : 'var(--line-strong)'}
-                        strokeWidth={highlight ? 2 : 1.5}
+                        strokeWidth={highlight ? 1.5 : 1}
                         strokeDasharray={toWithheld ? '4 4' : undefined}
                       />
-                      <text
-                        x={(source.x + target.x) / 2}
-                        y={(source.y + target.y) / 2 - 5}
-                        textAnchor="middle"
-                        fill="var(--ink-3)"
-                        fontSize="11"
-                      >
-                        {shortLabel(relationLabels[edge.type] || edge.label || edge.type, 12)}
-                      </text>
                     </g>
                   );
                 })}
@@ -530,15 +597,13 @@ export function StoryGraphWorkspace({
                     aria-pressed={isSelected}
                     title={`${node.label} · ${kindLabel(node)} · ${statusLabel(node.status)}`}
                     onClick={() => selectNode(nodeKey(node))}
-                    style={{ left: point.x, top: point.y, transform: 'translate(-50%, -50%)' }}
+                    style={{ left: point.x, top: point.y, transform: 'translate(-50%, -50%)', borderWidth: isSelected ? 1.5 : 1 }}
                     className={cn(
-                      'absolute flex h-7 items-center gap-2 rounded-control border bg-surface px-2 text-ui whitespace-nowrap transition-colors',
-                      isSelected ? 'border-accent text-ink ring-2 ring-accent' : 'border-line-strong text-ink hover:bg-hover',
+                      'absolute flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 text-ui whitespace-nowrap transition-colors',
+                      isSelected ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line-strong text-ink-2 hover:bg-hover',
                     )}
                   >
-                    {/* 点用 accent（设计 214 把每个节点的点都绑到 accent/default）；
-                        类型由工具条的「资料 8 / 章节 3 / 故事线 1」与侧栏说，不靠点色猜。 */}
-                    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
+                    <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', isSelected ? 'bg-accent' : 'bg-ink-3')} />
                     {node.label}
                   </button>
                 );
@@ -560,8 +625,8 @@ export function StoryGraphWorkspace({
                       transform: 'translate(-50%, -50%)',
                     }}
                     className={cn(
-                      'absolute flex h-7 items-center gap-2 rounded-control border border-dashed bg-surface px-2 text-ui whitespace-nowrap',
-                      selected === key ? 'border-accent text-ink' : 'border-line-strong text-ink-3 hover:text-ink-2',
+                      'absolute flex h-7 items-center gap-1.5 rounded-control border border-dashed bg-surface px-2.5 text-ui whitespace-nowrap',
+                      selected === key ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line-strong text-ink-3 hover:text-ink-2',
                     )}
                   >
                     <span aria-hidden className="size-1.5 shrink-0 rounded-full border border-dashed border-line-strong" />
@@ -623,27 +688,27 @@ function LinkList({
   onSelect: (key: string) => void;
 }) {
   return (
-    <section className="py-3">
-      <h3 className="text-ui font-medium text-ink-2">{title}</h3>
+    <section>
+      <h3 className="text-ui font-medium text-ink">{title}</h3>
       {rows.length === 0 ? (
-        <p className="mt-1 text-ui text-ink-3">没有。</p>
+        <p className="mt-2 text-meta text-ink-3">没有。</p>
       ) : (
-        <ul className="mt-1">
+        <ul className="mt-2 flex flex-col gap-1.5">
           {rows.map((edge) => {
             const key = direction === 'out'
               ? `${edge.target_type}:${edge.target}`
               : `${edge.source_type}:${edge.source}`;
             const node = key === selectedKey ? null : byKey.get(key) ?? null;
             return (
-              <li key={edge.id} className="flex items-center gap-2 border-b border-line py-1.5 text-ui">
+              <li key={edge.id} className="flex h-7 min-w-0 items-center gap-2 rounded-chip bg-inset px-2.5 text-ui">
                 <button
                   type="button"
-                  className="min-w-0 flex-1 truncate text-left hover:text-ink"
+                  className="min-w-0 flex-1 truncate text-left text-ink hover:text-accent-ink"
                   onClick={() => onSelect(key)}
                 >
                   {node?.label ?? '身份未披露'}
                 </button>
-                <span className="shrink-0 text-ink-3">{relationLabels[edge.type] ?? edge.label ?? edge.type}</span>
+                <span className="shrink-0 text-meta text-ink-3">{relationLabels[edge.type] ?? edge.label ?? edge.type}</span>
               </li>
             );
           })}
@@ -676,32 +741,43 @@ function NodeDetail({
 }) {
   const degree = new Set([...outgoing, ...incoming].map((edge) => edge.id)).size;
   return (
-    <div>
-      <header className="flex items-center gap-2">
-        <span aria-hidden className="size-3 shrink-0 rounded-full bg-accent" />
-        <h2 className="truncate text-display font-semibold">{node.label}</h2>
-        <span className="ml-auto shrink-0 text-ui text-ink-2">中心度 {degree}</span>
-      </header>
-      <div className="mt-2 flex flex-wrap gap-2 text-ui">
-        <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{kindLabel(node)}</span>
-        <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{statusLabel(node.status)}</span>
-        <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{TYPE_LABEL[node.type]}</span>
+    <div className="flex flex-col">
+      <div className="flex h-6 items-center gap-2 text-meta text-ink-3">
+        <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent" />
+        <span>选中节点</span>
       </div>
-      <div className="mt-3 border-t border-line">
+      <header className="mt-2 flex min-h-7 items-center gap-2">
+        <h2 className="min-w-0 truncate text-display font-semibold">{node.label}</h2>
+        <span className="shrink-0 rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">{kindLabel(node)}</span>
+      </header>
+      <p className="mt-2 min-h-5 text-ui text-ink-2">{statusLabel(node.status)}</p>
+      <dl className="mt-4 grid grid-cols-[96px_minmax(0,1fr)] gap-x-4">
+        {[
+          ['中心度', degree],
+          ['它指向', outgoing.length],
+          ['谁指向它', incoming.length],
+        ].map(([label, value]) => (
+          <div key={label} className="col-span-2 grid h-8 grid-cols-[96px_minmax(0,1fr)] items-center gap-4">
+            <dt className="text-meta text-ink-3">{label}</dt>
+            <dd className="font-mono text-meta text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mt-4 border-t border-line-soft pt-4">
         <LinkList title="它指向" rows={outgoing} direction="out" selectedKey={nodeKey(node)} byKey={byKey} relationLabels={relationLabels} onSelect={onSelect} />
       </div>
-      <div className="border-t border-line">
+      <div className="mt-3 border-t border-line-soft pt-3">
         <LinkList title="谁指向它" rows={incoming} direction="in" selectedKey={nodeKey(node)} byKey={byKey} relationLabels={relationLabels} onSelect={onSelect} />
       </div>
       {graph.scope.limited ? (
-        <p className="border-t border-line py-2 text-meta text-orange">
+        <p className="mt-3 border-t border-line-soft pt-3 text-meta text-orange">
           这一屏有 {graph.withheld.filter((row) => row.graph_kind !== 'edge').length} 条记录受当前范围限制，只显示形态。
         </p>
       ) : null}
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-        <Button size="sm" variant="secondary" onClick={() => onFocus(node)}>以它为焦点看邻域</Button>
+      <div className="mt-4 flex flex-col gap-2 border-t border-line-soft pt-4">
+        <Button className="h-8 w-full rounded-control!" size="sm" variant="accent" onClick={() => onFocus(node)}>以它为焦点看邻域</Button>
         {node.type === 'entity' ? (
-          <Button size="sm" variant="quiet" onClick={() => onOpenEntity(node.id)}>打开资料</Button>
+          <Button className="h-8 w-full rounded-control! bg-field shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={() => onOpenEntity(node.id)}>打开资料</Button>
         ) : null}
       </div>
     </div>
@@ -711,24 +787,24 @@ function NodeDetail({
 function WithheldDetail({ row, onBackToFull }: { row: StoryGraphWithheld; onBackToFull: () => void }) {
   const reason = REASON_LABEL[row.reason ?? ''] ?? '这一条在当前范围里不下发名字与简介。';
   return (
-    <div>
-      <header className="flex items-center gap-2">
-        <span aria-hidden className="size-3 shrink-0 rounded-full border border-dashed border-line-strong" />
-        <h2 className="truncate text-title font-semibold text-ink-2">身份未披露</h2>
-      </header>
-      <div className="mt-2 flex flex-wrap gap-2 text-ui">
-        <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">受限</span>
-        <span className="rounded-full bg-inset px-2 py-0.5 text-ink-2">{recordTypeLabel(row.record_type)}</span>
+    <div className="flex flex-col">
+      <div className="flex h-6 items-center gap-2 text-meta text-ink-3">
+        <span aria-hidden className="size-2 shrink-0 rounded-full border border-dashed border-line-strong" />
+        <span>选中节点</span>
       </div>
+      <header className="mt-2 flex min-h-7 items-center gap-2">
+        <h2 className="truncate text-title font-semibold text-ink">身份未披露</h2>
+        <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-2">{recordTypeLabel(row.record_type)}</span>
+      </header>
       <p className="mt-3 text-ui text-ink-2">
         能看到的只有形态：节点在图上、边在图上，但名字与简介不下发。
       </p>
-      <section className="mt-3 border-t border-line pt-3">
-        <h3 className="text-ui font-medium text-ink-2">为什么看不到</h3>
+      <section className="mt-4 border-t border-line-soft pt-4">
+        <h3 className="text-ui font-medium text-ink">为什么看不到</h3>
         <p className="mt-1 text-ui text-ink-2">{reason}</p>
       </section>
-      <div className="mt-3 border-t border-line pt-3">
-        <Button size="sm" variant="secondary" onClick={onBackToFull}>切回全项目</Button>
+      <div className="mt-4 border-t border-line-soft pt-4">
+        <Button className="h-8 w-full rounded-control!" size="sm" variant="accent" onClick={onBackToFull}>切回全项目</Button>
       </div>
     </div>
   );

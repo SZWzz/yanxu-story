@@ -126,6 +126,7 @@ class RunCheckpoint:
     config_fingerprint: str = ""
     tools_fingerprint: str = ""
     instructions_fingerprint: str = ""
+    policy_fingerprint: str = ""
     secret: SecretReference | None = None
 
     def __post_init__(self) -> None:

@@ -633,6 +633,7 @@ def collect_context_candidates(
     agent_memory_sources_sink: list[dict[str, Any]] | None = None,
     agent_memory_source_count_sink: list[int] | None = None,
     include_agent_memory_candidates: bool = True,
+    include_agent_working_memory_candidates: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现候选资料 —— **只有一个所有者**。
 
@@ -694,10 +695,18 @@ def collect_context_candidates(
     # Agent memory is a separate, lower-trust retrieval channel.  It is
     # project-Agent scoped and may explain working preferences or prior
     # decisions, but it never replaces the current chapter or StoryState
-    # canon.  The outer packer applies the same provider-derived budget.
+    # canon. The mutable working-memory source can be omitted from durable child
+    # tasks while author-confirmed long-term memories remain eligible. The outer
+    # packer applies the same provider-derived budget.
     agent_memory = AgentMemoryStore(store)
     if include_agent_memory_candidates:
         memory_sources = agent_memory.context_sources(_text(query), limit=8)
+        if not include_agent_working_memory_candidates:
+            memory_sources = [
+                source
+                for source in memory_sources
+                if source.get("type") != "agent_short_term_memory"
+            ]
         memory_source_count = len(memory_sources)
     else:
         # A POV with no resolved reader cannot use any Agent memory. Keep the
@@ -977,6 +986,7 @@ def build_context(
     reader_position_id: str | None = None,
     editor_selection: Mapping[str, Any] | None = None,
     include_agent_memory_sources: bool = False,
+    include_agent_working_memory_candidates: bool = True,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
 
@@ -1031,15 +1041,15 @@ def build_context(
         excluded_source_ids=excluded_source_ids,
         budget={"max_chars": max_chars, "max_tokens": max_tokens},
         # K06 翻向：这一格从"只换打包"变成"换包里有什么"。
-        # `include_scene_window=True` —— 生成场景要的就是章末现场（以前只端上章首）；
-        # `apply_viewer_filter=(scope == "pov")` —— 作者/项目档按 §5.2 第 3 步仍不越权，
-        # POV 档在进模型之前先过那唯一一处范围判定。
+        # `include_scene_window=True` —— 生成场景要的就是章末现场（以前只端上章首）。
+        # 这个兼容字段只记录 POV 投影是否适用；无论 scope 如何，全局记录资格始终经过唯一判定。
         editor_selection=editor_selection,
         viewer_entity_id=viewer_entity_id,
         story_position_id=story_position_id,
         reader_position_id=reader_position_id,
         include_scene_window=True,
         apply_viewer_filter=scope == "pov",
+        include_agent_working_memory_candidates=include_agent_working_memory_candidates,
         agent_memory_sources_sink=agent_memory_sources,
         agent_memory_source_count_sink=agent_memory_source_count,
     )
@@ -1197,6 +1207,7 @@ def build_context(
             "story_position_id": story_position_id,
             "reader_position_id": reader_position_id or story_position_id,
             "editor_selection": editor_selection,
+            "include_agent_working_memory_candidates": include_agent_working_memory_candidates,
         },
         "retrieval_mode": rag_context.get("retrieval_mode", "hybrid"),
         "provider_status": rag_context.get("provider_status", "offline"),

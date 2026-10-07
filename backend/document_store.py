@@ -22,6 +22,27 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def trashed_document_paths(story_store: StoryStateStore) -> set[str]:
+    """Read the project trash without initializing or migrating a document registry.
+
+    A restored/recreated live document wins over an older trash entry for its path.
+    Blueprint reads also work in vaults that have never opened the document workspace.
+    """
+    with story_store._connect() as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(documents)")}
+        if "trashed_at" not in columns:
+            return set()
+        rows = connection.execute(
+            "SELECT DISTINCT trashed.path FROM documents AS trashed "
+            "WHERE trashed.project_id = ? AND trashed.trashed_at IS NOT NULL "
+            "AND trashed.kind != 'folder' AND NOT EXISTS ("
+            "SELECT 1 FROM documents AS live WHERE live.project_id = trashed.project_id "
+            "AND live.path = trashed.path AND live.trashed_at IS NULL)",
+            (story_store.project_id,),
+        ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
 class DocumentStore:
     """Project-scoped registry mapping a stable id to a current path."""
 

@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from backend.story_material_candidates import stage
+from backend.story_knowledge import sync_story_record
 from material_fixtures import (
     create_material_project,
     material_api_client,
@@ -126,6 +129,43 @@ def test_candidate_apply_route_refuses_a_stale_revision_without_writing(tmp_path
     assert store.get_proposal(proposal["id"])["status"] == "pending"
 
 
+def test_candidate_preview_and_apply_are_bound_to_the_source_document(
+    tmp_path, material_api_client
+):
+    create_material_project(material_api_client)
+    store, entity, proposal = _candidate(tmp_path)
+    notes = Path(tmp_path) / "vault" / ".storyide" / "projects" / "alpha" / "notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    sync_story_record(notes, store, "entity", store.get_entity(entity["id"]))
+    rule_document = notes / "人物.md"
+    preview = material_api_client.get(
+        f"/api/story/materials/candidates/{proposal['id']}/preview",
+        params={"project_id": "alpha", "selected_paths": "summary"},
+    ).json()
+
+    assert preview["source_fingerprint"]
+    assert preview["approval_baseline"]["entity_revision"] == preview["entity_revision"]
+    original = rule_document.read_text(encoding="utf-8")
+    authored = original.replace("- 简介：旧简介", "- 简介：作者文件后来修改")
+    rule_document.write_text(authored, encoding="utf-8")
+    response = material_api_client.post(
+        f"/api/story/materials/candidates/{proposal['id']}/apply",
+        json={
+            "selected_paths": preview["selected_paths"],
+            "entity_revision": preview["entity_revision"],
+            "preview_hash": preview["preview_hash"],
+            "operation_id": "op-source-stale",
+        },
+        params={"project_id": "alpha"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "candidate_stale"
+    assert store.get_entity(entity["id"])["summary"] == "旧简介"
+    assert rule_document.read_text(encoding="utf-8") == authored
+    assert store.list_commits() == []
+
+
 def test_candidate_list_route_filters_by_entity(tmp_path, material_api_client):
     create_material_project(material_api_client)
     store = open_material_store(tmp_path)
@@ -144,3 +184,30 @@ def test_candidate_list_route_filters_by_entity(tmp_path, material_api_client):
     assert [row["proposal_id"] for row in rows] == [mine["id"]]
     assert rows[0]["changed_fields"] == ["summary"]
     assert "旧简介" not in response.text
+
+
+def test_candidate_list_infers_profile_field_for_author_created_proposal(tmp_path, material_api_client):
+    create_material_project(material_api_client)
+    store = open_material_store(tmp_path)
+    entity = store.create_entity(kind="character", name="林默")
+    proposal = store.create_proposal(
+        kind="material_update",
+        payload={
+            "entity_id": entity["id"],
+            "changes": {"profile": {"builtin:appearance": "候选外貌"}},
+            "reason": "补全档案",
+            "expected_revision_id": entity["revision_id"],
+        },
+        source_revision=entity["revision_id"],
+    )
+
+    response = material_api_client.get(
+        "/api/story/materials/candidates",
+        params={"project_id": "alpha", "entity_id": entity["id"]},
+    )
+
+    assert response.status_code == 200, response.text
+    rows = response.json()["candidates"]
+    assert rows[0]["proposal_id"] == proposal["id"]
+    assert rows[0]["changed_fields"] == ["builtin:appearance"]
+    assert "候选外貌" not in response.text

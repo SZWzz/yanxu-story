@@ -43,6 +43,7 @@ from backend.agent_core.types import (
 )
 
 from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
+from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = [
     "CAPABILITY_MATRIX",
@@ -376,6 +377,12 @@ class OpenAICompatStream:
         self._final = final
         self._push("error", final)
 
+    def reject_locally(self, final: AssistantMessage) -> None:
+        """Finish without opening a socket after a local request gate rejects."""
+        self._final = final
+        self._finished = True
+        self._push("error", final)
+
     # --- 消费端（事件循环） ----------------------------------------------------
 
     _loop: asyncio.AbstractEventLoop | None = None
@@ -596,33 +603,16 @@ class OpenAICompatStreamFn:
         先把消息转成 wire 形状再用它推工具集会推空 —— 工具声明住在 core 的 system 消息上，
         转成 wire 之后那份信息就不在参数里了（第一版正是这么漏掉 tools 的）。
         """
-        messages = [_to_wire_message(m) for m in transcript]
-        payload: dict[str, Any] = {"model": self.model_name or getattr(model, "id", "") or "", "messages": messages,
-                                   "stream": True}
-        budget = _max_tokens_for(model, messages)
-        if budget is not None:
-            payload["max_tokens"] = budget
-        reasoning = options.get("reasoning")
-        if reasoning or capability_for(self.provider).reasoning_source == "provider_specific":
-            # `provider_specific` 那一格连「关」都是一个要显式发出去的字段（opencode-go 的
-            # DeepSeek/Kimi 默认开思考）；不发不等于关掉，而是把作者的设置悄悄改回默认。
-            capability = capability_for(self.provider)
-            effort = str(reasoning) if reasoning else "none"
-            if capability.reasoning_source == "provider_specific":
-                top_level, extra_body = _opencode_go_reasoning_fields(payload["model"], effort)
-                payload.update(top_level)
-                payload.update(extra_body)
-            elif capability.reasoning_source == "wire_field":
-                payload["reasoning_effort"] = effort
-            # reasoning_source == "none" → 能力未知/不支持就不发，别赌端点会忽略它
-        tools = [
-            {"type": "function",
-             "function": {"name": declaration.name, "description": declaration.description,
-                          "parameters": dict(declaration.parameters or {})}}
-            for declaration in get_current_tools(transcript)
-        ]
-        if tools:
-            payload["tools"] = tools
+        payload = build_wire_payload(
+            model,
+            transcript,
+            options,
+            provider=self.provider,
+            model_name=self.model_name,
+        )
+        report = inspect_request_budget(payload, context_window=getattr(model, "context_window", None))
+        if report["fit"] is False:
+            raise RequestBudgetExceeded(report)
         return payload
 
     def build_headers(self, api_key: str) -> dict[str, str]:
@@ -651,7 +641,12 @@ class OpenAICompatStreamFn:
         stream.attach(loop, asyncio.Event())
 
         transcript = list(getattr(context, "messages", []))
-        payload = self.build_payload(model, transcript, options)
+        try:
+            payload = self.build_payload(model, transcript, options)
+        except RequestBudgetExceeded as exc:
+            rejected = BudgetRejectedStream(model, exc.report)
+            stream.reject_locally(await rejected.result())
+            return stream
         api_key = str(options.get("api_key") or self.api_key or (
             await _maybe(self.get_api_key(self.provider)) if self.get_api_key else "") or "")
         headers = self.build_headers(api_key)
@@ -797,6 +792,48 @@ class OpenAICompatStreamFn:
 # --- transcript → wire 消息 ---------------------------------------------------
 
 
+def build_wire_payload(
+    model: Any,
+    transcript: list[Any],
+    options: Mapping[str, Any],
+    *,
+    provider: str | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical OpenAI-compatible payload used by both gates."""
+    messages = [_to_wire_message(message) for message in transcript]
+    wire_model = str(model_name or getattr(model, "id", "") or "")
+    payload: dict[str, Any] = {"model": wire_model, "messages": messages, "stream": True}
+    provider_name = normalize_provider_name(provider or getattr(model, "provider", "") or "")
+    reasoning = options.get("reasoning")
+    if reasoning or capability_for(provider_name).reasoning_source == "provider_specific":
+        capability = capability_for(provider_name)
+        effort = str(reasoning) if reasoning else "none"
+        if capability.reasoning_source == "provider_specific":
+            top_level, extra_body = _opencode_go_reasoning_fields(payload["model"], effort)
+            payload.update(top_level)
+            payload.update(extra_body)
+        elif capability.reasoning_source == "wire_field":
+            payload["reasoning_effort"] = effort
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": declaration.name,
+                "description": declaration.description,
+                "parameters": dict(declaration.parameters or {}),
+            },
+        }
+        for declaration in get_current_tools(transcript)
+    ]
+    if tools:
+        payload["tools"] = tools
+    max_tokens = _max_tokens_for(model, payload)
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 def _to_wire_message(message: Any) -> dict[str, Any]:
     role = getattr(message, "role", None)
     if role == "system":
@@ -829,16 +866,21 @@ def stream_endpoint(base_url: str, endpoint_path: str) -> str:
     return normalized if normalized.endswith(endpoint_path) else f"{normalized}{endpoint_path}"
 
 
-def _max_tokens_for(model: Any, messages: list[Mapping[str, Any]]) -> int | None:
-    """与 `ai.py:661-671` 同一套预算：窗口按 len//3 估输入并留 256 余量。"""
+def _max_tokens_for(model: Any, payload: Mapping[str, Any]) -> int | None:
+    """Bound output after accounting for complete messages and tool schemas."""
     limit = getattr(model, "max_output_tokens", None)
     window = getattr(model, "context_window", None)
-    available = None
-    if isinstance(window, int) and window > 0:
-        chars = sum(len(str(entry.get("content") or "")) for entry in messages)
-        available = max(1, window - max(1, chars // 3) - 256)
+    if not isinstance(window, int) or window <= 0:
+        return limit if isinstance(limit, int) and limit > 0 else None
+    input_report = inspect_request_budget(payload, context_window=window)
+    available = max(
+        1,
+        window
+        - int(input_report["estimated_input_tokens"])
+        - int(input_report["safety_reserve"]),
+    )
     if isinstance(limit, int) and limit > 0:
-        return min(limit, available) if available is not None else limit
+        return min(limit, available)
     return available
 
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { Filter, NavArrowDown, Refresh, Search } from 'iconoir-react';
+import { Filter, NavArrowDown, Plus, Refresh, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
@@ -986,7 +986,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       className="flex h-full min-h-0 flex-col gap-4 overflow-hidden rounded-window bg-[var(--figma-v2-page)] p-3 md:p-5"
       data-testid="story-panel"
     >
-        {/* 页头一行（Figma 204）：左边是这一面的名字与体量，右边是搜索与「＋ 新建资料」。
+        {/* 页头一行：左边是这一面的名字与切面入口，右边是搜索与「＋ 新建资料」。
             设计里没有标签条 —— 六条面都挂到名字后面那颗小箭头上（`切换资料面`）。 */}
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ui">
           {face === 'entities' && (selectedEntityId !== null || creatingEntity) ? (
@@ -1046,13 +1046,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
               </div>
             ) : null}
           </div>
-          {face === 'entities' ? (
-            <span data-testid="story-entity-tally" className="font-mono text-meta text-ink-3">
-              {entityGroups.length} 类资料 · {entities.length} 条
-            </span>
-          ) : (
+          {face !== 'entities' ? (
             <span className="text-ink-3">{currentFace?.hint}</span>
-          )}
+          ) : null}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {face === 'entities' ? (
               <>
@@ -1226,14 +1222,16 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             </div>
             <Button
               size="sm"
-              variant="primary"
+              variant="accent"
+              className="h-8 rounded-control! bg-accent-ink px-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:bg-accent dark:text-canvas"
               aria-label="新建资料"
               onClick={(event) => {
                 lastEntityButtonRef.current = event.currentTarget;
                 beginCreateEntity();
               }}
             >
-              ＋ 新建资料
+              <Plus className="size-3.5" aria-hidden />
+              新建资料
             </Button>
               </>
             ) : (

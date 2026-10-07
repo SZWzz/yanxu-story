@@ -87,7 +87,7 @@ async function selectAgentSession(page: Page, title: string) {
   await page.getByLabel('搜索对话').fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
 }
 
 /** 「正文没被动过」只跟这几个字段有关：状态、当前版本、正文 hash、章约束。 */
@@ -152,11 +152,9 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(page);
 
-  // 固定空态：没有全书蓝图不是错误，也没有替作者补造任何内容。
-  // `name` 默认按子串匹配，而 `全书蓝图工作副本`（BlueprintEditor 里的 h3）也含这四个字，
-  // 于是这句命中两个标题、strict 模式直接报错。意图是工作区那个 h2，所以收紧成 exact。
+  // 空态用真实填写计数与字段占位表达，不补造规划内容。
   await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
-  await expect(page.getByText('这个项目还没有写过全书蓝图；下面是空态，不是错误。')).toBeVisible();
+  await expect(page.getByText('0 / 6 已填写', { exact: true })).toBeVisible();
   await expect(page.getByText('尚未采用任何版本')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('blueprint-book-empty-1280.png'), fullPage: true });
 
@@ -212,7 +210,7 @@ test('本章蓝图：从真实目录建章→编辑→保存→采用，正文 r
   await page.getByRole('button', { name: '新建章节并打开蓝图' }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   // 新章在真实目录里有一行（点它就能切到那一章的作用域）。
-  await expect(page.getByRole('button', { name: title })).toBeVisible();
+  await expect(page.getByRole('button', { name: title, exact: true })).toBeVisible();
 
   // 建章之后正文才存在，快照以那一刻为准：采用蓝图不许再动它。
   const list = (await (await request.get(`/api/story/chapters?project_id=${project}`)).json()) as {
@@ -864,6 +862,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       await openBlueprintSection(page);
       const workspace = page.getByTestId('blueprint-workspace');
       await workspace.getByRole('button', { name: title, exact: true }).click();
+      await openVersionsPanel(workspace);
       const selection = workspace.getByRole('region', { name: '起草来源' });
       if (sourceKind === 'blueprint_draft') {
         await selection.getByRole('button', { name: '按采用蓝图起草', exact: true }).click();
@@ -976,6 +975,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const candidateWorkspace = page.getByTestId('blueprint-workspace');
     await candidateWorkspace.getByRole('button', { name: title, exact: true }).click();
+    await openVersionsPanel(candidateWorkspace);
     const candidateSourcePicker = candidateWorkspace.getByRole('region', { name: '起草来源' });
     const reviewCandidateButton = candidateSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,
@@ -1103,6 +1103,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const confirmedWorkspace = page.getByTestId('blueprint-workspace');
     await confirmedWorkspace.getByRole('button', { name: title, exact: true }).click();
+    await openVersionsPanel(confirmedWorkspace);
     const confirmedSourcePicker = confirmedWorkspace.getByRole('region', { name: '起草来源' });
     await confirmedSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,

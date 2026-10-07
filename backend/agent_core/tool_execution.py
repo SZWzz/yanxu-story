@@ -212,7 +212,7 @@ async def _finalize(
     if not override:
         return FinalizedToolCall(tool_call=prepared.tool_call, result=result, is_error=is_error)
     merged = dict(result)
-    for key in ("content", "details", "usage", "terminate"):
+    for key in ("content", "details", "usage", "terminate", "storyide_source_provenance"):
         if override.get(key) is not None:
             merged[key] = override[key]
     return FinalizedToolCall(
@@ -243,6 +243,7 @@ def _result_message(finalized: FinalizedToolCall) -> ToolResultMessage:
         details=finalized.result.get("details"),
         usage=finalized.result.get("usage"),
         is_error=finalized.is_error,
+        source_provenance=finalized.result.get("storyide_source_provenance"),
     )
 
 

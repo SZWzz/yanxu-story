@@ -89,7 +89,7 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
   await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
 
   const patched = page
     .waitForResponse((res) => /\/authorization$/.test(new URL(res.url()).pathname), { timeout: 20_000 })

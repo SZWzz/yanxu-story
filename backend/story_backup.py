@@ -130,6 +130,16 @@ _CORE_COUNTED_TABLES = (
 
 # 懒建表也一律要对账：清单缺一条，恢复时就等于"这张表丢了也没人看"。
 _OPTIONAL_COUNTED_TABLES = (
+    "project_relation_types",
+    "story_entity_profiles",
+    "story_world_profiles",
+    "story_world_rule_profiles",
+    "story_world_rule_owners",
+    "story_organization_profiles",
+    "story_faction_profiles",
+    "story_place_profiles",
+    "story_term_profiles",
+    "story_object_profiles",
     "story_audits",
     "story_findings",
     "story_waivers",

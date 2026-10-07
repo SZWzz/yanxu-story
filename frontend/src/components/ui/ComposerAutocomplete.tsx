@@ -34,7 +34,11 @@ export function matchComposerTrigger(
   if (
     trigger === '/' && query && slashItems &&
     !slashItems.some((item) => `${item.label} ${item.description ?? ''} ${item.group ?? ''}`
-      .toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+      .toLocaleLowerCase().includes(query.toLocaleLowerCase())) &&
+    !(
+      slashItems.some((item) => item.group === '叙事视角') &&
+      /^(?:本次)?(?:视角|pov).+/iu.test(query)
+    )
   ) return null;
   const start = cursor - match[1].length - match[2].length;
   return {
@@ -48,8 +52,11 @@ export function matchComposerTrigger(
 export function filterComposerAutocompleteItems(
   items: readonly ComposerAutocompleteItem[],
   query: string,
+  trigger?: '/' | '@',
 ): ComposerAutocompleteItem[] {
-  const needle = query.trim().toLocaleLowerCase();
+  const trimmed = query.trim();
+  const povSearch = trigger === '/' ? trimmed.replace(/^(?:本次)?(?:视角|pov)\s*/iu, '').trim() : '';
+  const needle = (povSearch || trimmed).toLocaleLowerCase();
   const persistent = items.filter((item) => item.group === '高级参考范围');
   const searchable = items.filter((item) => item.group !== '高级参考范围');
   if (!needle) return [...searchable, ...persistent];
@@ -82,7 +89,7 @@ export function ComposerAutocomplete({
   loading?: boolean;
   error?: string;
 }) {
-  const filteredItems = useMemo(() => filterComposerAutocompleteItems(items, query), [items, query]);
+  const filteredItems = useMemo(() => filterComposerAutocompleteItems(items, query, trigger), [items, query, trigger]);
   const label = trigger === '/' ? '命令建议' : '项目资料建议';
   const groups = useMemo(() => {
     const ordered: Array<{ name: string; rows: Array<{ item: ComposerAutocompleteItem; index: number }> }> = [];

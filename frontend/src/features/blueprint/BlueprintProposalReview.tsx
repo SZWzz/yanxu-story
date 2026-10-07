@@ -4,6 +4,8 @@ import { Button } from '../../components/ui/Button';
 import { fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
 import type { BlueprintContent, BlueprintCurrent, BlueprintDraftSummary } from './types';
 
+export type ProposalSummary = { status: 'loading' | 'failed' } | { status: 'ready'; count: number; hasMore: boolean };
+
 /**
  * AI 提案一览（B07）。
  *
@@ -23,6 +25,7 @@ export function BlueprintProposalReview({
   current,
   onCopyToEdit,
   onRefresh,
+  onSummary,
 }: {
   projectId: string;
   scopeKey: string;
@@ -30,19 +33,24 @@ export function BlueprintProposalReview({
   /** 复制成手工副本：返回 null 表示已建立，返回字符串是给作者看的拒绝原因。 */
   onCopyToEdit: (content: BlueprintContent) => Promise<string | null>;
   onRefresh: () => void;
+  onSummary?: (summary: ProposalSummary) => void;
 }) {
   const [proposals, setProposals] = useState<BlueprintDraftSummary[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
+    onSummary?.({ status: 'loading' });
     const result = await fetchBlueprintDrafts(projectId, scopeKey, { limit: 50 });
     if (result.kind !== 'ok') {
       setProposals([]);
       setMessage(result.kind === 'unauthorized' ? '需要登录才能读取 AI 提案。' : 'AI 提案读取失败。');
+      onSummary?.({ status: 'failed' });
       return;
     }
-    setProposals(result.value.items.filter((item) => item.status === 'proposed'));
+    const pending = result.value.items.filter((item) => item.status === 'proposed');
+    setProposals(pending);
+    onSummary?.({ status: 'ready', count: pending.length, hasMore: result.value.has_more });
     setMessage(null);
   };
 

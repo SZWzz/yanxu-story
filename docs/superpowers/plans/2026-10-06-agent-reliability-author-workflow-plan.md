@@ -22,7 +22,7 @@
 - 不访问真实 `data/.storyide/`，不重启作者服务，不运行 mutation battery；真实 Provider canary 需用户另行明确授权。
 - Python 使用项目 `.venv`；Windows 是 `.venv/Scripts/python.exe`，POSIX 是 `.venv/bin/python`。测试采用临时 vault 和 `-p vaultguard`。
 - 实施事实、命令、失败和退出条件记 `docs/DEVELOPMENT.md`；本方案只维护范围、依赖和验收，不复制进度流水账。
-- 本次只交付方案，不提交、推送或实施产品变更。后续 Git 交付按实施会话中的授权和精确暂存边界执行。
+- 方案编制时仅交付计划，未实施产品变更。2026-10-07 用户要求开启目标模式开始实施并选择隔离 worktree；当前实施与验证事实以 [AW11 验收档案](../../implementation/agent-author-workflow-acceptance.md) 和 `docs/DEVELOPMENT.md#dev-20261008-001` 为准。未提交、未推送。
 
 ## 1. 依据、最新状态与范围
 
@@ -198,14 +198,14 @@ class ResolvedTaskPolicy:
 
 **Interfaces:** 将评审问题判定为 reproduced/fixed-with-regression/not-reproduced/fixture-or-environment；基线保存 HEAD、相关文件摘要、命令、逐名失败集合。
 
-- [ ] 记录当前共享 WIP，先使用 CodeGraph 定位生产符号，忽略 `.scratch` 副本；确实缺失或裁掉的代码再定向读取。
-- [ ] 对齐现有输入区实施状态：作者当前使用的 `/` POV 和 `@` 引用可能位于输入区隔离 worktree；核对目标 checkout 与该实现归属，保留其菜单、标签、IME 和键盘行为。旧 checkout 缺入口时先完成同源集成安排，不能从旧 Composer 复制一套新 UI 替代。
-- [ ] 将原诊断迁为正式生产注册表测试，删除写 JSON 到源码目录的观察副作用；允许用确定性 stream 注入替换网络，但不得绕过真实宿主、授权、领域服务和持久回执。
-- [ ] 先跑未修改生产代码的诊断。旧 F01/F02、F03 两路径、F04–F08、HC.C01–C04、H01/H02 每项记录当前实际结果，不按报告推断仍然失败。
-- [ ] H01 保留同一 assistant batch 的 read+write；H02 用真实 ask_user_question+write，分别记录数据库答案和实际第二次模型消息。
-- [ ] C04 将观察脚本转为断言，检查笔记独有正文以及 omitted/manifest，不能只检查 structured canon value 仍存在。
-- [ ] 普通创建人物/保存草稿、批准后修改已登记章节作为正常路径对照；新增两项目隔离对照。
-- [ ] 运行基线范围：
+- [x] 记录当前共享 WIP，先使用 CodeGraph 定位生产符号，忽略 `.scratch` 副本；确实缺失或裁掉的代码再定向读取。
+- [x] 对齐现有输入区实施状态：作者当前使用的 `/` POV 和 `@` 引用可能位于输入区隔离 worktree；核对目标 checkout 与该实现归属，保留其菜单、标签、IME 和键盘行为。旧 checkout 缺入口时先完成同源集成安排，不能从旧 Composer 复制一套新 UI 替代。
+- [x] 将原诊断迁为正式生产注册表测试，删除写 JSON 到源码目录的观察副作用；允许用确定性 stream 注入替换网络，但不得绕过真实宿主、授权、领域服务和持久回执。
+- [x] 先跑未修改生产代码的诊断。旧 F01/F02、F03 两路径、F04–F08、HC.C01–C04、H01/H02 每项记录当前实际结果，不按报告推断仍然失败。
+- [x] H01 保留同一 assistant batch 的 read+write；H02 用真实 ask_user_question+write，分别记录数据库答案和实际第二次模型消息。
+- [x] C04 将观察脚本转为断言，检查笔记独有正文以及 omitted/manifest，不能只检查 structured canon value 仍存在。
+- [x] 普通创建人物/保存草稿、批准后修改已登记章节作为正常路径对照；新增两项目隔离对照。
+- [x] 运行基线范围：
 
 ```powershell
 $env:PYTHONPATH='tests'
@@ -223,14 +223,14 @@ $env:PYTHONIOENCODING='utf-8'
 
 **Interfaces:** 消费既有 proposal/DocumentService 写入请求；输出已确认领域结果。调用方不得只凭文件存在宣称资料同步完成。
 
-- [ ] RED：将 F01/F02 正式化为 `test_entity_update_survives_rule_resync`、`test_rule_file_write_updates_entity_projection`、`test_rule_patch_updates_entity_projection`。
-- [ ] 每个用例断言“批准值进入 DB → 对应稳定标记条目为新值 → 再次同步不回滚 → Story Commit 可定位 operation”。覆盖人物、地点和一个非人物预设资料。
-- [ ] 实现 `preview_record_change` 与 `commit_record_change`，抽取/委托 HTTP 已有领域协调；typed proposal 不再直接调用 store CRUD 作为整个提交。
-- [ ] write_file/apply_patch 根据实际受管文档身份路由：普通草稿走 DocumentService；登记章节走章文稿协议；规则文件走保存与解析/来源协调。路径和身份由服务端确定，不由模型参数声明。
-- [ ] 预解析检测稳定身份歧义，Agent 写入在任何副作用前拒绝并保留旧状态；不按名称推断新旧身份。不修改歧义模块的 create/delete/rename。
-- [ ] 文件和 DB 的失败窗口使用现有提交意图/补偿，能证明未落地才安全重试；存在不确定落地时提供 `outcome_unknown` 与 operation 核对。不得捕获同步异常后仍返回统一 success。
-- [ ] 注入文件成功/DB 失败、DB 已提交/响应丢失、补偿失败，重启后通过回执判断；相关 summaries/RAG/memory 按 source revision 失效。
-- [ ] GREEN：
+- [x] RED：将 F01/F02 正式化为 `test_entity_update_survives_rule_resync`、`test_rule_file_write_updates_entity_projection`、`test_rule_patch_updates_entity_projection`。
+- [x] 每个用例断言“批准值进入 DB → 对应稳定标记条目为新值 → 再次同步不回滚 → Story Commit 可定位 operation”。覆盖人物、地点和一个非人物预设资料。
+- [x] 实现 `preview_record_change` 与 `commit_record_change`，抽取/委托 HTTP 已有领域协调；typed proposal 不再直接调用 store CRUD 作为整个提交。
+- [x] write_file/apply_patch 根据实际受管文档身份路由：普通草稿走 DocumentService；登记章节走章文稿协议；规则文件走保存与解析/来源协调。路径和身份由服务端确定，不由模型参数声明。
+- [x] 预解析检测稳定身份歧义，Agent 写入在任何副作用前拒绝并保留旧状态；不按名称推断新旧身份。不修改歧义模块的 create/delete/rename。
+- [x] 文件和 DB 的失败窗口使用现有提交意图/补偿，能证明未落地才安全重试；存在不确定落地时提供 `outcome_unknown` 与 operation 核对。不得捕获同步异常后仍返回统一 success。
+- [x] 注入文件成功/DB 失败、DB 已提交/响应丢失、补偿失败，重启后通过回执判断；相关 summaries/RAG/memory 按 source revision 失效。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_source_coordination.py tests/test_story_state.py tests/test_story_api.py tests/test_story_commit_protocol_split.py tests/test_story_rag_invalidation.py
@@ -258,12 +258,12 @@ $env:PYTHONIOENCODING='utf-8'
 
 以上字段按目标实际适用，不伪造不存在的 profile/file。operation/project/session/turn 身份由宿主绑定。
 
-- [ ] RED：`test_old_entity_approval_preserves_new_manual_edit`；`test_old_chapter_approval_preserves_external_file_edit`；模型省略 expected_revision 仍应保护。
-- [ ] 预览时冻结实体、档案、原始文件内容和来源修订。批准后不允许执行阶段重读新值自动刷新旧授权。
-- [ ] 执行前及现有提交边界做 CAS；外部文件变化即使数据库 revision 未变也冲突。复用 existing revision_conflict/candidate_stale 映射，不创建同义错误码。
-- [ ] 冲突保留作者新值和可检查的候选，重新预览需要新 interaction/版本；同一 approval ID 的重复决定只返回原决定。
-- [ ] 候选逐项采用保留 AM22 已有 selected paths+preview hash；加入来源文件、profile/field 定义修订，不依赖只比较 entity revision。
-- [ ] GREEN：
+- [x] RED：`test_old_entity_approval_preserves_new_manual_edit`；`test_old_chapter_approval_preserves_external_file_edit`；模型省略 expected_revision 仍应保护。
+- [x] 预览时冻结实体、档案、原始文件内容和来源修订。批准后不允许执行阶段重读新值自动刷新旧授权。
+- [x] 执行前及现有提交边界做 CAS；外部文件变化即使数据库 revision 未变也冲突。复用 existing revision_conflict/candidate_stale 映射，不创建同义错误码。
+- [x] 冲突保留作者新值和可检查的候选，重新预览需要新 interaction/版本；同一 approval ID 的重复决定只返回原决定。
+- [x] 候选逐项采用保留 AM22 已有 selected paths+preview hash；加入来源文件、profile/field 定义修订，不依赖只比较 entity revision。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_approval_baseline.py tests/test_agent_authorization.py tests/test_agent_artifacts_apply.py tests/test_story_material_candidate_apply.py
@@ -279,13 +279,13 @@ $env:PYTHONIOENCODING='utf-8'
 
 **Interfaces:** record_scope 始终裁决模型资格，人物投影仅 character/pov 使用；manifest/input/fingerprint 表达相同可见资料集。
 
-- [ ] RED：生产 `get_current_context` 请求不得含 private relationship sentinel；direct prepare、builder、prepared/fallback tool 三条链路一致。
-- [ ] RED：作者允许的带 fact 标记笔记独有正文必须保留；author 的 epistemic=canon 不传给只支持人物 belief 的投影函数。
-- [ ] 重构开关语义：取消 `apply_viewer_filter=False` 就绕过所有 visibility 的分支；无 viewer 时 author 仍执行全局资格，不强行套 POV 的未知自由文本限制。
-- [ ] author 合法原文保持；character 对允许记录做 belief projection；不允许记录去掉原文并形成准确原因；嵌入裁剪更新清单、预算和 hash。
-- [ ] 固定模型拒绝理由，隐藏名称/正文/字段值/计数不随错误或 manifest 流入模型。丰富作者侧诊断和模型 DTO 分开。
-- [ ] AM19 只作回归：author_only/generic/作者资料文档在工具、打包、历史、lexical、dense/hybrid 中保持禁止；不重写 SV 检索实现。
-- [ ] GREEN：
+- [x] RED：生产 `get_current_context` 请求不得含 private relationship sentinel；direct prepare、builder、prepared/fallback tool 三条链路一致。
+- [x] RED：作者允许的带 fact 标记笔记独有正文必须保留；author 的 epistemic=canon 不传给只支持人物 belief 的投影函数。
+- [x] 重构开关语义：取消 `apply_viewer_filter=False` 就绕过所有 visibility 的分支；无 viewer 时 author 仍执行全局资格，不强行套 POV 的未知自由文本限制。
+- [x] author 合法原文保持；character 对允许记录做 belief projection；不允许记录去掉原文并形成准确原因；嵌入裁剪更新清单、预算和 hash。
+- [x] 固定模型拒绝理由，隐藏名称/正文/字段值/计数不随错误或 manifest 流入模型。丰富作者侧诊断和模型 DTO 分开。
+- [x] AM19 只作回归：author_only/generic/作者资料文档在工具、打包、历史、lexical、dense/hybrid 中保持禁止；不重写 SV 检索实现。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_context_model_boundary.py tests/test_context_prep_service.py tests/test_agent_context_scope.py tests/test_story_material_scope.py tests/test_author_material_rag_scope.py tests/test_story_material_source_scope.py
@@ -301,14 +301,14 @@ $env:PYTHONIOENCODING='utf-8'
 
 provenance 最少包含 tool name、call ID、record/source identity、规范相对路径、source revision/content hash、产生时知识政策；未知原文明确标为 unclassified。不新增包含密钥的 Provider payload 存储。
 
-- [ ] RED：第一轮 author read_file 人物.md，第二轮人物 POV，第一轮工具中的独有 sentinel 不得出现在第二轮实际 stream 输入。
-- [ ] 使用工具名和实际 args/path 建来源；把 note_index 和 bare record types 传入已有解析，章节路径映射用稳定 chapter ID。规则原文、作者资料文档和未知故事工具结果不能以“没找到 record ID”免检。
-- [ ] 不允许原文改为中立 withheld ToolResult，保留 call/result 配对；不可按正文关键词删除，也不可保留带秘密的嵌入 JSON。
-- [ ] RED：旧 author assistant 已复述秘密，改为 character 后不得送入该正文；人物 A→B、节点变化也隔离不兼容正文。为生成历史记录 policy fingerprint/来源 branch key；显示时间线不删除。
-- [ ] author 分支保持“按方案一来”等指代能力；character 只用相同政策分支或有来源校验的可见 brief。旧无 provenance 的宽范围正文不自动承诺已清洗。
-- [ ] memory 与确认摘要按相同政策重判；源历史、范围或依赖变化使旧摘要失效。不能先压缩秘密再以“摘要无身份”放行。
-- [ ] schema 如需改变：新列可选、有旧数据迁移和 fixture 更新；备份/项目删除包含新字段/表，已有 secret guard 保持。
-- [ ] GREEN：
+- [x] RED：第一轮 author read_file 人物.md，第二轮人物 POV，第一轮工具中的独有 sentinel 不得出现在第二轮实际 stream 输入。
+- [x] 使用工具名和实际 args/path 建来源；把 note_index 和 bare record types 传入已有解析，章节路径映射用稳定 chapter ID。规则原文、作者资料文档和未知故事工具结果不能以“没找到 record ID”免检。
+- [x] 不允许原文改为中立 withheld ToolResult，保留 call/result 配对；不可按正文关键词删除，也不可保留带秘密的嵌入 JSON。
+- [x] RED：旧 author assistant 已复述秘密，改为 character 后不得送入该正文；人物 A→B、节点变化也隔离不兼容正文。为生成历史记录 policy fingerprint/来源 branch key；显示时间线不删除。
+- [x] author 分支保持“按方案一来”等指代能力；character 只用相同政策分支或有来源校验的可见 brief。旧无 provenance 的宽范围正文不自动承诺已清洗。
+- [x] memory 与确认摘要按相同政策重判；源历史、范围或依赖变化使旧摘要失效。不能先压缩秘密再以“摘要无身份”放行。
+- [x] schema 如需改变：新列可选、有旧数据迁移和 fixture 更新；备份/项目删除包含新字段/表，已有 secret guard 保持。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_history_provenance.py tests/test_agent_history_scope.py tests/test_agent_memory_scope.py tests/test_agent_context_compression.py tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py
@@ -333,13 +333,13 @@ provenance 最少包含 tool name、call ID、record/source identity、规范相
 5. 未决定 interaction 或 unknown operation → 保持 waiting/reconcile，不发下一模型请求。
 6. 有明确未执行且已批准调用 → 交网关执行，完成后登记；结果若再次 deferred 不能算结算。
 
-- [ ] RED：同批 read+write 审批后，同一个 read call 只出现一份原始成功结果，不能新增空 is_error。
-- [ ] RED：同批 write+ask_user_question，两个决定顺序都覆盖；答案进入实际第二次模型请求恰好一次，question handler 不再执行。
-- [ ] 将现有 plan_resume/replayed_result 与 runner 的去占位逻辑收敛到上述入口；修改委托而不复制 loop。
-- [ ] 在 dispatch 前检查每个已消费工具调用具有恰好一个 terminal result、顺序合法；未结算 batch 不继续生成。
-- [ ] checkpoint 保存 policy/tools/config/instructions 的非秘密 fingerprint；暂停后改变目标、知识政策或工具能力必须重新预览/拒绝恢复。沿用同一 attempt 服务端配置快照，密钥不进 fingerprint 输入或库。
-- [ ] 多个问题、两笔审批、拒绝、重复回答、重启、部分结果、工具错误均覆盖；不要只测试第一轮读、第二轮才写。
-- [ ] GREEN：
+- [x] RED：同批 read+write 审批后，同一个 read call 只出现一份原始成功结果，不能新增空 is_error。
+- [x] RED：同批 write+ask_user_question，两个决定顺序都覆盖；答案进入实际第二次模型请求恰好一次，question handler 不再执行。
+- [x] 将现有 plan_resume/replayed_result 与 runner 的去占位逻辑收敛到上述入口；修改委托而不复制 loop。
+- [x] 在 dispatch 前检查每个已消费工具调用具有恰好一个 terminal result、顺序合法；未结算 batch 不继续生成。
+- [x] checkpoint 保存 policy/tools/config/instructions 的非秘密 fingerprint；暂停后改变目标、知识政策或工具能力必须重新预览/拒绝恢复。沿用同一 attempt 服务端配置快照，密钥不进 fingerprint 输入或库。
+- [x] 多个问题、两笔审批、拒绝、重复回答、重启、部分结果、工具错误均覆盖；不要只测试第一轮读、第二轮才写。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/agent_runtime/test_resume_batch_contract.py tests/agent_runtime/test_core_service_flow.py tests/agent_runtime/test_interaction_wire_contract.py tests/test_agent_p08_checkpoint.py
@@ -353,14 +353,14 @@ provenance 最少包含 tool name、call ID、record/source identity、规范相
 
 **Interfaces:** 失败也持久化已完成消息/操作，恢复从已确认副作用之后继续；没有安全 continuation 时拒绝普通重试并提供具体核对出口。
 
-- [ ] RED：创建已落地→Provider ERROR→普通重试不能产生第二个实体，工具 call ID 改变不能成为重放依据。
-- [ ] 对 applied 正常回执、reconciled applied、unknown、明确 not_applied 分别判定；禁止依名称/语义相似度合并不同创建意图。
-- [ ] failed/canceled finalize 保留已结算 transcript 和操作结果；安全 retry 使用 AW05 组装继续，不重新投递原始创建请求。取消后不自动续跑；作者主动继续仍核对已落地操作。
-- [ ] 不可恢复的旧 attempt 返回明确 `retry_requires_reconciliation`；新请求不是原工具写入的“无条件安全重试”，UI 必须展示已落地内容供作者确认。
-- [ ] RED：服务首次访问时旧 lease 未过期，随后过期，应被再次发现。使用现有调度 heartbeat/访问入口增加有界回收，不能只靠 `_recovered_projects` 一次标记。
-- [ ] 回收用服务器时钟、lease token/owner/CAS；活跃 worker 不被误结束，迟到 worker 不可覆盖 recovery 终态；unknown 阻断依赖任务，不能自动改回 queued。
-- [ ] 测试控制时钟，不用长 sleep；覆盖两个服务竞争和随后排队任务可继续。
-- [ ] GREEN：
+- [x] RED：创建已落地→Provider ERROR→普通重试不能产生第二个实体，工具 call ID 改变不能成为重放依据。
+- [x] 对 applied 正常回执、reconciled applied、unknown、明确 not_applied 分别判定；禁止依名称/语义相似度合并不同创建意图。
+- [x] failed/canceled finalize 保留已结算 transcript 和操作结果；安全 retry 使用 AW05 组装继续，不重新投递原始创建请求。取消后不自动续跑；作者主动继续仍核对已落地操作。
+- [x] 不可恢复的旧 attempt 返回明确 `retry_requires_reconciliation`；新请求不是原工具写入的“无条件安全重试”，UI 必须展示已落地内容供作者确认。
+- [x] RED：服务首次访问时旧 lease 未过期，随后过期，应被再次发现。使用现有调度 heartbeat/访问入口增加有界回收，不能只靠 `_recovered_projects` 一次标记。
+- [x] 回收用服务器时钟、lease token/owner/CAS；活跃 worker 不被误结束，迟到 worker 不可覆盖 recovery 终态；unknown 阻断依赖任务，不能自动改回 queued。
+- [x] 测试控制时钟，不用长 sleep；覆盖两个服务竞争和随后排队任务可继续。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_retry_effects.py tests/test_agent_lease_recovery.py tests/test_agent_durability.py tests/agent_runtime/test_fault_windows.py
@@ -376,14 +376,14 @@ provenance 最少包含 tool name、call ID、record/source identity、规范相
 
 预算对象是 messages（含 system/history/prompt、调用参数及结果、memory/summary/Skills）+ tools schema + output reserve + 协议安全余量。安全余量首版固定为 max(512, ceil(window*0.05))；采用项目已有估算器一致计算，不再 chars//3 和中文估算混用。真实 tokenizer 若当前 Provider 已有受支持实现可复用，不新增必须联网的依赖。
 
-- [ ] RED：4096 窗口、6000 中文字符和完整工具声明的原场景，在本地 gate 明确拒绝且 HTTP mock 未调用；不能通过只减少 max_tokens 后仍发送。
-- [ ] 捕获 every dispatch（首请求、工具后、审批恢复、重试、压缩请求）的最终 payload；deterministic stream 测试也经过宿主同样的预算逻辑，不只测 Provider helper。
-- [ ] runner 接现有 transform/prepare hook 或同等单一宿主 dispatch wrapper；Provider build_payload 在工具声明完成后作最终检查。两层共享同一 inspector，不能定义不同规则。
-- [ ] 去重同一 required/context source；只按完整 user 回合裁旧 optional 历史和按完整块裁 optional 来源，维持消息配对。每次退让更新 manifest 和输入 fingerprint。
-- [ ] 当前 prompt、required 来源、当前未结算工具批次或必需 schema 放不下，返回 `request_budget_exceeded`；保留候选/已应用回执，不截断用户请求、偷偷改视角或自动压缩。
-- [ ] tools schema 过大首版明确拒绝，展示缩小任务或使用合适窗口的建议；工具子集优化是后续独立任务，不能在暂停后改变 tools fingerprint。
-- [ ] 已有工具返回上限保留为第二层。计数信息进入安全诊断 DTO，不暴露原始 messages/provider headers。
-- [ ] GREEN：
+- [x] RED：4096 窗口、6000 中文字符和完整工具声明的原场景，在本地 gate 明确拒绝且 HTTP mock 未调用；不能通过只减少 max_tokens 后仍发送。
+- [x] 捕获 every dispatch（首请求、工具后、审批恢复、重试、压缩请求）的最终 payload；deterministic stream 测试也经过宿主同样的预算逻辑，不只测 Provider helper。
+- [x] runner 接同一宿主 dispatch wrapper；Provider `build_payload` 在工具声明完成后作最终检查。两层共享同一 inspector，不能定义不同规则。
+- [x] 复用预备包的 source 去重、完整块预算与 manifest/input fingerprint 更新，以及按完整 user 回合裁旧历史；最终 wire gate 对剩余超限请求明确拒绝，不在冻结预备包后另做无 provenance 的删改。
+- [x] 当前 prompt、required 来源、当前未结算工具批次或必需 schema 放不下，返回 `request_budget_exceeded`；保留候选/已应用回执，不截断用户请求、偷偷改视角或自动压缩。
+- [x] tools schema 过大首版明确拒绝，展示缩小任务或使用合适窗口的建议；工具子集优化是后续独立任务，不能在暂停后改变 tools fingerprint。
+- [x] 已有工具返回上限保留为第二层。计数信息进入安全诊断 DTO，不暴露原始 messages/provider headers。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/agent_runtime/test_request_budget.py tests/test_agent_context_budget.py tests/agent_runtime/test_provider_openai_compat.py tests/test_agent_context_compression.py
@@ -405,13 +405,13 @@ provenance 最少包含 tool name、call ID、record/source identity、规范相
 | ABORTED/作者取消 | canceled | 部分文本保留、不可自动应用 |
 | 操作落地无法证明 | outcome_unknown | 核对出口，不普通重发 |
 
-- [ ] RED：LENGTH 有文本也不得 succeeded 或 applicable；正常 STOP 对照仍可以形成完整候选。
-- [ ] 删除“有累积文本即成功”的回退语义，保留 stop reason/error；未知 usage 不填成真实零消耗。
-- [ ] partial artifact 应用 API 强制拒绝，不能只有 UI 按钮灰掉。作者可以发起续写 partial 的新候选任务，完成前不能冒充最终稿。
-- [ ] RED：manage_chapter archive 经真实授权成功；将 action 归一为 chapter_update+archived 或使 preflight 明确支持，选一种保持全链路一致。
-- [ ] 明确创建空章/登记已有文件/提供新正文：新路径且省略 content 创建空字符串；已有文件且省略 content 只登记，保留原文；明确 content 才按受保护写入。空正文与 None 不混淆。
-- [ ] 已存在章节/路径冲突、归档后读取、跨项目、重复审批和外部编辑 CAS 都测。
-- [ ] GREEN：
+- [x] RED：LENGTH 有文本也不得 succeeded 或 applicable；正常 STOP 对照仍可以形成完整候选。
+- [x] 删除“有累积文本即成功”的回退语义，保留 stop reason/error；未知 usage 不填成真实零消耗。
+- [x] partial artifact 应用 API 强制拒绝，不能只有 UI 按钮灰掉；作者可发起续写 partial 的新候选任务，完成前不会冒充最终稿。
+- [x] RED：manage_chapter archive 经真实授权成功；章节 preflight 支持 archive 并在审批后提交为 archived。
+- [x] 明确创建空章/登记已有文件/提供新正文：新路径且省略 content 创建空字符串；已有文件且省略 content 只登记，保留原文；明确 content 才写入。空正文与 None 不混淆。
+- [x] 已存在章节/路径冲突、归档后正文保留可读、跨项目、重复审批和外部编辑 CAS 都测。
+- [x] GREEN：
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_finish_contract.py tests/test_agent_chapter_actions.py tests/test_agent_workflows.py tests/test_agent_artifacts_apply.py
@@ -425,18 +425,19 @@ provenance 最少包含 tool name、call ID、record/source identity、规范相
 
 **Interfaces:** resolve_task_policy 使用第 2/4 节 context v2；policy identity 参与预备包、checkpoint、summary/memory 分支和目标版本绑定。
 
-- [ ] 后端 RED：新对话默认 author，缺 viewer 能讨论地点/世界观并用允许资料；显式 character 缺 viewer 返回 viewer_required，且没有 Provider/写入副作用。
-- [ ] RED：普通作者聊天不继承上一次 turn 的人物要求；正文任务继承当前目标的合法设置；目标人物跨项目/已删除时不降级 author。
-- [ ] 实现服务端 resolver，采用显式请求→目标→author 优先级；narration 改变不能提升人物知识。task batch 每项单独冻结，不共享一个隐含 viewer。
-- [ ] 起跑前把必须使用资料的写作/审计/变更任务的允许 required 包加入实际输入，并走 AW07。冻结包身份与模型消费事件一致；不发送整份 project_summary。
-- [ ] 工具允许缩小范围和选择允许来源，不允许模型参数把 character 变 author 或改 viewer 以扩大知识范围；冲突显式拒绝。tool 默认值不能覆盖本 turn 的显式 author。
-- [ ] 前端 RED：没有 POV 可以发送普通请求；现有 `/` POV 命令支持作者模式、指定人物、继承目标，不增加常驻控件；切换不会清空输入草稿/选区/`@` 标签。
-- [ ] RED：只 `@` 一个或多个人物不会改变 knowledge_mode/viewer；选择 `/` POV 后再 `@` 其他人物不切视角；移除人物引用不移除独立 POV；切回作者模式保留全部允许引用。
-- [ ] `@` 引用继续通过 source_ids/稳定 ID 和版本预览进入本次请求；`/` 的 POV 决定独立知识政策。同名人物以身份校验，搜索结果或文字标签不作为授权。当前视角不可读的引用显示受限状态，不自动切成 author。
-- [ ] 界面保持已有授权模式，标清“知识范围”和“写入授权”是不同设置；上下文预览显示实际应用政策/目标，区分本次未消费资料与已消费来源。
-- [ ] viewer_required、context_stale、预算不足给就地可处理提示，不笼统显示“配置 POV 才能聊天”；任务等待时禁止用新 UI 选择静默改旧 checkpoint。
-- [ ] 旧显式 scope 请求和历史任务做兼容测试；旧隐式缺 viewer 不修改整段历史，只提示使用新 author 任务或重新预览。
-- [ ] GREEN：
+- [x] 后端 RED：新对话默认 author，缺 viewer 能讨论地点/世界观并用允许资料；显式 character 缺 viewer 返回 viewer_required，且没有 Provider/写入副作用。
+- [x] RED：普通作者聊天不继承上一次 turn 的人物要求；正文任务继承当前目标的合法设置；目标人物跨项目/已删除时不降级 author。
+- [x] 实现服务端 resolver，采用显式请求→目标→author 优先级；narration 改变不能提升人物知识。task batch 每项单独冻结，不共享一个隐含 viewer。
+- [x] 起跑前把必须使用资料的写作/审计/变更任务的允许 required 包加入实际输入，并走 AW07。冻结包身份与模型消费事件一致；不发送整份 project_summary。
+- [x] 工具允许缩小范围和选择允许来源，不允许模型参数把 character 变 author 或改 viewer 以扩大知识范围；冲突显式拒绝。tool 默认值不能覆盖本 turn 的显式 author。
+- [x] 前端 RED：没有 POV 可以发送普通请求；现有 `/` POV 命令支持作者模式、指定人物、继承目标，不增加常驻控件；切换不会清空输入草稿/选区/`@` 标签。
+- [x] RED：只 `@` 一个或多个人物不会改变 knowledge_mode/viewer；选择 `/` POV 后再 `@` 其他人物不切视角；移除人物引用不移除独立 POV；切回作者模式保留全部允许引用。
+- [x] `@` 引用继续通过 source_ids/稳定 ID 和版本预览进入本次请求；`/` 的 POV 决定独立知识政策。同名人物以身份校验，搜索结果或文字标签不作为授权。当前视角不可读的引用显示受限状态，不自动切成 author。
+- [x] 界面保持已有授权模式，标清“知识范围”和“写入授权”是不同设置；上下文预览显示实际应用政策/目标，区分本次未消费资料与已消费来源。
+- [x] viewer_required、context_stale、预算不足给就地可处理提示，不笼统显示“配置 POV 才能聊天”；任务等待时禁止用新 UI 选择静默改旧 checkpoint。
+- [x] 旧显式 scope 请求和历史任务做兼容测试；旧隐式缺 viewer 不修改整段历史，只提示使用新 author 任务或重新预览。
+- [x] GREEN（2026-10-07）：`tests/test_agent_task_policy.py tests/test_agent_contracts.py tests/test_agent_context_binding.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py` **61 passed / 1 warning**，vaultguard clean。
+- [x] GREEN：`Composer.test.tsx services/agent.test.ts state/agent.test.ts` **130 passed**；PromptBar/autocomplete/Composer 定向回归 **59 passed**；typecheck、build 通过；`agent-author-mode` 隔离浏览器端到端 **1 passed**。
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_task_policy.py tests/test_agent_contracts.py tests/test_agent_context_binding.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py
@@ -471,15 +472,15 @@ npm --prefix frontend run test:browser -- agent-author-mode
 
 `builtin:appearance` 是本方案的统一字段 ID 示例，AW00/AW10 用当前目录的规范 identity 映射实际 profile 字段；不存在的字段明确拒绝，不按中文标签猜字段名。目录返回稳定 ID、类型、可选项、只读/可提议标记和 revision，不携带隐藏值。
 
-- [ ] RED：人物的外貌/性格/动机、地点的环境/出入条件、组织的目标等候选修改真实 profile 存储，不写 metadata 冒充完成；采用前任何原值不变。
-- [ ] 只向模型返回其允许访问的预设条目和档案字段；generic、自定义 author_only 类型、已有扩展字段值及四份作者资料文档继续不可读取。
-- [ ] 新属性建议继续是定义建议，作者可用已有“建为字段”；不给模型直接创建类型/字段、更改 model_policy 或私有→共享的能力。
-- [ ] 要求通用条目创建后的完整档案填写通过现有 create 路径和后续候选协调，稳定绑定新 entity ID；不依名称反查或把新工具隐藏地授权全部提交。
-- [ ] 多 owner 采用在一次协调请求里先验证 entity/profile/definition/source 基线，再应用勾选集；内部推进 revision 不导致自己的下一 owner 错误冲突，也不能绕过外部 CAS。
-- [ ] 一项值非法整次拒绝；半途失败按 AW01 协调结果回滚/核对，不拼若干客户端写操作宣称一个原子采用。
-- [ ] 明确两种产品动作：`stage_material_change` 只产生 pending，stage 作为既有 propose 能力不要求一轮额外正典审批；作者在候选面采用选中字段后提交。检查当前 requires_approval/auto_commit_on_approval 接线，去掉会使该候选工具在暂存授权后自动提交的旁路；保留旧具体写入工具既有明确审批语义。候选权限不足仍显式拒绝，不能因此自动采用。
-- [ ] 工具结果只含 proposal/status/允许字段身份/来源版本，不包含作者完整 diff；作者预览接口读取 before/after，并保留 AM22 已有拒绝、建议建字段和 unknown 核对。
-- [ ] GREEN：
+- [x] RED：人物的外貌/性格/动机、地点的环境/出入条件、组织的目标等候选修改真实 profile 存储，不写 metadata 冒充完成；采用前任何原值不变。
+- [x] 只向模型返回其允许访问的预设条目和档案字段；generic、自定义 author_only 类型、已有扩展字段值及四份作者资料文档继续不可读取。
+- [x] 新属性建议继续是定义建议，作者可用已有“建为字段”；不给模型直接创建类型/字段、更改 model_policy 或私有→共享的能力。
+- [x] 要求通用条目创建后的完整档案填写通过现有 create 路径和后续候选协调，稳定绑定新 entity ID；不依名称反查或把新工具隐藏地授权全部提交。
+- [x] 多 owner 采用在一次协调请求里先验证 entity/profile/definition/source 基线，再应用勾选集；内部推进 revision 不导致自己的下一 owner 错误冲突，也不能绕过外部 CAS。
+- [x] 一项值非法整次拒绝；半途失败按 AW01 协调结果回滚/核对，不拼若干客户端写操作宣称一个原子采用。
+- [x] 明确两种产品动作：`stage_material_change` 只产生 pending，stage 作为既有 propose 能力不要求一轮额外正典审批；作者在候选面采用选中字段后提交。检查当前 requires_approval/auto_commit_on_approval 接线，去掉会使该候选工具在暂存授权后自动提交的旁路；保留旧具体写入工具既有明确审批语义。候选权限不足仍显式拒绝，不能因此自动采用。
+- [x] 工具结果只含 proposal/status/允许字段身份/来源版本，不包含作者完整 diff；作者预览接口读取 before/after，并保留 AM22 已有拒绝、建议建字段和 unknown 核对。
+- [x] GREEN（2026-10-07）：后端候选/profile/API/契约指定集 **60 passed / 1 warning**，vaultguard clean；前端候选组件与 service **36 passed**；typecheck/build 通过；`material-candidates` throwaway-vault 浏览器 **4 passed**。首次浏览器 RED 暴露作者创建 profile 候选未带 `before.kind` 时字段身份为空，作者列表现按目标 kind 补齐字段身份但只返回身份、不返回档案值；相应 API RED→GREEN 回归已加入。
 
 ```powershell
 & .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_agent_material_profiles.py tests/test_agent_material_proposals.py tests/test_story_material_candidates.py tests/test_story_material_candidate_apply.py tests/test_story_material_candidate_api.py tests/test_agent_tool_contracts.py tests/test_agent_tool_registry.py
@@ -491,19 +492,23 @@ npm --prefix frontend run test:browser -- material-candidates
 
 **Exit:** 允许资料的完整预设档案可提议、逐项采用、来源往返；自定义类型可供作者使用，但不谎称模型已经可以读取/修改所有 author_only 内容。
 
+**AW10 实测边界：**生产 bundle 有既有的大 JS chunk 提示；浏览器 harness 提示分享/打印用的离线 vendor 文件缺失，这两者不影响本批 UI/候选门。类型目录/详情、十种内置 profile owner、未采用不写、结构化存储、单 Story Commit、来源 Markdown、陈旧来源拒绝、非法值整批拒绝、写入中途文件与数据库回滚，以及 author_only 扩展隔离均有 focused 证据。
+
 如果以后要求 Agent 直接使用自定义资料，另立“类型/条目/字段模型共享授权”任务，包含作者影响预览、scope/RAG/history/summary 一致性和撤销失效；本方案不通过默认 author 顺便开放。
 
 ### AW11：集成验收、文档与交接
 
 **Files:** Create `tests/test_agent_author_workflow_integration.py`、`docs/implementation/agent-author-workflow-acceptance.md`、`docs/implementation/agent-author-workflow-handoff.md`；Modify `docs/DEVELOPMENT.md`、`docs/superpowers/plans/README.md`；按 API/schema 改动更新现有 release/backup fixtures。
 
-- [ ] 集成剧本覆盖第 7 节矩阵，以真实 AgentService/core/注册表、临时项目和可控 stream 执行；保存真实 DB/文件/回执/实际消息断言，不能只测新 helper。
-- [ ] 第一阶段 focused 通过后，运行完整 Python、bootstrap、前端 typecheck/test/build、临时 vault 浏览器和 Docker 适用门。
-- [ ] 失败分类按 AW00 冻结名字逐名比较：新产品失败必须处理；旧失败不偷偷改断言；Windows symlink/DACL 环境失败保留准确错误与发生边界。
-- [ ] docs_anchor 检查本方案及验收文档；缺失/越界/漂移修正文档。无从判断、上游不可核对不算通过。
-- [ ] 记录“代码完成、focused 通过、全项目门、真实 Provider、Git 交付”五个独立结论；真实 Provider 未授权就明确未验证，不用 stub 成功代替。
-- [ ] 全量回归结束前后比较目标源摘要；同期变化导致证据混合时针对相关目标重跑或声明窗口，不用一次旧测试数字证明新代码。
-- [ ] 最后交接本批差异、开放问题、未知结果核对路径和恢复说明，不把未完成特性塞进已完成表。
+- [x] 集成剧本覆盖第 7 节矩阵，以真实 AgentService/core/注册表、临时项目和可控 stream 执行；保存真实 DB/文件/回执/实际消息断言，不能只测新 helper。
+- [x] 第一阶段 focused 通过后，运行完整 Python、bootstrap、前端 typecheck/test/build、临时 vault 浏览器和 Docker 适用门。
+- [x] 失败分类按 AW00 冻结名字逐名比较：新产品失败必须处理；旧失败不偷偷改断言；Windows symlink/DACL 环境失败保留准确错误与发生边界。
+- [x] docs_anchor 检查本方案及验收文档；缺失/越界/漂移修正文档。无从判断、上游不可核对不算通过。
+- [x] 记录“代码完成、focused 通过、全项目门、真实 Provider、Git 交付”五个独立结论；真实 Provider 未授权就明确未验证，不用 stub 成功代替。
+- [x] 全量回归结束前后比较目标源摘要；同期变化导致证据混合时针对相关目标重跑或声明窗口，不用一次旧测试数字证明新代码。
+- [x] 最后交接本批差异、开放问题、未知结果核对路径和恢复说明，不把未完成特性塞进已完成表。
+
+**AW11 实测结论（2026-10-08）：**核心 Agent/core/registry 集成覆盖资料候选待作者采用和父 Agent 更新 working memory 后的叙事 worker freshness。后端 focused 为 **125 passed / 1 warning**；全量 Python **12 failed / 3380 passed / 19 skipped**，前端全量 **7 failed / 1502 passed**，typecheck/build/Docker 配置通过；完整 Browser **6 failed / 164 passed**。失败逐名与影响见 [AW11 验收](../../implementation/agent-author-workflow-acceptance.md)。目标浏览器跨会话来源流已完成 V1/O1 Provider 输入与候选审阅断言，在旧脚本末尾定位器上超时；本轮不修改既有 WIP 断言。552 个 backend/frontend/src 文件在全量 Python 前后 hash 一致。真实 Provider 未验证；Git 未交付。
 
 ## 6. 问题覆盖表
 

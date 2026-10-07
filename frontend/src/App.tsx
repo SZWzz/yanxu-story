@@ -84,6 +84,8 @@ export function App() {
   const loadMore = useAgentStore((store) => store.loadMore);
   const setSearch = useAgentStore((store) => store.setSearch);
   const setArchive = useAgentStore((store) => store.setArchive);
+  const setArchived = useAgentStore((store) => store.setArchived);
+  const deleteSession = useAgentStore((store) => store.deleteSession);
   const createAndOpen = useAgentStore((store) => store.createAndOpen);
   const forgetProject = useAgentStore((store) => store.forgetProject);
 
@@ -139,6 +141,27 @@ export function App() {
     userNavigated.current = true;
     setSelectedTaskId(taskId);
   }, []);
+
+  const handleSetTaskArchived = useCallback(
+    (sessionId: string, archived: boolean) => {
+      if (!projectId) return Promise.resolve('failed' as const);
+      return setArchived(projectId, sessionId, archived);
+    },
+    [projectId, setArchived],
+  );
+
+  const handleDeleteTask = useCallback(
+    async (sessionId: string) => {
+      if (!projectId) return 'failed' as const;
+      const result = await deleteSession(projectId, sessionId);
+      if (result === 'ok') {
+        if (selectedTaskId === sessionId) setSelectedTaskId(null);
+        await reloadCatalog();
+      }
+      return result;
+    },
+    [projectId, deleteSession, selectedTaskId, reloadCatalog],
+  );
 
   // 刷新后只恢复**导航身份**：项目 + 工作面（+ 蓝图作用域/会话 id）。
   // 项目/会话必须在已加载的真实数据里存在才认；不自动新建任务、不自动发送任何东西。
@@ -237,6 +260,8 @@ export function App() {
       onLoadMoreTasks={() => void loadMore()}
       onSelectTask={handleSelectTask}
       onNewTask={() => void onNewTask()}
+      onSetTaskArchived={handleSetTaskArchived}
+      onDeleteTask={handleDeleteTask}
     />
   );
 }

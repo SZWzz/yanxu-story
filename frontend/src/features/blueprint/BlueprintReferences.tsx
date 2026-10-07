@@ -29,6 +29,7 @@ export function BlueprintReferences({
   chapters,
   onOpenStory,
   onRemoveMissingReference,
+  hideEmpty = false,
 }: {
   projectId: string;
   content: BookBlueprintContent | ChapterBlueprintContent;
@@ -38,6 +39,7 @@ export function BlueprintReferences({
   onOpenStory?: (section: 'story' | 'graph') => void;
   /** 从作者本地工作副本移除一条已核实缺失的资料引用。 */
   onRemoveMissingReference?: (reference: BlueprintReference) => void;
+  hideEmpty?: boolean;
 }) {
   const references = content.references;
   const threadPlans = content.thread_plans;
@@ -104,6 +106,7 @@ export function BlueprintReferences({
 
   const chapterTitle = useMemo(() => new Map(chapters.map((row) => [row.id, row.title])), [chapters]);
   const empty = references.length === 0 && threadPlans.length === 0 && chapterNotes.length === 0;
+  if (hideEmpty && empty) return null;
 
   return (
     <section aria-label="蓝图引用" data-testid="blueprint-references" className="mt-3 grid gap-1">

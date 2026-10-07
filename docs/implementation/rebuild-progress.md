@@ -66,7 +66,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 - **本轮 p06 复测量出两条测试体系没盖住的活缺陷**：① 真 Provider 路径**一条 SSE delta 都不发**（24/24 回合 `deltas=0`）—— 适配器只交 `{"type":"text_delta","partial":…}` 而投影器读的是帧里的增量文字，两侧单测各自绿；新增接缝用例 `test_adapter_frames_project_into_product_deltas_that_rebuild_the_answer`（RED→GREEN），顺带把 §3.8 登记的「第一段不以 delta 前进宿主」结掉（长回答 3 帧 → 4 帧）。② `agent_tools.py:1152` 残留 `ToolFailed`（P10 已无此名）→ `NameError` 被 core 执行器折成一次「失败的」工具调用，**作者审批不再挂起而直接记成功**；改成网关该说的 `ToolDeferred(metadata={"kind":"approval"})`。这条是上一次全量绿灯之后被一次变异电池的快照还原带回旧行的 —— 教训写死：**快照还原之后必须重跑全量**。
 - 性能与打包两份报告：§3.9 用同机同依赖的 A/B（pre-P10 是 `git worktree` 出去的 `fb2e21e` 树 + 同一份脚本与同一个桩）逐条判预算 —— 帧间隔 P95 7.74 → 0.114 ms、3,120 字符整回合 P95 63.11 → 61.27 ms、POST 处理程序 8.60 → 6.19 ms 都更好，**但首事件 P95 32.63 → 48.62 ms 未达 ≤40 ms 这一格**，差值全在「POST 返回 → 客户端收到首帧」（23.0 → 32.1 ms）。我一度把它归因成事件循环被回合前言饿住并加了让次，同负载对照证明一秒都没买到（38.72 vs 38.33），已连用例一起回退；残余未定位，另开任务。（**这一格后来翻案**：那次只加了 2 次 `asyncio.sleep(0)`，是**剂量不够**而不是假设错 —— 安静三臂对照 0 轮 31.29 / 2 轮 31.27 / 6 轮 2.50 ms，见下面 23:13 那条与 perf §3.11。）打包：仓库第一次产出 wheel（0.47 MiB，`backend/*.py` 54/54 无遗漏）并装进只含 `requirements.txt` 的干净 venv，`pip show pydantic-ai-slim` → not found，core 回合在那个环境里跑通；同时量到 `import backend.main` 在 wheel 里必崩（`main.py:160` 读仓库根的 `config.yaml`/`VERSION`，不进包；`git show fb2e21e` 同一行原样 → 切换前就有的缺口）与 wheel 仍叫 `storyide-0.4.0`，两条各开任务。
 - 真实 Provider 可用性（§8 第 4 条）**没有执行**，按 `RTK.md:124`「canary 只在存在有效、临时且明确授权的凭据时执行」：vault 里确实配着 `opencode-go` / `deepseek-v4.1-flash`（只读查了配置，凭据不在库里也不在本次读取范围内），但那是作者长期用的凭据。这条的状态是**未授权/环境阻塞**，不用 mock 顶替，浏览器门禁里那条 canary 继续 skipped。本轮把「怎么执行」做成了一条命令：新增 `scripts/p10_provider_canary.py` —— 默认只体检、一个包都不发（实测输出「未授权：设置 STORYIDE_PROVIDER_CANARY=1 才会真的发请求。配置看起来齐全。」，`data/.storyide/` 的 WAL mtime+size 前后未变），授权后打的是交付物本身（`OpenAICompatStreamFn` + `Model` 窗口/输出上限），四种结果各自一个退出码（可达=0 / 配置或授权缺=2 / provider 终态失败=3 / **能通但一条 delta 都没有=4**），报告落 `docs/implementation/fixtures/p01-perf/p10-provider-canary.json` 且只记 `key_present`；机制由 `tests/test_p10_provider_canary.py` 6 条钉住。作者补这条只需 `STORYIDE_PROVIDER_CANARY=1 .venv/bin/python scripts/p10_provider_canary.py`（会花额度，所以我没跑）。
-- **量具口径的更正（要紧程度高于那 9 ms）**：给 p06 加了「按 durable 行 `created_at` 逐事件算送达」、`P06_STUB_DELAY`（让桩憋着不回话）、`P06_READER=raw`（绕开 `http.client` 缓冲）三件东西之后，「首事件延迟」被证明 ≈ **整回合耗时 + 一个 ~30 ms 的送达常数** —— provider 秒回时两个引擎都在回合结束那一刻一次冲刷，所以 §3.8 那条「P95 ≤ 40 ms」从写下那天起就没在测它名字里那件事。受控对跑（桩憋 300 ms）：worker 领取 3.5 vs 2.9 ms（没变）、首个 delta 368 vs 365 ms（一致）、`model_started→execution_plan` 4.1 vs 10.6 ms —— 差值主要是 core 的 `execution_plan` 改由 `runner.py:238-266` 在整段前言之后才发（事件位置换了，不是多出来的 CPU）。剩下那个 ~30 ms 送达常数七个候选假设全部排除完毕、仍未解释，在任务 #21 上。（**这句后来两半都不成立**：七格里五格真被排除、两格是同一个原因的两种读法，而那个常数就是「worker 不交出循环」—— 见 perf §3.11 的三臂对照。）**预算的口径重写留给作者**（ perf 文档 §3.10 给了建议措辞），我不在 P10 验收里顺手把尺子换成好过的。
+- **量具口径的更正（要紧程度高于那 9 ms）**：给 p06 加了「按 durable 行 `created_at` 逐事件算送达」、`P06_STUB_DELAY`（让桩憋着不回话）、`P06_READER=raw`（绕开 `http.client` 缓冲）三件东西之后，「首事件延迟」被证明 ≈ **整回合耗时 + 一个 ~30 ms 的送达常数** —— provider 秒回时两个引擎都在回合结束那一刻一次冲刷，所以 §3.8 那条「P95 ≤ 40 ms」从写下那天起就没在测它名字里那件事。受控对跑（桩憋 300 ms）：worker 领取 3.5 vs 2.9 ms（没变）、首个 delta 368 vs 365 ms（一致）、`model_started→execution_plan` 4.1 vs 10.6 ms —— 差值主要是 core 的 `execution_plan` 改由 [`CoreHarness._begin`](backend/agent_runtime/runner.py#CoreHarness._begin) 在整段前言之后才发（事件位置换了，不是多出来的 CPU）。剩下那个 ~30 ms 送达常数七个候选假设全部排除完毕、仍未解释，在任务 #21 上。（**这句后来两半都不成立**：七格里五格真被排除、两格是同一个原因的两种读法，而那个常数就是「worker 不交出循环」—— 见 perf §3.11 的三臂对照。）**预算的口径重写留给作者**（ perf 文档 §3.10 给了建议措辞），我不在 P10 验收里顺手把尺子换成好过的。
 
 - **那 40 ms 找到了原因并修掉（收口之后同一晚）**：不是宿主 SSE 写路径的性质，而是回合 worker **不交出事件循环** —— `_publish` 只放一个唤醒，被叫醒的 SSE 发送任务要等 worker 那段同步工作（领取 → 两条 `_append` → 引擎绑定 → 历史 → 记忆检索 → 注册表 → harness → 适配器起步）跑完才有轮次；在 uvicorn 的 `RequestResponseCycle.send` 上打点看得最清楚：`yield 406.57 → send 进入 455.48`，而 `send` 自己只用 0.05 ms。修法是显式协作点 `AgentService._hand_over()`：`run_started`/`model_started` 落库之后、进前言之前让出 6 轮（轮数是量出来的：安静窗口三臂 0 轮 31.29 / 2 轮 31.27 / 6 轮 **2.50 ms**，见 perf §3.11；当天忙窗口那一对 41.99 / 3.59 与它同向）。同负载（4.57 vs 4.69）实测：落库→客户端 P50 42.0 → **3.59 ms**，首事件 P50/P95 52.3/68.5 → **12.9/15.6 ms**（**这条预算首次在机器明显更忙时达标**，且没有改口径），整回合与帧间隔不受影响。新增次序用例（把让渡改成空操作它就红；轮数单测管不住，因为进程内碰不到 socket 那一跳 —— 不假装它守着）。安静窗口复测当时仍欠（复测时负载涨到 5.9，那种数字不当记录用）——**23:13 已补，见下面「第六次重跑」**。门禁变 **1032 passed / 1 xfailed**。
 
@@ -3418,3 +3418,101 @@ tests/test_story_knowledge.py tests/test_http_documents_router.py tests/test_sto
 最终提交那一次插入/删除引起的错位**（上面那个同名幽灵就来自单次编辑）。真要治它得让手写条目在首次导入时
 拿到稳定身份（像 GUI 生成的块那样把 `storyide:*` marker 写回文件，或先按 (kind, name) 兜底匹配），那是
 另一个决定，未做。
+
+## 2026-10-07：故事资料页 Figma 列表与卡头优化
+
+依据当前画板 `15:926` 的页头、资料列表与详情完整结构，优化整行选中高亮、
+52px 基础行、分组计数对齐、更多菜单键盘操作，以及卡头真实版本/依据摘要。
+遵照作者后续要求，搜索保持原有图标展开形式。新建按钮对齐 32px/8px 蓝色动作，
+两主题文字对比度通过 4.5:1；窄屏章节计数与操作分行，避免单字竖排。
+现有数据与编辑接线保留，未改后端或写实际项目数据。
+
+本轮 Escape、失败/分页摘要、长版本缩写、圆角、对比度与窄屏宽度均先 RED 再修复。
+构建（含 typecheck）exit0；直接相关五文件 56 passed，六套资料浏览器门 37 passed。
+全量前端单测 1474 passed / 4 failed，失败及独立复跑结果见
+`docs/implementation/story-materials-figma-codegen.md` 的第三轮记录，不声明全项目通过。
+既有大 chunk warning 保留；第一次浏览器启动早于构建摘要完成而被 staleness guard
+拒绝，后续均等待构建 exit0 再执行。
+
+日志/最终桌面与窄屏截图：`/tmp/story-material-figma-20261007/`（本机临时目录，不入库）。
+保留 `.figwright/snapshots/` 中三个设计基线；测试自动覆盖的旧截图已保存副本并恢复
+原字节。用户已有 ProjectSwitcher 与 DEVELOPMENT 修改保留，未暂存/提交/推送。
+
+同日浏览器批注收尾：按作者要求移除故事资料标题旁的类别/条数统计。新聚焦单测
+先 RED 后 1 passed，构建（含 typecheck）exit0；资料菜单与排版浏览器子集 2 passed。
+实际 719px 页面已刷新并确认，其他资料面的说明及列表分组/分页计数保留。
+
+## 2026-10-07：蓝图按当前 Figma 重排
+
+按照作者指定的 figma-codegen，完整读取 `19:2248` 全书、`20:2645` 章节与
+`19:2472` 状态条，按 sectionPlan 逐区落地。改为 280px 章节目录和宽内容卡，
+全书分立意/故事/执行，章节分本章目标/怎么写/备注，保留所有目标和提纲数据。
+采用/保存仍由原编辑器负责；版本、提案及章节创作流程默认收起，失败与诊断显式可见。
+窄屏用容器查询切到选择器和按需目录；恢复、分页、缺失引用及原有成果 owner 保留。
+真实提案摘要区分读取中、失败和分页，长版本保留可辨识前后片段与完整 title。
+
+搜索/分组/编辑态与提案失败摘要先 RED 后修复。相关 14 文件 109 passed，构建
+（含 typecheck）exit0。浏览器最终累计 19 项全部通过：恢复/工作流 18 项在总批通过，
+独立视觉用例修正刷新后重选项目后单独 1 passed。首次测试的隔离/旧入口失败与主动
+中止记录见 `docs/implementation/blueprint-figma-codegen.md`，不把中止当通过。
+已比对 1440px 全书与章节、390px 浅深色截图，实际 719px 页面已刷新。
+Figma 未提供窄屏稿，RWD 为项目推导；正文仍用项目 15px 档，色板保留现有值。
+没有改后端或写实际项目数据；未运行真实 provider canary，未暂存/提交/推送。
+基线保存 `.figwright/snapshots/`，证据 `/tmp/blueprint-figma-20261007/`。
+
+同日章节目录批注：增加每章三点菜单，提供打开正文与删除；删除先确认，将正文
+移入原文稿回收区，蓝图目录隐藏该章，恢复后原身份和蓝图重新可见。章节历史不删除。
+菜单与确认可用键盘操作；未保存蓝图、正文及本地恢复稿阻止删除。丢回执只能核对
+原 operation，本地按项目/章/路径保存待核对身份，不重复发送。
+
+最终相关前端 **208 passed**，后端与 bootstrap + vaultguard **173 passed**，
+浏览器 **20 passed**，typecheck/build 与 diff check 通过。冷启动循环导入、原生
+模态焦点及旧测试章名模糊定位均已修复并重跑；中途构建摘要拒绝不计为测试通过。
+细节与准确命令见 `docs/implementation/blueprint-figma-codegen.md` 的章节菜单记录。
+8765 已按原命令重启并刷新，实际章节仅只读查看菜单，没有执行删除。
+
+## 2026-10-07：图谱页面按当前 Figma 样式调整
+
+依据当前 Figma 图谱工作区 `16:1468` 调整页头搜索、范围与类型筛选、画布留白和节点胶囊，
+并将选中节点侧栏改为状态、中心度/出入向计数、关系列表和整行操作的层级。画布按可用宽度
+布图，边保持简洁不叠关系文字；搜索、范围切换、过滤、节点选择、焦点邻域、实体打开及受限节点
+读法均沿用现有数据和交互，没有改后端或写入项目资料。当前打开项目的图谱实际有 2 个节点、0 条
+关系，因此浏览器核对了节点与侧栏样式，边线视觉仍以 Figma 图稿为依据。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和
+`git diff --check` 均通过；生产构建保留既有大 chunk 提示。刷新 8765 后在 1149×1141 浏览器
+确认未选中与选中节点布局；按标签宽度避让了当前数据里原本重叠的长短节点，并收掉详情栏指标
+下方重复分隔线。仅做可逆视觉调整，未运行自动化测试。
+Figwright 工作区基线已保存为 `.figwright/snapshots/16-1468.json`；未改 Figma、未暂存或提交。
+
+## 2026-10-07：交付与设置页面按当前 Figma 样式调整
+
+依据交付工作区 `18:1934` 与设置工作区 `18:2136` 重排页面。交付改为紧凑页头、预检问题白卡和独立的生成记录区，按问题类型分组展示并保留逐章跳转；格式、预检、生成与下载仍走原流程。设置改为 Figma 的七组侧栏和单张内容卡，连接面板字段、主题、保存/清密钥/测试连接及各高级分组状态均保留，API Key 仍只写不回显；移除仅适用于超宽屏的三列旧布局。
+
+刷新本地 8765 页面，在 1149×1141 浏览器核对交付、设置连接和检索布局，并只读切换分组；没有保存设置、发起连接测试或重建索引。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 均通过；构建保留既有大 chunk 提示。此次是可逆的样式调整，未运行自动化测试。Figma 基线已保存为 `.figwright/snapshots/18-1934.json` 和 `.figwright/snapshots/18-2136.json`；未改 Figma、未暂存或提交。
+
+同日设置页批注：按作者要求删除页标题旁的项目库说明，保留设置标题与返回工作区操作。typecheck、build、`git diff --check` 通过；刷新 8765 后确认说明已消失且连接设置照常显示。未运行自动化测试。
+
+同日蓝图页批注：按作者要求删除页标题旁的“项目级规划，随项目切换”，保留蓝图标题与其余页面操作。typecheck、build、`git diff --check` 通过；刷新 8765 后确认说明已消失。未运行自动化测试。
+
+同日文稿工作面批注：将左侧“文稿”导航改为打开单屏文稿工作区；对话/蓝图中的“打开文稿”仍为并排停靠，返回任务时保留原工作面。窄屏抽屉选择后收起，设置页选择文稿时隐藏设置。新用例先以 `split` 对 `maximized` 失败，再修复通过；`ProjectShell.test.tsx` 35 passed，typecheck/build 与 `git diff --check` 通过。刷新 8765 并在原并排状态实际点击文稿，确认主工作区只显示文稿。
+
+同日后续批注：从单屏文稿切换到其他工作面时收起文稿栏，而不是恢复并排；文稿与脏草稿保留，之后从“文稿”入口可回到单屏。用例先以 `split` 对 `task-only` 失败后修复；`ProjectShell.test.tsx` 35 passed，typecheck/build/diff check 通过。浏览器实点“文稿”后再点“故事资料”，确认仅显示故事资料。
+
+同日左侧项目栏批注：文稿全屏时，左侧“文稿”保持唯一选中阴影，之前所在的故事资料/图谱/蓝图/交付不再同时高亮；分屏时仍按两个可见工作面显示各自选中态。先扩展“图谱 → 文稿”集成用例并确认旧实现失败于图谱仍为选中，再增加 `documentsOnlyPane` 并按实际可见的 `showDock` 设置文稿选中态。侧栏展开/折叠与 ProjectShell 共 56 tests passed，`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。刷新 8765 后以无障碍树确认文稿为唯一选中（Value 1，其余项目入口 Value 0），截图核对只有文稿图标有选中底色。构建仍提示既有的大 JS chunk；无其他环境阻塞。
+
+同日文稿页 Figma 收尾：依据当前文稿栏 `8:484` 调整为浅灰工作面、白色圆角编辑卡片；文件树保持在左侧并改为 32px 搜索/新建/刷新行、单独的导出行及 32px 选中行。停靠方向文字换成左右布局图标，已打开文稿标签保留并可横向滚动，CodeMirror 行号与当前行标记保留。编辑器/预览包在有高度约束的 flex 卡片内，保住滚动、选区和最大化往返。
+
+文稿面向用例先以旧的单行工具栏断言失败，再按 Figma 两行布局更新浏览器判据；浏览器 `document-tree.spec.ts` 与 `editor.spec.ts` 合计 **19 passed**。`DocumentDock.test.tsx`、`DocumentTree.test.tsx`、`MarkdownEditor.test.tsx` 共 **54 passed**；typecheck、build、`git diff --check` 通过。全量 Vitest 最近实测 **1493 passed / 7 failed**，失败位于 `numeric-guard`、`scale-guard`、`token-guard`、图谱与故事资料用例，文稿聚焦套件全过。构建保留既有的大 JS chunk 提示。
+
+8765 刷新后在 1254×1190 实际页面确认左侧树、章节选中态、打开标签、行号与正文正常；只读打开既有章节核对，没有保存或改动项目正文。Figma 只读，未提交代码。
+
+同日文稿页批注：移除单屏文稿模式下停靠方向图标旁的可见说明，禁用原因仍保留为按钮提示信息。ProjectShell 聚焦用例先 RED 后修复；ProjectShell 与 DocumentDock **42 passed**，typecheck/build/diff check 通过。刷新 8765 后确认页头说明消失、方向图标和打开中的文稿仍在。
+
+同日对话侧栏批注：对话分组可独立折叠/展开，行尾菜单提供归档与移出归档；已归档对话额外提供永久删除，并要求二次确认。删除 API 只接受已归档、无执行中回合且版本匹配的当前项目会话；事务删除会话历史与关联的候选摘要/决定，并清理前端选中会话、草稿和流状态。新行为测试先 RED 后实现。
+
+验证：后端 `tests/test_agent_session_metadata.py` **27 passed**；相关前端 5 个测试文件 **166 passed**；新增归档/恢复/确认删除浏览器流程 **1 passed**。`npm --prefix frontend run build`（含 typecheck）与 `git diff --check` 通过。全量前端测试 **1498 passed / 7 failed**；失败位于当前工作区已有的故事资料计数/筛选、图谱断言和设计刻度守卫（numeric 1、token 1、scale 1、graph 2、story panel 2），本次聚焦用例均通过。构建仍有既有的大 JS chunk 提示。浏览器门使用临时 vault；未清理或改写用户项目数据，未暂存/提交。
+
+完整浏览器门 **162 passed / 6 failed**：本次新增行尾菜单使 `agent-tasks.spec.ts` 的页面级“更多”定位器产生歧义；改为精确匹配后该规格 **1 passed**。剩余五项失败是蓝图来源长流程达到 360s 超时、文稿树恢复断言重复，以及资料类型筛选/管理流程（3 项）；均在其他页面既有改版区域。新增对话管理浏览器用例单独运行 **1 passed**。以上浏览器测试均在 throwaway vault 上执行。
+
+同日删除失败现场复核：8765 的旧 Uvicorn 进程早于删除路由启动，OpenAPI 仅包含会话 GET/PATCH，故 DELETE 命中旧服务而失败。确认当前没有活动对话后，使用仓库命令在相同 `./data` 配置下重启服务；OpenAPI 确认 DELETE 已加载，虚构 session 的只读安全探测返回 404。作者此前已在删除确认框选择永久删除，因此按显示版本重试“你好”会话，收到 204；随后 GET 为 404，归档列表其余两条记录仍在。没有改动其他对话。

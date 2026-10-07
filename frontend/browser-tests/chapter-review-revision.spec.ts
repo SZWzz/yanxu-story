@@ -103,7 +103,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await page.getByLabel('搜索对话').fill(title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
-  await sessionRow.getByRole('button').click();
+  await sessionRow.getByTestId('sidebar-task-select').click();
 
   const report = page.getByTestId('chapter-review-report');
   await expect(report).toContainText(GOAL_TEXT);
@@ -157,7 +157,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await page.getByLabel('搜索对话').fill(title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
-  await resumedSessionRow.getByRole('button').click();
+  await resumedSessionRow.getByTestId('sidebar-task-select').click();
   const resumedReport = page.getByTestId('chapter-review-report');
   await expect(resumedReport).toContainText('修稿候选已暂存');
   await resumedReport.getByRole('button', { name: '打开修稿候选' }).click();

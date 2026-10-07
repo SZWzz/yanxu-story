@@ -538,12 +538,12 @@ def test_a_comment_mention_cannot_pass_for_a_call_site(tmp_path):
 def test_a_real_call_still_counts_as_a_call_site(tmp_path):
     """上一格不是把这一档关掉：`output = _final_text(new_messages)` 是代码行，照样算。
 
-    `_final_text` 的定义在第 462 行、调用在第 371 行 —— 引一个靠近调用的行号仍然要落
+    `_final_text` 的定义在第 579 行、调用在第 508 行 —— 引一个靠近调用的行号仍然要落
     OK(调用处)，否则「收紧」就成了「把这一档删掉」。
     主语要**裸写**：头一版我把整句 `` `output = _final_text(...)` `` 塞进反引号，
     尺子取不到标识符，这一格静静落进「无从判断」（§48 早就记过这条用法，我自己又踩了一次）。
     """
-    row = _scan(tmp_path, "| `_final_text` 的调用侧写在 `backend/agent_runtime/runner.py:371` |\n")[0]
+    row = _scan(tmp_path, "| `_final_text` 的调用侧写在 `backend/agent_runtime/runner.py:508` |\n")[0]
     assert row[0] == "OK", row
     assert "(调用处)" in row[1], row
 

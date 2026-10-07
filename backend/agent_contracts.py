@@ -33,6 +33,12 @@ class AgentSessionUpdateRequest(AgentRequestModel):
     expected_updated_at: str | None = Field(default=None, max_length=64)
 
 
+class AgentSessionDeleteRequest(AgentRequestModel):
+    """Permanent deletion is limited to an archived session at its rendered version."""
+
+    expected_updated_at: str | None = Field(default=None, max_length=64)
+
+
 class AgentAuthorizationRequest(AgentRequestModel):
     authorization_mode: Literal["ask", "auto", "full"]
 

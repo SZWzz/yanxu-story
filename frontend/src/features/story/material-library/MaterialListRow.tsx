@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, MoreHoriz } from 'iconoir-react';
+import { useEffect, useRef, useState } from 'react';
+import { MoreHoriz } from 'iconoir-react';
 
 import { Button } from '../../../components/ui/Button';
 import { cn } from '../../../lib/utils';
@@ -73,14 +73,31 @@ export function MaterialListRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState<string | null>(null);
+  const rowRef = useRef<HTMLLIElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const menuLabel = `${entity.name}（${typeLabel}）的更多操作`;
   const TypeIcon = materialTypeIcon(typeIcon);
   const typeColorClass = materialTypeColorClass(typeColorToken);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const dismissOutside = (event: PointerEvent) => {
+      if (!rowRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => document.removeEventListener('pointerdown', dismissOutside);
+  }, [menuOpen]);
+
   return (
     <li
+      ref={rowRef}
       role="none"
-      className="flex items-start gap-1 py-0.5"
+      className={cn(
+        'flex min-h-13 flex-wrap items-center gap-x-2 rounded-control border-l-2 px-2',
+        selected ? 'border-accent bg-surface' : 'border-transparent hover:bg-hover-2',
+      )}
       data-testid="story-entity-row"
       data-story-result-card
       data-material-row
@@ -90,7 +107,7 @@ export function MaterialListRow({
     >
       {TypeIcon ? (
         <TypeIcon
-          className={`mt-1 size-3.5 shrink-0 ${typeColorClass ?? 'text-ink-3'}`}
+          className={`size-3.5 shrink-0 ${typeColorClass ?? 'text-ink-3'}`}
           aria-hidden
           data-material-icon={typeIcon ?? ''}
           data-material-color={typeColorToken ?? ''}
@@ -108,18 +125,14 @@ export function MaterialListRow({
         data-story-entity-button
         tabIndex={tabIndex}
         className={cn(
-          'min-w-0 flex-1 whitespace-normal break-words rounded-control border-l-2 px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-          // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
-          // 原来用 accent-tint 铺底 —— 那是"作者的话"和"类型徽标"的用法。边框常驻 2px，选中时不横向跳动。
-          selected
-            ? 'border-accent bg-surface font-medium text-ink'
-            : 'border-transparent hover:bg-hover-2',
+          'flex min-w-0 flex-1 flex-col gap-0.5 whitespace-normal break-words rounded-control py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+          selected ? 'font-medium text-ink' : 'text-ink-2',
         )}
         onFocus={onFocus}
         onClick={() => onOpen(entity.id)}
       >
         <span className="block truncate text-ui">{entity.name}</span>
-        <span className="mt-1 flex min-w-0 items-center gap-1 text-meta text-ink-3" data-testid="material-row-meta">
+        <span className="flex w-full min-w-0 items-center gap-1 text-meta text-ink-3" data-testid="material-row-meta">
           {highlighted ? (
             <span
               data-testid="material-row-highlight"
@@ -150,9 +163,9 @@ export function MaterialListRow({
           </span>
         ) : null}
       </button>
-      {selected ? <Check className="mt-1 size-3.5 shrink-0 text-accent" aria-hidden /> : null}
       <div className="relative shrink-0">
         <button
+          ref={triggerRef}
           type="button"
           aria-label={menuLabel}
           aria-haspopup="menu"
@@ -164,8 +177,27 @@ export function MaterialListRow({
         </button>
         {menuOpen ? (
           <div
+            ref={menuRef}
             role="menu"
             aria-label={menuLabel}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setMenuOpen(false);
+                triggerRef.current?.focus();
+              } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                event.preventDefault();
+                event.stopPropagation();
+                const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+                const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                  : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                items[next]?.focus();
+              } else if (event.key === 'Tab') {
+                setMenuOpen(false);
+              }
+            }}
             className="absolute top-7 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
           >
             <button
@@ -235,7 +267,7 @@ export function MaterialListRow({
         ) : null}
       </div>
       {tagDraft !== null ? (
-        <div className="w-full border-t border-line pt-1" data-testid="material-tag-editor">
+        <div className="w-full border-t border-line py-2" data-testid="material-tag-editor">
           <label className="block text-meta text-ink-3">
             {`${entity.name}的标签（顿号或逗号分隔）`}
             <input

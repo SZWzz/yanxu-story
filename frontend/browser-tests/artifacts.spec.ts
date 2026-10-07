@@ -44,7 +44,7 @@ test('opening a task asks the server what it produced, and renders nothing it do
   const asked = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith('/artifacts'));
   await openWorkspace(page);
   await page.getByLabel('搜索对话').fill(title);
-  await page.locator('#sidebar-task-list li').filter({ hasText: title }).getByRole('button').click();
+  await page.locator('#sidebar-task-list li').filter({ hasText: title }).getByTestId('sidebar-task-select').click();
 
   const sent = await asked;
   const url = new URL(sent.url());
@@ -69,7 +69,7 @@ test('reading and refusing to act on the Agent answer writes no file into the va
 
   await openWorkspace(page);
   await page.getByLabel('搜索对话').fill(stamp);
-  await page.locator('#sidebar-task-list li').filter({ hasText: stamp }).getByRole('button').click();
+  await page.locator('#sidebar-task-list li').filter({ hasText: stamp }).getByTestId('sidebar-task-select').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
   await page.getByLabel('创作要求').fill('把这一章的结尾改写得更冷');

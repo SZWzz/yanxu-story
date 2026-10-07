@@ -42,3 +42,65 @@
 验证：说明显示的新单测先以 1 failed 复现，修复后直接相关 5 文件 **24 passed**。桌面新浏览器用例测量标签/值的横向对齐、标题/简介间距，并进入编辑确认真实字段值、取消后返回阅读。`story-material-layout/story-face/narrow-faces/contrast-tiers` → **26 passed**；`material-details/material-acceptance` → **9 passed**，包括八类资料局部编辑/刷新、同名实体 ID、三轴、草稿保护、长文本展开及浅深色。两批均为临时 vault，构建（含 typecheck）exit0。故事资料/设计单元集 **392 passed / 2 failed**，仍是前述类型筛选和同期注释颜色守卫，无新增失败。
 
 已查看实际项目 1440px 第二栏，以及本轮生成的 760px 浅色和 1024px 深色测试截图；新截图见 `.scratch/figma-story-20261007/second-desktop.jpg` 与 `docs/implementation/author-materials-ac-screenshots/`。没有逐像素或全项目验收。测试服务的连接关闭阶段有 Windows `ConnectionResetError: [WinError 10054]` 日志，但两批测试 exit0；不把它改称测试失败或产品通过依据。未暂存/提交/推送。
+
+## 第三轮：资料列表、卡头与操作收尾（2026-10-07）
+
+作者再次要求参考 Figma 优化故事资料页，并在实施中明确“搜索保留目前藏起来的样子”。
+最终搜索组件与原实现相同，仍由图标展开、回车查询并关闭，没有常驻搜索框。
+
+重新完整读取 `15:926`，依 sectionPlan 读取 `15:1032`、`16:1059`、`16:1251`、
+`16:1192`；列表组头 28px、基础条目 52px、组间 16px、组内及文字栈 2px，选中行
+2px 左边框与 surface 底色覆盖文字及操作区。移除冗余选中勾号与子列表缩进，计数右对齐；
+类型图标、重点、别名、标签、扩展字段和复制/来源动作保留，附加信息自然增高。
+标签编辑器独占下一行；更多菜单支持初始聚焦、方向键、Home/End、Escape 返回触发按钮、
+Tab 关闭和外部点击关闭。
+
+卡头加入真实版本与关系/原文证据摘要。长版本仅展示前 12 字符，完整值保留在 title 与
+辅助技术名称中。读取中、未读取、失败和分页“已读”均显式报告；只复用现有读取结果。
+窄屏章节/故事线数量与管理动作上下排列，避免数量被压到 21px 宽度；桌面保持同行。
+
+新建按钮复用 Button 与 Iconoir Plus，32px 高、control 圆角和蓝色主动作。
+通用 Button 的 `rounded-full` 与语义圆角同时存在时，实测仍成胶囊，故此处使用
+`rounded-control!` 固定局部意图。Figma 蓝底白字实测只有 3.62:1，改用浅色
+accent-ink 底、深色 accent 底与 canvas 字色；两个主题均经浏览器测量通过 4.5:1。
+未改全局色板或通用 Button。
+
+component_map 在 `frontend/` 确认 React/TypeScript/Tailwind v4，无组件实例映射，
+因此扩展现有业务组件。token_map 从 `src/design/globals.css` 读取语义 token；
+忽略 size/control 与 radius/control、字号与字体族等语义错配。已有主题颜色与 Figma
+存在数值漂移，继续使用项目 token 与既有 15px 正文档。2px 列表间距是当前画板的明确
+例外，已写入 UI 规范，scale guard 限定两文件三个出现位置，其他半格仍失败。
+icon_map 没有本地 SVG 命中，复用项目已安装的 Iconoir 组件；没有新增图片资产。
+motion coverage complete，294 个节点无动画。窄屏沿用项目 md 断点适配，不声明来自手机画板。
+
+### 验证与限制
+
+- Escape、依据失败/分页摘要、长版本缩写均先复现失败；按钮圆角先测得胶囊、浅色
+  按钮对比度先以 3.62:1 失败；窄屏数量宽度先以 21px（要求大于容器的一半 97px）失败。
+- `npm --prefix frontend run build`：包含 typecheck，exit0；保留既有大 chunk 提示。
+- `npm --prefix frontend test -- --run src/design/scale-guard.test.ts src/design/typography.test.ts src/features/story/EntityDetailPanel.test.tsx src/features/story/material-library/MaterialListRow.test.tsx src/features/story/material-library/MaterialLibrary.test.tsx`：最终 **56 passed**。
+- 含 StoryPanel 的六文件测试：**141 passed / 1 failed**；失败为既有类型筛选用例，
+  缺资料类型目录且断言旧的取数路径，首次 RED 时已存在，本轮未改该用例或路由。
+- 收尾前全量 `npm --prefix frontend test`：**1474 passed / 4 failed**。除上述筛选用例，
+  还有 `utils.ts` 注释被 token guard 当成颜色类，以及 Composer 两项用例。Composer
+  独立重跑 **41 passed**，不据此抹掉全量失败；没有修复或跳过这些无关失败。
+- 资料六套浏览器测试最终 **37 passed**，均使用测试自建临时 vault：
+  `npm --prefix frontend run test:browser -- story-material-layout.spec.ts story-face.spec.ts narrow-faces.spec.ts material-details.spec.ts material-acceptance.spec.ts contrast-tiers.spec.ts`。
+  最后数量排版调整后重新执行同一命令，结果仍为 37 passed。
+
+桌面 1440px、390px 截图与 1024px 深色长文截图已查看。日志及本轮截图保存在
+`/tmp/story-material-figma-20261007/`（本机临时目录，不入库）；浏览器测试会改写旧的四张已跟踪验收截图，
+已先保存本轮副本，再恢复那些测试产物原字节，不混入本次代码差异。
+`.figwright/snapshots/16-1251.json`、`16-1059.json`、`16-1192.json` 保留设计基线。
+实际项目只做阅读检查，没有写作者资料或调用真实模型。未改后端、未暂存/提交/推送；
+不声明逐像素一致或全项目门禁通过。
+
+## 标题统计移除（2026-10-07）
+
+作者浏览器批注明确要求去掉“故事资料”旁的“1 类资料 · 1 条”。移除页头 tally，
+其他资料面的说明、列表分组数和分页保留。聚焦用例先因 tally 仍存在失败，修改后
+`npm --prefix frontend test -- --run src/features/story/StoryPanel.test.tsx -t '故事资料标题不显示'`
+→ 1 passed；构建（含 typecheck）exit0。
+`npm --prefix frontend run test:browser -- accessibility.spec.ts story-material-layout.spec.ts -g '窄屏下故事资料|搜索按需'`
+→ 2 passed，覆盖六面切换和桌面/390px 资料流程。同步更新旧可访问性测试的 tally 断言。
+已刷新实际 719px 浏览器页面，确认标题旁统计消失；日志在 `/tmp/story-tally-*.log`。

@@ -42,6 +42,7 @@ from .agent_tool_schemas import (
     ListSettingCandidatesArgs,
     ListSkillsArgs,
     ListThreadsArgs,
+    MaterialEntityArgs,
     ManageSkillArgs,
     NarrativeRunDetailArgs,
     PreviewStoryContextArgs,
@@ -464,6 +465,33 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             handler=handlers['_get_story_entity'],
         )
     )
+    definitions.extend(
+        (
+            ToolDefinition(
+                name="get_material_schema",
+                description=(
+                    "Read the stable IDs, labels, types, limits, and proposal eligibility of preset profile fields "
+                    "for one model-eligible material. Author-defined schemas and extensions are excluded."
+                ),
+                args_model=MaterialEntityArgs,
+                category="story.materials",
+                access="read",
+                handler=handlers["_get_material_schema"],
+            ),
+            ToolDefinition(
+                name="get_material_detail",
+                description=(
+                    "Read one model-eligible built-in material and its preset profile values by stable entity ID. "
+                    "Author-only materials and extension values are unavailable."
+                ),
+                args_model=MaterialEntityArgs,
+                category="story.materials",
+                access="read",
+                handler=handlers["_get_material_detail"],
+                max_result_chars=16_000,
+            ),
+        )
+    )
     definitions.append(
         ToolDefinition(
             name="list_story_relationships",
@@ -758,18 +786,16 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="stage_material_change",
             description=(
-                "Stage a bounded candidate change to one author material (name, summary or new field "
-                "suggestions) for author review. The material is not modified until the author adopts it."
+                "Stage a bounded candidate change to one model-eligible built-in material (name, summary, "
+                "preset profile fields, or new field suggestions). This only creates a pending candidate; "
+                "the material is not modified until the author previews and adopts selected fields."
             ),
             args_model=StageMaterialChangeArgs,
             category="story.propose",
             access="propose",
-            requires_approval=True,
             sequential=True,
-            risk_level="medium",
-            preview=handlers['_preview_reviewed_action'],
+            risk_level="low",
             handler=handlers['_stage_material_change'],
-            auto_commit_on_approval=True,
         ),
         ToolDefinition(
             name="stage_thread_change",

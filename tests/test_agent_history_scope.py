@@ -160,12 +160,13 @@ def test_missing_pov_keeps_dialogue_context_but_drops_tool_calls_and_results(tmp
 
     serialized = json.dumps(kept, ensure_ascii=False)
     assert "可以，按照你的设定来" in serialized
-    assert "我建议按方案一补充东蔷与煞气的设定。" in serialized
+    assert "我建议按方案一补充东蔷与煞气的设定。" not in serialized
+    assert "[历史回答因知识范围变化而省略]" in serialized
     assert "read-secret" not in serialized
     assert "get_current_context" not in serialized
     assert SECRET not in serialized
     assert all(item["role"] != "toolResult" for item in kept)
-    assert [item["kind"] for item in actions] == ["history_withheld"]
+    assert {item["kind"] for item in actions} == {"history_prose_withheld", "history_withheld"}
 
 
 def test_allowed_misbelief_in_history_is_projected_without_canonical_text(tmp_path):
@@ -218,12 +219,8 @@ def test_a_known_record_in_history_keeps_the_belief_projection(tmp_path):
     assert [item["kind"] for item in actions] == ["history_projected"], actions
 
 
-def test_an_earlier_turn_said_it_in_prose_is_reported_not_scrubbed(tmp_path):
-    """模型自己复述过的那段话，擦不干净也不假装擦：这一格只能报，不能改。
-
-    按关键词改写助手文本会造出「历史已净化」的假保证 —— 而那正是本档案一路反对的形状；
-    动历史消息还会让 provider 看到一段被悄悄改过的对话。
-    """
+def test_assistant_prose_from_an_unknown_policy_branch_is_neutralized(tmp_path):
+    """Legacy assistant prose has no trustworthy source policy and cannot enter POV history."""
     store, _notes, shen, _ahe, _chapter, _secret = _novel(tmp_path)
     history = [
         {"role": "user", "content": [{"type": "text", "text": "钥匙藏在哪？"}]},
@@ -238,9 +235,9 @@ def test_an_earlier_turn_said_it_in_prose_is_reported_not_scrubbed(tmp_path):
         story_position_id=None,
     )
 
-    assert json.dumps(kept, ensure_ascii=False).count(SECRET) == 1, "助手文本不该被这一层动"
-    assert [item["kind"] for item in actions] == ["history_prose_unbounded"], actions
-    assert actions[0]["note"], "报这一格要说清为什么只能报不能擦"
+    assert SECRET not in json.dumps(kept, ensure_ascii=False)
+    assert kept[1]["content"][0]["text"] == "[历史回答因知识范围变化而省略]"
+    assert [item["kind"] for item in actions] == ["history_prose_withheld"], actions
 
 
 def test_a_wider_read_lands_in_history_and_the_next_pov_turn_does_not_carry_it(tmp_path):

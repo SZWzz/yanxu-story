@@ -91,16 +91,30 @@ describe('元素之间的距离走 4pt 网格', () => {
    * `px-1.5` / `py-1.5` 这类是胶囊与徽标里的文字到边，不是两个元素之间的距离。
    * 因此这里量的是 `gap-*` / `space-*` / `m*-` 三个前缀。 */
   const OFF_GRID_GAP = /\b(gap(?:-[xy])?|space-[xy]|m[trblxy]?)-(0\.5|1\.5|2\.5|3\.5)\b/g;
+  // 当前资料画板的明确例外：16:1252 组内与 16:1258 文字栈均为 2px。
+  // 限定文件、类名和出现次数，其他半格仍报错；不放宽全局 4pt 规则。
+  const FIGMA_LIST_GAPS: Record<string, number> = {
+    'features/story/material-library/MaterialLibrary.tsx: gap-0.5': 2,
+    'features/story/material-library/MaterialListRow.tsx: gap-0.5': 1,
+    // 蓝图：20:2550 列表 2px；20:2529/2544 与字段 20:2608 均为 6px。
+    'features/blueprint/BlueprintWorkspace.tsx: gap-0.5': 1,
+    'features/blueprint/BlueprintWorkspace.tsx: gap-1.5': 2,
+    'features/blueprint/BlueprintContentView.tsx: gap-1.5': 1,
+  };
 
   it('不存在元素之间的半格间距', () => {
     const offenders: string[] = [];
+    const exceptions: Record<string, number> = {};
     for (const file of files) {
       const text = readFileSync(file, 'utf8');
       for (const hit of text.match(OFF_GRID_GAP) ?? []) {
-        offenders.push(`${relative(SRC, file).replace(/\\/g, '/')}: ${hit}`);
+        const key = `${relative(SRC, file).replace(/\\/g, '/')}: ${hit}`;
+        if (key in FIGMA_LIST_GAPS) exceptions[key] = (exceptions[key] ?? 0) + 1;
+        else offenders.push(key);
       }
     }
     expect([...new Set(offenders)].sort()).toEqual([]);
+    expect(exceptions).toEqual(FIGMA_LIST_GAPS);
   });
 });
 

@@ -261,7 +261,10 @@ async def preview_material_candidate(
         raise HTTPException(status_code=404, detail="unknown material candidate")
     try:
         return preview_candidate(
-            store, proposal_id, selected_paths.split(",") if selected_paths else None
+            store,
+            proposal_id,
+            selected_paths.split(",") if selected_paths else None,
+            notes_root=material_notes_root(project_id),
         )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc

@@ -2533,6 +2533,77 @@ class AgentStore:
             raise KeyError("agent session not found")
         return session
 
+    def delete_session(self, session_id: str, *, expected_updated_at: str) -> None:
+        """Permanently delete an archived session and its session-owned history.
+
+        The row version, archive state, live-turn guard, dependent task review rows,
+        and cascading child deletion share one immediate transaction. A concurrent
+        turn cannot slip between the guard and delete, and task summaries that cite
+        this session's turns/artifacts are removed before their source rows.
+        """
+        if not str(expected_updated_at or "").strip():
+            raise ValueError("expected_updated_at is required")
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                    (session_id, self.project_id),
+                ).fetchone()
+                if current is None:
+                    raise KeyError("agent session not found")
+                if str(current["updated_at"]) != str(expected_updated_at):
+                    raise AgentConflict("session metadata precondition failed")
+                if not bool(current["archived"]):
+                    raise AgentConflict("session must be archived before deletion")
+                if self.live_turn_count(session_id, connection):
+                    raise AgentConflict("session is still running a turn")
+
+                turn_ids = [
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT id FROM agent_v2_turns WHERE session_id = ? AND project_id = ?",
+                        (session_id, self.project_id),
+                    ).fetchall()
+                ]
+                artifact_ids = [
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT artifact_id FROM agent_v2_artifacts WHERE session_id = ? AND project_id = ?",
+                        (session_id, self.project_id),
+                    ).fetchall()
+                ]
+                if turn_ids or artifact_ids:
+                    turn_placeholders = ", ".join("?" for _ in turn_ids)
+                    artifact_placeholders = ", ".join("?" for _ in artifact_ids)
+                    source_clauses: list[str] = []
+                    source_params: list[str] = []
+                    if turn_ids:
+                        source_clauses.append(f"source_turn_id IN ({turn_placeholders})")
+                        source_params.extend(turn_ids)
+                    if artifact_ids:
+                        source_clauses.append(f"source_artifact_id IN ({artifact_placeholders})")
+                        source_params.extend(artifact_ids)
+                    source_filter = " OR ".join(source_clauses)
+                    for table in ("agent_v2_task_decisions", "agent_v2_task_summaries"):
+                        connection.execute(
+                            f"DELETE FROM {table} WHERE project_id = ? AND ({source_filter})",
+                            (self.project_id, *source_params),
+                        )
+
+                cursor = connection.execute(
+                    "DELETE FROM agent_v2_sessions"
+                    " WHERE id = ? AND project_id = ? AND archived = 1 AND updated_at = ?",
+                    (session_id, self.project_id, str(expected_updated_at)),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("session metadata precondition failed")
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
             row = connection.execute(
@@ -5002,6 +5073,8 @@ class AgentStore:
         event_type: str | None = None,
         payload: Mapping[str, Any] | None = None,
         usage: Mapping[str, Any] | None = None,
+        result_history: Sequence[Any] | None = None,
+        checkpoint: Mapping[str, Any] | None = None,
         incomplete_artifact: Mapping[str, Any] | None = None,
         assistant_text: str | None = None,
     ) -> dict[str, Any]:
@@ -5015,6 +5088,11 @@ class AgentStore:
             raise ValueError("invalid terminal Agent status")
         now = _now()
         attempt_usage_json = _attempt_usage_json(usage)
+        result_history_json = None
+        if result_history is not None:
+            result_history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
+            if len(result_history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
+                raise ValueError("agent attempt history exceeds the storage limit")
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             attempt = self._lease_matches(connection, attempt_id, worker_id=worker_id, lease_token=lease_token)
@@ -5022,10 +5100,11 @@ class AgentStore:
                 raise AgentConflict("agent attempt is no longer writable")
             cursor = connection.execute(
                 "UPDATE agent_v2_attempts SET status = ?, error_code = ?, error_message = ?, "
+                "result_history_json = COALESCE(?, result_history_json), "
                 "usage_json = COALESCE(?, usage_json), completed_at = ?, lease_token = NULL, "
                 "lease_expires_at = NULL, version = version + 1 "
                 "WHERE id = ? AND project_id = ? AND version = ?",
-                (status, error_code, error_message, attempt_usage_json, now, attempt_id, self.project_id, attempt["version"]),
+                (status, error_code, error_message, result_history_json, attempt_usage_json, now, attempt_id, self.project_id, attempt["version"]),
             )
             if cursor.rowcount != 1:
                 raise AgentConflict("agent attempt is no longer writable")
@@ -5061,6 +5140,16 @@ class AgentStore:
                     spec=incomplete_artifact,
                     created_at=now,
                     incomplete=True,
+                )
+            if checkpoint is not None:
+                self._save_checkpoint_connection(
+                    connection,
+                    checkpoint,
+                    session_id=str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                    attempt_id=attempt_id,
+                    run_id=run_id or str(attempt["run_id"]),
+                    created_at=now,
                 )
             event = self._append_event_connection(
                 connection,
@@ -5251,7 +5340,7 @@ class AgentStore:
                 (turn_id, self.project_id),
             ).fetchone()
             if existing is not None:
-                if str(existing["trigger"]) in {"retry", "approval_resume"}:
+                if str(existing["trigger"]) in {"retry", "retry_continue", "approval_resume"}:
                     return self._attempt_row(existing)  # type: ignore[return-value]
                 connection.execute(
                     "UPDATE agent_v2_attempts SET status = 'canceled', completed_at = ?, error_code = 'canceled', error_message = '已取消', version = version + 1 WHERE id = ? AND status = 'queued'",
@@ -5282,7 +5371,24 @@ class AgentStore:
             # retry a failed turn without inheriting stale ``ask`` behavior.
             if session is not None:
                 config["authorization_mode"] = normalize_authorization_mode(session["authorization_mode"])
-            base_history_value = _json(turn["message_history_json"], [])
+            if str(trigger) == "retry_continue" and previous_attempt is not None:
+                base_history_value = _json(previous_attempt["result_history_json"], [])
+                if not base_history_value:
+                    base_history_value = _json(turn["message_history_json"], [])
+                # A provider ERROR/ABORTED assistant frame is a failed request,
+                # not an instruction to replay. Keep the preceding user/tool
+                # transcript so the next provider call continues after the
+                # durable results without resubmitting the original request.
+                if base_history_value:
+                    tail = base_history_value[-1]
+                    if (
+                        isinstance(tail, Mapping)
+                        and str(tail.get("role") or "") == "assistant"
+                        and str(tail.get("stop_reason") or "").lower() in {"error", "aborted"}
+                    ):
+                        base_history_value = base_history_value[:-1]
+            else:
+                base_history_value = _json(turn["message_history_json"], [])
             # 作者从没回答过的那一笔（卡过期或被取消、且没落下决定），不许以「已回答」的形状
             # 进入重试那一跑 —— 占位是挂起时写给续跑当锚点的，作者不回答了它就是假记录。
             unanswered_rows = connection.execute(
@@ -5464,6 +5570,35 @@ class AgentStore:
                 (turn_id, self.project_id),
             ).fetchall()
         return [self._operation_row(row) for row in rows]
+
+    def find_applied_operation(
+        self,
+        *,
+        turn_id: str,
+        tool_name: str,
+        args_hash: str,
+    ) -> dict[str, Any] | None:
+        """Find an exact applied intent without relying on provider call IDs.
+
+        Matching requires the registered tool name and the complete argument
+        fingerprint; a name or entity label alone must never merge intents.
+        """
+
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_operations WHERE project_id = ? AND turn_id = ? "
+                "AND tool_name = ? AND args_hash = ? AND status IN ('applied', 'reconciled') "
+                "ORDER BY updated_at DESC, operation_id DESC",
+                (self.project_id, turn_id, tool_name, args_hash),
+            ).fetchall()
+        for row in rows:
+            operation = self._operation_row(row)
+            if operation.get("status") == "applied":
+                return operation
+            result = operation.get("result")
+            if isinstance(result, Mapping) and result.get("reconciled_as") == "applied":
+                return operation
+        return None
 
     def update_operation(
         self,
@@ -5768,10 +5903,12 @@ class AgentStore:
         spec["source_manifest"] = manifest
         return spec
 
-    def recover_incomplete_turns(self) -> list[dict[str, Any]]:
-        """Recover only work whose running lease expired; queued work is retryable."""
+    def recover_incomplete_turns(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Boundedly reclaim expired leases and record each transition atomically."""
 
+        batch_limit = max(1, min(200, int(limit)))
         now = _now()
+        recovered: list[dict[str, Any]] = []
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             expired_attempts = connection.execute(
@@ -5779,8 +5916,10 @@ class AgentStore:
                 SELECT * FROM agent_v2_attempts
                 WHERE project_id = ? AND status = 'running'
                   AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+                ORDER BY COALESCE(lease_expires_at, ''), id
+                LIMIT ?
                 """,
-                (self.project_id, now),
+                (self.project_id, now, batch_limit),
             ).fetchall()
             for attempt in expired_attempts:
                 turn = connection.execute(
@@ -5788,82 +5927,110 @@ class AgentStore:
                     "AND current_attempt_id = ? AND status = 'running'",
                     (attempt["turn_id"], self.project_id, attempt["id"]),
                 ).fetchone()
-                if turn is not None:
-                    visible_text = str(turn["assistant_text"] or "")
-                    if visible_text.strip():
-                        recovery_spec = self._recovery_candidate_spec(turn, failure_code="service_restarted")
-                        if recovery_spec is not None:
-                            self._stage_artifact_connection(
-                                connection,
-                                session_id=str(attempt["session_id"]),
-                                turn_id=str(attempt["turn_id"]),
-                                attempt_id=str(attempt["id"]),
-                                run_id=str(attempt["run_id"]),
-                                content=visible_text,
-                                spec=recovery_spec,
-                                created_at=now,
-                                incomplete=True,
-                            )
-                connection.execute(
-                    "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'service_restarted', error_message = '服务重启时运行结果未知，请重试。', completed_at = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND status = 'running'",
-                    (now, attempt["id"]),
+                if turn is None:
+                    continue
+                visible_text = str(turn["assistant_text"] or "")
+                if visible_text.strip():
+                    recovery_spec = self._recovery_candidate_spec(turn, failure_code="service_restarted")
+                    if recovery_spec is not None:
+                        self._stage_artifact_connection(
+                            connection,
+                            session_id=str(attempt["session_id"]),
+                            turn_id=str(attempt["turn_id"]),
+                            attempt_id=str(attempt["id"]),
+                            run_id=str(attempt["run_id"]),
+                            content=visible_text,
+                            spec=recovery_spec,
+                            created_at=now,
+                            incomplete=True,
+                        )
+                transitioned = connection.execute(
+                    "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'service_restarted', "
+                    "error_message = '服务重启时运行结果未知，请核对后继续。', completed_at = ?, lease_token = NULL, "
+                    "lease_expires_at = NULL, version = version + 1 WHERE id = ? AND project_id = ? "
+                    "AND status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?) "
+                    "AND version = ?",
+                    (now, attempt["id"], self.project_id, now, attempt["version"]),
                 )
+                if transitioned.rowcount != 1:
+                    continue
                 connection.execute(
-                    "UPDATE agent_v2_operations SET status = 'outcome_unknown', error_json = ?, updated_at = ? WHERE attempt_id = ? AND status IN ('planned', 'running')",
+                    "UPDATE agent_v2_operations SET status = 'outcome_unknown', error_json = ?, updated_at = ? "
+                    "WHERE attempt_id = ? AND status IN ('planned', 'running')",
                     (
                         json.dumps({"code": "service_restarted", "message": "副作用结果未知，请先核对工作区。"}, ensure_ascii=False, separators=(",", ":")),
                         now,
                         attempt["id"],
                     ),
                 )
-            connection.execute(
-                """
-                UPDATE agent_v2_turns
-                SET status = 'outcome_unknown',
-                    assistant_text = CASE WHEN EXISTS (
-                        SELECT 1 FROM agent_v2_artifacts artifact
-                        WHERE artifact.project_id = agent_v2_turns.project_id
-                          AND artifact.turn_id = agent_v2_turns.id
-                          AND artifact.attempt_id = agent_v2_turns.current_attempt_id
-                          AND artifact.incomplete = 1
-                    ) THEN '' ELSE assistant_text END,
-                    error_code = 'service_restarted',
-                    error_message = '服务重启时运行结果未知，请重试。',
-                    pending_json = '',
-                    version = version + 1,
-                    updated_at = ?
-                WHERE project_id = ? AND status = 'running'
-                  AND (current_attempt_id IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM agent_v2_attempts a
-                    WHERE a.id = agent_v2_turns.current_attempt_id AND a.status = 'running'
-                  ))
-                """,
-                (now, self.project_id),
-            )
-            # Legacy v2 rows created before attempts existed have no durable
-            # owner. They are not safe to replay, so preserve the explicit
-            # unknown state for those rows only.
-            connection.execute(
-                """
-                UPDATE agent_v2_turns
-                SET status = 'outcome_unknown', error_code = 'service_restarted',
-                    error_message = '服务重启时运行结果未知，请重试。', pending_json = '',
-                    version = version + 1, updated_at = ?
-                WHERE project_id = ? AND status = 'running' AND current_attempt_id IS NULL
-                """,
-                (now, self.project_id),
-            )
-            rows = connection.execute(
-                """
-                SELECT * FROM agent_v2_turns
-                WHERE project_id = ? AND status = 'outcome_unknown'
-                  AND error_code = 'service_restarted'
-                  AND updated_at = ?
-                ORDER BY created_at, id
-                """,
-                (self.project_id, now),
-            ).fetchall()
-        return [self._turn_row(row) for row in rows if row is not None]
+                connection.execute(
+                    "UPDATE agent_v2_turns SET status = 'outcome_unknown', "
+                    "assistant_text = CASE WHEN EXISTS (SELECT 1 FROM agent_v2_artifacts artifact "
+                    "WHERE artifact.project_id = agent_v2_turns.project_id AND artifact.turn_id = agent_v2_turns.id "
+                    "AND artifact.attempt_id = agent_v2_turns.current_attempt_id AND artifact.incomplete = 1) "
+                    "THEN '' ELSE assistant_text END, error_code = 'service_restarted', "
+                    "error_message = '服务重启时运行结果未知，请核对后继续。', pending_json = '', "
+                    "version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? "
+                    "AND current_attempt_id = ? AND status = 'running'",
+                    (now, attempt["turn_id"], self.project_id, attempt["id"]),
+                )
+                event = self._append_event_connection(
+                    connection,
+                    str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                    run_id=str(attempt["run_id"]),
+                    attempt_id=str(attempt["id"]),
+                    event_type="run_unknown",
+                    status="outcome_unknown",
+                    payload={"code": "service_restarted", "retryable": True},
+                    created_at=now,
+                )
+                updated_turn = connection.execute(
+                    "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                    (attempt["turn_id"], self.project_id),
+                ).fetchone()
+                projected = self._turn_row(updated_turn) or {}
+                projected["_recovery_event"] = self._event_row(event)
+                recovered.append(projected)
+
+            remaining = max(0, batch_limit - len(recovered))
+            if remaining:
+                # Legacy rows with no attempt have no lease owner. Bound this
+                # compatibility path with the same batch size.
+                legacy_rows = connection.execute(
+                    "SELECT * FROM agent_v2_turns WHERE project_id = ? AND status = 'running' "
+                    "AND current_attempt_id IS NULL ORDER BY created_at, id LIMIT ?",
+                    (self.project_id, remaining),
+                ).fetchall()
+                for turn in legacy_rows:
+                    transitioned = connection.execute(
+                        "UPDATE agent_v2_turns SET status = 'outcome_unknown', error_code = 'service_restarted', "
+                        "error_message = '服务重启时运行结果未知，请核对后继续。', pending_json = '', "
+                        "version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? "
+                        "AND status = 'running' AND current_attempt_id IS NULL",
+                        (now, turn["id"], self.project_id),
+                    )
+                    if transitioned.rowcount != 1:
+                        continue
+                    event = self._append_event_connection(
+                        connection,
+                        str(turn["session_id"]),
+                        turn_id=str(turn["id"]),
+                        run_id=f"agent_run_recovery_{uuid.uuid4().hex}",
+                        attempt_id=f"agent_attempt_recovery_{uuid.uuid4().hex}",
+                        event_type="run_unknown",
+                        status="outcome_unknown",
+                        payload={"code": "service_restarted", "retryable": True},
+                        created_at=now,
+                    )
+                    updated_turn = connection.execute(
+                        "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                        (turn["id"], self.project_id),
+                    ).fetchone()
+                    projected = self._turn_row(updated_turn) or {}
+                    projected["_recovery_event"] = self._event_row(event)
+                    recovered.append(projected)
+        return recovered
 
     def list_queued_attempts(self, *, session_id: str | None = None) -> list[dict[str, Any]]:
         clauses = ["project_id = ?", "status = 'queued'"]

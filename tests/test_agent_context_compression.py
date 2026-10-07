@@ -14,6 +14,7 @@ from backend.ai import update_model_settings  # noqa: E402
 from backend.agent_core.cancellation import CancellationToken  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
 from backend.agent_tools import AgentToolContext  # noqa: E402
+from backend.agent_tool_provenance import PROVENANCE_KEY, classify_tool_sources  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from core_script import core_script  # noqa: E402
 
@@ -225,6 +226,109 @@ def test_confirmed_checkpoint_replaces_only_its_unchanged_scoped_prefix(tmp_path
     assert changed_scope == current
     assert ignored_scope == {}
     assert no_restored_scope_prefix == []
+
+
+def test_compression_snapshot_rechecks_legacy_prose_before_summarizing_a_pov_branch(tmp_path):
+    story = StoryStateStore(tmp_path / "alpha", project_id="alpha")
+    viewer = story.create_entity(kind="character", name="示例人物")["id"]
+    chapter = story.create_chapter(
+        note_path="chapter.md", title="第一章", status="drafting", pov_entity_id=viewer
+    )
+    service = AgentService(lambda _project_id: story, lambda _project_id: tmp_path)
+    session = service.create_session("alpha")
+    secret = "COMPRESSION_MUST_NOT_REPHRASE_PRIVATE_HISTORY"
+    service._store("alpha").update_session_history(session["id"], [
+        {"role": "user", "content": "继续这一章"},
+        {"role": "assistant", "content": secret},
+        {
+            "role": "toolResult",
+            "tool_call_id": "old-call",
+            "tool_name": "get_story_rules",
+            "content": [{"type": "text", "text": secret}],
+        },
+    ])
+
+    snapshot = service._context_compression_snapshot(
+        "alpha", session["id"], {"scope": "pov", "chapter_id": chapter["id"]}
+    )
+
+    assert secret not in snapshot["transcript"]
+    assert secret not in str(snapshot["scoped_history"])
+
+
+def test_source_revision_change_invalidates_a_compression_preview(tmp_path):
+    story = StoryStateStore(tmp_path / "alpha", project_id="alpha")
+    viewer = story.create_entity(kind="character", name="示例人物")["id"]
+    chapter = story.create_chapter(
+        note_path="chapter.md", title="第一章", status="drafting", pov_entity_id=viewer
+    )
+    note = tmp_path / "chapter.md"
+    note.write_text("# 第一章\n旧章节正文", encoding="utf-8")
+    service = AgentService(
+        lambda _project_id: story,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    session = service.create_session("alpha")
+    secret = "SOURCE_DEPENDENT_COMPRESSION_SECRET"
+    context = AgentToolContext(
+        project_id="alpha", session_id=session["id"], turn_id="turn-1", run_id="run-1",
+        attempt_id="attempt-1", store=story, notes_root=tmp_path, workspace_root=tmp_path,
+        context_snapshot={"scope": "pov", "chapter_id": chapter["id"]},
+    )
+    provenance = classify_tool_sources(
+        context,
+        tool_name="read_file",
+        tool_call_id="read-chapter",
+        arguments={"path": "chapter.md"},
+        result={"path": "chapter.md", "content": secret},
+    )
+    history = [
+        {"role": "user", "content": "读一下这一章"},
+        {
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": "read-chapter", "name": "read_file", "arguments": {"path": "chapter.md"}}],
+            "stop_reason": "toolUse",
+            "storyide_policy_fingerprint": provenance["policy_fingerprint"],
+        },
+        {
+            "role": "toolResult",
+            "tool_call_id": "read-chapter",
+            "tool_name": "read_file",
+            "content": [{"type": "text", "text": secret}],
+            PROVENANCE_KEY: provenance,
+        },
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": f"这一章有线索：{secret}"}],
+            "storyide_policy_fingerprint": provenance["policy_fingerprint"],
+            "storyide_source_dependency_call_ids": ["read-chapter"],
+        },
+    ]
+    service._store("alpha").update_session_history(session["id"], history)
+    turn_context = {"scope": "pov", "chapter_id": chapter["id"]}
+    before = service._context_compression_snapshot("alpha", session["id"], turn_context)
+    service._store("alpha").create_context_compression_operation(
+        session["id"], operation_id="source-dependent-preview", request_hash="preview",
+        source_history_fingerprint=before["source_history_fingerprint"],
+        covered_history_fingerprint=before["covered_history_fingerprint"],
+        scope_fingerprint=before["scope_fingerprint"],
+        covered_message_count=len(before["scoped_history"]), expected_checkpoint_version=0,
+    )
+    service._store("alpha").complete_context_compression(
+        "source-dependent-preview", summary="旧章节摘要",
+    )
+
+    note.write_text("# 第一章\n作者改过的新正文", encoding="utf-8")
+    after = service._context_compression_snapshot("alpha", session["id"], turn_context)
+
+    assert secret not in after["transcript"]
+    assert after["covered_history_fingerprint"] != before["covered_history_fingerprint"]
+    with pytest.raises(AgentConflict, match="source or visible scope changed"):
+        service.confirm_context_compression(
+            "alpha", session["id"], "source-dependent-preview",
+            expected_checkpoint_version=0, context=turn_context,
+        )
 
 
 def test_compressed_summary_enters_the_harness_as_low_trust_context(tmp_path):

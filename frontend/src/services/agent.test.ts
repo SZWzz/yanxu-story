@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   cancelTurn,
   createSession,
+  deleteSession,
   fetchSessionPage,
   fetchTimeline,
   resolveInteraction,
@@ -67,7 +68,7 @@ beforeEach(() => {
       body: init.body ? JSON.parse(String(init.body)) : undefined,
     });
     const next = queue.shift() ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(next.body), {
+    return new Response(next.status === 204 ? null : JSON.stringify(next.body), {
       status: next.status,
       headers: { 'content-type': 'application/json' },
     });
@@ -300,6 +301,21 @@ describe('session mutations', () => {
       kind: 'conflict',
       message: 'x',
     });
+  });
+
+  it('permanently deletes only through the version-checked project-scoped route', async () => {
+    respond(204, null);
+    expect(await deleteSession('alpha', 's1', 'v3')).toEqual({ kind: 'ok' });
+    expect(calls[0]).toEqual({
+      method: 'DELETE',
+      url: '/api/agent/sessions/s1?project_id=alpha',
+      body: { expected_updated_at: 'v3' },
+    });
+
+    respond(409, { detail: { code: 'session_not_archived', message: 'archive first' } });
+    expect(await deleteSession('alpha', 's1', 'v3')).toEqual({ kind: 'not-archived' });
+    respond(404, { detail: { code: 'not_found' } });
+    expect(await deleteSession('alpha', 's1', 'v3')).toEqual({ kind: 'not-found' });
   });
 
   it('sends the request id that makes a resend idempotent', async () => {

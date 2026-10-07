@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
@@ -36,16 +37,19 @@ from ..agent_core.types import (
 )
 from ..agent_harness import ExecutionPlan, HarnessEvent, build_execution_plan
 from ..agent_store import AgentConflict
+from ..agent_tool_provenance import policy_fingerprint, policy_for_context
 from ..agent_tools import (
     AgentPlanPhaseViolation,
     AgentToolContext,
     AgentToolRegistry,
     ToolLoopGuard,
 )
-from .checkpoint import load_checkpoint, plan_resume, resume_suspended_turn, tools_fingerprint
+from .checkpoint import fingerprint_value, load_checkpoint, plan_resume, resume_suspended_turn, tools_fingerprint
 from .event_projection import EventProjector
 from .extensions import core_tools_for
 from .tools import STOP_RUN_KEY, SUSPEND_KEY, argument_validator_for, stop_for_suspension, stop_run_payload
+from .provider import build_wire_payload
+from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = ["CoreHarness", "CoreRunOutcome"]
 
@@ -142,7 +146,7 @@ class CoreHarness:
         new_messages = await run_agent_loop(
             [UserMessage(content=prompt)] if prompt else [],
             state,
-            self._config(tools, reasoning_effort),
+            self._config(tools, reasoning_effort, on_event=on_event),
             cancellation_token,
             self._emit(face, on_event),
         )
@@ -168,9 +172,23 @@ class CoreHarness:
         if checkpoint is None:
             raise AgentConflict("这一回合没有 checkpoint，谈不上恢复")
         fingerprint = tools_fingerprint(self.registry, context)
-        plan = plan_resume(journal, checkpoint, turn_id=turn_id, tools_fingerprint=fingerprint)
         context, execution_plan, loop_guard, initial_mutations = await self._begin(
             context, planning_prompt, on_event
+        )
+        stable_snapshot = dict(context.context_snapshot)
+        stable_snapshot.pop("resume_recovery_mode", None)
+        stable_context = replace(context, context_snapshot=stable_snapshot)
+        current_instructions_fingerprint = fingerprint_value(self._instructions(stable_context, None))
+        current_policy_fingerprint = policy_fingerprint(policy_for_context(stable_context))
+        current_config_fingerprint = str(stable_snapshot.get("resume_config_fingerprint") or "")
+        plan = plan_resume(
+            journal,
+            checkpoint,
+            turn_id=turn_id,
+            tools_fingerprint=fingerprint,
+            config_fingerprint=current_config_fingerprint,
+            instructions_fingerprint=current_instructions_fingerprint,
+            policy_fingerprint=current_policy_fingerprint,
         )
         # 与 `run` 同一个锚点：续跑的耗时也要从工具投影之前算起。
         projector = self.projector_factory()
@@ -189,12 +207,10 @@ class CoreHarness:
             context=context,
             turn_id=turn_id,
             expected_tools_fingerprint=fingerprint,
+            expected_config_fingerprint=current_config_fingerprint,
+            expected_instructions_fingerprint=current_instructions_fingerprint,
+            expected_policy_fingerprint=current_policy_fingerprint,
         )
-        if not resumed.complete:
-            raise AgentConflict(
-                f"暂停的批次没配平（新执行 {len(resumed.executed)} 笔、重放 {len(resumed.replayed)} 笔）："
-                "配平之前不发模型请求"
-            )
         executed_results = [
             ToolResultMessage(
                 tool_call_id=call.id,
@@ -202,6 +218,7 @@ class CoreHarness:
                 content=list(result.get("content") or []),
                 details=result.get("details"),
                 is_error=bool(result.get("is_error")),
+                source_provenance=result.get("storyide_source_provenance"),
             )
             for call, result in zip(resumed.executed, resumed.results)
         ]
@@ -217,19 +234,87 @@ class CoreHarness:
                     is_error=bool(result.get("is_error")),
                 )
             )
-        # 挂起时留下的占位结果（`details[storyide_suspend]`）在续跑之后必须让位给真结果：
-        # 同一个 tool_call_id 并排两份，就是让模型在同一笔调用上同时看见「还在等审批」
-        # 与「已经写完」。旧引擎只发一份 —— 差分量具实测到 core 发了两份。
-        settled = {call.id for call in resumed.executed} | {message.tool_call_id for message in resumed.replayed}
+        for message in resumed.replayed:
+            # These results are created from a newly recorded author decision
+            # or a terminal journal failure. The original suspended event had
+            # no terminal tool_finished event, so publish its final outcome now.
+            # Ordinary read results and already-landed operations already have
+            # their original event in the timeline and must not be duplicated.
+            details = message.details if isinstance(message.details, Mapping) else {}
+            if str(details.get("kind") or "") not in {
+                "approval_denied",
+                "approval_stale",
+                "tool_execution_failed",
+                "question_answer",
+            }:
+                continue
+            text = "\n".join(
+                str(getattr(block, "text", ""))
+                for block in message.content
+                if getattr(block, "text", None) is not None
+            )
+            await emit(
+                ToolExecutionEnd(
+                    tool_call_id=message.tool_call_id,
+                    tool_name=message.tool_name,
+                    result={"content": [{"type": "text", "text": text}], "details": dict(details)},
+                    is_error=bool(message.is_error),
+                )
+            )
+        deferred_by_call_id: dict[str, ToolResultMessage] = {}
+        for call, result in resumed.deferred_results:
+            deferred_by_call_id[call.id] = ToolResultMessage(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                content=list(result.get("content") or []),
+                details=result.get("details"),
+                is_error=bool(result.get("is_error")),
+                source_provenance=result.get("storyide_source_provenance"),
+            )
+            await emit(
+                ToolExecutionEnd(
+                    tool_call_id=call.id,
+                    tool_name=call.name,
+                    result=result,
+                    is_error=bool(result.get("is_error")),
+                )
+            )
+        result_by_call_id = {message.tool_call_id: message for message in resumed.replayed}
+        result_by_call_id.update({message.tool_call_id: message for message in executed_results})
+        result_by_call_id.update(deferred_by_call_id)
+        if any(call.id not in result_by_call_id for call in plan.calls) and not resumed.complete:
+            if resumed.deferred_results:
+                raise AgentConflict("再次挂起的批次没有为每个工具调用保留恢复结果")
+            raise AgentConflict(
+                f"暂停的批次没配平（新执行 {len(resumed.executed)} 笔、重放 {len(resumed.replayed)} 笔）："
+                + ("；".join(resumed.blocked_reasons) or "配平之前不发模型请求")
+            )
+        if resumed.deferred_results:
+            # A gateway can require a fresh author decision after a resume (for
+            # example when its approval preview became stale). Persist the new
+            # suspension through the normal host path, with one result per call,
+            # and do not dispatch another model request.
+            face.history = list(plan.transcript)
+            return await self._finish(
+                face,
+                [result_by_call_id[call.id] for call in plan.calls],
+                on_event,
+            )
+        if not resumed.complete:
+            raise AgentConflict(
+                f"暂停的批次没配平（新执行 {len(resumed.executed)} 笔、重放 {len(resumed.replayed)} 笔）："
+                + ("；".join(resumed.blocked_reasons) or "配平之前不发模型请求")
+            )
+        if any(call.id not in result_by_call_id for call in plan.calls):
+            raise AgentConflict("恢复消息没有为暂停批次中的每个工具调用提供终结结果")
         face.history = [
-            *_without_settled_deferrals(plan.transcript, settled),
-            *resumed.replayed,
-            *executed_results,
+            *plan.transcript,
+            *(result_by_call_id[call.id] for call in plan.calls),
         ]
         state = AgentContext(messages=list(face.history), tools=tools)
         new_messages = await run_agent_loop_continue(
             state,
-            self._config(tools, reasoning_effort),
+            self._config(tools, reasoning_effort, on_event=on_event),
             cancellation_token,
             self._emit(face, on_event),
         )
@@ -282,9 +367,15 @@ class CoreHarness:
     def _tools(self, context: AgentToolContext) -> list[Any]:
         return core_tools_for(self.registry, context, enabled=self.enabled_extensions)
 
-    def _config(self, tools: list[Any], reasoning_effort: str) -> AgentLoopConfig:
+    def _config(
+        self,
+        tools: list[Any],
+        reasoning_effort: str,
+        *,
+        on_event: EventSink,
+    ) -> AgentLoopConfig:
         return AgentLoopConfig(
-            stream_fn=self.stream_fn,
+            stream_fn=self._budgeted_stream_fn(on_event),
             tools=tools,
             argument_validator=argument_validator_for(self.registry),
             should_stop_after_turn=stop_for_suspension,
@@ -292,6 +383,38 @@ class CoreHarness:
             model=self.model,
             reasoning=None if reasoning_effort in ("", "none") else str(reasoning_effort),
         )
+
+    def _budgeted_stream_fn(self, on_event: EventSink) -> Callable[..., Any]:
+        """Gate every core dispatch, including injected deterministic streams."""
+
+        async def dispatch(model: Any, context: Any, options: Any = None) -> Any:
+            resolved_options = dict(options or {})
+            messages = list(getattr(context, "messages", []) or [])
+            try:
+                payload_builder = getattr(self.stream_fn, "build_payload", None)
+                payload = (
+                    payload_builder(model, messages, resolved_options)
+                    if callable(payload_builder)
+                    else build_wire_payload(model, messages, resolved_options)
+                )
+                report = inspect_request_budget(
+                    payload,
+                    context_window=getattr(model, "context_window", None),
+                )
+            except RequestBudgetExceeded as exc:
+                report = exc.report
+            # This DTO is deliberately limited to counts, the configured
+            # window, and a one-way payload fingerprint.
+            accepted = report.get("fit") is not False
+            await on_event(
+                HarnessEvent("request_budget", "accepted" if accepted else "rejected", report)
+            )
+            if not accepted:
+                return BudgetRejectedStream(model, report)
+            result = self.stream_fn(model, context, resolved_options)
+            return await result if inspect.isawaitable(result) else result
+
+        return dispatch
 
     def _leading(self, context: AgentToolContext, tools: list[Any], plan: ExecutionPlan) -> list[Any]:
         # `run_agent_loop` 会丢掉 `AgentContext.system_prompt`（它只接 transcript），所以指令必须
@@ -351,6 +474,20 @@ class CoreHarness:
                 messages=tuple(transcript),
                 usage=face.projector.usage_payload(),
                 detail={"code": code, "message": str(detail).strip()},
+            )
+        final_assistant = next(
+            (message for message in reversed(list(new_messages)) if isinstance(message, AssistantMessage)),
+            None,
+        )
+        if final_assistant is not None and final_assistant.stop_reason is StopReason.LENGTH:
+            return CoreRunOutcome(
+                status="failed",
+                messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
+                detail={
+                    "code": "output_incomplete",
+                    "message": "模型输出达到长度上限；残稿已保留供查看，不能作为完整成果应用。",
+                },
             )
         stopped = stop_run_payload(new_messages)
         if stopped is not None:
@@ -414,26 +551,6 @@ class CoreHarness:
             "You are StoryIDE's author-controlled writing assistant. "
             "Never claim a story change was applied unless a tool returned success."
         )
-
-
-def _without_settled_deferrals(transcript: Sequence[Any], settled: set[str]) -> list[Any]:
-    """丢掉「这一轮已经给出真结果」的那些挂起占位结果，其余原样保留。
-
-    占位在挂起时是必需的（assistant 的 tool_call 没有对应结果，端点会拒），但作者批准之后
-    同一 id 又多一份真结果 —— 两份并排等于让模型在同一笔调用上看见两个互相矛盾的结局。
-    没被这次续跑结算的调用（例如作者拒了、或批次里还有下一张卡）占位必须留着，
-    否则那笔调用反而变成了悬空。
-    """
-    if not settled:
-        return list(transcript)
-    kept: list[Any] = []
-    for message in transcript:
-        details = getattr(message, "details", None)
-        deferred = isinstance(details, Mapping) and SUSPEND_KEY in details
-        if deferred and getattr(message, "tool_call_id", None) in settled:
-            continue
-        kept.append(message)
-    return kept
 
 
 def _as_core_messages(history: Sequence[Any]) -> list[Any]:

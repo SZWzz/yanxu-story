@@ -207,7 +207,7 @@ export function MaterialLibrary({
         {groups.map((group) => {
           const collapsed = collapsedGroups.includes(group.id);
           return (
-            <li key={group.id} role="none">
+            <li key={group.id} role="none" className="flex flex-col gap-0.5">
               <button
                 type="button"
                 role="treeitem"
@@ -218,15 +218,15 @@ export function MaterialLibrary({
                 data-tree-kind={group.id}
                 data-material-group-header={group.id}
                 tabIndex={tabIndexFor(`kind:${group.id}`)}
-                className="w-full rounded-chip px-1 py-1 text-left font-medium text-ink-2 hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="flex h-7 w-full items-center gap-2 rounded-chip text-left font-medium text-ink-2 hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 onFocus={() => onTreeFocus(`kind:${group.id}`)}
                 onClick={() => onToggleGroup(group.id)}
               >
                 {group.label}
-                <span className="ml-2 font-mono text-meta text-ink-3">{group.rows.length}</span>
+                <span className="ml-auto font-mono text-meta text-ink-3">{group.rows.length}</span>
               </button>
               {!collapsed ? (
-                <ul role="group" className="space-y-1 pl-3">
+                <ul role="group" className="flex flex-col gap-0.5">
                   {group.rows.map((row) => (
                     <MaterialListRow
                       key={row.id}

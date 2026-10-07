@@ -24,6 +24,7 @@ from ...agent_contracts import (
     AgentSkillCatalogRequest,
     AgentOperationReconcileRequest,
     AgentSessionRequest,
+    AgentSessionDeleteRequest,
     AgentSessionUpdateRequest,
     AgentShortTermMemoryRequest,
     AgentTaskCreateRequest,
@@ -847,6 +848,40 @@ async def update_agent_session(session_id: str, data: dict, project_id: str | No
         raise HTTPException(status_code=409, detail={"code": code, "message": message}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"code": "invalid_patch", "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.delete("/agent/sessions/{session_id}", tags=["Agent"])
+async def delete_agent_session(session_id: str, data: dict, project_id: str | None = None):
+    """Permanently remove an archived session at the version shown to the author."""
+    request_model = _agent_request_model(AgentSessionDeleteRequest, data)
+    if request_model.expected_updated_at is None or not request_model.expected_updated_at.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "expected_updated_at is required"},
+        )
+    try:
+        get_story_agent_service().delete_session(
+            _agent_project_id(project_id),
+            session_id,
+            expected_updated_at=request_model.expected_updated_at,
+        )
+        return Response(status_code=204)
+    except AgentConflict as exc:
+        message = str(exc)
+        if "running" in message:
+            code = "session_running"
+        elif "archived" in message:
+            code = "session_not_archived"
+        else:
+            code = "precondition_failed"
+        raise HTTPException(status_code=409, detail={"code": code, "message": message}) from exc
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "not_found", "message": "agent session not found"},
+        ) from exc
     except Exception as exc:
         raise _agent_http_error(exc) from exc
 

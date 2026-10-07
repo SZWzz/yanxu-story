@@ -128,6 +128,8 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
                 "entity_id": args.entity_id,
                 "expected_revision_id": args.expected_revision_id,
                 "expected_updated_at": args.expected_updated_at,
+                "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint"),
+                "expected_profile_revisions": dict(ctx.approval_baseline.get("profile_revisions") or {}),
             },
             before=current,
             affected={"entity_id": args.entity_id},
@@ -161,6 +163,8 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
             "changes": changes,
             "expected_revision_id": args.expected_revision_id,
             "expected_updated_at": args.expected_updated_at,
+            "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint"),
+            "expected_profile_revisions": dict(ctx.approval_baseline.get("profile_revisions") or {}),
         },
         before=current,
         after=changes,
@@ -203,7 +207,8 @@ async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelations
         return _stage_typed_proposal(
             ctx,
             kind="relationship_delete",
-            payload={"action": args.action, "relationship_id": args.relationship_id, "expected_revision_id": args.expected_revision_id},
+            payload={"action": args.action, "relationship_id": args.relationship_id, "expected_revision_id": args.expected_revision_id,
+                     "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint")},
             before=current,
             affected={"relationship_id": args.relationship_id},
             commit_message=args.commit_message,
@@ -228,6 +233,7 @@ async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelations
         "relationship_id": args.relationship_id,
         "changes": values,
         "expected_revision_id": args.expected_revision_id,
+        "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint"),
     }
     return _stage_typed_proposal(
         ctx,
@@ -285,6 +291,13 @@ async def _stage_material_change(
         # 同一个工具调用重放不会建出第二张候选；换了参数则按指纹冲突拒绝。
         idempotency_key=operation_id,
     )
+    durable = ctx.store.get_proposal(str(proposal.get("id") or ""))
+    if not durable or str(durable.get("status") or "") != "pending":
+        raise StoryStateError("material candidate did not reach a verified pending state")
+    if ctx.loop_guard is not None:
+        # A pending candidate is a durable proposal, not a canon write. Its database readback
+        # verifies the intended stage action and lets the Agent report that it awaits the author.
+        ctx.loop_guard.mark_server_verification()
     return material_candidate_result(proposal, project_id=ctx.project_id)
 
 
@@ -296,7 +309,8 @@ async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -
         return _stage_typed_proposal(
             ctx,
             kind="fact_delete",
-            payload={"action": args.action, "fact_id": args.fact_id, "expected_revision_id": args.expected_revision_id},
+            payload={"action": args.action, "fact_id": args.fact_id, "expected_revision_id": args.expected_revision_id,
+                     "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint")},
             before=current,
             affected={"fact_id": args.fact_id},
             commit_message=args.commit_message,
@@ -309,7 +323,8 @@ async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -
     return _stage_typed_proposal(
         ctx,
         kind=kind,
-        payload={"action": args.action, "fact_id": args.fact_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        payload={"action": args.action, "fact_id": args.fact_id, "changes": values, "expected_revision_id": args.expected_revision_id,
+                 "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint")},
         before=current or {},
         after=values,
         affected={"fact_id": args.fact_id, "subject_entity_id": values["subject_entity_id"]},
@@ -342,7 +357,8 @@ async def _stage_thread_change(ctx: AgentToolContext, args: StageThreadChangeArg
         return _stage_typed_proposal(
             ctx,
             kind="thread_delete",
-            payload={"action": args.action, "thread_id": args.thread_id, "expected_revision_id": args.expected_revision_id},
+            payload={"action": args.action, "thread_id": args.thread_id, "expected_revision_id": args.expected_revision_id,
+                     "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint")},
             before=current,
             affected={"thread_id": args.thread_id},
             commit_message=args.commit_message,
@@ -364,7 +380,8 @@ async def _stage_thread_change(ctx: AgentToolContext, args: StageThreadChangeArg
     return _stage_typed_proposal(
         ctx,
         kind=kind,
-        payload={"action": args.action, "thread_id": args.thread_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        payload={"action": args.action, "thread_id": args.thread_id, "changes": values, "expected_revision_id": args.expected_revision_id,
+                 "expected_source_fingerprint": ctx.approval_baseline.get("source_fingerprint")},
         before=current or {},
         after=values,
         affected={"thread_id": args.thread_id, "chapter_ids": values["chapter_ids"], "entity_ids": values["entity_ids"]},
@@ -428,6 +445,10 @@ async def _stage_chapter_change(ctx: AgentToolContext, args: StageChapterChangeA
             "changes": values,
             "expected_revision_id": args.expected_revision_id,
             "expected_updated_at": args.expected_updated_at,
+            "expected_content_fingerprint": (
+                ctx.approval_baseline.get("file_fingerprint")
+                if "content" in values else None
+            ),
         },
         before=current or {},
         after=values,

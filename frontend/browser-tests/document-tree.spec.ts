@@ -219,16 +219,31 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
   );
 });
 
-test('the 200px toolbar keeps every label on one line', async ({ page }) => {
+test('the document tree uses the Figma search row and separates export', async ({ page }) => {
   await openWorkspace(page);
-  // The rail once wrapped Chinese text one character per line at this width; a label
-  // taller than its own line height is that bug again.
-  // 「＋」自己 + 仍然独立的两格（导出）要在一行里；新建类动作现在在菜单里，
-  // 打开菜单逐项量它们的行高（菜单项同样不许竖排）。
+  // Search, create and refresh share the 32px first row. Export sits below it as in
+  // the Figma tree; none of their labels should become a tall, vertically wrapped rail.
+  const search = await page.locator('#tree-search').locator('xpath=..').boundingBox();
+  expect(search).not.toBeNull();
+  const firstRow = [
+    search!,
+    await page.getByRole('button', { name: '新建文稿或目录' }).boundingBox(),
+    await page.getByRole('button', { name: '刷新', exact: true }).boundingBox(),
+  ];
+  for (const box of firstRow) {
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThanOrEqual(32);
+    expect(Math.abs(box!.y - search!.y)).toBeLessThanOrEqual(1);
+  }
+  const exportBox = await page.getByRole('button', { name: '导出全部' }).boundingBox();
+  expect(exportBox).not.toBeNull();
+  expect(exportBox!.height).toBeLessThanOrEqual(28);
+  expect(exportBox!.y).toBeGreaterThan(search!.y + search!.height);
+
   for (const label of ['新建文稿或目录', '导出全部']) {
     const box = await page.getByRole('button', { name: label }).boundingBox();
     expect(box, label).not.toBeNull();
-    expect(box!.height, label).toBeLessThanOrEqual(30);
+    expect(box!.height, label).toBeLessThanOrEqual(32);
   }
   await page.getByRole('button', { name: '新建文稿或目录' }).click();
   for (const label of ['新建文稿', '新建目录', '导入文件…']) {

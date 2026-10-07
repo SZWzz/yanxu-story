@@ -300,12 +300,13 @@ def test_a_chapter_less_preview_can_still_be_asked_through_one_view(tmp_path):
     assert SECRET not in naked["model_input"]
     assert "pov_viewer_unknown" in {gap["kind"] for gap in naked["coverage_gaps"]}
 
+    bound_view = _ctx(
+        store, notes, {"scope": "pov", "viewer_entity_id": shen}, tmp_path
+    )
     with_view = asyncio.run(
         _preview_story_context(
-            _ctx(store, notes, {}, tmp_path),
-            PreviewStoryContextArgs(
-                scene="continuity_review", query="灯座", scope="pov", viewer_entity_id=shen
-            ),
+            bound_view,
+            PreviewStoryContextArgs(scene="continuity_review", query="灯座"),
         )
     )
     assert with_view["viewer_filter_applied"] is True
@@ -313,6 +314,15 @@ def test_a_chapter_less_preview_can_still_be_asked_through_one_view(tmp_path):
     assert SECRET not in with_view["model_input"], "给了视角参数却没透传进去：这一格等于没接"
     codes = {row["source_id"]: row.get("omitted_code") for row in with_view["manifest"]}
     assert codes.get(f"fact:{secret['id']}") == "scope", codes
+    with pytest.raises(StoryStateError, match="cannot change the turn's POV viewer"):
+        asyncio.run(
+            _preview_story_context(
+                bound_view,
+                PreviewStoryContextArgs(
+                    scene="continuity_review", query="灯座", viewer_entity_id=_ahe
+                ),
+            )
+        )
 
 
 def test_the_retrieval_tool_carries_the_same_scope_as_the_plain_search(tmp_path):
@@ -518,10 +528,16 @@ def test_a_preview_inherits_the_scope_of_its_turn_not_just_its_arguments(tmp_pat
     assert codes.get(f"fact:{secret['id']}") == "scope", codes
 
     # 显式传参仍然优先：换成"知道这件事的示例人物乙"，同一条就该读得到（补默认值不等于覆盖调用方）
+    ahe_ctx = _ctx(
+        store,
+        notes,
+        {"chapter_id": chapter["id"], "scope": "pov", "viewer_entity_id": ahe},
+        tmp_path,
+    )
     as_ahe = asyncio.run(
         _preview_story_context(
-            ctx,
-            PreviewStoryContextArgs(scene="chapter_generation", query="灯座", viewer_entity_id=ahe),
+            ahe_ctx,
+            PreviewStoryContextArgs(scene="chapter_generation", query="灯座"),
         )
     )
     assert as_ahe["viewer_entity_id"] == ahe
@@ -2854,7 +2870,8 @@ def test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct
     pov_ctx = _pov_ctx(store, notes, chapter, tmp_path)
 
     author_rules = asyncio.run(_get_story_rules(author_ctx, _NoArgs()))
-    assert len(author_rules["documents"]) == 4, "夹具前提：作者档本来就看得到四份规则文档的槽位"
+    assert len(author_rules["documents"]) == 5, "夹具前提：作者档本来就看得到五份规则文档的槽位"
+    assert "world_profiles" in author_rules["documents"]
     assert RULE_MARKER in json.dumps(author_rules, ensure_ascii=False), (
         "夹具前提：作者档的规则文档里确实带着那句设定"
     )

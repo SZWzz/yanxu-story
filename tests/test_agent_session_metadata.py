@@ -201,6 +201,81 @@ def test_a_finished_session_archives_without_complaint(tmp_path):
     assert updated["archived"] is True
 
 
+def test_deleting_requires_an_archived_finished_session_and_cascades_history(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session(title="待删除的对话")
+
+    with pytest.raises(Exception, match="archived"):
+        store.delete_session(session["id"], expected_updated_at=session["updated_at"])
+    assert store.get_session(session["id"]) is not None
+
+    _add_running_turn(tmp_path, session["id"])
+    with _db(tmp_path) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("UPDATE agent_v2_turns SET status = 'completed' WHERE id = 'turn-live'")
+        connection.execute(
+            """INSERT INTO agent_v2_tasks (
+                task_id, project_id, request_id, request_hash, created_at, updated_at
+            ) VALUES ('task-delete', 'alpha', 'req-task-delete', 'hash', ?, ?)""",
+            (_iso(), _iso()),
+        )
+        connection.execute(
+            """INSERT INTO agent_v2_task_summaries (
+                summary_id, project_id, task_id, content_text, source_turn_id,
+                request_id, request_hash, created_at, updated_at
+            ) VALUES ('summary-delete', 'alpha', 'task-delete', '候选内容', 'turn-live',
+                     'req-summary-delete', 'hash', ?, ?)""",
+            (_iso(), _iso()),
+        )
+        connection.execute(
+            """INSERT INTO agent_v2_task_decisions (
+                decision_id, project_id, task_id, content_text, source_turn_id,
+                request_id, request_hash, created_at, updated_at
+            ) VALUES ('decision-delete', 'alpha', 'task-delete', '审阅结论', 'turn-live',
+                     'req-decision-delete', 'hash', ?, ?)""",
+            (_iso(), _iso()),
+        )
+    current = store.get_session(session["id"])
+    archived = store.update_session_metadata(
+        session["id"], archived=True, expected_updated_at=current["updated_at"]
+    )
+
+    with pytest.raises(Exception, match="precondition"):
+        store.delete_session(session["id"], expected_updated_at=session["updated_at"])
+
+    store.delete_session(session["id"], expected_updated_at=archived["updated_at"])
+    assert store.get_session(session["id"]) is None
+    with _db(tmp_path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_turns WHERE session_id = ?", (session["id"],)
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_task_summaries WHERE summary_id = 'summary-delete'"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_task_decisions WHERE decision_id = 'decision-delete'"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_tasks WHERE task_id = 'task-delete'"
+        ).fetchone()[0] == 1
+
+
+def test_deleting_never_cancels_a_live_turn(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session(title="还在执行")
+    _add_running_turn(tmp_path, session["id"])
+    with _db(tmp_path) as connection:
+        connection.execute("UPDATE agent_v2_sessions SET archived = 1 WHERE id = ?", (session["id"],))
+
+    with pytest.raises(Exception, match="running"):
+        store.delete_session(session["id"], expected_updated_at=session["updated_at"])
+    assert store.get_session(session["id"]) is not None
+    with _db(tmp_path) as connection:
+        assert connection.execute(
+            "SELECT status FROM agent_v2_turns WHERE id = 'turn-live'"
+        ).fetchone()[0] == "running"
+
+
 # ── metadata CAS ───────────────────────────────────────────────────────────
 def test_a_stale_expected_updated_at_is_refused_and_changes_nothing(tmp_path):
     store = _store(tmp_path)
@@ -311,6 +386,50 @@ def test_search_and_archive_are_query_parameters_not_new_endpoints(client):
     assert client.get(f"/api/agent/sessions?project_id={alpha}&archive=乱填").status_code == 400
 
 
+def test_permanent_delete_requires_archive_and_stays_project_scoped(client):
+    alpha = _project(client, "meta-delete-a")
+    beta = _project(client, "meta-delete-b")
+    session = client.post(
+        f"/api/agent/sessions?project_id={alpha}", json={"title": "先归档再删除"}
+    ).json()
+
+    active_delete = client.request(
+        "DELETE",
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}",
+        json={"expected_updated_at": session["updated_at"]},
+    )
+    assert active_delete.status_code == 409
+    assert active_delete.json()["detail"]["code"] == "session_not_archived"
+
+    archived = client.patch(
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}",
+        json={"archived": True, "expected_updated_at": session["updated_at"]},
+    ).json()
+    stale_delete = client.request(
+        "DELETE",
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}",
+        json={"expected_updated_at": session["updated_at"]},
+    )
+    assert stale_delete.status_code == 409
+    assert stale_delete.json()["detail"]["code"] == "precondition_failed"
+
+    cross_project = client.request(
+        "DELETE",
+        f"/api/agent/sessions/{session['id']}?project_id={beta}",
+        json={"expected_updated_at": archived["updated_at"]},
+    )
+    assert cross_project.status_code == 404
+    assert client.get(f"/api/agent/sessions/{session['id']}?project_id={alpha}").status_code == 200
+
+    deleted = client.request(
+        "DELETE",
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}",
+        json={"expected_updated_at": archived["updated_at"]},
+    )
+    assert deleted.status_code == 204
+    assert client.get(f"/api/agent/sessions/{session['id']}?project_id={alpha}").status_code == 404
+
+
 def test_patch_is_conditionally_applied_and_reports_a_conflict(client):
     alpha = _project(client, "meta-cas")
     session = client.post(f"/api/agent/sessions?project_id={alpha}", json={"title": "原名"}).json()
@@ -334,11 +453,20 @@ def test_patch_is_conditionally_applied_and_reports_a_conflict(client):
 def test_archiving_a_busy_session_is_refused_with_a_machine_readable_code(client):
     alpha = _project(client, "meta-running")
     session = client.post(f"/api/agent/sessions?project_id={alpha}", json={"title": "在跑"}).json()
-    _add_running_turn(client_vault(client), session["id"], project_id=alpha)
+    journal = AgentStore(StoryStateStore(client_vault(client), project_id=alpha))
+    turn = journal.create_turn(
+        session["id"], request_id="busy-session-turn", prompt="真实租约仍在运行",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
+    )
+    claimed = journal.claim_attempt(turn["current_attempt_id"], worker_id="busy-session-test")
+    assert claimed is not None
+    current_session = client.get(
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}"
+    ).json()["session"]
 
     refused = client.patch(
         f"/api/agent/sessions/{session['id']}?project_id={alpha}",
-        json={"archived": True, "expected_updated_at": session["updated_at"]},
+        json={"archived": True, "expected_updated_at": current_session["updated_at"]},
     )
     assert refused.status_code == 409
     assert refused.json()["detail"]["code"] == "session_running"

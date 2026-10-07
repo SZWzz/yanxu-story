@@ -277,9 +277,8 @@ def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_an
 
     0.4.0 这一条是拿同一个 harness 跑两遍（第二遍递 `DeferredToolResults`）；P10 之后
     「等作者」只剩一条路：网关抛 `ToolDeferred` → core 收成中立批次 → 服务在同一事务里落
-    durable interaction 与 checkpoint。提问本身没有副作用，所以答案是由
-    `_question_resume_prompt` 写进第二次请求的，而不是重放那个工具 —— 重放就是当着作者的 face
-    把同一个问题再问一遍。
+    durable interaction 与 checkpoint。恢复时保留原工具调用配对，并把作者答案编码为该调用的一条
+    terminal ToolResult；不重新执行提问工具，也不重放等待占位。
     """
     store = StoryStateStore(tmp_path, project_id="alpha")
     chapter = store.create_chapter(
@@ -363,16 +362,18 @@ def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_an
     assert done["assistant_text"] == "已按作者选择继续。"
     assert not scripts, "第二次运行没发生在 core 引擎上"
     second_messages = answering.calls[0].messages
-    assert [message.role for message in second_messages] == ["system", "user"], (
-        "回答过的问题不该被重放进上下文：那等于再问作者一遍"
-    )
-    prompt = content_text(second_messages[-1].content)
-    assert "作者回答：让林默追查灯塔" in prompt, prompt
-    assert "本章接下来要让谁先做出不可逆的选择？" in prompt, prompt
-    assert "继续本章" in prompt, prompt
-    assert not [
+    assert [message.role for message in second_messages] == [
+        "system", "user", "assistant", "toolResult", "toolResult",
+    ]
+    prompt = content_text(second_messages[1].content)
+    assert prompt == "继续本章", prompt
+    resumed_questions = [
         message for message in second_messages if isinstance(message, ToolResultMessage)
-    ], "提问工具在第二跑又被执行了一次"
+    ]
+    assert len(resumed_questions) == 2
+    question_result = next(message for message in resumed_questions if message.tool_name == "ask_story_direction")
+    question_payload = json.loads(content_text(question_result.content))
+    assert question_payload == {"status": "answered", "answer": "让林默追查灯塔"}
 
 
 def test_core_engine_streams_an_assistant_answer_without_template(tmp_path):
@@ -549,6 +550,7 @@ def test_write_tool_is_deferred_until_author_approval(tmp_path):
         "run_started",
         "model_started",
         "execution_plan",
+        "request_budget",
         "tool_requested",
         "approval_required",
         "run_waiting",
@@ -1390,6 +1392,12 @@ def test_story_card_catalog_is_compact_and_actionable_for_agent(tmp_path):
         store=store,
         notes_root=tmp_path,
         workspace_root=tmp_path,
+        context_snapshot={
+            "context_version": 2,
+            "scope": "author",
+            "work_scope": "chapter",
+            "chapter_id": chapter["id"],
+        },
     )
     card_set = _run(
         narrative.get("create_story_card_set").handler(
@@ -1536,9 +1544,18 @@ def test_service_marks_orphaned_runs_unknown_and_can_retry(tmp_path):
 
     session = first_service.create_session("alpha")
     turn = first_service._store("alpha").create_turn(
-        session["id"], request_id="orphaned", prompt="继续任务", provider="fake"
+        session["id"], request_id="orphaned", prompt="继续任务", provider="fake",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
     )
-    first_service._store("alpha").update_turn(turn["id"], status="running")
+    attempt = first_service._store("alpha").claim_attempt(
+        turn["current_attempt_id"], worker_id="crashed-worker"
+    )
+    assert attempt is not None
+    with stores["alpha"]._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (attempt["id"],),
+        )
 
     second_service = AgentService(
         lambda project_id: stores[project_id],
@@ -1576,7 +1593,8 @@ def test_retry_waits_for_a_previous_canceled_attempt_to_exit(tmp_path):
     )
     session = service.create_session("alpha")
     turn = service._store("alpha").create_turn(
-        session["id"], request_id="retry-race", prompt="重试", provider="fake"
+        session["id"], request_id="retry-race", prompt="重试", provider="fake",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
     )
     service._store("alpha").update_turn(
         turn["id"], status="canceled", error_code="canceled", error_message="已取消"

@@ -17,9 +17,9 @@ from ...project_context import (
 from ...story_knowledge import (
     delete_story_record,
     sync_story_record,
-    update_story_entity_record,
     update_story_relationship_record,
 )
+from ...story_write_coordinator import commit_record_change
 from ...story_review import ReviewError, ReviewService
 from ... import story_world_rule_sync
 from ...story_entity_kind_catalog import (
@@ -592,14 +592,19 @@ async def update_story_entity(entity_id: str, data: dict, project_id: str | None
         _reject_caller_revision(payload)
         expected_revision_id = payload.pop("expected_revision_id", None)
         expected_updated_at = payload.pop("expected_updated_at", None)
-        return update_story_entity_record(
-            get_project_notes_dir(project_id, create=True),
+        return commit_record_change(
             get_story_store(project_id),
-            entity_id,
-            expected_revision_id=expected_revision_id,
-            expected_updated_at=expected_updated_at,
-            **payload,
-        )
+            get_project_notes_dir(project_id, create=True),
+            {
+                "kind": "entity_update",
+                "payload": {
+                    "entity_id": entity_id,
+                    "expected_revision_id": expected_revision_id,
+                    "expected_updated_at": expected_updated_at,
+                    "changes": payload,
+                },
+            },
+        )["entity"]
     except StoryStateError as exc:
         if "operation outcome unknown:" in str(exc):
             raise HTTPException(
