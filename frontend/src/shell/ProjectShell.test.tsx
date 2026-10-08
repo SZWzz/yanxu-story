@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
-import { undo } from '@codemirror/commands';
 import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
 import { LAYOUT } from '../domain/layout';
@@ -342,6 +341,24 @@ describe('ProjectShell', () => {
     expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
   });
 
+  it('opens the documents navigation as a single full-screen workspace', () => {
+    renderShell();
+
+    const workspaceNav = screen.getByRole('navigation', { name: '项目内容' });
+    const graphButton = within(workspaceNav).getByRole('button', { name: '图谱' });
+    fireEvent.click(graphButton);
+    expect(graphButton.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(within(workspaceNav).getByRole('button', { name: '文稿' }));
+
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '当前任务对话' })).toBeNull();
+    expect(screen.queryByRole('separator', { name: '调整文稿工作区宽度' })).toBeNull();
+    expect(within(workspaceNav).getByRole('button', { name: '文稿' }).getAttribute('aria-pressed')).toBe('true');
+    expect(graphButton.getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('moves story and delivery into the left navigation while preserving both document entries', () => {
     renderShell({
       tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }],
@@ -395,7 +412,7 @@ describe('ProjectShell', () => {
     expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
   });
 
-  it('returns from a maximized document to the chosen workspace without losing the editor state', () => {
+  it('leaves the maximized document before another workspace without creating a split', () => {
     useDocumentsStore.getState().openDocument({
       documentId: 'd1',
       path: '章节/第一章.md',
@@ -416,15 +433,16 @@ describe('ProjectShell', () => {
     fireEvent.scroll(view.scrollDOM);
     fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
 
-    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(useLayoutStore.getState().mode).toBe('task-only');
     expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
-    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
-    expect(mountedEditor().state.doc.toString()).toBe('未保存正文');
-    expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 5 });
-    expect(mountedEditor().scrollDOM.scrollTop).toBe(180);
+    expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
+    expect(useDocumentsStore.getDraft('d1')?.draft).toBe('未保存正文');
     expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(true);
-    expect(undo(mountedEditor())).toBe(true);
-    expect(mountedEditor().state.doc.toString()).toBe('原文内容');
+
+    const workspaceNav = screen.getByRole('navigation', { name: '项目内容' });
+    fireEvent.click(within(workspaceNav).getByRole('button', { name: '文稿' }));
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    expect(mountedEditor().state.doc.toString()).toBe('未保存正文');
   });
 
   it('keeps the draft when the dock collapses and reopens (collapse is not close)', () => {
@@ -499,7 +517,7 @@ describe('ProjectShell', () => {
     expect(leftDock.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('greys the dock-side control and says why while only one pane is on screen', () => {
+  it('greys the dock-side control without adding explanatory text while only one pane is on screen', () => {
     useLayoutStore.getState().openDock();
     renderShell();
 
@@ -510,7 +528,8 @@ describe('ProjectShell', () => {
     fireEvent.click(screen.getByRole('button', { name: '放大' }));
     const locked = screen.getByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
     expect(locked.disabled).toBe(true);
-    expect(screen.getByTestId('dock-side-locked').textContent).toContain('只显示文稿');
+    expect(locked.title).toContain('停靠方向等返回任务后再改');
+    expect(screen.queryByTestId('dock-side-locked')).toBeNull();
   });
 
   it('maximizes and returns without losing the chosen width', () => {

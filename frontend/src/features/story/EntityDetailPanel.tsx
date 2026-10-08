@@ -1452,6 +1452,15 @@ export function EntityDetailPanel({
       }];
     }),
   );
+  const associationMeta = relationships.kind === 'ok'
+    ? `${relationships.hasMore || relationships.offset > 0 ? '已读 ' : ''}${relationships.rows.length} 条关联`
+    : relationships.kind === 'failed' ? '关联读取失败'
+      : relationships.kind === 'loading' ? '关联读取中' : '关联未读取';
+  const evidenceMeta = relationships.kind === 'failed' || facts.kind === 'failed'
+    ? '证据未完整读取'
+    : relationships.kind === 'ok' && facts.kind === 'ok'
+      ? `${relationships.hasMore || facts.hasMore || relationships.offset > 0 || facts.offset > 0 ? '已读 ' : ''}${evidenceRows.length} 条证据`
+      : relationships.kind === 'loading' || facts.kind === 'loading' ? '证据读取中' : '证据未读取';
 
   return (
     <aside
@@ -1512,9 +1521,14 @@ export function EntityDetailPanel({
           )}
         </div>
         {!editing ? (
-          <p className="col-span-2 break-words text-body text-ink md:col-span-1 md:col-start-2 md:pr-24">
-            {entity.summary || '暂无简介'}
-          </p>
+          <div className="col-span-2 flex min-w-0 flex-col gap-2 md:col-span-1 md:col-start-2">
+            <p className="break-words text-body text-ink">{entity.summary || '暂无简介'}</p>
+            <p data-testid="entity-header-meta" className="flex flex-wrap gap-x-2 font-mono text-meta text-ink-3 [overflow-wrap:anywhere]">
+              <span title={entity.revision_id} aria-label={`资料版本 ${entity.revision_id}`}>{entity.revision_id.slice(0, 12)}</span>
+              {presentation.sections.evidence ? <span>· {evidenceMeta}</span> : null}
+              {presentation.sections.relationshipSummary ? <span>· {associationMeta}</span> : null}
+            </p>
+          </div>
         ) : null}
         <div className="col-span-2 flex items-center justify-end gap-1 md:absolute md:top-6 md:right-6">
           {editing ? null : (
@@ -1738,7 +1752,7 @@ export function EntityDetailPanel({
             <div className="flex min-h-11 min-w-0 items-start gap-4 border-b border-line-soft py-3">
               <dt className="w-16 shrink-0 text-ink-2 md:w-30">关联章节</dt>
               <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-ui text-ink">
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 basis-full md:flex-1">
                   {neighbours === null ? '读取中…' : `${neighbours.chapters.length} 处`}
                   {neighbours && neighbours.chapters.length > 0 ? (
                     <span> 最近：{neighbours.chapters.slice(0, 2).join('、')}</span>
@@ -1765,7 +1779,7 @@ export function EntityDetailPanel({
             <div className="flex min-h-11 min-w-0 items-start gap-4 border-b border-line-soft py-3">
               <dt className="w-16 shrink-0 text-ink-2 md:w-30">故事线</dt>
               <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-ui text-ink">
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 basis-full md:flex-1">
                   {neighbours === null ? '读取中…' : `${neighbours.threads.length} 条`}
                   {neighbours && neighbours.threads.length > 0 ? (
                     <span>

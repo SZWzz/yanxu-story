@@ -283,6 +283,15 @@ export type SessionResult =
   | Unauthorized
   | Failure;
 
+export type DeleteSessionResult =
+  | { kind: 'ok' }
+  | { kind: 'running' }
+  | { kind: 'not-archived' }
+  | { kind: 'conflict'; message: string }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
 export type TurnResult = { kind: 'ok'; turn: AgentTurnRow } | { kind: 'not-found' } | Unauthorized | Failure;
 
 export type SendResult =
@@ -697,6 +706,26 @@ export async function patchSession(
   const { code, detail } = codes(result.body);
   if (result.response.status === 404) return { kind: 'not-found' };
   if (code === 'session_running') return { kind: 'running' };
+  if (result.response.status === 409) return { kind: 'conflict', message: detail };
+  return { kind: 'failed', detail };
+}
+
+export async function deleteSession(
+  projectId: string,
+  sessionId: string,
+  expectedUpdatedAt: string,
+): Promise<DeleteSessionResult> {
+  const result = await send(
+    'DELETE',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}?${query(projectId)}`,
+    { body: { expected_updated_at: expectedUpdatedAt } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.ok) return { kind: 'ok' };
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const { code, detail } = codes(result.body);
+  if (code === 'session_running') return { kind: 'running' };
+  if (code === 'session_not_archived') return { kind: 'not-archived' };
   if (result.response.status === 409) return { kind: 'conflict', message: detail };
   return { kind: 'failed', detail };
 }

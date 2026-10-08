@@ -1,0 +1,2376 @@
+{
+  "date": "2026-10-08",
+  "root": "<REPO>",
+  "branch": "main",
+  "head": "93fa648f70cb92afdcd3e405d3009ea16bfe813d",
+  "source_sha256": {
+    "backend/agent_tool_registry.py": "1e26e4c8219fb797bbbbaf41aa91bc7d5c3a53145a23a4ae900474ed73dad4b0",
+    "backend/agent_tool_schemas.py": "f7b380fe932faf8ac650a8f90f1adddbbc2092aaaafe0e118f277ee47c69b5fa",
+    "backend/agent_tools.py": "fbcb82175b768869f441edb8b903bf50126b1f38c2b786b90eecada57a03ad1a",
+    "backend/agent_tool_routing.py": "a8e96bd991be68860ff71bbb46341bc0aac20fd1b34f51eaa3538980d6a8e36e",
+    "backend/agent_runtime/extensions.py": "065d2e26337636ffcb2437fad021fd6fce363e8a659cd384cbafdab3268b5ae1",
+    "backend/agent_runtime/tool_exposure.py": "5aad902dd694656075219eca615a63d466b9ac1419cebc65b9c90fbe8b0f50e1"
+  },
+  "registered_count": 80,
+  "legacy_count": 14,
+  "authorization_visible": {
+    "ask": [
+      "analyze_chapter_semantics",
+      "apply_patch",
+      "ask_story_direction",
+      "ask_user_question",
+      "create_story_audit",
+      "create_story_delivery",
+      "create_story_narrative_run",
+      "create_story_setting_run",
+      "diff_story_commit",
+      "find_story_semantic_references",
+      "forget_agent_memory",
+      "get_agent_memory",
+      "get_agent_runtime",
+      "get_current_context",
+      "get_story_delivery",
+      "get_story_entity",
+      "get_story_fact",
+      "get_story_graph",
+      "get_story_narrative_run",
+      "get_story_project",
+      "get_story_relationship",
+      "get_story_rules",
+      "get_story_thread",
+      "git_diff",
+      "git_status",
+      "list_directory",
+      "list_pending_proposals",
+      "list_skills",
+      "list_story_audits",
+      "list_story_chapters",
+      "list_story_commits",
+      "list_story_deliveries",
+      "list_story_diagnostics",
+      "list_story_entities",
+      "list_story_facts",
+      "list_story_findings",
+      "list_story_narrative_runs",
+      "list_story_relation_types",
+      "list_story_relationships",
+      "list_story_setting_candidates",
+      "list_story_threads",
+      "manage_chapter",
+      "manage_skill",
+      "preview_story_context",
+      "preview_story_delivery",
+      "propose_agent_memory",
+      "read_blueprint",
+      "read_chapter",
+      "read_file",
+      "refactor_story_semantics",
+      "request_tool_capabilities",
+      "run_story_narrative",
+      "search_agent_memory",
+      "search_files",
+      "search_story",
+      "search_story_context",
+      "stage_blueprint_proposal",
+      "stage_entity_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_relationship_change",
+      "stage_thread_change",
+      "view_skill",
+      "write_chapter",
+      "write_file"
+    ],
+    "full": [
+      "analyze_chapter_semantics",
+      "apply_patch",
+      "ask_story_direction",
+      "ask_user_question",
+      "create_story_audit",
+      "create_story_delivery",
+      "create_story_narrative_run",
+      "create_story_setting_run",
+      "diff_story_commit",
+      "find_story_semantic_references",
+      "forget_agent_memory",
+      "get_agent_memory",
+      "get_agent_runtime",
+      "get_current_context",
+      "get_story_delivery",
+      "get_story_entity",
+      "get_story_fact",
+      "get_story_graph",
+      "get_story_narrative_run",
+      "get_story_project",
+      "get_story_relationship",
+      "get_story_rules",
+      "get_story_thread",
+      "git_diff",
+      "git_status",
+      "list_directory",
+      "list_pending_proposals",
+      "list_skills",
+      "list_story_audits",
+      "list_story_chapters",
+      "list_story_commits",
+      "list_story_deliveries",
+      "list_story_diagnostics",
+      "list_story_entities",
+      "list_story_facts",
+      "list_story_findings",
+      "list_story_narrative_runs",
+      "list_story_relation_types",
+      "list_story_relationships",
+      "list_story_setting_candidates",
+      "list_story_threads",
+      "manage_chapter",
+      "manage_skill",
+      "preview_story_context",
+      "preview_story_delivery",
+      "propose_agent_memory",
+      "read_blueprint",
+      "read_chapter",
+      "read_file",
+      "refactor_story_semantics",
+      "request_tool_capabilities",
+      "run_bash",
+      "run_story_narrative",
+      "search_agent_memory",
+      "search_files",
+      "search_story",
+      "search_story_context",
+      "stage_blueprint_proposal",
+      "stage_entity_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_relationship_change",
+      "stage_thread_change",
+      "view_skill",
+      "write_chapter",
+      "write_file"
+    ]
+  },
+  "full_schema_baseline": {
+    "ask": {
+      "count": 65,
+      "schema_bytes": 46332,
+      "schema_estimated_tokens": 11583
+    },
+    "full": {
+      "count": 66,
+      "schema_bytes": 47242,
+      "schema_estimated_tokens": 11811
+    }
+  },
+  "profile_positive_example_count": 63,
+  "profile_negative_example_count": 61,
+  "profile_example_smoke": {
+    "positive_self_profile_misses": 0,
+    "negative_self_profile_false_positives": 0,
+    "is_human_labeled_quality_evaluation": false
+  },
+  "measurement_environment": {
+    "python": "3.12.13",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "route_repetitions_per_positive_example": 5,
+    "route_sample_count": 315
+  },
+  "profile_examples": [
+    {
+      "profile_id": "project_orientation",
+      "example": "先看一下项目和当前章节",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation"
+      ],
+      "rule_ids": [
+        "project.orientation.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2592,
+        "schema_estimated_tokens": 648
+      },
+      "schema_token_reduction_percent": 94.41,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "project_orientation",
+      "example": "总结目前的故事进展",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation"
+      ],
+      "rule_ids": [
+        "project.orientation.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2592,
+        "schema_estimated_tokens": 648
+      },
+      "schema_token_reduction_percent": 94.41,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_read",
+      "example": "读一下第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_read"
+      ],
+      "rule_ids": [
+        "chapter.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2526,
+        "schema_estimated_tokens": 632
+      },
+      "schema_token_reduction_percent": 94.54,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "chapter_read",
+      "example": "比较这一章和上一章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_read"
+      ],
+      "rule_ids": [
+        "chapter.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2526,
+        "schema_estimated_tokens": 632
+      },
+      "schema_token_reduction_percent": 94.54,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "续写第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3468,
+        "schema_estimated_tokens": 867
+      },
+      "schema_token_reduction_percent": 92.51,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "把这段扩成一个章节",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3468,
+        "schema_estimated_tokens": 867
+      },
+      "schema_token_reduction_percent": 92.51,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "起草一段顾宁的对白",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3468,
+        "schema_estimated_tokens": 867
+      },
+      "schema_token_reduction_percent": 92.51,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_apply",
+      "example": "把刚才的版本写入第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_apply"
+      ],
+      "rule_ids": [
+        "chapter.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 6259,
+        "schema_estimated_tokens": 1565
+      },
+      "schema_token_reduction_percent": 86.49,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "manage_chapter",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context",
+        "write_chapter"
+      ]
+    },
+    {
+      "profile_id": "chapter_apply",
+      "example": "按这个修改直接更新这一段",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_apply"
+      ],
+      "rule_ids": [
+        "chapter.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 6259,
+        "schema_estimated_tokens": 1565
+      },
+      "schema_token_reduction_percent": 86.49,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "manage_chapter",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context",
+        "write_chapter"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "这一章可以怎么发展",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3571,
+        "schema_estimated_tokens": 893
+      },
+      "schema_token_reduction_percent": 92.29,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "给我几个后续方向",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3571,
+        "schema_estimated_tokens": 893
+      },
+      "schema_token_reduction_percent": 92.29,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "顾宁接下来该怎么做",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3571,
+        "schema_estimated_tokens": 893
+      },
+      "schema_token_reduction_percent": 92.29,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "顾宁是什么身份",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8062,
+        "schema_estimated_tokens": 2016
+      },
+      "schema_token_reduction_percent": 82.6,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "顾宁和林舟是什么关系",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8062,
+        "schema_estimated_tokens": 2016
+      },
+      "schema_token_reduction_percent": 82.6,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "查一下这条故事线",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8062,
+        "schema_estimated_tokens": 2016
+      },
+      "schema_token_reduction_percent": 82.6,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "新增顾宁的童年经历",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16839,
+        "schema_estimated_tokens": 4210
+      },
+      "schema_token_reduction_percent": 63.65,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "把这个人物设定记下来",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16839,
+        "schema_estimated_tokens": 4210
+      },
+      "schema_token_reduction_percent": 63.65,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "为这两人建立关系",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16839,
+        "schema_estimated_tokens": 4210
+      },
+      "schema_token_reduction_percent": 63.65,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "检查这一章的人物引用",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3415,
+        "schema_estimated_tokens": 854
+      },
+      "schema_token_reduction_percent": 92.63,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "找一下顾宁的所有称呼",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3415,
+        "schema_estimated_tokens": 854
+      },
+      "schema_token_reduction_percent": 92.63,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "分析这段的语义问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3415,
+        "schema_estimated_tokens": 854
+      },
+      "schema_token_reduction_percent": 92.63,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics_apply",
+      "example": "把这章里的旧称呼替换成顾宁",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics_apply"
+      ],
+      "rule_ids": [
+        "semantics.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4508,
+        "schema_estimated_tokens": 1127
+      },
+      "schema_token_reduction_percent": 90.27,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "refactor_story_semantics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics_apply",
+      "example": "应用语义重构修正引用",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics_apply"
+      ],
+      "rule_ids": [
+        "semantics.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4508,
+        "schema_estimated_tokens": 1127
+      },
+      "schema_token_reduction_percent": 90.27,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "refactor_story_semantics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "review",
+      "example": "检查全书有哪些连续性问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "review"
+      ],
+      "rule_ids": [
+        "review.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4051,
+        "schema_estimated_tokens": 1013
+      },
+      "schema_token_reduction_percent": 91.25,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "get_current_context",
+        "list_story_audits",
+        "list_story_findings",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "review",
+      "example": "对这一章做一次审阅",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "review"
+      ],
+      "rule_ids": [
+        "review.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4051,
+        "schema_estimated_tokens": 1013
+      },
+      "schema_token_reduction_percent": 91.25,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "get_current_context",
+        "list_story_audits",
+        "list_story_findings",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "history",
+      "example": "看一下最近的创作提交",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "history"
+      ],
+      "rule_ids": [
+        "history.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2410,
+        "schema_estimated_tokens": 603
+      },
+      "schema_token_reduction_percent": 94.79,
+      "selected_tool_names": [
+        "ask_user_question",
+        "diff_story_commit",
+        "list_story_commits",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "history",
+      "example": "比较这两个版本有什么不同",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "history"
+      ],
+      "rule_ids": [
+        "history.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2410,
+        "schema_estimated_tokens": 603
+      },
+      "schema_token_reduction_percent": 94.79,
+      "selected_tool_names": [
+        "ask_user_question",
+        "diff_story_commit",
+        "list_story_commits",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "diagnostics",
+      "example": "有哪些连续性诊断",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "diagnostics"
+      ],
+      "rule_ids": [
+        "diagnostics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 2868,
+        "schema_estimated_tokens": 717
+      },
+      "schema_token_reduction_percent": 93.81,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_diagnostics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "diagnostics",
+      "example": "列出当前项目的问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation",
+        "diagnostics"
+      ],
+      "rule_ids": [
+        "project.orientation.v1",
+        "diagnostics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 2868,
+        "schema_estimated_tokens": 717
+      },
+      "schema_token_reduction_percent": 93.81,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_diagnostics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "narrative_catalog",
+      "example": "先告诉我有哪些正文工作流",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_catalog"
+      ],
+      "rule_ids": [
+        "narrative.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2618,
+        "schema_estimated_tokens": 655
+      },
+      "schema_token_reduction_percent": 94.35,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_narrative_run",
+        "list_story_narrative_runs",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "narrative_catalog",
+      "example": "列出正文工作流",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_catalog"
+      ],
+      "rule_ids": [
+        "narrative.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2618,
+        "schema_estimated_tokens": 655
+      },
+      "schema_token_reduction_percent": 94.35,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_narrative_run",
+        "list_story_narrative_runs",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "narrative_run",
+      "example": "用正文工作流续写这一章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate",
+        "narrative_run"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1",
+        "narrative.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 5151,
+        "schema_estimated_tokens": 1288
+      },
+      "schema_token_reduction_percent": 88.88,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_narrative_run",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "run_story_narrative",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "narrative_run",
+      "example": "生成第三章的下一段",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_run"
+      ],
+      "rule_ids": [
+        "narrative.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 5151,
+        "schema_estimated_tokens": 1288
+      },
+      "schema_token_reduction_percent": 88.88,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_narrative_run",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "run_story_narrative",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "setting_catalog",
+      "example": "查一下已经有哪些设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_catalog"
+      ],
+      "rule_ids": [
+        "setting.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 2168,
+        "schema_estimated_tokens": 542
+      },
+      "schema_token_reduction_percent": 95.32,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_setting_candidates",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "setting_catalog",
+      "example": "查看设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_catalog"
+      ],
+      "rule_ids": [
+        "setting.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 2168,
+        "schema_estimated_tokens": 542
+      },
+      "schema_token_reduction_percent": 95.32,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_setting_candidates",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "setting_run",
+      "example": "生成一个城市设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_run"
+      ],
+      "rule_ids": [
+        "setting.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 17,
+        "schema_bytes": 8880,
+        "schema_estimated_tokens": 2220
+      },
+      "schema_token_reduction_percent": 80.83,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_setting_run",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "setting_run",
+      "example": "用设定工作流补全宗门资料",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_run"
+      ],
+      "rule_ids": [
+        "setting.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 17,
+        "schema_bytes": 8880,
+        "schema_estimated_tokens": 2220
+      },
+      "schema_token_reduction_percent": 80.83,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_setting_run",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "delivery",
+      "example": "准备一份全书交付",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "delivery"
+      ],
+      "rule_ids": [
+        "delivery.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 13,
+        "schema_bytes": 6568,
+        "schema_estimated_tokens": 1642
+      },
+      "schema_token_reduction_percent": 85.82,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "create_story_delivery",
+        "get_current_context",
+        "get_story_delivery",
+        "list_story_audits",
+        "list_story_chapters",
+        "list_story_deliveries",
+        "list_story_findings",
+        "preview_story_delivery",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "delivery",
+      "example": "预检导出是否有问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "delivery"
+      ],
+      "rule_ids": [
+        "delivery.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 13,
+        "schema_bytes": 6568,
+        "schema_estimated_tokens": 1642
+      },
+      "schema_token_reduction_percent": 85.82,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "create_story_delivery",
+        "get_current_context",
+        "get_story_delivery",
+        "list_story_audits",
+        "list_story_chapters",
+        "list_story_deliveries",
+        "list_story_findings",
+        "preview_story_delivery",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint",
+      "example": "看看这一章的蓝图",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3183,
+        "schema_estimated_tokens": 796
+      },
+      "schema_token_reduction_percent": 93.13,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint",
+      "example": "读取第二章蓝图",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3183,
+        "schema_estimated_tokens": 796
+      },
+      "schema_token_reduction_percent": 93.13,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "为第二章提出一个目标和冲突",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4595,
+        "schema_estimated_tokens": 1149
+      },
+      "schema_token_reduction_percent": 90.08,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "规划本章目标",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4595,
+        "schema_estimated_tokens": 1149
+      },
+      "schema_token_reduction_percent": 90.08,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "提出章节蓝图候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint",
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1",
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4595,
+        "schema_estimated_tokens": 1149
+      },
+      "schema_token_reduction_percent": 90.08,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "workspace_research",
+      "example": "搜索 Python 文件里的路由实现",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_research"
+      ],
+      "rule_ids": [
+        "workspace.research.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3907,
+        "schema_estimated_tokens": 977
+      },
+      "schema_token_reduction_percent": 91.57,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files"
+      ]
+    },
+    {
+      "profile_id": "workspace_research",
+      "example": "读取 README",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_research"
+      ],
+      "rule_ids": [
+        "workspace.research.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3907,
+        "schema_estimated_tokens": 977
+      },
+      "schema_token_reduction_percent": 91.57,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files"
+      ]
+    },
+    {
+      "profile_id": "workspace_change",
+      "example": "修改设置页的按钮样式",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_change"
+      ],
+      "rule_ids": [
+        "workspace.change.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 5843,
+        "schema_estimated_tokens": 1461
+      },
+      "schema_token_reduction_percent": 87.39,
+      "selected_tool_names": [
+        "apply_patch",
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files",
+        "write_file"
+      ]
+    },
+    {
+      "profile_id": "workspace_change",
+      "example": "修复这个 Python 函数",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_change"
+      ],
+      "rule_ids": [
+        "workspace.change.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 5843,
+        "schema_estimated_tokens": 1461
+      },
+      "schema_token_reduction_percent": 87.39,
+      "selected_tool_names": [
+        "apply_patch",
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files",
+        "write_file"
+      ]
+    },
+    {
+      "profile_id": "workspace_runtime",
+      "example": "你能执行本地命令吗",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_runtime"
+      ],
+      "rule_ids": [
+        "workspace.runtime.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 1947,
+        "schema_estimated_tokens": 487
+      },
+      "schema_token_reduction_percent": 95.8,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "workspace_runtime",
+      "example": "看看当前 Python 环境",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_runtime"
+      ],
+      "rule_ids": [
+        "workspace.runtime.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 1947,
+        "schema_estimated_tokens": 487
+      },
+      "schema_token_reduction_percent": 95.8,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "workspace_command",
+      "example": "运行 pytest 检查",
+      "authorization_mode": "full",
+      "matched_profile_ids": [
+        "workspace_command"
+      ],
+      "rule_ids": [
+        "workspace.command.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 66,
+        "schema_bytes": 47242,
+        "schema_estimated_tokens": 11811
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3900,
+        "schema_estimated_tokens": 975
+      },
+      "schema_token_reduction_percent": 91.74,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "git_diff",
+        "git_status",
+        "request_tool_capabilities",
+        "run_bash"
+      ]
+    },
+    {
+      "profile_id": "workspace_command",
+      "example": "执行 npm run build",
+      "authorization_mode": "full",
+      "matched_profile_ids": [
+        "workspace_command"
+      ],
+      "rule_ids": [
+        "workspace.command.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 66,
+        "schema_bytes": 47242,
+        "schema_estimated_tokens": 11811
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3900,
+        "schema_estimated_tokens": 975
+      },
+      "schema_token_reduction_percent": 91.74,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "git_diff",
+        "git_status",
+        "request_tool_capabilities",
+        "run_bash"
+      ]
+    },
+    {
+      "profile_id": "memory_recall",
+      "example": "记得我偏好的叙述语气吗",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_recall"
+      ],
+      "rule_ids": [
+        "memory.recall.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2603,
+        "schema_estimated_tokens": 651
+      },
+      "schema_token_reduction_percent": 94.38,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_recall",
+      "example": "回忆这个项目的写作约定",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_recall"
+      ],
+      "rule_ids": [
+        "memory.recall.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2603,
+        "schema_estimated_tokens": 651
+      },
+      "schema_token_reduction_percent": 94.38,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_propose",
+      "example": "记住我以后偏好短句",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_propose"
+      ],
+      "rule_ids": [
+        "memory.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3571,
+        "schema_estimated_tokens": 893
+      },
+      "schema_token_reduction_percent": 92.29,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_propose",
+      "example": "记一下我的格式偏好",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_propose"
+      ],
+      "rule_ids": [
+        "memory.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3571,
+        "schema_estimated_tokens": 893
+      },
+      "schema_token_reduction_percent": 92.29,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_forget",
+      "example": "忘掉之前的格式偏好",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_forget"
+      ],
+      "rule_ids": [
+        "memory.forget.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3236,
+        "schema_estimated_tokens": 809
+      },
+      "schema_token_reduction_percent": 93.02,
+      "selected_tool_names": [
+        "ask_user_question",
+        "forget_agent_memory",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_forget",
+      "example": "删除这条记忆",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_forget"
+      ],
+      "rule_ids": [
+        "memory.forget.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3236,
+        "schema_estimated_tokens": 809
+      },
+      "schema_token_reduction_percent": 93.02,
+      "selected_tool_names": [
+        "ask_user_question",
+        "forget_agent_memory",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "skill_use",
+      "example": "找一个 Figma 转代码技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_use"
+      ],
+      "rule_ids": [
+        "skills.use.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2872,
+        "schema_estimated_tokens": 718
+      },
+      "schema_token_reduction_percent": 93.8,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_use",
+      "example": "读取技能的使用说明",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_use"
+      ],
+      "rule_ids": [
+        "skills.use.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2872,
+        "schema_estimated_tokens": 718
+      },
+      "schema_token_reduction_percent": 93.8,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_maintenance",
+      "example": "更新项目的 figma-codegen 技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_maintenance"
+      ],
+      "rule_ids": [
+        "skills.maintenance.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4077,
+        "schema_estimated_tokens": 1020
+      },
+      "schema_token_reduction_percent": 91.19,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "manage_skill",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_maintenance",
+      "example": "创建一个新的项目技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_maintenance"
+      ],
+      "rule_ids": [
+        "skills.maintenance.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4077,
+        "schema_estimated_tokens": 1020
+      },
+      "schema_token_reduction_percent": 91.19,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "manage_skill",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "author_clarification",
+      "example": "目标章节不明确，需要先问作者",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "author_clarification"
+      ],
+      "rule_ids": [
+        "author.clarification.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46332,
+        "schema_estimated_tokens": 11583
+      },
+      "routed": {
+        "count": 2,
+        "schema_bytes": 1650,
+        "schema_estimated_tokens": 413
+      },
+      "schema_token_reduction_percent": 96.43,
+      "selected_tool_names": [
+        "ask_user_question",
+        "request_tool_capabilities"
+      ]
+    }
+  ],
+  "summary": {
+    "schema_token_reduction_p50_percent": 92.29,
+    "routed_schema_token_p50": 893,
+    "full_schema_token_p50": 11583,
+    "deterministic_route_latency_p50_ms": 0.0456,
+    "deterministic_route_latency_p95_ms": 0.0613,
+    "tool_categories": {
+      "agent": [
+        "forget_agent_memory",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "search_agent_memory"
+      ],
+      "blueprint": [
+        "read_blueprint",
+        "stage_blueprint_proposal"
+      ],
+      "conversation": [
+        "ask_story_direction",
+        "ask_user_question",
+        "draw_cards",
+        "request_tool_capabilities"
+      ],
+      "runtime": [
+        "get_agent_runtime"
+      ],
+      "skills": [
+        "list_skills",
+        "manage_skill",
+        "view_skill"
+      ],
+      "story": [
+        "analyze_chapter_semantics",
+        "create_story_audit",
+        "create_story_card_set",
+        "create_story_delivery",
+        "create_story_narrative_run",
+        "create_story_setting_run",
+        "diff_story_commit",
+        "discard_story_card_set",
+        "find_story_semantic_references",
+        "get_current_context",
+        "get_story_card_set",
+        "get_story_delivery",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_narrative_run",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_audits",
+        "list_story_card_sets",
+        "list_story_chapters",
+        "list_story_commits",
+        "list_story_deliveries",
+        "list_story_diagnostics",
+        "list_story_draft_candidates",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_findings",
+        "list_story_narrative_runs",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_setting_candidates",
+        "list_story_threads",
+        "manage_chapter",
+        "preview_story_context",
+        "preview_story_delivery",
+        "read_chapter",
+        "refactor_story_semantics",
+        "replace_story_card",
+        "run_story_narrative",
+        "search_story",
+        "search_story_context",
+        "select_story_card",
+        "stage_chapter_change",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_semantic_refactor",
+        "stage_story_change",
+        "stage_story_draft_candidate",
+        "stage_story_setting_candidates",
+        "stage_thread_change",
+        "update_story_card",
+        "write_chapter"
+      ],
+      "workspace": [
+        "apply_patch",
+        "git_diff",
+        "git_status",
+        "list_directory",
+        "read_file",
+        "run_bash",
+        "search_files",
+        "write_file"
+      ]
+    }
+  },
+  "measurement": "Exact selected names from the deterministic rules router. Schema bytes and estimated tokens use tool_exposure_fingerprints over compact native declarations. This excludes messages, output reserve, safety margin, semantic router cost, discovery follow-up requests, and task completion quality; deterministic route timing is a local microbenchmark over only the profile positive examples; it is not a release gate result. No provider, handler, app, or project DB was used."
+}

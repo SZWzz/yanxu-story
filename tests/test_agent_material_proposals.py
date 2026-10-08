@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
@@ -11,9 +12,11 @@ from pydantic import ValidationError
 from backend.agent_tool_schemas import StageMaterialChangeArgs
 from backend.agent_tools import (
     AgentToolContext,
+    _tool_args_hash,
     _commit_approved_story_proposal,
     build_story_tool_registry,
 )
+from backend.agent_store import AgentStore
 from backend.story_material_field_service import MaterialFieldService
 from backend.story_material_type_service import MaterialTypeService
 from backend.story_state import StoryStateStore
@@ -57,7 +60,7 @@ def test_material_candidate_tool_is_registered_and_requires_approval():
 
     assert definition.access == "propose"
     assert definition.requires_approval is True
-    assert definition.auto_commit_on_approval is True
+    assert definition.auto_commit_on_approval is False
     assert definition.category == "story.propose"
     assert definition.args_model is StageMaterialChangeArgs
     visible = {item.name for item in registry.visible_definitions()}
@@ -83,6 +86,57 @@ def test_tool_stages_a_pending_candidate_without_touching_canon(tmp_path):
     serialized = json.dumps(result, ensure_ascii=False, default=str)
     assert "旧简介-内部" not in serialized
     assert "before" not in result and "after" not in result and "changes" not in result
+
+
+def test_approving_material_candidate_tool_keeps_the_proposal_pending(tmp_path):
+    store, context = _context(tmp_path)
+    entity = store.create_entity(kind="character", name="林默", summary="旧简介")
+    journal = AgentStore(store)
+    session = journal.create_session()
+    turn = journal.create_turn(session["id"], request_id="material-stage", prompt="提出资料修改")
+    attempt = journal.claim_attempt(turn["current_attempt_id"], worker_id="material-worker")
+    tool_call_id = "material-call"
+    approved_context = replace(
+        context,
+        session_id=session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+        operation_journal=journal,
+    )
+    definition = build_story_tool_registry().get("stage_material_change")
+    raw_args = {
+        "entity_id": entity["id"],
+        "source_revision": store.get_entity(entity["id"])["revision_id"],
+        "changes": {"summary": "候选简介"},
+        "reason": "整理",
+    }
+    preview = build_story_tool_registry().preview_call(
+        "stage_material_change", approved_context, raw_args, operation_id="material-operation"
+    )
+    approved_context = replace(
+        approved_context,
+        approved_interactions={
+            tool_call_id: {
+                "status": "resolved",
+                "args_hash": _tool_args_hash(raw_args),
+                "preview": preview,
+            }
+        },
+    )
+
+    result = asyncio.run(
+        build_story_tool_registry().invoke_tool_neutral(
+            "stage_material_change", approved_context, tool_call_id, raw_args
+        )
+    )
+
+    proposal = store.get_proposal(result["proposal_id"])
+    assert result["status"] == "pending"
+    assert proposal["status"] == "pending"
+    assert store.get_entity(entity["id"])["summary"] == "旧简介"
 
 
 def test_tool_result_does_not_leak_hidden_extension_values(tmp_path):

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
+import type { SidebarSessionActionResult } from '../components/ui/ConversationActions';
 import { Button } from '../components/ui/Button';
 import { DocumentDock } from './DocumentDock';
 import { AgentWorkspace } from './AgentWorkspace';
@@ -33,6 +34,8 @@ export function ProjectShell({
   onSearchChange,
   archive = 'active',
   onArchiveChange,
+  onSetTaskArchived,
+  onDeleteTask,
   tasksLoading = false,
   tasksError = null,
   hasMoreTasks = false,
@@ -58,6 +61,8 @@ export function ProjectShell({
   onSearchChange: (value: string) => void;
   archive?: ArchiveFilter;
   onArchiveChange?: (value: ArchiveFilter) => void;
+  onSetTaskArchived?: (taskId: string, archived: boolean) => Promise<SidebarSessionActionResult>;
+  onDeleteTask?: (taskId: string) => Promise<SidebarSessionActionResult>;
   tasksLoading?: boolean;
   tasksError?: string | null;
   hasMoreTasks?: boolean;
@@ -196,13 +201,22 @@ export function ProjectShell({
       // 从设置里点工作面：设置占的就是中栏那块，不关掉就看不到自己刚选的面。
       setSettingsOpen(false);
       const layout = useLayoutStore.getState();
-      if (layout.mode === 'maximized') toggleDockMaximized();
+      if (layout.mode === 'maximized') closeDock();
       else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
       // 选中的工作区需要可见：从窄屏抽屉进入资料/交付后收起遮挡正文的抽屉。
       if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
     },
-    [setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+    [closeDock, setSidebarCollapsed, showTaskPane],
   );
+
+  const openDocumentsFullscreen = useCallback(() => {
+    // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
+    initialSectionApplied.current = true;
+    setSettingsOpen(false);
+    openDock();
+    if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
+    if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
+  }, [openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized]);
 
   const openChapterBlueprint = useCallback(
     (chapterId: string) => {
@@ -308,7 +322,7 @@ export function ProjectShell({
   // floats as a drawer takes nothing at all.
   const roomPx = mainWidth(viewportWidth, sidebarCollapsed || sidebarIsDrawer);
   const maxDock = Math.max(LAYOUT.dockMinPx, roomPx - LAYOUT.conversationMinPx);
-  // 只显示一栏的时候“写作区在哪一边”没有意义：按钮灰着并说出原因，不随宽度忽隐忽现。
+  // 只显示一栏时停靠方向不可用：按钮置灰，理由放在 title 提示中，不占页头空间。
   const dockSideLockedReason =
     mode === 'maximized'
       ? '这一屏只显示文稿（放大态），停靠方向等返回任务后再改。'
@@ -432,16 +446,19 @@ export function ProjectShell({
           onCollapsedChange={setSidebarCollapsed}
           onSelectTask={selectTask}
           onNewTask={createTask}
-          onOpenDocuments={openDock}
+          onOpenDocuments={openDocumentsFullscreen}
           onOpenSettings={openSettings}
           settingsOpen={settingsOpen}
-          documentsOpen={dockOpen}
+          documentsOpen={showDock}
+          documentsOnlyPane={showDock && !showTask}
           onOpenProjectSwitcher={() => setSwitcherOpen(true)}
           taskCount={conversationCount}
           documentCount={documentCount}          searchValue={searchValue}
           onSearchChange={onSearchChange}
           archive={archive}
           onArchiveChange={onArchiveChange}
+          onSetTaskArchived={onSetTaskArchived}
+          onDeleteTask={onDeleteTask}
           loading={tasksLoading}
           error={tasksError}
           hasMore={hasMoreTasks}
@@ -469,7 +486,6 @@ export function ProjectShell({
               projectId={projectId}
               projectName={config.name}
               onClose={closeSettings}
-              wideLayout={viewportWidth >= 1800}
               visible={settingsOpen}
               onDirtyChange={setSettingsDirty}
               discardToken={settingsDiscardToken}

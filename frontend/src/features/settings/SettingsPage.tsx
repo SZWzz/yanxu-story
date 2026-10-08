@@ -63,8 +63,6 @@ const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'appearance', label: '外观', hint: '主题与布局' },
 ];
 
-const WIDE_MODEL_GROUPS = GROUPS.filter((row) => row.id !== 'project' && row.id !== 'appearance');
-
 type Load<T> =
   | { kind: 'loading' }
   | { kind: 'ready'; value: T }
@@ -133,7 +131,7 @@ function GroupFrame({
   children: React.ReactNode;
 }) {
   return (
-    <section aria-label={title} className="max-w-[760px] text-ui">
+    <section aria-label={title} className="w-full text-ui">
       <h2 className="text-title font-semibold">{title}</h2>
       <p className="mt-1 text-ui text-ink-2">{description}</p>
       {notice ? <p role="status" data-testid="settings-group-notice" className="mt-2 text-ui text-ink-2">{notice}</p> : null}
@@ -867,9 +865,7 @@ function AppearanceGroup() {
 
 export function SettingsPage({
   projectId,
-  projectName,
   onClose,
-  wideLayout = false,
   visible = true,
   onDirtyChange,
   discardToken,
@@ -878,7 +874,6 @@ export function SettingsPage({
   projectId: string;
   projectName: string;
   onClose: () => void;
-  wideLayout?: boolean;
   /** 外壳把设置藏起来时显式传 false：藏着的面板不吃焦点、不吃快捷键（B06 步骤 3）。 */
   visible?: boolean;
   /** 这一页里还有没有未保存的改动（切项目要拿它拦一下）。 */
@@ -888,7 +883,6 @@ export function SettingsPage({
   ref?: Ref<HTMLElement>;
 }) {
   const [group, setGroup] = useState<SettingsGroup>('connection');
-  const activeWideGroup = WIDE_MODEL_GROUPS.some((row) => row.id === group) ? group : 'connection';
   /**
    * 脏是分组的：每组各报各的，这里只管「有没有任何一组脏」。用 key 记账，
    * 否则一组报 false 会把另一组刚报的 true 抹掉。
@@ -901,6 +895,41 @@ export function SettingsPage({
   useEffect(() => {
     onDirtyChange?.(anyDirty);
   }, [anyDirty, onDirtyChange]);
+
+  const groupContent = group === 'connection' ? (
+    <SettingsPanel projectId={projectId} onClose={onClose} />
+  ) : group === 'retrieval' ? (
+    <RetrievalGroup projectId={projectId} />
+  ) : group === 'embedding' ? (
+    <ProviderGroup
+      projectId={projectId}
+      kind="embedding"
+      onDirtyChange={(dirty) => reportDirty('embedding', dirty)}
+      discardToken={discardToken}
+    />
+  ) : group === 'reranker' ? (
+    <ProviderGroup
+      projectId={projectId}
+      kind="reranker"
+      onDirtyChange={(dirty) => reportDirty('reranker', dirty)}
+      discardToken={discardToken}
+    />
+  ) : group === 'agentic' ? (
+    <AgenticGroup
+      projectId={projectId}
+      onDirtyChange={(dirty) => reportDirty('agentic', dirty)}
+      discardToken={discardToken}
+    />
+  ) : group === 'project' ? (
+    <ProjectGroup
+      projectId={projectId}
+      onDirtyChange={(dirty) => reportDirty('project', dirty)}
+      discardToken={discardToken}
+    />
+  ) : (
+    <AppearanceGroup />
+  );
+
   return (
     <section
       aria-label="设置"
@@ -908,123 +937,54 @@ export function SettingsPage({
       aria-hidden={visible ? undefined : true}
       tabIndex={-1}
       ref={ref}
-      data-layout={wideLayout ? 'wide-three-group' : 'group-navigation'}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-window bg-surface p-3 text-ui shadow-card"
+      data-layout="figma-settings"
+      data-theme-frame="theme-v2-canvas"
+      className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden rounded-window bg-page-v2 p-3 text-ui shadow-figma-workspace md:p-5"
     >
-      <header className="flex shrink-0 items-center gap-2">
+      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="text-display font-semibold">设置</h1>
-        <span className="text-ui text-ink-3">
-          {projectName} · 存在项目库里，跟随这个项目 · 全部改动即时生效
-        </span>
-        <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
+        <Button className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={onClose}>
           返回工作区
         </Button>
       </header>
-      {wideLayout ? (
-        <div className="grid min-h-0 flex-1 grid-cols-3 gap-3" data-testid="settings-wide-groups">
-          <section aria-label="模型与连接" className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
-            <h2 className="shrink-0 text-ui font-semibold">模型与连接</h2>
-            <div className="flex min-h-0 min-w-0 flex-1 gap-3">
-              <nav aria-label="模型与连接设置分组" className="w-32 shrink-0 space-y-1 overflow-y-auto">
-                {WIDE_MODEL_GROUPS.map((row) => (
-                  <button
-                    key={row.id}
-                    type="button"
-                    aria-label={row.label}
-                    aria-pressed={activeWideGroup === row.id}
-                    onClick={() => setGroup(row.id)}
-                    className={
-                      // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
-                      // 边框常驻 2px，选中时不会横向跳动。
-                      'block w-full rounded-control border-l-2 px-2 py-1.5 text-left ' +
-                      (activeWideGroup === row.id
-                        ? 'border-accent bg-surface font-medium text-ink'
-                        : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')
-                    }
-                  >
-                    <span className="block">{row.label}</span>
-                    <span className="block text-meta text-ink-3">{row.hint}</span>
-                  </button>
-                ))}
-              </nav>
-              <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
-                {activeWideGroup === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
-                {activeWideGroup === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
-                {activeWideGroup === 'embedding' ? <ProviderGroup projectId={projectId} kind="embedding" /> : null}
-                {activeWideGroup === 'reranker' ? <ProviderGroup projectId={projectId} kind="reranker" /> : null}
-                {activeWideGroup === 'agentic' ? <AgenticGroup projectId={projectId} /> : null}
-              </div>
-            </div>
-          </section>
-          <section aria-label="项目设置" className="min-h-0 min-w-0 overflow-auto pr-1">
-            <ProjectGroup
-              projectId={projectId}
-              onDirtyChange={(dirty) => reportDirty('project', dirty)}
-              discardToken={discardToken}
-            />
-          </section>
-          <section aria-label="外观设置" className="min-h-0 min-w-0 overflow-auto pr-1">
-            <AppearanceGroup />
-          </section>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 gap-4">
-          <nav aria-label="设置分组" className="w-40 shrink-0 space-y-1 overflow-y-auto">
-            {GROUPS.map((row) => (
-              <button
-                key={row.id}
-                type="button"
-                aria-label={row.label}
-                aria-pressed={group === row.id}
-                onClick={() => setGroup(row.id)}
-                className={
-                  group === row.id
-                    ? 'block w-full rounded-control bg-hover-2 px-2 py-1.5 text-left text-ink'
-                    : 'block w-full rounded-control px-2 py-1.5 text-left text-ink-2 hover:bg-hover hover:text-ink'
-                }
-              >
-                <span className="block">{row.label}</span>
-                <span className="block text-meta text-ink-3">{row.hint}</span>
-              </button>
-            ))}
-          </nav>
-          <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
-            {group === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
-            {group === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
-            {group === 'embedding' ? (
-              <ProviderGroup
-                projectId={projectId}
-                kind="embedding"
-                onDirtyChange={(dirty) => reportDirty('embedding', dirty)}
-                discardToken={discardToken}
-              />
-            ) : null}
-            {group === 'reranker' ? (
-              <ProviderGroup
-                projectId={projectId}
-                kind="reranker"
-                onDirtyChange={(dirty) => reportDirty('reranker', dirty)}
-                discardToken={discardToken}
-              />
-            ) : null}
-            {group === 'agentic' ? (
-              <AgenticGroup
-                projectId={projectId}
-                onDirtyChange={(dirty) => reportDirty('agentic', dirty)}
-                discardToken={discardToken}
-              />
-            ) : null}
-            {group === 'project' ? (
-              <ProjectGroup
-                projectId={projectId}
-                onDirtyChange={(dirty) => reportDirty('project', dirty)}
-                discardToken={discardToken}
-              />
-            ) : null}
-            {group === 'appearance' ? <AppearanceGroup /> : null}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 @3xl:flex-row @3xl:gap-6">
+        <label className="flex h-9 shrink-0 items-center gap-2 rounded-control bg-surface px-3 text-meta text-ink-3 @3xl:hidden">
+          分组
+          <select
+            aria-label="设置分组"
+            className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none"
+            value={group}
+            onChange={(event) => setGroup(event.target.value as SettingsGroup)}
+          >
+            {GROUPS.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}
+          </select>
+        </label>
+        <nav aria-label="设置分组" className="hidden shrink-0 space-y-0.5 overflow-y-auto @3xl:block @3xl:w-[220px]">
+          {GROUPS.map((row) => (
+            <button
+              key={row.id}
+              type="button"
+              aria-label={row.label}
+              aria-pressed={group === row.id}
+              onClick={() => setGroup(row.id)}
+              className={
+                'flex h-12 w-full flex-col justify-center gap-0.5 rounded-control border-l-2 px-2.5 py-1.5 text-left ' +
+                (group === row.id
+                  ? 'border-accent bg-surface text-ink'
+                  : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')
+              }
+            >
+              <span className="block text-ui font-medium">{row.label}</span>
+              <span className="block text-meta text-ink-3">{row.hint}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+          <div className="w-full max-w-[892px] rounded-card bg-surface p-4 shadow-card md:p-6">
+            {groupContent}
           </div>
         </div>
-      )}
+      </div>
     </section>
   );
 }

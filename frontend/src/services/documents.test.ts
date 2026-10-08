@@ -124,6 +124,17 @@ describe('readDocument', () => {
 });
 
 describe('trashPath', () => {
+  it('删除的网络断开、服务端超时和损坏回执都保留为结果未知', async () => {
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    expect(await trashPath('alpha', 'a.md', 'op-network')).toMatchObject({ kind: 'unknown' });
+  });
+  for (const status of [408, 500, 503, 200]) {
+    it(`删除 HTTP ${status} 的非回执不能算失败或已应用`, async () => {
+      respond(status, {});
+      expect(await trashPath('alpha', 'a.md', `op-${status}`)).toMatchObject({ kind: 'unknown' });
+    });
+  }
+
   it('applies a leaf delete and reports the chapters it touched', async () => {
     respond(200, { trash_id: 'op-1', trashed_documents: 1, affected_chapters: ['ch_1'] });
 

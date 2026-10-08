@@ -207,36 +207,36 @@ export function SettingsPanel({
     <section
       aria-label="模型与连接设置"
       ref={ref}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-control border border-line bg-surface p-4 text-ui"
+      className="flex w-full flex-col text-ui"
       data-testid="settings-panel"
     >
-      <header className="flex items-center gap-2">
+      <header className="flex h-8 items-center gap-2">
         <h1 className="text-title font-semibold">模型设置</h1>
-        <span className="text-ui text-ink-3">
+        <span className="inline-flex h-[22px] items-center rounded-chip bg-field px-2 font-mono text-meta text-ink-2">
           {settings ? `${settings.provider} · ${settings.status}` : loading ? '读取中' : '未读取'}
         </span>
-        <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
+        <Button className="ml-auto h-7 rounded-chip! bg-field px-3 text-ui text-ink-2 shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={onClose}>
           关闭
         </Button>
       </header>
 
       {detail ? (
-        <p role="alert" className="text-orange">
+        <p role="alert" className="mt-3 rounded-control bg-orange-tint px-3 py-2 text-ui text-orange">
           读不到设置：{detail}
         </p>
       ) : null}
       {notice ? (
-        <p role="status" data-testid="settings-notice" className="text-ink-2">
+        <p role="status" data-testid="settings-notice" className="mt-3 text-ui text-ink-2">
           {notice}
         </p>
       ) : null}
 
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="flex flex-col gap-1">
-          Provider
+      <div className="mt-5 grid gap-x-4 gap-y-4 sm:grid-cols-2">
+        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+          <span>Provider</span>
           <select
             aria-label="provider"
-            className="rounded-chip border border-line bg-inset px-2 py-1"
+            className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:bg-inset disabled:text-ink-3"
             value={draft.provider}
             disabled={providerCatalog.kind !== 'ready' || saving}
             onChange={(event) => {
@@ -266,12 +266,12 @@ export function SettingsPanel({
             </span>
           ) : null}
         </label>
-        <label className="flex flex-col gap-1">
-          Model
+        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+          <span>Model</span>
           {catalog.kind === 'ready' && catalog.models.length > 0 ? (
             <select
               aria-label="model"
-              className="rounded-chip border border-line bg-inset px-2 py-1"
+              className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={draft.model}
               onChange={(event) => {
                 const model = event.target.value;
@@ -300,7 +300,7 @@ export function SettingsPanel({
           ) : (
             <input
               aria-label="model"
-              className="rounded-chip border border-line bg-inset px-2 py-1"
+              className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={draft.model}
               onChange={(event) => setDraft((current) => ({
                 ...current,
@@ -324,31 +324,33 @@ export function SettingsPanel({
             </span>
           ) : null}
         </label>
-        <label className="flex flex-col gap-1 sm:col-span-2">
-          Base URL
+        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3 sm:col-span-2">
+          <span>Base URL</span>
           <input
             aria-label="base url"
-            className="rounded-chip border border-line bg-inset px-2 py-1"
+            className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={draft.baseUrl}
             placeholder="切换 Provider 后留空会使用服务端默认地址"
             onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
           />
         </label>
-        <label className="flex flex-col gap-1 sm:col-span-2">
-          API Key（{settings?.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）
+        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3 sm:col-span-2">
+          <span>API Key（{settings?.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）</span>
           {/* 名字只有一个来源：可见的那句「API Key（…）」；再给一个 aria-label 会让两边说法不一致。 */}
           <input
             type="password"
             autoComplete="off"
-            className="rounded-chip border border-line bg-inset px-2 py-1"
+            className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={draft.apiKey}
+            placeholder={settings?.hasApiKey ? '已配置；输入新密钥以替换' : '未配置'}
             onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value }))}
           />
         </label>
-        <label className="flex flex-col gap-1">
-          推理强度
+        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+          <span>推理强度</span>
           <select
             aria-label="reasoning effort"
+            className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={draft.reasoningEffort}
             onChange={(event) => setDraft((current) => ({ ...current, reasoningEffort: event.target.value }))}
           >
@@ -363,28 +365,30 @@ export function SettingsPanel({
         </label>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-line pt-2 text-ui" data-testid="theme-row">
-        <span>主题</span>
+      <div className="mt-5 flex flex-col items-start gap-1.5 border-t border-line-soft pt-5" data-testid="theme-row">
+        <span className="text-meta text-ink-3">主题</span>
         <SegmentedControl
           ariaLabel="主题"
           options={['浅色', '深色', '跟随系统']}
           value={theme === 'dark' ? '深色' : theme === 'system' ? '跟随系统' : '浅色'}
           onChange={(label) => setTheme(label === '深色' ? 'dark' : label === '跟随系统' ? 'system' : 'light')}
+          className="w-[208px] rounded-control! bg-field! [&>button]:rounded-chip [&>button]:px-2 [&>span]:rounded-chip"
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
-        <Button size="sm" onClick={() => void submit()} disabled={saving}>
+      <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line-soft pt-5">
+        <Button className="h-8 rounded-control! px-3.5" size="sm" variant="accent" onClick={() => void submit()} disabled={saving}>
           保存
         </Button>
         {settings?.hasApiKey ? (
-          <Button size="sm" variant="secondary" onClick={() => void save({ clearApiKey: true })} disabled={saving}>
+          <Button className="h-8 rounded-control! bg-field px-3.5 shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={() => void save({ clearApiKey: true })} disabled={saving}>
             清除已存的密钥
           </Button>
         ) : null}
         <Button
+          className="h-8 rounded-control! bg-field px-3.5 shadow-none hover:bg-hover"
           size="sm"
-          variant="secondary"
+          variant="quiet"
           onClick={() => void runTest({
             provider: draft.provider,
             baseUrl: draft.baseUrl,
@@ -396,7 +400,7 @@ export function SettingsPanel({
         >
           测试连接
         </Button>
-        <span data-testid="connection-verdict" role="status" className="text-ink-2">
+        <span data-testid="connection-verdict" role="status" className="text-ui text-ink-2">
           {test.kind === 'unreachable'
             ? `${TEST_LABEL.unreachable}：${test.code}`
             : test.kind === 'connected'

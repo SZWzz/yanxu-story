@@ -1125,6 +1125,8 @@ class AgentMemoryStore:
                 {
                     "source_id": f"agent-memory:working:{self.agent_id}",
                     "type": "agent_short_term_memory",
+                    "memory_kind": "working",
+                    "summary": "",
                     "label": "Agent 工作记忆",
                     # Keep the model-facing trace relative to the project;
                     # the host's absolute vault path is an implementation
@@ -1151,6 +1153,7 @@ class AgentMemoryStore:
                 {
                     "source_id": f"agent-memory:{item['id']}",
                     "type": "agent_long_term_memory",
+                    "memory_kind": str(item.get("kind") or ""),
                     "label": str(item.get("title") or item.get("kind") or "Agent 记忆"),
                     "path": "",
                     "locator": str(item["id"]),
@@ -1161,6 +1164,7 @@ class AgentMemoryStore:
                     "agent_id": self.agent_id,
                     "excerpt": str(item.get("content") or "")[:1400],
                     "text": str(item.get("content") or ""),
+                    "summary": str(item.get("summary") or ""),
                     "content_fingerprint": str(item.get("content_fingerprint") or ""),
                     "retrieval_channel": str(item.get("retrieval_channel") or "lexical"),
                     "retrieval_score": item.get("score", 0),

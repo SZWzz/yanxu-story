@@ -56,6 +56,8 @@ async function openBlueprintChapter(page: Page, title: string) {
   await expect(page.getByTestId('blueprint-workspace')).toBeVisible();
   await page.getByRole('button', { name: title, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+  const versions = page.getByTestId('blueprint-version-strip');
+  if (!(await versions.evaluate((node) => (node as HTMLDetailsElement).open))) await versions.locator('summary').click();
   await expect(page.getByTestId('chapter-workflow-latest')).toBeVisible();
 }
 

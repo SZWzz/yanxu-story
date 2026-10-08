@@ -64,7 +64,7 @@ async function selectSession(page: Page, title: string) {
   await page.getByLabel('搜索对话').fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
   return row;
 }
 
@@ -215,6 +215,54 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   await expect(
     page.locator('#sidebar-task-list li').filter({ hasText: '需要找到' }).first(),
   ).toContainText('已归档');
+});
+
+test('the conversation group collapses and archived conversations can be restored or deleted', async ({ page, request }) => {
+  const title = `可管理对话 ${stamp(test.info())}`;
+  const created = await createSession(request, title);
+  await openWorkspace(page);
+
+  await page.getByRole('button', { name: '折叠对话列表' }).click();
+  await expect(page.getByRole('button', { name: '展开对话列表' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByLabel('搜索对话')).toBeHidden();
+  await page.getByRole('button', { name: '展开对话列表' }).click();
+
+  const activeRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
+  await expect(activeRow).toHaveCount(1);
+  await activeRow.getByRole('button', { name: '更多对话操作' }).click();
+  await page.getByRole('menuitem', { name: '归档对话' }).click();
+  await expect(activeRow).toHaveCount(0);
+  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('archived');
+
+  let archivedRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
+  await expect(archivedRow).toHaveCount(1);
+  await archivedRow.getByRole('button', { name: '更多对话操作' }).click();
+  await page.getByRole('menuitem', { name: '移出归档' }).click();
+  await expect(archivedRow).toHaveCount(0);
+
+  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('active');
+  const restoredRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
+  await restoredRow.getByRole('button', { name: '更多对话操作' }).click();
+  await page.getByRole('menuitem', { name: '归档对话' }).click();
+  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('archived');
+
+  archivedRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
+  await expect(archivedRow).toHaveCount(1);
+  await archivedRow.getByRole('button', { name: '更多对话操作' }).click();
+  await page.getByRole('menuitem', { name: '删除对话' }).click();
+  await expect(page.getByRole('alertdialog', { name: '删除对话？' })).toContainText('此操作无法撤销');
+  await page.getByRole('button', { name: '取消' }).click();
+  expect((await request.get(`/api/agent/sessions/${created.id}?project_id=${project}`)).status()).toBe(200);
+
+  await archivedRow.getByRole('button', { name: '更多对话操作' }).click();
+  await page.getByRole('menuitem', { name: '删除对话' }).click();
+  const deletion = page.waitForResponse(
+    (response) => response.url().includes(`/api/agent/sessions/${created.id}`) && response.request().method() === 'DELETE',
+  );
+  await page.getByRole('button', { name: '永久删除对话' }).click();
+  expect((await deletion).status()).toBe(204);
+  await expect(archivedRow).toHaveCount(0);
+  expect((await request.get(`/api/agent/sessions/${created.id}?project_id=${project}`)).status()).toBe(404);
 });
 
 test('the chosen workflow is sent and becomes part of the turn record', async ({

@@ -143,8 +143,22 @@ def test_run_turn_phases_keep_the_same_event_sequence_and_terminal(tmp_path) -> 
     if os.environ.get("TURN_PHASE_CAPTURE"):
         print(json.dumps(observed, ensure_ascii=True, indent=1, sort_keys=True))
         return
-    assert observed == GOLDEN, json.dumps(
-        {"observed": observed, "golden": GOLDEN}, ensure_ascii=True, indent=1, sort_keys=True
+    assert observed["success"] == GOLDEN["success"]
+    assert observed["refused"] == GOLDEN["refused"]
+
+    # Cancellation can be accepted on either side of the core's execution_plan
+    # event: the service exposes the running turn before the harness emits its
+    # plan, so the test's status poll races that callback. Keep the event set and
+    # terminal ordering stable without pinning this scheduler-dependent pair.
+    canceled = observed["canceled"]
+    assert {key: value for key, value in canceled.items() if key != "events"} == {
+        key: value for key, value in GOLDEN["canceled"].items() if key != "events"
+    }
+    events = canceled["events"]
+    assert events[:3] == ["run_queued", "run_started", "model_started"]
+    assert events[3:] in (
+        ["run_cancel_requested", "execution_plan", "run_canceled"],
+        ["execution_plan", "run_cancel_requested", "run_canceled"],
     )
 
 

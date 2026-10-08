@@ -1,13 +1,99 @@
 # StoryIDE 开发档案
 
-更新：2026-10-07。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
+更新：2026-10-08。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
 
+工具路由设计变更清单七项已在当前工作树补齐：四档阶段、对象域与作用域否定、实际副作用/审批后行为、禁止替代绕过、注册/授权隐藏状态、current/preview 互斥及同树来源快照。最新实施与限制见 DEV-20261008-005 和[变更清单](implementation/tool-routing-design-change-notice-2026-10-08.md)。初始 12 failed / 32 passed 的测试先行证据已记录；工具路由和审批定向集通过，完整 `tests/agent_runtime` 与相邻合同集 **406 passed**。当前快照 80 registered / 14 legacy / 65 ask-visible / 66 full-visible；不是 10 月 8 日较早 `79/64/48` 采样值。
+
+### DEV-20261008-005 — 工具路由设计变更清单七项对齐
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者要求补齐 `tool-routing-design-change-notice-2026-10-08.md`。保留当前 main 及既有 WIP，只修改路由合同、资料提案审批路径、相关测试、测量脚本和本记录；未暂存、提交或推送。
+
+改动：引入 propose 阶段与 per-tool `side_effects`，实体/关系/事实/故事线提案审批后只写 pending 候选，不触碰正典或自动生成 Story Commit；审批预览对候选不再生成虚假的 canonical after hash。路由记录 `ObjectEvidence` 和逐能力可用状态，语义候选必须与用户明确对象域相交。候选/正典/全写入否定各自生效；章节应用要求章节/正文对象证据，不能由“写入 README 文件”触发。能力目录声明 mutation domains 与 forbidden substitutes，路由和发现共用约束。current/preview 分开，显式 `context_compare` profile 才双读。manifest 保存对象证据与 capability availability，执行合同 fingerprint 纳入副作用。
+
+验证 / 结果：变更前新增专项测试先红 **12 failed / 32 passed**。工具路由与审批定向集合 **99 passed**，完整 `tests/agent_runtime` 与相邻合同集第一轮 **404 passed / 1 failed**；按新候选合同修复后最终复跑 **406 passed**。`.venv/bin/python scripts/measure_agent_tool_routing.py` → 快照 65 个正例 / 63 个反例 smoke，profile 自检遗漏 0、误匹配 0；ask 65 工具 / 46,346 bytes / 11,587 tokens，full 66 / 47,256 bytes / 11,814 tokens，正例路由 schema tokens 中位数减少 92.24%。`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → **18 anchors / 18 OK**；相关 Python 文件 `compileall` 通过，最终 `git diff --check` exit0。这些是静态声明与本地微基准，不是 provider 质量/成本结论。
+
+限制 / 交付：同树 hash 与 profile/声明指纹见[最终路由快照](implementation/tool-routing-final-snapshot-2026-10-08.json)，摘要源码树 SHA-256 为 `7d357e8852285d9e6ce2ca39b17a223c9faaa268c0f5c95fb72f0e2708190d92`。Manifest v2 明确拒绝旧 v1 恢复，要求新 turn；Git HEAD 93fa648f，本轮及同期既有 WIP 均未提交，未调用真实模型。
+
+工具路由目录纠偏（2026-10-08）：实施目标锁定当前 main 源码树，三树实际导出为 79/64/48 与两份 81/66/50（注册/ask 可见/novel）；run_bash 三树均注册。四档 phase 与禁止绕过组合已入方案；main 的 stage_material_change 自动采用元数据差异作为 TR00 前置缺口。源码/schema 和 diff 见[核对报告](implementation/tool-routing-audit-2026-10-08/README.md)，最新事实见 DEV-20261008-004。
+
+### DEV-20261008-004 — 跨树注册表导出、四档阶段与目录门纠偏
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者指出 64/66、48/46、命令注册与三档 phase 缺口，要求确认实际树、导出差分及接受四档。作者随后要求忽略目录草案文件定位，因此未使用那份未提供清单或声称已验证其六个 profile。
+
+事实 / 决策：当前会话与方案目标固定 `<REPO>`，main HEAD 93fa648，保留 WIP。独立进程实测 main 79 registered / 14 legacy / ask+auto 64 / full 65 / novel 48；story-graph-canvas HEAD 758076d 与 agent-author-workflow HEAD 777107b 均 81/14/66/67/50。三树都有 run_bash，ask/auto 不可见；B 比 A 多 get_material_detail、get_material_schema，没有删除，stage_material_change 授权/自动采用/schema 和 write_chapter schema 另有差异。未提供的 novel=46 清单不能从已知 diff 猜解释。
+
+方案修订：目标根/HEAD/source hash 冻结，不跨树搬目录或收益表；百分比表明确为 current-main 历史人工组合，不作为 TR01 实际 profile 或其他树验收。接受 read/propose/generate/apply 四档，显式效果字段含批准后自动路径，不按 stage_ 前缀；否定按本体/候选/全写作用域区分。main 的 stage_material_change auto_commit_on_approval=True 不满足纯提案，列为 TR00 前置合同缺口；stage_blueprint_proposal 没有该自动采用标记。增加 available/absence_reason、mutation_domains/forbidden_substitutes、上下文读取互斥和七项目录门。main 现已有未跟踪的 request_budget.py/tool_exposure.py，改正初轮不存在的旧事实，要求核对复用同期 WIP，不宣称已验收。
+
+验证命令 / 结果：三棵 cwd 独立导出均 exit0，handler 为不执行 stub、不启动 app/Provider 或打开项目库；报告及重跑脚本保存在 docs/implementation/tool-routing-audit-2026-10-08。`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python docs/implementation/tool-routing-audit-2026-10-08/export_catalog.py /tmp/storyide-routing-audit current-main` → 79/64/65/48 重现。`.venv/bin/python -` 静态核验 → 65 个 nonlegacy 唯一归属、三份关键 source hash 当前仍相符、导出脚本语法有效、四档已替换三档。`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → 15 anchors / 15 OK / exit0；`git diff --check` → exit0。
+
+限制 / 交付状态：没有核验运行中服务的 cwd/import root，没有执行产品回归或真实模型，不把 source root 视为运行服务证明；没有改运行时、当前 index 或其他 WIP，没有暂存/提交/推送。
+
+Agent 工具路由（2026-10-08）：完成[最终方案 v1](superpowers/plans/2026-10-08-agent-tool-routing-plan.md)，任务约束、多意图语义召回、阶段过滤、依赖组装与有界发现统一为一个方案；补充写作偏好/对话任务/故事事实标签及上下文召回边界，TR00–TR06 待实施。当前树普通模式 64 个声明估算 11,829 tokens；章节续写/修改保守组合 14 个估算 2,511 tokens，未含拟新增发现工具。追加边界与最新设计校验见 DEV-20261008-003，最终决策见 DEV-20261008-002，初轮基线证据见 DEV-20261008-001。
+
+### DEV-20261008-003 — 路由阶段过滤与两条记忆管线
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者建议用 profile phase 避免主题相近误开写能力，并区分写作偏好与故事事实召回。修订原最终方案 §4.1/4.2、§5.1/5.2/5.4、发现/manifest 合同与 TR01/回归要求；不改运行时代码或现有参数 schema。
+
+决策 / 发现：默认 read 与明确禁止修改分开，generate 仅候选/报告，apply 须有本目标修改意图或有效作者决定；effect_tags 覆盖审批后效果，不能按 access=mutate 一刀切。发现可补漏掉的 generate，不自行授予 apply。“写一段宗门日常”是生成意图而非只读；无目标的“引入宗门”保守讨论/方向。memory_subject 分为 author_preference、conversation_task、story_canon，保持同一工具唯一归属和各自来源；高频偏好由已有上下文层优先选择有界 optional 块，事实从 StoryState/故事上下文读取并保留版本/时点。CodeGraph 核对现有 SearchAgentMemoryArgs 无 kind 过滤字段、记忆受限视角 gate 不允许自由文本标签绕过，方案明确保留两项边界。
+
+验证命令 / 结果：`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → **14 anchors / 14 OK / exit0**。`.venv/bin/python -` 静态 AST/Markdown 对照 → **65 个工具恰好归属一次**，新阶段/subject 合同标签存在、代码围栏配对；`git diff --check` → exit0。新增阶段歧义、发现补齐、混合记忆、旧偏好覆盖、POV withheld、上下文去重与预算测试要求，未实施或执行产品测试。
+
+限制 / 交付状态：只改方案、索引与开发记录；偏好块 256 estimated tokens 是待验证软上限，没有扩大记忆过滤权限、全局偏好存储或正典自动采用。未暂存、提交、推送或调用真实 Provider。
+
+### DEV-20261008-002 — 工具路由最终方案 v1
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者要求修改之前的方案并给出最终方案。直接重写原方案正文，合并规则与语义复审，更新计划索引；没有改运行时代码、项目数据或同期其他 WIP。
+
+最终决策：默认策略 hybrid，已配置且通过评测的真实语义 Embedding 可用时召回多意图，任务约束与纯函数组装器补齐依赖并检查候选/预算；语义不可用时规则与发现接管。首版不部署生成式分类模型。能力/profile 元数据复用唯一工具目录，清单保存与最终 dispatch 输入在 lease/CAS 下绑定；恢复使用原清单，发现只能在结算边界扩展且遵守只读/命令约束。新增模块职责、故障状态、冷/热延迟、向量校验/缓存与校准留出集均写入最终正文。唯一实施序列更新为 TR00–TR06，全部待实施；本记录取代初稿作为当前决策。
+
+验证命令 / 结果：`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → **13 anchors / 13 OK / exit0**。`.venv/bin/python -` 对照工具目录 AST 与方案能力表 → **65 个 nonlegacy 工具恰好归属一次，零遗漏/重复/额外项**；同时核对初稿复审标题已移除、TR00–TR06 每阶段完整、代码围栏配对。`git diff --check` → exit0。
+
+限制 / 交付状态：只完成最终设计和文档静态验证，没有运行产品回归、真实 Provider 或语义模型；250 ms 是待测设计上限，静态 schema 减少不是实际质量、延迟或账单结论。没有暂存、提交或推送。
+
+### DEV-20261008-001 — Agent 工具路由方案及分支基线核对
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者提供工具声明开销调研并要求设计方案。核对当前 HEAD `93fa648` 与同期 WIP，保留所有已有修改；本轮新增方案、计划索引入口和本记录，没有改运行时代码。
+
+决策 / 发现：采用规则预路由、细粒度能力目录和有界 request_tool_capabilities 发现申请，仍由唯一 core 循环选择工具，现有网关授权执行。每次请求与 checkpoint 绑定实际声明清单及合同指纹。当前树 79 个工具、14 个 legacy、普通可见 64 个；与作者引用工作树的 81/66 不同，且本树没有 AW07 的 request_budget.py，方案将完整请求预算列为实施前提。分六阶段 TR00–TR05，均待实施。
+
+追加设计复审（同日）：作者提供 Qwen 的小模型/Embedding 路由思路；方案 §5.3 增加可插拔语义召回接口与 profile 描述/样例，优先离线评测 Embedding，保留规则及发现回退。CodeGraph 核对当前 builtin_local_embedding 为 feature hashing，不能作为预训练语义分类；不默认新增远端请求/下载本地权重。核对 Qwen 官方 Embedding/Coder 说明，未推断本项目分类质量与性能。多标签、依赖闭包、原生 tools、实际清单与 checkpoint 合同保持；本次没有实施或运行模型。
+
+验证 / 证据：CodeGraph 核对 catalog、core_tools、runner、transcript 工具差分、Provider 与 checkpoint 链。项目 venv 只导入目录并使用不执行的 stub handlers，以既有估算器测量原生声明 JSON：全量普通模式 47,156 bytes / estimated 11,829 tokens，小说 35,657 bytes / estimated 8,954 tokens；章节续写/修改保守组合 10,018 bytes / estimated 2,511 tokens，未计新发现工具。`.venv/bin/python -` 的静态 AST/Markdown 对照发现目录漏列 list_story_diagnostics，补齐后 **65 个 nonlegacy（含受限 run_bash）每个恰好归属一次，零遗漏/重复/额外项**。`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → **12 个锚点 / 12 OK / exit0**；`git diff --check` → exit0。未运行产品回归或真实 Provider，不把估算缩减当成实际账单/完成率结论。
+
+环境 / 限制：首次探索曾使用不存在的 harness.py/agent_tool_catalog.py 文件名，CodeGraph 明确报告未匹配，已按 runner.py/agent_tool_registry.py 重查；查找尚不存在的专项记录时 zsh glob 返回 no matches found，改用已有计划和开发档案。没有项目数据读写、提交或推送。
+
+项目删除确认面板（2026-10-07）：长项目列表会挤出确认面板，造成点击删除没有反馈；现在进入确认时列表会让位。项目切换器测试先红后绿（7 passed），前端构建/typecheck、`git diff --check` 通过，浏览器确认框可见。详见 DEV-20261007-004；未执行最终删除。
+
 故事资料草图适配首轮（2026-10-07）：按当前连接的“前端精修 2026-10-06”故事资料画板适配布局，保留实际项目的扩展组件与操作链。关联摘要改为对象名/关系类型；长简介与详情共用滚动区，窄屏简介整行阅读。构建与 25 条定向浏览器测试通过；故事资料/设计单元集 391 passed / 2 failed（已有类型筛选测试与同期颜色守卫）。[适配与验证边界](implementation/story-materials-figma-codegen.md)，详见 DEV-20261007-002；未提交/推送，不声明全项目或逐像素验收。
 
 故事资料第二栏（2026-10-07）：档案/关联/证据/可见性/披露改为同一标签列的行式阅读，标题与简介紧邻；编辑、展开全文和实际额外组件保留。两批定向浏览器测试 **26+9 passed**，故事资料/设计单元集 **392 passed / 2 failed**（同上两项已有失败）；已看实际桌面与浅深色测试截图。详见 DEV-20261007-003 和[适配记录](implementation/story-materials-figma-codegen.md)。未提交/推送。
+
+### DEV-20261007-004 — 项目删除确认面板被长列表挤出可视区域
+
+日期 / 实施者：2026-10-07 / Codex。
+
+依据 / 复现：作者反馈项目切换器的“删除”点击没有效果。浏览器复现中 `DeleteProjectPanel` 已进入无障碍树，但长项目列表仍占据同一限高弹窗空间，导致确认区域被 `overflow-hidden` 裁掉。
+
+改动范围与原因：`ProjectSwitcher` 进入删除确认时隐藏项目列表，让确认步骤独占弹窗内容区；新增回归断言，确认面板出现时已有项目列表不再渲染。
+
+验证命令 / 环境 / 结果 / 证据：新增测试先红，断言仍能查到项目列表；修复后 `npm --prefix frontend test -- --run src/features/projects/ProjectSwitcher.test.tsx` → **7 passed**；`npm --prefix frontend run build`（含 typecheck）exit0；`git diff --check` exit0。浏览器实际点击首条项目的“删除”后，确认说明、名称输入、取消和删除按钮都在可视区域。
+
+未做 / 风险 / 阻塞：构建保留 Vite 主 JS chunk 大于 500 KB 的提示；没有完成最终删除动作，未改动项目数据。全量前端与浏览器门未运行。
+
+提交或未提交状态：未暂存、未提交、未推送。
 
 ### DEV-20261007-003 — 第二栏参考 Figma：统一标签列与平面阅读行
 

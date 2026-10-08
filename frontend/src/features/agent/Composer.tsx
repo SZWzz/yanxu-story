@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { Button } from '../../components/ui/Button';
+import { AUTHORIZATION_MODE_OPTIONS, AuthorizationModeControl } from './AuthorizationModeControl';
 import { ChapterTaskPanel } from './ChapterTaskPanel';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useTreeStore } from '../../state/tree';
@@ -25,7 +26,6 @@ import {
   type AgentContextSuggestionKind,
   type AgentContextPreview,
   type AgentWorkflow,
-  type AuthorizationMode,
 } from '../../services/agent';
 import {
   fetchStoryPositions,
@@ -62,24 +62,6 @@ export function modelSummaryOf(status: SettingsStatus, settings: ModelSettings |
   if (settings.status === 'offline' || settings.model.trim() === '') return { label: '未配置模型', tone: 'warn' };
   return { label: `${settings.provider} · ${settings.model}`, tone: 'ok' };
 }
-
-/**
- * The composer (T14): what the author types, which task it is for, which session it goes
- * to, and under which authorization mode. Both switches are real values on the wire —
- * the mode decides whether a tool write needs approval, and the task decides what kind of
- * artifact the run is allowed to produce and where it may be applied.
- */
-const MODES: ReadonlyArray<{ id: AuthorizationMode; label: string; hint: string }> = [
-  { id: 'ask', label: '逐项确认', hint: '每一次写文件都要你批准' },
-  { id: 'auto', label: '自动执行', hint: '低风险动作自动执行，高风险仍要批准' },
-  { id: 'full', label: '完全授权', hint: 'Agent 可直接写入项目文件（仍可取消）' },
-];
-
-/** 控制行里的菜单：26px 高、单层输入面、当前值直接可读（Figma 101 的 76×26 / r8）。 */
-const MENU_CLASS =
-  // 9ch：Figma 201 在 386px 宽的阅读列里把这一行放得下（76px 的两个菜单）。
-  // 再宽一点就会折行 —— 折行本身是 203 的行为，不是 201 的。
-  'h-[26px] max-w-[10ch] rounded-control bg-field px-1.5 text-ui text-ink shadow-inset-field';
 
 const NOOP_OPEN_DOCUMENT = (_path: string) => {};
 const NOOP_SESSION_CREATED = (_sessionId: string) => {};
@@ -1284,7 +1266,7 @@ export function Composer({
             ? '任务列表读取失败，重试后才能提交。'
             : null;
 
-  const hint = MODES.find((mode) => mode.id === (session?.authorization_mode ?? 'ask'))?.hint ?? '';
+  const hint = AUTHORIZATION_MODE_OPTIONS.find((option) => option.id === (session?.authorization_mode ?? 'ask'))?.hint ?? '';
   const mode = session?.authorization_mode ?? 'ask';
 
   async function send() {
@@ -1714,23 +1696,13 @@ export function Composer({
 
       <PromptBar
         controls={
-          <>
-            <select
-              aria-label="授权模式"
-              value={session?.authorization_mode ?? 'ask'}
-              disabled={retryPending || session === null}
-              onChange={(event) => {
-                if (sessionId) void setMode(projectId, sessionId, event.target.value as AuthorizationMode);
-              }}
-              className={cn(MENU_CLASS, session === null && 'opacity-50')}
-            >
-              {MODES.map((mode) => (
-                <option key={mode.id} value={mode.id}>
-                  {mode.label}
-                </option>
-              ))}
-            </select>
-          </>
+          <AuthorizationModeControl
+            value={session?.authorization_mode ?? 'ask'}
+            disabled={retryPending || session === null}
+            onChange={(authorizationMode) => {
+              if (sessionId) void setMode(projectId, sessionId, authorizationMode);
+            }}
+          />
         }
         autocompleteItems={paletteTrigger === '/' ? slashItems : mentionItems}
         slashAutocompleteItems={slashItems}

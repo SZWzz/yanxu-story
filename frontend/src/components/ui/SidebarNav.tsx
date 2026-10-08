@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import {
   ArrowDown,
   BookStack,
@@ -16,6 +16,7 @@ import {
 import { Button } from './Button';
 import { StatusPill } from './StatusPill';
 import { cn } from '../../lib/utils';
+import { ConversationActions, type SidebarSessionActionResult } from './ConversationActions';
 import type { ArchiveFilter, SessionAttention } from '../../services/agent';
 import type { WorkspaceSection } from '../../domain/workspace';
 
@@ -87,6 +88,8 @@ export interface SidebarNavProps {
   settingsOpen?: boolean;
   /** 文稿栏开着的时候，「文稿」那一格同理。 */
   documentsOpen?: boolean;
+  /** 文稿是当前唯一可见工作面时，不再标记被遮住的工作区入口。 */
+  documentsOnlyPane?: boolean;
   searchValue: string;
   onSearchChange: (value: string) => void;
   loading?: boolean;
@@ -99,6 +102,8 @@ export interface SidebarNavProps {
   /** Server-side archive scope; the control only appears when the caller can answer. */
   archive?: ArchiveFilter;
   onArchiveChange?: (value: ArchiveFilter) => void;
+  onSetTaskArchived?: (taskId: string, archived: boolean) => Promise<SidebarSessionActionResult>;
+  onDeleteTask?: (taskId: string) => Promise<SidebarSessionActionResult>;
 }
 
 const ARCHIVE_LABELS: Record<ArchiveFilter, string> = {
@@ -137,6 +142,7 @@ export function SidebarNav({
   onOpenSettings,
   settingsOpen = false,
   documentsOpen = false,
+  documentsOnlyPane = false,
   searchValue,
   onSearchChange,
   loading = false,
@@ -146,8 +152,12 @@ export function SidebarNav({
   onLoadMore,
   archive = 'active',
   onArchiveChange,
+  onSetTaskArchived,
+  onDeleteTask,
 }: SidebarNavProps) {
   const conversations = taskCount ?? tasks.length;
+  const [conversationExpanded, setConversationExpanded] = useState(true);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   // 折叠轨道是**另一套摆法**，不是把展开那一栏“隐形”（Figma 201：项目标记 / 展开 / 新建对话 /
   // 四个目的地 / 设置）。F01 量过的毛病是“文字还在 Tab 序列里”；这里干脆不渲染列表与搜索。
@@ -191,10 +201,10 @@ export function SidebarNav({
         </button>
         <nav aria-label="项目内容" className="flex flex-col items-center gap-2">
           <CollapsedAction icon={<Home className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
-          <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
-          <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
-          <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
-          <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
+          <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={!documentsOnlyPane && workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
+          <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={!documentsOnlyPane && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
+          <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={!documentsOnlyPane && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
+          <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={!documentsOnlyPane && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
         </nav>
         <span className="flex-1" />
         <CollapsedAction
@@ -246,11 +256,21 @@ export function SidebarNav({
       {/* 分组 · 对话：分组头（计数＋新建）／工具行（搜索＋归档）／列表。 */}
       <section aria-label="对话" className="flex min-h-0 flex-1 flex-col gap-1">
         <div className="sidebar-row sidebar-conversation-head flex h-7 items-center gap-2 rounded-control bg-hover-2 pr-0.5 pl-1.5">
-          <ArrowDown className="sidebar-copy size-3 shrink-0 text-ink-3" aria-hidden />
-          <span className="sidebar-copy text-ui">对话</span>
-          <span className="sidebar-copy text-meta font-mono text-ink-3" data-testid="conversation-count">
-            {conversations}
-          </span>
+          <button
+            type="button"
+            aria-expanded={conversationExpanded}
+            aria-controls="sidebar-conversation-content"
+            aria-label={conversationExpanded ? '折叠对话列表' : '展开对话列表'}
+            title={conversationExpanded ? '折叠对话列表' : '展开对话列表'}
+            onClick={() => setConversationExpanded((value) => !value)}
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control text-left text-ink-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <ArrowDown className={cn('sidebar-copy size-3 shrink-0 text-ink-3 transition-transform duration-150', !conversationExpanded && '-rotate-90')} aria-hidden />
+            <span className="sidebar-copy text-ui">对话</span>
+            <span className="sidebar-copy text-meta font-mono text-ink-3" data-testid="conversation-count">
+              {conversations}
+            </span>
+          </button>
           <span className="flex-1" />
           <button
             type="button"
@@ -263,7 +283,12 @@ export function SidebarNav({
           </button>
         </div>
 
-        <div className="sidebar-row sidebar-copy flex items-center gap-1">
+        <div
+          id="sidebar-conversation-content"
+          hidden={!conversationExpanded}
+          className="sidebar-row flex min-h-0 flex-1 flex-col gap-1"
+        >
+        <div className="sidebar-copy flex items-center gap-1">
           <label className="sr-only" htmlFor="sidebar-search">
             搜索对话
           </label>
@@ -313,6 +338,12 @@ export function SidebarNav({
           )}
         </div>
 
+        {actionNotice ? (
+          <p role="status" className="sidebar-copy px-1 text-meta text-ink-2">
+            {actionNotice}
+          </p>
+        ) : null}
+
         <nav
           id="sidebar-task-list"
           aria-label="当前项目的创作任务"
@@ -329,13 +360,14 @@ export function SidebarNav({
               {tasks.map((task) => {
                 const selected = task.id === selectedTaskId;
                 return (
-                  <li key={task.id}>
+                  <li key={task.id} className="relative">
                     <button
                       type="button"
+                      data-testid="sidebar-task-select"
                       aria-current={selected ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'sidebar-row flex h-11 w-full items-center gap-2 rounded-control border-l-2 px-2 text-left',
+                        'sidebar-row flex h-11 w-full items-center gap-2 rounded-control border-l-2 py-0 pr-9 pl-2 text-left',
                         selected
                           ? 'border-accent bg-surface text-ink'
                           : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink',
@@ -365,6 +397,14 @@ export function SidebarNav({
                         </StatusPill>
                       )}
                     </button>
+                    {onSetTaskArchived || onDeleteTask ? (
+                      <ConversationActions
+                        task={task}
+                        onSetArchived={onSetTaskArchived}
+                        onDelete={onDeleteTask}
+                        onNotice={setActionNotice}
+                      />
+                    ) : null}
                   </li>
                 );
               })}
@@ -386,6 +426,7 @@ export function SidebarNav({
             </ul>
           )}
         </nav>
+        </div>
       </section>
 
       {/* 导航 · 项目内容：文稿（开文稿栏）／故事资料／图谱／蓝图／交付。蓝图在交付之上。 */}
@@ -400,25 +441,25 @@ export function SidebarNav({
         <NavItem
           icon={<BookStack className="size-[18px] shrink-0" aria-hidden />}
           label="故事资料"
-          active={workspaceSection === 'story'}
+          active={!documentsOnlyPane && workspaceSection === 'story'}
           onClick={() => onWorkspaceSelect('story')}
         />
         <NavItem
           icon={<GraphUp className="size-[18px] shrink-0" aria-hidden />}
           label="图谱"
-          active={workspaceSection === 'graph'}
+          active={!documentsOnlyPane && workspaceSection === 'graph'}
           onClick={() => onWorkspaceSelect('graph')}
         />
         <NavItem
           icon={<Compass className="size-[18px] shrink-0" aria-hidden />}
           label="蓝图"
-          active={workspaceSection === 'blueprint'}
+          active={!documentsOnlyPane && workspaceSection === 'blueprint'}
           onClick={() => onWorkspaceSelect('blueprint')}
         />
         <NavItem
           icon={<Delivery className="size-[18px] shrink-0" aria-hidden />}
           label="交付"
-          active={workspaceSection === 'delivery'}
+          active={!documentsOnlyPane && workspaceSection === 'delivery'}
           onClick={() => onWorkspaceSelect('delivery')}
         />
       </nav>

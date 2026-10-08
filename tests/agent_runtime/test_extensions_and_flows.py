@@ -266,12 +266,8 @@ def test_an_unapproved_canon_mutation_stages_nothing(tmp_path):
     assert journal.list_operations(turn_id=context.turn_id) == []
 
 
-def test_an_approved_canon_mutation_becomes_a_reviewable_story_commit(tmp_path):
-    """既有设计：canon 变更在作者批准的那一刻提交（批准就是审计边界），core 路径同义。
-
-    这条不是「批准可以省掉」的反证 —— 它钉的是**换了引擎也不许多一次或少一次提交**：
-    proposal 落到 committed、且留下一条 Story Commit 可回滚。
-    """
+def test_approving_a_typed_proposal_only_stages_it_without_writing_canon(tmp_path):
+    """工具审批只授权创建候选；作者仍需单独采用候选才能改正典。"""
     store, journal, _chapter, context = _story_setup(tmp_path)
     registry = build_story_tool_registry()
     raw_args = {"action": "create", "kind": "character", "name": "示例人物", "summary": "夜访者"}
@@ -281,8 +277,11 @@ def test_an_approved_canon_mutation_becomes_a_reviewable_story_commit(tmp_path):
     result = run(spec.execute("call-stage", raw_args, None, lambda _p: None))
 
     payload = json.loads(result["content"][0].text)
-    assert payload["status"] == "committed"
-    assert store.list_commits(), "没有 Story Commit 就没法回滚"
+    assert payload["status"] == "pending"
+    proposal = store.get_proposal(payload["proposal_id"])
+    assert proposal["status"] == "pending"
+    assert store.list_entities(query="示例人物") == []
+    assert store.list_commits() == []
     assert [row["status"] for row in journal.list_operations(turn_id=bound.turn_id)] == ["applied"]
 
 

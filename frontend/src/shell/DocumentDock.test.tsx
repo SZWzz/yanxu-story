@@ -136,3 +136,30 @@ describe('DocumentDock · 就近跳转（B13）', () => {
     expect(screen.queryByRole('button', { name: /审阅已保存正文/ })).toBeNull();
   });
 });
+
+describe('DocumentDock · 文稿工作面', () => {
+  it('keeps open tabs and line numbers while showing dock side as an icon', () => {
+    const onToggleDockSide = vi.fn();
+    openDocument('章节/第一章.md');
+    render(
+      <DocumentDock
+        projectId="alpha"
+        maximized
+        onToggleMaximize={vi.fn()}
+        onClose={vi.fn()}
+        dockSide="right"
+        onToggleDockSide={onToggleDockSide}
+      />,
+    );
+
+    const tabs = screen.getByRole('list', { name: '已打开文档' });
+    expect(tabs.textContent).toContain('章节/第一章.md');
+    expect(document.querySelector('.cm-gutter.cm-lineNumbers')).toBeTruthy();
+
+    const dockSide = screen.getByRole('button', { name: '文稿栏停靠方向' });
+    expect(dockSide.textContent?.trim()).toBe('');
+    expect(dockSide.querySelector('svg')).toBeTruthy();
+    fireEvent.click(dockSide);
+    expect(onToggleDockSide).toHaveBeenCalledOnce();
+  });
+});

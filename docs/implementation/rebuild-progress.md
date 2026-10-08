@@ -3418,3 +3418,145 @@ tests/test_story_knowledge.py tests/test_http_documents_router.py tests/test_sto
 最终提交那一次插入/删除引起的错位**（上面那个同名幽灵就来自单次编辑）。真要治它得让手写条目在首次导入时
 拿到稳定身份（像 GUI 生成的块那样把 `storyide:*` marker 写回文件，或先按 (kind, name) 兜底匹配），那是
 另一个决定，未做。
+
+## 2026-10-07：故事资料页 Figma 列表与卡头优化
+
+依据当前画板 `15:926` 的页头、资料列表与详情完整结构，优化整行选中高亮、
+52px 基础行、分组计数对齐、更多菜单键盘操作，以及卡头真实版本/依据摘要。
+遵照作者后续要求，搜索保持原有图标展开形式。新建按钮对齐 32px/8px 蓝色动作，
+两主题文字对比度通过 4.5:1；窄屏章节计数与操作分行，避免单字竖排。
+现有数据与编辑接线保留，未改后端或写实际项目数据。
+
+本轮 Escape、失败/分页摘要、长版本缩写、圆角、对比度与窄屏宽度均先 RED 再修复。
+构建（含 typecheck）exit0；直接相关五文件 56 passed，六套资料浏览器门 37 passed。
+全量前端单测 1474 passed / 4 failed，失败及独立复跑结果见
+`docs/implementation/story-materials-figma-codegen.md` 的第三轮记录，不声明全项目通过。
+既有大 chunk warning 保留；第一次浏览器启动早于构建摘要完成而被 staleness guard
+拒绝，后续均等待构建 exit0 再执行。
+
+日志/最终桌面与窄屏截图：`/tmp/story-material-figma-20261007/`（本机临时目录，不入库）。
+保留 `.figwright/snapshots/` 中三个设计基线；测试自动覆盖的旧截图已保存副本并恢复
+原字节。用户已有 ProjectSwitcher 与 DEVELOPMENT 修改保留，未暂存/提交/推送。
+
+同日浏览器批注收尾：按作者要求移除故事资料标题旁的类别/条数统计。新聚焦单测
+先 RED 后 1 passed，构建（含 typecheck）exit0；资料菜单与排版浏览器子集 2 passed。
+实际 719px 页面已刷新并确认，其他资料面的说明及列表分组/分页计数保留。
+
+## 2026-10-07：蓝图按当前 Figma 重排
+
+按照作者指定的 figma-codegen，完整读取 `19:2248` 全书、`20:2645` 章节与
+`19:2472` 状态条，按 sectionPlan 逐区落地。改为 280px 章节目录和宽内容卡，
+全书分立意/故事/执行，章节分本章目标/怎么写/备注，保留所有目标和提纲数据。
+采用/保存仍由原编辑器负责；版本、提案及章节创作流程默认收起，失败与诊断显式可见。
+窄屏用容器查询切到选择器和按需目录；恢复、分页、缺失引用及原有成果 owner 保留。
+真实提案摘要区分读取中、失败和分页，长版本保留可辨识前后片段与完整 title。
+
+搜索/分组/编辑态与提案失败摘要先 RED 后修复。相关 14 文件 109 passed，构建
+（含 typecheck）exit0。浏览器最终累计 19 项全部通过：恢复/工作流 18 项在总批通过，
+独立视觉用例修正刷新后重选项目后单独 1 passed。首次测试的隔离/旧入口失败与主动
+中止记录见 `docs/implementation/blueprint-figma-codegen.md`，不把中止当通过。
+已比对 1440px 全书与章节、390px 浅深色截图，实际 719px 页面已刷新。
+Figma 未提供窄屏稿，RWD 为项目推导；正文仍用项目 15px 档，色板保留现有值。
+没有改后端或写实际项目数据；未运行真实 provider canary，未暂存/提交/推送。
+基线保存 `.figwright/snapshots/`，证据 `/tmp/blueprint-figma-20261007/`。
+
+同日章节目录批注：增加每章三点菜单，提供打开正文与删除；删除先确认，将正文
+移入原文稿回收区，蓝图目录隐藏该章，恢复后原身份和蓝图重新可见。章节历史不删除。
+菜单与确认可用键盘操作；未保存蓝图、正文及本地恢复稿阻止删除。丢回执只能核对
+原 operation，本地按项目/章/路径保存待核对身份，不重复发送。
+
+最终相关前端 **208 passed**，后端与 bootstrap + vaultguard **173 passed**，
+浏览器 **20 passed**，typecheck/build 与 diff check 通过。冷启动循环导入、原生
+模态焦点及旧测试章名模糊定位均已修复并重跑；中途构建摘要拒绝不计为测试通过。
+细节与准确命令见 `docs/implementation/blueprint-figma-codegen.md` 的章节菜单记录。
+8765 已按原命令重启并刷新，实际章节仅只读查看菜单，没有执行删除。
+
+## 2026-10-07：图谱页面按当前 Figma 样式调整
+
+依据当前 Figma 图谱工作区 `16:1468` 调整页头搜索、范围与类型筛选、画布留白和节点胶囊，
+并将选中节点侧栏改为状态、中心度/出入向计数、关系列表和整行操作的层级。画布按可用宽度
+布图，边保持简洁不叠关系文字；搜索、范围切换、过滤、节点选择、焦点邻域、实体打开及受限节点
+读法均沿用现有数据和交互，没有改后端或写入项目资料。当前打开项目的图谱实际有 2 个节点、0 条
+关系，因此浏览器核对了节点与侧栏样式，边线视觉仍以 Figma 图稿为依据。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和
+`git diff --check` 均通过；生产构建保留既有大 chunk 提示。刷新 8765 后在 1149×1141 浏览器
+确认未选中与选中节点布局；按标签宽度避让了当前数据里原本重叠的长短节点，并收掉详情栏指标
+下方重复分隔线。仅做可逆视觉调整，未运行自动化测试。
+Figwright 工作区基线已保存为 `.figwright/snapshots/16-1468.json`；未改 Figma、未暂存或提交。
+
+## 2026-10-07：交付与设置页面按当前 Figma 样式调整
+
+依据交付工作区 `18:1934` 与设置工作区 `18:2136` 重排页面。交付改为紧凑页头、预检问题白卡和独立的生成记录区，按问题类型分组展示并保留逐章跳转；格式、预检、生成与下载仍走原流程。设置改为 Figma 的七组侧栏和单张内容卡，连接面板字段、主题、保存/清密钥/测试连接及各高级分组状态均保留，API Key 仍只写不回显；移除仅适用于超宽屏的三列旧布局。
+
+刷新本地 8765 页面，在 1149×1141 浏览器核对交付、设置连接和检索布局，并只读切换分组；没有保存设置、发起连接测试或重建索引。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 均通过；构建保留既有大 chunk 提示。此次是可逆的样式调整，未运行自动化测试。Figma 基线已保存为 `.figwright/snapshots/18-1934.json` 和 `.figwright/snapshots/18-2136.json`；未改 Figma、未暂存或提交。
+
+同日设置页批注：按作者要求删除页标题旁的项目库说明，保留设置标题与返回工作区操作。typecheck、build、`git diff --check` 通过；刷新 8765 后确认说明已消失且连接设置照常显示。未运行自动化测试。
+
+同日蓝图页批注：按作者要求删除页标题旁的“项目级规划，随项目切换”，保留蓝图标题与其余页面操作。typecheck、build、`git diff --check` 通过；刷新 8765 后确认说明已消失。未运行自动化测试。
+
+同日文稿工作面批注：将左侧“文稿”导航改为打开单屏文稿工作区；对话/蓝图中的“打开文稿”仍为并排停靠，返回任务时保留原工作面。窄屏抽屉选择后收起，设置页选择文稿时隐藏设置。新用例先以 `split` 对 `maximized` 失败，再修复通过；`ProjectShell.test.tsx` 35 passed，typecheck/build 与 `git diff --check` 通过。刷新 8765 并在原并排状态实际点击文稿，确认主工作区只显示文稿。
+
+同日后续批注：从单屏文稿切换到其他工作面时收起文稿栏，而不是恢复并排；文稿与脏草稿保留，之后从“文稿”入口可回到单屏。用例先以 `split` 对 `task-only` 失败后修复；`ProjectShell.test.tsx` 35 passed，typecheck/build/diff check 通过。浏览器实点“文稿”后再点“故事资料”，确认仅显示故事资料。
+
+同日左侧项目栏批注：文稿全屏时，左侧“文稿”保持唯一选中阴影，之前所在的故事资料/图谱/蓝图/交付不再同时高亮；分屏时仍按两个可见工作面显示各自选中态。先扩展“图谱 → 文稿”集成用例并确认旧实现失败于图谱仍为选中，再增加 `documentsOnlyPane` 并按实际可见的 `showDock` 设置文稿选中态。侧栏展开/折叠与 ProjectShell 共 56 tests passed，`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。刷新 8765 后以无障碍树确认文稿为唯一选中（Value 1，其余项目入口 Value 0），截图核对只有文稿图标有选中底色。构建仍提示既有的大 JS chunk；无其他环境阻塞。
+
+同日文稿页 Figma 收尾：依据当前文稿栏 `8:484` 调整为浅灰工作面、白色圆角编辑卡片；文件树保持在左侧并改为 32px 搜索/新建/刷新行、单独的导出行及 32px 选中行。停靠方向文字换成左右布局图标，已打开文稿标签保留并可横向滚动，CodeMirror 行号与当前行标记保留。编辑器/预览包在有高度约束的 flex 卡片内，保住滚动、选区和最大化往返。
+
+文稿面向用例先以旧的单行工具栏断言失败，再按 Figma 两行布局更新浏览器判据；浏览器 `document-tree.spec.ts` 与 `editor.spec.ts` 合计 **19 passed**。`DocumentDock.test.tsx`、`DocumentTree.test.tsx`、`MarkdownEditor.test.tsx` 共 **54 passed**；typecheck、build、`git diff --check` 通过。全量 Vitest 最近实测 **1493 passed / 7 failed**，失败位于 `numeric-guard`、`scale-guard`、`token-guard`、图谱与故事资料用例，文稿聚焦套件全过。构建保留既有的大 JS chunk 提示。
+
+8765 刷新后在 1254×1190 实际页面确认左侧树、章节选中态、打开标签、行号与正文正常；只读打开既有章节核对，没有保存或改动项目正文。Figma 只读，未提交代码。
+
+同日文稿页批注：移除单屏文稿模式下停靠方向图标旁的可见说明，禁用原因仍保留为按钮提示信息。ProjectShell 聚焦用例先 RED 后修复；ProjectShell 与 DocumentDock **42 passed**，typecheck/build/diff check 通过。刷新 8765 后确认页头说明消失、方向图标和打开中的文稿仍在。
+
+同日对话侧栏批注：对话分组可独立折叠/展开，行尾菜单提供归档与移出归档；已归档对话额外提供永久删除，并要求二次确认。删除 API 只接受已归档、无执行中回合且版本匹配的当前项目会话；事务删除会话历史与关联的候选摘要/决定，并清理前端选中会话、草稿和流状态。新行为测试先 RED 后实现。
+
+验证：后端 `tests/test_agent_session_metadata.py` **27 passed**；相关前端 5 个测试文件 **166 passed**；新增归档/恢复/确认删除浏览器流程 **1 passed**。`npm --prefix frontend run build`（含 typecheck）与 `git diff --check` 通过。全量前端测试 **1498 passed / 7 failed**；失败位于当前工作区已有的故事资料计数/筛选、图谱断言和设计刻度守卫（numeric 1、token 1、scale 1、graph 2、story panel 2），本次聚焦用例均通过。构建仍有既有的大 JS chunk 提示。浏览器门使用临时 vault；未清理或改写用户项目数据，未暂存/提交。
+
+完整浏览器门 **162 passed / 6 failed**：本次新增行尾菜单使 `agent-tasks.spec.ts` 的页面级“更多”定位器产生歧义；改为精确匹配后该规格 **1 passed**。剩余五项失败是蓝图来源长流程达到 360s 超时、文稿树恢复断言重复，以及资料类型筛选/管理流程（3 项）；均在其他页面既有改版区域。新增对话管理浏览器用例单独运行 **1 passed**。以上浏览器测试均在 throwaway vault 上执行。
+
+同日删除失败现场复核：8765 的旧 Uvicorn 进程早于删除路由启动，OpenAPI 仅包含会话 GET/PATCH，故 DELETE 命中旧服务而失败。确认当前没有活动对话后，使用仓库命令在相同 `./data` 配置下重启服务；OpenAPI 确认 DELETE 已加载，虚构 session 的只读安全探测返回 404。作者此前已在删除确认框选择永久删除，因此按显示版本重试“你好”会话，收到 204；随后 GET 为 404，归档列表其余两条记录仍在。没有改动其他对话。
+
+## 2026-10-08：Agent 工具路由实施（TR00 / 请求预算基础）
+
+按最终工具路由方案先补完整请求预算闸门。新增 provider 无关的预算评估，统计完整 wire payload（消息、工具 schema、模型与推理字段）、模型输出上限和安全余量；未知上下文窗口标为未知。OpenAI-compatible agent adapter 会基于完整消息与工具 schema 调整输出上限，仍超窗时返回 `request_budget_exceeded` 失败终态，并在网络线程启动前拒绝发送。没有裁剪必需工具或伪装 provider 成功。
+
+验证先 RED：新预算测试最初因模块缺失而无法收集；provider 集成判据在旧实现下确认会启动请求线程。实现后 `tests/agent_runtime/test_request_budget.py`、`test_provider_openai_compat.py`、`test_core_runner.py` 共 **84 passed**。覆盖完整 wire 字段、工具 schema 溢出、未知窗口和发送前拒绝。尚未完成 TR00 的工具能力/路由 profile 清点与回归基线；本阶段没有运行真实 provider canary。
+
+同一 TR00 阶段完成工具目录：64 个默认可见工具逐一归入唯一 primary capability，`run_bash` 只作为 full 模式候选明确登记，不默认暴露；新增未分类工具会失败关闭。profile 目录包含意图正反例、别名、read/generate/apply 阶段、能力依赖、来源流程、记忆主题和副作用标签。目录测试先因模块缺失 RED，再因未映射工具和无效能力引用 RED；补全后 `tests/agent_runtime/test_tool_routing_catalog.py` **3 passed**。下一阶段需继续加纯路由、分阶段工具投影和真实运行器接线；本目录本身不授予工具权限。
+
+TR01 纯路由器已完成第一版，支持 `off/shadow/routed`、中文多意图、引用/代码样例剔除、否定语境、依赖闭包和 apply 阶段副作用过滤；`run_bash` 需要同时满足 full 授权与明确命令意图。路由测试先以缺少 `route_agent_tools` 导入失败，随后 8 项通过。其余 focused runtime/provider/catalog 测试共 **95 passed**（首次运行唯一失败是测试未把 full 模式隐藏的 `run_bash` 候选传入输入；调整夹具后路由组 **11 passed**）。本阶段仍是纯模块，未改变线上运行器的工具集；下阶段接入将先补 `CoreHarness` 首次请求与回合边界测试。
+
+## 2026-10-08：Agent 工具路由 TR00–TR06 实施收尾
+
+完成最终方案的运行接线与恢复边界。规则路由支持 `read / propose / generate / apply` 四阶段；资料、蓝图及记忆提案与实际生成/应用分开，混合任务保留各 capability 自己的阶段。目录查询能力与运行能力拆分。默认仍为 `shadow + rules`，因为尚无至少 120 条人工标注校准/留出集及配对任务完成率证据；没有将模拟/词表结果称为生产质量。
+
+ToolExposureManifest 记录实际工具名、声明与执行合同指纹、阶段、预算、发现次数及版本；dispatch 和 checkpoint/resume 校验声明一致性，恢复沿用保存清单。新增 `request_tool_capabilities` 仅把合格能力排入下一安全批次边界，每轮最多 3 次发现、2 次扩展，不执行工具、不批准写入。完整请求预算在 Provider 调用前拒绝超窗请求。语义路由采用显式注入、向量与版本校验、250ms 上限、取消和失败回退；没有自动下载 encoder 或隐式远端请求。提案采用仍在作者审阅/授权路径中。
+
+测量脚本及报告为 `scripts/measure_agent_tool_routing.py` 和 `docs/implementation/tool-routing-baseline-2026-10-08.json`：注册工具 80 个、legacy 14 个，ask/full 可见 65/66 个；profile 词表正例 63/63、负例 61/61 命中预期，但这不是人工标注评估。schema estimated-token P50 从 11,583 降到 893（估算减少 92.29%）；本机纯规则组装 P95 0.0613ms。测量不包含完整消息预算、发现请求和任务完成率。
+
+RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discovery、semantic fallback、checkpoint、资料提案以及私有记录隔离均先以测试确认缺失/失败，再实现。最终聚焦命令
+`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime tests/test_agent_p08_checkpoint.py tests/test_agent_authorization.py tests/test_agent_durability.py tests/test_agent_tool_registry.py tests/test_agent_memory.py tests/test_agent_material_proposals.py tests/test_tool_scope_inventory.py::test_every_read_tool_is_bucketed tests/test_tool_scope_inventory.py::test_a_private_record_never_enters_model_input_in_either_tier`
+结果 **464 passed, 1 warning**，vaultguard clean。取消/执行计划事件顺序用例在干净 HEAD 基线 3 次运行中 2 次失败、1 次通过，证实原断言依赖调度竞态；将其改为检查完整事件集合、稳定前缀和终态顺序后，包含在最终全仓结果中并通过。
+
+最终全仓命令 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`：**3341 passed, 16 failed, 18 skipped, 1 warning**；vaultguard clean。失败如下，尚未在本轮范围内修复：
+
+- `tests/test_agent_tool_scope.py::test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces`：作者档规则文档夹具返回 5 个槽位，旧断言预期 4。
+- `tests/test_http_agent_router.py::test_agent_routes_live_in_a_main_independent_router`：55 条路由，断言预期 54。
+- `tests/test_http_story_records_router.py::test_story_record_routes_live_in_a_main_independent_router`：97 条路由，断言预期 72。
+- `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`：10 个 Docker COPY 源仍是未跟踪文件；其中包含本次新增后端模块和既有蓝图 UI 文件。将当前工作树快照放进临时 Git index 后，该测试 **1 passed**；共享 index 未改动。
+- `tests/test_sqlite_vec_retrieval_gate.py::test_the_correctness_probe_drives_the_real_product_path`：correctness probe 的 `excluded_highest_filtered` 与 `long_chapter_keeps_second_document` 标记不符。
+- `tests/test_story_knowledge.py::test_structured_story_records_are_appended_to_author_rule_documents`、`test_story_rule_documents_use_chinese_values_and_accept_chinese_manual_values`、`test_story_delete_is_bidirectional_for_entities_world_and_relationships`。
+- `tests/test_story_navigation.py::test_every_project_scoped_table_is_backed_up_or_registers_a_reason`、`test_a_lazily_created_project_table_cannot_stay_off_the_backup_inventory`。
+- `tests/test_story_rag_installation.py::test_extension_loading_is_a_declared_platform_fact`。
+- `tests/test_story_rag_native.py::test_a_failing_load_returns_python_and_restores_the_extension_ban`、`test_a_connection_that_already_registers_the_function_is_not_reloaded`、`test_native_status_reports_without_a_connection`。
+- `tests/test_story_rule_sync_projection.py::test_sync_projection_matches_the_pre-refactor-baseline`。
+- `tests/test_vault_note_modules.py::test_templates_lists_and_renders`：运行环境的 `strftime("%Q")` 返回 `Q`，与测试预期的保留占位符不同。
+
+额外检查：`.venv/bin/python -m compileall -q backend`、`docker compose config --quiet`、`git diff --check` 均通过。`.venv/bin/python scripts/docs_anchor_check.py --show-unverifiable`：2931 个锚点，2097 OK、775 无从判断、52 上游未 vendored、7 上游同名；无从判断的 775 项按脚本给出的类别为 281 裸行号/散文、256 同行标识符归属、177 行号/区间不符、55 名称未出现、6 空行。无从判断不算通过，本轮只记录原因，未批量改写历史文档引用。
+
+未运行真实 Provider canary、未改默认 shadow/rules、未暂存/提交/推送；没有测试触碰 `data/.storyide/`。发布质量门仍待人工标注集、语义校准和配对完成率验证。
+
+## 2026-10-08：授权模式图标面板适配
+
+按 Codex 权限菜单参考，将 Composer 原生下拉替换为图标入口和应用内三档权限面板；当前档有勾选，完全访问权限保留橙色风险说明，面板通过视口限宽/限高和定位适配窄屏，并支持键盘操作。授权档位仍通过原有会话 API 保存。新增回归覆盖：展开“了解更多”后焦点保持在该控件。验证：`npm --prefix frontend test -- AuthorizationModeControl.test.tsx Composer.test.tsx`（44 passed）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser -- authorization-mode.spec.ts`（1 passed）、`git diff --check` 均通过。浏览器预览截图确认 375×667 窄屏下菜单在视口内完整显示；构建仍报告既有的大 JS chunk 提示。当前手动打开的 8765 页面由另一 worktree 服务，未加载本次构建。

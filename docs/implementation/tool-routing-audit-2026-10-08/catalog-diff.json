@@ -1,0 +1,82 @@
+{
+  "reference": "<REPO>",
+  "compared": "<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE",
+  "added": [
+    {
+      "name": "get_material_detail",
+      "category": "story.materials",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one model-eligible built-in material and its preset profile values by stable entity ID. Author-only materials and extension values are unavailable.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "description": "Existing material entity stable ID",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "MaterialEntityArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_material_schema",
+      "category": "story.materials",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the stable IDs, labels, types, limits, and proposal eligibility of preset profile fields for one model-eligible material. Author-defined schemas and extensions are excluded.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "description": "Existing material entity stable ID",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "MaterialEntityArgs",
+        "type": "object"
+      }
+    }
+  ],
+  "removed": [],
+  "changed_fields": {
+    "stage_material_change": [
+      "requires_approval",
+      "auto_commit_on_approval",
+      "risk_level",
+      "description",
+      "parameters"
+    ],
+    "write_chapter": [
+      "parameters"
+    ]
+  },
+  "graph_vs_author_catalog_equal": true,
+  "unverified_user_novel_count": 46,
+  "user_catalog_not_available": true
+}

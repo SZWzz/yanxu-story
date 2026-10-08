@@ -115,7 +115,7 @@ test('切到另一章再切回来，本章未保存稿仍在，且不串到别�
   await openBlueprintSection(page);
 
   // 甲章：写一半，不保存。
-  await page.getByRole('button', { name: first }).click();
+  await page.getByRole('button', { name: first, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   await page.getByRole('button', { name: '编辑蓝图' }).click();
   const typed = `甲章未保存的走向-${suffix}`;
@@ -123,13 +123,13 @@ test('切到另一章再切回来，本章未保存稿仍在，且不串到别�
   await page.waitForTimeout(1_200);
 
   // 乙章：自己那一格是干净的，甲的字不许串进来。
-  await page.getByRole('button', { name: second }).click();
+  await page.getByRole('button', { name: second, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   await page.getByRole('button', { name: '编辑蓝图' }).click();
   await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue('');
 
   // 回甲章：文字还在（本地工作副本按作用域各自保管）。
-  await page.getByRole('button', { name: first }).click();
+  await page.getByRole('button', { name: first, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   await page.getByRole('button', { name: '编辑蓝图' }).click();
   await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue(typed);

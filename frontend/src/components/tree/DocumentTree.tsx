@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Folder, TextSquare, Trash, Undo } from 'iconoir-react';
+import { ArrowRight, Folder, Plus, Search, TextSquare, Trash, Undo } from 'iconoir-react';
 
 import { filterTree, type TreeEntry } from '../../domain/tree';
 import { downloadText } from '../../services/documents';
@@ -224,85 +224,90 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-1 overflow-y-auto text-ui text-ink">
-      <div className="flex flex-wrap items-center gap-1 px-1">
-        <label className="sr-only" htmlFor="tree-search">
-          按名称查找文件
-        </label>
-        <input
-          id="tree-search"
-          type="search"
-          value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value);
-            if (!event.target.value.trim()) clearSearch();
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') void runSearch(filter);
-          }}
-          aria-describedby="tree-search-hint"
-          placeholder="查找文件"
-          className="h-6 min-w-[96px] flex-1 rounded-chip border border-line bg-canvas px-1.5 text-ui outline-none focus:border-accent"
-        />
-        <div className="relative shrink-0">
+      <div className="flex shrink-0 flex-col gap-1 px-1">
+        <div className="flex min-w-0 items-center gap-1">
+          <label className="sr-only" htmlFor="tree-search">
+            按名称查找文件
+          </label>
+          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3 focus-within:ring-2 focus-within:ring-accent">
+            <Search aria-hidden="true" className="size-3.5 shrink-0" />
+            <input
+              id="tree-search"
+              type="search"
+              value={filter}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                if (!event.target.value.trim()) clearSearch();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void runSearch(filter);
+              }}
+              aria-describedby="tree-search-hint"
+              placeholder="查找文件"
+              className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3"
+            />
+          </label>
+          <div className="relative shrink-0">
+            <Button
+              size="sm"
+              variant="quiet"
+              className="h-8! w-8! rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover"
+              aria-label="新建文稿或目录"
+              aria-expanded={newMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setNewMenuOpen((open) => !open)}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+            </Button>
+            {newMenuOpen ? (
+              <div
+                role="menu"
+                aria-label="新建文稿或目录"
+                className="absolute top-8 left-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void addNote()}
+                  className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  新建文稿
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    void addFolder(nextFolderName(rows));
+                  }}
+                  className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  新建目录
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    importInput.current?.click();
+                  }}
+                  className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  导入文件…
+                </button>
+              </div>
+            ) : null}
+          </div>
           <Button
             size="sm"
-            variant="ghost"
-            className="whitespace-nowrap"
-            aria-label="新建文稿或目录"
-            aria-expanded={newMenuOpen}
-            aria-haspopup="menu"
-            onClick={() => setNewMenuOpen((open) => !open)}
+            variant="quiet"
+            className="h-8! shrink-0 rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
+            title="重新读取磁盘上的文件与登记信息"
+            onClick={() => void load(projectId)}
           >
-            ＋
+            刷新
           </Button>
-          {newMenuOpen ? (
-            <div
-              role="menu"
-              aria-label="新建文稿或目录"
-              className="absolute top-8 left-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void addNote()}
-                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                新建文稿
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setNewMenuOpen(false);
-                  void addFolder(nextFolderName(rows));
-                }}
-                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                新建目录
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setNewMenuOpen(false);
-                  importInput.current?.click();
-                }}
-                className="flex h-7 w-full items-center rounded-control px-2 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                导入文件…
-              </button>
-            </div>
-          ) : null}
         </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="shrink-0 whitespace-nowrap"
-          title="重新读取磁盘上的文件与登记信息"
-          onClick={() => void load(projectId)}
-        >
-          刷新
-        </Button>
         <input
           ref={importInput}
           type="file"
@@ -322,23 +327,25 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
             event.target.value = '';
           }}
         />
-        <Button
-          size="sm"
-          variant="ghost"
-          className="shrink-0 whitespace-nowrap"
-          disabled={!documentEntries.length}
-          onClick={() => {
-            void runExport({
-              documentIds: documentEntries.map((row) => (row.kind === 'document' ? String(row.documentId) : '')),
-            }).then((items) =>
-              items.forEach((item) => {
-                if (item.content !== undefined) downloadText(String(item.path), item.content);
-              }),
-            );
-          }}
-        >
-          导出全部
-        </Button>
+        <div className="flex items-center">
+          <Button
+            size="sm"
+            variant="quiet"
+            className="h-7! rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
+            disabled={!documentEntries.length}
+            onClick={() => {
+              void runExport({
+                documentIds: documentEntries.map((row) => (row.kind === 'document' ? String(row.documentId) : '')),
+              }).then((items) =>
+                items.forEach((item) => {
+                  if (item.content !== undefined) downloadText(String(item.path), item.content);
+                }),
+              );
+            }}
+          >
+            导出全部
+          </Button>
+        </div>
       </div>
 
       <p id="tree-search-hint" className="px-1 text-meta text-ink-3">
@@ -505,7 +512,7 @@ function Row(props: RowProps) {
         className={cn(
           // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
           // 原来用 accent-tint 铺底 —— 那是"作者的话"和"类型徽标"的用法。
-          'flex h-6 items-center gap-1 rounded-chip border-l-2 border-transparent px-1 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
+          'flex h-8 items-center gap-1.5 rounded-control border-l-2 border-transparent px-1.5 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
           selected && 'border-accent bg-surface font-medium',
           props.dropTarget === entry.path && 'ring-1 ring-accent',
           unregistered && 'text-ink-3',

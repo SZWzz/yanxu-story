@@ -9,7 +9,7 @@ import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from '.
 /**
  * 界面上那个「授权模式」开关是不是真的接着网关。
  *
- * 它不是一段样式：`Composer.tsx` 里那颗 SegmentedControl 的每次点击都会 PATCH 会话，
+ * 它不是一段样式：Composer 里的授权图标面板每次换档都会 PATCH 会话，
  * 而服务端按会话那一格决定下一笔写要不要停下来问作者。§8 第 3 条说的「作者审批」包含
  * 「作者能把审批这道闸自己调档」这一层，此前屏幕上从来没测过：
  * 词汇与路由已由 §42 / §41.1 的守卫核过是一致的，但「一致」不等于「按下去有用」。
@@ -89,14 +89,26 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
   await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button').click();
+  await row.getByTestId('sidebar-task-select').click();
+
+  await page.setViewportSize({ width: 375, height: 667 });
+  const modeTrigger = page.getByTestId('authorization-mode-trigger');
+  await expect(modeTrigger).toHaveAttribute('aria-label', '授权模式：请求批准');
+  await modeTrigger.click();
+  const modePanel = page.getByRole('dialog', { name: '授权模式' });
+  const panelBounds = await modePanel.boundingBox();
+  expect(panelBounds, '授权面板没有显示').not.toBeNull();
+  expect(panelBounds!.x).toBeGreaterThanOrEqual(0);
+  expect(panelBounds!.x + panelBounds!.width).toBeLessThanOrEqual(375);
+  expect(panelBounds!.y).toBeGreaterThanOrEqual(0);
+  expect(panelBounds!.y + panelBounds!.height).toBeLessThanOrEqual(667);
 
   const patched = page
     .waitForResponse((res) => /\/authorization$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
     .catch(() => null);
-  await page.getByLabel('授权模式').selectOption('auto');
+  await modePanel.getByRole('button', { name: /帮我批准/ }).click();
   expect((await patched)?.status(), '界面上切授权模式被服务端挡回来了').toBe(200);
-  await expect(page.getByLabel('授权模式')).toHaveValue('auto');
+  await expect(modeTrigger).toHaveAttribute('aria-label', '授权模式：帮我批准');
 
   // 以服务端为准，不以界面那个高亮为准。
   const listed = (await (await backend.api.get(`/api/agent/sessions/${session.id}?project_id=${scoped}`)).json()) as {

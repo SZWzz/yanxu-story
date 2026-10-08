@@ -1,0 +1,4001 @@
+{
+  "date": "2026-10-08",
+  "root": "<REPO>",
+  "branch": "main",
+  "head": "93fa648f70cb92afdcd3e405d3009ea16bfe813d",
+  "working_tree_source_sha256": {
+    "backend/agent_tool_registry.py": "cb95fa8ba1370462008f9dd532066c65855b96343c213b46e84e680473cd3e43",
+    "backend/agent_tool_contracts.py": "dc9be6c86864e190d9e7a7e1a40ec42e7f4326f2b470bba526128ff79534f96f",
+    "backend/agent_tool_schemas.py": "2b20b0c8de393f620fa9b79ee98ca392d30208e59cf975a396711896459ccd5a",
+    "backend/agent_tools.py": "287b76b0c1b688e1ce6a0b3163df9a270fe34480a104f382e2e2086078ac420e",
+    "backend/agent_tool_routing.py": "4b495dbd3a2f1fc69f44da74a2687ddb460dbcfdb5a8edc8e0588e2f02494b7f",
+    "backend/agent_runtime/extensions.py": "065d2e26337636ffcb2437fad021fd6fce363e8a659cd384cbafdab3268b5ae1",
+    "backend/agent_runtime/tool_exposure.py": "661e2ee2fbc23f448381d4c4a4e12660086b2a6713af3dd1fc973c84608f9395",
+    "backend/agent_runtime/runner.py": "4f7fc4823ec72ac4573b9bc45a47a7da9acbb691802e2e489c3e0155dba59344",
+    "scripts/measure_agent_tool_routing.py": "b8ffde4fd166f36300290a767a3739a99d245e1f195f38f59fc0961e29756838"
+  },
+  "manifest_schema_version": 2,
+  "routing_catalog_sha256": "749913823aabee6f27a44b43056e58deeef2cb466fec4fd44db5ce72778a11a3",
+  "source_tree_sha256": "7d357e8852285d9e6ce2ca39b17a223c9faaa268c0f5c95fb72f0e2708190d92",
+  "routing_profile_ids": [
+    "project_orientation",
+    "chapter_read",
+    "chapter_generate",
+    "chapter_apply",
+    "story_direction",
+    "materials_read",
+    "materials_propose",
+    "semantics",
+    "semantics_apply",
+    "review",
+    "history",
+    "diagnostics",
+    "narrative_catalog",
+    "narrative_run",
+    "setting_catalog",
+    "setting_run",
+    "delivery",
+    "blueprint",
+    "blueprint_propose",
+    "workspace_research",
+    "workspace_change",
+    "workspace_runtime",
+    "workspace_command",
+    "memory_recall",
+    "memory_propose",
+    "memory_forget",
+    "skill_use",
+    "skill_maintenance",
+    "author_clarification",
+    "context_compare"
+  ],
+  "routing_capability_ids": [
+    "story.context",
+    "story.context.preview",
+    "chapter.read",
+    "chapter.edit",
+    "story.direction",
+    "materials.read",
+    "materials.propose",
+    "story.semantics",
+    "story.semantics.apply",
+    "story.review",
+    "story.history",
+    "story.diagnostics",
+    "narrative.catalog",
+    "narrative.run",
+    "setting.catalog",
+    "setting.run",
+    "story.delivery",
+    "story.blueprint",
+    "story.blueprint.propose",
+    "workspace.read",
+    "workspace.write",
+    "workspace.git",
+    "workspace.runtime",
+    "workspace.command",
+    "memory.read",
+    "memory.write",
+    "memory.forget",
+    "skills.read",
+    "skills.write",
+    "conversation",
+    "routing.discovery"
+  ],
+  "registered_count": 80,
+  "legacy_count": 14,
+  "tool_side_effect_counts": {
+    "audit_write": 1,
+    "candidate_write": 18,
+    "canon_write": 3,
+    "delivery_write": 1,
+    "document_write": 3,
+    "external_process": 1,
+    "project_memory_write": 1,
+    "project_skill_write": 1,
+    "workflow_run": 3,
+    "workspace_mutation": 1,
+    "workspace_write": 2
+  },
+  "authorization_visible": {
+    "ask": [
+      "analyze_chapter_semantics",
+      "apply_patch",
+      "ask_story_direction",
+      "ask_user_question",
+      "create_story_audit",
+      "create_story_delivery",
+      "create_story_narrative_run",
+      "create_story_setting_run",
+      "diff_story_commit",
+      "find_story_semantic_references",
+      "forget_agent_memory",
+      "get_agent_memory",
+      "get_agent_runtime",
+      "get_current_context",
+      "get_story_delivery",
+      "get_story_entity",
+      "get_story_fact",
+      "get_story_graph",
+      "get_story_narrative_run",
+      "get_story_project",
+      "get_story_relationship",
+      "get_story_rules",
+      "get_story_thread",
+      "git_diff",
+      "git_status",
+      "list_directory",
+      "list_pending_proposals",
+      "list_skills",
+      "list_story_audits",
+      "list_story_chapters",
+      "list_story_commits",
+      "list_story_deliveries",
+      "list_story_diagnostics",
+      "list_story_entities",
+      "list_story_facts",
+      "list_story_findings",
+      "list_story_narrative_runs",
+      "list_story_relation_types",
+      "list_story_relationships",
+      "list_story_setting_candidates",
+      "list_story_threads",
+      "manage_chapter",
+      "manage_skill",
+      "preview_story_context",
+      "preview_story_delivery",
+      "propose_agent_memory",
+      "read_blueprint",
+      "read_chapter",
+      "read_file",
+      "refactor_story_semantics",
+      "request_tool_capabilities",
+      "run_story_narrative",
+      "search_agent_memory",
+      "search_files",
+      "search_story",
+      "search_story_context",
+      "stage_blueprint_proposal",
+      "stage_entity_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_relationship_change",
+      "stage_thread_change",
+      "view_skill",
+      "write_chapter",
+      "write_file"
+    ],
+    "full": [
+      "analyze_chapter_semantics",
+      "apply_patch",
+      "ask_story_direction",
+      "ask_user_question",
+      "create_story_audit",
+      "create_story_delivery",
+      "create_story_narrative_run",
+      "create_story_setting_run",
+      "diff_story_commit",
+      "find_story_semantic_references",
+      "forget_agent_memory",
+      "get_agent_memory",
+      "get_agent_runtime",
+      "get_current_context",
+      "get_story_delivery",
+      "get_story_entity",
+      "get_story_fact",
+      "get_story_graph",
+      "get_story_narrative_run",
+      "get_story_project",
+      "get_story_relationship",
+      "get_story_rules",
+      "get_story_thread",
+      "git_diff",
+      "git_status",
+      "list_directory",
+      "list_pending_proposals",
+      "list_skills",
+      "list_story_audits",
+      "list_story_chapters",
+      "list_story_commits",
+      "list_story_deliveries",
+      "list_story_diagnostics",
+      "list_story_entities",
+      "list_story_facts",
+      "list_story_findings",
+      "list_story_narrative_runs",
+      "list_story_relation_types",
+      "list_story_relationships",
+      "list_story_setting_candidates",
+      "list_story_threads",
+      "manage_chapter",
+      "manage_skill",
+      "preview_story_context",
+      "preview_story_delivery",
+      "propose_agent_memory",
+      "read_blueprint",
+      "read_chapter",
+      "read_file",
+      "refactor_story_semantics",
+      "request_tool_capabilities",
+      "run_bash",
+      "run_story_narrative",
+      "search_agent_memory",
+      "search_files",
+      "search_story",
+      "search_story_context",
+      "stage_blueprint_proposal",
+      "stage_entity_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_relationship_change",
+      "stage_thread_change",
+      "view_skill",
+      "write_chapter",
+      "write_file"
+    ]
+  },
+  "full_schema_baseline": {
+    "ask": {
+      "count": 65,
+      "schema_bytes": 46346,
+      "schema_estimated_tokens": 11587,
+      "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+      "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+    },
+    "full": {
+      "count": 66,
+      "schema_bytes": 47256,
+      "schema_estimated_tokens": 11814,
+      "declarations_fingerprint": "cc74d9fc34c4c9079251e525aaab18a0f1083f1e9d0cf8e479a1a35b6bd77eae",
+      "execution_contract_fingerprint": "f4bf0139996ce5e342e217ea5c3b18015e0ab27a1cfda3f4cacf33f65d7c2622"
+    }
+  },
+  "profile_positive_example_count": 65,
+  "profile_negative_example_count": 63,
+  "profile_example_smoke": {
+    "positive_self_profile_misses": 0,
+    "negative_self_profile_false_positives": 0,
+    "is_human_labeled_quality_evaluation": false
+  },
+  "measurement_environment": {
+    "python": "3.12.13",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "route_repetitions_per_positive_example": 5,
+    "route_sample_count": 325
+  },
+  "profile_examples": [
+    {
+      "profile_id": "project_orientation",
+      "example": "先看一下项目和当前章节",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation"
+      ],
+      "rule_ids": [
+        "project.orientation.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "project_orientation",
+          "story.project",
+          "project.orientation.v1:先看一下项目"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2616,
+        "schema_estimated_tokens": 654,
+        "declarations_fingerprint": "24bf3e5c361f3b36ebb1c7f779c19ef14afc96bb9224718cc1085079a63c961c",
+        "execution_contract_fingerprint": "9f49f43b8cc26d7f88a6d5b867ad46ae499905fac0a5f80575e1578f85fec53d"
+      },
+      "schema_token_reduction_percent": 94.36,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "project_orientation",
+      "example": "总结目前的故事进展",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation"
+      ],
+      "rule_ids": [
+        "project.orientation.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "project_orientation",
+          "story.project",
+          "project.orientation.v1:故事进展"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2616,
+        "schema_estimated_tokens": 654,
+        "declarations_fingerprint": "24bf3e5c361f3b36ebb1c7f779c19ef14afc96bb9224718cc1085079a63c961c",
+        "execution_contract_fingerprint": "9f49f43b8cc26d7f88a6d5b867ad46ae499905fac0a5f80575e1578f85fec53d"
+      },
+      "schema_token_reduction_percent": 94.36,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_read",
+      "example": "读一下第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_read"
+      ],
+      "rule_ids": [
+        "chapter.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_read",
+          "story.chapter.canon",
+          "chapter.read.v1:读一下"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2550,
+        "schema_estimated_tokens": 638,
+        "declarations_fingerprint": "ab9217322d0e6e2e49e71eece9fe03481ec844a77984cc823260d0631e4b2e8e",
+        "execution_contract_fingerprint": "a8a82e9bdb46725f3b0498c5dcd1503a3730ccaba4d046bd53968e7c884a24f0"
+      },
+      "schema_token_reduction_percent": 94.49,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "chapter_read",
+      "example": "比较这一章和上一章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_read"
+      ],
+      "rule_ids": [
+        "chapter.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_read",
+          "story.chapter.canon",
+          "chapter.read.v1:比较这一章"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2550,
+        "schema_estimated_tokens": 638,
+        "declarations_fingerprint": "ab9217322d0e6e2e49e71eece9fe03481ec844a77984cc823260d0631e4b2e8e",
+        "execution_contract_fingerprint": "a8a82e9bdb46725f3b0498c5dcd1503a3730ccaba4d046bd53968e7c884a24f0"
+      },
+      "schema_token_reduction_percent": 94.49,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "续写第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_generate",
+          "story.chapter.canon",
+          "chapter.generate.v1:续写"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3492,
+        "schema_estimated_tokens": 873,
+        "declarations_fingerprint": "07a5b96ac1f13cfe8707b3eadf28e2885e4625bc869b34e250054bb1a1a7a76b",
+        "execution_contract_fingerprint": "6b2e11db2cd5bd2f2a62fde3991a7f79c06ffa173c1ef25890b4d119b58147be"
+      },
+      "schema_token_reduction_percent": 92.47,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "把这段扩成一个章节",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_generate",
+          "story.chapter.canon",
+          "chapter.generate.v1:扩成一个章节"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3492,
+        "schema_estimated_tokens": 873,
+        "declarations_fingerprint": "07a5b96ac1f13cfe8707b3eadf28e2885e4625bc869b34e250054bb1a1a7a76b",
+        "execution_contract_fingerprint": "6b2e11db2cd5bd2f2a62fde3991a7f79c06ffa173c1ef25890b4d119b58147be"
+      },
+      "schema_token_reduction_percent": 92.47,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_generate",
+      "example": "起草一段顾宁的对白",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_generate",
+          "story.chapter.canon",
+          "chapter.generate.v1:起草"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3492,
+        "schema_estimated_tokens": 873,
+        "declarations_fingerprint": "07a5b96ac1f13cfe8707b3eadf28e2885e4625bc869b34e250054bb1a1a7a76b",
+        "execution_contract_fingerprint": "6b2e11db2cd5bd2f2a62fde3991a7f79c06ffa173c1ef25890b4d119b58147be"
+      },
+      "schema_token_reduction_percent": 92.47,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "chapter_apply",
+      "example": "把刚才的版本写入第三章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_apply"
+      ],
+      "rule_ids": [
+        "chapter.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.edit",
+          true,
+          ""
+        ],
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_apply",
+          "story.chapter.canon",
+          "chapter.apply.v1:写入"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 6283,
+        "schema_estimated_tokens": 1571,
+        "declarations_fingerprint": "8c5c0d13666e28d57e6503b311bbe467f27f88180dcce90914aed349c67d6eb4",
+        "execution_contract_fingerprint": "3d1e2495c39231b39c592fb0dd1d97c63e20a7878a3ff1b9b58c1668d6e29612"
+      },
+      "schema_token_reduction_percent": 86.44,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "manage_chapter",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context",
+        "write_chapter"
+      ]
+    },
+    {
+      "profile_id": "chapter_apply",
+      "example": "按这个修改直接更新这一段",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_apply"
+      ],
+      "rule_ids": [
+        "chapter.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.edit",
+          true,
+          ""
+        ],
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_apply",
+          "story.chapter.canon",
+          "chapter.apply.v1:按这个修改直接更新"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 6283,
+        "schema_estimated_tokens": 1571,
+        "declarations_fingerprint": "8c5c0d13666e28d57e6503b311bbe467f27f88180dcce90914aed349c67d6eb4",
+        "execution_contract_fingerprint": "3d1e2495c39231b39c592fb0dd1d97c63e20a7878a3ff1b9b58c1668d6e29612"
+      },
+      "schema_token_reduction_percent": 86.44,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "manage_chapter",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context",
+        "write_chapter"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "这一章可以怎么发展",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.direction",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "story_direction",
+          "story.plot",
+          "story.direction.v1:怎么发展"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3595,
+        "schema_estimated_tokens": 899,
+        "declarations_fingerprint": "59eea8472c6c9762b98be0355e646ed35d746759b382395479ca19edcb0a6d28",
+        "execution_contract_fingerprint": "a407194b560ed3b3c37c003ac6d07a4a71c71714bc76463e455f29e0b828df3e"
+      },
+      "schema_token_reduction_percent": 92.24,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "给我几个后续方向",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.direction",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "story_direction",
+          "story.plot",
+          "story.direction.v1:后续方向"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3595,
+        "schema_estimated_tokens": 899,
+        "declarations_fingerprint": "59eea8472c6c9762b98be0355e646ed35d746759b382395479ca19edcb0a6d28",
+        "execution_contract_fingerprint": "a407194b560ed3b3c37c003ac6d07a4a71c71714bc76463e455f29e0b828df3e"
+      },
+      "schema_token_reduction_percent": 92.24,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "story_direction",
+      "example": "顾宁接下来该怎么做",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "story_direction"
+      ],
+      "rule_ids": [
+        "story.direction.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.direction",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "story_direction",
+          "story.plot",
+          "story.direction.v1:接下来该怎么做"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3595,
+        "schema_estimated_tokens": 899,
+        "declarations_fingerprint": "59eea8472c6c9762b98be0355e646ed35d746759b382395479ca19edcb0a6d28",
+        "execution_contract_fingerprint": "a407194b560ed3b3c37c003ac6d07a4a71c71714bc76463e455f29e0b828df3e"
+      },
+      "schema_token_reduction_percent": 92.24,
+      "selected_tool_names": [
+        "ask_story_direction",
+        "ask_user_question",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "顾宁是什么身份",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_read",
+          "story.material",
+          "materials.read.v1:是什么身份"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8086,
+        "schema_estimated_tokens": 2022,
+        "declarations_fingerprint": "ef33d5c729c8468e82a66970e6b305c706f68c16f64569e67cd9652d5074f40c",
+        "execution_contract_fingerprint": "7ffb11942ba68b5f07c1688f484d654ff48e4a8f26386815ec219a37682267ac"
+      },
+      "schema_token_reduction_percent": 82.55,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "顾宁和林舟是什么关系",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_read",
+          "story.material",
+          "materials.read.v1:是什么关系"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8086,
+        "schema_estimated_tokens": 2022,
+        "declarations_fingerprint": "ef33d5c729c8468e82a66970e6b305c706f68c16f64569e67cd9652d5074f40c",
+        "execution_contract_fingerprint": "7ffb11942ba68b5f07c1688f484d654ff48e4a8f26386815ec219a37682267ac"
+      },
+      "schema_token_reduction_percent": 82.55,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_read",
+      "example": "查一下这条故事线",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_read"
+      ],
+      "rule_ids": [
+        "materials.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_read",
+          "story.material",
+          "materials.read.v1:故事线"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 16,
+        "schema_bytes": 8086,
+        "schema_estimated_tokens": 2022,
+        "declarations_fingerprint": "ef33d5c729c8468e82a66970e6b305c706f68c16f64569e67cd9652d5074f40c",
+        "execution_contract_fingerprint": "7ffb11942ba68b5f07c1688f484d654ff48e4a8f26386815ec219a37682267ac"
+      },
+      "schema_token_reduction_percent": 82.55,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "新增顾宁的童年经历",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.propose",
+          true,
+          ""
+        ],
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_propose",
+          "story.material",
+          "materials.propose.v1:新增顾宁"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16853,
+        "schema_estimated_tokens": 4214,
+        "declarations_fingerprint": "c379334859b64fff8c244ab4b36334dd55e5be01a2e90682151dfd04e95be538",
+        "execution_contract_fingerprint": "249419d6f072dc4d505bc9182305f612a89d72061f3a7726d5025baddff1ccb4"
+      },
+      "schema_token_reduction_percent": 63.63,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "把这个人物设定记下来",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.propose",
+          true,
+          ""
+        ],
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_propose",
+          "story.material",
+          "materials.propose.v1:人物设定记下来"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16853,
+        "schema_estimated_tokens": 4214,
+        "declarations_fingerprint": "c379334859b64fff8c244ab4b36334dd55e5be01a2e90682151dfd04e95be538",
+        "execution_contract_fingerprint": "249419d6f072dc4d505bc9182305f612a89d72061f3a7726d5025baddff1ccb4"
+      },
+      "schema_token_reduction_percent": 63.63,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "materials_propose",
+      "example": "为这两人建立关系",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "materials_propose"
+      ],
+      "rule_ids": [
+        "materials.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.propose",
+          true,
+          ""
+        ],
+        [
+          "materials.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "materials_propose",
+          "story.material",
+          "materials.propose.v1:建立关系"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 21,
+        "schema_bytes": 16853,
+        "schema_estimated_tokens": 4214,
+        "declarations_fingerprint": "c379334859b64fff8c244ab4b36334dd55e5be01a2e90682151dfd04e95be538",
+        "execution_contract_fingerprint": "249419d6f072dc4d505bc9182305f612a89d72061f3a7726d5025baddff1ccb4"
+      },
+      "schema_token_reduction_percent": 63.63,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_thread_change"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "检查这一章的人物引用",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.semantics",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "semantics",
+          "story.chapter.canon",
+          "semantics.v1:人物引用"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3439,
+        "schema_estimated_tokens": 860,
+        "declarations_fingerprint": "ba9223bcc573030faaba2c0fccf9537188aa72c505b8be983c71c6bb82396ce5",
+        "execution_contract_fingerprint": "006a4c13bfdf9e05ca74cdecb1f145697694a7624cae417881224f199ca55a5f"
+      },
+      "schema_token_reduction_percent": 92.58,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "找一下顾宁的所有称呼",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.semantics",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "semantics",
+          "story.entity.references",
+          "semantics.v1:所有称呼"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3439,
+        "schema_estimated_tokens": 860,
+        "declarations_fingerprint": "ba9223bcc573030faaba2c0fccf9537188aa72c505b8be983c71c6bb82396ce5",
+        "execution_contract_fingerprint": "006a4c13bfdf9e05ca74cdecb1f145697694a7624cae417881224f199ca55a5f"
+      },
+      "schema_token_reduction_percent": 92.58,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics",
+      "example": "分析这段的语义问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics"
+      ],
+      "rule_ids": [
+        "semantics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.semantics",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "semantics",
+          "story.chapter.canon",
+          "semantics.v1:语义问题"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3439,
+        "schema_estimated_tokens": 860,
+        "declarations_fingerprint": "ba9223bcc573030faaba2c0fccf9537188aa72c505b8be983c71c6bb82396ce5",
+        "execution_contract_fingerprint": "006a4c13bfdf9e05ca74cdecb1f145697694a7624cae417881224f199ca55a5f"
+      },
+      "schema_token_reduction_percent": 92.58,
+      "selected_tool_names": [
+        "analyze_chapter_semantics",
+        "ask_user_question",
+        "find_story_semantic_references",
+        "get_current_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics_apply",
+      "example": "把这章里的旧称呼替换成顾宁",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics_apply"
+      ],
+      "rule_ids": [
+        "semantics.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.semantics.apply",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "semantics_apply",
+          "story.chapter.canon",
+          "semantics.apply.v1:旧称呼替换成"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4532,
+        "schema_estimated_tokens": 1133,
+        "declarations_fingerprint": "4b833536db20200a52f58bd1f2c10cc80471208f2668951fb5b01124e97f7169",
+        "execution_contract_fingerprint": "c3de235fcbb366082c11d195d4852fc4c338aad0e99f4bbdc2ba32b4df490b66"
+      },
+      "schema_token_reduction_percent": 90.22,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "refactor_story_semantics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "semantics_apply",
+      "example": "应用语义重构修正引用",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "semantics_apply"
+      ],
+      "rule_ids": [
+        "semantics.apply.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.semantics.apply",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "semantics_apply",
+          "story.entity.references",
+          "semantics.apply.v1:应用语义重构"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4532,
+        "schema_estimated_tokens": 1133,
+        "declarations_fingerprint": "4b833536db20200a52f58bd1f2c10cc80471208f2668951fb5b01124e97f7169",
+        "execution_contract_fingerprint": "c3de235fcbb366082c11d195d4852fc4c338aad0e99f4bbdc2ba32b4df490b66"
+      },
+      "schema_token_reduction_percent": 90.22,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "refactor_story_semantics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "review",
+      "example": "检查全书有哪些连续性问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "review"
+      ],
+      "rule_ids": [
+        "review.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.review",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "review",
+          "story.project",
+          "review.v1:连续性问题"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4075,
+        "schema_estimated_tokens": 1019,
+        "declarations_fingerprint": "f6e225cac50a1a28c32c0b1400e54b89d6e318475e67737eeb7d358e1f8af6a0",
+        "execution_contract_fingerprint": "50c9b2c5168605c647323b794547b54f404f1364359898ce9255e1a2e09e0da3"
+      },
+      "schema_token_reduction_percent": 91.21,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "get_current_context",
+        "list_story_audits",
+        "list_story_findings",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "review",
+      "example": "对这一章做一次审阅",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "review"
+      ],
+      "rule_ids": [
+        "review.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.review",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "review",
+          "story.chapter.canon",
+          "review.v1:做一次审阅"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 4075,
+        "schema_estimated_tokens": 1019,
+        "declarations_fingerprint": "f6e225cac50a1a28c32c0b1400e54b89d6e318475e67737eeb7d358e1f8af6a0",
+        "execution_contract_fingerprint": "50c9b2c5168605c647323b794547b54f404f1364359898ce9255e1a2e09e0da3"
+      },
+      "schema_token_reduction_percent": 91.21,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "get_current_context",
+        "list_story_audits",
+        "list_story_findings",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "history",
+      "example": "看一下最近的创作提交",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "history"
+      ],
+      "rule_ids": [
+        "history.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.history",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "history",
+          "story.commit",
+          "history.v1:最近的创作提交"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2434,
+        "schema_estimated_tokens": 609,
+        "declarations_fingerprint": "746036b57b947f10781e144f514067973cb0ed32404750da269417eb6d1d34f2",
+        "execution_contract_fingerprint": "c9e7416f654e1785dfa7374a47d2285fdaecc7132b27b7883c920858b6ddccb5"
+      },
+      "schema_token_reduction_percent": 94.74,
+      "selected_tool_names": [
+        "ask_user_question",
+        "diff_story_commit",
+        "list_story_commits",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "history",
+      "example": "比较这两个版本有什么不同",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "history"
+      ],
+      "rule_ids": [
+        "history.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.history",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "history",
+          "story.commit",
+          "history.v1:比较这两个版本"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2434,
+        "schema_estimated_tokens": 609,
+        "declarations_fingerprint": "746036b57b947f10781e144f514067973cb0ed32404750da269417eb6d1d34f2",
+        "execution_contract_fingerprint": "c9e7416f654e1785dfa7374a47d2285fdaecc7132b27b7883c920858b6ddccb5"
+      },
+      "schema_token_reduction_percent": 94.74,
+      "selected_tool_names": [
+        "ask_user_question",
+        "diff_story_commit",
+        "list_story_commits",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "diagnostics",
+      "example": "有哪些连续性诊断",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "diagnostics"
+      ],
+      "rule_ids": [
+        "diagnostics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.diagnostics",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "diagnostics",
+          "story.project",
+          "diagnostics.v1:连续性诊断"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 2892,
+        "schema_estimated_tokens": 723,
+        "declarations_fingerprint": "de22419c0b46186300f9bcf688010fa22d48f46be24fbf4f247f79d8bd159b15",
+        "execution_contract_fingerprint": "73101a92b650cb0ab90fb10a85cf9809d860bfed08d0033e32e2dfc5e77b3c10"
+      },
+      "schema_token_reduction_percent": 93.76,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_diagnostics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "diagnostics",
+      "example": "列出当前项目的问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "project_orientation",
+        "diagnostics"
+      ],
+      "rule_ids": [
+        "project.orientation.v1",
+        "diagnostics.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.diagnostics",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "project_orientation",
+          "story.project",
+          "project.orientation.v1:当前项目"
+        ],
+        [
+          "diagnostics",
+          "story.project",
+          "diagnostics.v1:列出当前项目的问题"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 2892,
+        "schema_estimated_tokens": 723,
+        "declarations_fingerprint": "de22419c0b46186300f9bcf688010fa22d48f46be24fbf4f247f79d8bd159b15",
+        "execution_contract_fingerprint": "73101a92b650cb0ab90fb10a85cf9809d860bfed08d0033e32e2dfc5e77b3c10"
+      },
+      "schema_token_reduction_percent": 93.76,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "list_story_diagnostics",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "narrative_catalog",
+      "example": "先告诉我有哪些正文工作流",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_catalog"
+      ],
+      "rule_ids": [
+        "narrative.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "narrative.catalog",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "narrative_catalog",
+          "story.narrative_workflow",
+          "narrative.catalog.v1:有哪些正文工作流"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2642,
+        "schema_estimated_tokens": 661,
+        "declarations_fingerprint": "7673bdfa0cc48d73af19f286fb88f5ae6e44a34b02b357dd0c009fc8961e7af1",
+        "execution_contract_fingerprint": "8277e3bf0366d13c1743980a4551aa705a3ed291787fe0d0017ae75ab292c358"
+      },
+      "schema_token_reduction_percent": 94.3,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_narrative_run",
+        "list_story_narrative_runs",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "narrative_catalog",
+      "example": "列出正文工作流",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_catalog"
+      ],
+      "rule_ids": [
+        "narrative.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "narrative.catalog",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "narrative_catalog",
+          "story.narrative_workflow",
+          "narrative.catalog.v1:列出正文工作流"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2642,
+        "schema_estimated_tokens": 661,
+        "declarations_fingerprint": "7673bdfa0cc48d73af19f286fb88f5ae6e44a34b02b357dd0c009fc8961e7af1",
+        "execution_contract_fingerprint": "8277e3bf0366d13c1743980a4551aa705a3ed291787fe0d0017ae75ab292c358"
+      },
+      "schema_token_reduction_percent": 94.3,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_story_narrative_run",
+        "list_story_narrative_runs",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "narrative_run",
+      "example": "用正文工作流续写这一章",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "chapter_generate",
+        "narrative_run"
+      ],
+      "rule_ids": [
+        "chapter.generate.v1",
+        "narrative.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "narrative.run",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "chapter_generate",
+          "story.chapter.canon",
+          "chapter.generate.v1:续写"
+        ],
+        [
+          "narrative_run",
+          "story.chapter.canon",
+          "narrative.run.v1:用正文工作流续写"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 5175,
+        "schema_estimated_tokens": 1294,
+        "declarations_fingerprint": "11019278e52f0895f920a311c1fc1be8703389277e3dfcdd8a52f498e9a5b12f",
+        "execution_contract_fingerprint": "8b8ff66af0884df79d3d6438f50a2b96f0a6a4f1b3ba3c9704120c4ed09187b7"
+      },
+      "schema_token_reduction_percent": 88.83,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_narrative_run",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "run_story_narrative",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "narrative_run",
+      "example": "生成第三章的下一段",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "narrative_run"
+      ],
+      "rule_ids": [
+        "narrative.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "narrative.run",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "narrative_run",
+          "story.chapter.canon",
+          "narrative.run.v1:生成第三章的下一段"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 8,
+        "schema_bytes": 5175,
+        "schema_estimated_tokens": 1294,
+        "declarations_fingerprint": "11019278e52f0895f920a311c1fc1be8703389277e3dfcdd8a52f498e9a5b12f",
+        "execution_contract_fingerprint": "8b8ff66af0884df79d3d6438f50a2b96f0a6a4f1b3ba3c9704120c4ed09187b7"
+      },
+      "schema_token_reduction_percent": 88.83,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_narrative_run",
+        "get_current_context",
+        "list_story_chapters",
+        "read_chapter",
+        "request_tool_capabilities",
+        "run_story_narrative",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "setting_catalog",
+      "example": "查一下已经有哪些设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_catalog"
+      ],
+      "rule_ids": [
+        "setting.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "setting.catalog",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "setting_catalog",
+          "story.setting",
+          "setting.catalog.v1:已经有哪些设定候选"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 2192,
+        "schema_estimated_tokens": 548,
+        "declarations_fingerprint": "19f5d72e3c30c5d92a0c94d06f4e25531e533d7868741a1705a3b5d9a636c7de",
+        "execution_contract_fingerprint": "c59a99497df0c53808e47b2e9d833d9a12a405e3b1575d9d6a2f1229a9d4c33e"
+      },
+      "schema_token_reduction_percent": 95.27,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_setting_candidates",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "setting_catalog",
+      "example": "查看设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_catalog"
+      ],
+      "rule_ids": [
+        "setting.catalog.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "setting.catalog",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "setting_catalog",
+          "story.setting",
+          "setting.catalog.v1:查看设定候选"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 2192,
+        "schema_estimated_tokens": 548,
+        "declarations_fingerprint": "19f5d72e3c30c5d92a0c94d06f4e25531e533d7868741a1705a3b5d9a636c7de",
+        "execution_contract_fingerprint": "c59a99497df0c53808e47b2e9d833d9a12a405e3b1575d9d6a2f1229a9d4c33e"
+      },
+      "schema_token_reduction_percent": 95.27,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_story_setting_candidates",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "setting_run",
+      "example": "生成一个城市设定候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_run"
+      ],
+      "rule_ids": [
+        "setting.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.read",
+          true,
+          ""
+        ],
+        [
+          "setting.run",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "setting_run",
+          "story.setting",
+          "setting.run.v1:生成一个城市设定"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 17,
+        "schema_bytes": 8904,
+        "schema_estimated_tokens": 2226,
+        "declarations_fingerprint": "4a4f6c78422b85accb32ecaf1149d9f6c7499a3fd5ef1c6bfccdcd0c3927a6a3",
+        "execution_contract_fingerprint": "8ac6f27304a7f32f53105ff19c69f3ab7d1860cb41dd2e1d0dfe9f533e45d08c"
+      },
+      "schema_token_reduction_percent": 80.79,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_setting_run",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "setting_run",
+      "example": "用设定工作流补全宗门资料",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "setting_run"
+      ],
+      "rule_ids": [
+        "setting.run.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "materials.read",
+          true,
+          ""
+        ],
+        [
+          "setting.run",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "setting_run",
+          "story.setting",
+          "setting.run.v1:设定工作流补全"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 17,
+        "schema_bytes": 8904,
+        "schema_estimated_tokens": 2226,
+        "declarations_fingerprint": "4a4f6c78422b85accb32ecaf1149d9f6c7499a3fd5ef1c6bfccdcd0c3927a6a3",
+        "execution_contract_fingerprint": "8ac6f27304a7f32f53105ff19c69f3ab7d1860cb41dd2e1d0dfe9f533e45d08c"
+      },
+      "schema_token_reduction_percent": 80.79,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_setting_run",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_threads",
+        "request_tool_capabilities",
+        "search_story"
+      ]
+    },
+    {
+      "profile_id": "delivery",
+      "example": "准备一份全书交付",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "delivery"
+      ],
+      "rule_ids": [
+        "delivery.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.delivery",
+          true,
+          ""
+        ],
+        [
+          "story.review",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "delivery",
+          "story.delivery",
+          "delivery.v1:交付"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 13,
+        "schema_bytes": 6592,
+        "schema_estimated_tokens": 1648,
+        "declarations_fingerprint": "219af91b124609fb8820ba406ff489595b214e4282c80dd4bc96c17d0d92e7fb",
+        "execution_contract_fingerprint": "1a2eefbfce290d5fba609ec85e265097fd83bc2ac8309e82326095a11c7bad69"
+      },
+      "schema_token_reduction_percent": 85.78,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "create_story_delivery",
+        "get_current_context",
+        "get_story_delivery",
+        "list_story_audits",
+        "list_story_chapters",
+        "list_story_deliveries",
+        "list_story_findings",
+        "preview_story_delivery",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "delivery",
+      "example": "预检导出是否有问题",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "delivery"
+      ],
+      "rule_ids": [
+        "delivery.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "chapter.read",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.delivery",
+          true,
+          ""
+        ],
+        [
+          "story.review",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "delivery",
+          "story.delivery",
+          "delivery.v1:预检导出"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 13,
+        "schema_bytes": 6592,
+        "schema_estimated_tokens": 1648,
+        "declarations_fingerprint": "219af91b124609fb8820ba406ff489595b214e4282c80dd4bc96c17d0d92e7fb",
+        "execution_contract_fingerprint": "1a2eefbfce290d5fba609ec85e265097fd83bc2ac8309e82326095a11c7bad69"
+      },
+      "schema_token_reduction_percent": 85.78,
+      "selected_tool_names": [
+        "ask_user_question",
+        "create_story_audit",
+        "create_story_delivery",
+        "get_current_context",
+        "get_story_delivery",
+        "list_story_audits",
+        "list_story_chapters",
+        "list_story_deliveries",
+        "list_story_findings",
+        "preview_story_delivery",
+        "read_chapter",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint",
+      "example": "看看这一章的蓝图",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.blueprint",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "blueprint",
+          "story.blueprint",
+          "blueprint.read.v1:这一章的蓝图"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3207,
+        "schema_estimated_tokens": 802,
+        "declarations_fingerprint": "9a6acb4c417ced757cc969a6a535d0bd75b6313b3cc539ab4fc7ba7b8c3fe16d",
+        "execution_contract_fingerprint": "f5008acb87025e487ebe6581fc8b266bd5a7c8deac5a6e9930a6aa1eb08a2275"
+      },
+      "schema_token_reduction_percent": 93.08,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint",
+      "example": "读取第二章蓝图",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.blueprint",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "blueprint",
+          "story.blueprint",
+          "blueprint.read.v1:读取第二章蓝图"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3207,
+        "schema_estimated_tokens": 802,
+        "declarations_fingerprint": "9a6acb4c417ced757cc969a6a535d0bd75b6313b3cc539ab4fc7ba7b8c3fe16d",
+        "execution_contract_fingerprint": "f5008acb87025e487ebe6581fc8b266bd5a7c8deac5a6e9930a6aa1eb08a2275"
+      },
+      "schema_token_reduction_percent": 93.08,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "为第二章提出一个目标和冲突",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.blueprint",
+          true,
+          ""
+        ],
+        [
+          "story.blueprint.propose",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "blueprint_propose",
+          "story.blueprint",
+          "blueprint.propose.v1:提出一个目标"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4619,
+        "schema_estimated_tokens": 1155,
+        "declarations_fingerprint": "d5249993fc0e698652707c03673e5a8fd596f426b313f6f6fb5e62348482c5ea",
+        "execution_contract_fingerprint": "9134ee1d3c696b1087f5eddaf3f5a80dbae191917061cb0e139f37c736e91f09"
+      },
+      "schema_token_reduction_percent": 90.03,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "规划本章目标",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.blueprint",
+          true,
+          ""
+        ],
+        [
+          "story.blueprint.propose",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "blueprint_propose",
+          "story.blueprint",
+          "blueprint.propose.v1:规划本章"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4619,
+        "schema_estimated_tokens": 1155,
+        "declarations_fingerprint": "d5249993fc0e698652707c03673e5a8fd596f426b313f6f6fb5e62348482c5ea",
+        "execution_contract_fingerprint": "9134ee1d3c696b1087f5eddaf3f5a80dbae191917061cb0e139f37c736e91f09"
+      },
+      "schema_token_reduction_percent": 90.03,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "blueprint_propose",
+      "example": "提出章节蓝图候选",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "blueprint",
+        "blueprint_propose"
+      ],
+      "rule_ids": [
+        "blueprint.read.v1",
+        "blueprint.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.blueprint",
+          true,
+          ""
+        ],
+        [
+          "story.blueprint.propose",
+          true,
+          ""
+        ],
+        [
+          "story.context",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "blueprint",
+          "story.blueprint",
+          "blueprint.read.v1:章节蓝图"
+        ],
+        [
+          "blueprint_propose",
+          "story.blueprint",
+          "blueprint.propose.v1:提出章节蓝图候选"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 4619,
+        "schema_estimated_tokens": 1155,
+        "declarations_fingerprint": "d5249993fc0e698652707c03673e5a8fd596f426b313f6f6fb5e62348482c5ea",
+        "execution_contract_fingerprint": "9134ee1d3c696b1087f5eddaf3f5a80dbae191917061cb0e139f37c736e91f09"
+      },
+      "schema_token_reduction_percent": 90.03,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "read_blueprint",
+        "request_tool_capabilities",
+        "search_story_context",
+        "stage_blueprint_proposal"
+      ]
+    },
+    {
+      "profile_id": "workspace_research",
+      "example": "搜索 Python 文件里的路由实现",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_research"
+      ],
+      "rule_ids": [
+        "workspace.research.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_research",
+          "workspace.files",
+          "workspace.research.v1:python 文件"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3931,
+        "schema_estimated_tokens": 983,
+        "declarations_fingerprint": "5234a6c8747939fdecee15db4e99f4a63c9b539028744bb898ccba3efd71c595",
+        "execution_contract_fingerprint": "58499ec2ae570a1290cc1a5b8ab271c0ce63dd7f790c143a87cecb02b7607818"
+      },
+      "schema_token_reduction_percent": 91.52,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files"
+      ]
+    },
+    {
+      "profile_id": "workspace_research",
+      "example": "读取 README",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_research"
+      ],
+      "rule_ids": [
+        "workspace.research.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_research",
+          "workspace.files",
+          "workspace.research.v1:readme"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3931,
+        "schema_estimated_tokens": 983,
+        "declarations_fingerprint": "5234a6c8747939fdecee15db4e99f4a63c9b539028744bb898ccba3efd71c595",
+        "execution_contract_fingerprint": "58499ec2ae570a1290cc1a5b8ab271c0ce63dd7f790c143a87cecb02b7607818"
+      },
+      "schema_token_reduction_percent": 91.52,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files"
+      ]
+    },
+    {
+      "profile_id": "workspace_change",
+      "example": "修改设置页的按钮样式",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_change"
+      ],
+      "rule_ids": [
+        "workspace.change.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.read",
+          true,
+          ""
+        ],
+        [
+          "workspace.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_change",
+          "workspace.files",
+          "workspace.change.v1:修改设置页"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 5867,
+        "schema_estimated_tokens": 1467,
+        "declarations_fingerprint": "7fb9fc2ab61af1dcde6f32130a64e4b3df95658520e95f8e89fbe473ad62186b",
+        "execution_contract_fingerprint": "aad527957940ce0fb851552707a6bc1136be2961c7a310181b4c65ca449f625a"
+      },
+      "schema_token_reduction_percent": 87.34,
+      "selected_tool_names": [
+        "apply_patch",
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files",
+        "write_file"
+      ]
+    },
+    {
+      "profile_id": "workspace_change",
+      "example": "修复这个 Python 函数",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_change"
+      ],
+      "rule_ids": [
+        "workspace.change.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.read",
+          true,
+          ""
+        ],
+        [
+          "workspace.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_change",
+          "workspace.files",
+          "workspace.change.v1:修复这个 python 函数"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 7,
+        "schema_bytes": 5867,
+        "schema_estimated_tokens": 1467,
+        "declarations_fingerprint": "7fb9fc2ab61af1dcde6f32130a64e4b3df95658520e95f8e89fbe473ad62186b",
+        "execution_contract_fingerprint": "aad527957940ce0fb851552707a6bc1136be2961c7a310181b4c65ca449f625a"
+      },
+      "schema_token_reduction_percent": 87.34,
+      "selected_tool_names": [
+        "apply_patch",
+        "ask_user_question",
+        "list_directory",
+        "read_file",
+        "request_tool_capabilities",
+        "search_files",
+        "write_file"
+      ]
+    },
+    {
+      "profile_id": "workspace_runtime",
+      "example": "你能执行本地命令吗",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_runtime"
+      ],
+      "rule_ids": [
+        "workspace.runtime.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.runtime",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_runtime",
+          "workspace.runtime",
+          "workspace.runtime.v1:能执行本地命令"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 1971,
+        "schema_estimated_tokens": 493,
+        "declarations_fingerprint": "147b2cd6416accc732616efed92c033a98a1c1d28d2c14d610404777d0cc39eb",
+        "execution_contract_fingerprint": "8875dfa889dc795d7901cc67d1b51756dbfeeac87cad8ffb726afbe8fa606243"
+      },
+      "schema_token_reduction_percent": 95.75,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "workspace_runtime",
+      "example": "看看当前 Python 环境",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "workspace_runtime"
+      ],
+      "rule_ids": [
+        "workspace.runtime.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.runtime",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_runtime",
+          "workspace.runtime",
+          "workspace.runtime.v1:python 环境"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 3,
+        "schema_bytes": 1971,
+        "schema_estimated_tokens": 493,
+        "declarations_fingerprint": "147b2cd6416accc732616efed92c033a98a1c1d28d2c14d610404777d0cc39eb",
+        "execution_contract_fingerprint": "8875dfa889dc795d7901cc67d1b51756dbfeeac87cad8ffb726afbe8fa606243"
+      },
+      "schema_token_reduction_percent": 95.75,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "workspace_command",
+      "example": "运行 pytest 检查",
+      "authorization_mode": "full",
+      "matched_profile_ids": [
+        "workspace_command"
+      ],
+      "rule_ids": [
+        "workspace.command.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.command",
+          true,
+          ""
+        ],
+        [
+          "workspace.git",
+          true,
+          ""
+        ],
+        [
+          "workspace.runtime",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_command",
+          "workspace.process",
+          "workspace.command.v1:运行 pytest"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 66,
+        "schema_bytes": 47256,
+        "schema_estimated_tokens": 11814,
+        "declarations_fingerprint": "cc74d9fc34c4c9079251e525aaab18a0f1083f1e9d0cf8e479a1a35b6bd77eae",
+        "execution_contract_fingerprint": "f4bf0139996ce5e342e217ea5c3b18015e0ab27a1cfda3f4cacf33f65d7c2622"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3924,
+        "schema_estimated_tokens": 981,
+        "declarations_fingerprint": "f44fefc926ac9bc2a03db9621643031b4f71c028b3c1486cd29985020aaf84b6",
+        "execution_contract_fingerprint": "d94c4efebd811cfb0b05ec18102eb376292bf8d439049a5817919e968acd9a00"
+      },
+      "schema_token_reduction_percent": 91.7,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "git_diff",
+        "git_status",
+        "request_tool_capabilities",
+        "run_bash"
+      ]
+    },
+    {
+      "profile_id": "workspace_command",
+      "example": "执行 npm run build",
+      "authorization_mode": "full",
+      "matched_profile_ids": [
+        "workspace_command"
+      ],
+      "rule_ids": [
+        "workspace.command.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "workspace.command",
+          true,
+          ""
+        ],
+        [
+          "workspace.git",
+          true,
+          ""
+        ],
+        [
+          "workspace.runtime",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "workspace_command",
+          "workspace.process",
+          "workspace.command.v1:执行 npm"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 66,
+        "schema_bytes": 47256,
+        "schema_estimated_tokens": 11814,
+        "declarations_fingerprint": "cc74d9fc34c4c9079251e525aaab18a0f1083f1e9d0cf8e479a1a35b6bd77eae",
+        "execution_contract_fingerprint": "f4bf0139996ce5e342e217ea5c3b18015e0ab27a1cfda3f4cacf33f65d7c2622"
+      },
+      "routed": {
+        "count": 6,
+        "schema_bytes": 3924,
+        "schema_estimated_tokens": 981,
+        "declarations_fingerprint": "f44fefc926ac9bc2a03db9621643031b4f71c028b3c1486cd29985020aaf84b6",
+        "execution_contract_fingerprint": "d94c4efebd811cfb0b05ec18102eb376292bf8d439049a5817919e968acd9a00"
+      },
+      "schema_token_reduction_percent": 91.7,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_runtime",
+        "git_diff",
+        "git_status",
+        "request_tool_capabilities",
+        "run_bash"
+      ]
+    },
+    {
+      "profile_id": "memory_recall",
+      "example": "记得我偏好的叙述语气吗",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_recall"
+      ],
+      "rule_ids": [
+        "memory.recall.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_recall",
+          "project.memory",
+          "memory.recall.v1:记得我"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2627,
+        "schema_estimated_tokens": 657,
+        "declarations_fingerprint": "620cf85ee20ce5504d4a76b372229f5e8da56382dfbf713c508d9498ba72e4be",
+        "execution_contract_fingerprint": "bdb59cdfc5fa6e0b8f47d31b76062f5cc4d430036f5269e813775a7abf1ace3d"
+      },
+      "schema_token_reduction_percent": 94.33,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_recall",
+      "example": "回忆这个项目的写作约定",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_recall"
+      ],
+      "rule_ids": [
+        "memory.recall.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_recall",
+          "project.memory",
+          "memory.recall.v1:回忆这个项目"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2627,
+        "schema_estimated_tokens": 657,
+        "declarations_fingerprint": "620cf85ee20ce5504d4a76b372229f5e8da56382dfbf713c508d9498ba72e4be",
+        "execution_contract_fingerprint": "bdb59cdfc5fa6e0b8f47d31b76062f5cc4d430036f5269e813775a7abf1ace3d"
+      },
+      "schema_token_reduction_percent": 94.33,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_propose",
+      "example": "记住我以后偏好短句",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_propose"
+      ],
+      "rule_ids": [
+        "memory.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.read",
+          true,
+          ""
+        ],
+        [
+          "memory.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_propose",
+          "project.memory",
+          "memory.propose.v1:记住我"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3595,
+        "schema_estimated_tokens": 899,
+        "declarations_fingerprint": "b69add31a35e82df66ddec6c9567387ceea969f5d328a13701755b1d25ebc120",
+        "execution_contract_fingerprint": "bd3ca21f8be48573dcbd740d4fb83665a369c62f3007fb60c6ac2cae9073aad0"
+      },
+      "schema_token_reduction_percent": 92.24,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_propose",
+      "example": "记一下我的格式偏好",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_propose"
+      ],
+      "rule_ids": [
+        "memory.propose.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.read",
+          true,
+          ""
+        ],
+        [
+          "memory.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_propose",
+          "project.memory",
+          "memory.propose.v1:记一下我的格式偏好"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3595,
+        "schema_estimated_tokens": 899,
+        "declarations_fingerprint": "b69add31a35e82df66ddec6c9567387ceea969f5d328a13701755b1d25ebc120",
+        "execution_contract_fingerprint": "bd3ca21f8be48573dcbd740d4fb83665a369c62f3007fb60c6ac2cae9073aad0"
+      },
+      "schema_token_reduction_percent": 92.24,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_forget",
+      "example": "忘掉之前的格式偏好",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_forget"
+      ],
+      "rule_ids": [
+        "memory.forget.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.forget",
+          true,
+          ""
+        ],
+        [
+          "memory.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_forget",
+          "project.memory",
+          "memory.forget.v1:忘掉之前"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3260,
+        "schema_estimated_tokens": 815,
+        "declarations_fingerprint": "9cc3214078d11330f3c5b828ee1999465d6f51ee8044303e19f8bc1e9e208af8",
+        "execution_contract_fingerprint": "5492a9398f29f62be2cfd4e76503299eddb54700bc4837ad6bd2446646d0007d"
+      },
+      "schema_token_reduction_percent": 92.97,
+      "selected_tool_names": [
+        "ask_user_question",
+        "forget_agent_memory",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "memory_forget",
+      "example": "删除这条记忆",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "memory_forget"
+      ],
+      "rule_ids": [
+        "memory.forget.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "memory.forget",
+          true,
+          ""
+        ],
+        [
+          "memory.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "memory_forget",
+          "project.memory",
+          "memory.forget.v1:删除这条记忆"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 3260,
+        "schema_estimated_tokens": 815,
+        "declarations_fingerprint": "9cc3214078d11330f3c5b828ee1999465d6f51ee8044303e19f8bc1e9e208af8",
+        "execution_contract_fingerprint": "5492a9398f29f62be2cfd4e76503299eddb54700bc4837ad6bd2446646d0007d"
+      },
+      "schema_token_reduction_percent": 92.97,
+      "selected_tool_names": [
+        "ask_user_question",
+        "forget_agent_memory",
+        "get_agent_memory",
+        "request_tool_capabilities",
+        "search_agent_memory"
+      ]
+    },
+    {
+      "profile_id": "skill_use",
+      "example": "找一个 Figma 转代码技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_use"
+      ],
+      "rule_ids": [
+        "skills.use.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "skills.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "skill_use",
+          "project.skills",
+          "skills.use.v1:找一个 figma"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2896,
+        "schema_estimated_tokens": 724,
+        "declarations_fingerprint": "ba7b83d4f284e1cfb12f9d5a0868b19c7e591eb9c848c55e48b3b401e4e0a0c7",
+        "execution_contract_fingerprint": "3ff1f06be48e04ca4ae4f9377329ffc54771b4f05a674f2f3853dab84b9c722b"
+      },
+      "schema_token_reduction_percent": 93.75,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_use",
+      "example": "读取技能的使用说明",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_use"
+      ],
+      "rule_ids": [
+        "skills.use.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "skills.read",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "skill_use",
+          "project.skills",
+          "skills.use.v1:读取技能"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 4,
+        "schema_bytes": 2896,
+        "schema_estimated_tokens": 724,
+        "declarations_fingerprint": "ba7b83d4f284e1cfb12f9d5a0868b19c7e591eb9c848c55e48b3b401e4e0a0c7",
+        "execution_contract_fingerprint": "3ff1f06be48e04ca4ae4f9377329ffc54771b4f05a674f2f3853dab84b9c722b"
+      },
+      "schema_token_reduction_percent": 93.75,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_maintenance",
+      "example": "更新项目的 figma-codegen 技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_maintenance"
+      ],
+      "rule_ids": [
+        "skills.maintenance.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "skills.read",
+          true,
+          ""
+        ],
+        [
+          "skills.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "skill_maintenance",
+          "project.skills",
+          "skills.maintenance.v1:更新项目的 figma-codegen"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4101,
+        "schema_estimated_tokens": 1026,
+        "declarations_fingerprint": "5bf5cf7c5773cf3d1d9cdb9b0d4d5a1d9fce4c0dee64d9ac3841de5d0cf89e64",
+        "execution_contract_fingerprint": "1cfecb6c12a1157677277eaf6245d5589dc388c519cc1fa016d35a5c857376b7"
+      },
+      "schema_token_reduction_percent": 91.15,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "manage_skill",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "skill_maintenance",
+      "example": "创建一个新的项目技能",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "skill_maintenance"
+      ],
+      "rule_ids": [
+        "skills.maintenance.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "skills.read",
+          true,
+          ""
+        ],
+        [
+          "skills.write",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "skill_maintenance",
+          "project.skills",
+          "skills.maintenance.v1:创建一个新的项目技能"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4101,
+        "schema_estimated_tokens": 1026,
+        "declarations_fingerprint": "5bf5cf7c5773cf3d1d9cdb9b0d4d5a1d9fce4c0dee64d9ac3841de5d0cf89e64",
+        "execution_contract_fingerprint": "1cfecb6c12a1157677277eaf6245d5589dc388c519cc1fa016d35a5c857376b7"
+      },
+      "schema_token_reduction_percent": 91.15,
+      "selected_tool_names": [
+        "ask_user_question",
+        "list_skills",
+        "manage_skill",
+        "request_tool_capabilities",
+        "view_skill"
+      ]
+    },
+    {
+      "profile_id": "author_clarification",
+      "example": "目标章节不明确，需要先问作者",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "author_clarification"
+      ],
+      "rule_ids": [
+        "author.clarification.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "conversation",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "author_clarification",
+          "story.chapter.canon",
+          "author.clarification.v1:目标章节不明确"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 2,
+        "schema_bytes": 1674,
+        "schema_estimated_tokens": 419,
+        "declarations_fingerprint": "0dea6f735672f00fca79c23e71ae7d3d849de0d64208bf11667ffa071a4b4b64",
+        "execution_contract_fingerprint": "167a4b09ce53333e1a7fa53ed6da97b54227a8bbba6f39c3b1ef87779f8c8369"
+      },
+      "schema_token_reduction_percent": 96.38,
+      "selected_tool_names": [
+        "ask_user_question",
+        "request_tool_capabilities"
+      ]
+    },
+    {
+      "profile_id": "context_compare",
+      "example": "比较当前与预览上下文",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "context_compare"
+      ],
+      "rule_ids": [
+        "context.compare.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.context.preview",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "context_compare",
+          "story.context",
+          "context.compare.v1:比较当前与预览上下文"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4018,
+        "schema_estimated_tokens": 1005,
+        "declarations_fingerprint": "a568e0a84a03003003bf5178af173342b2d17c472e95e36fedbf5d535485a552",
+        "execution_contract_fingerprint": "8a2003252fa4fc1a6cee517394e1a8c8c78b3060708f79d619a9af9d88cc5318"
+      },
+      "schema_token_reduction_percent": 91.33,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "preview_story_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    },
+    {
+      "profile_id": "context_compare",
+      "example": "对比两个上下文",
+      "authorization_mode": "ask",
+      "matched_profile_ids": [
+        "context_compare"
+      ],
+      "rule_ids": [
+        "context.compare.v1"
+      ],
+      "unavailable_capability_ids": [],
+      "capability_availability": [
+        [
+          "story.context",
+          true,
+          ""
+        ],
+        [
+          "story.context.preview",
+          true,
+          ""
+        ]
+      ],
+      "object_evidence": [
+        [
+          "context_compare",
+          "story.context",
+          "context.compare.v1:对比两个上下文"
+        ]
+      ],
+      "fallback_reason": "",
+      "full": {
+        "count": 65,
+        "schema_bytes": 46346,
+        "schema_estimated_tokens": 11587,
+        "declarations_fingerprint": "7d92a86787ae54bf78ff41e4e2809fc8c5c8b8268315c4da31864d768716c4af",
+        "execution_contract_fingerprint": "cb91aaf55f84616912dd9e4011268bf23d7cc29733fd1ed230dd7a3a68660437"
+      },
+      "routed": {
+        "count": 5,
+        "schema_bytes": 4018,
+        "schema_estimated_tokens": 1005,
+        "declarations_fingerprint": "a568e0a84a03003003bf5178af173342b2d17c472e95e36fedbf5d535485a552",
+        "execution_contract_fingerprint": "8a2003252fa4fc1a6cee517394e1a8c8c78b3060708f79d619a9af9d88cc5318"
+      },
+      "schema_token_reduction_percent": 91.33,
+      "selected_tool_names": [
+        "ask_user_question",
+        "get_current_context",
+        "preview_story_context",
+        "request_tool_capabilities",
+        "search_story_context"
+      ]
+    }
+  ],
+  "summary": {
+    "schema_token_reduction_p50_percent": 92.24,
+    "routed_schema_token_p50": 899,
+    "full_schema_token_p50": 11587,
+    "deterministic_route_latency_p50_ms": 0.0722,
+    "deterministic_route_latency_p95_ms": 0.1011,
+    "tool_categories": {
+      "agent": [
+        "forget_agent_memory",
+        "get_agent_memory",
+        "propose_agent_memory",
+        "search_agent_memory"
+      ],
+      "blueprint": [
+        "read_blueprint",
+        "stage_blueprint_proposal"
+      ],
+      "conversation": [
+        "ask_story_direction",
+        "ask_user_question",
+        "draw_cards",
+        "request_tool_capabilities"
+      ],
+      "runtime": [
+        "get_agent_runtime"
+      ],
+      "skills": [
+        "list_skills",
+        "manage_skill",
+        "view_skill"
+      ],
+      "story": [
+        "analyze_chapter_semantics",
+        "create_story_audit",
+        "create_story_card_set",
+        "create_story_delivery",
+        "create_story_narrative_run",
+        "create_story_setting_run",
+        "diff_story_commit",
+        "discard_story_card_set",
+        "find_story_semantic_references",
+        "get_current_context",
+        "get_story_card_set",
+        "get_story_delivery",
+        "get_story_entity",
+        "get_story_fact",
+        "get_story_graph",
+        "get_story_narrative_run",
+        "get_story_project",
+        "get_story_relationship",
+        "get_story_rules",
+        "get_story_thread",
+        "list_pending_proposals",
+        "list_story_audits",
+        "list_story_card_sets",
+        "list_story_chapters",
+        "list_story_commits",
+        "list_story_deliveries",
+        "list_story_diagnostics",
+        "list_story_draft_candidates",
+        "list_story_entities",
+        "list_story_facts",
+        "list_story_findings",
+        "list_story_narrative_runs",
+        "list_story_relation_types",
+        "list_story_relationships",
+        "list_story_setting_candidates",
+        "list_story_threads",
+        "manage_chapter",
+        "preview_story_context",
+        "preview_story_delivery",
+        "read_chapter",
+        "refactor_story_semantics",
+        "replace_story_card",
+        "run_story_narrative",
+        "search_story",
+        "search_story_context",
+        "select_story_card",
+        "stage_chapter_change",
+        "stage_entity_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_relationship_change",
+        "stage_semantic_refactor",
+        "stage_story_change",
+        "stage_story_draft_candidate",
+        "stage_story_setting_candidates",
+        "stage_thread_change",
+        "update_story_card",
+        "write_chapter"
+      ],
+      "workspace": [
+        "apply_patch",
+        "git_diff",
+        "git_status",
+        "list_directory",
+        "read_file",
+        "run_bash",
+        "search_files",
+        "write_file"
+      ]
+    }
+  },
+  "measurement": "Exact selected names from the deterministic rules router. Schema bytes and estimated tokens use tool_exposure_fingerprints over compact native declarations. This excludes messages, output reserve, safety margin, semantic router cost, discovery follow-up requests, and task completion quality; deterministic route timing is a local microbenchmark over only the profile positive examples; it is not a release gate result. No provider, handler, app, or project DB was used."
+}

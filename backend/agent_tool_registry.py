@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 from .agent_tool_contracts import ToolDefinition, ToolHandler
 from .agent_tool_schemas import (
@@ -16,6 +17,7 @@ from .agent_tool_schemas import (
     CreateAuditArgs,
     CreateCardSetArgs,
     CreateDeliveryArgs,
+    RequestToolCapabilitiesArgs,
     CreateNarrativeRunArgs,
     CreateSettingRunArgs,
     ReadBlueprintArgs,
@@ -79,6 +81,39 @@ from .agent_tool_schemas import (
 # Context and rule documents have larger output ceilings than CRUD results.
 MAX_CONTEXT_TOOL_RESULT_CHARS = 80_000
 MAX_STORY_RULES_TOOL_RESULT_CHARS = 80_000
+
+_TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
+    "manage_skill": ("project_skill_write",),
+    "write_file": ("workspace_write",),
+    "apply_patch": ("workspace_write",),
+    "run_bash": ("external_process", "workspace_mutation"),
+    "propose_agent_memory": ("candidate_write",),
+    "forget_agent_memory": ("project_memory_write",),
+    "write_chapter": ("document_write", "canon_write"),
+    "manage_chapter": ("document_write", "canon_write"),
+    "stage_entity_change": ("candidate_write",),
+    "stage_relationship_change": ("candidate_write",),
+    "stage_fact_change": ("candidate_write",),
+    "stage_material_change": ("candidate_write",),
+    "stage_thread_change": ("candidate_write",),
+    "stage_chapter_change": ("candidate_write",),
+    "refactor_story_semantics": ("document_write", "canon_write"),
+    "stage_semantic_refactor": ("candidate_write",),
+    "create_story_card_set": ("candidate_write",),
+    "update_story_card": ("candidate_write",),
+    "replace_story_card": ("candidate_write",),
+    "select_story_card": ("candidate_write",),
+    "discard_story_card_set": ("candidate_write",),
+    "create_story_narrative_run": ("workflow_run",),
+    "run_story_narrative": ("workflow_run", "candidate_write"),
+    "create_story_setting_run": ("workflow_run",),
+    "stage_story_draft_candidate": ("candidate_write",),
+    "stage_story_setting_candidates": ("candidate_write",),
+    "create_story_audit": ("audit_write",),
+    "create_story_delivery": ("delivery_write",),
+    "stage_story_change": ("candidate_write",),
+    "stage_blueprint_proposal": ("candidate_write",),
+}
 
 
 def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolDefinition, ...]:
@@ -718,7 +753,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
     for definition in (
         ToolDefinition(
             name="stage_entity_change",
-            description="Apply a typed entity change after author approval and record a Story Commit; no second review is required.",
+            description="Stage a typed entity-change candidate after author approval; it does not write canon or adopt the candidate.",
             args_model=StageEntityChangeArgs,
             category="story.propose",
             access="propose",
@@ -727,11 +762,11 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_entity_change'],
-            auto_commit_on_approval=True,
+            auto_commit_on_approval=False,
         ),
         ToolDefinition(
             name="stage_relationship_change",
-            description="Apply a validated relationship change after author approval and record a Story Commit; no second review is required.",
+            description="Stage a validated relationship candidate after author approval; canon remains unchanged until separate adoption.",
             args_model=StageRelationshipChangeArgs,
             category="story.propose",
             access="propose",
@@ -740,11 +775,11 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_relationship_change'],
-            auto_commit_on_approval=True,
+            auto_commit_on_approval=False,
         ),
         ToolDefinition(
             name="stage_fact_change",
-            description="Apply a validated fact change after author approval and record a Story Commit; no second review is required.",
+            description="Stage a validated fact candidate after author approval; canon remains unchanged until separate adoption.",
             args_model=StageFactChangeArgs,
             category="story.propose",
             access="propose",
@@ -753,7 +788,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_fact_change'],
-            auto_commit_on_approval=True,
+            auto_commit_on_approval=False,
         ),
         ToolDefinition(
             name="stage_material_change",
@@ -769,11 +804,11 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_material_change'],
-            auto_commit_on_approval=True,
+            auto_commit_on_approval=False,
         ),
         ToolDefinition(
             name="stage_thread_change",
-            description="Apply a validated story-thread change after author approval and record a Story Commit; no second review is required.",
+            description="Stage a validated story-thread candidate after author approval; canon remains unchanged until separate adoption.",
             args_model=StageThreadChangeArgs,
             category="story.propose",
             access="propose",
@@ -782,7 +817,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="medium",
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_thread_change'],
-            auto_commit_on_approval=True,
+            auto_commit_on_approval=False,
         ),
         ToolDefinition(
             name="stage_chapter_change",
@@ -1053,6 +1088,22 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             handler=handlers['_ask_user_question'],
         )
     )
+    definitions.append(
+        ToolDefinition(
+            name="request_tool_capabilities",
+            description=(
+                "Request declarations for one to three named capability groups needed by the author's current task. "
+                "This only queues eligible tool schemas for the next completed-batch boundary; it does not execute "
+                "tools, authorize writes, or change the author's requested phase."
+            ),
+            args_model=RequestToolCapabilitiesArgs,
+            category="conversation.question.discovery",
+            access="read",
+            sequential=True,
+            max_result_chars=1_600,
+            handler=handlers['_request_tool_capabilities'],
+        )
+    )
     # 蓝图（B09）：读当前规划 + 暂存提案。目录里**没有** adopt 工具：采用只属于作者。
     definitions.append(
         ToolDefinition(
@@ -1087,4 +1138,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             risk_level="low",
         )
     )
-    return tuple(definitions)
+    return tuple(
+        replace(definition, side_effects=_TOOL_SIDE_EFFECTS.get(definition.name, ()))
+        for definition in definitions
+    )

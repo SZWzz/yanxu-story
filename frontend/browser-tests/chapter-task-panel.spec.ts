@@ -38,7 +38,7 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.getByLabel('搜索对话').fill(sessionTitle);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: sessionTitle });
   await expect(sessionRow).toHaveCount(1);
-  await sessionRow.getByRole('button').click();
+  await sessionRow.getByTestId('sidebar-task-select').click();
 
   // 本章任务详情从 slash 菜单的目标组打开；＋只负责文档导入。
   await expect(page.getByRole('region', { name: '本章任务详情' })).toHaveCount(0);

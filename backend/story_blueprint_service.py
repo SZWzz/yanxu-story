@@ -223,7 +223,12 @@ class BlueprintService:
     # --- chapters ----------------------------------------------------------------
 
     def chapters(self, *, limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict[str, Any]:
-        rows = self.store.chapter_sequence()
+        # DocumentStore imports StoryStateStore; resolve this read helper only once
+        # the store is initialized, keeping the standalone backend import acyclic.
+        from .document_store import trashed_document_paths
+
+        trashed = trashed_document_paths(self.store)
+        rows = [row for row in self.store.chapter_sequence() if row.get("note_path") not in trashed]
         anchors = [
             {
                 "id": str(row.get("id") or ""),

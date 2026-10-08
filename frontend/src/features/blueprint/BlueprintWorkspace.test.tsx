@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 vi.mock('./services', () => ({
   fetchBlueprintCurrent: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock('../../services/story', async () => ({
   fetchDraftCandidate: vi.fn(),
 }));
 
-import { fetchBlueprintChapters, fetchBlueprintCurrent } from './services';
+import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintDrafts } from './services';
 import {
   createStoryChapter,
   fetchEntity,
@@ -114,6 +114,51 @@ beforeEach(() => {
 });
 
 describe('BlueprintWorkspace', () => {
+  it('章节行三点菜单可打开正文，删除先确认且取消不发写入', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({ kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false } });
+    const onOpen = vi.fn();
+    renderWorkspace(onOpen);
+    const more = await screen.findByRole('button', { name: '第一章的更多操作' });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: '打开正文' }));
+    expect(onOpen).toHaveBeenCalledWith('章节/1.md');
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除章节' }));
+    expect(screen.getByRole('dialog', { name: '删除章节？' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(more).toBe(document.activeElement);
+  });
+
+  it('状态条展示真实提案数量，读取失败不冒充零条', async () => {
+    vi.mocked(fetchBlueprintDrafts).mockResolvedValue({ kind: 'failed', detail: 'offline' });
+    renderWorkspace();
+    const strip = (await screen.findByTestId('blueprint-version-strip')).querySelector('summary')!;
+    await waitFor(() => expect(strip.textContent).toContain('提案读取失败'));
+    expect(strip.textContent).not.toContain('0 条待处理提案');
+  });
+
+  it('目录可搜索并返回全书，内容按立意、故事、执行分组且保存入口按编辑状态出现', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok', value: { items: [chapterRow(), chapterRow({ chapter_id: 'ch_2', scope_key: 'chapter:ch_2', title: '潮线' })], next_cursor: null, has_more: false },
+    });
+    renderWorkspace();
+    const directory = await screen.findByRole('region', { name: '章节目录' });
+    await within(directory).findByRole('button', { name: '潮线' });
+    const search = within(directory).getByRole('searchbox', { name: '搜索章节' });
+    fireEvent.change(search, { target: { value: '潮线' } });
+    expect(within(directory).queryByRole('button', { name: '第一章' })).toBeNull();
+    expect(within(directory).getByRole('button', { name: '潮线' })).toBeTruthy();
+    fireEvent.click(within(directory).getByRole('button', { name: '全书蓝图' }));
+    await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'book', expect.anything()));
+    for (const name of ['立意', '故事', '执行']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '保存工作副本' })).toBeNull();
+    expect(screen.getByText('0 / 6 已填写')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑蓝图' }));
+    expect(screen.getByRole('button', { name: '保存工作副本' })).toBeTruthy();
+    expect(screen.queryByTestId('book-blueprint-fields')).toBeNull();
+  });
+
   it('shows the book blueprint for a project that never wrote one, without inventing an error', async () => {
     renderWorkspace();
 
@@ -170,7 +215,8 @@ describe('BlueprintWorkspace', () => {
     expect(screen.getByText('已采用')).toBeTruthy();
     expect(screen.getByText('其他入口已改动，采用关系需重新比较')).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole('button', { name: '打开正文' })[1]);
+    fireEvent.click(screen.getByRole('button', { name: '第二章' }));
+    fireEvent.click(await screen.findByRole('button', { name: '打开正文' }));
     expect(onOpenDocument).toHaveBeenCalledWith('章节/2.md');
   });
 

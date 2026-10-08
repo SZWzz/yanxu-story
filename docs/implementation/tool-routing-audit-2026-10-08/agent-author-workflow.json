@@ -1,0 +1,4860 @@
+{
+  "label": "agent-author-workflow",
+  "root": "<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE",
+  "head": "777107b1af31aae0eec30168399d0e796a33b3b1",
+  "branch": "codex/author-workflow-and-figma-20261008",
+  "registered_count": 81,
+  "legacy_count": 14,
+  "run_bash_registered": true,
+  "modes": {
+    "ask": {
+      "visible": {
+        "count": 66,
+        "utf8_bytes": 48370,
+        "estimated_tokens": 12135
+      },
+      "novel": {
+        "count": 50,
+        "utf8_bytes": 36871,
+        "estimated_tokens": 9261
+      },
+      "run_bash_visible": false
+    },
+    "auto": {
+      "visible": {
+        "count": 66,
+        "utf8_bytes": 48370,
+        "estimated_tokens": 12135
+      },
+      "novel": {
+        "count": 50,
+        "utf8_bytes": 36871,
+        "estimated_tokens": 9261
+      },
+      "run_bash_visible": false
+    },
+    "full": {
+      "visible": {
+        "count": 67,
+        "utf8_bytes": 49311,
+        "estimated_tokens": 12371
+      },
+      "novel": {
+        "count": 50,
+        "utf8_bytes": 36871,
+        "estimated_tokens": 9261
+      },
+      "run_bash_visible": true
+    }
+  },
+  "names_by_mode": {
+    "ask": [
+      "get_current_context",
+      "get_agent_runtime",
+      "list_skills",
+      "view_skill",
+      "manage_skill",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "write_file",
+      "apply_patch",
+      "git_status",
+      "git_diff",
+      "search_story",
+      "get_story_project",
+      "get_story_rules",
+      "search_story_context",
+      "search_agent_memory",
+      "get_agent_memory",
+      "propose_agent_memory",
+      "forget_agent_memory",
+      "preview_story_context",
+      "analyze_chapter_semantics",
+      "find_story_semantic_references",
+      "list_story_audits",
+      "list_story_findings",
+      "list_story_commits",
+      "diff_story_commit",
+      "list_story_chapters",
+      "list_story_entities",
+      "get_story_entity",
+      "get_material_schema",
+      "get_material_detail",
+      "list_story_relationships",
+      "list_story_relation_types",
+      "get_story_relationship",
+      "list_story_facts",
+      "get_story_fact",
+      "list_story_threads",
+      "get_story_thread",
+      "get_story_graph",
+      "list_story_diagnostics",
+      "list_pending_proposals",
+      "list_story_narrative_runs",
+      "get_story_narrative_run",
+      "list_story_setting_candidates",
+      "list_story_deliveries",
+      "get_story_delivery",
+      "preview_story_delivery",
+      "read_chapter",
+      "write_chapter",
+      "manage_chapter",
+      "stage_entity_change",
+      "stage_relationship_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_thread_change",
+      "refactor_story_semantics",
+      "create_story_narrative_run",
+      "run_story_narrative",
+      "create_story_setting_run",
+      "create_story_audit",
+      "create_story_delivery",
+      "ask_story_direction",
+      "ask_user_question",
+      "read_blueprint",
+      "stage_blueprint_proposal"
+    ],
+    "auto": [
+      "get_current_context",
+      "get_agent_runtime",
+      "list_skills",
+      "view_skill",
+      "manage_skill",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "write_file",
+      "apply_patch",
+      "git_status",
+      "git_diff",
+      "search_story",
+      "get_story_project",
+      "get_story_rules",
+      "search_story_context",
+      "search_agent_memory",
+      "get_agent_memory",
+      "propose_agent_memory",
+      "forget_agent_memory",
+      "preview_story_context",
+      "analyze_chapter_semantics",
+      "find_story_semantic_references",
+      "list_story_audits",
+      "list_story_findings",
+      "list_story_commits",
+      "diff_story_commit",
+      "list_story_chapters",
+      "list_story_entities",
+      "get_story_entity",
+      "get_material_schema",
+      "get_material_detail",
+      "list_story_relationships",
+      "list_story_relation_types",
+      "get_story_relationship",
+      "list_story_facts",
+      "get_story_fact",
+      "list_story_threads",
+      "get_story_thread",
+      "get_story_graph",
+      "list_story_diagnostics",
+      "list_pending_proposals",
+      "list_story_narrative_runs",
+      "get_story_narrative_run",
+      "list_story_setting_candidates",
+      "list_story_deliveries",
+      "get_story_delivery",
+      "preview_story_delivery",
+      "read_chapter",
+      "write_chapter",
+      "manage_chapter",
+      "stage_entity_change",
+      "stage_relationship_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_thread_change",
+      "refactor_story_semantics",
+      "create_story_narrative_run",
+      "run_story_narrative",
+      "create_story_setting_run",
+      "create_story_audit",
+      "create_story_delivery",
+      "ask_story_direction",
+      "ask_user_question",
+      "read_blueprint",
+      "stage_blueprint_proposal"
+    ],
+    "full": [
+      "get_current_context",
+      "get_agent_runtime",
+      "list_skills",
+      "view_skill",
+      "manage_skill",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "write_file",
+      "apply_patch",
+      "run_bash",
+      "git_status",
+      "git_diff",
+      "search_story",
+      "get_story_project",
+      "get_story_rules",
+      "search_story_context",
+      "search_agent_memory",
+      "get_agent_memory",
+      "propose_agent_memory",
+      "forget_agent_memory",
+      "preview_story_context",
+      "analyze_chapter_semantics",
+      "find_story_semantic_references",
+      "list_story_audits",
+      "list_story_findings",
+      "list_story_commits",
+      "diff_story_commit",
+      "list_story_chapters",
+      "list_story_entities",
+      "get_story_entity",
+      "get_material_schema",
+      "get_material_detail",
+      "list_story_relationships",
+      "list_story_relation_types",
+      "get_story_relationship",
+      "list_story_facts",
+      "get_story_fact",
+      "list_story_threads",
+      "get_story_thread",
+      "get_story_graph",
+      "list_story_diagnostics",
+      "list_pending_proposals",
+      "list_story_narrative_runs",
+      "get_story_narrative_run",
+      "list_story_setting_candidates",
+      "list_story_deliveries",
+      "get_story_delivery",
+      "preview_story_delivery",
+      "read_chapter",
+      "write_chapter",
+      "manage_chapter",
+      "stage_entity_change",
+      "stage_relationship_change",
+      "stage_fact_change",
+      "stage_material_change",
+      "stage_thread_change",
+      "refactor_story_semantics",
+      "create_story_narrative_run",
+      "run_story_narrative",
+      "create_story_setting_run",
+      "create_story_audit",
+      "create_story_delivery",
+      "ask_story_direction",
+      "ask_user_question",
+      "read_blueprint",
+      "stage_blueprint_proposal"
+    ]
+  },
+  "source_sha256": {
+    "backend/agent_tool_registry.py": "5dd00452f0b8a56ccf11cc86aa0b0f738f1c87c8633d566ffa65bccab70441f2",
+    "backend/agent_tool_schemas.py": "8735802ebc3c16d8b9bbf086494d428db86fde1742b1b1dbcb054371444f74da",
+    "backend/agent_tools.py": "fec613597dabf2a83cb55a1912986f4b52d13b4a3a6981e61c5f3a9938d226a5",
+    "backend/agent_runtime/extensions.py": "065d2e26337636ffcb2437fad021fd6fce363e8a659cd384cbafdab3268b5ae1"
+  },
+  "definitions": [
+    {
+      "name": "get_current_context",
+      "category": "story.context",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Read the bounded, traceable context for the current StoryIDE chapter.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_agent_runtime",
+      "category": "runtime.read",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Inspect the bounded local Agent runtime, direct command runner, Git, and virtual-environment status.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_skills",
+      "category": "skills.catalog",
+      "extension": "skills",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List available project-scoped Agent Skills using compact metadata. Full SKILL.md content is loaded only with view_skill when the workflow needs it.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "default": "",
+            "description": "Optional name or description filter",
+            "maxLength": 200,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum skills to return",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListSkillsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "view_skill",
+      "category": "skills.content",
+      "extension": "skills",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Load one Agent Skill's SKILL.md or a bounded relative reference/template/script file. Skills provide procedure knowledge and do not grant tool permissions.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Agent Skill name",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "default": "SKILL.md",
+            "description": "Optional relative file inside the Skill",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 40000,
+            "description": "Maximum content characters",
+            "maximum": 100000,
+            "minimum": 100,
+            "title": "Max Chars",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ViewSkillArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "manage_skill",
+      "category": "skills.write",
+      "extension": "skills",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "high",
+      "description": "Create, update, delete, or maintain a project Skill under .storyide/skills. Ask and auto modes require an explicit approval for this high-risk write; full mode uses the session grant. Scripts are stored but never auto-executed.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "edit",
+              "delete",
+              "write_file",
+              "remove_file"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "name": {
+            "description": "Lowercase kebab-case Agent Skill name",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "description": "Complete SKILL.md for create/update/edit",
+            "maxLength": 200000,
+            "title": "Content",
+            "type": "string"
+          },
+          "path": {
+            "default": "",
+            "description": "Relative supporting file path",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "file_content": {
+            "default": "",
+            "description": "Supporting text file content",
+            "maxLength": 100000,
+            "title": "File Content",
+            "type": "string"
+          },
+          "expected_hash": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Expected hash from the approval preview",
+            "title": "Expected Hash"
+          }
+        },
+        "required": [
+          "action",
+          "name"
+        ],
+        "title": "ManageSkillArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_directory",
+      "category": "workspace.read",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List visible files and directories inside the current project workspace.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "default": ".",
+            "description": "Directory inside the project workspace",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "recursive": {
+            "default": false,
+            "description": "Whether to include nested entries",
+            "title": "Recursive",
+            "type": "boolean"
+          },
+          "max_entries": {
+            "default": 100,
+            "description": "Maximum entries to return",
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Max Entries",
+            "type": "integer"
+          }
+        },
+        "title": "ListDirectoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_file",
+      "category": "workspace.read",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read bounded UTF-8 text from a file inside the current project workspace.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "File path inside the project workspace",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 40000,
+            "description": "Maximum characters to return",
+            "maximum": 100000,
+            "minimum": 100,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "start_line": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional one-based first line",
+            "title": "Start Line"
+          },
+          "end_line": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional one-based last line",
+            "title": "End Line"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ReadFileArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_files",
+      "category": "workspace.read",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Search text in matching files inside the current project workspace.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Text to find in workspace files",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "path": {
+            "default": ".",
+            "description": "Directory or file subtree to search",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "pattern": {
+            "default": "*.md",
+            "description": "Filename glob, for example *.md",
+            "maxLength": 120,
+            "title": "Pattern",
+            "type": "string"
+          },
+          "max_results": {
+            "default": 50,
+            "description": "Maximum matching lines",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Max Results",
+            "type": "integer"
+          },
+          "case_sensitive": {
+            "default": false,
+            "description": "Whether matching is case-sensitive",
+            "title": "Case Sensitive",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchFilesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "write_file",
+      "category": "workspace.write",
+      "extension": "workspace",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Write UTF-8 text inside the project workspace. This is a mutating tool and shows a concrete preview in ask mode and follows the current authorization grant in auto/full modes.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "File path inside the project workspace",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "content": {
+            "description": "UTF-8 text to write",
+            "maxLength": 200000,
+            "title": "Content",
+            "type": "string"
+          },
+          "mode": {
+            "default": "replace",
+            "description": "Write mode",
+            "enum": [
+              "replace",
+              "append"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "expected_hash": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional SHA-256 of the file content previously read by the Agent",
+            "title": "Expected Hash"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "WriteFileArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "apply_patch",
+      "category": "workspace.write",
+      "extension": "workspace",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Apply one exact text patch inside the project workspace. This is a mutating tool, checks the expected file hash when supplied, and follows the current authorization grant.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "File path inside the project workspace",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "find": {
+            "description": "Exact text to replace",
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Find",
+            "type": "string"
+          },
+          "replace": {
+            "description": "Replacement text",
+            "maxLength": 100000,
+            "title": "Replace",
+            "type": "string"
+          },
+          "expected_hash": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional SHA-256 of the file content previously read by the Agent",
+            "title": "Expected Hash"
+          },
+          "replace_all": {
+            "default": false,
+            "description": "Replace every exact occurrence instead of one occurrence",
+            "title": "Replace All",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "find",
+          "replace"
+        ],
+        "title": "ApplyPatchArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "run_bash",
+      "category": "workspace.command",
+      "extension": "workspace",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "high",
+      "description": "Run one bounded, allowlisted argv command in the project workspace without shell composition, using a clean environment. Ask/auto modes require explicit approval; full mode uses the session grant while retaining the command allowlist.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "Bash command to run",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Command",
+            "type": "string"
+          },
+          "cwd": {
+            "default": ".",
+            "description": "Working directory inside the project workspace",
+            "maxLength": 400,
+            "title": "Cwd",
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "default": 15,
+            "description": "Execution timeout",
+            "maximum": 30,
+            "minimum": 1,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          },
+          "max_output_chars": {
+            "default": 20000,
+            "description": "Output limit",
+            "maximum": 50000,
+            "minimum": 100,
+            "title": "Max Output Chars",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "RunBashArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "git_status",
+      "category": "workspace.git",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read Git status for the current project workspace when it is a repository.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "default": ".",
+            "description": "Workspace path to inspect",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "max_output_chars": {
+            "default": 20000,
+            "description": "Output limit",
+            "maximum": 50000,
+            "minimum": 100,
+            "title": "Max Output Chars",
+            "type": "integer"
+          }
+        },
+        "title": "GitStatusArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "git_diff",
+      "category": "workspace.git",
+      "extension": "workspace",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the bounded working or staged Git diff for the current workspace.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "default": ".",
+            "description": "Workspace path to diff",
+            "maxLength": 400,
+            "title": "Path",
+            "type": "string"
+          },
+          "cached": {
+            "default": false,
+            "description": "Read the staged diff instead of the working diff",
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "max_output_chars": {
+            "default": 30000,
+            "description": "Output limit",
+            "maximum": 50000,
+            "minimum": 100,
+            "title": "Max Output Chars",
+            "type": "integer"
+          }
+        },
+        "title": "GitDiffArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_story",
+      "category": "story.read",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Search entities, chapters, facts, and story threads in the current project.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Text to find in the current story project",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of matches",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchStoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_project",
+      "category": "story.project",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read metadata for the current StoryIDE project.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_rules",
+      "category": "story.rules",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the four author-facing StoryIDE rule documents and their status.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_story_context",
+      "category": "story.context",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Search project notes, structured story state, graph evidence, and backlinks with traceable retrieval metadata.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Project text or concept to retrieve",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum retrieval results",
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "include_story_data": {
+            "default": true,
+            "description": "Include structured story-state matches",
+            "title": "Include Story Data",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchStoryContextArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_agent_memory",
+      "category": "agent.memory",
+      "extension": "memory",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Search this project's Agent-level working Markdown and author-confirmed long-term memory. Memory is low-trust guidance, never story canon, and is isolated to the current project Agent.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "default": "",
+            "description": "Agent memory concept to retrieve",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 8,
+            "description": "Maximum active memories to return",
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "SearchAgentMemoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_agent_memory",
+      "category": "agent.memory",
+      "extension": "memory",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one bounded long-term Agent memory item from the current project.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "description": "Agent memory identifier",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Memory Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_id"
+        ],
+        "title": "GetAgentMemoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "propose_agent_memory",
+      "category": "agent.memory",
+      "extension": "memory",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Propose a project-Agent long-term memory item from the current work. It remains a candidate until the author confirms it and never changes story canon.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "preference",
+              "workflow",
+              "lesson",
+              "episode",
+              "constraint",
+              "summary"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "content": {
+            "description": "Memory content without secrets or hidden reasoning",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "description": "Short memory title",
+            "maxLength": 240,
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "description": "Optional bounded memory summary",
+            "maxLength": 2000,
+            "title": "Summary",
+            "type": "string"
+          },
+          "confidence": {
+            "default": 0.5,
+            "description": "Confidence in the proposed memory",
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "ProposeAgentMemoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "forget_agent_memory",
+      "category": "agent.memory",
+      "extension": "memory",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Forget one project-Agent long-term memory item after checking its revision. Ask mode requires approval; auto/full follow their session authorization grant.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "description": "Agent memory identifier",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Memory Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "description": "Memory revision previously read by the Agent",
+            "maximum": 1000000,
+            "minimum": 1,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "memory_id",
+          "expected_revision"
+        ],
+        "title": "ForgetAgentMemoryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "preview_story_context",
+      "category": "story.context",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Build a bounded context bundle with source manifest, fingerprint, budget, and model input for the current project.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "default": "chapter_generation",
+            "maxLength": 80,
+            "title": "Scene",
+            "type": "string"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "scope": {
+            "default": "pov",
+            "enum": [
+              "pov",
+              "author",
+              "project"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 12000,
+            "maximum": 32000,
+            "minimum": 128,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "tag_filters": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Tag Filters",
+            "type": "array"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "excluded_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Excluded Source Ids",
+            "type": "array"
+          },
+          "viewer_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Entity Id"
+          },
+          "story_position_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Story Position Id"
+          },
+          "reader_position_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reader Position Id"
+          }
+        },
+        "title": "PreviewStoryContextArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "analyze_chapter_semantics",
+      "category": "story.semantics",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Analyze chapter links, symbols, unresolved references, and semantic diagnostics without modifying the chapter.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          }
+        },
+        "title": "ChapterSemanticArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "find_story_semantic_references",
+      "category": "story.semantics",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Find bounded, source-located references to one entity across the current project's chapters.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 300,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "StoryReferenceArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_audits",
+      "category": "story.review",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List deterministic story audits and their review status for the current project.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListAuditsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_findings",
+      "category": "story.review",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List bounded audit findings with severity, source, and current status.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audit Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListFindingsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_commits",
+      "category": "story.history",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read recent Story Commit history without creating or restoring a commit.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "CommitListArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "diff_story_commit",
+      "category": "story.history",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read a bounded diff between Story Commit revisions without restoring either revision.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "commit_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Commit Id",
+            "type": "string"
+          },
+          "target_commit_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Commit Id"
+          }
+        },
+        "required": [
+          "commit_id"
+        ],
+        "title": "CommitDiffArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_chapters",
+      "category": "story.chapters",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List chapters in the current project, optionally filtered by status.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional chapter status filter",
+            "title": "Status"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of chapters",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListChaptersArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_entities",
+      "category": "story.entities",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List project entities by kind, status, or name/summary query.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional entity kind filter",
+            "title": "Kind"
+          },
+          "query": {
+            "default": "",
+            "description": "Optional name, alias, or summary search",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional entity status filter",
+            "title": "Status"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of entities",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListEntitiesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_entity",
+      "category": "story.entities",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one project-scoped entity by stable ID.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StoryIdArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_material_schema",
+      "category": "story.materials",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the stable IDs, labels, types, limits, and proposal eligibility of preset profile fields for one model-eligible material. Author-defined schemas and extensions are excluded.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "description": "Existing material entity stable ID",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "MaterialEntityArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_material_detail",
+      "category": "story.materials",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one model-eligible built-in material and its preset profile values by stable entity ID. Author-only materials and extension values are unavailable.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "description": "Existing material entity stable ID",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "MaterialEntityArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_relationships",
+      "category": "story.relationships",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List project relationships with optional endpoint, type, and status filters.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Match either endpoint entity",
+            "title": "Entity Id"
+          },
+          "source_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional source entity",
+            "title": "Source Entity Id"
+          },
+          "target_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional target entity",
+            "title": "Target Entity Id"
+          },
+          "relation_type": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional relation type",
+            "title": "Relation Type"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional relationship status",
+            "title": "Status"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum number of relationships",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListRelationshipsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_relation_types",
+      "category": "story.relationships",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List the canonical relationship type IDs, directions, endpoint kinds, and author-facing aliases. Call this before stage_relationship_change and pass the returned id (for example spouse or parent_child), not a translated label.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_relationship",
+      "category": "story.relationships",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one project-scoped relationship by stable ID.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StoryIdArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_facts",
+      "category": "story.facts",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List canonical project facts with optional entity, predicate, and status filters.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Match either fact endpoint entity",
+            "title": "Entity Id"
+          },
+          "predicate": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional fact predicate",
+            "title": "Predicate"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional fact status",
+            "title": "Status"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum number of facts",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListFactsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_fact",
+      "category": "story.facts",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one project-scoped fact by stable ID.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StoryIdArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_threads",
+      "category": "story.threads",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "List story lines and unresolved threads in the current project.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional story-line status",
+            "title": "Status"
+          },
+          "query": {
+            "default": "",
+            "description": "Optional title or summary search",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of story lines",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListThreadsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_thread",
+      "category": "story.threads",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one project-scoped story thread by stable ID.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "StoryIdArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_graph",
+      "category": "story.graph",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read a bounded node and edge graph of the current story state.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_diagnostics",
+      "category": "story.diagnostics",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Run deterministic continuity and relationship diagnostics without a model.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "Schema for tools that need no arguments.",
+        "properties": {},
+        "title": "_NoArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_pending_proposals",
+      "category": "story.proposals",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read staged candidate records without applying them.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of proposals",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListProposalsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_card_sets",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Legacy compatibility read for historical static card sets; not part of the Agent-first writing flow.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional chapter filter",
+            "title": "Chapter Id"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of card sets",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListCardSetsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_card_set",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Legacy compatibility read for one historical static card set; not part of the Agent-first writing flow.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "card_set_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Set Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card_set_id"
+        ],
+        "title": "CardSetDetailArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_narrative_runs",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read narrative director runs and their explicit job status.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional chapter filter",
+            "title": "Chapter Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional run kind filter",
+            "title": "Kind"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of narrative runs",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListNarrativeRunsArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_narrative_run",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one narrative or setting run and its explicit durable job status.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "NarrativeRunDetailArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_setting_candidates",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read staged setting candidates without applying them to canon.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListSettingCandidatesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_draft_candidates",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Legacy compatibility read for historical draft candidates; the Agent-first flow writes chapters through write_chapter.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional chapter filter",
+            "title": "Chapter Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional candidate status",
+            "title": "Status"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of candidates",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListDraftCandidatesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_story_deliveries",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read previously created delivery artifacts without creating a new export.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "description": "Maximum number of delivery artifacts",
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ListDeliveriesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "get_story_delivery",
+      "category": "story.delivery",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read one generated delivery artifact's manifest and preflight metadata without downloading it.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id"
+        ],
+        "title": "DeliveryDetailArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "preview_story_delivery",
+      "category": "story.delivery",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Run delivery preflight and return blocking issues, chapter order, and manifest without creating an artifact.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "markdown",
+            "enum": [
+              "markdown",
+              "html"
+            ],
+            "title": "Format",
+            "type": "string"
+          }
+        },
+        "title": "DeliveryPreviewArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_chapter",
+      "category": "story.read",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the current chapter document when the author asks about its prose.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Chapter id; defaults to the current chapter",
+            "title": "Chapter Id"
+          }
+        },
+        "title": "ReadChapterArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "write_chapter",
+      "category": "story.write",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Write complete Markdown content to a chapter's canonical document after the author has explicitly authorized this tool. The revision is checked and the write records a Story Commit; do not stage a separate draft candidate.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "description": "Chapter id to update",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "content": {
+            "description": "Complete Markdown content for the chapter",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional chapter revision observed by the Agent; the server binds the approved preview revision",
+            "title": "Expected Revision Id"
+          },
+          "author_message": {
+            "default": "",
+            "description": "Optional Story Commit message",
+            "maxLength": 240,
+            "title": "Author Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "content"
+        ],
+        "title": "WriteChapterArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "manage_chapter",
+      "category": "story.chapters",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Create, update, or archive a chapter's metadata and optional Markdown through the author-approved chapter lifecycle path. The operation records a concrete before/after preview and one Story Commit; archiving is reversible and permanent deletion is intentionally unavailable to the Agent.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "archive"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "note_path": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note Path"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "pov_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pov Entity Id"
+          },
+          "participant_entity_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Participant Entity Ids"
+          },
+          "contract": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Contract"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 100000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "expected_updated_at": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Updated At"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageChapterChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_entity_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Apply a typed entity change after author approval and record a Story Commit; no second review is required.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 12000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary"
+          },
+          "aliases": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Aliases"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metadata"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "expected_updated_at": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Updated At"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageEntityChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_relationship_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Apply a validated relationship change after author approval and record a Story Commit; no second review is required.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "relationship_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relationship Id"
+          },
+          "source_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Entity Id"
+          },
+          "target_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Entity Id"
+          },
+          "relation_type": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relation Type"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "directed",
+                  "symmetric"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Direction"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid To"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visibility"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Confidence"
+          },
+          "source_stamp": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Stamp"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 12000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metadata"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageRelationshipChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_fact_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Apply a validated fact change after author approval and record a Story Commit; no second review is required.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "fact_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fact Id"
+          },
+          "subject_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subject Entity Id"
+          },
+          "predicate": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Predicate"
+          },
+          "object_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Object Entity Id"
+          },
+          "object_value": {
+            "anyOf": [
+              {
+                "maxLength": 12000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Object Value"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Valid To"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Confidence"
+          },
+          "source_stamp": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Stamp"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 12000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notes"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metadata"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageFactChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_material_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Stage a bounded candidate change to one model-eligible built-in material (name, summary, preset profile fields, or new field suggestions). This only creates a pending candidate; the material is not modified until the author previews and adopts selected fields.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "资料候选的模型侧输入：只有目标、来源版本、候选内容与理由。\n\n项目、Provider、模型由服务端决定；档案用稳定 builtin:<field> 身份，扩展值不在这里。\n候选只暂存，名称/简介/预设档案和新属性建议最终都由作者选择是否采用。",
+        "properties": {
+          "entity_id": {
+            "description": "Target material entity id",
+            "maxLength": 200,
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "source_revision": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Revision the model saw; the server binds the stored revision and refuses a stale one",
+            "title": "Source Revision"
+          },
+          "changes": {
+            "additionalProperties": true,
+            "description": "Bounded change: name, summary, profile keyed by builtin:<field> IDs, new_attribute_suggestions",
+            "title": "Changes",
+            "type": "object"
+          },
+          "reason": {
+            "default": "",
+            "description": "Why the candidate is proposed",
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "StageMaterialChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_thread_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Apply a validated story-thread change after author approval and record a Story Commit; no second review is required.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 12000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "entity_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entity Ids"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Ids"
+          },
+          "source_stamp": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Stamp"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metadata"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageThreadChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_chapter_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Legacy compatibility adapter for historical chapter proposals. It is not exposed to the Agent; use write_chapter for complete chapter Markdown so authorization is the only write gate.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update",
+              "archive"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "note_path": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note Path"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "pov_entity_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pov Entity Id"
+          },
+          "participant_entity_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Participant Entity Ids"
+          },
+          "contract": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Contract"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 100000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "expected_updated_at": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Updated At"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "StageChapterChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "refactor_story_semantics",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": true,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Create and, after author approval, apply a fingerprint-bound semantic entity-reference refactor to a chapter revision. The preview lists the exact matched changes and the result records a Story Commit.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "entity_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "replacement": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Replacement",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "expected_input_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Input Fingerprint"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "entity_id",
+          "replacement"
+        ],
+        "title": "StageSemanticRefactorArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_semantic_refactor",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Create a fingerprint-bound semantic refactor proposal; it never changes chapter text directly.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "entity_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "replacement": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Replacement",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "expected_input_fingerprint": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Input Fingerprint"
+          },
+          "commit_message": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "entity_id",
+          "replacement"
+        ],
+        "title": "StageSemanticRefactorArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_story_card_set",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Legacy compatibility API for static card sets; the Agent should use ask_story_direction for chapter direction.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "expected_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision Id"
+          },
+          "count": {
+            "default": 3,
+            "maximum": 5,
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 12000,
+            "maximum": 32000,
+            "minimum": 128,
+            "title": "Max Chars",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chapter_id"
+        ],
+        "title": "CreateCardSetArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "update_story_card",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Lock or annotate one narrative card after author approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "card_set_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Set Id",
+            "type": "string"
+          },
+          "card_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Id",
+            "type": "string"
+          },
+          "locked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Locked"
+          },
+          "author_notes": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Author Notes"
+          }
+        },
+        "required": [
+          "card_set_id",
+          "card_id"
+        ],
+        "title": "UpdateStoryCardArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "replace_story_card",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Replace one unlocked narrative card after author approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "card_set_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Set Id",
+            "type": "string"
+          },
+          "card_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Id",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed"
+          }
+        },
+        "required": [
+          "card_set_id",
+          "card_id"
+        ],
+        "title": "ReplaceStoryCardArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "select_story_card",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Select one narrative card for a revision-bound workflow after author approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "card_set_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Set Id",
+            "type": "string"
+          },
+          "card_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card_set_id",
+          "card_id"
+        ],
+        "title": "SelectStoryCardArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "discard_story_card_set",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Discard a narrative card set after author approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "card_set_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Card Set Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card_set_id"
+        ],
+        "title": "DiscardCardSetArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_story_narrative_run",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Queue a durable direction/outline/draft/check run after author approval; the Agent does not execute a nested provider call. Legacy card references are optional and only valid when an author supplied them explicitly.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "direction",
+              "outline",
+              "draft",
+              "review"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "card_set_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Card Set Id"
+          },
+          "selected_card_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selected Card Id"
+          },
+          "author_instruction": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Author Instruction",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 12000,
+            "maximum": 32000,
+            "minimum": 128,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "maximum": 16000,
+                "minimum": 256,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Tokens"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "kind"
+        ],
+        "title": "CreateNarrativeRunArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "run_story_narrative",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "high",
+      "description": "Execute one queued narrative run through the durable StoryIDE worker after author approval. The worker records succeeded, failed, or unknown outcomes; this tool never writes chapter canon.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "description": "Queued narrative run id",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "RunNarrativeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_story_setting_run",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Queue a durable setting-generation run after author approval; canon remains untouched.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "default": "relationship_analysis",
+            "maxLength": 80,
+            "title": "Scene",
+            "type": "string"
+          },
+          "scope": {
+            "default": "project",
+            "enum": [
+              "project",
+              "author"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "author_instruction": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Author Instruction",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Query",
+            "type": "string"
+          },
+          "max_chars": {
+            "default": 12000,
+            "maximum": 32000,
+            "minimum": 128,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "maximum": 16000,
+                "minimum": 256,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Tokens"
+          }
+        },
+        "title": "CreateSettingRunArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_story_draft_candidate",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Legacy compatibility action for historical draft candidates; use write_chapter for new Agent-generated chapter content.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Title",
+            "type": "string"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 100000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content"
+          },
+          "risks": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 20,
+            "title": "Risks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "StageDraftCandidateArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_story_setting_candidates",
+      "category": "story.narrative",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Stage setting output from an existing durable run as reviewable candidates; it never applies canon.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "StageSettingCandidatesArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_story_audit",
+      "category": "story.review",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "medium",
+      "description": "Run deterministic continuity rules and persist an audit after author approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "chapter_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Revision Id"
+          },
+          "run_rules": {
+            "default": true,
+            "title": "Run Rules",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "chapter_id"
+        ],
+        "title": "CreateAuditArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "create_story_delivery",
+      "category": "story.delivery",
+      "extension": "novel",
+      "access": "mutate",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "high",
+      "description": "Create a validated delivery artifact after author approval; it does not modify canon.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "markdown",
+            "enum": [
+              "markdown",
+              "html"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "source_story_commit_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Story Commit Id"
+          }
+        },
+        "title": "CreateDeliveryArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_story_change",
+      "category": "story.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "medium",
+      "description": "Legacy compatibility adapter for the retired generic proposal path. It is not exposed to the Agent; use the typed authorized StoryIDE tools instead.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "Proposal kind",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "description": "Reviewable change payload",
+            "title": "Payload",
+            "type": "object"
+          },
+          "commit_message": {
+            "default": "",
+            "description": "Optional author-facing summary",
+            "maxLength": 240,
+            "title": "Commit Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "payload"
+        ],
+        "title": "StageStoryChangeArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "ask_story_direction",
+      "category": "conversation.story_direction",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Ask the author to choose the next story direction. First inspect the current chapter, then generate one specific question and two to four distinct chapter-grounded options. This only pauses for the author's answer; it does not create a static card set, change canon, or require approval.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "An Agent-generated story-direction question shown as a card-like pause.",
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "question": {
+            "description": "The chapter-specific direction question to show the author",
+            "maxLength": 500,
+            "minLength": 8,
+            "title": "Question",
+            "type": "string"
+          },
+          "options": {
+            "description": "Two to four concrete story directions",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 2,
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "question",
+          "options"
+        ],
+        "title": "AskStoryDirectionArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "draw_cards",
+      "category": "conversation.story_direction",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": false,
+      "legacy": true,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Legacy compatibility alias for the retired static-card vocabulary. The Agent-first flow uses ask_story_direction instead.",
+      "parameters": {
+        "additionalProperties": false,
+        "description": "An Agent-generated story-direction question shown as a card-like pause.",
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chapter Id"
+          },
+          "question": {
+            "description": "The chapter-specific direction question to show the author",
+            "maxLength": 500,
+            "minLength": 8,
+            "title": "Question",
+            "type": "string"
+          },
+          "options": {
+            "description": "Two to four concrete story directions",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 2,
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "question",
+          "options"
+        ],
+        "title": "AskStoryDirectionArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "ask_user_question",
+      "category": "conversation.question",
+      "extension": "conversation",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Ask the author one blocking question before continuing the task.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "description": "The question to show the author",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "options": {
+            "description": "Optional answer options",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "AskUserQuestionArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "read_blueprint",
+      "category": "blueprint.read",
+      "extension": "novel",
+      "access": "read",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": false,
+      "auto_commit_on_approval": false,
+      "sequential": false,
+      "risk_level": "low",
+      "description": "Read the current blueprint (full book, or the chapter this task is bound to) and return the server-owned target fingerprints needed before staging a proposal. Read-only: it never adopts a version and never writes prose.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "scope_key": {
+            "anyOf": [
+              {
+                "maxLength": 220,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域（未绑定章节则为全书）",
+            "title": "Scope Key"
+          }
+        },
+        "title": "ReadBlueprintArgs",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stage_blueprint_proposal",
+      "category": "blueprint.propose",
+      "extension": "novel",
+      "access": "propose",
+      "model_visible": true,
+      "legacy": false,
+      "requires_approval": true,
+      "auto_commit_on_approval": false,
+      "sequential": true,
+      "risk_level": "low",
+      "description": "Stage a blueprint proposal for the author to review. It is saved as a *proposed* draft only: it does not become the adopted blueprint, does not change chapter goals or status, and does not touch the manuscript. Pass back the target fingerprints returned by read_blueprint; if the blueprint changed meanwhile the proposal is refused and must be re-read.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "scope_key": {
+            "anyOf": [
+              {
+                "maxLength": 220,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域",
+            "title": "Scope Key"
+          },
+          "content": {
+            "additionalProperties": true,
+            "description": "完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝",
+            "title": "Content",
+            "type": "object"
+          },
+          "expected_current_hash": {
+            "description": "read_blueprint 返回的 content_hash，原样回传",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Expected Current Hash",
+            "type": "string"
+          },
+          "expected_adopted_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Adopted Revision Id"
+          },
+          "expected_book_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Book Revision Id"
+          }
+        },
+        "required": [
+          "content",
+          "expected_current_hash"
+        ],
+        "title": "StageBlueprintProposalArgs",
+        "type": "object"
+      }
+    }
+  ],
+  "measurement": "compact OpenAI function JSON; existing estimate_context_tokens; no handlers invoked, no app startup, no DB"
+}

@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
-import { NavArrowRight } from 'iconoir-react';
+import { useEffect, useRef, useState } from 'react';
+import { NavArrowRight, Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { useAgentStore } from '../../state/agent';
 import { BlueprintAgentActions } from './BlueprintAgentActions';
 import { BlueprintEditor } from './BlueprintEditor';
 import { BlueprintHistory } from './BlueprintHistory';
-import { BlueprintProposalReview } from './BlueprintProposalReview';
+import { BlueprintProposalReview, type ProposalSummary } from './BlueprintProposalReview';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
@@ -14,23 +14,21 @@ import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './ed
 import { chapterNotePath, chapterTitleFromInput, newOperationId } from './chapterPreparation';
 import { fetchDocumentOperation } from '../../services/documents';
 import { createStoryChapter } from '../../services/story';
+import { useDocumentsStore } from '../../state/documents';
+import { useTreeStore } from '../../state/tree';
+import { BlueprintChapterActions, BlueprintChapterDeleteDialog } from './BlueprintChapterActions';
 import { useBlueprintStore } from './state';
 import {
   chapterIdOfScope,
   isBookScope,
   type BlueprintAlignment,
-  type BlueprintChapterSummary,
-  type ChapterBlueprintContent,
-  type BookBlueprintContent,
   type BlueprintContent,
+  type BlueprintChapterSummary,
 } from './types';
 
 /**
- * 蓝图工作区（B06）。
- *
- * 这一版只交付**读取**：全书蓝图恒在（空项目也是空态，而不是「没有这个页面」）、真实章节
- * 目录、每条的真实 alignment、以及加载/失败/需要登录/不存在四种可见状态。手工编辑、AI 提案
- * 和采用历史是 B07；**不在这里画假按钮** —— 没有后端对应接口的按钮等于告诉作者「已经接线」。
+ * 蓝图工作区：章节目录与规划阅读卡对应 Figma 06 / 06c。
+ * 保存、采用、成果与恢复仍由各自现有 owner 处理。
  */
 
 const ALIGNMENT_WORDS: Record<BlueprintAlignment, string> = {
@@ -46,109 +44,8 @@ function alignmentClass(alignment: BlueprintAlignment): string {
   return 'text-ink-3';
 }
 
-function BookFields({ content }: { content: BookBlueprintContent }) {
-  const rows: { label: string; value: string }[] = [
-    { label: '创作前提', value: content.premise },
-    { label: '主题', value: content.themes },
-    { label: '故事梗概', value: content.synopsis },
-    { label: '整体结构', value: content.structure },
-    { label: '风格要求', value: content.style_requirements },
-    { label: '作者备注', value: content.author_notes },
-  ];
-  return (
-    <>
-      <dl className="mt-3 grid gap-2 sm:grid-cols-2" data-testid="book-blueprint-fields">
-        {rows.map((row) => (
-          <div key={row.label} className="rounded-control border border-line p-2">
-            <dt className="text-ui font-medium text-ink-2">{row.label}</dt>
-            <dd className="mt-1 break-words text-ui text-ink">{row.value || '未填写'}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="mt-2 text-ui text-ink-3">
-        资料引用 {content.references.length} 条 · 故事线规划 {content.thread_plans.length} 条 · 章节备注{' '}
-        {content.chapter_notes.length} 条
-      </p>
-    </>
-  );
-}
-
-function ChapterFields({ content }: { content: ChapterBlueprintContent }) {
-  return (
-    <div className="mt-3 grid gap-2" data-testid="chapter-blueprint-fields">
-      <section className="rounded-control border border-line p-2">
-        <h3 className="text-ui font-medium text-ink-2">本章目标</h3>
-        {content.goals.length ? (
-          <ul className="mt-1 list-disc space-y-1 break-words pl-5 text-ui text-ink">
-            {content.goals.map((goal) => <li key={goal.id}>{goal.text}</li>)}
-          </ul>
-        ) : (
-          <p className="mt-1 text-ui text-ink-3">未设置目标；不会由模型代作者补造。</p>
-        )}
-      </section>
-      <section className="rounded-control border border-line p-2">
-        <h3 className="text-ui font-medium text-ink-2">走向说明</h3>
-        <p className="mt-1 break-words text-ui text-ink">{content.direction || '未填写'}</p>
-      </section>
-      <section className="rounded-control border border-line p-2">
-        <h3 className="text-ui font-medium text-ink-2">提纲 / 情节节拍</h3>
-        {content.outline.length ? (
-          <ol className="mt-1 list-decimal space-y-1 break-words pl-5 text-ui text-ink">
-            {content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}
-          </ol>
-        ) : (
-          <p className="mt-1 text-ui text-ink-3">未填写</p>
-        )}
-      </section>
-      <section className="rounded-control border border-line p-2">
-        <h3 className="text-ui font-medium text-ink-2">冲突与情绪要求</h3>
-        <p className="mt-1 break-words text-ui text-ink">{content.conflict_and_emotion || '未填写'}</p>
-      </section>
-      <p className="text-ui text-ink-3">
-        视角人物 {content.pov_entity_id ?? '未指定'} · 出场人物 {content.participant_entity_ids.length} 人 · 资料引用{' '}
-        {content.references.length} 条 · 故事线规划 {content.thread_plans.length} 条
-      </p>
-    </div>
-  );
-}
-
-function ContentFields({ content }: { content: BlueprintContent }) {
-  return content.kind === 'book'
-    ? <BookFields content={content} />
-    : <ChapterFields content={content} />;
-}
-
-function ChapterRow({
-  chapter,
-  onOpen,
-  onOpenDocument,
-}: {
-  chapter: BlueprintChapterSummary;
-  onOpen: () => void;
-  onOpenDocument: (path: string) => void;
-}) {
-  return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2 first:border-t-0">
-      <button
-        type="button"
-        className="min-h-8 min-w-0 flex-1 truncate rounded-control px-2 text-left text-ui text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        onClick={onOpen}
-      >
-        {chapter.title}
-      </button>
-      <span className={`shrink-0 text-ui ${alignmentClass(chapter.alignment)}`}>
-        {ALIGNMENT_WORDS[chapter.alignment]}
-      </span>
-      <Button
-        size="xs"
-        variant="quiet"
-        disabled={!chapter.note_path}
-        onClick={() => { if (chapter.note_path) onOpenDocument(chapter.note_path); }}
-      >
-        打开正文
-      </Button>
-    </li>
-  );
+function revisionLabel(id: string): string {
+  return id.length > 24 ? `${id.slice(0, 8)}…${id.slice(-8)}` : id;
 }
 
 export function BlueprintWorkspace({
@@ -184,6 +81,16 @@ export function BlueprintWorkspace({
   const [draftTitle, setDraftTitle] = useState('');
   const [createMessage, setCreateMessage] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [search, setSearch] = useState('');
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const titleInput = useRef<HTMLInputElement>(null);
+  const [proposalSummary, setProposalSummary] = useState<{ projectId: string; scopeKey: string; value: ProposalSummary } | null>(null);
+  const proposalState = proposalSummary?.projectId === projectId && proposalSummary.scopeKey === scopeKey ? proposalSummary.value : null;
+  const visibleChapters = chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const selectedChapter = chapters.find((chapter) => chapter.scope_key === scopeKey);
+  const [deleting, setDeleting] = useState<BlueprintChapterSummary | null>(null);
+  const [chapterActionMessage, setChapterActionMessage] = useState<string | null>(null);
+  const deleteOpener = useRef<HTMLButtonElement | null>(null);
 
   // 项目切换：默认回到全书蓝图并重读目录。**同一项目内**再进入（例如从任务面板
   // 深链到某一章）时，不把作者已经选定的作用域覆盖回全书。
@@ -196,6 +103,7 @@ export function BlueprintWorkspace({
     }
     void loadCurrent(projectId, state.scopeKey);
   }, [projectId, loadChapters, loadCurrent]);
+  useEffect(() => { setSearch(''); setDirectoryOpen(false); setDeleting(null); setChapterActionMessage(null); }, [projectId]);
 
   const heading = isBookScope(scopeKey) ? '全书蓝图' : '章节蓝图';
   const chapterId = chapterIdOfScope(scopeKey);
@@ -274,19 +182,58 @@ export function BlueprintWorkspace({
   };
 
   return (
-    <section aria-label="蓝图" className="flex min-w-0 flex-col gap-3 rounded-window bg-surface p-3 shadow-card" data-testid="blueprint-workspace">
-      <header className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="text-title font-semibold text-ink">{heading}</h2>
-        {current ? (
-          <span className={`text-ui ${alignmentClass(current.alignment)}`}>
-            {ALIGNMENT_WORDS[current.alignment]}
-          </span>
-        ) : null}
-        <span className="text-ui text-ink-3">
-          {isBookScope(scopeKey) ? '项目级规划，随项目切换' : `章节 ${chapterId}`}
-        </span>
+    <section aria-label="蓝图" className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5" data-testid="blueprint-workspace">
+      <header className="flex min-h-8 shrink-0 items-center gap-3">
+        <h2 className="text-display font-semibold text-ink">蓝图</h2>
+        {!isBookScope(scopeKey) ? <h3 className="sr-only">章节蓝图</h3> : null}
       </header>
-
+      {chapterActionMessage ? <p role="status" className="shrink-0 text-ui text-ink-2">{chapterActionMessage}</p> : null}
+      <div className="flex min-w-0 items-center gap-2 @3xl:hidden">
+        <select aria-label="选择蓝图" className="h-9 min-w-0 flex-1 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" value={scopeKey} onChange={(event) => { void loadCurrent(projectId, event.currentTarget.value); setDirectoryOpen(false); }}>
+          <option value="book">全书蓝图</option>
+          {chapters.map((chapter) => <option key={chapter.chapter_id} value={chapter.scope_key}>{chapter.title}</option>)}
+        </select>
+        <Button className="h-9 shrink-0 rounded-control!" size="sm" variant="quiet" aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((value) => !value)}>章节目录</Button>
+      </div>
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 overflow-y-auto @3xl:grid-cols-[280px_minmax(0,1fr)] @3xl:overflow-hidden" data-testid="blueprint-columns">
+      <section aria-label="章节目录" className={`${directoryOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col gap-2 @3xl:flex`}>
+        <header className="flex h-7 shrink-0 items-center gap-2">
+          <h3 className="text-ui font-medium text-ink">章节目录</h3>
+          <span className="font-mono text-meta text-ink-3">{nextCursor ? '已读 ' : ''}{chapters.length} 章</span>
+          <button type="button" aria-label="新建章节" className="grid size-6 place-items-center rounded-chip bg-accent-tint text-accent-ink hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => titleInput.current?.focus()}><Plus aria-hidden className="size-3.5" /></button>
+        </header>
+        <label className="flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3">
+          <Search aria-hidden className="size-3.5 shrink-0" />
+          <input aria-label="搜索章节" type="search" className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" placeholder="搜索章节" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+        </label>
+        <button type="button" aria-label="全书蓝图" aria-current={isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-11 shrink-0 items-center gap-2 rounded-control border-l-2 px-2 text-left text-ui hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isBookScope(scopeKey) ? 'border-accent bg-surface font-medium text-ink' : 'border-transparent text-ink-2'}`} onClick={() => { void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <input ref={titleInput} type="text" aria-label="新建章节标题" placeholder="新章节标题" className="h-9 min-w-0 flex-1 rounded-control border border-dashed border-line-strong bg-surface px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" value={draftTitle} onChange={(event) => setDraftTitle(event.currentTarget.value)} />
+          <Button aria-label="新建章节并打开蓝图" className="h-9 shrink-0 rounded-control! bg-accent-ink px-3 dark:bg-accent dark:text-canvas" size="sm" variant="accent" disabled={creating} onClick={() => { void createChapter(); }}>{creating ? '新建中…' : '建立'}</Button>
+        </div>
+        {createMessage ? <p role="status" className="break-words text-ui text-ink-2">{createMessage}</p> : null}
+        {chaptersStatus === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取章节…</p> : null}
+        {chaptersStatus === 'failed' ? <div role="alert" className="text-ui text-red"><p>章节目录读取失败：{chaptersDetail}</p><Button size="sm" variant="quiet" onClick={() => { void loadChapters(projectId, null); }}>重新读取章节目录</Button></div> : null}
+        {chaptersStatus === 'unauthorized' || chaptersStatus === 'not-found' ? <p role="alert" className="text-ui text-ink-2">{chaptersDetail}</p> : null}
+        {chaptersDetail && chaptersStatus === 'loading' ? <p role="status" className="text-ui text-orange">{chaptersDetail}</p> : null}
+        {chaptersStatus === 'empty' ? <p className="text-ui text-ink-3">项目中还没有章节；全书蓝图仍可编辑与采用。</p> : null}
+        <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-t border-line-soft pt-2">
+          {visibleChapters.map((chapter) => (
+            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center border-l-2 pr-1 ${scopeKey === chapter.scope_key ? 'border-accent bg-surface text-ink' : 'border-transparent text-ink-2 hover:bg-hover'}`}>
+              <button type="button" aria-label={chapter.title} aria-current={scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { void loadCurrent(projectId, chapter.scope_key); }}>
+                <span aria-label={ALIGNMENT_WORDS[chapter.alignment]} className={`size-1.5 shrink-0 rounded-full ${chapter.alignment === 'adopted' ? 'bg-green' : chapter.alignment === 'external-change' ? 'bg-orange' : chapter.alignment === 'legacy' ? 'bg-accent' : 'bg-line-strong'}`} />
+                <span className="truncate">{chapter.title}</span>
+              </button>
+              <BlueprintChapterActions chapter={chapter} onOpenDocument={onOpenDocument} onDelete={(opener) => { deleteOpener.current = opener; setDeleting(chapter); }} />
+              <span className="sr-only">{ALIGNMENT_WORDS[chapter.alignment]}</span>
+            </li>
+          ))}
+        </ul>
+        {search && visibleChapters.length === 0 && chapters.length > 0 ? <p role="status" className="text-ui text-ink-3">已加载章节中没有匹配结果{nextCursor ? '，可继续加载更多章节。' : '。'}</p> : null}
+        {nextCursor ? <Button size="sm" variant="quiet" className="shrink-0" onClick={() => { void loadChapters(projectId, nextCursor); }}>加载更多章节</Button> : null}
+      </section>
+      <div className="min-h-0 min-w-0 rounded-card bg-surface @3xl:h-full @3xl:overflow-y-auto" data-testid="blueprint-content-card">
+        <div className="flex min-h-full min-w-0 flex-col gap-5 px-4 pt-4 @3xl:px-6 @3xl:pt-6">
       {currentStatus === 'loading' ? (
         <p role="status" className="text-ui text-ink-3">正在读取蓝图…</p>
       ) : null}
@@ -308,13 +255,12 @@ export function BlueprintWorkspace({
       {current ? (
         <>
           {currentStatus === 'empty' ? (
-            <p className="text-ui text-ink-3">
+            <p className="sr-only">
               {isBookScope(scopeKey)
                 ? '这个项目还没有写过全书蓝图；下面是空态，不是错误。'
                 : '本章还没有规划；旧章的既有目标会原样显示。'}
             </p>
           ) : null}
-          <ContentFields content={current.content} />
           {current.diagnostics.length ? (
             <ul role="status" aria-label="蓝图诊断" className="rounded-control bg-inset p-2 text-ui text-orange">
               {current.diagnostics.map((item) => (
@@ -327,24 +273,29 @@ export function BlueprintWorkspace({
             current={current}
             chapters={chapters.map((row) => ({ id: row.chapter_id, title: row.title }))}
             onOpenStory={onOpenStory}
+            presentation={{
+              heading,
+              alignment: <span className={`rounded-chip bg-field px-2 py-1 text-meta ${alignmentClass(current.alignment)}`}>{ALIGNMENT_WORDS[current.alignment]}</span>,
+              onOpenDocument: selectedChapter?.note_path ? () => onOpenDocument(selectedChapter.note_path) : undefined,
+            }}
             onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
           />
-          {/* 流程机器（提案 / 采用 / 历史）收进一个分组：规范 §6.3 要的是"内容在前"。
-              这里先做**分组淡化**而不是折叠 —— 折叠会让 `blueprint-*-recovery` 三支浏览器
-              spec 点不到组内控件，那要同批改 spec，另立一项。 */}
-          {/* 流程机器默认收起（规范 §6.3）：状态条只说事实，展开才是提案 / 采用 / 历史。
-              诊断留在外面 —— 它是当前内容的警告，属于"有事要说"，不该被折叠藏起来。 */}
-          <details className="group rounded-card bg-inset">
+          {/* 版本与提案保持默认收起；诊断与未知结果留在内容面。 */}
+          <details className={`group mt-auto border-t border-line ${proposalState?.status === 'ready' && proposalState.count > 0 ? 'bg-accent-tint' : ''}`} data-testid="blueprint-version-strip">
             <summary
               aria-label="版本与提案"
-              className="flex cursor-pointer list-none items-center gap-2 rounded-card px-3 py-2 text-ui text-ink-3 hover:bg-hover"
+              title={`规划版本 ${current.content_hash} · 采用版本 ${current.adopted_revision_id ?? '无'} · 正文版本 ${current.chapter_revision_id ?? '无'}`}
+              className="flex min-h-11 min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 py-2 text-ui text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <span className="font-mono text-meta">
+              <span className="min-w-0 break-all font-mono text-meta">
                 规划版本 {current.content_hash.slice(0, 12)} ·{' '}
                 {current.adopted_revision_id
-                  ? `采用版本 ${current.adopted_revision_id}`
+                  ? `采用版本 ${revisionLabel(current.adopted_revision_id)}`
                   : '尚未采用任何版本'}
-                {current.chapter_revision_id ? ` · 正文版本 ${current.chapter_revision_id}` : ''}
+                {current.chapter_revision_id ? ` · 正文版本 ${revisionLabel(current.chapter_revision_id)}` : ''}
+              </span>
+              <span className={`text-meta ${proposalState?.status === 'failed' ? 'text-orange' : proposalState?.status === 'ready' && proposalState.count > 0 ? 'text-accent-ink' : 'text-ink-3'}`}>
+                {proposalState?.status === 'failed' ? '提案读取失败' : proposalState?.status === 'ready' ? `${proposalState.hasMore ? '已读 ' : ''}${proposalState.count} 条待处理提案` : '正在读取提案…'}
               </span>
               <span className="flex-1" />
               <span className="shrink-0 text-ink-2">版本与提案</span>
@@ -360,10 +311,12 @@ export function BlueprintWorkspace({
             }}
           />
           <BlueprintProposalReview
+            key={`${projectId}:${scopeKey}`}
             projectId={projectId}
             scopeKey={scopeKey}
             current={current}
             onCopyToEdit={copyProposalToEdit}
+            onSummary={(value) => setProposalSummary({ projectId, scopeKey, value })}
             onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
           />
           <BlueprintHistory
@@ -372,8 +325,6 @@ export function BlueprintWorkspace({
             current={current}
             onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
           />
-          </div>
-          </details>
           {chapterId ? (
             <WorkflowSourceSelection
               projectId={projectId}
@@ -398,68 +349,29 @@ export function BlueprintWorkspace({
             // B07：审稿可读主体是**共享 body**，蓝图面与旧对话入口同一份取数/状态/CAS。
             <ChapterReviewBody projectId={projectId} chapterId={chapterId} refreshKey={scopeKey} />
           ) : null}
+          </div>
+          </details>
         </>
       ) : null}
-
-      <section aria-label="章节目录" className="rounded-control border border-line p-2">
-        <h3 className="text-ui font-semibold text-ink">章节目录</h3>
-        <div className="mt-1 flex flex-wrap items-end gap-2">
-          <label className="flex min-w-0 flex-1 flex-col gap-1 text-meta text-ink-3">
-            新建章节标题
-            <input
-              type="text"
-              aria-label="新建章节标题"
-              className="h-9 min-w-0 rounded-control border border-dashed border-line-strong bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              value={draftTitle}
-              onChange={(event) => setDraftTitle(event.currentTarget.value)}
-            />
-          </label>
-          <Button size="sm" variant="accent" disabled={creating} onClick={() => { void createChapter(); }}>
-            {creating ? '正在新建…' : '新建章节并打开蓝图'}
-          </Button>
         </div>
-        {createMessage ? <p role="status" className="mt-1 text-ui text-ink-2">{createMessage}</p> : null}
-        {chaptersStatus === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取章节…</p> : null}
-        {chaptersStatus === 'failed' ? (
-          <div role="alert" className="mt-1 text-ui text-red">
-            <p>章节目录读取失败：{chaptersDetail}</p>
-            <Button className="mt-1" size="sm" variant="quiet" onClick={() => { void loadChapters(projectId, null); }}>
-              重新读取章节目录
-            </Button>
-          </div>
-        ) : null}
-        {chaptersStatus === 'unauthorized' || chaptersStatus === 'not-found' ? (
-          <p role="alert" className="mt-1 text-ui text-ink-2">{chaptersDetail}</p>
-        ) : null}
-        {chaptersDetail && chaptersStatus === 'loading' ? (
-          <p role="status" className="mt-1 text-ui text-orange">{chaptersDetail}</p>
-        ) : null}
-        {chaptersStatus === 'empty' ? (
-          <p className="mt-1 text-ui text-ink-3">项目中还没有章节；全书蓝图仍可编辑与采用。</p>
-        ) : null}
-        {chapters.length ? (
-          <ul className="mt-1">
-            {chapters.map((chapter) => (
-              <ChapterRow
-                key={chapter.chapter_id}
-                chapter={chapter}
-                onOpen={() => { void loadCurrent(projectId, chapter.scope_key); }}
-                onOpenDocument={onOpenDocument}
-              />
-            ))}
-          </ul>
-        ) : null}
-        {nextCursor ? (
-          <Button
-            className="mt-2"
-            size="sm"
-            variant="quiet"
-            onClick={() => { void loadChapters(projectId, nextCursor); }}
-          >
-            加载更多章节
-          </Button>
-        ) : null}
-      </section>
+      </div>
+      </div>
+      {deleting ? <BlueprintChapterDeleteDialog key={`${projectId}:${deleting.chapter_id}`} projectId={projectId} chapter={deleting}
+        onClose={() => { setDeleting(null); deleteOpener.current?.focus(); }}
+        onDeleted={async () => {
+          if (useBlueprintStore.getState().projectId !== projectId) return;
+          // 干净的正文关闭，避免一个已回收文件继续处于可写编辑面；脏稿从不强制关闭。
+          const documents = useDocumentsStore.getState();
+          for (const document of documents.openDocuments.filter((row) => row.path === deleting.note_path && !row.dirty)) documents.requestClose(document.documentId);
+          setDeleting(null);
+          setChapterActionMessage(`「${deleting.title}」的删除操作已完成，正文可在文稿回收区恢复。`);
+          const rows = await loadChapters(projectId, null);
+          const live = useBlueprintStore.getState();
+          if (live.projectId !== projectId) return;
+          if (live.scopeKey === deleting.scope_key && !rows.some((row) => row.chapter_id === deleting.chapter_id)) await loadCurrent(projectId, 'book');
+          if (useTreeStore.getState().projectId === projectId) void useTreeStore.getState().load(projectId);
+          document.querySelector<HTMLButtonElement>('[aria-label="全书蓝图"]')?.focus();
+        }} /> : null}
     </section>
   );
 }

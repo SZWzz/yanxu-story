@@ -52,10 +52,18 @@ __all__ = [
 MAX_KNOWN_SCHEMA_VERSION = CHECKPOINT_SCHEMA_VERSION
 
 
-def tools_fingerprint(registry: AgentToolRegistry, context: AgentToolContext) -> str:
+def tools_fingerprint(
+    registry: AgentToolRegistry,
+    context: AgentToolContext,
+    *,
+    tool_names: Sequence[str] | None = None,
+) -> str:
     """模型此刻能用的工具集指纹。暂停后工具集变了，旧 checkpoint 就不该被恢复。"""
     digest = hashlib.sha256()
+    allowed = None if tool_names is None else set(tool_names)
     for definition in sorted(registry.visible_definitions(context), key=lambda item: item.name):
+        if allowed is not None and definition.name not in allowed:
+            continue
         # 参数 schema 与说明都算进去：只比名字的话，「同名工具换了参数」会被当成没变。
         shape = json.dumps(
             {"description": definition.description, "parameters": definition.args_model.model_json_schema()},
@@ -78,6 +86,7 @@ def checkpoint_from_pause(
     outcome_status: str = "suspended",
     config_fingerprint: str = "",
     instructions_fingerprint: str = "",
+    exposure_manifest: Mapping[str, Any] | None = None,
 ) -> RunCheckpoint:
     """把一次暂停打包成恢复够用的事实（§5.1#1：批次、已完成、未执行、工具/配置版本）。"""
 
@@ -110,8 +119,19 @@ def checkpoint_from_pause(
         pending_interactions=tuple(pending),
         unexecuted_tool_call_ids=tuple(call.id for call in tool_calls if call.id not in executed),
         config_fingerprint=config_fingerprint,
-        tools_fingerprint=tools_fingerprint(registry, context) if registry is not None else "",
+        tools_fingerprint=(
+            tools_fingerprint(
+                registry,
+                context,
+                tool_names=(exposure_manifest or {}).get("selected_tool_names")
+                if isinstance(exposure_manifest, Mapping)
+                else None,
+            )
+            if registry is not None
+            else ""
+        ),
         instructions_fingerprint=instructions_fingerprint,
+        exposure_manifest=dict(exposure_manifest) if exposure_manifest is not None else None,
     )
 
 
@@ -158,7 +178,9 @@ def checkpoint_from_legacy_batch(
         message_from_json(message) if isinstance(message, Mapping) else message for message in transcript
     )
     return RunCheckpoint(
-        schema_version=CHECKPOINT_SCHEMA_VERSION,
+        # Preserve the v1 marker so recovery never mistakes a migrated legacy
+        # batch for a routed manifest-backed checkpoint.
+        schema_version=1,
         engine_id=ENGINE_ID,
         run_id=run_id,
         outcome=HostOutcome(status="suspended", run_id=run_id),
@@ -185,7 +207,7 @@ def checkpoint_from_legacy_batch(
 def as_record(checkpoint: RunCheckpoint) -> dict[str, Any]:
     """RunCheckpoint → store 的落库映射。store 不认识 dataclass，依赖方向是 runtime → store。"""
 
-    return {
+    payload = {
         "schema_version": checkpoint.schema_version,
         "engine_id": checkpoint.engine_id,
         "outcome_status": checkpoint.outcome.status,
@@ -212,6 +234,9 @@ def as_record(checkpoint: RunCheckpoint) -> dict[str, Any]:
             "instructions_fingerprint": checkpoint.instructions_fingerprint,
         },
     }
+    if checkpoint.exposure_manifest is not None:
+        payload["payload"]["tool_exposure_manifest"] = dict(checkpoint.exposure_manifest)
+    return payload
 
 
 def from_record(record: Mapping[str, Any]) -> RunCheckpoint:
@@ -229,6 +254,16 @@ def from_record(record: Mapping[str, Any]) -> RunCheckpoint:
     payload = record.get("payload")
     if not isinstance(payload, Mapping):
         raise AgentConflict("checkpoint payload 形状不对")
+    exposure_manifest = payload.get("tool_exposure_manifest")
+    if exposure_manifest is not None:
+        if not isinstance(exposure_manifest, Mapping):
+            raise AgentConflict("checkpoint tool exposure manifest 形状不对")
+        try:
+            from .tool_exposure import ToolExposureManifest
+
+            exposure_manifest = ToolExposureManifest.from_record(exposure_manifest).to_record()
+        except (TypeError, ValueError) as exc:
+            raise AgentConflict(f"checkpoint tool exposure manifest 无法校验：{exc}") from exc
     run_id = str(payload.get("run_id") or record.get("run_id") or "")
     return RunCheckpoint(
         schema_version=schema_version,
@@ -257,6 +292,7 @@ def from_record(record: Mapping[str, Any]) -> RunCheckpoint:
         config_fingerprint=str(payload.get("config_fingerprint") or ""),
         tools_fingerprint=str(payload.get("tools_fingerprint") or ""),
         instructions_fingerprint=str(payload.get("instructions_fingerprint") or ""),
+        exposure_manifest=dict(exposure_manifest) if isinstance(exposure_manifest, Mapping) else None,
     )
 
 

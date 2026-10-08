@@ -1,0 +1,96 @@
+import { expect, test } from '@playwright/test';
+
+test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅深色无横向溢出', async ({ page, request }, info) => {
+  const project = `blueprint-layout-${info.testId.replace(/[^a-zA-Z0-9]/g, '').slice(-12).toLowerCase()}`;
+  const projectName = '蓝图 Figma 布局验证';
+  expect((await request.post('/api/story/projects', { data: { project_id: project, name: projectName } })).status()).toBe(200);
+  const current = await (await request.get(`/api/story/blueprints/current?scope_key=book&project_id=${project}`)).json();
+  const draftResponse = await request.post(`/api/story/blueprints/drafts?project_id=${project}`, { data: {
+    scope_key: 'book', content: { ...current.content,
+      premise: '一条走不出去的潮线，一条不许开灯的规矩。船上的人换过三代，规矩没换过。',
+      themes: '守住规矩的人，最后要自己破一次规矩。',
+      synopsis: '示例人物接手的第九年，灯灭了一夜。他必须在潮线闭合前把船带出去。',
+      structure: '三卷六十章：行道、礁石、灯灭之后。每卷结尾落一次真实的断电。',
+      style_requirements: '', author_notes: '第四十一章之后不再写灯的亮；盐帮的船第四十三章才靠上。',
+      references: [], thread_plans: [], chapter_notes: [],
+    },
+    base_content_hash: current.content_hash, base_adopted_revision_id: current.adopted_revision_id,
+    base_book_revision_id: current.target_ref.book_revision_id, operation_id: `layout-save-${info.testId}`,
+  } });
+  expect(draftResponse.status()).toBe(200);
+  const draft = await draftResponse.json();
+  const adopted = await request.post(`/api/story/blueprints/adopt?project_id=${project}`, { data: {
+    draft_id: draft.draft_id, expected_draft_revision: draft.revision,
+    expected_current_hash: current.content_hash, expected_adopted_revision_id: current.adopted_revision_id,
+    operation_id: `layout-adopt-${info.testId}`,
+  } });
+  expect(adopted.status()).toBe(200);
+  const title = '第41章 灯灭之后的甲板与一条很长很长的潮线';
+  const created = await request.post(`/api/story/chapters?project_id=${project}`, { data: {
+    title, note_path: `章节/蓝图布局-${info.testId.slice(-8)}.md`, content: '摸黑，点人，承认。', status: 'drafting',
+  } });
+  expect(created.status()).toBe(200);
+  const chapter = await created.json();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByRole('button', { name: '切换项目' }).click();
+  await page.getByTestId('project-switcher').getByRole('listitem').filter({ hasText: projectName }).getByRole('button').first().click();
+  await expect(page.getByTestId('workspace-status')).toContainText(project);
+  await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
+  const workspace = page.getByTestId('blueprint-workspace');
+  const directory = workspace.getByRole('region', { name: '章节目录' });
+  const card = page.getByTestId('blueprint-content-card');
+  await expect(workspace.getByText('5 / 6 已填写', { exact: true })).toBeVisible();
+  const navRect = (await directory.boundingBox())!;
+  const cardRect = (await card.boundingBox())!;
+  expect(navRect.width).toBe(280);
+  expect(cardRect.x - navRect.x - navRect.width).toBe(16);
+  const field = workspace.getByRole('region', { name: '立意' }).locator('dl > div').first();
+  expect(await field.evaluate((node) => ({ radius: getComputedStyle(node).borderRadius, px: getComputedStyle(node).paddingLeft, py: getComputedStyle(node).paddingTop, gap: getComputedStyle(node).gap })))
+    .toEqual({ radius: '10px', px: '16px', py: '14px', gap: '6px' });
+  await expect(page.getByRole('button', { name: '保存工作副本' })).not.toBeVisible();
+  const strip = page.getByTestId('blueprint-version-strip');
+  await expect(strip.locator('summary')).toContainText('0 条待处理提案');
+  await expect(strip).not.toHaveAttribute('open');
+  const stripRect = (await strip.boundingBox())!;
+  expect(Math.abs(stripRect.y + stripRect.height - cardRect.y - cardRect.height)).toBeLessThan(2);
+  await page.screenshot({ path: info.outputPath('blueprint-desktop-light.png') });
+  const search = directory.getByRole('searchbox', { name: '搜索章节' });
+  await search.fill(title);
+  await directory.getByRole('button', { name: title, exact: true }).click();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+  await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('blueprint-chapter-desktop.png') });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const selector = workspace.getByRole('combobox', { name: '选择蓝图' });
+  await expect(selector).toBeVisible();
+  await expect(directory).not.toBeVisible();
+  await selector.selectOption('book');
+  await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
+  const local = '在窄屏切章前保留的作者文字';
+  await page.getByRole('textbox', { name: '创作前提' }).fill(local);
+  await selector.selectOption(`chapter:${chapter.id}`);
+  await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
+  await selector.selectOption('book');
+  await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(local);
+  await page.getByRole('button', { name: '放弃修改' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.screenshot({ path: info.outputPath('blueprint-mobile-light.png') });
+  await page.evaluate(() => localStorage.setItem('storyide.theme.v1', 'dark'));
+  await page.reload();
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByRole('button', { name: '切换项目' }).click();
+  await page.getByTestId('project-switcher').getByRole('listitem').filter({ hasText: projectName }).getByRole('button').first().click();
+  await expect(page.getByTestId('workspace-status')).toContainText(project);
+  await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
+  await expect(workspace.getByText('5 / 6 已填写', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.screenshot({ path: info.outputPath('blueprint-mobile-dark.png') });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(directory).toBeVisible();
+  await page.screenshot({ path: info.outputPath('blueprint-desktop-dark.png') });
+});

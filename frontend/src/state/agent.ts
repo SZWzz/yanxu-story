@@ -11,6 +11,7 @@ import {
 import {
   cancelTurn,
   createSession,
+  deleteSession as deleteAgentSession,
   resolveInteraction,
   fetchSessionPage,
   fetchTimeline,
@@ -174,6 +175,7 @@ interface AgentState {
   createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
   renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
+  deleteSession: (projectId: string, sessionId: string) => Promise<'ok' | 'not-found' | 'not-archived' | 'running' | 'conflict' | 'failed'>;
 }
 
 /**
@@ -607,6 +609,32 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (result.kind === 'running') return 'running';
       if (result.kind === 'conflict') return 'conflict';
       if (result.kind !== 'ok') return 'failed';
+      await get().loadSessions(projectId);
+      return 'ok';
+    },
+
+    deleteSession: async (projectId, sessionId) => {
+      const row = get().sessions.find((item) => item.id === sessionId);
+      if (!row) return 'not-found';
+      if (!row.archived) return 'not-archived';
+
+      const result = await deleteAgentSession(projectId, sessionId, row.updated_at);
+      if (result.kind === 'running') return 'running';
+      if (result.kind === 'not-archived') return 'not-archived';
+      if (result.kind === 'conflict') return 'conflict';
+      if (result.kind !== 'ok' && result.kind !== 'not-found') return 'failed';
+
+      if (get().activeSessionId === sessionId) get().closeStream(sessionId);
+      const omitSession = <T,>(records: Record<string, T>) =>
+        Object.fromEntries(Object.entries(records).filter(([id]) => id !== sessionId)) as Record<string, T>;
+      set({
+        sessions: get().sessions.filter((item) => item.id !== sessionId),
+        streams: omitSession(get().streams),
+        drafts: omitSession(get().drafts),
+        pending: omitSession(get().pending),
+        submitting: omitSession(get().submitting),
+        activeSessionId: get().activeSessionId === sessionId ? null : get().activeSessionId,
+      });
       await get().loadSessions(projectId);
       return 'ok';
     },

@@ -99,7 +99,7 @@ export function ProjectSwitcher({
       {state.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取项目…</p> : null}
       {state.kind === 'failed' ? <p role="alert" className="text-ui text-red">项目读不到：{state.message}</p> : null}
 
-      {catalog && panel === 'list' ? (
+      {catalog && panel === 'list' && !deleting ? (
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
           {named.length === 0 ? (
             <div className="rounded-control border border-line bg-inset p-3">

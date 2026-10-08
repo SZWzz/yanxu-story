@@ -75,7 +75,7 @@ from .agent_event_stream import AgentEventFanout
 from .agent_interaction_host import resolve_pending_decision
 from .agent_task_host import AgentTaskHost
 from .agent_turn_order import AgentTurnOrder
-from .context_builder import build_context
+from .context_builder import build_context, estimate_context_tokens
 from .ai import (
     ProviderError,
     ProviderUnavailable,
@@ -108,6 +108,24 @@ WorkspaceRootProvider = Callable[[str], str | Path]
 MAX_SESSION_HISTORY_CHARS = 120_000
 MAX_AGENT_PROMPT_CHARS = 20_000
 MAX_AGENT_CONTEXT_CHARS = 32_000
+MAX_ROUTED_AUTHOR_PREFERENCE_TOKENS = 256
+
+
+def _author_preference_memory_prompt(sources: Sequence[Mapping[str, Any]]) -> str:
+    """Select complete, active preference memories under the routed prompt cap."""
+
+    selected: list[str] = []
+    for source in sources:
+        if source.get("memory_kind") != "preference" or source.get("status") != "active":
+            continue
+        text = str(source.get("summary") or source.get("text") or "").strip()
+        if not text:
+            continue
+        block = "[作者已确认偏好]\n" + text
+        candidate = "\n\n".join((*selected, block))
+        if estimate_context_tokens(candidate) <= MAX_ROUTED_AUTHOR_PREFERENCE_TOKENS:
+            selected.append(block)
+    return "\n\n".join(selected)
 MAX_SELECTED_SKILL_CHARS = 24_000
 MAX_EVENT_PAYLOAD_CHARS = 12_000
 MAX_ASSISTANT_OUTPUT_CHARS = 80_000
@@ -334,12 +352,28 @@ class AgentService:
         registry_factory: Callable[[], AgentToolRegistry] = build_story_tool_registry,
         heartbeat_interval: float = 15.0,
         document_service_factory: Callable[[str, Any, Any], Any] | None = None,
+        tool_routing_mode: str | None = None,
+        tool_routing_strategy: str | None = None,
+        tool_semantic_router: Any = None,
     ) -> None:
         self.store_provider = store_provider
         self.notes_root_provider = notes_root_provider
         self.workspace_root_provider = workspace_root_provider or notes_root_provider
         self.stream_fn_factory = stream_fn_factory
         self.registry_factory = registry_factory
+        configured_routing_mode = str(
+            tool_routing_mode or os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_MODE", "shadow")
+        ).strip().lower()
+        if configured_routing_mode not in {"off", "shadow", "routed"}:
+            raise ValueError("STORYIDE_AGENT_TOOL_ROUTING_MODE must be off, shadow, or routed")
+        self.tool_routing_mode = configured_routing_mode
+        configured_routing_strategy = str(
+            tool_routing_strategy or os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_STRATEGY", "rules")
+        ).strip().lower()
+        if configured_routing_strategy not in {"rules", "hybrid"}:
+            raise ValueError("STORYIDE_AGENT_TOOL_ROUTING_STRATEGY must be rules or hybrid")
+        self.tool_routing_strategy = configured_routing_strategy
+        self.tool_semantic_router = tool_semantic_router
         # Apply reuses the conditional-write service rather than writing files itself:
         # `document_operations` is the one idempotency boundary in this repo, and a
         # second write path would be a second journal nobody reconciles.
@@ -1077,6 +1111,18 @@ class AgentService:
             session_id,
             title=title,
             archived=archived,
+            expected_updated_at=str(expected_updated_at or ""),
+        )
+
+    def delete_session(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        expected_updated_at: str | None,
+    ) -> None:
+        return self._store(project_id).delete_session(
+            session_id,
             expected_updated_at=str(expected_updated_at or ""),
         )
 
@@ -3203,6 +3249,7 @@ class AgentService:
         run_id: str,
         messages: Sequence[Any],
         pending: Mapping[str, Any],
+        exposure_manifest: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """把 core 暂停那一刻的批次打包成 P08#2 的恢复凭据（同事务写进 checkpoint 表）。"""
         batch: list[ToolCall] = []
@@ -3229,6 +3276,7 @@ class AgentService:
                 registry=registry,
                 config_fingerprint=str(context.context_snapshot.get("config_fingerprint") or ""),
                 instructions_fingerprint=str(context.context_snapshot.get("instructions_fingerprint") or ""),
+                exposure_manifest=exposure_manifest,
             )
         )
 
@@ -3411,6 +3459,12 @@ class AgentService:
                     else len(memory_sources)
                 )
                 memory_sources = []
+            elif not turn_scope.get("filtered"):
+                # Author/project scope is not a POV projection. The shared
+                # memory partitioner intentionally drops unreferenced prose,
+                # so only call it for genuinely filtered reader scopes.
+                memory_blocked = []
+                memory_unjudged = 0
             else:
                 memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
                     partition_memory_sources(
@@ -3470,11 +3524,16 @@ class AgentService:
                 if str(source.get("text") or "").strip()
             ]
             memory_prompt = "\n\n".join(memory_blocks)[:memory_char_budget]
+            preference_memory_prompt = _author_preference_memory_prompt(memory_sources)
             memory_snapshot = {
                 "agent_id": agent_memory.agent_id,
                 "agent_memory_revision": int(agent_memory.profile().get("memory_revision") or 0),
                 "agent_memory_status": "available",
-                "agent_memory_prompt": memory_prompt,
+                # In routed mode the full, legacy memory block is not model-visible.
+                # CoreHarness adds only this prefiltered preference block when the
+                # selected workflow explicitly carries the author_preference subject.
+                "agent_memory_prompt": "" if self.tool_routing_mode == "routed" else memory_prompt,
+                "agent_preference_memory_prompt": preference_memory_prompt,
                 "agent_memory_source_count": len(memory_sources),
                 # 挡了几条、几条判不动：不写进快照，作者与后面读事件的人都只能看到"发了一段记忆"
                 "agent_memory_withheld": len(memory_blocked),
@@ -3597,6 +3656,9 @@ class AgentService:
             # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
             # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
             max_turns=DEFAULT_REQUEST_LIMIT,
+            routing_mode=self.tool_routing_mode,
+            routing_strategy=self.tool_routing_strategy,
+            semantic_router=self.tool_semantic_router,
         )
         return session, attempt, history, context, registry, harness, resume_prompt, compression_restore_history
 
@@ -3949,6 +4011,7 @@ class AgentService:
                     # model after an approval pause and defeat compression.
                     messages=result.messages,
                     pending=pending,
+                    exposure_manifest=getattr(result, "exposure_manifest", None),
                 ),
             )
             for persisted_event in persisted.get("events") or []:

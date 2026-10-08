@@ -77,9 +77,12 @@ class ToolDefinition:
     max_result_chars: int = 20_000
     risk_level: Literal["low", "medium", "high"] = "low"
     preview: ToolPreview | None = None
-    # Canon mutations commit after the author approves the tool call; this
-    # field keeps that policy in the single metadata object.
+    # Direct writes may commit after tool approval. Candidate-staging tools
+    # must leave this false so approval never silently adopts into canon.
     auto_commit_on_approval: bool = False
+    # Actual handler effects are catalog metadata, distinct from the approval
+    # mode and the route phase that exposed this tool.
+    side_effects: tuple[str, ...] = ()
 
 
 def _agent_idempotency_key(ctx: AgentToolContext, suffix: str) -> str:

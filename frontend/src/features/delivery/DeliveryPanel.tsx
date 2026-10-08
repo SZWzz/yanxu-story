@@ -1,10 +1,10 @@
 import { useEffect } from 'react';
 
-import { TextSquare, WarningTriangle } from 'iconoir-react';
+import { NavArrowDown, TextSquare, WarningTriangle } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
-import { deliveryDownloadHref } from '../../services/delivery';
+import { deliveryDownloadHref, type DeliveryIssue } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
 import { updatedLabel } from '../../lib/time';
 
@@ -60,6 +60,14 @@ export function DeliveryPanel({
   }, [projectId, load, forgetProject]);
 
   const blocked = preview !== null && preview !== undefined && preview.status !== 'ready';
+  const issueGroups = new Map<string, DeliveryIssue[]>();
+  if (blocked && preview) {
+    for (const issue of preview.issues) {
+      const group = issueGroups.get(issue.code) ?? [];
+      group.push(issue);
+      issueGroups.set(issue.code, group);
+    }
+  }
   const verdictText =
     loading && !preview
       ? '预检中'
@@ -70,15 +78,15 @@ export function DeliveryPanel({
           : '还没有预检结果';
 
   return (
-    // Figma 205：整面是**一张卡**（标题＋格式菜单＋预检结论＋生成按钮在卡头，
-    // 问题块与产物列表在卡里），不是"一行控件 + 一个列表"。
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-frame-page p-3" data-testid="delivery-panel">
-      <section className="min-h-0 rounded-window bg-surface p-3 text-ui shadow-card">
-        <header className="flex flex-wrap items-center gap-x-2 gap-y-2">
-          <h1 className="text-display font-semibold">交付</h1>
-          <label className="sr-only" htmlFor="delivery-format">
-            交付格式
-          </label>
+    <div
+      className="@container flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-4 overflow-auto rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5"
+      data-testid="delivery-panel"
+      data-theme-frame="theme-v2-canvas"
+    >
+      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-3 text-ui">
+        <h1 className="text-display font-semibold">交付</h1>
+        <label className="sr-only" htmlFor="delivery-format">交付格式</label>
+        <span className="relative inline-flex h-8 w-[91px] shrink-0 items-center">
           <select
             id="delivery-format"
             aria-label="交付格式"
@@ -87,97 +95,102 @@ export function DeliveryPanel({
               setFormat(event.target.value);
               void load(projectId);
             }}
-            className="h-7 rounded-full bg-field px-2.5 text-ui text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="h-8 w-full appearance-none rounded-control bg-field pl-3 pr-7 font-mono text-meta text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            {FORMATS.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
+            {FORMATS.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
-          <span
-            data-testid="delivery-preflight"
-            role="status"
-            className={cn('text-ui', blocked ? 'text-red' : preview?.status === 'ready' ? 'text-green' : 'text-ink-2')}
-          >
-            {verdictText}
-          </span>
-          <Button
-            className="ml-auto"
-            size="sm"
-            onClick={() => void create()}
-            disabled={preview?.status !== 'ready' || creating}
-          >
-            生成交付文件
-          </Button>
-        </header>
+          <NavArrowDown className="pointer-events-none absolute right-2.5 size-3 text-ink-2" aria-hidden />
+        </span>
+        <span
+          data-testid="delivery-preflight"
+          role="status"
+          className={cn(
+            'inline-flex min-h-[22px] items-center gap-1.5 rounded-chip px-2 text-meta',
+            blocked ? 'bg-red-tint text-red' : preview?.status === 'ready' ? 'bg-green-tint text-green' : 'bg-inset text-ink-2',
+          )}
+        >
+          <span aria-hidden className={cn('size-1.5 rounded-full', blocked ? 'bg-red' : preview?.status === 'ready' ? 'bg-green' : 'bg-ink-3')} />
+          {verdictText}
+        </span>
+        <Button
+          className="ml-auto h-8 rounded-control! px-3.5"
+          size="sm"
+          variant="accent"
+          onClick={() => void create()}
+          disabled={preview?.status !== 'ready' || creating}
+        >
+          生成交付文件
+        </Button>
+      </header>
 
-        {detail ? (
-          <p role="alert" className="mt-3 text-ui text-orange">
-            读不到交付面：{detail}
-          </p>
-        ) : null}
-        {notice ? (
-          <p role="status" data-testid="delivery-notice" className="mt-3 text-ui text-ink-2">
-            {notice}
-          </p>
-        ) : null}
+      {detail ? <p role="alert" className="shrink-0 text-ui text-orange">读不到交付面：{detail}</p> : null}
+      {notice ? <p role="status" data-testid="delivery-notice" className="shrink-0 text-ui text-ink-2">{notice}</p> : null}
 
-        {/* 预检问题：一条一行，每条都能跳到对应的那一章。
-            底色**不铺红**（设计规范 §1.5 / 规则 08）：二十来条铺满一块 red-tint 时，
-            红变成了背景色，反而看不出哪一条是哪一条。红只留给每行那个警示图标。 */}
-        {blocked && preview ? (
-          <ul className="mt-3 space-y-1 rounded-card bg-inset p-3 text-ui" data-testid="delivery-issues">
-            {preview.issues.map((issue, index) => {
-              const chapter = issue.chapter_id
-                ? preview.chapters?.find((row) => row.id === issue.chapter_id)
-                : undefined;
-              const notePath = issue.note_path ?? chapter?.note_path;
-              return (
-                <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex flex-wrap items-center gap-2">
-                  <WarningTriangle className="size-3.5 shrink-0 text-red" aria-hidden />
-                  <span className="min-w-0 flex-1">
-                    {ISSUE_TEXT[issue.code] ?? issue.code}
-                    {chapter ? `（${chapter.title} · ${chapter.note_path}）` : issue.note_path ? `（${issue.note_path}）` : ''}
-                  </span>
-                  {notePath && onOpenDocument ? (
-                    <Button
-                      size="xs"
-                      variant="quiet"
-                      aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
-                      onClick={() => onOpenDocument(notePath)}
-                    >
-                      打开对应文稿
-                    </Button>
-                  ) : null}
-                  {issue.chapter_id && onOpenBlueprint ? (
-                    <Button
-                      size="xs"
-                      variant="quiet"
-                      aria-label={`打开问题章蓝图 ${chapter?.title ?? issue.chapter_id}`}
-                      onClick={() => onOpenBlueprint(issue.chapter_id as string)}
-                    >
-                      打开问题章蓝图
-                    </Button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
+      {blocked && preview && issueGroups.size > 0 ? (
+        <section aria-label="预检问题" data-testid="delivery-issues" className="shrink-0 rounded-card bg-surface px-4 py-2 text-ui">
+          {[...issueGroups.entries()].map(([code, issues]) => (
+            <div key={code}>
+              <h2 className="text-ui font-medium text-ink">{ISSUE_TEXT[code] ?? code}</h2>
+              <ul className="mt-1">
+                {issues.map((issue, index) => {
+                  const chapter = issue.chapter_id
+                    ? preview.chapters?.find((row) => row.id === issue.chapter_id)
+                    : undefined;
+                  const notePath = issue.note_path ?? chapter?.note_path;
+                  const rowLabel = chapter
+                    ? `${chapter.title} · ${chapter.note_path}`
+                    : notePath ?? (ISSUE_TEXT[issue.code] ?? issue.code);
+                  return (
+                    <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex min-h-8 flex-wrap items-center gap-3">
+                      <WarningTriangle className="size-3.5 shrink-0 text-red" aria-hidden />
+                      <span className="min-w-0 flex-1 text-ui text-ink">{rowLabel}</span>
+                      <div className="flex shrink-0 items-center gap-3">
+                        {notePath && onOpenDocument ? (
+                          <Button
+                            size="xs"
+                            variant="quiet"
+                            className="h-6 rounded-chip! px-1.5 text-ui text-ink-2"
+                            aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
+                            onClick={() => onOpenDocument(notePath)}
+                          >
+                            打开对应文稿
+                          </Button>
+                        ) : null}
+                        {issue.chapter_id && onOpenBlueprint ? (
+                          <Button
+                            size="xs"
+                            variant="quiet"
+                            className="h-6 rounded-chip! px-1.5 text-ui text-ink-2"
+                            aria-label={`打开问题章蓝图 ${chapter?.title ?? issue.chapter_id}`}
+                            onClick={() => onOpenBlueprint(issue.chapter_id as string)}
+                          >
+                            打开问题章蓝图
+                          </Button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </section>
+      ) : null}
 
-        <section aria-label="已生成的交付文件" className="mt-3">
-          <h2 className="text-ui text-ink-2">已生成的交付文件</h2>
-          <ul>
-          {artifacts.length === 0 ? <li className="py-2 text-ui text-ink-3">还没有生成过交付文件。</li> : null}
+      <section aria-label="已生成的交付文件" className={cn('min-w-0 shrink-0', blocked && preview?.issues.length ? 'mt-2' : '')}>
+        <h2 className="text-ui font-medium text-ink">已生成的交付文件</h2>
+        <ul className="mt-2 flex flex-col gap-1.5">
+          {artifacts.length === 0 ? (
+            <li className="flex h-14 items-center rounded-control bg-inset px-4 text-ui text-ink-2">还没有生成过交付文件。</li>
+          ) : null}
           {artifacts.map((artifact) => (
             <li
               key={artifact.id}
               data-testid="delivery-artifact-row"
-              className="flex items-center gap-2 border-b border-line py-2"
+              className="flex min-h-8 min-w-0 items-center gap-3 rounded-control bg-inset px-4"
             >
               <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
-              <span className="min-w-0 flex-1 truncate" title={artifact.fileName || artifact.id}>
+              <span className="min-w-0 flex-1 truncate text-ui text-ink" title={artifact.fileName || artifact.id}>
                 {artifact.fileName || `${artifact.id}.${artifact.format}`}
               </span>
               <span className="shrink-0 text-meta text-ink-3">{artifact.format}</span>
@@ -191,9 +204,8 @@ export function DeliveryPanel({
                 下载
               </a>
             </li>
-            ))}
-          </ul>
-        </section>
+          ))}
+        </ul>
       </section>
     </div>
   );

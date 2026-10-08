@@ -328,6 +328,7 @@ ARGS = {
     },
 
     "get_agent_memory": ("memory_id", "memory"),
+    "request_tool_capabilities": {"groups": ["materials.read"]},
     "preview_story_delivery": ("format", "markdown"),
     "diff_story_commit": ("commit_id", "commit"),
 }
@@ -396,7 +397,7 @@ INCONCLUSIVE: dict[str, str] = {
     # 补测条件：让某一章的合同里带上规划文本，且那些文本同时出现在被挡材料标记里。
     "read_blueprint": "夹具没有带规划内容的章节，这一格量不到被挡材料",
 }
-CONTROL_FLOW: frozenset[str] = frozenset({"ask_story_direction"})
+CONTROL_FLOW: frozenset[str] = frozenset({"ask_story_direction", "request_tool_capabilities"})
 GIT = shutil.which("git")
 
 

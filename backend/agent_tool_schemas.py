@@ -219,6 +219,56 @@ class AskUserQuestionArgs(StrictToolArgs):
         return value
 
 
+ToolCapabilityId = Literal[
+    "story.context",
+    "story.context.preview",
+    "chapter.read",
+    "chapter.edit",
+    "story.direction",
+    "materials.read",
+    "materials.propose",
+    "story.semantics",
+    "story.semantics.apply",
+    "story.review",
+    "story.history",
+    "story.diagnostics",
+    "narrative.catalog",
+    "narrative.run",
+    "setting.catalog",
+    "setting.run",
+    "story.delivery",
+    "story.blueprint",
+    "story.blueprint.propose",
+    "workspace.read",
+    "workspace.write",
+    "workspace.git",
+    "workspace.runtime",
+    "workspace.command",
+    "memory.read",
+    "memory.write",
+    "memory.forget",
+    "skills.read",
+    "skills.write",
+    "conversation",
+    "routing.discovery",
+]
+
+
+class RequestToolCapabilitiesArgs(StrictToolArgs):
+    groups: list[ToolCapabilityId] = Field(
+        min_length=1,
+        max_length=3,
+        description="One to three capability group IDs from the StoryIDE tool directory",
+    )
+
+    @field_validator("groups")
+    @classmethod
+    def validate_groups(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("capability groups must be distinct")
+        return value
+
+
 class AskStoryDirectionArgs(StrictToolArgs):
     """An Agent-generated story-direction question shown as a card-like pause."""
 

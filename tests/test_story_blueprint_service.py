@@ -16,6 +16,7 @@ from backend.story_blueprint_rules import (
 )
 from backend.story_blueprint_service import BlueprintNotFound
 from backend.story_state import StoryStateStore
+from backend.document_service import DocumentService
 
 
 def db_snapshot(store: StoryStateStore) -> dict[str, object]:
@@ -32,6 +33,52 @@ def db_snapshot(store: StoryStateStore) -> dict[str, object]:
             for name in tables
         }
     return {"file": digest, "counts": counts}
+
+
+def test_directory_hides_trashed_chapter_and_restore_preserves_identity_and_blueprint(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    other = StoryStateStore(tmp_path, project_id="beta")
+    notes = tmp_path / "alpha"
+    notes.mkdir()
+    (notes / "1.md").write_text("作者正文", encoding="utf-8")
+    documents = DocumentService(store=store, notes_root=notes)
+    chapter = store.create_chapter(note_path="1.md", title="第一章", contract={"blueprint": {"purpose": "守住灯塔"}})
+    other_chapter = other.create_chapter(note_path="1.md", title="另一项目的章")
+    missing = store.create_chapter(note_path="external-missing.md", title="外部缺失仍可核对")
+    blueprint = store.blueprint_service().current(f"chapter:{chapter['id']}")
+    before = store.get_chapter(chapter["id"])
+    first_page = store.blueprint_service().chapters(limit=1)
+
+    documents.trash("1.md", operation_id="delete-one")
+
+    assert [row["chapter_id"] for row in store.blueprint_service().chapters()["items"]] == [missing["id"]]
+    assert store.get_chapter(chapter["id"]) == before
+    assert store.blueprint_service().current(f"chapter:{chapter['id']}") == blueprint
+    assert other.blueprint_service().chapters()["items"][0]["chapter_id"] == other_chapter["id"]
+    with pytest.raises(BlueprintCursorStale):
+        store.blueprint_service().chapters(limit=1, cursor=first_page["next_cursor"])
+
+    documents.restore("delete-one", operation_id="restore-one")
+    assert store.blueprint_service().chapters()["items"][0]["chapter_id"] == chapter["id"]
+
+
+    assert (notes / "1.md").read_text(encoding="utf-8") == "作者正文"
+    assert store.blueprint_service().current(f"chapter:{chapter['id']}") == blueprint
+
+    # 同路径创建了新的 live 文稿，旧回收项不能继续把它藏起来。
+    documents.trash("1.md", operation_id="delete-again")
+    (notes / "1.md").write_text("新正文", encoding="utf-8")
+    documents.register_existing()
+    assert store.blueprint_service().chapters()["items"][0]["chapter_id"] == chapter["id"]
+
+
+def test_directory_trash_check_does_not_initialize_document_registry(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.create_chapter(note_path="1.md", title="第一章")
+    before = db_snapshot(store)
+    assert len(store.blueprint_service().chapters()["items"]) == 1
+    assert db_snapshot(store) == before
+    assert "documents" not in before["counts"]
 
 
 def test_book_read_is_virtual_and_never_mutates(tmp_path):

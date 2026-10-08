@@ -8,15 +8,18 @@ from pathlib import Path
 
 import pytest
 
+from backend.agent_core.messages import content_text
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
 import backend.agent_memory as agent_memory_module  # noqa: E402
 from backend.agent_memory import AgentMemoryError, AgentMemoryStore  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness  # noqa: E402
-from backend.agent_service import AgentService  # noqa: E402
+from backend.agent_service import AgentService, _author_preference_memory_prompt  # noqa: E402
 from backend.agent_tools import AgentToolContext, build_story_tool_registry  # noqa: E402
 from backend.context_builder import build_context  # noqa: E402
+from backend.context_builder import estimate_context_tokens  # noqa: E402
 from backend.story_backup import create_story_backup, restore_story_backup  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from core_script import core_script  # noqa: E402
@@ -547,3 +550,69 @@ def test_a_project_skill_description_no_longer_enters_the_pov_system_prompt_meas
     assert [line for line in pov_instructions.splitlines() if "reveal-pacing" in line] == [], (
         "两档对比：这一行按视角变了才算处置，POV 一档必须整行没有"
     )
+
+
+def test_routed_writing_injects_only_active_preference_memory(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store)
+    preference = memory.propose_long_term(
+        kind="preference",
+        title="写作偏好",
+        summary="偏好用短句写正文。",
+        content="偏好用短句写正文。",
+    )
+    memory.activate_long_term(preference["id"], expected_revision=preference["revision"])
+    lesson = memory.propose_long_term(
+        kind="lesson",
+        title="历史线索",
+        summary="不应自动注入的历史线索。",
+        content="不应自动注入的历史线索。",
+    )
+    memory.activate_long_term(lesson["id"], expected_revision=lesson["revision"])
+    script = core_script(output_text="已按偏好起草。")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kw: script,
+        heartbeat_interval=0.01,
+        tool_routing_mode="routed",
+    )
+
+    async def exercise():
+        session = service.create_session("alpha")
+        await service.submit_message(
+            "alpha",
+            session["id"],
+            request_id="routed-preference-memory",
+            content="按我的写作偏好续写第三章。",
+            context={"scope": "author"},
+        )
+        for _ in range(200):
+            turn = service.timeline("alpha", session["id"])["turns"][0]
+            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                return turn
+            await asyncio.sleep(0.01)
+        raise AssertionError("Agent turn did not finish")
+
+    turn = asyncio.run(exercise())
+
+    assert turn["status"] == "succeeded", turn
+    sent = "\n".join(content_text(message.content) for message in script.calls[0].messages)
+    assert "偏好用短句写正文" in sent
+    assert "不应自动注入的历史线索" not in sent
+
+
+def test_routed_preference_memory_is_subject_filtered_and_bounded():
+    prompt = _author_preference_memory_prompt(
+        [
+            {"memory_kind": "preference", "status": "active", "summary": "偏好先写人物动机。"},
+            {"memory_kind": "lesson", "status": "active", "text": "不能自动注入的历史事件。"},
+            {"memory_kind": "preference", "status": "candidate", "text": "尚未确认的偏好。"},
+            {"memory_kind": "preference", "status": "active", "text": "长" * 300},
+        ]
+    )
+
+    assert "偏好先写人物动机" in prompt
+    assert "不能自动注入" not in prompt
+    assert "尚未确认" not in prompt
+    assert estimate_context_tokens(prompt) <= 256

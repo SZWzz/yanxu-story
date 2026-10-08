@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { useEditorDrafts, editorDraftDirty, editorDraftKey, blueprintEditorIdentity, loadEditorDraft, persistEditorDraft, removeEditorDraft } from './editorDrafts';
@@ -12,6 +12,7 @@ import type { BlueprintContent, BlueprintCurrent, BlueprintReference } from './t
 import { BookBlueprintFields } from './BookBlueprintFields';
 import { ChapterBlueprintFields } from './ChapterBlueprintFields';
 import { BlueprintReferences } from './BlueprintReferences';
+import { bookFieldCount, BlueprintContentView } from './BlueprintContentView';
 
 /**
  * 蓝图编辑器（B07）：采用基线只读 + 工作副本表单。
@@ -39,6 +40,7 @@ export function BlueprintEditor({
   chapters = [],
   onOpenStory,
   onRefresh,
+  presentation,
 }: {
   projectId: string;
   current: BlueprintCurrent;
@@ -46,6 +48,8 @@ export function BlueprintEditor({
   onOpenStory?: (section: 'story' | 'graph') => void;
   /** 采用/冲突之后重读 current（采用版本真的变了才刷新界面）。 */
   onRefresh: () => void;
+  /** 工作面把阅读内容与操作放在同一张卡；独立编辑器保持原来的嵌入方式。 */
+  presentation?: { heading: string; alignment: ReactNode; onOpenDocument?: () => void };
 }) {
   const scopeKey = scopeKeyOf(current);
   const identity = blueprintEditorIdentity(projectId, scopeKey);
@@ -80,6 +84,7 @@ export function BlueprintEditor({
     && !buffer?.unknown
     && Boolean(buffer?.serverDraftId);
   const editing = showEditor && buffer !== null;
+  const filled = bookFieldCount(editing && buffer ? buffer.content : current.content);
   /** 副本基于的服务端版本已经变了：旧稿保留，但采用必须重新建立基础。 */
   const baseMoved = Boolean(buffer && buffer.baseContentHash !== current.content_hash);
 
@@ -278,36 +283,40 @@ export function BlueprintEditor({
   };
 
   return (
-    <section aria-label="蓝图编辑" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-editor">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-ui font-semibold text-ink">
-          {current.scope.kind === 'book' ? '全书蓝图工作副本' : '本章蓝图工作副本'}
+    <section aria-label="蓝图编辑" className={presentation ? '@container flex min-w-0 flex-col gap-5' : 'mt-2 rounded-control border border-line p-2'} data-testid="blueprint-editor">
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-3">
+        <h3 className="min-w-0 break-words text-body font-semibold text-ink">
+          {presentation ? (current.content.kind === 'chapter' ? current.content.title || '章节蓝图' : presentation.heading) : current.scope.kind === 'book' ? '全书蓝图工作副本' : '本章蓝图工作副本'}
         </h3>
-        <span className="text-ui text-ink-3">
+        {presentation ? presentation.alignment : null}
+        {presentation && filled !== null ? <span className="font-mono text-meta text-ink-3">{filled} / 6 已填写</span> : null}
+        <span className={presentation ? 'sr-only' : 'text-ui text-ink-3'}>
           {current.adopted_revision_id ? `采用版本 ${current.adopted_revision_id}` : '尚无采用版本'}
           {dirty ? ' · 有未保存修改' : ''}
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-1">
           {editing ? (
-            <Button size="sm" variant="quiet" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
+            <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="quiet" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
               放弃修改
             </Button>
           ) : (
-            <Button size="sm" variant="quiet" onClick={startEditing} aria-label="编辑蓝图">
+            <Button className={presentation ? 'h-8 rounded-control! text-ink-2' : undefined} size="sm" variant="quiet" onClick={startEditing} aria-label="编辑蓝图">
               编辑蓝图
             </Button>
           )}
-          <Button size="sm" variant="quiet" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
+          {(!presentation || editing) ? <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="quiet" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
             {buffer?.inFlight ? '正在保存…' : '保存工作副本'}
-          </Button>
-          <Button size="sm" variant="accent" disabled={!canAdopt} onClick={() => { void adopt(); }}>
+          </Button> : null}
+          {(!presentation || current.content.kind === 'book' || editing) ? <Button className={presentation ? 'h-8 rounded-control! bg-accent-ink dark:bg-accent dark:text-canvas' : undefined} size="sm" variant="accent" disabled={!canAdopt} onClick={() => { void adopt(); }}>
             采用此版本
-          </Button>
+          </Button> : null}
+          {presentation?.onOpenDocument ? <Button className="h-8 rounded-control! text-ink-2" size="sm" variant="quiet" onClick={presentation.onOpenDocument}>打开正文</Button> : null}
           {buffer?.unknown ? (
             <Button size="sm" variant="quiet" onClick={() => { void reconcile(); }}>核对操作结果</Button>
           ) : null}
         </span>
       </div>
+      {presentation && current.content.kind === 'chapter' ? <p className="-mt-3 font-mono text-meta text-ink-3">出场人物 {current.content.participant_entity_ids.length} · 故事线规划 {current.content.thread_plans.length} · 引用资料 {current.content.references.length}</p> : null}
 
       {editing && buffer && baseMoved ? (
         <div className="mt-2 rounded-control bg-inset p-2" role="status" data-testid="blueprint-base-moved">
@@ -358,6 +367,7 @@ export function BlueprintEditor({
           )}
         </div>
       ) : null}
+      {presentation && !editing ? <BlueprintContentView content={current.content} /> : null}
       {!editing && dirty ? (
         <p className="mt-2 text-ui text-orange" role="status">
           本地还有未保存的蓝图修改；保存后才能采用。
@@ -369,6 +379,7 @@ export function BlueprintEditor({
         chapters={chapters}
         onOpenStory={onOpenStory}
         onRemoveMissingReference={editing && !buffer?.inFlight ? removeMissingReference : undefined}
+        hideEmpty={Boolean(presentation)}
       />
     </section>
   );

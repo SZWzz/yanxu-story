@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 
 from backend.agent_core.messages import content_text, get_current_tools
 from backend.agent_limits import redact_secrets
+from .request_budget import assess_request_budget
 from backend.agent_core.types import (
     AssistantMessage,
     StopReason,
@@ -105,6 +106,7 @@ PROVIDER_FAILURE_CODES = frozenset(
         "provider_auth_failed",
         "provider_model_or_endpoint_not_found",
         "provider_bad_request",
+        "request_budget_exceeded",
         "provider_timeout",
         "provider_unavailable",
         "provider_failed",
@@ -599,9 +601,6 @@ class OpenAICompatStreamFn:
         messages = [_to_wire_message(m) for m in transcript]
         payload: dict[str, Any] = {"model": self.model_name or getattr(model, "id", "") or "", "messages": messages,
                                    "stream": True}
-        budget = _max_tokens_for(model, messages)
-        if budget is not None:
-            payload["max_tokens"] = budget
         reasoning = options.get("reasoning")
         if reasoning or capability_for(self.provider).reasoning_source == "provider_specific":
             # `provider_specific` 那一格连「关」都是一个要显式发出去的字段（opencode-go 的
@@ -623,6 +622,9 @@ class OpenAICompatStreamFn:
         ]
         if tools:
             payload["tools"] = tools
+        output_cap = _max_tokens_for(model, messages, tools=tools, request_fields=payload)
+        if output_cap is not None:
+            payload["max_tokens"] = output_cap
         return payload
 
     def build_headers(self, api_key: str) -> dict[str, str]:
@@ -652,6 +654,18 @@ class OpenAICompatStreamFn:
 
         transcript = list(getattr(context, "messages", []))
         payload = self.build_payload(model, transcript, options)
+        budget = assess_request_budget(
+            payload,
+            context_window=getattr(model, "context_window", None),
+            output_reserve_tokens=_positive_int(payload.get("max_tokens")) or 0,
+        )
+        if budget.within_budget is False:
+            stream._fail(
+                "请求消息与工具声明超出模型上下文窗口；请缩小任务或减少可用工具。 "
+                f"估算 {budget.total_tokens} tokens，窗口 {budget.context_window} tokens。",
+                code="request_budget_exceeded",
+            )
+            return stream
         api_key = str(options.get("api_key") or self.api_key or (
             await _maybe(self.get_api_key(self.provider)) if self.get_api_key else "") or "")
         headers = self.build_headers(api_key)
@@ -829,17 +843,39 @@ def stream_endpoint(base_url: str, endpoint_path: str) -> str:
     return normalized if normalized.endswith(endpoint_path) else f"{normalized}{endpoint_path}"
 
 
-def _max_tokens_for(model: Any, messages: list[Mapping[str, Any]]) -> int | None:
-    """与 `ai.py:661-671` 同一套预算：窗口按 len//3 估输入并留 256 余量。"""
-    limit = getattr(model, "max_output_tokens", None)
-    window = getattr(model, "context_window", None)
-    available = None
-    if isinstance(window, int) and window > 0:
-        chars = sum(len(str(entry.get("content") or "")) for entry in messages)
-        available = max(1, window - max(1, chars // 3) - 256)
-    if isinstance(limit, int) and limit > 0:
-        return min(limit, available) if available is not None else limit
-    return available
+def _max_tokens_for(
+    model: Any,
+    messages: list[Mapping[str, Any]],
+    *,
+    tools: list[Mapping[str, Any]] | None = None,
+    request_fields: Mapping[str, Any] | None = None,
+) -> int | None:
+    """Choose an output cap after accounting for messages and tool schemas."""
+    limit = _positive_int(getattr(model, "max_output_tokens", None))
+    window = _positive_int(getattr(model, "context_window", None))
+    if window is None:
+        return limit
+    payload = dict(request_fields or {})
+    payload["messages"] = messages
+    if tools:
+        payload["tools"] = tools
+    assessment = assess_request_budget(
+        payload,
+        context_window=window,
+        output_reserve_tokens=0,
+    )
+    available = max(1, window - assessment.request_tokens - assessment.safety_margin_tokens)
+    return min(limit, available) if limit is not None else available
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def _read_bounded(response: Any) -> str:

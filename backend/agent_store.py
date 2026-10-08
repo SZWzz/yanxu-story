@@ -2533,6 +2533,77 @@ class AgentStore:
             raise KeyError("agent session not found")
         return session
 
+    def delete_session(self, session_id: str, *, expected_updated_at: str) -> None:
+        """Permanently delete an archived session and its session-owned history.
+
+        The row version, archive state, live-turn guard, dependent task review rows,
+        and cascading child deletion share one immediate transaction. A concurrent
+        turn cannot slip between the guard and delete, and task summaries that cite
+        this session's turns/artifacts are removed before their source rows.
+        """
+        if not str(expected_updated_at or "").strip():
+            raise ValueError("expected_updated_at is required")
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                    (session_id, self.project_id),
+                ).fetchone()
+                if current is None:
+                    raise KeyError("agent session not found")
+                if str(current["updated_at"]) != str(expected_updated_at):
+                    raise AgentConflict("session metadata precondition failed")
+                if not bool(current["archived"]):
+                    raise AgentConflict("session must be archived before deletion")
+                if self.live_turn_count(session_id, connection):
+                    raise AgentConflict("session is still running a turn")
+
+                turn_ids = [
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT id FROM agent_v2_turns WHERE session_id = ? AND project_id = ?",
+                        (session_id, self.project_id),
+                    ).fetchall()
+                ]
+                artifact_ids = [
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT artifact_id FROM agent_v2_artifacts WHERE session_id = ? AND project_id = ?",
+                        (session_id, self.project_id),
+                    ).fetchall()
+                ]
+                if turn_ids or artifact_ids:
+                    turn_placeholders = ", ".join("?" for _ in turn_ids)
+                    artifact_placeholders = ", ".join("?" for _ in artifact_ids)
+                    source_clauses: list[str] = []
+                    source_params: list[str] = []
+                    if turn_ids:
+                        source_clauses.append(f"source_turn_id IN ({turn_placeholders})")
+                        source_params.extend(turn_ids)
+                    if artifact_ids:
+                        source_clauses.append(f"source_artifact_id IN ({artifact_placeholders})")
+                        source_params.extend(artifact_ids)
+                    source_filter = " OR ".join(source_clauses)
+                    for table in ("agent_v2_task_decisions", "agent_v2_task_summaries"):
+                        connection.execute(
+                            f"DELETE FROM {table} WHERE project_id = ? AND ({source_filter})",
+                            (self.project_id, *source_params),
+                        )
+
+                cursor = connection.execute(
+                    "DELETE FROM agent_v2_sessions"
+                    " WHERE id = ? AND project_id = ? AND archived = 1 AND updated_at = ?",
+                    (session_id, self.project_id, str(expected_updated_at)),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("session metadata precondition failed")
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
             row = connection.execute(

@@ -285,6 +285,14 @@ beforeEach(() => {
 });
 
 describe('story panel', () => {
+  it('故事资料标题不显示类别与条数统计，列表分组仍可读取', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    await mount();
+    expect(screen.getByRole('heading', { name: '故事资料' })).toBeTruthy();
+    expect(screen.queryByTestId('story-entity-tally')).toBeNull();
+    expect(screen.getByRole('treeitem', { name: '林九' })).toBeTruthy();
+  });
+
   it('continues a bounded relationship list from its server offset', async () => {
     vi.mocked(fetchRelationships)
       .mockResolvedValueOnce({

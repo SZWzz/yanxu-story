@@ -120,6 +120,7 @@ from .agent_tool_schemas import (
     StageSettingCandidatesArgs,
     CreateAuditArgs,
     CreateDeliveryArgs,
+    RequestToolCapabilitiesArgs,
 )
 
 from .agent_tool_commands import (
@@ -1274,20 +1275,41 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
             changed_fields = sorted(key for key, value in comparison.items() if before.get(key) != value)
         target = str(resource_id or changes.get("name") or changes.get("title") or resource_name)
         operation = f"{resource_name}_{action or 'change'}"
-        return {
+        staged_only = isinstance(
+            args,
+            (
+                StageEntityChangeArgs,
+                StageRelationshipChangeArgs,
+                StageFactChangeArgs,
+                StageMaterialChangeArgs,
+                StageThreadChangeArgs,
+            ),
+        )
+        preview = {
             "operation": operation,
-            "summary": f"{resource_name} {action or 'change'}：审批后写入项目正典并记录 Story Commit",
+            "summary": (
+                "故事正典保持不变；审批后仅保存一条待作者单独采纳的资料提案。"
+                if staged_only
+                else f"{resource_name} {action or 'change'}：审批后写入项目正典并记录 Story Commit"
+            ),
             "target": target,
             "risk": "medium",
             "before": bounded_value(before, 8_000),
             "after": bounded_value(after, 8_000),
             "changed_fields": changed_fields,
             "before_hash": _tool_args_hash(before),
-            "after_hash": _tool_args_hash(after),
             "request": bounded_value(data, 4_000),
             "reversible": True,
             "project_id": ctx.project_id,
+            "staged_only": staged_only,
         }
+        # These typed material operations stage a review record; they do not
+        # claim to have written the proposed `after` value into canon. The
+        # gateway therefore verifies argument/idempotency facts, not a hash of
+        # a canonical write that has not happened.
+        if not staged_only:
+            preview["after_hash"] = _tool_args_hash(after)
+        return preview
 
     if isinstance(args, StageSemanticRefactorArgs):
         chapter = ctx.store.get_chapter(args.chapter_id)
@@ -1715,6 +1737,44 @@ async def _ask_user_question(_ctx: AgentToolContext, args: AskUserQuestionArgs) 
     raise ToolDeferred(metadata={"question": args.question, "options": list(args.options)})
 
 
+async def _request_tool_capabilities(
+    ctx: AgentToolContext, args: RequestToolCapabilitiesArgs
+) -> dict[str, Any]:
+    """Queue bounded declarations for the post-batch router; never executes a capability."""
+    state = ctx.context_snapshot.get("_tool_routing_runtime_state")
+    capability_tools = ctx.context_snapshot.get("_tool_routing_capability_tools")
+    candidate_names = set(ctx.context_snapshot.get("_tool_routing_candidate_names") or ())
+    eligible_groups = set(ctx.context_snapshot.get("_tool_routing_eligible_groups") or ())
+    if not isinstance(state, dict) or not isinstance(capability_tools, Mapping):
+        return {"groups": [{"capability": group, "status": "unavailable"} for group in args.groups]}
+    calls = int(state.get("discovery_calls") or 0)
+    expansions = int(state.get("expansion_count") or 0)
+    if calls >= 3:
+        return {"groups": [{"capability": group, "status": "limit_reached"} for group in args.groups]}
+    state["discovery_calls"] = calls + 1
+    available_names = set(ctx.available_tool_names or ())
+    results: list[dict[str, str]] = []
+    requested: list[str] = []
+    for group in args.groups:
+        names = [str(name) for name in capability_tools.get(group, ()) if str(name)]
+        if not names or not set(names) <= candidate_names:
+            status = "unavailable"
+        elif all(name in available_names for name in names):
+            status = "already_available"
+        elif group not in eligible_groups:
+            status = "unavailable"
+        elif expansions >= 2:
+            status = "limit_reached"
+        else:
+            status = "requested"
+            requested.append(group)
+        results.append({"capability": group, "status": status})
+    pending = state.setdefault("pending_capability_requests", {})
+    if isinstance(pending, dict) and ctx.tool_call_id and requested:
+        pending[str(ctx.tool_call_id)] = requested
+    return {"groups": results, "note": "requested means declarations queued for the next safe batch boundary"}
+
+
 
 
 
@@ -1812,6 +1872,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_read_blueprint', _read_blueprint),
         ('_read_chapter', _read_chapter),
         ('_read_file', _read_file),
+        ('_request_tool_capabilities', _request_tool_capabilities),
         ('_replace_story_card', _replace_story_card),
         ('_run_bash', _run_bash),
         ('_run_story_narrative', _run_story_narrative),

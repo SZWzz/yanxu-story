@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 ENGINE_ID = "storyide-agent-core"
-CHECKPOINT_SCHEMA_VERSION = 1
+CHECKPOINT_SCHEMA_VERSION = 2
 
 # 五个宿主终态。名字固定，SSE 与 UI 都按它投影。
 HOST_TERMINAL_STATUSES = ("completed", "suspended", "failed", "canceled", "outcome_unknown")
@@ -126,6 +126,9 @@ class RunCheckpoint:
     config_fingerprint: str = ""
     tools_fingerprint: str = ""
     instructions_fingerprint: str = ""
+    # New core runs bind resume to the exact model-visible subset. Missing means a
+    # legacy/full-set checkpoint and keeps the pre-routing compatibility path.
+    exposure_manifest: Mapping[str, Any] | None = None
     secret: SecretReference | None = None
 
     def __post_init__(self) -> None:
@@ -137,6 +140,8 @@ class RunCheckpoint:
             raise TypeError("checkpoint 必须带宿主终态，不能裸存消息")
         if self.secret is not None and not isinstance(self.secret, SecretReference):
             raise TypeError("凭据只能以 SecretReference 形式进 checkpoint")
+        if self.exposure_manifest is not None and not isinstance(self.exposure_manifest, Mapping):
+            raise TypeError("exposure_manifest must be a neutral mapping")
 
     @property
     def resumable(self) -> bool:

@@ -82,6 +82,17 @@ beforeEach(() => {
 });
 
 describe('BlueprintProposalReview', () => {
+  it('状态摘要只计待处理提案，分页未读完保留 hasMore', async () => {
+    vi.mocked(fetchBlueprintDrafts).mockResolvedValue({ kind: 'ok', value: {
+      project_id: 'alpha', scope_key: 'book', items: [proposal(), proposal({ id: 'manual', origin: 'manual', status: 'editing' })],
+      next_cursor: 'next', has_more: true,
+    } });
+    const onSummary = vi.fn();
+    render(<BlueprintProposalReview projectId="alpha" scopeKey="book" current={current} onCopyToEdit={vi.fn()} onRefresh={vi.fn()} onSummary={onSummary} />);
+    expect(onSummary).toHaveBeenCalledWith({ status: 'loading' });
+    await waitFor(() => expect(onSummary).toHaveBeenLastCalledWith({ status: 'ready', count: 1, hasMore: true }));
+  });
+
   it('lists editing proposals only, with their source and base freshness', async () => {
     vi.mocked(fetchBlueprintDrafts).mockResolvedValue({
       kind: 'ok',

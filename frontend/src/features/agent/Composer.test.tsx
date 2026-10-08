@@ -92,10 +92,8 @@ beforeEach(() => {
   useTreeStore.setState({ projectId: null, runImport: defaultRunImport });
 });
 
-const modeMenu = () => screen.getByRole('combobox', { name: '授权模式' }) as HTMLSelectElement;
+const modeTrigger = () => screen.getByRole('button', { name: /^授权模式：/ });
 const composerInput = () => screen.getByLabelText('创作要求') as HTMLTextAreaElement;
-const optionTexts = (select: HTMLElement) =>
-  Array.from(select.querySelectorAll('option')).map((node) => node.textContent?.trim() ?? '');
 
 describe('composer task type', () => {
   it('keeps the chapter task summary collapsed until the author opens it', () => {
@@ -778,7 +776,7 @@ describe('本次参考资料预览', () => {
 });
 
 describe('composer 授权表达（F03 / U02）', () => {
-  it('当前授权值一直看得见，改它要走服务端', async () => {
+  it('图标入口说明当前授权，改档要走服务端', async () => {
     const { setAuthorizationMode } = await import('../../services/agent');
     useAgentStore.setState({
       sessions: [
@@ -797,17 +795,19 @@ describe('composer 授权表达（F03 / U02）', () => {
       ],
     });
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    expect(modeMenu().value).toBe('ask');
-    expect(optionTexts(modeMenu())).toEqual(['逐项确认', '自动执行', '完全授权']);
+    expect(modeTrigger().getAttribute('aria-label')).toBe('授权模式：请求批准');
     // 默认档不常驻解释行。
-    expect(screen.queryByText(/每一次写文件都要你批准/)).toBeNull();
+    expect(screen.queryByText(/每次写入或修改项目内容前/)).toBeNull();
 
-    fireEvent.change(modeMenu(), { target: { value: 'full' } });
+    fireEvent.click(modeTrigger());
+    expect(screen.getByRole('dialog', { name: '授权模式' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /完全访问权限/ }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: /完全访问权限/ }));
     expect(vi.mocked(setAuthorizationMode)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(setAuthorizationMode).mock.calls[0]).toEqual(['alpha', 's1', 'full']);
   });
 
-  it('打开菜单本身不改变授权：不许因为默认项而提权', async () => {
+  it('打开授权面板或查看选项不会改变授权', async () => {
     const { setAuthorizationMode } = await import('../../services/agent');
     vi.mocked(setAuthorizationMode).mockClear();
     useAgentStore.setState({
@@ -827,8 +827,8 @@ describe('composer 授权表达（F03 / U02）', () => {
       ],
     });
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.click(modeMenu());
-    fireEvent.keyDown(modeMenu(), { key: 'ArrowDown' });
+    fireEvent.click(modeTrigger());
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '授权模式' }), { key: 'ArrowDown' });
     expect(setAuthorizationMode).not.toHaveBeenCalled();
     expect(useAgentStore.getState().sessions[0].authorization_mode).toBe('ask');
   });

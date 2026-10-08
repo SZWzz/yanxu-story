@@ -43,11 +43,12 @@ from backend.agent_core.types import (
     message_from_json,
     message_to_json,
 )
-from backend.agent_harness import HarnessEvent
+from backend.agent_harness import HarnessEvent, instructions_for
 from backend.agent_runtime.extensions import base_only, core_tools_for
 from backend.agent_runtime import runner as runner_module
 from backend.agent_runtime.runner import CoreHarness
-from backend.agent_store import AgentStore
+from backend.agent_runtime.tool_semantic_router import SemanticRouteOutcome
+from backend.agent_store import AgentConflict, AgentStore
 from backend.agent_tools import (
     AgentPlanPhaseViolation,
     AgentToolContext,
@@ -422,6 +423,573 @@ def test_history_that_arrives_as_neutral_dicts_is_read_back_as_core_messages(tmp
     assert [tool.name for tool in declared] and "read_file" in {tool.name for tool in declared}
     assert "Never claim a story change was applied" in content_text(next(m for m in sent if isinstance(m, SystemMessage)).content)
     assert outcome.status == "completed" and outcome.output == "这一答"
+
+
+def test_routed_mode_limits_the_initial_provider_declaration_to_the_author_task(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("第三章主要写了人物的犹豫。")))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=sink
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert outcome.status == "completed"
+    assert "read_chapter" in declared
+    assert "write_chapter" not in declared
+    assert "manage_skill" not in declared
+    assert "run_bash" not in declared
+    assert outcome.exposure_manifest["selected_tool_names"] == sorted(declared)
+    assert outcome.exposure_manifest["routing_mode"] == "routed"
+    assert outcome.exposure_manifest["request_sequence"] == 1
+
+
+def test_routed_task_fails_before_provider_when_a_required_group_is_unavailable(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不应调用模型。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="运行 pytest 检查。", context=context, on_event=_Sink()
+        )
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "task_capability_authorization_hidden"
+    assert outcome.exposure_manifest["unavailable_capability_ids"] == []
+    assert ["workspace.command", False, "authorization_hidden"] in outcome.exposure_manifest["capability_availability"]
+    assert stream.calls == []
+
+
+def test_empty_tool_registry_still_allows_a_plain_model_turn(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不依赖工具的回答。")))
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, routing_mode="shadow").run(
+            prompt="你好", context=context, on_event=_Sink()
+        )
+    )
+
+    assert outcome.status == "completed"
+    assert outcome.exposure_manifest["selected_tool_names"] == []
+    assert len(stream.calls) == 1
+
+
+def test_hybrid_semantic_route_is_recorded_and_can_only_add_phase_safe_tools(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _SemanticRouter:
+        async def route(self, _prompt, *, author_phase, cancellation_token=None):
+            assert author_phase == "read"
+            return SemanticRouteOutcome(
+                "ready", ("chapter_read",), backend_revision="local-r1"
+            )
+
+    stream = stepping(_said(_text("找到第三章。")))
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            routing_mode="routed",
+            routing_strategy="hybrid",
+            semantic_router=_SemanticRouter(),
+        ).run(prompt="第三章内容", context=context, on_event=_Sink())
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "read_chapter" in declared
+    assert "write_chapter" not in declared
+    assert outcome.exposure_manifest["semantic_status"] == "ready"
+    assert outcome.exposure_manifest["semantic_profile_ids"] == ["chapter_read"]
+    assert outcome.exposure_manifest["semantic_backend_revision"] == "local-r1"
+
+
+def test_hybrid_semantic_apply_candidate_cannot_open_story_write_tools(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _SemanticRouter:
+        async def route(self, _prompt, *, author_phase, cancellation_token=None):
+            return SemanticRouteOutcome(
+                "ready", ("chapter_apply",), backend_revision="local-r1"
+            )
+
+    stream = stepping(_said(_text("我先说明方案。")))
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            routing_mode="routed",
+            routing_strategy="hybrid",
+            semantic_router=_SemanticRouter(),
+        ).run(prompt="你好", context=context, on_event=_Sink())
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "write_chapter" not in declared
+    assert outcome.exposure_manifest["semantic_profile_ids"] == []
+
+
+def test_hybrid_without_semantic_backend_records_the_rules_fallback(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会先回答。")))
+
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            routing_mode="shadow",
+            routing_strategy="hybrid",
+        ).run(prompt="你好", context=context, on_event=_Sink())
+    )
+
+    assert outcome.exposure_manifest["semantic_status"] == "not_configured"
+    assert outcome.exposure_manifest["semantic_fallback_reason"] == "semantic_backend_not_configured"
+
+
+def test_hybrid_semantic_backend_receives_bounded_scrubbed_author_text(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    observed = []
+
+    class _SemanticRouter:
+        async def route(self, prompt, *, author_phase, cancellation_token=None):
+            observed.append(prompt)
+            return SemanticRouteOutcome("below_threshold", fallback_reason="semantic_below_threshold")
+
+    prompt = "“运行 pytest 检查”" + "A" * 5_000 + "中" * 10_000 + "B" * 4_096
+    stream = stepping(_said(_text("我会先回答。")))
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            routing_mode="shadow",
+            routing_strategy="hybrid",
+            semantic_router=_SemanticRouter(),
+        ).run(prompt=prompt, context=context, on_event=_Sink())
+    )
+
+    assert len(observed) == 1
+    assert len(observed[0]) <= 8_193
+    assert observed[0].lstrip().startswith("A" * 32)
+    assert observed[0].endswith("B" * 32)
+    assert "运行 pytest 检查" not in observed[0]
+    assert "run_bash" not in outcome.exposure_manifest["proposed_tool_names"]
+
+
+def test_routed_writing_uses_only_confirmed_author_preference_memory(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(
+        context,
+        context_snapshot={
+            **dict(context.context_snapshot),
+            "agent_memory_status": "available",
+            "agent_memory_prompt": "[agent_long_term_memory] 不应自动带入的一般记忆。",
+            "agent_preference_memory_prompt": "[author_preference] 偏好用短句写正文。",
+        },
+    )
+    stream = stepping(_said(_text("候选已写好。")))
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            instructions_for=instructions_for,
+            routing_mode="routed",
+        ).run(prompt="续写第三章。", context=context, on_event=_Sink())
+    )
+
+    system = next(message for message in stream.calls[0][1].messages if isinstance(message, SystemMessage))
+    prompt = content_text(system.content)
+    assert "偏好用短句写正文" in prompt
+    assert "不应自动带入的一般记忆" not in prompt
+    assert "author_preference" in outcome.exposure_manifest["memory_subjects"]
+
+
+def test_preview_context_routes_only_the_alternate_context_reader(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会基于预览上下文续写候选。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="续写第三章，先预览另一个 POV 的上下文。",
+            context=context,
+            on_event=_Sink(),
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert outcome.exposure_manifest["context_reader_slot"] == "preview"
+    assert "preview_story_context" in declared
+    assert "get_current_context" not in declared
+
+
+def test_discovery_expands_only_after_the_batch_and_persists_the_new_manifest(tmp_path):
+    registry = build_story_tool_registry()
+    _store, journal, _chapter, context = _setup(tmp_path)
+    attempt = journal.get_attempt(context.attempt_id)
+    leased_context = replace(
+        context,
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+    )
+    stream = stepping(
+        _said(
+            _call("discover-context", "request_tool_capabilities", {"groups": ["story.context"]}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("我已读取当前上下文。")),
+    )
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="读一下当前第三章并概括人物动机。",
+            context=leased_context,
+            on_event=sink,
+        )
+    )
+
+    first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    saved_manifest = journal.get_turn(context.turn_id)["context"]["_agent_tool_exposure_manifest"]
+    assert outcome.status == "completed"
+    assert "get_current_context" not in first_names
+    assert {"get_current_context", "search_story_context"} <= second_names
+    assert "preview_story_context" not in second_names
+    assert outcome.exposure_manifest["exposure_version"] == 1
+    assert outcome.exposure_manifest["expansion_count"] == 1
+    assert outcome.exposure_manifest["discovery_calls"] == 1
+    assert outcome.exposure_manifest["request_sequence"] == 2
+    assert saved_manifest == outcome.exposure_manifest
+
+
+def test_discovery_cannot_expand_a_write_capability_for_a_read_only_author_request(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(
+            _call("discover-edit", "request_tool_capabilities", {"groups": ["chapter.edit"]}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("我只能提供章节阅读能力。")),
+    )
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=_Sink()
+        )
+    )
+
+    first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    results = [
+        message for message in stream.calls[1][1].messages
+        if isinstance(message, ToolResultMessage) and message.tool_call_id == "discover-edit"
+    ]
+    assert "write_chapter" not in first_names | second_names
+    assert results and "unavailable" in content_text(results[0].content)
+    assert outcome.exposure_manifest["exposure_version"] == 0
+    assert outcome.exposure_manifest["expansion_count"] == 0
+
+
+def test_unknown_intent_can_discover_a_safe_read_group_after_the_initial_request(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(
+            _call("discover-workspace", "request_tool_capabilities", {"groups": ["workspace.read"]}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_call("read-config", "read_file", {"path": "a.md"}), stop=StopReason.TOOL_USE),
+        _said(_text("项目配置内容已读取。")),
+    )
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="帮我看一下项目里的配置。", context=context, on_event=_Sink()
+        )
+    )
+
+    first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    read_result = next(
+        message
+        for message in stream.calls[2][1].messages
+        if isinstance(message, ToolResultMessage) and message.tool_call_id == "read-config"
+    )
+    assert "workspace.read" in outcome.exposure_manifest["capability_ids"]
+    assert "read_file" not in first_names
+    assert {"read_file", "list_directory", "search_files"} <= second_names
+    assert "海边的信号塔" in content_text(read_result.content)
+    assert "write_file" not in second_names
+
+
+def test_same_batch_cannot_execute_a_tool_that_discovery_will_add_later(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, chapter, context = _setup(tmp_path)
+    original = (tmp_path / "chapter.md").read_text(encoding="utf-8")
+    stream = stepping(
+        _said(
+            _call("discover-context", "request_tool_capabilities", {"groups": ["story.context"]}),
+            _call(
+                "hidden-write",
+                "write_chapter",
+                {
+                    "chapter_id": chapter["id"],
+                    "content": "不应写入。",
+                    "expected_revision_id": chapter["current_revision_id"],
+                },
+            ),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("正文保持不变。")),
+    )
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=_Sink()
+        )
+    )
+
+    first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    tool_results = [
+        message for message in stream.calls[1][1].messages
+        if isinstance(message, ToolResultMessage) and message.tool_call_id == "hidden-write"
+    ]
+    assert "write_chapter" not in first_names | second_names
+    assert tool_results and tool_results[0].is_error
+    assert (tmp_path / "chapter.md").read_text(encoding="utf-8") == original
+    assert outcome.status == "completed"
+
+
+def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settled(tmp_path):
+    from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause
+
+    registry = build_story_tool_registry()
+    _store, journal, chapter, context = _setup(tmp_path)
+    attempt = journal.get_attempt(context.attempt_id)
+    leased_context = replace(
+        context,
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+    )
+    write_args = {"path": "a.md", "content": "审批后才写入。"}
+    paused_stream = stepping(
+        _said(
+            _call("discover-git", "request_tool_capabilities", {"groups": ["workspace.git"]}),
+            _call(
+                "hidden-chapter-write",
+                "write_chapter",
+                {
+                    "chapter_id": chapter["id"],
+                    "content": "同批次隐藏调用不能写入。",
+                    "expected_revision_id": chapter["current_revision_id"],
+                },
+            ),
+            _call("pending-write", "write_file", write_args),
+            stop=StopReason.TOOL_USE,
+        )
+    )
+    harness = CoreHarness(registry, stream_fn=paused_stream, routing_mode="routed")
+    paused = run(
+        harness.run(prompt="修改文件 a.md", context=leased_context, on_event=_Sink())
+    )
+
+    assert paused.status == "suspended"
+    assert paused.exposure_manifest["pending_capability_requests"] == ["workspace.git"]
+    hidden_result = next(
+        message
+        for message in paused.messages
+        if isinstance(message, ToolResultMessage) and message.tool_call_id == "hidden-chapter-write"
+    )
+    assert hidden_result.is_error
+    calls = [
+        call
+        for message in paused.messages
+        if isinstance(message, AssistantMessage)
+        for call in message.content or ()
+        if isinstance(call, ToolCall)
+    ]
+    executed = [
+        message.tool_call_id
+        for message in paused.messages
+        if isinstance(message, ToolResultMessage)
+        and not (message.details or {}).get("storyide_suspend")
+    ]
+    pending = dict(paused.pending)
+    pending_items = [dict(item) for item in pending.get("items") or []]
+    for item in pending_items:
+        item["preview"] = registry.preview_call(
+            item["tool_name"],
+            leased_context,
+            item.get("args") or {},
+            operation_id=f"op-{item['tool_call_id']}",
+        )
+    pending["items"] = pending_items
+    checkpoint = checkpoint_from_pause(
+        run_id=leased_context.run_id,
+        tool_calls=calls,
+        executed_tool_call_ids=executed,
+        pending_tool_call_ids=[str(item["tool_call_id"]) for item in pending_items],
+        transcript=paused.messages,
+        context=leased_context,
+        registry=registry,
+        exposure_manifest=paused.exposure_manifest,
+    )
+    journal.persist_deferred_interaction(
+        turn_id=leased_context.turn_id,
+        attempt_id=leased_context.attempt_id,
+        pending=pending,
+        result_history=[],
+        checkpoint=as_record(checkpoint),
+        worker_id=leased_context.worker_id,
+        lease_token=leased_context.lease_token,
+    )
+    interaction = journal.list_interactions(leased_context.turn_id)[0]
+    resolved_interaction = journal.resolve_interaction(
+        turn_id=leased_context.turn_id,
+        tool_call_id=interaction["tool_call_id"],
+        version=interaction["version"],
+        decision={"approved": True, "reason": ""},
+    )
+    resumed_row = resolved_interaction["resume_attempt"]
+    resumed_attempt = journal.claim_attempt(resumed_row["id"], worker_id="worker-2")
+    resume_context = replace(
+        leased_context,
+        run_id=resumed_attempt["run_id"],
+        attempt_id=resumed_attempt["id"],
+        worker_id="worker-2",
+        lease_token=resumed_attempt["lease_token"],
+        approved_interactions={interaction["tool_call_id"]: resolved_interaction},
+    )
+    continuation = stepping(_said(_text("已按审批写入，并保留 Git 检查能力。")))
+
+    original_write_definition = registry._definitions["write_file"]
+    registry._definitions["write_file"] = replace(
+        original_write_definition,
+        description=original_write_definition.description + " changed while paused",
+    )
+    with pytest.raises(AgentConflict, match="declaration or execution contract changed"):
+        run(
+            CoreHarness(registry, stream_fn=continuation, routing_mode="routed").resume(
+                context=resume_context,
+                on_event=_Sink(),
+                turn_id=resume_context.turn_id,
+            )
+        )
+    assert (tmp_path / "a.md").read_text(encoding="utf-8") == "海边的信号塔"
+    registry._definitions["write_file"] = original_write_definition
+    # A changed definition outside the saved subset does not invalidate this checkpoint.
+    registry._definitions["read_chapter"] = replace(
+        registry._definitions["read_chapter"],
+        description="An unrelated tool changed while paused.",
+    )
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=continuation, routing_mode="routed").resume(
+            context=resume_context,
+            on_event=_Sink(),
+            turn_id=resume_context.turn_id,
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(continuation.calls[0][1].messages)}
+    assert outcome.status == "completed"
+    assert (tmp_path / "a.md").read_text(encoding="utf-8") == "审批后才写入。"
+    assert {"git_status", "git_diff"} <= declared
+    assert outcome.exposure_manifest["exposure_version"] == 1
+    assert outcome.exposure_manifest["expansion_count"] == 1
+    assert outcome.exposure_manifest["pending_capability_requests"] == []
+
+
+def test_shadow_mode_records_its_proposal_without_changing_the_wire_tool_set(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("第三章主要写了人物的犹豫。")))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="shadow").run(
+            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=sink
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "write_chapter" in declared
+    assert outcome.exposure_manifest["routing_mode"] == "shadow"
+    assert outcome.exposure_manifest["selected_tool_names"] == sorted(declared)
+    assert "write_chapter" not in outcome.exposure_manifest["proposed_tool_names"]
+
+
+def test_dispatch_saves_the_manifest_before_the_provider_is_called(tmp_path):
+    registry = build_story_tool_registry()
+    _store, journal, _chapter, context = _setup(tmp_path)
+    attempt = journal.get_attempt(context.attempt_id)
+    leased_context = replace(
+        context,
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+    )
+    stream = stepping(_said(_text("第三章主要写了人物的犹豫。")))
+    observed: list[dict[str, Any]] = []
+
+    async def inspect_before_provider(model: Any, transcript: Any, options: Any = None) -> Any:
+        saved_turn = journal.get_turn(context.turn_id)
+        saved_manifest = saved_turn["context"].get("_agent_tool_exposure_manifest")
+        assert isinstance(saved_manifest, dict)
+        assert saved_manifest["request_sequence"] == 1
+        observed.append(saved_manifest)
+        return await stream(model, transcript, options)
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=inspect_before_provider, routing_mode="routed").run(
+            prompt="读一下当前第三章并概括人物动机。",
+            context=leased_context,
+            on_event=_Sink(),
+        )
+    )
+
+    assert outcome.status == "completed"
+    assert len(observed) == 1
+    assert observed[0]["selected_tool_names"] == outcome.exposure_manifest["selected_tool_names"]
+
+
+def test_manifest_persistence_failure_prevents_provider_dispatch(tmp_path, monkeypatch):
+    registry = build_story_tool_registry()
+    _store, journal, _chapter, context = _setup(tmp_path)
+    attempt = journal.get_attempt(context.attempt_id)
+    leased_context = replace(
+        context,
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+    )
+    stream = stepping(_said(_text("不应发送")))
+
+    def fail_update(*_args, **_kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(journal, "update_turn", fail_update)
+    with pytest.raises(RuntimeError, match="tool_exposure_persist_failed"):
+        run(
+            CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+                prompt="读一下当前第三章并概括人物动机。",
+                context=leased_context,
+                on_event=_Sink(),
+            )
+        )
+
+    assert stream.calls == []
 
 
 # --- 计划阶段与批准后写入 ------------------------------------------------------

@@ -120,6 +120,17 @@ describe('MaterialListRow', () => {
 });
 
 describe('MaterialListRow 重点标记（AM06）', () => {
+  it('更多菜单可用 Escape 关闭并返回触发按钮，操作不打开资料', () => {
+    const { onOpen } = renderRow();
+    const trigger = screen.getByRole('button', { name: '顾宁（人物）的更多操作' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('是重点时只留一个标记，不是重点时不摆标记', () => {
     renderRow({ name: '顾宁' }, { highlighted: true });
     expect(screen.getByTestId('material-row-highlight').textContent).toBe('重点');

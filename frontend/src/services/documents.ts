@@ -244,9 +244,15 @@ export async function trashPath(
   const result = await send('POST', `/api/documents/trash?${query(projectId)}`, {
     body: { path, operation_id: operationId, confirm_children: options.confirmChildren === true },
   });
-  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (isFailure(result)) return { kind: 'unknown', detail: result.detail };
+  if (isUnauthorized(result)) return result;
+  if (result.response.status === 408 || result.response.status >= 500) return { kind: 'unknown', detail: `HTTP ${result.response.status}` };
   if (result.response.ok) {
     const body = result.body as { trash_id?: string; trashed_documents?: number; affected_chapters?: string[] };
+    if (!body || typeof body.trash_id !== 'string' || !body.trash_id || !Number.isInteger(body.trashed_documents) || Number(body.trashed_documents) < 0
+      || (body.affected_chapters !== undefined && (!Array.isArray(body.affected_chapters) || body.affected_chapters.some((id) => typeof id !== 'string')))) {
+      return { kind: 'unknown', detail: 'malformed trash receipt' };
+    }
     return {
       kind: 'applied',
       trashId: String(body?.trash_id ?? operationId),
