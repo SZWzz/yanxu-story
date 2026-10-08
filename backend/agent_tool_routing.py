@@ -210,7 +210,7 @@ _OUTPUT_CAP_KEYS = frozenset({"max_tokens", "max_completion_tokens", "max_output
 # primary capability instead of silently becoming part of every model request.
 ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
     ToolCapability("story.context", "当前故事上下文", "读取当前章节与可追溯的项目上下文。",
-                   ("get_current_context", "search_story_context"),
+                   ("get_current_context", "search_story_context", "open_story_knowledge"),
                    context_priority=10),
     ToolCapability("story.context.preview", "预览故事上下文", "预览指定 POV 或替代上下文，不与当前上下文并行读取。",
                    ("preview_story_context",), context_priority=11),
@@ -295,8 +295,9 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    effect_tags=("external_process", "workspace_mutation"),
                    requires=("workspace.runtime", "workspace.git"),
                    mutation_domains=("workspace.files", "workspace.process")),
-    ToolCapability("memory.read", "项目记忆读取", "检索当前项目隔离的工作记忆与作者确认记忆。",
-                   ("search_agent_memory", "get_agent_memory"), context_priority=62),
+    ToolCapability("memory.read", "项目记忆读取", "检索当前项目隔离的工作记忆、作者确认记忆与历史会话。",
+                   ("search_agent_memory", "get_agent_memory", "search_agent_history", "open_agent_history"),
+                   context_priority=62),
     ToolCapability("memory.write", "项目记忆提案", "提出当前项目的 Agent 记忆变更候选。",
                    ("propose_agent_memory",), phases=("propose",),
                    context_priority=66, effect_tags=("project_memory_write", "candidate_write"), requires=("memory.read",),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -1307,7 +1308,8 @@ async def cancel_agent_context_compression(
 async def preview_agent_context(session_id: str, data: dict, project_id: str | None = None):
     """Build the Agent's context preview with the same server budget used by its turn."""
     try:
-        return get_story_agent_service().preview_context(
+        return await asyncio.to_thread(
+            get_story_agent_service().preview_context,
             _agent_project_id(project_id),
             session_id,
             context=data.get("context") if isinstance(data.get("context"), dict) else {},

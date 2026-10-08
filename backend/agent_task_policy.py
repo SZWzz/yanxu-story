@@ -154,9 +154,10 @@ def resolve_task_policy(
         if not requested_mode:
             raise AgentTaskPolicyError("context_invalid", "unsupported legacy context scope")
     elif legacy:
-        # A queued pre-v2 turn with no scope remains a strict, chapter-bound POV
-        # request. It is not silently reinterpreted as the broader author mode.
-        requested_mode = "character"
+        # Historical chapter turns with no stored scope remain strict POV
+        # requests. A project-level turn has no POV target and keeps the old
+        # author-facing default instead of becoming impossible to resume.
+        requested_mode = "character" if chapter_id else "author"
     elif str(workflow or "").strip() in _WRITING_WORKFLOWS and chapter_id:
         requested_mode = "inherit"
     else:
@@ -211,7 +212,6 @@ def resolve_task_policy(
         or has_selection
         or context.get("source_ids")
         or context.get("excluded_source_ids")
-        or work_scope in {"chapter", "selection"}
     )
     descriptor = {
         "context_version": context_version,

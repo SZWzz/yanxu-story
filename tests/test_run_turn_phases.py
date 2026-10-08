@@ -146,20 +146,18 @@ def test_run_turn_phases_keep_the_same_event_sequence_and_terminal(tmp_path) -> 
     assert observed["success"] == GOLDEN["success"]
     assert observed["refused"] == GOLDEN["refused"]
 
-    # Cancellation can be accepted on either side of the core's execution_plan
-    # event: the service exposes the running turn before the harness emits its
-    # plan, so the test's status poll races that callback. Keep the event set and
-    # terminal ordering stable without pinning this scheduler-dependent pair.
+    # Cancellation can race the core's execution_plan and request_budget events:
+    # the service exposes the running turn before the harness emits them. Keep
+    # the event set and terminal ordering stable without pinning that race.
     canceled = observed["canceled"]
     assert {key: value for key, value in canceled.items() if key != "events"} == {
         key: value for key, value in GOLDEN["canceled"].items() if key != "events"
     }
     events = canceled["events"]
     assert events[:3] == ["run_queued", "run_started", "model_started"]
-    assert events[3:] in (
-        ["run_cancel_requested", "execution_plan", "run_canceled"],
-        ["execution_plan", "run_cancel_requested", "run_canceled"],
-    )
+    assert events[-1] == "run_canceled"
+    assert len(events[3:-1]) == 3
+    assert set(events[3:-1]) == {"run_cancel_requested", "execution_plan", "request_budget"}
 
 
 def test_the_lifted_phase_methods_are_used_by_a_turn(tmp_path, monkeypatch) -> None:

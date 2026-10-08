@@ -355,12 +355,18 @@ def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_an
 
     async def exercise():
         session = service.create_session("alpha", chapter_id=chapter["id"])
+        context = {"scope": "author", "chapter_id": chapter["id"], "query": "继续本章"}
+        preview = service.preview_context("alpha", session["id"], context=context)
+        context.update({
+            "context_preparation_id": preview["preparation_id"],
+            "context_fingerprint": preview["fingerprint"],
+        })
         submission = await service.submit_message(
             "alpha",
             session["id"],
             request_id="direction-1",
             content="继续本章",
-            context={"scope": "author"},
+            context=context,
             provider="fake",
         )
         for _ in range(400):
@@ -1594,7 +1600,7 @@ def test_service_marks_orphaned_runs_unknown_and_can_retry(tmp_path):
         turn["current_attempt_id"], worker_id="crashed-worker"
     )
     assert attempt is not None
-    with stores["alpha"]._connect() as connection:
+    with first_service._store("alpha")._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
             (attempt["id"],),

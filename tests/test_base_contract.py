@@ -23,6 +23,22 @@ def test_project_context_is_the_current_backend_boundary(tmp_path):
     assert alpha.story_store.project_id == "alpha"
 
 
+def test_project_context_owns_the_three_database_paths(tmp_path):
+    context = ProjectContext(tmp_path, "alpha")
+    other_project = ProjectContext(tmp_path, "beta")
+    state_dir = tmp_path.resolve() / ".storyide"
+
+    assert context.story_db_path == state_dir / "story.sqlite3"
+    assert context.agent_db_path == state_dir / "agent.sqlite3"
+    assert context.knowledge_db_path == state_dir / "knowledge.sqlite3"
+    assert len({context.story_db_path, context.agent_db_path, context.knowledge_db_path}) == 3
+    assert (
+        other_project.story_db_path,
+        other_project.agent_db_path,
+        other_project.knowledge_db_path,
+    ) == (context.story_db_path, context.agent_db_path, context.knowledge_db_path)
+
+
 def test_story_state_exposes_schema_migration_and_safe_backup(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     store.create_entity(kind="character", name="顾宁")

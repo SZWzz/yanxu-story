@@ -24,11 +24,13 @@ from .agent_authorization import normalize_authorization_mode
 from .agent_contracts import public_attempt, public_event, public_operation, public_session, public_turn
 from .execution_admission import (
     AdmissionError,
+    execution_admission_lock,
     ensure_payload_within_limit,
     ensure_queue_capacity,
     has_execution_slot,
 )
 from .agent_limits import bounded_value, serialized_size
+from .agent_database import ensure_agent_database
 from .story_state import StoryStateError, StoryStateStore
 from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSION
 from .agent_store_schema import (  # noqa: F401
@@ -51,6 +53,7 @@ from .agent_store_schema import (  # noqa: F401
     create_task_decision_indexes,
     create_task_session_indexes,
     create_task_summary_indexes,
+    ensure_agent_identity_table,
     initialize_agent_schema,
     initialize_task_schema,
     preflight_task_schema,
@@ -347,12 +350,12 @@ class AgentStore:
         self.story_store = story_store
         self.project_id = story_store.project_id
         self._lock = threading.RLock()
+        ensure_agent_database(story_store)
         self._initialize()
+        self.story_store._remember_agent_store(self)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = self.story_store._connect()
-        connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        return self.story_store._open_agent_connection()
 
     @staticmethod
     @staticmethod
@@ -369,6 +372,7 @@ class AgentStore:
     def _initialize(self) -> None:
         """Delegate to the schema module; the lock and connection stay here."""
         with self._lock, self._connect() as connection:
+            ensure_agent_identity_table(connection)
             initialize_agent_schema(connection, self.project_id)
 
     @staticmethod
@@ -2592,6 +2596,17 @@ class AgentStore:
                             (self.project_id, *source_params),
                         )
 
+                try:
+                    connection.execute(
+                        "DELETE FROM agent_v2_history_search_fts WHERE project_id = ? AND session_id = ?",
+                        (self.project_id, session_id),
+                    )
+                except sqlite3.OperationalError:
+                    # The optional FTS5 module may be unavailable on a host that
+                    # opened a vault created by an FTS5-enabled host. The durable
+                    # messages/terms still cascade with the session row below.
+                    pass
+
                 cursor = connection.execute(
                     "DELETE FROM agent_v2_sessions"
                     " WHERE id = ? AND project_id = ? AND archived = 1 AND updated_at = ?",
@@ -2611,6 +2626,186 @@ class AgentStore:
                 (session_id, self.project_id),
             ).fetchone()
         return self._session_row(row)
+
+    def save_context_preparation(
+        self,
+        session_id: str,
+        *,
+        preparation_id: str,
+        fingerprint: str,
+        input_fingerprint: str,
+        source_generation: str | None,
+        memory_revision: int,
+        bundle: Mapping[str, Any],
+        dependencies: Mapping[str, Any],
+    ) -> None:
+        bundle_json = json.dumps(dict(bundle), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        dependencies_json = json.dumps(
+            dict(dependencies), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        if len(bundle_json.encode("utf-8")) + len(dependencies_json.encode("utf-8")) > 256 * 1024:
+            raise AgentPayloadTooLarge("prepared context exceeds 256 KiB")
+        now = _now()
+        expires_at = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds")
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """DELETE FROM agent_v2_context_preparations
+                WHERE project_id = ? AND session_id = ? AND expires_at <= ?""",
+                (self.project_id, session_id, now),
+            )
+            connection.execute(
+                """INSERT INTO agent_v2_context_preparations(
+                    project_id, session_id, preparation_id, fingerprint, input_fingerprint,
+                    source_generation, memory_revision, bundle_json, dependencies_json,
+                    expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, session_id, preparation_id) DO UPDATE SET
+                    fingerprint = excluded.fingerprint,
+                    input_fingerprint = excluded.input_fingerprint,
+                    source_generation = excluded.source_generation,
+                    memory_revision = excluded.memory_revision,
+                    bundle_json = excluded.bundle_json,
+                    dependencies_json = excluded.dependencies_json,
+                    expires_at = excluded.expires_at,
+                    created_at = excluded.created_at""",
+                (
+                    self.project_id,
+                    session_id,
+                    preparation_id,
+                    fingerprint,
+                    input_fingerprint,
+                    source_generation,
+                    max(0, int(memory_revision)),
+                    bundle_json,
+                    dependencies_json,
+                    expires_at,
+                    now,
+                ),
+            )
+            connection.execute(
+                """DELETE FROM agent_v2_context_preparations
+                WHERE project_id = ? AND session_id = ? AND preparation_id NOT IN (
+                    SELECT preparation_id FROM agent_v2_context_preparations
+                    WHERE project_id = ? AND session_id = ?
+                    ORDER BY created_at DESC, preparation_id DESC LIMIT 8
+                )""",
+                (self.project_id, session_id, self.project_id, session_id),
+            )
+
+    def get_context_preparation(
+        self,
+        session_id: str,
+        preparation_id: str,
+    ) -> dict[str, Any] | None:
+        now = _now()
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_context_preparations
+                WHERE project_id = ? AND session_id = ? AND preparation_id = ?
+                  AND expires_at > ?""",
+                (self.project_id, session_id, preparation_id, now),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "project_id": str(row["project_id"]),
+            "session_id": str(row["session_id"]),
+            "preparation_id": str(row["preparation_id"]),
+            "fingerprint": str(row["fingerprint"]),
+            "input_fingerprint": str(row["input_fingerprint"]),
+            "source_generation": str(row["source_generation"] or "") or None,
+            "memory_revision": int(row["memory_revision"] or 0),
+            "bundle": _json(row["bundle_json"], {}),
+            "dependencies": _json(row["dependencies_json"], {}),
+            "expires_at": str(row["expires_at"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def record_session_summary(
+        self,
+        session_id: str,
+        *,
+        summary: str,
+        source_turn_id: str,
+        scope_fingerprint: str,
+    ) -> dict[str, Any]:
+        from .agent_history import upsert_session_summary_connection
+
+        clean_summary = str(summary or "").strip()
+        clean_turn_id = str(source_turn_id or "").strip()
+        if not clean_summary or not clean_turn_id:
+            raise ValueError("session summary and source turn are required")
+        with self._lock, self._connect() as connection:
+            source = connection.execute(
+                """SELECT 1 FROM agent_v2_turns
+                WHERE project_id = ? AND session_id = ? AND id = ?""",
+                (self.project_id, session_id, clean_turn_id),
+            ).fetchone()
+            if source is None:
+                raise KeyError("summary source turn not found in this session")
+            row = upsert_session_summary_connection(
+                connection,
+                project_id=self.project_id,
+                session_id=str(session_id),
+                source_turn_id=clean_turn_id,
+                scope_fingerprint=str(scope_fingerprint or ""),
+                summary_text=clean_summary,
+            )
+        return row
+
+    def get_session_summary(
+        self,
+        session_id: str,
+        *,
+        scope_fingerprint: str | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_session_summaries
+                WHERE project_id = ? AND session_id = ?""",
+                (self.project_id, str(session_id)),
+            ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        if scope_fingerprint is not None and str(result["scope_fingerprint"]) != str(scope_fingerprint):
+            return None
+        result["summary"] = result.pop("summary_text")
+        return result
+
+    def rebuild_history_search_index(self) -> dict[str, Any]:
+        from .agent_history import rebuild_history_search_index
+
+        return rebuild_history_search_index(self)
+
+    def search_history(
+        self,
+        query: str,
+        *,
+        session_id: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        from .agent_history import search_history
+
+        return search_history(self, query, session_id=session_id, limit=limit)
+
+    def open_history(
+        self,
+        session_id: str,
+        turn_id: str,
+        *,
+        speaker: str | None = None,
+        max_chars: int = 4_000,
+    ) -> dict[str, Any]:
+        from .agent_history import open_history
+
+        return open_history(
+            self,
+            session_id,
+            turn_id,
+            speaker=speaker,
+            max_chars=max_chars,
+        )
 
     def update_session_history(
         self,
@@ -2989,7 +3184,7 @@ class AgentStore:
         now = _now()
         attempt_id = self._id("agent_attempt")
         run_id = self._id("agent_run")
-        with self._lock, self._connect() as connection:
+        with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
             connection.execute("BEGIN IMMEDIATE")
             context_value = dict(context or session.get("context") or {})
             execution_payload = {
@@ -3071,7 +3266,11 @@ class AgentStore:
             # Insert the turn first so a duplicate request_id still reaches its
             # unique constraint and remains an idempotent replay under the service.
             ensure_queue_capacity(
-                connection, project_id=self.project_id, session_id=session_id
+                connection,
+                project_id=self.project_id,
+                session_id=session_id,
+                agent_connection=connection,
+                story_connection=story_connection,
             )
             connection.execute(
                 """
@@ -3289,7 +3488,7 @@ class AgentStore:
         now = _now()
         token = uuid.uuid4().hex
         expiry = self._lease_expiry(lease_seconds)
-        with self._lock, self._connect() as connection:
+        with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
             connection.execute("BEGIN IMMEDIATE")
             attempt = connection.execute(
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
@@ -3300,7 +3499,11 @@ class AgentStore:
             if self._attempt_blocked_by_task_batch_control_connection(connection, attempt_id):
                 return None
             if not has_execution_slot(
-                connection, project_id=self.project_id, session_id=str(attempt["session_id"])
+                connection,
+                project_id=self.project_id,
+                session_id=str(attempt["session_id"]),
+                agent_connection=connection,
+                story_connection=story_connection,
             ):
                 return None
             current_turn = connection.execute(
@@ -4494,6 +4697,43 @@ class AgentStore:
             )
             if session_cursor.rowcount != 1:
                 raise AgentConflict("agent session is no longer writable")
+            turn_source = connection.execute(
+                """SELECT prompt, context_json, created_at FROM agent_v2_turns
+                WHERE project_id = ? AND id = ?""",
+                (self.project_id, turn_id),
+            ).fetchone()
+            if turn_source is not None:
+                from .agent_history import (
+                    _replace_turn_history_connection,
+                    deterministic_session_summary,
+                    upsert_session_summary_connection,
+                )
+
+                prompt = str(turn_source["prompt"] or "")
+                context_value = _json(turn_source["context_json"], {})
+                scope_fingerprint = (
+                    str(context_value.get("policy_fingerprint") or "")
+                    if isinstance(context_value, Mapping)
+                    else ""
+                )
+                _replace_turn_history_connection(
+                    connection,
+                    project_id=self.project_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    prompt=prompt,
+                    assistant_text=assistant_text,
+                    created_at=str(turn_source["created_at"] or now),
+                )
+                upsert_session_summary_connection(
+                    connection,
+                    project_id=self.project_id,
+                    session_id=session_id,
+                    source_turn_id=turn_id,
+                    scope_fingerprint=scope_fingerprint,
+                    summary_text=deterministic_session_summary(prompt, assistant_text),
+                    updated_at=now,
+                )
             assistant_event = None
             if assistant_event_payload is not None:
                 assistant_event = self._append_event_connection(
@@ -5317,7 +5557,7 @@ class AgentStore:
         """Create exactly one new queued attempt for an explicitly retried turn."""
 
         now = _now()
-        with self._lock, self._connect() as connection:
+        with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
             connection.execute("BEGIN IMMEDIATE")
             turn = connection.execute(
                 "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
@@ -5410,7 +5650,11 @@ class AgentStore:
             )
             self._ensure_recovery_work_capacity_connection(connection, additional_turns=1)
             ensure_queue_capacity(
-                connection, project_id=self.project_id, session_id=str(turn["session_id"])
+                connection,
+                project_id=self.project_id,
+                session_id=str(turn["session_id"]),
+                agent_connection=connection,
+                story_connection=story_connection,
             )
             deferred_results: dict[str, Any] = {}
             latest_interaction = connection.execute(

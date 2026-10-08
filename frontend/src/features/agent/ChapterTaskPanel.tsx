@@ -13,7 +13,7 @@ import {
   type StoryEntityRow,
 } from '../../services/story';
 
-type ReferenceState = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized' | 'refused' | 'stale';
+type ReferenceState = 'idle' | 'loading' | 'preparing' | 'ready' | 'failed' | 'canceled' | 'unauthorized' | 'refused' | 'stale';
 type LoadState = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
 type ChapterDetailState = LoadState | 'not-found' | 'refused';
 
@@ -50,6 +50,8 @@ function goalsOf(contract: Record<string, unknown>): ChapterGoal[] {
 function referenceMessage(state: ReferenceState): string {
   switch (state) {
     case 'loading': return '正在读取本次参考资料…';
+    case 'preparing': return '正在准备本次参考资料…';
+    case 'canceled': return '参考资料准备已取消；可以重新准备。';
     case 'unauthorized': return '需要登录才能读取本次参考资料。';
     case 'refused': return '本次参考资料预览被拒绝；请检查章节或上下文状态。';
     case 'failed': return '本次参考资料读取失败；可重新刷新。';
@@ -358,11 +360,11 @@ function ChapterTaskPanelView({
               <h3 className="font-medium text-ink-2">本次参考资料</h3>
               <button
                 type="button"
-                disabled={!sessionId || referenceState === 'loading'}
+                disabled={!sessionId || referenceState === 'loading' || referenceState === 'preparing'}
                 onClick={onRefreshReferences}
                 className="min-h-8 rounded-full border border-line px-2 text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
               >
-                {referenceState === 'loading' ? '读取中…' : '刷新'}
+                {referenceState === 'loading' || referenceState === 'preparing' ? '准备中…' : '刷新'}
               </button>
             </div>
             <p role={referenceState === 'failed' || referenceState === 'unauthorized' || referenceState === 'refused' ? 'alert' : 'status'} className="mt-1 text-ink-3">

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from backend.agent_store import AgentStore
 from backend.project_service import _project_tallies
 from backend.story_state import StoryStateStore
 
@@ -26,14 +27,15 @@ def test_a_fresh_vault_reports_zeroes_instead_of_missing_tables(tmp_path):
 def test_counts_ignore_the_recycle_bin_and_the_archive_filter(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     store.get_project()
+    store.create_project(project_id="beta", name="Beta")
+    agent = AgentStore(store)
+    beta_agent = AgentStore(StoryStateStore(tmp_path, project_id="beta"))
+    sessions = [agent.create_session(title=title) for title in ("s1", "s2", "s3")]
+    agent.update_session_metadata(
+        sessions[1]["id"], archived=True, expected_updated_at=sessions[1]["updated_at"]
+    )
+    beta_agent.create_session(title="beta-session")
     with store._connect() as connection:
-        connection.execute(
-            "CREATE TABLE agent_v2_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)"
-        )
-        connection.executemany(
-            "INSERT INTO agent_v2_sessions (id, project_id, archived) VALUES (?, 'alpha', ?)",
-            [("s1", 0), ("s2", 1), ("s3", 0)],
-        )
         connection.execute(
             """
             CREATE TABLE documents (
@@ -47,9 +49,12 @@ def test_counts_ignore_the_recycle_bin_and_the_archive_filter(tmp_path):
             "INSERT INTO documents (document_id, project_id, path, trashed_at) VALUES (?, 'alpha', ?, ?)",
             [("d1", "章节/01.md", None), ("d2", "章节/02.md", None), ("d3", "回收/03.md", "2026-10-01T00:00:00")],
         )
-    with store._connect() as connection:
+    with store._connect() as connection, store._open_agent_connection() as agent_connection:
         # 3 个对话（含已归档的 s2），2 份文稿（回收区那份不算）。
-        assert _project_tallies(connection, "alpha") == {"conversations": 3, "documents": 2}
+        assert _project_tallies(connection, "alpha", agent_connection) == {
+            "conversations": 3, "documents": 2,
+        }
+        assert _project_tallies(connection, "beta", agent_connection)["conversations"] == 1
 
 
 def test_counts_never_leak_across_projects(tmp_path):
@@ -57,17 +62,19 @@ def test_counts_never_leak_across_projects(tmp_path):
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     store.get_project()
+    store.create_project(project_id="beta", name="Beta")
+    AgentStore(store).create_session(title="alpha-session")
+    AgentStore(StoryStateStore(tmp_path, project_id="beta")).create_session(title="beta-session")
     with store._connect() as connection:
-        connection.execute("CREATE TABLE agent_v2_sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL)")
-        connection.executemany(
-            "INSERT INTO agent_v2_sessions (id, project_id) VALUES (?, ?)",
-            [("s1", "alpha"), ("s2", "beta")],
-        )
         connection.execute("CREATE TABLE documents (document_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT, trashed_at TEXT)")
         connection.executemany(
             "INSERT INTO documents (document_id, project_id, path, trashed_at) VALUES (?, ?, ?, NULL)",
             [("d1", "alpha", "a.md"), ("d2", "beta", "b.md")],
         )
-    with store._connect() as connection:
-        assert _project_tallies(connection, "alpha") == {"conversations": 1, "documents": 1}
-        assert _project_tallies(connection, "beta") == {"conversations": 1, "documents": 1}
+    with store._connect() as connection, store._open_agent_connection() as agent_connection:
+        assert _project_tallies(connection, "alpha", agent_connection) == {
+            "conversations": 1, "documents": 1,
+        }
+        assert _project_tallies(connection, "beta", agent_connection) == {
+            "conversations": 1, "documents": 1,
+        }

@@ -239,6 +239,7 @@ def read(vault: Path, out: Path) -> int:
             "result_shape": [sorted((row.get("payload") or {}).get("result") or [])
                              for row in final_rows if row.get("type") == "tool_finished"],
             "memory_rows": _memory_rows(probe, base),
+            "candidate_rows": _candidate_memory_rows(probe, base),
             # run_failed 到底说了什么 —— 两棵树都在续跑后失败过一次，不记下 code/message 就
             # 只能猜是量具坏了还是产品坏了。
             "failure": [{"type": row.get("type"),
@@ -290,6 +291,12 @@ def _memory_rows(probe: Any, base: str) -> int:
     return len(rows) if isinstance(rows, list) else -1
 
 
+def _candidate_memory_rows(probe: Any, base: str) -> int:
+    status, body = probe._http("GET", f"{base}/api/agent/memory")
+    rows = (body or {}).get("candidates") or []
+    return len(rows) if isinstance(rows, list) else -1
+
+
 def _tool_pairing(rows: list[dict]) -> dict:
     """批准续跑之后，前端能不能把那笔工具认回它原来那张卡。
 
@@ -338,7 +345,31 @@ def _pairing_clean(report: dict) -> bool:
     return not any(pairing.get(key) for key in ("orphan_finished", "unanswered_requested", "finished_twice"))
 
 
-def _allowed_list_diff(path: str, left: list, right: list, pairing_clean: bool) -> str | None:
+def _successful_resume_surface_matches(old: dict, new: dict) -> bool:
+    old_resume = old.get("resume") or {}
+    new_resume = new.get("resume") or {}
+    return (
+        "result_shape" in old_resume
+        and "result_shape" in new_resume
+        and old_resume.get("result_shape") == new_resume.get("result_shape")
+        and "memory_rows" in old_resume
+        and old_resume.get("memory_rows") == new_resume.get("memory_rows")
+        and "candidate_rows" in old_resume
+        and old_resume.get("candidate_rows") == new_resume.get("candidate_rows")
+        and not old_resume.get("failure")
+        and not new_resume.get("failure")
+        and _pairing_clean(old)
+        and _pairing_clean(new)
+    )
+
+
+def _allowed_list_diff(
+    path: str,
+    left: list,
+    right: list,
+    pairing_clean: bool,
+    successful_resume_matches: bool,
+) -> str | None:
     added, removed = Counter(right) - Counter(left), Counter(left) - Counter(right)
     if path == REREREQUEST_ID_PATH:
         # 这一格管的是 id：只许「同一笔少登记几次」，整笔请求消失就是红 —— 类型那一格靠它兜底。
@@ -350,20 +381,31 @@ def _allowed_list_diff(path: str, left: list, right: list, pairing_clean: bool) 
     allowed_additions = Counter()
     if path in DELTA_PATHS:
         allowed_additions["assistant_message_delta"] = added["assistant_message_delta"]
+        if added["request_budget"] == 1 and successful_resume_matches:
+            allowed_additions["request_budget"] = 1
     if path in SCOPE_AUDIT_PATHS and added["memory_scope"] == 1:
         allowed_additions["memory_scope"] = 1
     if added != allowed_additions:
         return None
-    if removed and (not set(removed) <= {"tool_requested"} or not pairing_clean):
-        return None
+    if removed:
+        allowed_removals = {"tool_requested"}
+        if removed["artifact_staged"] == 1 and successful_resume_matches:
+            allowed_removals.add("artifact_staged")
+        if not set(removed) <= allowed_removals or not pairing_clean:
+            return None
     parts = []
     if added:
         if added["assistant_message_delta"]:
             parts.append(f"多 {added['assistant_message_delta']} 条真流式增量（P10 §5.1）")
         if added["memory_scope"]:
             parts.append("多 1 条范围审计事件 memory_scope（仅记录 ID/原因/数量）")
+        if added["request_budget"]:
+            parts.append("多 1 条已成功续跑的 request_budget 评估事件（结果与工具配对相同）")
     if removed:
-        parts.append(f"少 {sum(removed.values())} 次批准续跑时重发的 tool_requested（两侧 id 配对都干净）")
+        if removed["tool_requested"]:
+            parts.append(f"少 {removed['tool_requested']} 次批准续跑时重发的 tool_requested（两侧 id 配对都干净）")
+        if removed["artifact_staged"]:
+            parts.append("新引擎将相同答复保留在 assistant 消息结果中，不再附加旧 artifact_staged 事件")
     return "、".join(parts)
 
 
@@ -398,6 +440,7 @@ def compare(old_path: Path, new_path: Path) -> int:
         return 2
     print(f"两侧读者：旧={old['tree']}（{old.get('reader_tree')}）/ 新={new['tree']}（{new.get('reader_tree')}）")
     pairing_clean = _pairing_clean(old) and _pairing_clean(new)
+    successful_resume_matches = _successful_resume_surface_matches(old, new)
     flat_a, flat_b = probe._flatten(old), probe._flatten(new)
     unexpected: list[str] = []
     compared = 0
@@ -418,7 +461,9 @@ def compare(old_path: Path, new_path: Path) -> int:
         both_lists = isinstance(left, list) and isinstance(right, list)
         if both_lists:
             reason = (_allowed_session_keys_diff(left, right) if path == "session_keys"
-                      else _allowed_list_diff(path, left, right, pairing_clean))
+                      else _allowed_list_diff(
+                          path, left, right, pairing_clean, successful_resume_matches
+                      ))
             if reason:
                 print(f"  [允许] {path}: {reason}")
                 continue

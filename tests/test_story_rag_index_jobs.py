@@ -216,11 +216,11 @@ def test_a_lost_lease_rolls_back_the_publication(tmp_path, monkeypatch):
     monkeypatch.setattr(DurableJobService, "finish", flaky)
     settled = _worker(store, notes).run_once(job["job_id"])
 
-    # 发布与 finish 同事务：finish 报租约失效就把指针切换一起回滚，旧那一代仍然有效。
+    # 跨库不能共用 SQLite 事务；finish 失败时用 CAS 补偿恢复旧 generation。
     assert settled["status"] == "failed", settled
     status = RagIndexRepository(store).read_status(*_identity(store, notes)[:2])
     assert status["active_generation"] == active_before, "finish 失败必须把指针切换一起回滚"
-    assert status["revision"] == revision_before
+    assert status["revision"] > revision_before, "补偿也必须推进修订，避免重用中间发布状态"
 
 
 def test_the_failure_classifier_separates_the_states_that_matter():
@@ -284,15 +284,14 @@ def test_a_deleted_project_cannot_be_revived_by_a_late_job(tmp_path):
         assert connection.execute(
             "SELECT count(*) FROM projects WHERE id = ?", (store.project_id,)
         ).fetchone()[0] == 0
+    index_store = RagIndexRepository(store).store
+    with index_store._connect() as connection:
         tables = {
             str(row[0])
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-    heads = (
-        connection_had_heads := None
-    )
     if "story_rag_index_heads" in tables:
-        with store._connect() as connection:
+        with index_store._connect() as connection:
             assert connection.execute(
                 "SELECT count(*) FROM story_rag_index_heads WHERE project_id = ?", (store.project_id,)
             ).fetchone()[0] == 0, "迟到的任务不许重建索引头"

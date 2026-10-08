@@ -349,6 +349,34 @@ def test_the_retrieval_tool_carries_the_same_scope_as_the_plain_search(tmp_path)
         assert secret["id"] in blocked, pov_result["withheld"]
 
 
+def test_opening_a_knowledge_source_withholds_undisclosed_chapter_text(tmp_path):
+    import hashlib
+
+    from backend.agent_tool_context import _open_story_knowledge
+    from backend.agent_tool_schemas import OpenStoryKnowledgeArgs
+
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    hidden = _hidden(store, notes, shen, ahe, chapter)
+    source = notes / "章节" / "0002.md"
+    fingerprint = hashlib.sha256(source.read_bytes()).hexdigest()
+    ctx = _pov_ctx(store, notes, chapter, tmp_path, story_position_id=hidden["early"])
+
+    result = asyncio.run(
+        _open_story_knowledge(
+            ctx,
+            OpenStoryKnowledgeArgs(
+                source_id="note:章节/0002.md",
+                expected_fingerprint=fingerprint,
+                expected_generation=None,
+            ),
+        )
+    )
+
+    assert result["status"] == "withheld"
+    assert "第9幕才出场" not in json.dumps(result, ensure_ascii=False)
+    assert hidden["later_chapter"] in {row["record_id"] for row in result["withheld"]}
+
+
 def _hidden(store, notes, shen, ahe, chapter):
     """再补三样"这一趟 POV 读不到、列表工具今天却会整份端出去"的材料。
 

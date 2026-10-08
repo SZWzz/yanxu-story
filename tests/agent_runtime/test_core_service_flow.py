@@ -1042,16 +1042,32 @@ def test_n10_batch_review_apply_and_backup_restore_chain(tmp_path):
             for chapter in chapters
         ],
     )
-    context = {"scope": "author", "workflow": "continue_chapter"}
-    sessions = [
-        journal.create_session(
+    preparer = AgentService(lambda _project_id: store, lambda _project_id: tmp_path)
+    sessions = []
+    contexts_by_session = {}
+    for index, chapter in enumerate(chapters):
+        context = {
+            "context_version": 2,
+            "work_scope": "chapter",
+            "knowledge_mode": "author",
+            "workflow": "continue_chapter",
+            "scene": "chapter_generation",
+            "chapter_id": chapter["id"],
+            "query": f"续写第 {index} 章。",
+        }
+        session = journal.create_session(
             chapter_id=chapter["id"],
             context=context,
             title=f"N10 批次会话 {index}",
             authorization_mode="ask",
         )
-        for index, chapter in enumerate(chapters)
-    ]
+        preview = preparer.preview_context(project_id, session["id"], context=context)
+        sessions.append(session)
+        contexts_by_session[session["id"]] = {
+            **context,
+            "context_preparation_id": preview["preparation_id"],
+            "context_fingerprint": preview["fingerprint"],
+        }
     for index, session in enumerate(sessions):
         journal.link_task_session(
             task["task_id"],
@@ -1070,7 +1086,7 @@ def test_n10_batch_review_apply_and_backup_restore_chain(tmp_path):
             request_id=f"n10-turn-{index}",
             prompt=f"续写第 {index} 章。",
             chapter_id=chapter["id"],
-            context=context,
+            context=contexts_by_session[session["id"]],
             task_id=task["task_id"],
             batch_id=batch["batch_id"],
             item_id=task["items"][index]["item_id"],

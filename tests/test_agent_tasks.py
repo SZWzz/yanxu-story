@@ -25,6 +25,12 @@ def _drop_post_v8_agent_schema(connection) -> None:
     connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
     connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
     connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_context_preparations")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_history_search_fts")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_history_terms")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_history_messages")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_history_index_state")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_session_summaries")
     connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
 
 
@@ -1271,7 +1277,7 @@ def test_unknown_agent_schema_is_rejected_before_any_schema_write(tmp_path):
             }
         ],
     )
-    database = story_store.db_path
+    database = story_store.agent_db_path
     with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = 99 WHERE id = 1"
@@ -1861,7 +1867,17 @@ def test_task_data_is_counted_restored_and_deleted_per_project(tmp_path):
     assert restored_batch["status"] == "paused"
     assert restored_batch["control_version"] == 3
 
-    deleted = alpha_store.story_store.delete_project("alpha")
+    from types import SimpleNamespace
+
+    from backend.project_context import ProjectContextRegistry
+    from backend.project_service import delete_project
+
+    runtime = SimpleNamespace(
+        project_id="default",
+        config={"storage": {"notes_dir": str(vault)}},
+        project_contexts=ProjectContextRegistry(default_project_id="default"),
+    )
+    deleted = delete_project(runtime, "alpha", {"confirm": True})
     assert deleted["deleted_rows"]["agent_v2_tasks"] == 1
     assert deleted["deleted_rows"]["agent_v2_task_items"] == 3
     assert deleted["deleted_rows"]["agent_v2_task_batches"] == 1

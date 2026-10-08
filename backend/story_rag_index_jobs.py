@@ -7,9 +7,9 @@ This module does not own a queue, a thread or a model loop: it reuses
 * one active refresh per project (a second request returns the existing job identity);
 * staging through :class:`~backend.story_rag_index_service.RagIndexService` with a
   heartbeat before every bounded pass;
-* an atomic finish: the active-pointer switch and the job settlement happen in the
-  same ``store.transaction(immediate=True)``, so a lease that dies in between
-  rolls the pointer back instead of publishing a generation nobody settled.
+* a compensating finish across the separate story and knowledge databases: keep the
+  previous generation until the durable job settles, then remove it; if settlement
+  fails, restore the previous pointer with a revision-checked compensation.
 """
 
 from __future__ import annotations
@@ -194,7 +194,9 @@ def run_index_refresh(worker: Any, job: dict[str, Any], lease_token: str) -> dic
             "message": "the project no longer exists",
         })
 
+    repo = RagIndexRepository(store)
     try:
+        previous_head = repo.read_status(root_key, config)
         staged = rag_index_service(store).refresh_batch(
             notes_root, job_id=str(job["id"]), lease_token=lease_token, heartbeat=heartbeat,
         )
@@ -212,49 +214,65 @@ def run_index_refresh(worker: Any, job: dict[str, Any], lease_token: str) -> dic
             "message": f"the index refresh did not stage a publishable generation ({staged.get('status')})",
         })
 
-    repo = RagIndexRepository(store)
-    with store.transaction(immediate=True):
-        status = repo.read_status(root_key, config)
-        if (
-            not _project_exists(store)
-            or int(status["revision"]) != int(staged["expected_revision"])
-            or not status["root_matches"]
-            or not status["config_matches"]
-        ):
-            return jobs.finish(job["id"], lease_token, error={
-                "code": "rag_index_stale",
-                "message": "sources, project or configuration changed while the refresh was running",
+    published_summary: dict[str, Any] | None = None
+    finished: dict[str, Any] | None = None
+    try:
+        with store.transaction(immediate=True):
+            status = repo.read_status(root_key, config)
+            if (
+                not _project_exists(store)
+                or int(status["revision"]) != int(staged["expected_revision"])
+                or not status["root_matches"]
+                or not status["config_matches"]
+            ):
+                return jobs.finish(job["id"], lease_token, error={
+                    "code": "rag_index_stale",
+                    "message": "sources, project or configuration changed while the refresh was running",
+                })
+            if status["building_generation"] == staged["generation_id"]:
+                published_summary = repo.publish_generation(
+                    generation_id=str(staged["generation_id"]),
+                    expected_revision=int(staged["expected_revision"]),
+                    expected_config_id=config,
+                    manifest_hash=str(staged["manifest_hash"]),
+                    cleanup_superseded=False,
+                )
+                summary = published_summary
+            elif status["active_generation"] == staged["generation_id"]:
+                summary = {
+                    "project_id": store.project_id,
+                    "generation_id": staged["generation_id"],
+                    "active_generation": staged["generation_id"],
+                    "revision": int(status["revision"]),
+                    "manifest_hash": staged["manifest_hash"],
+                }
+            else:
+                return jobs.finish(job["id"], lease_token, error={
+                    "code": "rag_index_stale",
+                    "message": "the staged generation is no longer the one being built",
+                })
+            finished = jobs.finish(job["id"], lease_token, result={
+                **summary,
+                "mode": mode,
+                "chunk_count": int(staged.get("chunk_count") or 0),
+                "updated_chunks": int(staged.get("updated_chunks") or 0),
+                "passes": int(staged.get("passes") or 0),
+                "budget": {
+                    "files": INLINE_MAX_FILES,
+                    "chunks": INLINE_MAX_CHUNKS,
+                    "chars": INLINE_MAX_CHARS,
+                    "embed_batch": EMBED_BATCH_SIZE,
+                },
             })
-        if status["building_generation"] == staged["generation_id"]:
-            summary = repo.publish_generation(
-                generation_id=str(staged["generation_id"]),
-                expected_revision=int(staged["expected_revision"]),
-                expected_config_id=config,
-                manifest_hash=str(staged["manifest_hash"]),
+    except Exception:
+        if published_summary is not None:
+            repo.rollback_published_generation(
+                generation_id=str(published_summary["generation_id"]),
+                expected_published_revision=int(published_summary["revision"]),
+                previous_head=previous_head,
             )
-        elif status["active_generation"] == staged["generation_id"]:
-            summary = {
-                "project_id": store.project_id,
-                "generation_id": staged["generation_id"],
-                "active_generation": staged["generation_id"],
-                "revision": int(status["revision"]),
-                "manifest_hash": staged["manifest_hash"],
-            }
-        else:
-            return jobs.finish(job["id"], lease_token, error={
-                "code": "rag_index_stale",
-                "message": "the staged generation is no longer the one being built",
-            })
-        return jobs.finish(job["id"], lease_token, result={
-            **summary,
-            "mode": mode,
-            "chunk_count": int(staged.get("chunk_count") or 0),
-            "updated_chunks": int(staged.get("updated_chunks") or 0),
-            "passes": int(staged.get("passes") or 0),
-            "budget": {
-                "files": INLINE_MAX_FILES,
-                "chunks": INLINE_MAX_CHUNKS,
-                "chars": INLINE_MAX_CHARS,
-                "embed_batch": EMBED_BATCH_SIZE,
-            },
-        })
+        raise
+
+    if published_summary is not None:
+        repo.cleanup_superseded_generations(active_generation=str(published_summary["generation_id"]))
+    return finished or jobs.get(str(job["id"])) or {}

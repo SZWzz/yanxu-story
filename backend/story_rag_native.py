@@ -69,13 +69,18 @@ def native_status(*, policy: str | None = None) -> dict[str, Any]:
             "sqlite": sqlite3.sqlite_version}
     if chosen == "python":
         return {"status": "unavailable", "reason": "policy-python", "version": None, **base}
+    if not base["extension_loading"]:
+        return {
+            "status": "unavailable",
+            "reason": "extension-loading-disabled",
+            "version": _package_version(),
+            **base,
+        }
     try:
         importlib.import_module(_NATIVE_MODULE)
     except ImportError as exc:
         return {"status": "unavailable", "reason": f"import-{type(exc).__name__}", "version": None, **base}
     version = _package_version()
-    if not base["extension_loading"]:
-        return {"status": "unavailable", "reason": "extension-loading-disabled", "version": version, **base}
     return {"status": "ready", "reason": None, "version": version, **base}
 
 

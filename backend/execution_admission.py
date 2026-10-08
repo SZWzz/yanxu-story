@@ -1,14 +1,18 @@
 """Shared durable admission limits for Agent attempts and Story jobs.
 
-Both execution owners use the vault's existing SQLite file, so queue counts and
-running-slot checks can be serialized with their own insert/claim transaction.
+The owners have separate SQLite files. A per-vault process lock serializes their
+short admission/claim sections while each owner commits to its own database.
 The limits are deliberately expressed as row counts and UTF-8 bytes.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import os
+from pathlib import Path
+import threading
 from typing import Any
 
 
@@ -19,6 +23,70 @@ MAX_QUEUED_RUNS_GLOBAL = 200
 MAX_QUEUED_RUNS_PER_PROJECT = 50
 MAX_QUEUED_RUNS_PER_SESSION = 32
 MAX_EXECUTION_PAYLOAD_BYTES = 512 * 1024
+
+_ADMISSION_LOCKS_GUARD = threading.Lock()
+_ADMISSION_LOCKS: dict[str, threading.RLock] = {}
+_ADMISSION_LOCK_LOCAL = threading.local()
+
+
+@contextmanager
+def execution_admission_lock(state_dir: str | Path):
+    """Serialize cross-database queue admission and execution-slot claims."""
+
+    lock_path = (Path(state_dir) / "execution-admission.lock").resolve()
+    lock_key = str(lock_path)
+    with _ADMISSION_LOCKS_GUARD:
+        process_lock = _ADMISSION_LOCKS.setdefault(lock_key, threading.RLock())
+
+    with process_lock:
+        depths = getattr(_ADMISSION_LOCK_LOCAL, "depths", None)
+        if depths is None:
+            depths = {}
+            _ADMISSION_LOCK_LOCAL.depths = depths
+        handles = getattr(_ADMISSION_LOCK_LOCAL, "handles", None)
+        if handles is None:
+            handles = {}
+            _ADMISSION_LOCK_LOCAL.handles = handles
+
+        depth = int(depths.get(lock_key, 0))
+        if depth == 0:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open("a+b")
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handles[lock_key] = handle
+        depths[lock_key] = depth + 1
+        try:
+            yield
+        finally:
+            remaining = int(depths.get(lock_key, 1)) - 1
+            if remaining > 0:
+                depths[lock_key] = remaining
+            else:
+                depths.pop(lock_key, None)
+                handle = handles.pop(lock_key, None)
+                if handle is not None:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    handle.close()
 
 
 class AdmissionError(ValueError):
@@ -94,16 +162,25 @@ def _queued_story_job_count(connection: Any, *, project_id: str | None = None) -
     return int(row[0] if row else 0)
 
 
-def ensure_queue_capacity(connection: Any, *, project_id: str, session_id: str | None = None) -> None:
+def ensure_queue_capacity(
+    connection: Any,
+    *,
+    project_id: str,
+    session_id: str | None = None,
+    agent_connection: Any | None = None,
+    story_connection: Any | None = None,
+) -> None:
     """Reject before acceptance when global, project, or session queue rows are full."""
 
-    global_queued = _queued_agent_count(connection) + _queued_story_job_count(connection)
+    agent_db = agent_connection if agent_connection is not None else connection
+    story_db = story_connection if story_connection is not None else connection
+    global_queued = _queued_agent_count(agent_db) + _queued_story_job_count(story_db)
     project_queued = (
-        _queued_agent_count(connection, project_id=project_id)
-        + _queued_story_job_count(connection, project_id=project_id)
+        _queued_agent_count(agent_db, project_id=project_id)
+        + _queued_story_job_count(story_db, project_id=project_id)
     )
     session_queued = _queued_agent_count(
-        connection, project_id=project_id, session_id=session_id
+        agent_db, project_id=project_id, session_id=session_id
     ) if session_id is not None else 0
     if global_queued >= MAX_QUEUED_RUNS_GLOBAL:
         scope, cap = "global", MAX_QUEUED_RUNS_GLOBAL
@@ -123,13 +200,17 @@ def ensure_queue_capacity(connection: Any, *, project_id: str, session_id: str |
 def _running_counts(
     connection: Any,
     *,
+    agent_connection: Any | None = None,
+    story_connection: Any | None = None,
     project_id: str | None = None,
     session_id: str | None = None,
     exclude_agent_attempt_id: str | None = None,
 ) -> int:
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     count = 0
-    if _has_table(connection, "agent_v2_attempts"):
+    agent_db = agent_connection if agent_connection is not None else connection
+    story_db = story_connection if story_connection is not None else connection
+    if _has_table(agent_db, "agent_v2_attempts"):
         clauses = ["status = 'running'", "lease_expires_at > ?"]
         values: list[Any] = [now]
         if project_id is not None:
@@ -141,18 +222,18 @@ def _running_counts(
         if exclude_agent_attempt_id is not None:
             clauses.append("id != ?")
             values.append(exclude_agent_attempt_id)
-        row = connection.execute(
+        row = agent_db.execute(
             f"SELECT COUNT(*) FROM agent_v2_attempts WHERE {' AND '.join(clauses)}",
             values,
         ).fetchone()
         count += int(row[0] if row else 0)
-    if session_id is None and _has_table(connection, "story_jobs"):
+    if session_id is None and _has_table(story_db, "story_jobs"):
         clauses = ["status = 'running'", "lease_expires_at > ?"]
         values = [now]
         if project_id is not None:
             clauses.append("project_id = ?")
             values.append(project_id)
-        row = connection.execute(
+        row = story_db.execute(
             f"SELECT COUNT(*) FROM story_jobs WHERE {' AND '.join(clauses)}",
             values,
         ).fetchone()
@@ -165,8 +246,13 @@ def execution_capacity_snapshot(
     *,
     project_id: str,
     session_id: str,
+    agent_connection: Any | None = None,
+    story_connection: Any | None = None,
 ) -> dict[str, Any]:
     """Read shared execution occupancy without exposing any other project identity."""
+
+    agent_db = agent_connection if agent_connection is not None else connection
+    story_db = story_connection if story_connection is not None else connection
 
     return {
         "limits": {
@@ -185,22 +271,33 @@ def execution_capacity_snapshot(
         },
         "occupancy": {
             "global": {
-                "active": _running_counts(connection),
-                "queued": _queued_agent_count(connection) + _queued_story_job_count(connection),
+                "active": _running_counts(
+                    connection, agent_connection=agent_db, story_connection=story_db
+                ),
+                "queued": _queued_agent_count(agent_db) + _queued_story_job_count(story_db),
             },
             "project": {
-                "active": _running_counts(connection, project_id=project_id),
+                "active": _running_counts(
+                    connection,
+                    agent_connection=agent_db,
+                    story_connection=story_db,
+                    project_id=project_id,
+                ),
                 "queued": (
-                    _queued_agent_count(connection, project_id=project_id)
-                    + _queued_story_job_count(connection, project_id=project_id)
+                    _queued_agent_count(agent_db, project_id=project_id)
+                    + _queued_story_job_count(story_db, project_id=project_id)
                 ),
             },
             "session": {
                 "active": _running_counts(
-                    connection, project_id=project_id, session_id=session_id
+                    connection,
+                    agent_connection=agent_db,
+                    story_connection=story_db,
+                    project_id=project_id,
+                    session_id=session_id,
                 ),
                 "queued": _queued_agent_count(
-                    connection, project_id=project_id, session_id=session_id
+                    agent_db, project_id=project_id, session_id=session_id
                 ),
             },
         },
@@ -214,15 +311,21 @@ def has_execution_slot(
     session_id: str | None = None,
     parent_attempt_id: str | None = None,
     parent_lease_token: str | None = None,
+    agent_connection: Any | None = None,
+    story_connection: Any | None = None,
 ) -> bool:
-    """Check all running caps while the caller holds its SQLite write transaction."""
+    """Check all running caps while the caller holds the per-vault admission lock."""
 
+    agent_db = agent_connection if agent_connection is not None else connection
+    story_db = story_connection if story_connection is not None else connection
     excluded_parent = None
     if parent_attempt_id:
         if not parent_lease_token:
             return False
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-        parent = connection.execute(
+        if not _has_table(agent_db, "agent_v2_attempts"):
+            return False
+        parent = agent_db.execute(
             """
             SELECT 1 FROM agent_v2_attempts
             WHERE id = ? AND project_id = ? AND status = 'running'
@@ -235,9 +338,16 @@ def has_execution_slot(
         excluded_parent = parent_attempt_id
 
     return (
-        _running_counts(connection, exclude_agent_attempt_id=excluded_parent) < MAX_ACTIVE_RUNS_GLOBAL
+        _running_counts(
+            connection,
+            agent_connection=agent_db,
+            story_connection=story_db,
+            exclude_agent_attempt_id=excluded_parent,
+        ) < MAX_ACTIVE_RUNS_GLOBAL
         and _running_counts(
             connection,
+            agent_connection=agent_db,
+            story_connection=story_db,
             project_id=project_id,
             exclude_agent_attempt_id=excluded_parent,
         ) < MAX_ACTIVE_RUNS_PER_PROJECT
@@ -245,6 +355,8 @@ def has_execution_slot(
             session_id is None
             or _running_counts(
                 connection,
+                agent_connection=agent_db,
+                story_connection=story_db,
                 project_id=project_id,
                 session_id=session_id,
                 exclude_agent_attempt_id=excluded_parent,

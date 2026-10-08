@@ -60,6 +60,16 @@ def _approved_context(registry, context, name: str, args: dict, call_id: str):
     )
 
 
+def _prepare_context(service: AgentService, project_id: str, session_id: str, content: str, context=None):
+    request_context = {**dict(context or {}), "query": content}
+    preview = service.preview_context(project_id, session_id, context=request_context)
+    return {
+        **request_context,
+        "context_preparation_id": preview["preparation_id"],
+        "context_fingerprint": preview["fingerprint"],
+    }
+
+
 async def _settle(service: AgentService, session_id: str, turn_id: str, terminal: set[str]):
     for _ in range(500):
         turn = next(
@@ -72,8 +82,8 @@ async def _settle(service: AgentService, session_id: str, turn_id: str, terminal
     raise AssertionError(f"turn {turn_id} did not settle: {turn}")
 
 
-def test_entity_update_survives_rule_resync(tmp_path):
-    """An approved Agent write must update its stable author-document source."""
+def test_agent_entity_update_stays_staged_through_rule_resync(tmp_path):
+    """Interaction approval authorizes staging; canon still waits for proposal commit."""
     vault = tmp_path / "vault"
     notes = tmp_path / "notes"
     notes.mkdir()
@@ -103,8 +113,12 @@ def test_entity_update_survives_rule_resync(tmp_path):
     session = service.create_session("alpha", authorization_mode="ask")
 
     async def submit_approve_and_wait():
+        prepared_context = _prepare_context(
+            service, "alpha", session["id"], "更新人物简介", {"scope": "author"}
+        )
         submitted = await service.submit_message(
-            "alpha", session["id"], request_id="entity-rule-resync", content="更新人物简介"
+            "alpha", session["id"], request_id="entity-rule-resync", content="更新人物简介",
+            context=prepared_context,
         )
         waiting = await _settle(service, session["id"], submitted.turn["id"], {"waiting_user", "failed"})
         assert waiting["status"] == "waiting_user", waiting
@@ -113,11 +127,17 @@ def test_entity_update_survives_rule_resync(tmp_path):
 
     done = asyncio.run(submit_approve_and_wait())
     assert done["status"] == "succeeded", done
-    assert story.get_entity(person["id"])["summary"] == "作者批准的新简介"
+    assert story.get_entity(person["id"])["summary"] == "旧简介"
+    pending = story.list_proposals(status="pending")
+    assert len(pending) == 1
+    assert pending[0]["kind"] == "entity_update"
+    assert pending[0]["payload"]["changes"]["summary"] == "作者批准的新简介"
 
     sync_story_rule_documents(notes, story)
 
-    assert story.get_entity(person["id"])["summary"] == "作者批准的新简介"
+    assert story.get_entity(person["id"])["summary"] == "旧简介"
+    assert "旧简介" in (notes / "人物.md").read_text(encoding="utf-8")
+    assert story.list_proposals(status="pending") == pending
 
 
 def test_rule_file_write_updates_entity_projection(tmp_path):
@@ -238,8 +258,8 @@ def test_old_chapter_approval_preserves_external_file_edit(tmp_path):
     assert note.read_text(encoding="utf-8") == authored
 
 
-def test_retry_does_not_repeat_an_already_applied_entity_create(tmp_path, monkeypatch):
-    """A Provider error after an approved write must resume, not replay, that effect."""
+def test_retry_does_not_repeat_a_staged_entity_create(tmp_path, monkeypatch):
+    """A provider error after staging resumes without duplicating the pending proposal."""
     vault = tmp_path / "vault"
     notes = tmp_path / "notes"
     notes.mkdir()
@@ -303,14 +323,22 @@ def test_retry_does_not_repeat_an_already_applied_entity_create(tmp_path, monkey
         await service.resolve_interaction("alpha", session["id"], submitted.turn["id"], approved=True)
         failed = await _settle(service, session["id"], submitted.turn["id"], {"failed", "succeeded"})
         assert failed["status"] == "failed", failed
-        assert len(story.list_entities(query="重试不能复制的人物", status=None)) == 1
+        assert story.list_entities(query="重试不能复制的人物", status=None) == []
+        proposals = story.list_proposals(status="pending")
+        assert len(proposals) == 1
+        assert proposals[0]["kind"] == "entity_create"
+        assert proposals[0]["payload"]["entity"]["name"] == "重试不能复制的人物"
         await service.retry("alpha", session["id"], submitted.turn["id"])
         return await _settle(service, session["id"], submitted.turn["id"], {"failed", "succeeded"})
 
     retried = asyncio.run(run_and_retry())
 
     assert retried["status"] == "succeeded", retried
-    assert len(story.list_entities(query="重试不能复制的人物", status=None)) == 1
+    assert story.list_entities(query="重试不能复制的人物", status=None) == []
+    proposals = story.list_proposals(status="pending")
+    assert len(proposals) == 1
+    assert proposals[0]["kind"] == "entity_create"
+    assert proposals[0]["payload"]["entity"]["name"] == "重试不能复制的人物"
     assert len(retry.calls) == 1, "retry must continue from the durable write receipt without asking for it again"
     retry_results = [
         message for message in retry.calls[0].messages
@@ -390,7 +418,7 @@ def test_restart_rechecks_a_lease_that_expires_after_startup(tmp_path):
     first_read = service.timeline("alpha", session["id"])
     assert first_read["turns"][0]["status"] == "running"
     expired_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(timespec="seconds")
-    with story._connect() as connection:
+    with AgentStore(story)._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = ? WHERE id = ? AND project_id = ?",
             (expired_at, attempt["id"], "alpha"),
@@ -499,12 +527,14 @@ def test_provider_length_output_is_not_a_complete_success(tmp_path):
     session = service.create_session("alpha", chapter_id=chapter["id"])
 
     async def submit_and_wait():
+        context = {"workflow": "continue_chapter", "chapter_id": chapter["id"]}
+        prepared_context = _prepare_context(service, "alpha", session["id"], "接着往下写", context)
         submitted = await service.submit_message(
             "alpha",
             session["id"],
             request_id="length-is-incomplete",
             content="接着往下写",
-            context={"workflow": "continue_chapter", "chapter_id": chapter["id"]},
+            context=prepared_context,
         )
         return await _settle(
             service, session["id"], submitted.turn["id"], {"succeeded", "failed", "canceled", "outcome_unknown"}
@@ -567,12 +597,14 @@ def test_private_relationship_cannot_reach_model_through_prepared_author_context
     session = service.create_session("alpha", authorization_mode="ask")
 
     async def submit_and_wait():
+        context = {"scope": "author", "source_ids": [source_id], "query": "作者知道"}
+        prepared_context = _prepare_context(service, "alpha", session["id"], "检查私密资料", context)
         submitted = await service.submit_message(
             "alpha",
             session["id"],
             request_id="private-author-context",
             content="检查私密资料",
-            context={"scope": "author", "source_ids": [source_id], "query": "作者知道"},
+            context=prepared_context,
         )
         return await _settle(service, session["id"], submitted.turn["id"], {"succeeded", "failed"})
 
@@ -865,22 +897,32 @@ def test_normal_agent_character_create_and_draft_save_control_remain_usable(tmp_
     draft_session = service.create_session("alpha", authorization_mode="full")
 
     async def run_controls():
+        create_context = _prepare_context(
+            service, "alpha", session["id"], "创建人物", {"scope": "author"}
+        )
         created = await service.submit_message(
             "alpha", session["id"], request_id="control-character-create", content="创建人物",
-            context={"scope": "author"},
+            context=create_context,
         )
         create_done = await _settle(service, session["id"], created.turn["id"], {"succeeded", "failed"})
         assert create_done["status"] == "succeeded", create_done
+        draft_context = _prepare_context(
+            service, "alpha", draft_session["id"], "保存一份草稿", {"scope": "author"}
+        )
         saved = await service.submit_message(
             "alpha", draft_session["id"], request_id="control-draft-save", content="保存一份草稿",
-            context={"scope": "author"},
+            context=draft_context,
         )
         return await _settle(service, draft_session["id"], saved.turn["id"], {"succeeded", "failed"})
 
     saved = asyncio.run(run_controls())
 
     assert saved["status"] == "succeeded", saved
-    assert len(story.list_entities(query="仍可创建的人物", status=None)) == 1
+    assert story.list_entities(query="仍可创建的人物", status=None) == []
+    proposals = story.list_proposals(status="pending")
+    assert len(proposals) == 1
+    assert proposals[0]["kind"] == "entity_create"
+    assert proposals[0]["payload"]["entity"]["name"] == "仍可创建的人物"
     assert (notes / "draft.md").read_text(encoding="utf-8") == "作者的普通草稿。"
 
 

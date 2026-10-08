@@ -301,7 +301,14 @@ def test_a_lazily_created_project_table_cannot_stay_off_the_backup_inventory():
 
     counted = set(story_backup.counted_table_names())
     excluded = set(story_backup.BACKUP_EXCLUSIONS)
-    unregistered = sorted(project_scoped - counted - excluded)
+    # Agent rows have their own agent.sqlite3 backup contract, while knowledge
+    # index/migration rows live in the rebuildable knowledge.sqlite3 domain.
+    separate_database_tables = {
+        table
+        for table in project_scoped
+        if table.startswith(("agent_", "agent_v2_", "knowledge_"))
+    }
+    unregistered = sorted(project_scoped - counted - excluded - separate_database_tables)
     assert not unregistered, (
         "这些表在代码里建、写着 project_id，却既不进备份对账清单又没有排除理由："
         f"{unregistered} —— 恢复之后没有任何一处会知道它们的行丢没丢"

@@ -633,7 +633,8 @@ def collect_context_candidates(
     agent_memory_sources_sink: list[dict[str, Any]] | None = None,
     agent_memory_source_count_sink: list[int] | None = None,
     include_agent_memory_candidates: bool = True,
-    include_agent_working_memory_candidates: bool = True,
+    include_agent_working_memory_candidates: bool = False,
+    agent_memory_sources_override: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现候选资料 —— **只有一个所有者**。
 
@@ -700,20 +701,26 @@ def collect_context_candidates(
     # packer applies the same provider-derived budget.
     agent_memory = AgentMemoryStore(store)
     if include_agent_memory_candidates:
-        memory_sources = agent_memory.context_sources(_text(query), limit=8)
-        if not include_agent_working_memory_candidates:
-            memory_sources = [
-                source
-                for source in memory_sources
-                if source.get("type") != "agent_short_term_memory"
-            ]
+        memory_sources = (
+            [dict(source) for source in agent_memory_sources_override if isinstance(source, Mapping)]
+            if agent_memory_sources_override is not None
+            else agent_memory.context_sources(
+                _text(query),
+                limit=8,
+                include_working_memory=include_agent_working_memory_candidates,
+            )
+        )
         memory_source_count = len(memory_sources)
     else:
         # A POV with no resolved reader cannot use any Agent memory. Keep the
         # audit count without reading and hashing the full working-memory file.
         memory_sources = []
         memory_source_count = (
-            agent_memory.context_source_count(_text(query), limit=8)
+            agent_memory.context_source_count(
+                _text(query),
+                limit=8,
+                include_working_memory=include_agent_working_memory_candidates,
+            )
             if agent_memory_source_count_sink is not None
             else 0
         )
@@ -986,7 +993,8 @@ def build_context(
     reader_position_id: str | None = None,
     editor_selection: Mapping[str, Any] | None = None,
     include_agent_memory_sources: bool = False,
-    include_agent_working_memory_candidates: bool = True,
+    include_agent_working_memory_candidates: bool = False,
+    agent_memory_sources_override: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
 
@@ -1049,7 +1057,9 @@ def build_context(
         reader_position_id=reader_position_id,
         include_scene_window=True,
         apply_viewer_filter=scope == "pov",
+        include_agent_memory_candidates=include_agent_memory_sources,
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
+        agent_memory_sources_override=agent_memory_sources_override,
         agent_memory_sources_sink=agent_memory_sources,
         agent_memory_source_count_sink=agent_memory_source_count,
     )

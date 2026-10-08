@@ -69,6 +69,7 @@ def get_agent_profile(store: Any, project_id: str | None=None) -> dict[str, Any]
             ).fetchone()
             if project is None:
                 raise StoryStateError(f"project not found: {target}")
+        with store._agent_connect() as connection:
             return store._ensure_agent_profile(connection, target)
 
 
@@ -76,7 +77,13 @@ def bump_agent_memory_revision(store: Any, *, expected_revision: int | None=None
         """Advance the Agent memory CAS revision after a successful mutation."""
 
         now = _now()
-        with store._connect() as connection:
+        with store._connect() as story_connection:
+            project = story_connection.execute(
+                "SELECT 1 FROM projects WHERE id = ?", (store.project_id,)
+            ).fetchone()
+        if project is None:
+            raise StoryStateError(f"project not found: {store.project_id}")
+        with store._agent_connect() as connection:
             profile = store._ensure_agent_profile(connection, store.project_id)
             current = int(profile.get("memory_revision") or 0)
             if expected_revision is not None and current != int(expected_revision):

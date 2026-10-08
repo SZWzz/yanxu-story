@@ -209,7 +209,7 @@ def test_agent_domain_changes_are_typed_approved_proposals():
         assert definition.requires_approval is True
 
 
-def test_author_approved_canon_tools_apply_without_a_second_review_queue():
+def test_author_approved_canon_tools_remain_staged_for_author_commit():
     registry = build_story_tool_registry()
     for name in {
         "stage_entity_change",
@@ -217,7 +217,7 @@ def test_author_approved_canon_tools_apply_without_a_second_review_queue():
         "stage_fact_change",
         "stage_thread_change",
     }:
-        assert registry.get(name).auto_commit_on_approval is True
+        assert registry.get(name).auto_commit_on_approval is False
 
 
 def test_agent_relationship_contract_normalizes_labels_and_exposes_relation_catalog(tmp_path):

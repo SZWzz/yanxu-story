@@ -74,7 +74,7 @@ def _begin(repo, *, generation_id="gen-1", revision=0, **over):
 
 
 def _rows(store, sql, params=()):
-    connection = sqlite3.connect(store.db_path)
+    connection = sqlite3.connect(store.knowledge_db_path)
     connection.row_factory = sqlite3.Row
     try:
         return [dict(row) for row in connection.execute(sql, params)]
@@ -111,7 +111,7 @@ def _query(repo, *, generation_id="gen-1", allowed, query_tokens=("共同",), li
 
 def test_the_index_tables_are_plain_project_scoped_tables_readable_without_the_extension(tmp_path):
     store, repo = _repo(tmp_path)
-    connection = sqlite3.connect(store.db_path)
+    connection = sqlite3.connect(store.knowledge_db_path)
     try:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert set(INDEX_TABLES) <= tables
@@ -136,7 +136,7 @@ def test_read_status_is_read_only_and_reports_missing(tmp_path):
     assert status["phase"] == "missing"
     assert status["tables_present"] is False
     assert status["active_generation"] is None and status["building_generation"] is None
-    assert not (set(INDEX_TABLES) & _tables(store.db_path)), "读状态不许建表"
+    assert not (set(INDEX_TABLES) & _tables(store.knowledge_db_path)), "读状态不许建表"
 
 
 def _seed_legacy_index(store, notes) -> None:
@@ -166,7 +166,13 @@ def test_read_status_never_promotes_a_legacy_index_to_ready(tmp_path):
     notes.mkdir()
     (notes / "a.md").write_text("山林与古树的故事", encoding="utf-8")
     _seed_legacy_index(store, notes)
-    assert _rows(store, f"SELECT count(*) AS n FROM {LEGACY_TABLE} WHERE project_id = ?", ("alpha",))[0]["n"] > 0
+    connection = sqlite3.connect(store.db_path)
+    try:
+        assert connection.execute(
+            f"SELECT count(*) FROM {LEGACY_TABLE} WHERE project_id = ?", ("alpha",)
+        ).fetchone()[0] > 0
+    finally:
+        connection.close()
 
     status = repo.read_status(ROOT_KEY, CONFIG_ID)
     assert status["tables_present"] is True
@@ -277,7 +283,7 @@ def test_publish_generation_refuses_a_dirty_document_in_the_stage(tmp_path):
         source=_stamp("notes/a.md", "hash-a"), chunks=[_chunk(0, [1, 0, 0, 0])],
     )
     manifest = repo.staged_manifest_hash("gen-1")
-    connection = sqlite3.connect(store.db_path)
+    connection = sqlite3.connect(store.knowledge_db_path)
     try:
         connection.execute(
             "UPDATE story_rag_index_documents SET state = 'dirty' WHERE project_id = ? AND path = ?",
@@ -325,7 +331,7 @@ def test_query_dense_applies_scope_state_hash_path_and_token_eligibility(tmp_pat
     )
 
     # 发布之后外部把两份文档判成不可用：一份 dirty，一份向量来源哈希对不上。
-    connection = sqlite3.connect(store.db_path)
+    connection = sqlite3.connect(store.knowledge_db_path)
     try:
         connection.execute(
             "UPDATE story_rag_index_documents SET state = 'dirty' WHERE project_id = ? AND path = ?",
@@ -458,7 +464,7 @@ def test_the_derived_schema_never_claims_the_authoritative_schema_version():
 def test_a_helper_never_commits_an_outer_transaction(tmp_path):
     store, repo = _repo(tmp_path)
     with pytest.raises(RuntimeError):
-        with store.transaction(immediate=True):
+        with repo.store.transaction(immediate=True):
             _begin(repo)
             repo.replace_document(
                 generation_id="gen-1", expected_revision=0,

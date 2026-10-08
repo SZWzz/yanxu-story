@@ -62,7 +62,8 @@ def _report(*, tree: str, reader: str, event_types: list[str], engine: object) -
                             "run_finished"],
             "tool_pairing": {"requested": ["call_legacy_mem"], "finished": ["call_legacy_mem"],
                              "orphan_finished": [], "unanswered_requested": [], "finished_twice": []},
-            "result_shape": {"ok": True}, "memory_rows": 1, "failure": None, "turn_status": "succeeded",
+            "result_shape": {"ok": True}, "memory_rows": 1, "candidate_rows": 1,
+            "failure": None, "turn_status": "succeeded",
         },
         "server_log_errors": [],
     }
@@ -113,6 +114,21 @@ def test_a_legitimate_cross_tree_diff_is_green(tmp_path):
     assert "两侧读者" in result.stdout, "读者身份要打印出来给人核对，而不是悄悄跳过"
 
 
+def test_successful_core_resume_event_surface_change_is_green(tmp_path):
+    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
+    old["resume"]["event_types"].append("artifact_staged")
+    old["resume"]["frame_events"].append("artifact_staged")
+    new["resume"]["event_types"].extend(["assistant_message_delta", "request_budget"])
+    new["resume"]["frame_events"].extend(["assistant_message_delta", "request_budget"])
+
+    result = _compare(tmp_path, old, new)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "request_budget" in result.stdout
+    assert "artifact_staged" in result.stdout
+
+
 def test_legacy_comparator_allowances_reject_unmeasured_additions(tmp_path):
     """R09 实测的三项差异只能按准确形状放行，不能把兼容分支变成通用白名单。"""
     old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
@@ -127,6 +143,21 @@ def test_legacy_comparator_allowances_reject_unmeasured_additions(tmp_path):
     repeated_scope = copy.deepcopy(new)
     repeated_scope["resume"]["event_types"].extend(["memory_scope", "memory_scope"])
     result = _compare(tmp_path, copy.deepcopy(old), repeated_scope)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "UNEXPECTED resume.event_types" in result.stdout
+
+    repeated_budget = copy.deepcopy(new)
+    repeated_budget["resume"]["event_types"].extend(["request_budget", "request_budget"])
+    result = _compare(tmp_path, copy.deepcopy(old), repeated_budget)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "UNEXPECTED resume.event_types" in result.stdout
+
+    legacy_artifact = copy.deepcopy(old)
+    legacy_artifact["resume"]["event_types"].append("artifact_staged")
+    legacy_artifact["resume"]["frame_events"].append("artifact_staged")
+    changed_result = copy.deepcopy(new)
+    changed_result["resume"]["result_shape"] = {"ok": False}
+    result = _compare(tmp_path, legacy_artifact, changed_result)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "UNEXPECTED resume.event_types" in result.stdout
 
@@ -185,6 +216,7 @@ def test_planted_regressions_each_turn_the_diff_red(tmp_path):
                                               "assistant_message_delta"]},
         "会话被改名": {f"sessions.{PENDING_SESSION}.detail_keys": ["id", "title"]},
         "memory 行数变了": {"resume.memory_rows": 2},
+        "候选记忆行数变了": {"resume.candidate_rows": 2},
         "续跑终态不是 succeeded": {"resume.turn_status": "outcome_unknown"},
     }
     for label, over in cases.items():

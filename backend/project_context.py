@@ -34,6 +34,30 @@ class ProjectContext:
         )
 
     @property
+    def state_dir(self) -> Path:
+        """Return the vault-owned state directory used by all storage domains."""
+        return self.story_store.state_dir
+
+    @property
+    def story_db_path(self) -> Path:
+        """Return the authoritative story database path."""
+        return self.story_store.db_path
+
+    @property
+    def agent_db_path(self) -> Path:
+        """Return the vault-wide Agent database path.
+
+        Rows remain separated by ``project_id`` inside this one database; a
+        ProjectContext never derives a second per-project Agent file.
+        """
+        return self.story_store.agent_db_path
+
+    @property
+    def knowledge_db_path(self) -> Path:
+        """Return the rebuildable vault-wide knowledge index path."""
+        return self.story_store.knowledge_db_path
+
+    @property
     def notes_root(self) -> Path:
         """Return the document root while preserving current project layout."""
         if self.project_id == self.default_project_id:

@@ -44,6 +44,27 @@ def _approved(registry, context: AgentToolContext, name: str, args: dict, call_i
     )
 
 
+def test_legacy_approved_preview_without_baseline_remains_resumable(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    story = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    context = _context(story, notes, "approval-legacy-memory")
+    registry = build_story_tool_registry()
+    args = {"kind": "preference", "content": "作者喜欢短句"}
+    approved = _approved(registry, context, "propose_agent_memory", args, "call-legacy-memory")
+    binding = dict(approved.approved_interactions["call-legacy-memory"])
+    legacy_preview = dict(binding["preview"])
+    legacy_preview.pop("approval_baseline", None)
+    binding["preview"] = legacy_preview
+    approved = replace(approved, approved_interactions={"call-legacy-memory": binding})
+
+    asyncio.run(registry.invoke_tool_neutral("propose_agent_memory", approved, "call-legacy-memory", args))
+
+    operations = context.operation_journal.list_operations(context.turn_id)
+    assert len(operations) == 1
+    assert operations[0]["status"] == "applied"
+
+
 def test_old_entity_approval_preserves_new_manual_edit(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()
@@ -74,7 +95,11 @@ def test_old_entity_approval_preserves_new_manual_edit(tmp_path):
 
     assert story.get_entity(entity["id"])["summary"] == "作者后来编辑的 C"
     operation = context.operation_journal.list_operations(context.turn_id)[0]
-    assert operation["status"] == "stale"
+    assert operation["status"] == "applied"
+    proposals = story.list_proposals(status="pending")
+    assert len(proposals) == 1
+    assert proposals[0]["kind"] == "entity_update"
+    assert proposals[0]["payload"]["expected_revision_id"] == baseline["entity_revision"]
 
 
 def test_old_chapter_approval_preserves_external_file_edit(tmp_path):
@@ -137,7 +162,11 @@ def test_old_managed_entity_approval_preserves_external_source_edit(tmp_path):
     assert preview_baseline["source_fingerprint"]
     assert rule_document.read_text(encoding="utf-8") == authored
     assert story.get_entity(entity["id"])["summary"] == "预览时的 A"
-    assert context.operation_journal.list_operations(context.turn_id)[0]["status"] == "stale"
+    assert context.operation_journal.list_operations(context.turn_id)[0]["status"] == "applied"
+    proposals = story.list_proposals(status="pending")
+    assert len(proposals) == 1
+    assert proposals[0]["kind"] == "entity_update"
+    assert proposals[0]["payload"]["expected_source_fingerprint"] == preview_baseline["source_fingerprint"]
 
 
 def test_old_chapter_proposal_preserves_external_file_edit(tmp_path):

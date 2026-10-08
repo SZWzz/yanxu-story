@@ -156,11 +156,15 @@ test('the authorization mode is a value on the wire, not a label', async ({ page
   await openWorkspace(page);
   await selectSession(page, title);
 
-  const patch = page.waitForRequest((req) => req.url().includes('/authorization'));
-  await page.getByLabel('授权模式').selectOption('auto');
-  const sent = await patch;
-  expect(sent.method()).toBe('PATCH');
-  expect(JSON.parse(sent.postData() ?? '{}')).toEqual({ authorization_mode: 'auto' });
+  const patch = page.waitForResponse(
+    (response) => response.url().includes('/authorization') && response.request().method() === 'PATCH',
+  );
+  await page.getByTestId('authorization-mode-trigger').click();
+  await page.getByRole('dialog', { name: '授权模式' }).getByRole('button', { name: /帮我批准/ }).click();
+  const response = await patch;
+  expect(response.status()).toBe(200);
+  expect(response.request().method()).toBe('PATCH');
+  expect(response.request().postDataJSON()).toEqual({ authorization_mode: 'auto' });
 
   const body = await (
     await request.get(`/api/agent/sessions/${(await searchSessionId(request, title))}?project_id=${project}`)
@@ -170,7 +174,7 @@ test('the authorization mode is a value on the wire, not a label', async ({ page
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await selectSession(page, title);
-  await expect(page.getByLabel('授权模式')).toHaveValue('auto');
+  await expect(page.getByTestId('authorization-mode-trigger')).toHaveAttribute('aria-label', '授权模式：帮我批准');
 });
 
 async function searchSessionId(
@@ -275,15 +279,21 @@ test('the chosen workflow is sent and becomes part of the turn record', async ({
   await selectSession(page, title);
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
-  const sent = page
-    .waitForRequest((req) => req.url().includes('/messages'), { timeout: 5_000 })
+  const accepted = page
+    .waitForResponse(
+      (response) => response.url().includes('/messages') && response.request().method() === 'POST',
+      { timeout: 5_000 },
+    )
     .catch(() => null);
   await chooseWorkflow(page, '连续性检查');
   await page.getByLabel('创作要求').fill('检查这一章的伏笔是否矛盾');
   await page.getByRole('button', { name: '发送' }).click();
-  const message = await sent;
-  expect(message).not.toBeNull();
-  expect((message?.postDataJSON() ?? {}).workflow).toBe('continuity_check');
+  const response = await accepted;
+  expect(response).not.toBeNull();
+  expect(response?.status()).toBe(202);
+  expect((response?.request().postDataJSON() ?? {}).workflow).toBe('continuity_check');
+  const acceptedTurn = (await response?.json())?.turn as { context?: Record<string, unknown> };
+  expect(acceptedTurn.context?.workflow).toBe('continuity_check');
 
   // The server's own turn record is the truth: a reload must still be able to say what
   // this turn was asked to do, which is what makes the history readable again.

@@ -21,6 +21,7 @@ from typing import Any, Iterable, Mapping
 
 from .ai import get_model_settings_snapshot, story_task_output_protocol
 from .document_service import DocumentService
+from .execution_admission import execution_admission_lock
 from .story_jobs import DurableJobService, JobError
 from .story_documents import content_fingerprint
 from .story_knowledge import story_record_document_path, sync_story_record
@@ -1322,6 +1323,13 @@ class NarrativeStore:
         run_id: str | None = None
         now = _now()
 
+        # AgentStore may need to migrate legacy rows out of story.sqlite3 on
+        # first use. Do that before the Story transaction below: enqueueing the
+        # durable Agent job from inside that transaction cannot reacquire a
+        # write reservation on the same Story database.
+        with self.store._agent_connect():
+            pass
+
         with self.store._connect() as connection:
             previous = connection.execute(
                 "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
@@ -1341,7 +1349,7 @@ class NarrativeStore:
         # validation. The write transaction below repeats all mutable checks.
         self.get_run(review_run_id)
 
-        with self.store.transaction(immediate=True) as connection:
+        with execution_admission_lock(self.store.state_dir), self.store.transaction(immediate=True) as connection:
             previous = connection.execute(
                 "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
                 (self.store.project_id, stable_idempotency),

@@ -747,8 +747,10 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
     白名单要是不小心写宽了，下面那圈「这些文件真存在」的断言会一起失效，所以两边都有牙。
     """
     allowed = {
+        "backend/agent_database.py",
         "backend/story_state.py",
         "backend/story_backup.py",
+        "backend/knowledge_store.py",
         "backend/sqlite_support.py",
         "backend/upgrade.py",
     }

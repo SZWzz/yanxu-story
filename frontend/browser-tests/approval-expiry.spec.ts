@@ -105,7 +105,7 @@ async function turnFace(sessionId: string): Promise<{ id: string; status: string
 
 /** 把那张还在等待的交互行的到期时间拨到过去；改不到恰好一行就是前提没造出来。 */
 function forceExpireThePendingCard(): void {
-  const dbFile = join(backend.vault, '.storyide', 'story.sqlite3');
+  const dbFile = join(backend.vault, '.storyide', 'agent.sqlite3');
   expect(existsSync(dbFile), `隔离后端的库不在 ${dbFile}`).toBe(true);
   expect(resolve(dbFile).startsWith(resolve(backend.vault) + sep), '要改的库不在隔离 vault 里面').toBe(true);
   expect(dbFile.includes(join('data', '.storyide')), '改到了真 vault 的形状').toBe(false);

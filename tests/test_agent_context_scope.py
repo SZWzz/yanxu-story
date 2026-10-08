@@ -19,6 +19,7 @@ import json
 import pytest
 
 from backend.agent_memory import AgentMemoryStore
+from backend.agent_service import AgentService
 from backend.agent_runtime.tools import run_gateway_tool
 from backend.agent_tools import (
     AgentToolContext,
@@ -768,66 +769,67 @@ def _memories(store, shen, secret):
     return blocked, opened
 
 
-def test_a_memory_citing_unavailable_material_does_not_enter_the_package(tmp_path):
-    """Agent 长期记忆是**另一条**进模型的通道：它引了什么，就得跟着同一道判定走。
-
-    2026-09-26 片 11 实测到 `get_current_context` 的 `sources[]` 里端着一整条记忆正文，
-    而那条记忆引的正是视角人物不知道的事实 —— 工具面 `#_memory_gate` 挡住了同一条，
-    打包层却整份放进包（同一句话在两个面上给出两个答案）。
-    """
+def test_agent_memory_snapshot_uses_story_pov_scope_without_entering_story_bundle(tmp_path):
+    """Agent 记忆单独成块，并按其引用的故事记录应用同一 POV 判定。"""
     store, shen, _ahe, chapter, secret = _novel(tmp_path)
     blocked, opened = _memories(store, shen, secret)
 
-    author = _run(store, tmp_path, {"scope": "author", "chapter_id": chapter["id"]})
-    assert blocked["id"] in str(author["sources"]) and SECRET_TEXT in author["model_input"], (
-        "夹具没造出「作者档问得到」的那条记忆，后面那句「挡住了」就只是空读数"
-    )
+    def bundle(scope):
+        return AgentService._context_bundle_for(
+            "alpha",
+            tmp_path,
+            store,
+            {"id": "session-memory-scope"},
+            {"scope": scope, "chapter_id": chapter["id"], "query": "钥匙"},
+            context_window=None,
+            max_output_tokens=None,
+        )
 
-    result = _run(store, tmp_path, {"scope": "pov", "chapter_id": chapter["id"]})
-
-    assert SECRET_TEXT not in result["model_input"], "记忆正文把视角外的材料原样带进了模型输入"
-    memory_rows = {
-        str(row["source_id"]): row for row in result["sources"] if "agent-memory" in str(row.get("source_id"))
+    author = bundle("author")
+    author_memory_ids = {
+        str(source.get("memory_id") or "")
+        for source in author["agent_memory_snapshot"]["sources"]
     }
-    blocked_row = next(row for sid, row in memory_rows.items() if blocked["id"] in sid)
-    assert not str(blocked_row.get("excerpt") or "") and not str(blocked_row.get("text") or ""), (
-        "挡下的记忆只许留元数据与理由：不许因为「被登记进清单」而把正文再回显一次"
+    assert {blocked["id"], opened["id"]} <= author_memory_ids
+    assert blocked["content"] not in author["model_input"]
+    assert all(
+        source.get("type") not in {"agent_short_term_memory", "agent_long_term_memory"}
+        for source in author["manifest"]
     )
-    # 那条记忆「存在」这件事仍然说出来（id 与标题留在清单里）—— 这与章标题/人物名同一格，
-    # 属 OPEN-019 那句待裁，不在这里替他定；这一条只判「正文不许跟着回来」。
-    opened_row = next(row for sid, row in memory_rows.items() if opened["id"] in sid)
-    assert str(opened_row.get("excerpt") or ""), (
-        "只引已知事实的那条记忆不许被顺带掏空 —— 挡的只能是被引的那一条"
+
+    result = bundle("pov")
+    assert blocked["content"] not in result["model_input"], "故事上下文不能混入 Agent 记忆正文"
+    assert opened["content"] not in result["model_input"]
+    memory_snapshot = result["agent_memory_snapshot"]
+    selected_ids = {
+        str(source.get("memory_id") or "") for source in memory_snapshot["sources"]
+    }
+    omitted = {
+        str(item.get("memory_id") or ""): str(item.get("reason") or "")
+        for item in memory_snapshot["omitted"]
+    }
+    assert blocked["id"] not in selected_ids
+    assert omitted.get(blocked["id"]) == "pov_scope"
+    assert opened["id"] in selected_ids
+    assert all(
+        source.get("type") not in {"agent_short_term_memory", "agent_long_term_memory"}
+        for source in result["manifest"]
     )
-    assert opened["id"] in str(result["model_input"]) or "门卫室" in result["model_input"]
 
 
-def test_the_package_declares_the_prose_it_cannot_judge(tmp_path):
-    """工作记忆是一份自由文本，没有任何可判引用：进包时必须在缺口里点名。
-
-    这一条钉的是**现状 + 自报**两件事：
-    ① 现状是"照样进包"（怎么处置属披露语义，等作者裁 = OPEN-022），所以这里不断言它被挡；
-    ② 但一份干净的 `coverage_gaps` 会被模型和作者读成"这一包按视角核过了"——
-       判不动的每一条都得自己站出来，这一格不许含糊。
-    """
+def test_old_working_memory_does_not_enter_the_story_context_by_default(tmp_path):
     store, shen, _ahe, chapter, secret = _novel(tmp_path)
     _memories(store, shen, secret)
     AgentMemoryStore(store).replace_short_term("本轮草稿：示例人物丙在第9幕才说出自己是示例人物的父亲。")
 
     result = _run(store, tmp_path, {"scope": "pov", "chapter_id": chapter["id"]})
 
-    kinds = [str(gap["kind"]) for gap in result["coverage_gaps"]]
-    assert "scope_memory_free_prose" in kinds, (
-        "自由文本记忆进了 POV 包却没说「判不动」：空的缺口清单会被读成「已按视角核过」"
-    )
+    assert "示例人物丙在第9幕才说出自己是示例人物的父亲" not in result["model_input"]
+    assert "scope_memory_free_prose" not in [str(gap["kind"]) for gap in result["coverage_gaps"]]
 
 
-def test_a_memory_citing_a_deleted_record_does_not_break_the_package(tmp_path):
-    """引用是作者以前存的：那条记录可能已经被删了。判不动要让打包继续，但要**说出来**。
-
-    这一格钉两件事：① 一次读不许被一条悬空引用炸掉（`#record_scope` 对缺失记录是直接抛错的）；
-    ② "引用判不动"与"判过且放行"是两件事 —— 前者必须进缺口清单，否则一份干净的包会被读成已按视角核过。
-    """
+def test_a_memory_citing_a_deleted_record_is_omitted_from_the_frozen_snapshot(tmp_path):
+    """悬空故事引用是判不动的 Agent 记忆，不能进入 POV 回合快照。"""
     store, shen, _ahe, chapter, secret = _novel(tmp_path)
     blocked, _opened = _memories(store, shen, secret)
     gone = store.create_fact(
@@ -843,15 +845,19 @@ def test_a_memory_citing_a_deleted_record_does_not_break_the_package(tmp_path):
     orphan = memory.activate_long_term(orphan["id"], expected_revision=int(orphan["revision"]))
     store.delete_fact(gone["id"], expected_revision_id=gone["revision_id"])
 
-    result = _run(store, tmp_path, {"scope": "pov", "chapter_id": chapter["id"]})
-
-    kinds = [str(gap["kind"]) for gap in result["coverage_gaps"]]
-    assert kinds.count("scope_memory_free_prose") == 1, (
-        "缺口只报一次，但那条悬空引用的记忆必须被算进去（工作记忆 + 判不动的引用同属这一格）"
+    result = AgentService._context_bundle_for(
+        "alpha",
+        tmp_path,
+        store,
+        {"id": "session-orphan-memory"},
+        {"scope": "pov", "chapter_id": chapter["id"], "query": "悬空引用"},
+        context_window=None,
+        max_output_tokens=None,
     )
-    detail = next(
-        str(gap["detail"]) for gap in result["coverage_gaps"]
-        if str(gap["kind"]) == "scope_memory_free_prose"
+    snapshot = result["agent_memory_snapshot"]
+    assert all(source.get("memory_id") != orphan["id"] for source in snapshot["sources"])
+    assert any(
+        item.get("memory_id") == orphan["id"] and item.get("reason") == "pov_unjudged"
+        for item in snapshot["omitted"]
     )
-    assert "2 条" in detail, f"两条判不动的记忆要一起数出来：实测={detail}"
-    assert SECRET_TEXT not in result["model_input"], "顺带确认：可判的那条仍然被挡着"
+    assert orphan["id"] not in result["model_input"]

@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from .execution_admission import (
     ensure_payload_within_limit,
     ensure_queue_capacity,
+    execution_admission_lock,
     has_execution_slot,
 )
 
@@ -116,6 +117,7 @@ class DurableJobService:
         self,
         connection: Any,
         *,
+        agent_connection: Any | None = None,
         task: str,
         input: Mapping[str, Any],
         idempotency_key: str,
@@ -161,7 +163,12 @@ class DurableJobService:
                 return self._row(row)
 
         ensure_payload_within_limit(input_dict)
-        ensure_queue_capacity(connection, project_id=self.store.project_id)
+        ensure_queue_capacity(
+            connection,
+            project_id=self.store.project_id,
+            agent_connection=agent_connection,
+            story_connection=connection,
+        )
 
         now = _now()
         job_id = f"job_{uuid.uuid4().hex}"
@@ -210,18 +217,20 @@ class DurableJobService:
         story_commit_id: str | None = None,
         attempt: int = 1,
     ) -> dict[str, Any]:
-        with self.store.transaction(immediate=True) as connection:
-            return self._enqueue_connection(
-                connection,
-                task=task,
-                input=input,
-                idempotency_key=idempotency_key,
-                input_fingerprint=input_fingerprint,
-                chapter_id=chapter_id,
-                chapter_revision_id=chapter_revision_id,
-                story_commit_id=story_commit_id,
-                attempt=attempt,
-            )
+        with execution_admission_lock(self.store.state_dir), self.store._agent_connect() as agent_connection:
+            with self.store.transaction(immediate=True) as connection:
+                return self._enqueue_connection(
+                    connection,
+                    agent_connection=agent_connection,
+                    task=task,
+                    input=input,
+                    idempotency_key=idempotency_key,
+                    input_fingerprint=input_fingerprint,
+                    chapter_id=chapter_id,
+                    chapter_revision_id=chapter_revision_id,
+                    story_commit_id=story_commit_id,
+                    attempt=attempt,
+                )
 
     def enqueue_in_transaction(
         self,
@@ -237,17 +246,19 @@ class DurableJobService:
         attempt: int = 1,
     ) -> dict[str, Any]:
         """Enqueue inside a caller-owned transaction that also commits its owner row."""
-        return self._enqueue_connection(
-            connection,
-            task=task,
-            input=input,
-            idempotency_key=idempotency_key,
-            input_fingerprint=input_fingerprint,
-            chapter_id=chapter_id,
-            chapter_revision_id=chapter_revision_id,
-            story_commit_id=story_commit_id,
-            attempt=attempt,
-        )
+        with execution_admission_lock(self.store.state_dir), self.store._agent_connect() as agent_connection:
+            return self._enqueue_connection(
+                connection,
+                agent_connection=agent_connection,
+                task=task,
+                input=input,
+                idempotency_key=idempotency_key,
+                input_fingerprint=input_fingerprint,
+                chapter_id=chapter_id,
+                chapter_revision_id=chapter_revision_id,
+                story_commit_id=story_commit_id,
+                attempt=attempt,
+            )
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.store._connect() as connection:
@@ -351,7 +362,7 @@ class DurableJobService:
         now = datetime.now(timezone.utc)
         now_text = now.isoformat(timespec="microseconds")
         expires = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
-        with self.store._connect() as connection:
+        with execution_admission_lock(self.store.state_dir), self.store._agent_connect() as agent_connection, self.store._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._recover_expired(connection, now_text)
             if not has_execution_slot(
@@ -359,6 +370,8 @@ class DurableJobService:
                 project_id=self.store.project_id,
                 parent_attempt_id=parent_attempt_id,
                 parent_lease_token=parent_lease_token,
+                agent_connection=agent_connection,
+                story_connection=connection,
             ):
                 if job_id:
                     requested = connection.execute(

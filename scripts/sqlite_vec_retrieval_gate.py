@@ -236,6 +236,7 @@ def measure_case(dimensions: int, chunks: int, *, warmups: int, samples: int) ->
     """Run the current production path on one synthetic layout and time it."""
 
     import backend.story_rag as story_rag
+    from backend.story_rag_index_repository import RagIndexRepository
     from backend.story_state import StoryStateStore
 
     with tempfile.TemporaryDirectory(prefix="storyide-vec-gate-") as temporary:
@@ -307,8 +308,8 @@ def measure_case(dimensions: int, chunks: int, *, warmups: int, samples: int) ->
                         space_id = dense_index.get("space_id")
             finally:
                 Path.read_text = original_read_text
-            connection = sqlite3.connect(store.db_path)
-            try:
+            index_store = RagIndexRepository(store).store
+            with index_store._connect() as connection:
                 vector_bytes = int(connection.execute(
                     "SELECT coalesce(sum(length(embedding_blob)), 0) FROM story_rag_index_vectors"
                 ).fetchone()[0])
@@ -318,9 +319,7 @@ def measure_case(dimensions: int, chunks: int, *, warmups: int, samples: int) ->
                 document_rows = int(connection.execute(
                     "SELECT count(*) FROM story_rag_index_documents"
                 ).fetchone()[0])
-            finally:
-                connection.close()
-            index_bytes = int(store.db_path.stat().st_size)
+            index_bytes = int(index_store.db_path.stat().st_size)
         finally:
             restore()
 

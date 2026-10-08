@@ -204,6 +204,7 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
     """重建中途炸掉不许留下"半新半旧还标着已刷新"：要么全对，要么下次照样重算。"""
 
     from backend import story_rag
+    from backend.story_rag_index_repository import RagIndexRepository
     from backend.story_state import StoryStateStore as Store
 
     store = Store(tmp_path, project_id="alpha")
@@ -214,7 +215,8 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
         (notes / "章节" / f"{name}.md").write_text(f"# 第{name}章\n\n{text}\n", encoding="utf-8")
 
     baseline = story_rag.ensure_rag_index(notes, store)
-    with store._connect() as connection:
+    index_store = RagIndexRepository(store).store
+    with index_store._connect() as connection:
         rows_before = connection.execute(
             "SELECT path, content_hash FROM story_rag_index_documents WHERE project_id = ? ORDER BY path",
             (store.project_id,),
@@ -233,7 +235,7 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
     with pytest.raises(RuntimeError):
         story_rag.ensure_rag_index(notes, store)
 
-    with store._connect() as connection:
+    with index_store._connect() as connection:
         rows_after = connection.execute(
             "SELECT path, content_hash FROM story_rag_index_documents WHERE project_id = ? ORDER BY path",
             (store.project_id,),

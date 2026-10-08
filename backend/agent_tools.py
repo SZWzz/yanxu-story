@@ -47,6 +47,7 @@ from .agent_tool_context import (
     _arg_list_or_turn,
     _arg_or_turn,
     _context_bundle,
+    _open_story_knowledge,
     _preview_story_context,
     _search_story,
     _search_story_context,
@@ -84,6 +85,7 @@ from .agent_tool_schemas import (
     AskUserQuestionArgs,
     AskStoryDirectionArgs,
     SearchStoryContextArgs,
+    OpenStoryKnowledgeArgs,
     SearchAgentMemoryArgs,
     GetAgentMemoryArgs,
     ProposeAgentMemoryArgs,
@@ -295,6 +297,10 @@ from .agent_tool_memory import (
     _preview_propose_agent_memory,
     _propose_agent_memory,
     _search_agent_memory,
+)
+from .agent_tool_history import (
+    open_agent_history as _open_agent_history,
+    search_agent_history as _search_agent_history,
 )
 from .agent_tool_narrative_workflows import (
     SCOPE_AUDIT_KEY,
@@ -1168,6 +1174,12 @@ class AgentToolRegistry:
                 **lease_kwargs(),
             )
             baseline = approval_preview.get("approval_baseline")
+            if "approval_baseline" not in approval_preview:
+                # Persisted approvals from before preview integrity hashes still
+                # carry the author's exact preview and an args hash checked above.
+                # Freeze that durable preview once when a resumed call is claimed.
+                approval_preview = _freeze_approval_baseline(approval_preview, raw_args)
+                baseline = approval_preview.get("approval_baseline")
             tool_context = replace(
                 tool_context,
                 operation_id=operation_id,
@@ -2120,6 +2132,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_preview_write_chapter', _preview_write_chapter),
         ('_preview_write_file', _preview_write_file),
         ('_propose_agent_memory', _propose_agent_memory),
+        ('_open_agent_history', _open_agent_history),
+        ('_open_story_knowledge', _open_story_knowledge),
         ('_read_blueprint', _read_blueprint),
         ('_read_chapter', _read_chapter),
         ('_read_file', _read_file),
@@ -2128,6 +2142,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_run_bash', _run_bash),
         ('_run_story_narrative', _run_story_narrative),
         ('_search_agent_memory', _search_agent_memory),
+        ('_search_agent_history', _search_agent_history),
         ('_search_files', _search_files),
         ('_search_story', _search_story),
         ('_search_story_context', _search_story_context),

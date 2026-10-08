@@ -63,8 +63,9 @@ def _legacy_store(tmp_path, project_id="alpha", texts=("山林与古树的故事
     return store, notes
 
 
-def _rows(store, sql, params=()):
-    connection = sqlite3.connect(store.db_path)
+def _rows(store, sql, params=(), *, database="knowledge"):
+    db_path = store.knowledge_db_path if database == "knowledge" else store.db_path
+    connection = sqlite3.connect(db_path)
     connection.row_factory = sqlite3.Row
     try:
         return [dict(row) for row in connection.execute(sql, params).fetchall()]
@@ -72,8 +73,9 @@ def _rows(store, sql, params=()):
         connection.close()
 
 
-def _legacy_count(store):
-    connection = sqlite3.connect(store.db_path)
+def _legacy_count(store, *, database="knowledge"):
+    db_path = store.knowledge_db_path if database == "knowledge" else store.db_path
+    connection = sqlite3.connect(db_path)
     try:
         return connection.execute(
             f"SELECT count(*) FROM {LEGACY_TABLE} WHERE project_id = ?", (store.project_id,)
@@ -166,15 +168,19 @@ def test_publishing_cleans_only_this_projects_legacy_rows(tmp_path):
     store_a, notes = _legacy_store(tmp_path, "alpha")
     store_b = StoryStateStore(tmp_path / "vault", project_id="beta")
     _seed_legacy_index(store_b, notes)
-    assert _legacy_count(store_a) > 0 and _legacy_count(store_b) > 0
+    assert _legacy_count(store_a, database="story") > 0
+    assert _legacy_count(store_b, database="story") > 0
 
     repo_a = RagIndexRepository(store_a)
     repo_a.ensure_schema()
     _rebuild(repo_a, repo_a.legacy_chunks(), embed=lambda text: [1.0, 0.0, 0.0, 0.0])
 
     assert _legacy_count(store_a) == 0, "本项目 legacy 行在成功发布后清理"
-    assert _legacy_count(store_b) > 0, "其他项目的 legacy 行必须保留"
-    assert _rows(store_b, f"SELECT path FROM {LEGACY_TABLE} WHERE project_id = 'beta'")
+    assert _legacy_count(store_a, database="story") == 0, "迁移后旧副本已从 Story 清除"
+    assert _legacy_count(store_b, database="story") > 0, "其他项目的 legacy 行必须保留"
+    assert _rows(
+        store_b, f"SELECT path FROM {LEGACY_TABLE} WHERE project_id = 'beta'", database="story"
+    )
 
 
 def test_an_interrupted_rebuild_leaves_legacy_author_rows_and_markdown_untouched(tmp_path):
@@ -186,7 +192,7 @@ def test_an_interrupted_rebuild_leaves_legacy_author_rows_and_markdown_untouched
     markdown_before = {path.name: path.read_bytes() for path in notes.glob("*.md")}
 
     with pytest.raises(RuntimeError):
-        with store.transaction(immediate=True):
+        with repo.store.transaction(immediate=True):
             _stage_all(repo, repo.legacy_chunks(), embed=lambda text: [1.0, 0.0, 0.0, 0.0])
             raise RuntimeError("rebuild interrupted")
 
@@ -238,7 +244,7 @@ def test_publication_rolls_back_with_the_callers_transaction(tmp_path):
     legacy_rows_before = _legacy_count(store)
 
     with pytest.raises(RuntimeError):
-        with store.transaction(immediate=True):
+        with repo.store.transaction(immediate=True):
             repo.publish_generation(
                 generation_id="gen-1", expected_revision=0, expected_config_id=CONFIG_ID,
                 manifest_hash=manifest,

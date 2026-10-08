@@ -302,6 +302,13 @@ ARGS = {
     "search_files": ("query", "第9幕"),
     "search_story": ("query", "灯座"),
     "search_story_context": ("query", "父亲"),
+    "open_story_knowledge": {
+        "source_id": "note:章节/0002.md",
+        "expected_fingerprint": "knowledge_fingerprint",
+        "expected_generation": None,
+    },
+    "search_agent_history": {"query": "第9幕", "session_id": "history_session"},
+    "open_agent_history": {"session_id": "history_session", "turn_id": "history_turn"},
     "get_story_entity": ("id", "deng"),
     "get_material_schema": ("entity_id", "deng"),
     "get_material_detail": ("entity_id", "deng"),
@@ -356,6 +363,8 @@ GATED: frozenset[str] = frozenset(
         # 片 29：规则原文那一族量到 `[]` 之后搬进来（`read_file` 上一片就在本堆，它这格现在连规则文档也挡）。
         # 判据 `tests/test_agent_tool_scope.py#test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces`。
         "read_file", "get_story_rules", "search_files", "search_story", "search_story_context",
+        # 精确 knowledge open 与历史检索都要按当前 POV 重判来源；作者档能读到未披露章，POV 档要挡住。
+        "open_story_knowledge", "search_agent_history", "open_agent_history",
         # 片 31：判不动的记忆文本按 DEC-005 裁掉之后，这一格实测到 `[]`（工作记忆与无引用记忆都不带了）。
         "search_agent_memory",
         # 2026-09-27 DEC-005 第一片：项目自带技能（`<workspace>/skills/…`）从第四堆搬进来。
@@ -668,6 +677,28 @@ def _vault(tmp_path):
         (Path(notes) / "skills" / SKILL_NAME / "SKILL.md").write_text(
             SKILL_DOC + "\n补一行：这一段先按住，不许提前点名。\n", encoding="utf-8"
         )
+    import hashlib
+
+    from backend.agent_store import AgentStore
+
+    agent = AgentStore(store)
+    history_session = agent.create_session(title="tool scope inventory")
+    history_turn = agent.create_turn(
+        history_session["id"], request_id="tool-scope-inventory", prompt="请记住第9幕的线索。"
+    )
+    history_attempt = agent.claim_attempt(history_turn["current_attempt_id"], worker_id="tool-scope-inventory")
+    assert history_attempt is not None
+    completed_history = agent.finalize_success(
+        attempt_id=history_attempt["id"],
+        assistant_text=SECRET_BODY,
+        result_history=[
+            {"role": "user", "content": "请记住第9幕的线索。"},
+            {"role": "assistant", "content": SECRET_BODY},
+        ],
+        worker_id="tool-scope-inventory",
+        lease_token=history_attempt["lease_token"],
+        assistant_event_payload={"text": SECRET_BODY},
+    )
     ids = {
         "shen": shen, "ahe": ahe, "deng": deng, "chapter": chapter["id"], "later": later["id"],
         "secret": secret["id"], "known": known["id"], "secret_rel": secret_rel, "thread": thread["id"],
@@ -677,6 +708,9 @@ def _vault(tmp_path):
         "early": early["id"], "late": late["id"], "commit": commit["id"], "artifact": delivery,
         "audit": audit["id"], "memory": memory_secret, "memory_known": memory_known,
         "run": blocked_run["id"],
+        "history_session": history_session["id"],
+        "history_turn": completed_history["turn"]["id"],
+        "knowledge_fingerprint": hashlib.sha256((notes / "章节" / "0002.md").read_bytes()).hexdigest(),
     }
     return store, notes, ids
 

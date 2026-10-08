@@ -15,6 +15,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -290,6 +291,8 @@ class StoryStateStore:
         self.vault_root = Path(vault_root).expanduser().resolve()
         self.state_dir = self.vault_root / ".storyide"
         self.db_path = self.state_dir / "story.sqlite3"
+        self.agent_db_path = self.state_dir / "agent.sqlite3"
+        self.knowledge_db_path = self.state_dir / "knowledge.sqlite3"
         self.project_id = self._validate_project_id(project_id)
         self.default_project_id = self._validate_project_id(default_project_id)
         if self.db_path.is_file():
@@ -301,6 +304,8 @@ class StoryStateStore:
         self._connection_scope: ContextVar[sqlite3.Connection | None] = ContextVar(
             f"storyide_connection_scope_{id(self)}", default=None
         )
+        self._agent_store_lock = threading.RLock()
+        self._agent_store_instance = None
         self._initialize()
 
     @staticmethod
@@ -340,35 +345,81 @@ class StoryStateStore:
                             f"unsupported story state schema version: {story_version}"
                         )
 
-                if "agent_v2_schema_meta" in tables:
-                    columns = {
-                        str(row[1])
-                        for row in connection.execute('PRAGMA table_info("agent_v2_schema_meta")')
-                    }
-                    if not {"id", "schema_version"}.issubset(columns):
-                        raise StoryStateError("Agent schema metadata is invalid; refusing to modify this database")
-                    row = connection.execute(
-                        "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
-                    ).fetchone()
-                    if row is None:
-                        raise StoryStateError("Agent schema metadata is incomplete; refusing to modify this database")
-                    try:
-                        agent_version = int(row[0])
-                    except (TypeError, ValueError) as exc:
-                        raise StoryStateError(
-                            "Agent schema metadata is invalid; refusing to modify this database"
-                        ) from exc
-                    if agent_version > AGENT_SCHEMA_VERSION:
-                        raise StoryStateError(
-                            f"unsupported Agent schema version: {agent_version} "
-                            f"(supported: {AGENT_SCHEMA_VERSION})"
-                        )
-                # Keep Agent's detailed partial-shape checks ahead of Story DDL too.
-                # AgentStore performs the same gate before its own writes, but the
-                # Story store is initialized first in the runtime.
-                from .agent_store import AgentStore
+                # Once split, validate the authoritative Agent file before any
+                # Story DDL. Before split, validate the legacy Agent tables in
+                # this file so the one-time copy never follows an unsupported
+                # schema. Retained legacy tables are not revalidated afterward.
+                agent_database = database.parent / "agent.sqlite3"
+                if agent_database.is_file():
+                    from .agent_store import AgentStore
 
-                AgentStore._preflight_task_schema(connection)
+                    agent_connection = open_readonly(agent_database, timeout=5)
+                    try:
+                        agent_tables = {
+                            str(row[0])
+                            for row in agent_connection.execute(
+                                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                            ).fetchall()
+                        }
+                        if "agent_v2_schema_meta" in agent_tables:
+                            columns = {
+                                str(row[1])
+                                for row in agent_connection.execute(
+                                    'PRAGMA table_info("agent_v2_schema_meta")'
+                                )
+                            }
+                            if not {"id", "schema_version"}.issubset(columns):
+                                raise StoryStateError(
+                                    "Agent schema metadata is invalid; refusing to modify this database"
+                                )
+                            row = agent_connection.execute(
+                                "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+                            ).fetchone()
+                            if row is None:
+                                raise StoryStateError(
+                                    "Agent schema metadata is incomplete; refusing to modify this database"
+                                )
+                            try:
+                                agent_version = int(row[0])
+                            except (TypeError, ValueError) as exc:
+                                raise StoryStateError(
+                                    "Agent schema metadata is invalid; refusing to modify this database"
+                                ) from exc
+                            if agent_version > AGENT_SCHEMA_VERSION:
+                                raise StoryStateError(
+                                    f"unsupported Agent schema version: {agent_version} "
+                                    f"(supported: {AGENT_SCHEMA_VERSION})"
+                                )
+                        AgentStore._preflight_task_schema(agent_connection)
+                    finally:
+                        agent_connection.close()
+                else:
+                    if "agent_v2_schema_meta" in tables:
+                        columns = {
+                            str(row[1])
+                            for row in connection.execute('PRAGMA table_info("agent_v2_schema_meta")')
+                        }
+                        if not {"id", "schema_version"}.issubset(columns):
+                            raise StoryStateError("Agent schema metadata is invalid; refusing to modify this database")
+                        row = connection.execute(
+                            "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+                        ).fetchone()
+                        if row is None:
+                            raise StoryStateError("Agent schema metadata is incomplete; refusing to modify this database")
+                        try:
+                            agent_version = int(row[0])
+                        except (TypeError, ValueError) as exc:
+                            raise StoryStateError(
+                                "Agent schema metadata is invalid; refusing to modify this database"
+                            ) from exc
+                        if agent_version > AGENT_SCHEMA_VERSION:
+                            raise StoryStateError(
+                                f"unsupported Agent schema version: {agent_version} "
+                                f"(supported: {AGENT_SCHEMA_VERSION})"
+                            )
+                    from .agent_store import AgentStore
+
+                    AgentStore._preflight_task_schema(connection)
             finally:
                 connection.close()
         except StoryStateError:
@@ -381,6 +432,26 @@ class StoryStateStore:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def _open_agent_connection(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.agent_db_path, factory=_ClosingConnection)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def _remember_agent_store(self, store: Any) -> None:
+        with self._agent_store_lock:
+            if self._agent_store_instance is None:
+                self._agent_store_instance = store
+
+    def _agent_connect(self) -> sqlite3.Connection:
+        with self._agent_store_lock:
+            if self._agent_store_instance is None:
+                from .agent_store import AgentStore
+
+                self._agent_store_instance = AgentStore(self)
+            store = self._agent_store_instance
+        return store._connect()
 
     def _connect(self) -> sqlite3.Connection | _TransactionConnectionProxy | _ConnectionScopeProxy:
         active = self._transaction_connection.get()
@@ -470,19 +541,6 @@ class StoryStateStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-
-                CREATE TABLE IF NOT EXISTS agent_profiles (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL UNIQUE,
-                    name TEXT NOT NULL DEFAULT 'StoryIDE Agent',
-                    memory_revision INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_agent_profiles_project
-                    ON agent_profiles(project_id, id);
 
                 CREATE TABLE IF NOT EXISTS chapters (
                     id TEXT PRIMARY KEY,
@@ -980,11 +1038,6 @@ class StoryStateStore:
             for row in unphased:
                 self._insert_legacy_relationship_episode(connection, str(row[0]), str(row[1] or "active"))
 
-            # Every project owns exactly one Agent identity.  This is an
-            # additive migration for existing vaults; the profile is not a
-            # session and remains stable when the author starts a new chat.
-            for project in connection.execute("SELECT id FROM projects").fetchall():
-                self._ensure_agent_profile(connection, str(project[0]))
             initialize_extension_schema(connection)
             connection.execute(
                 """

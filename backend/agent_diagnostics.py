@@ -148,7 +148,7 @@ class AgentDiagnosticsService:
             generated = generated.replace(tzinfo=timezone.utc)
         else:
             generated = generated.astimezone(timezone.utc)
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection, self.story_store._connect() as story_connection:
             connection.execute("BEGIN")
             if not self._table_exists(connection, "agent_v2_sessions"):
                 raise KeyError("agent session not found")
@@ -237,7 +237,11 @@ class AgentDiagnosticsService:
                 operations_truncated = len(operation_rows) > MAX_DIAGNOSTIC_OPERATIONS
 
             capacity = execution_capacity_snapshot(
-                connection, project_id=self.project_id, session_id=session_id
+                connection,
+                project_id=self.project_id,
+                session_id=session_id,
+                agent_connection=connection,
+                story_connection=story_connection,
             )
 
         operations_by_attempt: dict[str, list[dict[str, str]]] = {}

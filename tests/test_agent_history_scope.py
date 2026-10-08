@@ -335,17 +335,24 @@ def test_the_context_a_stub_provider_actually_received_matches_its_manifest(tmp_
 
         async def exercise():
             session = service.create_session("alpha")
+            context = {
+                "chapter_id": chapter["id"],
+                "scope": "pov",
+                "selection": "甲板上只剩风声。",
+                "query": "接着往下写",
+                "context_char_budget": 9_000,
+            }
+            preview = service.preview_context("alpha", session["id"], context=context)
+            context.update(
+                context_preparation_id=preview["preparation_id"],
+                context_fingerprint=preview["fingerprint"],
+            )
             await service.submit_message(
                 "alpha",
                 session["id"],
                 request_id="req-k06-manifest",
                 content="接着往下写",
-                context={
-                    "chapter_id": chapter["id"],
-                    "scope": "pov",
-                    "selection": "甲板上只剩风声。",
-                    "context_char_budget": 9_000,
-                },
+                context=context,
             )
             for _ in range(900):
                 turn = service.timeline("alpha", session["id"])["turns"][0]
@@ -419,16 +426,15 @@ def _two_memories(store, shen, secret):
 
     remember("上一轮记下的：" + SECRET, secret["id"])
     remember(MEMORY_OPEN_TEXT, known["id"])
-    # 工作记忆是自由文本，处置等 OPEN-022：这里放一句无害的话，免得两条判据混在一格上
+    # 旧工作记忆是项目共享文件；普通新会话不自动读取它。
     memory.replace_short_term("本轮草稿：接着写风声那一段。")
 
 
 def test_a_pov_turn_does_not_receive_memory_it_cannot_be_told_about(tmp_path):
-    """运行时把 Agent 记忆拼成一段发进 system 消息：这一段也要过**同一道**判定。
+    """长期记忆在运行时按同一道 POV 判定；旧共享工作记忆不自动进入新会话。
 
     与打包层那条判据（`tests/test_agent_context_scope.py`）分开写是有原因的：
-    `agent_service` 里那一段是 `context_sources()` 直接拼进 `agent_memory_prompt` 的，
-    **不经过** `_apply_scope` —— 片 11 修好的那一层管不到它（DEV-20260926-034 按未证记名的就是这一格）。
+    Agent 记忆从独立快照进入模型，不经过 `_apply_scope`，因此必须在这里复核引用范围。
     """
     store, _notes, shen, _ahe, chapter, secret = _novel(tmp_path)
     root = tmp_path / "project"
@@ -474,6 +480,7 @@ def test_a_pov_turn_does_not_receive_memory_it_cannot_be_told_about(tmp_path):
         "允许那条记忆也没发出去：那一格根本没在发记忆，下面那句挡住了不算判据"
     )
     assert SECRET not in sent, "引了视角外事实的那条记忆，正文照样进了模型输入"
+    assert "本轮草稿：接着写风声那一段。" not in sent, "旧项目共享工作记忆未经选择进入了新会话"
 
     # 挡了这件事必须**事后读得到**：与 `history_scope` 那一格同一形状
     events = [
@@ -490,6 +497,4 @@ def test_a_pov_turn_does_not_receive_memory_it_cannot_be_told_about(tmp_path):
     assert SECRET not in json.dumps(payload, ensure_ascii=False), (
         "事件本身不许把被挡的正文再带一份出去（留痕只到身份与理由）"
     )
-    assert payload["unjudged_prose"] >= 1, (
-        "工作记忆那份自由文本必须被记成判不动：不记就等于让这条通道看起来全判过了"
-    )
+    assert payload["unjudged_prose"] == 0, "未挂载的旧工作记忆不应混进本回合的记忆判定"

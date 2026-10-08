@@ -63,7 +63,7 @@ def test_the_base_install_retrieves_without_the_extra(tmp_path):
         assert trace["backend_reason"], "回退必须带可见原因"
         assert native_status()["status"] == "unavailable"
 
-    with sqlite3.connect(store.db_path) as connection:
+    with sqlite3.connect(store.knowledge_db_path) as connection:
         for table in ("story_rag_index_heads", "story_rag_index_vectors"):
             assert connection.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] > 0
     artifact = create_story_backup(store, tmp_path, tmp_path / "base-install.zip")

@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from backend import story_state
+from backend.agent_store import AgentStore
 from backend.agent_service import AgentService
+from backend.story_rag_index_repository import RagIndexRepository
 from backend.story_rag import ensure_rag_index
 from backend.story_state import StoryStateStore
 
@@ -15,16 +17,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core_script import core_script  # noqa: E402
 
 
-def test_agent_context_bundle_reuses_one_story_database_connection(tmp_path, monkeypatch):
+def test_agent_context_bundle_uses_the_three_project_databases(tmp_path, monkeypatch):
     notes_root = tmp_path / "notes"
     notes_root.mkdir()
     store = StoryStateStore(tmp_path, project_id="default")
+    AgentStore(store)
+    RagIndexRepository(store).ensure_schema()
     opened = []
     original_connect = story_state.sqlite3.connect
 
     def counted_connect(*args, **kwargs):
         connection = original_connect(*args, **kwargs)
-        opened.append(connection)
+        opened.append(Path(connection.execute("PRAGMA database_list").fetchone()[2]).resolve())
         return connection
 
     monkeypatch.setattr(story_state.sqlite3, "connect", counted_connect)
@@ -40,7 +44,11 @@ def test_agent_context_bundle_reuses_one_story_database_connection(tmp_path, mon
     )
 
     assert bundle["project_id"] == "default"
-    assert len(opened) == 1
+    assert set(opened) == {
+        store.db_path.resolve(),
+        store.agent_db_path.resolve(),
+        store.knowledge_db_path.resolve(),
+    }
 
 
 def test_connection_scope_reuses_connection_and_preserves_helper_commits(tmp_path):
@@ -78,7 +86,7 @@ def test_connection_scope_keeps_rag_index_refreshes_persisted(tmp_path):
 
     assert first["updated_chunks"] == 1
     assert second["updated_chunks"] == 1
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         row = connection.execute(
             "SELECT text FROM story_rag_index_vectors WHERE project_id = ? AND path = ?",
             (store.project_id, "clue.md"),
@@ -105,7 +113,7 @@ def test_connection_scope_keeps_explicit_transactions_atomic(tmp_path):
         assert row["count"] == 0
 
 
-def test_agent_worker_context_preparation_reuses_its_outer_connection_scope(tmp_path, monkeypatch):
+def test_agent_worker_context_preparation_closes_each_connection_scope(tmp_path, monkeypatch):
     store = StoryStateStore(tmp_path, project_id="alpha")
     notes_root = tmp_path / "notes"
     notes_root.mkdir()
@@ -141,4 +149,6 @@ def test_agent_worker_context_preparation_reuses_its_outer_connection_scope(tmp_
     asyncio.run(exercise())
 
     assert len(scope_connections) >= 3
-    assert scope_connections[1] is scope_connections[2]
+    for connection in scope_connections:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")

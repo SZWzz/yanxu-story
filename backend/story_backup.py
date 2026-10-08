@@ -14,6 +14,7 @@ from typing import Any
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from .agent_memory import AgentMemoryStore
 from .document_store import DocumentStore
+from .story_rag_index_repository import RagIndexRepository
 from .provider_credentials import secret_file_paths
 from .story_state import SCHEMA_NAME, SCHEMA_VERSION, StoryStateError, StoryStateStore
 
@@ -152,31 +153,6 @@ _OPTIONAL_COUNTED_TABLES = (
     "draft_candidates",
     "setting_candidates",
     "delivery_artifacts",
-    "agent_v2_sessions",
-    "agent_v2_turns",
-    "agent_v2_events",
-    "agent_v2_event_state",
-    "agent_v2_event_snapshots",
-    "agent_v2_context_compressions",
-    "agent_v2_context_checkpoints",
-    "agent_v2_attempts",
-    "agent_v2_interactions",
-    "agent_v2_operations",
-    "agent_v2_checkpoints",
-    "agent_v2_history_envelopes",
-    "agent_v2_task_batch_controls",
-    "agent_v2_task_batch_items",
-    "agent_v2_task_batches",
-    "agent_v2_task_decisions",
-    "agent_v2_task_summaries",
-    "agent_v2_task_sessions",
-    "agent_v2_task_items",
-    "agent_v2_tasks",
-    "agent_profiles",
-    "agent_memory_items",
-    "agent_memory_chunks",
-    "agent_memory_events",
-    "agent_v2_artifacts",
     "story_model_settings",
     # Document identity and its operation journal: without these two a restore
     # would verify every table except the ones that decide which file is which
@@ -298,7 +274,221 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
         for name in optional_names:
             if StoryStateStore._table_exists(connection, name):
                 counts[name] = count_project_rows(name)
-        return counts
+    agent_store = AgentStore(store)
+    with agent_store._connect() as connection:
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+            if str(row[0]).startswith(("agent_", "agent_v2_"))
+            and "project_id" in {
+                str(column[1])
+                for column in connection.execute(
+                    f'PRAGMA table_info("{str(row[0]).replace(chr(34), chr(34) * 2)}")'
+                ).fetchall()
+            }
+        ]
+        for table in tables:
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            counts[table] = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id = ?",
+                    (store.project_id,),
+                ).fetchone()[0]
+            )
+    with RagIndexRepository(store).store._connect() as connection:
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+        ]
+        for table in tables:
+            if table.startswith("sqlite_"):
+                continue
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted_table})")
+            }
+            if "project_id" in columns:
+                counts[table] = int(
+                    connection.execute(
+                        f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id = ?",
+                        (store.project_id,),
+                    ).fetchone()[0]
+                )
+    return counts
+
+
+def _backup_connection(source: sqlite3.Connection, destination: Path) -> None:
+    target = sqlite3.connect(destination)
+    try:
+        source.backup(target)
+        target.commit()
+        integrity = target.execute("PRAGMA quick_check").fetchone()
+        if integrity is None or str(integrity[0]).lower() != "ok":
+            raise BackupError(f"database snapshot integrity check failed: {destination.name}")
+    finally:
+        target.close()
+
+
+def _strip_legacy_agent_tables(database: Path) -> None:
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+            if str(row[0]).startswith(("agent_", "agent_v2_"))
+        ]
+        for table in tables:
+            quoted = '"' + table.replace('"', '""') + '"'
+            connection.execute(f"DROP TABLE {quoted}")
+        connection.commit()
+        connection.execute("VACUUM")
+    finally:
+        connection.close()
+
+
+def _scope_agent_snapshot(database: Path, project_id: str) -> None:
+    """Keep one project's Agent rows and scrub vault-wide migration metadata."""
+
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            ).fetchall()
+            if str(row[0]).startswith(("agent_", "agent_v2_"))
+        ]
+        fts_table = "agent_v2_history_search_fts"
+        fts_shadow_tables = {
+            f"{fts_table}_config",
+            f"{fts_table}_content",
+            f"{fts_table}_data",
+            f"{fts_table}_docsize",
+            f"{fts_table}_idx",
+        }
+        has_history_fts = fts_table in tables
+        for table in tables:
+            quoted = '"' + table.replace('"', '""') + '"'
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if "project_id" in columns:
+                connection.execute(
+                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",
+                    (project_id,),
+                )
+            elif has_history_fts and table in fts_shadow_tables:
+                # FTS5 shadow tables are index internals and have no project key.
+                # Rebuild them after project-owned virtual rows are removed.
+                continue
+            elif table not in {"agent_db_migrations", "agent_v2_schema_meta"}:
+                count = int(connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+                if count:
+                    raise BackupError(
+                        f"Agent backup cannot safely scope unowned table: {table}"
+                    )
+        if has_history_fts:
+            try:
+                connection.execute(
+                    f"INSERT INTO {fts_table}({fts_table}) VALUES ('rebuild')"
+                )
+            except sqlite3.OperationalError as exc:
+                raise BackupError(
+                    "Agent backup cannot rebuild its project-scoped history search index"
+                ) from exc
+        if "agent_db_migrations" in tables:
+            connection.execute(
+                "UPDATE agent_db_migrations SET source_sha256 = ?, row_summary_json = ?",
+                (
+                    hashlib.sha256(f"project-backup:{project_id}".encode("utf-8")).hexdigest(),
+                    json.dumps({"scope": "project", "project_id": project_id}, sort_keys=True),
+                ),
+            )
+        connection.commit()
+        violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise BackupError("Agent backup failed its foreign-key check")
+        integrity = connection.execute("PRAGMA quick_check").fetchone()
+        if integrity is None or str(integrity[0]).lower() != "ok":
+            raise BackupError("Agent backup failed its database integrity check")
+        connection.execute("VACUUM")
+    finally:
+        connection.close()
+
+
+def _snapshot_counts(
+    story_database: Path, agent_database: Path, knowledge_database: Path, project_id: str
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    connection = sqlite3.connect(story_database)
+    try:
+        for table in _CORE_COUNTED_TABLES:
+            counts[table] = _count_snapshot_table(connection, table, project_id)
+        for table in _OPTIONAL_COUNTED_TABLES:
+            if StoryStateStore._table_exists(connection, table):
+                counts[table] = _count_snapshot_table(connection, table, project_id)
+    finally:
+        connection.close()
+    agent = sqlite3.connect(agent_database)
+    try:
+        for row in agent.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+        ).fetchall():
+            table = str(row[0])
+            if not table.startswith(("agent_", "agent_v2_")):
+                continue
+            columns = {
+                str(column[1])
+                for column in agent.execute(f'PRAGMA table_info("{table}")').fetchall()
+            }
+            if "project_id" in columns:
+                counts[table] = _count_snapshot_table(agent, table, project_id)
+    finally:
+        agent.close()
+    knowledge = sqlite3.connect(knowledge_database)
+    try:
+        for row in knowledge.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+        ).fetchall():
+            table = str(row[0])
+            if table.startswith("sqlite_"):
+                continue
+            columns = {
+                str(column[1])
+                for column in knowledge.execute(f'PRAGMA table_info("{table}")').fetchall()
+            }
+            if "project_id" in columns:
+                counts[table] = _count_snapshot_table(knowledge, table, project_id)
+    finally:
+        knowledge.close()
+    return counts
+
+
+def _count_snapshot_table(connection: sqlite3.Connection, table: str, project_id: str) -> int:
+    quoted = '"' + table.replace('"', '""') + '"'
+    columns = {
+        str(row[1])
+        for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+    }
+    if "project_id" not in columns:
+        return 0
+    return int(
+        connection.execute(
+            f"SELECT COUNT(*) FROM {quoted} WHERE project_id IN (?, ?)",
+            (project_id, _GLOBAL_SCOPE_ID),
+        ).fetchone()[0]
+    )
 
 
 def create_story_backup(
@@ -320,16 +510,20 @@ def create_story_backup(
             " STORYIDE_PROVIDER_CONFIG_FILE / OPENCODE_AUTH_FILE outside it"
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination == store.db_path.resolve():
+    if destination in {
+        store.db_path.resolve(), store.agent_db_path.resolve(), store.knowledge_db_path.resolve()
+    }:
         raise BackupError("backup destination must differ from the source database")
     with tempfile.TemporaryDirectory(prefix="storyide-backup-") as temporary:
         temporary_path = Path(temporary)
         database = temporary_path / "story.sqlite3"
+        agent_database = temporary_path / "agent.sqlite3"
+        knowledge_database = temporary_path / "knowledge.sqlite3"
         try:
             # Task rows are durable Agent project state. Initialize the additive
             # Agent schema before taking a snapshot so its tables and schema
             # version are represented by the same database image.
-            AgentStore(store)
+            agent_store = AgentStore(store)
             # Initialize the project Agent memory schema before taking the
             # SQLite snapshot so counts, rows, and the working Markdown file
             # describe the same point in time.
@@ -337,12 +531,56 @@ def create_story_backup(
             # Same for document identity: a backup should always say how many
             # documents it covers, including when that answer is zero.
             DocumentStore(store)
-            store.backup_to(database)
+            # Ensure the derived store is migrated and has its current schema before
+            # all three writer reservations establish one stable backup point.
+            knowledge_repository = RagIndexRepository(store)
+            knowledge_repository.ensure_schema()
+            # The lock order is Story, Agent, then Knowledge for all backup snapshots.
+            story_gate = store._connect()
+            agent_gate = agent_store._connect()
+            knowledge_gate = knowledge_repository.store._connect()
+            story_reader: sqlite3.Connection | None = None
+            agent_reader: sqlite3.Connection | None = None
+            knowledge_reader: sqlite3.Connection | None = None
+            try:
+                story_gate.execute("BEGIN IMMEDIATE")
+                agent_gate.execute("BEGIN IMMEDIATE")
+                knowledge_gate.execute("BEGIN IMMEDIATE")
+                story_reader = sqlite3.connect(
+                    store.db_path.as_uri() + "?mode=ro", uri=True, timeout=30
+                )
+                agent_reader = sqlite3.connect(
+                    store.agent_db_path.as_uri() + "?mode=ro", uri=True, timeout=30
+                )
+                knowledge_reader = sqlite3.connect(
+                    store.knowledge_db_path.as_uri() + "?mode=ro", uri=True, timeout=30
+                )
+                _backup_connection(story_reader, database)
+                _backup_connection(agent_reader, agent_database)
+                _backup_connection(knowledge_reader, knowledge_database)
+            finally:
+                for connection in (
+                    knowledge_reader, agent_reader, story_reader,
+                    knowledge_gate, agent_gate, story_gate,
+                ):
+                    if connection is None:
+                        continue
+                    try:
+                        connection.rollback()
+                    finally:
+                        connection.close()
             _scope_snapshot(database, store.project_id)
+            _strip_legacy_agent_tables(database)
+            _scope_agent_snapshot(agent_database, store.project_id)
+            _scope_snapshot(knowledge_database, store.project_id)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc
         files: dict[str, dict[str, Any]] = {
-            "story.sqlite3": {"sha256": _digest(database), "size": database.stat().st_size}
+            "story.sqlite3": {"sha256": _digest(database), "size": database.stat().st_size},
+            "agent.sqlite3": {"sha256": _digest(agent_database), "size": agent_database.stat().st_size},
+            "knowledge.sqlite3": {
+                "sha256": _digest(knowledge_database), "size": knowledge_database.stat().st_size
+            },
         }
         delivery_files: dict[str, dict[str, str]] = {}
         delivery_payloads: dict[str, bytes] = {}
@@ -406,9 +644,10 @@ def create_story_backup(
                 "sha256": _digest(memory_path),
                 "size": memory_path.stat().st_size,
             }
-        counts = _counts(store)
+        counts = _snapshot_counts(database, agent_database, knowledge_database, store.project_id)
         manifest = {
             "format": "storyide-backup",
+            "backup_format_version": 3,
             "schema_name": SCHEMA_NAME,
             "schema_version": SCHEMA_VERSION,
             "agent_schema_version": AgentStore.get_agent_schema_version(store),
@@ -428,6 +667,8 @@ def create_story_backup(
         with zipfile.ZipFile(temporary_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, sort_keys=True))
             archive.write(database, "story.sqlite3")
+            archive.write(agent_database, "agent.sqlite3")
+            archive.write(knowledge_database, "knowledge.sqlite3")
             for path, member in document_paths:
                 archive.write(path, member)
             for member, payload in delivery_payloads.items():
@@ -499,6 +740,18 @@ def restore_story_backup(
                     or str(manifest.get("project_id")) != str(project_id)
                 ):
                     raise BackupError("unsupported backup identity or schema")
+                try:
+                    backup_format_version = int(manifest.get("backup_format_version", 1))
+                except (TypeError, ValueError) as exc:
+                    raise BackupError("unsupported backup format") from exc
+                if backup_format_version < 1 or backup_format_version > 3:
+                    raise BackupError("unsupported backup format")
+                has_agent_database = "agent.sqlite3" in names
+                if backup_format_version >= 2 and not has_agent_database:
+                    raise BackupError("backup is missing its Agent database")
+                has_knowledge_database = "knowledge.sqlite3" in names
+                if backup_format_version >= 3 and not has_knowledge_database:
+                    raise BackupError("backup is missing its Knowledge database")
                 expected_files = manifest.get("files")
                 if not isinstance(expected_files, dict) or set(expected_files) != names - {"manifest.json"}:
                     raise BackupError("backup manifest does not match members")
@@ -550,6 +803,13 @@ def restore_story_backup(
         restored_root.mkdir()
         (restored_root / ".storyide").mkdir()
         shutil.copy2(staging / "story.sqlite3", restored_root / ".storyide" / "story.sqlite3")
+        if has_agent_database:
+            shutil.copy2(staging / "agent.sqlite3", restored_root / ".storyide" / "agent.sqlite3")
+        if has_knowledge_database:
+            shutil.copy2(
+                staging / "knowledge.sqlite3",
+                restored_root / ".storyide" / "knowledge.sqlite3",
+            )
         for document in sorted((staging / "documents").rglob("*")) if (staging / "documents").exists() else []:
             if document.is_file():
                 relative = document.relative_to(staging / "documents")
@@ -601,9 +861,12 @@ def restore_story_backup(
         if restored_store.get_project()["id"] != project_id:
             raise BackupError("restored project identity mismatch")
         stored_agent_schema_version = AgentStore.get_agent_schema_version(restored_store)
-        if stored_agent_schema_version != backup_agent_schema_version:
+        if has_agent_database and stored_agent_schema_version != backup_agent_schema_version:
             raise BackupError("backup Agent schema metadata does not match its database")
         AgentStore(restored_store)
+        # Current backups restore their knowledge image; older single-database
+        # backups migrate any legacy RAG rows from Story into a fresh Knowledge DB.
+        RagIndexRepository(restored_store).ensure_schema()
         if (staging / "agent-memory" / "working.md").exists():
             restored_memory = AgentMemoryStore(restored_store)
             restored_memory.working_path.parent.mkdir(parents=True, exist_ok=True)
@@ -627,10 +890,11 @@ def restore_story_backup(
                     """,
                     (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
                 )
-            # Same reasoning for an Agent run, and the same hole if it is skipped:
-            # ``recover_incomplete_turns`` only converges runs whose lease already
-            # expired, so a backup taken mid-run would restore as a turn that reads as
-            # live forever, and a session with a live turn cannot be archived.
+        # Same reasoning for an Agent run, and the same hole if it is skipped:
+        # ``recover_incomplete_turns`` only converges runs whose lease already
+        # expired, so a backup taken mid-run would restore as a turn that reads as
+        # live forever, and a session with a live turn cannot be archived.
+        with restored_store._agent_connect() as connection:
             if connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_v2_attempts'"
             ).fetchone():
@@ -664,8 +928,6 @@ def restore_story_backup(
                         """,
                         ("备份恢复不信任复制来的运行租约，请重新发起。", attempt_id),
                     )
-                # Every attempt that looked live is now ``outcome_unknown``, so a turn
-                # still reading ``running`` has no owner left by definition.
                 connection.execute(
                     """
                     UPDATE agent_v2_turns SET status = 'outcome_unknown', error_code = 'recovery_required',

@@ -21,6 +21,7 @@ import pytest
 import backend.story_rag as story_rag
 from backend.story_rag import _dense_search
 from backend.story_rag_index_service import INLINE_MAX_FILES
+from backend.story_rag_index_repository import RagIndexRepository
 from backend.story_state import StoryStateStore
 
 
@@ -64,7 +65,7 @@ def _count_text_reads(monkeypatch):
 
 
 def _stored_state(store, path):
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         row = connection.execute(
             "SELECT state FROM story_rag_index_documents WHERE project_id = ? AND path = ?",
             (store.project_id, path),
@@ -126,7 +127,7 @@ def test_a_tampered_stamp_is_only_caught_by_the_deep_reconcile(tmp_path):
 
     _write(notes, "n.md", "信标是秋天修的。")
     info = (notes / "n.md").stat()
-    with store._connect() as connection:  # 伪造一份"看起来没变"的 stamp
+    with RagIndexRepository(store).store._connect() as connection:  # 伪造一份"看起来没变"的 stamp
         connection.execute(
             "UPDATE story_rag_index_documents SET size = ?, mtime_ns = ?, ctime_ns = ? "
             "WHERE project_id = ? AND path = ?",
@@ -215,7 +216,7 @@ def test_external_rename_and_delete_reconcile_without_an_api_write(tmp_path):
 
     assert after["ready_documents"] == 1
     assert after["removed_documents"] == 1 or after["ready_documents"] == 1
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         paths = {
             str(row["path"])
             for row in connection.execute(

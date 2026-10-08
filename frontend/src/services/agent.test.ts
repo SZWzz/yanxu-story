@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   cancelTurn,
@@ -77,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  vi.useRealTimers();
 });
 
 const sessionPayload = {
@@ -350,6 +351,21 @@ describe('session mutations', () => {
     expect(calls[3].body).toEqual({
       request_id: 'req-4', content: '继续写', target_selection: { kind: 'chapter', id: 'ch-target' },
     });
+  });
+
+  it('bounds a stalled message submission and reports its transport outcome as unknown', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = ((_url: RequestInfo | URL, init: RequestInit = {}) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      })) as typeof fetch;
+
+    const result = sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-stalled', content: '这条请求可能已经被服务端接收',
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(result).resolves.toEqual({ kind: 'failed', detail: 'network' });
   });
 
   it('sends one-shot reasoning and skill references as bounded request options', async () => {

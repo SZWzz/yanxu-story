@@ -170,7 +170,7 @@ def test_agent_core_stages_profile_candidate_then_author_adopts_one_real_commit(
     assert receipt["result"]["story_commit_id"] == adopted["story_commit_id"]
 
 
-def test_queued_narrative_run_ignores_later_parent_agent_memory_updates(tmp_path):
+def test_queued_narrative_run_keeps_agent_memory_out_of_story_context(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()
     vault = tmp_path / "vault"
@@ -211,9 +211,13 @@ def test_queued_narrative_run_ignores_later_parent_agent_memory_updates(tmp_path
         created["run"]["id"], sync_job=False
     )
     assert "排队前记忆" not in stored["context_manifest"]["model_input"]
-    assert "已确认的长期写作偏好" in stored["context_manifest"]["model_input"]
+    assert "已确认的长期写作偏好" not in stored["context_manifest"]["model_input"]
+    frozen_story_context = stored["context_manifest"]
 
     memory.replace_short_term("# Agent 工作记忆\n\n父对话在子任务排队后更新了记忆。")
     stale = StoryJobWorker(story, notes_root=notes)._narrative_context_error(stored["job"])
 
     assert stale is None
+    assert NarrativeStore(story, notes_root=notes).get_run(
+        created["run"]["id"], sync_job=False
+    )["context_manifest"] == frozen_story_context

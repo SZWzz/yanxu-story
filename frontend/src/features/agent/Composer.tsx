@@ -43,7 +43,7 @@ import {
 
 type ReferencePreviewState = {
   key: string;
-  status: 'loading' | 'ready' | 'failed' | 'unauthorized' | 'refused';
+  status: 'preparing' | 'ready' | 'failed' | 'canceled' | 'unauthorized' | 'refused';
   preview?: AgentContextPreview;
   detail?: string;
 };
@@ -562,7 +562,7 @@ export function Composer({
     if (!sessionId) return;
     const key = contextKeyFor(fixed, excluded, positionId, readerPosition);
     const request = ++referenceRequest.current;
-    setReferencePreview({ key, status: 'loading' });
+    setReferencePreview({ key, status: 'preparing' });
     const result = await previewAgentContext(projectId, sessionId, contextFor(fixed, excluded, positionId, readerPosition));
     if (request !== referenceRequest.current) return;
     if (result.kind === 'ok') {
@@ -596,7 +596,12 @@ export function Composer({
     const next = !referenceOpen;
     setReferenceOpen(next);
     if (next) void refreshReference();
-    else referenceRequest.current += 1;
+    else {
+      referenceRequest.current += 1;
+      if (currentReference?.status === 'preparing') {
+        setReferencePreview({ ...currentReference, status: 'canceled', detail: '作者取消了本次参考资料准备。' });
+      }
+    }
   }
 
   function toggleFixedSource(sourceId: string) {
@@ -1331,41 +1336,7 @@ export function Composer({
       }
       return;
     }
-    const key = contextKeyFor(fixedSourceIds, excludedSourceIds);
-    const existingPreview =
-      referencePreview?.key === key && referencePreview.status === 'ready' ? referencePreview.preview : undefined;
-    const request = ++referenceRequest.current;
-    const fresh = await previewAgentContext(
-      projectId,
-      sessionId,
-      contextFor(fixedSourceIds, excludedSourceIds),
-    );
-    if (request !== referenceRequest.current) return;
-    if (fresh.kind !== 'ok') {
-      const status = fresh.kind === 'unauthorized' ? 'unauthorized' : fresh.kind === 'refused' ? 'refused' : 'failed';
-      const detail =
-        fresh.kind === 'failed'
-          ? fresh.detail
-          : fresh.kind === 'refused'
-            ? fresh.message
-            : fresh.kind === 'not-found'
-              ? '当前项目或章节不存在'
-              : undefined;
-      setReferenceOpen(true);
-      setReferencePreview({ key, status, detail });
-      return;
-    }
-    setReferencePreview({ key, status: 'ready', preview: fresh.preview });
-    if (
-      existingPreview &&
-      (existingPreview.preparation_id !== fresh.preview.preparation_id ||
-        existingPreview.fingerprint !== fresh.preview.fingerprint)
-    ) {
-      setReferenceOpen(true);
-      setReferenceNotice('参考资料在预览后发生了变化；请检查更新后的清单，再次发送。');
-      return;
-    }
-    const outcome = await submit(projectId, sessionId, selection, {
+    const requestContext: Omit<AgentContextSelection, 'contextPreparationId' | 'contextFingerprint'> = {
       scene: contextScene,
       knowledgeMode,
       workScope,
@@ -1382,6 +1353,60 @@ export function Composer({
       ...(selectedSkills.length
         ? { skills: selectedSkills.map(({ name, fingerprint }) => ({ name, fingerprint })) }
         : {}),
+    };
+    const requiresContextPreparation = Boolean(
+      workflow ||
+        selection ||
+        knowledgeMode === 'character' ||
+        referenceOpen ||
+        sourceIdsFor(fixedSourceIds).length ||
+        excludedSourceIds.length,
+    );
+    if (!requiresContextPreparation) {
+      const outcome = await submit(projectId, sessionId, selection, requestContext);
+      if (outcome === 'accepted') {
+        setSelectedSkills([]);
+        setSelectedReasoningEffort(null);
+      }
+      return;
+    }
+
+    const key = contextKeyFor(fixedSourceIds, excludedSourceIds);
+    const existingPreview =
+      referencePreview?.key === key && referencePreview.status === 'ready' ? referencePreview.preview : undefined;
+    const request = ++referenceRequest.current;
+    setReferenceOpen(true);
+    setReferencePreview({ key, status: 'preparing' });
+    const fresh = await previewAgentContext(
+      projectId,
+      sessionId,
+      contextFor(fixedSourceIds, excludedSourceIds),
+    );
+    if (request !== referenceRequest.current) return;
+    if (fresh.kind !== 'ok') {
+      const status = fresh.kind === 'unauthorized' ? 'unauthorized' : fresh.kind === 'refused' ? 'refused' : 'failed';
+      const detail =
+        fresh.kind === 'failed'
+          ? fresh.detail
+          : fresh.kind === 'refused'
+            ? fresh.message
+            : fresh.kind === 'not-found'
+              ? '当前项目或章节不存在'
+              : undefined;
+      setReferencePreview({ key, status, detail });
+      return;
+    }
+    setReferencePreview({ key, status: 'ready', preview: fresh.preview });
+    if (
+      existingPreview &&
+      (existingPreview.preparation_id !== fresh.preview.preparation_id ||
+        existingPreview.fingerprint !== fresh.preview.fingerprint)
+    ) {
+      setReferenceNotice('参考资料在预览后发生了变化；请检查更新后的清单，再次发送。');
+      return;
+    }
+    const outcome = await submit(projectId, sessionId, selection, {
+      ...requestContext,
       contextPreparationId: fresh.preview.preparation_id,
       contextFingerprint: fresh.preview.fingerprint,
     });
@@ -1593,18 +1618,19 @@ export function Composer({
               <p role="status" className="text-orange">任务要求、章节或选段已变化；旧预览已隐藏，请刷新查看当前范围。</p>
             ) : null}
             {referenceNotice ? <p role="status" className="text-orange">{referenceNotice}</p> : null}
-            {currentReference?.status === 'loading' ? <p role="status">正在读取参考资料…</p> : null}
+            {currentReference?.status === 'preparing' ? <p role="status">正在准备参考资料…</p> : null}
+            {currentReference?.status === 'canceled' ? <p role="status">参考资料准备已取消；可以重新准备。</p> : null}
             {currentReference?.status === 'unauthorized' ? <p role="alert">需要登录才能查看参考资料。</p> : null}
             {currentReference?.status === 'refused' || currentReference?.status === 'failed' ? (
               <p role="alert">参考资料读取失败：{currentReference.detail || '请重试'}</p>
             ) : null}
             <button
               type="button"
-              disabled={retryPending || sessionId === null || currentReference?.status === 'loading'}
+              disabled={retryPending || sessionId === null || currentReference?.status === 'preparing'}
               onClick={() => void refreshReference()}
               className="self-start rounded-full border border-line px-2.5 py-1 text-ink hover:bg-hover disabled:opacity-50"
             >
-              {currentReference?.status === 'loading' ? '读取中…' : '刷新预览'}
+              {currentReference?.status === 'preparing' ? '准备中…' : '刷新预览'}
             </button>
             {currentReference?.status === 'ready' && currentReference.preview ? (
               <>
@@ -1655,7 +1681,7 @@ export function Composer({
                               <button
                                 type="button"
                                 aria-label={`${pinned ? '取消固定来源' : '固定来源'} ${label}`}
-                                disabled={retryPending || currentReference.status === 'loading'}
+                                disabled={retryPending || currentReference.status === 'preparing'}
                                 onClick={() => toggleFixedSource(row.source_id)}
                                 className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
                               >
@@ -1665,7 +1691,7 @@ export function Composer({
                             <button
                               type="button"
                               aria-label={`${excluded ? '取消排除来源' : '排除来源'} ${label}`}
-                              disabled={retryPending || currentReference.status === 'loading'}
+                              disabled={retryPending || currentReference.status === 'preparing'}
                               onClick={() => toggleExcludedSource(row.source_id)}
                               className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
                             >
@@ -1708,11 +1734,32 @@ export function Composer({
 
                 <section aria-label="预算" data-testid="reference-budget">
                   <h4 className="font-medium text-ink-2">预算</h4>
-                  <p className="mt-1 text-ink-2">
+                <p className="mt-1 text-ink-2">
                     {currentReference.preview.budget.used_chars} / {currentReference.preview.budget.max_chars} 字 ·{' '}
                     缺口 {currentReference.preview.coverage_gaps.length} 处 · 拒绝引用{' '}
                     {currentReference.preview.pins.refused.length} 条
                   </p>
+                  {currentReference.preview.budget_breakdown ? (
+                    <div className="mt-1 grid grid-cols-1 gap-x-3 gap-y-1 text-meta text-ink-3 sm:grid-cols-2">
+                      <p>
+                        {currentReference.preview.budget_breakdown.mode === 'conservative_default'
+                          ? '保守默认预算'
+                          : `模型上下文 ${currentReference.preview.budget_breakdown.provider_context_window ?? '未知'} tokens`}
+                        {' · '}来源 {currentReference.preview.budget_breakdown.context_window_source}
+                      </p>
+                      <p>历史估算 {currentReference.preview.budget_breakdown.history_tokens} · 摘要估算 {currentReference.preview.budget_breakdown.summary_tokens} tokens</p>
+                      <p>已激活记忆预算 {currentReference.preview.budget_breakdown.active_memory_tokens} tokens</p>
+                      <p>
+                        检索 {currentReference.preview.budget_breakdown.retrieval_tokens} /{' '}
+                        {currentReference.preview.budget_breakdown.retrieval_budget_tokens} tokens
+                      </p>
+                      <p>系统与工具预留 {currentReference.preview.budget_breakdown.system_tools_reserve_tokens} tokens</p>
+                      <p>
+                        本次输入 {currentReference.preview.budget_breakdown.user_prompt_tokens} · 输出预留{' '}
+                        {currentReference.preview.budget_breakdown.output_reserve_tokens} tokens
+                      </p>
+                    </div>
+                  ) : null}
                   {currentReference.preview.coverage_gaps.length ? (
                     <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-2">
                       {currentReference.preview.coverage_gaps.map((gap, index) => (

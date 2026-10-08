@@ -303,13 +303,33 @@ DrawCardsArgs = AskStoryDirectionArgs
 
 class SearchStoryContextArgs(StrictToolArgs):
     query: str = Field(min_length=1, max_length=500, description="Project text or concept to retrieve")
-    limit: int = Field(default=20, ge=1, le=50, description="Maximum retrieval results")
+    limit: int = Field(default=20, ge=1, le=20, description="Maximum retrieval results")
     include_story_data: bool = Field(default=True, description="Include structured story-state matches")
+
+
+class OpenStoryKnowledgeArgs(StrictToolArgs):
+    source_id: str = Field(min_length=6, max_length=500, description="Mounted note source id returned by search_story_context")
+    expected_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$", description="SHA-256 fingerprint returned by search_story_context")
+    expected_generation: str | None = Field(default=None, max_length=200, description="Knowledge generation returned by search_story_context")
+    max_bytes: int = Field(default=4_000, ge=1, le=8_192, description="Maximum UTF-8 excerpt bytes")
 
 
 class SearchAgentMemoryArgs(StrictToolArgs):
     query: str = Field(default="", max_length=500, description="Agent memory concept to retrieve")
     limit: int = Field(default=8, ge=1, le=20, description="Maximum active memories to return")
+
+
+class SearchAgentHistoryArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=500, description="Text to find in prior user and assistant messages")
+    session_id: str | None = Field(default=None, max_length=200, description="Optional project-local session filter")
+    limit: int = Field(default=10, ge=1, le=20, description="Maximum matching messages to return")
+
+
+class OpenAgentHistoryArgs(StrictToolArgs):
+    session_id: str = Field(min_length=1, max_length=200)
+    turn_id: str = Field(min_length=1, max_length=200)
+    speaker: Literal["user", "assistant"] | None = None
+    max_chars: int = Field(default=4_000, ge=1, le=8_000)
 
 
 class GetAgentMemoryArgs(StrictToolArgs):

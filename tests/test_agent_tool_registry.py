@@ -12,9 +12,9 @@ def test_catalog_module_owns_the_registered_tool_definitions():
 
     assert build_story_tool_catalog.__module__ == "backend.agent_tool_registry"
     assert facade.AgentToolRegistry.__module__ == "backend.agent_tools"
-    # AW10 adds the two bounded built-in profile reads: 79 → 81.
-    # TR04 adds request_tool_capabilities and material staging adds one more tool: 78 → 82.
-    assert len(catalog_names) == 82
+    # The two bounded Agent history reads extend the single built-in catalogue.
+    assert len(catalog_names) == 85
+    assert {"search_agent_history", "open_agent_history", "open_story_knowledge"} <= set(catalog_names)
     assert len(set(catalog_names)) == len(catalog_names)
     assert registry_names == catalog_names
     assert definitions == registry.definitions()

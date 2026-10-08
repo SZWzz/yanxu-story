@@ -1,6 +1,8 @@
 # StoryIDE 计划入口与状态
 
-更新：2026-10-08。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+更新：2026-10-09。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+
+2026-10-08 Agent 会话库、记忆与故事知识库隔离：[实施方案](2026-10-08-agent-session-knowledge-mount-plan.md)定义独立 `agent.sqlite3`、可重建 `knowledge.sqlite3`、会话续接与经作者确认的项目记忆分域、历史按需搜索、按项目只读知识挂载、旧库/备份迁移与快速受理合同。S0–S5 已在当前工作树实施；全量 Python、clean vaultguard 与旧 vault 跨树恢复通过，浏览器及 clean-worktree 安装门的边界见[开发档案 DEV-20261009-001](../../DEVELOPMENT.md#dev-20261009-001)。未提交或推送。
 
 2026-10-08 Agent 工具路由：[最终方案 v1](2026-10-08-agent-tool-routing-plan.md)统一采用任务约束、多意图语义召回、read/propose/generate/apply 四档过滤、依赖组装与有界发现。新增写作偏好/对话任务/故事事实标签，区分候选与本体修改。目标锁定 current-main，三树目录/schema 导出、run_bash 注册与 stage_material_change 自动采用差异见[核对报告](../../implementation/tool-routing-audit-2026-10-08/README.md)；禁止通用命令/文件写入替代结构化故事工具，context reader 默认二选一。TR00–TR06 尚未按本方案验收，预算/暴露模块同期 WIP 在 TR00 核对复用。已配置且通过评测的 Embedding 可用时走 hybrid，否则回到规则/发现；授权仍经原网关，checkpoint 绑定实际清单。本轮仅设计与只读导出，不声明模型质量或运行时验收。
 

@@ -49,21 +49,29 @@ def _native_gate(*, available: bool | None = None, required: bool | None = None)
 
 
 class _RecordingConnection:
-    """A real in-memory connection that records every extension-loading toggle."""
+    """A deterministic adapter fake that records toggles without platform extensions."""
 
     def __init__(self) -> None:
-        self.real = sqlite3.connect(":memory:")
         self.toggles: list[bool] = []
 
     def enable_load_extension(self, value: bool) -> None:
         self.toggles.append(bool(value))
-        self.real.enable_load_extension(bool(value))
 
     def execute(self, *args, **kwargs):
-        return self.real.execute(*args, **kwargs)
+        raise sqlite3.OperationalError("vec_version is not registered")
 
     def close(self) -> None:
-        self.real.close()
+        return None
+
+
+class _RegisteredConnection:
+    def execute(self, sql, *args, **kwargs):
+        if sql == "SELECT vec_version()":
+            return type("Row", (), {"fetchone": lambda _self: ("v0.0.0-test",)})()
+        raise sqlite3.OperationalError("unexpected query")
+
+    def enable_load_extension(self, _value):
+        raise AssertionError("a registered connection must not be reloaded")
 
 
 class _NoExtensionConnection:
@@ -153,17 +161,11 @@ def test_a_failing_load_returns_python_and_restores_the_extension_ban(monkeypatc
 def test_a_connection_that_already_registers_the_function_is_not_reloaded(monkeypatch):
     calls: list[str] = []
     _fake_package(monkeypatch, lambda connection: calls.append("load"))
-    connection = sqlite3.connect(":memory:")
-    connection.enable_load_extension(True)
-    connection.create_function("vec_version", 0, lambda: "v0.0.0-test")
-    connection.enable_load_extension(False)
-    try:
-        result = prepare_native(connection, policy="auto")
-        assert result["status"] == "ready" and result["backend"] == BACKEND_NATIVE
-        assert result["version"] == "v0.0.0-test"
-        assert calls == [], "已注册过的连接不该重复 load"
-    finally:
-        connection.close()
+    connection = _RegisteredConnection()
+    result = prepare_native(connection, policy="auto")
+    assert result["status"] == "ready" and result["backend"] == BACKEND_NATIVE
+    assert result["version"] == "v0.0.0-test"
+    assert calls == [], "已注册过的连接不该重复 load"
 
 
 def test_a_connection_without_extension_loading_returns_python(monkeypatch):
@@ -188,7 +190,7 @@ def test_native_status_reports_without_a_connection(monkeypatch):
     monkeypatch.delenv("STORYIDE_RAG_BACKEND", raising=False)
     status = story_rag_native.native_status()
     assert status["status"] in {"ready", "unavailable"}
-    assert status["extension_loading"] is True and status["sqlite"]
+    assert isinstance(status["extension_loading"], bool) and status["sqlite"]
     monkeypatch.setenv("STORYIDE_RAG_BACKEND", "python")
     assert story_rag_native.native_status()["reason"] == "policy-python"
 

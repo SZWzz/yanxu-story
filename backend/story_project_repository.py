@@ -74,10 +74,6 @@ def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
             ).fetchone()
             if row is None:
                 raise StoryStateError(f"project not found: {store.project_id}")
-            # Only provision the child Agent after the owning project exists.
-            # This keeps reads after project deletion a stable domain error
-            # instead of an SQLite foreign-key exception.
-            store._ensure_agent_profile(connection, store.project_id)
         return dict(row)
 
 
@@ -152,7 +148,6 @@ def create_project(store: Any, *, project_id: str, name: str, description: str='
                         """,
                         (name, str(description or "").strip(), now, project_id),
                     )
-                store._ensure_agent_profile(connection, project_id)
                 row = connection.execute(
                     "SELECT * FROM projects WHERE id = ?", (project_id,)
                 ).fetchone()
@@ -181,7 +176,6 @@ def claim_project(store: Any, *, name: str, description: str='') -> dict[str, An
                 """,
                 (name, str(description or "").strip(), now, store.project_id),
             )
-            store._ensure_agent_profile(connection, store.project_id)
             claimed = connection.execute(
                 "SELECT * FROM projects WHERE id = ?", (store.project_id,)
             ).fetchone()

@@ -46,6 +46,7 @@ export interface AgentTurnRow {
 }
 
 export interface AgentContextPreview {
+  status?: 'ready';
   project_id: string;
   session_id: string;
   chapter_id: string;
@@ -76,6 +77,22 @@ export interface AgentContextPreview {
   }>;
   coverage_gaps: Array<{ kind: string; detail: string; source_id?: string }>;
   budget: { selected_count: number; used_chars: number; max_chars: number } & Record<string, unknown>;
+  budget_breakdown?: {
+    estimated: boolean;
+    estimate_method: string;
+    mode: 'provider_metadata' | 'conservative_default';
+    context_window_source: string;
+    provider_context_window: number | null;
+    effective_input_tokens: number;
+    history_tokens: number;
+    summary_tokens: number;
+    active_memory_tokens: number;
+    system_tools_reserve_tokens: number;
+    retrieval_tokens: number;
+    retrieval_budget_tokens: number;
+    user_prompt_tokens: number;
+    output_reserve_tokens: number;
+  };
   pins: { resolved: string[]; refused: Array<{ source_id: string; reason: string }> };
 }
 
@@ -342,25 +359,49 @@ function query(projectId: string, extra: Record<string, string | number | undefi
 async function send(
   method: string,
   url: string,
-  init: { body?: unknown; signal?: AbortSignal } = {},
+  init: { body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<{ response: Response; body: unknown } | Failure | Unauthorized> {
-  let response: Response;
+  const timeoutController =
+    Number.isFinite(init.timeoutMs) && Number(init.timeoutMs) > 0 ? new AbortController() : null;
+  let timedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let removeCallerAbort: (() => void) | undefined;
+  if (timeoutController && init.signal) {
+    const forwardAbort = () => timeoutController.abort(init.signal?.reason);
+    if (init.signal.aborted) forwardAbort();
+    else {
+      init.signal.addEventListener('abort', forwardAbort, { once: true });
+      removeCallerAbort = () => init.signal?.removeEventListener('abort', forwardAbort);
+    }
+  }
+  if (timeoutController) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, Number(init.timeoutMs));
+  }
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method,
       credentials: 'same-origin',
       headers: init.body === undefined ? undefined : { 'content-type': 'application/json' },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: init.signal,
+      signal: timeoutController?.signal ?? init.signal,
     });
+    if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+    const body: unknown = await response.json().catch(() => null);
+    return { response, body };
   } catch (error) {
+    if (timedOut) return { kind: 'failed', detail: 'network' };
     if ((error as Error)?.name === 'AbortError') throw error;
     return { kind: 'failed', detail: 'network' };
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    removeCallerAbort?.();
   }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const body: unknown = await response.json().catch(() => null);
-  return { response, body };
 }
+
+const AGENT_REQUEST_TIMEOUT_MS = 30_000;
 
 function isFailure(value: unknown): value is Failure {
   return typeof value === 'object' && value !== null && (value as Failure).kind === 'failed';
@@ -789,7 +830,7 @@ export async function sendMessage(
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(args.sessionId)}/messages?${query(projectId)}`,
-    { body, signal: args.signal },
+    { body, signal: args.signal, timeoutMs: AGENT_REQUEST_TIMEOUT_MS },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (result.response.ok || result.response.status === 202) {
@@ -856,7 +897,7 @@ export async function previewAgentContext(
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(sessionId)}/context-preview?${query(projectId)}`,
-    { body: { context } },
+    { body: { context }, timeoutMs: AGENT_REQUEST_TIMEOUT_MS },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };

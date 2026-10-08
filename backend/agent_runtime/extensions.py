@@ -39,7 +39,7 @@ class Extension:
 
 EXTENSIONS: tuple[Extension, ...] = (
     Extension("workspace", "工作区与命令", ("workspace.", "runtime.read")),
-    Extension("memory", "会话记忆", ("agent.memory",)),
+    Extension("memory", "会话记忆与历史", ("agent.memory", "agent.history")),
     Extension("skills", "技能", ("skills.",)),
     Extension("conversation", "对话控制", ("conversation.question",)),
     Extension("novel", "小说创作", ("story.", "blueprint.", "conversation.story_direction")),

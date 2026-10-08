@@ -43,10 +43,12 @@ from .agent_tool_schemas import (
     ListRelationshipsArgs,
     ListSettingCandidatesArgs,
     ListSkillsArgs,
+    OpenStoryKnowledgeArgs,
     ListThreadsArgs,
     MaterialEntityArgs,
     ManageSkillArgs,
     NarrativeRunDetailArgs,
+    OpenAgentHistoryArgs,
     PreviewStoryContextArgs,
     ProposeAgentMemoryArgs,
     ReadChapterArgs,
@@ -55,6 +57,7 @@ from .agent_tool_schemas import (
     RunBashArgs,
     RunNarrativeArgs,
     SearchAgentMemoryArgs,
+    SearchAgentHistoryArgs,
     SearchFilesArgs,
     SearchStoryArgs,
     SearchStoryContextArgs,
@@ -334,6 +337,20 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
     )
     definitions.append(
         ToolDefinition(
+            name="open_story_knowledge",
+            description=(
+                "Open one bounded mounted note excerpt using the source fingerprint and knowledge generation "
+                "returned by search_story_context. The current POV policy is rechecked before any prose is returned."
+            ),
+            args_model=OpenStoryKnowledgeArgs,
+            category="story.context",
+            access="read",
+            handler=handlers['_open_story_knowledge'],
+            max_result_chars=12_000,
+        )
+    )
+    definitions.append(
+        ToolDefinition(
             name="search_agent_memory",
             description=(
                 "Search this project's Agent-level working Markdown and author-confirmed long-term memory. "
@@ -344,6 +361,34 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             access="read",
             handler=handlers['_search_agent_memory'],
             max_result_chars=24_000,
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="search_agent_history",
+            description=(
+                "Search bounded, project-local prior user and assistant messages by exact lexical match. "
+                "Results are conversation references, not story facts; the current POV policy is rechecked at use time."
+            ),
+            args_model=SearchAgentHistoryArgs,
+            category="agent.history",
+            access="read",
+            handler=handlers['_search_agent_history'],
+            max_result_chars=20_000,
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="open_agent_history",
+            description=(
+                "Open one bounded historical user or assistant message by project-local session and turn id, "
+                "after rechecking the current POV policy."
+            ),
+            args_model=OpenAgentHistoryArgs,
+            category="agent.history",
+            access="read",
+            handler=handlers['_open_agent_history'],
+            max_result_chars=12_000,
         )
     )
     definitions.append(

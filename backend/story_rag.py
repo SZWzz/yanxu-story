@@ -913,10 +913,9 @@ def builtin_local_embeddings(
 
 
 def _ensure_rag_index_table(store: StoryStateStore) -> None:
-    """Delegate the legacy derived-table DDL to the index schema owner."""
+    """Ensure the Knowledge schema and migrate any retained Story index rows."""
 
-    with store._connect() as connection:
-        ensure_legacy_rag_table(connection)
+    RagIndexRepository(store).ensure_schema()
 
 
 def rag_index_repository(store: StoryStateStore) -> RagIndexRepository:
@@ -1460,7 +1459,12 @@ def _dense_search(
     try:
         root = Path(notes_root).expanduser().resolve()
         # 资格在先：被排除的来源既不进候选集，也不进这一趟的 embedding 输入范围。
-        excluded_roots = tuple(exclude_paths)
+        excluded_roots = []
+        for path in exclude_paths:
+            candidate = Path(path).expanduser()
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            excluded_roots.append(candidate.resolve())
         snapshot = scan_notes(root)
         allowed_paths = [
             path for path in snapshot.paths

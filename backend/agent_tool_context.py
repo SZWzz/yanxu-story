@@ -11,15 +11,16 @@ from .agent_tool_schemas import (
     CreateNarrativeRunArgs,
     CreateSettingRunArgs,
     PreviewStoryContextArgs,
+    OpenStoryKnowledgeArgs,
     SearchStoryArgs,
     SearchStoryContextArgs,
 )
-from .agent_tool_scope import _scope_window, tool_scope, tool_scope as _tool_scope
+from .agent_tool_scope import _record_verdict, _scope_window, tool_scope, tool_scope as _tool_scope
 from .agent_limits import bounded_value, bounded_value as _bounded
 from .agent_tool_files import hidden_project_text_paths as _hidden_project_text_paths
 from .agent_tool_scope_filters import _scope_filter_tree, _scope_partition
 from .context_builder import build_context
-from .story_rag import retrieve_story_context
+from .knowledge_mount import KnowledgeMount
 from .story_state import StoryStateError
 
 
@@ -334,22 +335,19 @@ async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextA
 
     active = _tool_scope(ctx)
 
-    result = retrieve_story_context(
-
-        ctx.notes_root,
-
-        ctx.store,
-
+    mount = KnowledgeMount(
+        store=ctx.store,
+        notes_root=ctx.notes_root,
+        project_id=ctx.project_id,
+        scope_policy=active,
+        read_capabilities={"search", "open"},
+    )
+    result = mount.search(
         args.query,
-
         limit=args.limit,
-
         include_story_data=args.include_story_data,
-
-        # 语料层排除，不是拿到之后丢掉：被挡的那几块原本会占掉 `limit` 里可给的那一块
-
+        # 排除发生在语料层，隐藏资料不会占掉返回窗口里的名额。
         exclude_paths=_hidden_project_text_paths(ctx),
-
     )
 
     filtered, withheld = _scope_filter_tree(ctx, active, result)
@@ -361,6 +359,62 @@ async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextA
     filtered["withheld"] = withheld
 
     return _bounded(filtered, 28_000)
+
+
+async def _open_story_knowledge(ctx: AgentToolContext, args: OpenStoryKnowledgeArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
+    source_id = str(args.source_id or "").strip()
+    if source_id.startswith("note:"):
+        note_path = source_id.removeprefix("note:").replace("\\", "/")
+        chapter_id = ctx.store.chapter_id_by_note_path().get(note_path)
+        if chapter_id:
+            withheld = _record_verdict(ctx, active, "chapter", str(chapter_id))
+            if withheld is not None:
+                # Do not echo the caller-supplied path or the mounted source id. The
+                # explicit-open path must honor the same chapter boundary as search.
+                return _bounded(
+                    {
+                        "status": "withheld",
+                        "code": "scope",
+                        "project_id": ctx.project_id,
+                        "scope": active,
+                        "withheld": [withheld],
+                    },
+                    12_000,
+                )
+    mount = KnowledgeMount(
+        store=ctx.store,
+        notes_root=ctx.notes_root,
+        project_id=ctx.project_id,
+        scope_policy=active,
+        read_capabilities={"open"},
+    )
+    result = mount.open(
+        source_id=args.source_id,
+        expected_fingerprint=args.expected_fingerprint,
+        expected_generation=args.expected_generation,
+        max_bytes=args.max_bytes,
+        exclude_paths=_hidden_project_text_paths(ctx),
+    )
+    if result.get("status") == "opened":
+        filtered, withheld = _scope_filter_tree(ctx, active, [result])
+        if not filtered:
+            return _bounded(
+                {
+                    "status": "withheld",
+                    "code": "scope",
+                    "project_id": ctx.project_id,
+                    "source_id": args.source_id,
+                    "source_generation": result.get("source_generation"),
+                    "scope": active,
+                    "withheld": withheld,
+                },
+                12_000,
+            )
+        result = filtered[0]
+        result["withheld"] = withheld
+    result["scope"] = active
+    return _bounded(result, 12_000)
 
 
 

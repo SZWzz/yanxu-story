@@ -16,6 +16,7 @@ import asyncio
 import ast
 import json
 import sqlite3
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from backend.agent_core.types import (
     ToolResultMessage,
     UserMessage,
 )
+from backend.agent_database import delete_agent_project_rows
 from backend.agent_runtime.checkpoint import (
     as_record,
     checkpoint_from_pause,
@@ -43,6 +45,8 @@ from backend.agent_runtime.checkpoint import (
 from backend.agent_runtime.tools import run_gateway_tool
 from backend.agent_store import AgentConflict, AgentStore
 from backend.agent_tools import AgentToolContext, ToolDefinition, build_story_tool_registry
+from backend.agent_tool_outcomes import ToolRejected
+from backend.story_backup import create_story_backup, restore_story_backup
 from backend.story_state import StoryStateStore
 
 
@@ -238,37 +242,48 @@ def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
     表名从**实际建出来的库**里读，所以以后再加快照表忘了登记，本条会红 ——
     而不是等用户恢复备份时才发现少一张。
     """
-    AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
-    database = next(iter(Path(tmp_path).rglob("*.sqlite3")), None)
-    assert database is not None, "夹具没建出库文件，本条等于没测"
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    AgentStore(story)
+    database = story.agent_db_path
+    assert database.is_file(), "Agent 夹具没建出独立 Agent 数据库，本条等于没测"
 
     with sqlite3.connect(database) as connection:
         rows = list(connection.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
         tables = {name for name, _sql in rows if name.startswith("agent_v2")}
         global_metadata = {"agent_v2_schema_meta"}
+        project_tables = tables - global_metadata
+        project_scoped_tables = set()
+        for name in project_tables:
+            columns = {
+                row[1]
+                for row in connection.execute(f'PRAGMA table_info("{name}")')
+            }
+            if "project_id" in columns:
+                project_scoped_tables.add(name)
         if global_metadata & tables:
             metadata_columns = {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(agent_v2_schema_meta)")
             }
             assert "project_id" not in metadata_columns
-        cascades = {
-            name
-            for name, sql in rows
-            # 两个 store 每条连接都 `PRAGMA foreign_keys = ON`，所以 ON DELETE CASCADE 是
-            # 真的会发生 —— 有它的子表不必再进项目删除清单，重复登记反而是第二份真相。
-            if sql and "ON DELETE CASCADE" in sql
-        }
     assert tables, "没读到任何 agent_v2 表"
-    backed_up = set(_string_list("backend/story_backup.py"))
-    # Step 6b (DEV-20261002-020) moved ``delete_project``'s table list into the
-    # project repository, so the deletion side is read from its new owner.
-    deleted = set(_string_list("backend/story_project_repository.py"))
-    project_tables = tables - global_metadata
+    artifact = create_story_backup(story, tmp_path, tmp_path / "agent-tables.zip")
+    with zipfile.ZipFile(artifact) as archive:
+        agent_database = tmp_path / "backed-up-agent.sqlite3"
+        agent_database.write_bytes(archive.read("agent.sqlite3"))
+    with sqlite3.connect(agent_database) as connection:
+        backed_up = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+            if row[0].startswith("agent_v2")
+        }
+    deleted = set(delete_agent_project_rows(database, "alpha"))
 
     assert project_tables - backed_up == set(), f"这些表不在备份清单里，恢复后会静默丢：{sorted(project_tables - backed_up)}"
-    assert project_tables - deleted - cascades == set(), (
-        f"这些表既没被项目删除、也没有级联外键，删项目会留残数据：{sorted(project_tables - deleted - cascades)}"
+    assert project_scoped_tables - deleted == set(), (
+        f"这些项目表没有由 Agent 删除事务清理：{sorted(project_scoped_tables - deleted)}"
     )
 
 
@@ -297,16 +312,15 @@ def test_a_restored_vault_is_still_resumable_from_its_checkpoint(tmp_path):
     §8 第 3 条的「旧数据恢复不退化」对 checkpoint 的含义很具体：作者换机/回滚之后，
     那一回合还能被认出来「哪笔已落账、哪笔没有」，而不是从头再写一遍。
     """
-    import shutil
-
     world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
     _pause_with(world)
-    snapshot = tmp_path / "snap.sqlite3"
-    world["story_store"].backup_to(snapshot)
-
+    snapshot = create_story_backup(
+        world["story_store"],
+        tmp_path,
+        tmp_path / "snap.zip",
+    )
     restored_root = tmp_path / "restored"
-    (restored_root / ".storyide").mkdir(parents=True)
-    shutil.copy(snapshot, restored_root / ".storyide" / "story.sqlite3")
+    restore_story_backup(snapshot, restored_root, project_id="alpha")
     restored_journal = AgentStore(StoryStateStore(restored_root, project_id="alpha"))
     turn_id = world["turn"]["id"]
 
@@ -412,6 +426,33 @@ def test_resume_executes_only_the_unexecuted_call_after_a_restart(tmp_path):
     assert resumed_checkpoint.tools_fingerprint == tools_fingerprint(world["registry"], context)
     assert world["executed"] == [("a.md", "call-1"), ("b.md", "call-2")], "已 applied 的那笔不许再动手"
     assert (tmp_path / "b.md").read_text(encoding="utf-8") == "x"
+
+
+def test_resume_records_a_rejected_approved_call_as_a_tool_result(tmp_path, monkeypatch):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    context = _resumed_context(world, journal)
+
+    async def reject_approved_call(*_args, **_kwargs):
+        raise ToolRejected("approval_stale: approved preview integrity changed; reapproval required")
+
+    monkeypatch.setattr("backend.agent_runtime.checkpoint.run_gateway_tool", reject_approved_call)
+    result = _run(
+        resume_suspended_turn(
+            journal=journal,
+            registry=world["registry"],
+            context=context,
+            turn_id=world["turn"]["id"],
+        )
+    )
+
+    assert result.complete is True
+    assert [call.id for call in result.executed] == ["call-2"]
+    assert result.results[0]["is_error"] is True
+    assert result.results[0]["content"][0].text == (
+        "approval_stale: approved preview integrity changed; reapproval required"
+    )
 
 
 def test_resuming_the_same_pause_twice_writes_once(tmp_path):

@@ -11,6 +11,7 @@ import pytest
 
 from backend import story_rag as rag
 from backend import story_rag_index_service as service
+from backend.story_rag_index_repository import RagIndexRepository
 from backend.story_state import StoryStateStore
 
 
@@ -86,8 +87,25 @@ def test_authorization_does_not_shrink_full_metadata_manifest(tmp_path):
     (hidden / "c.md").unlink()
     _, _, next_index = rag._dense_search(root, store, "灯塔", limit=3, exclude_paths=[hidden])
     assert next_index["total_documents"] == 2
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         assert connection.execute("SELECT count(*) FROM story_rag_index_documents WHERE path = 'secret/c.md'").fetchone()[0] == 0
+
+
+def test_absolute_exclusion_path_through_symlink_is_canonicalized(tmp_path):
+    root, store = project(tmp_path)
+    hidden = root / "private"
+    hidden.mkdir()
+    (hidden / "c.md").write_text("灯塔潮汐灯火。", encoding="utf-8")
+    rag.ensure_rag_index(root, store, full=True)
+
+    alias = tmp_path / "notes-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    hits, trace, _index = rag._dense_search(
+        root, store, "灯塔潮汐灯火", limit=5, exclude_paths=[alias / "private"]
+    )
+
+    assert trace["status"] == "succeeded"
+    assert all(not hit["path"].startswith("private/") for hit in hits)
 
 
 def test_plain_scan_does_not_resolve_every_file(tmp_path, monkeypatch):
@@ -178,7 +196,7 @@ def test_unreadable_subtree_keeps_readable_hits_and_does_not_delete_unobserved_r
     assert {hit["path"] for hit in hits} == {"a.md", "b.md"}
     assert index["phase"] == "dirty" and index["total_documents"] == 3
     assert index["errors"] == [{"path": "locked", "reason": "scan_failed"}]
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         assert connection.execute("SELECT count(*) FROM story_rag_index_documents WHERE path = 'locked/c.md'").fetchone()[0] == 1
 
 
@@ -224,7 +242,7 @@ def test_changed_source_rechecks_junction_boundary_after_snapshot(tmp_path):
     index = rag.ensure_rag_index(root, store, snapshot=snapshot)
     assert index["updated_chunks"] == 0 and index["phase"] == "dirty"
     assert index["errors"] == [{"path": "child/c.md", "reason": "path_rejected"}]
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         assert connection.execute("SELECT count(*) FROM story_rag_index_vectors WHERE path = 'child/c.md'").fetchone()[0] == 0
 
 
@@ -266,5 +284,5 @@ def test_unreadable_directory_metadata_is_not_evidence_of_subtree_deletion(tmp_p
     assert {hit["path"] for hit in hits} == {"a.md", "b.md"}
     assert index["errors"] == [{"path": "locked", "reason": "scan_failed"}]
     assert index["total_documents"] == 3
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         assert connection.execute("SELECT count(*) FROM story_rag_index_documents WHERE path = 'locked/c.md'").fetchone()[0] == 1

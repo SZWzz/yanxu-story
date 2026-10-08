@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 import backend.main as main
 from backend.agent_service import _artifact_spec, _incomplete_artifact_spec
 from backend.agent_store import MAX_ARTIFACT_CONTENT_CHARS, AgentConflict, AgentStore
+from backend.schema_versions import AGENT_SCHEMA_VERSION
 from backend.story_state import StoryStateStore
 
 
@@ -365,6 +366,12 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
         connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
         connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
         connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_context_preparations")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_session_summaries")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_history_messages")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_history_terms")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_history_index_state")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_history_search_fts")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_artifacts_parent")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_attempts_retry_source")
@@ -376,7 +383,7 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
 
     upgraded = AgentStore(story_store)
 
-    assert AgentStore.get_agent_schema_version(story_store) == 10
+    assert AgentStore.get_agent_schema_version(story_store) == AGENT_SCHEMA_VERSION
     preserved = upgraded.get_artifact(artifact_id)
     assert preserved["content"] == "旧成果"
     assert preserved["parent_artifact_id"] is None

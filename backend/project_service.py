@@ -6,9 +6,12 @@ import json
 import os
 import shutil
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Mapping
 
+from .agent_database import delete_agent_project_rows
+from .knowledge_store import delete_project_rows as delete_knowledge_project_rows
 from .project_context import context_for_runtime, notes_dir_for_runtime, story_store_for_runtime
 from .story_state import StoryStateError
 from .utils import _scan_cache_invalidate
@@ -28,7 +31,11 @@ def _table_exists(connection: Any, table: str) -> bool:
     )
 
 
-def _project_tallies(connection: Any, project_id: str) -> dict[str, int]:
+def _project_tallies(
+    connection: Any,
+    project_id: str,
+    agent_connection: Any | None = None,
+) -> dict[str, int]:
     """目录里那两个数字：对话数（全部，不分归档）与文稿数（不含回收区）。
 
     项目切换器与左栏的「对话 N」「文稿 N」都要这两个数，而且必须是**服务端**算的：
@@ -36,9 +43,9 @@ def _project_tallies(connection: Any, project_id: str) -> dict[str, int]:
     """
 
     conversations = 0
-    if _table_exists(connection, "agent_v2_sessions"):
+    if agent_connection is not None and _table_exists(agent_connection, "agent_v2_sessions"):
         conversations = int(
-            connection.execute(
+            agent_connection.execute(
                 "SELECT COUNT(*) AS total FROM agent_v2_sessions WHERE project_id = ?", (project_id,)
             ).fetchone()["total"]
         )
@@ -58,15 +65,26 @@ def list_projects(runtime: Any) -> dict[str, Any]:
     projects = catalog.list_projects(ensure_default=False)
     visible = []
     unclaimed = []
-    with catalog._connect() as connection:  # noqa: SLF001 - 目录与两张计数表在同一个库，一次连接逐项数
+    agent_connection_scope = (
+        catalog._open_agent_connection()  # noqa: SLF001 - session counts have a separate owner
+        if catalog.agent_db_path.is_file()
+        else nullcontext(None)
+    )
+    with catalog._connect() as connection, agent_connection_scope as agent_connection:
         for project in projects:
             if bool(project.get("is_implicit")):
                 if catalog.project_has_story_data(project["id"]):
                     unclaimed.append(
-                        {"id": project["id"], "has_story_data": True, **_project_tallies(connection, project["id"])}
+                        {
+                            "id": project["id"],
+                            "has_story_data": True,
+                            **_project_tallies(connection, project["id"], agent_connection),
+                        }
                     )
                 continue
-            visible.append({**project, **_project_tallies(connection, project["id"])})
+            visible.append(
+                {**project, **_project_tallies(connection, project["id"], agent_connection)}
+            )
     return {"projects": visible, "unclaimed_projects": unclaimed}
 
 
@@ -143,7 +161,13 @@ def _read_project_deletion_journal(path: Path, project_id: str) -> dict[str, Any
         not isinstance(value, dict)
         or value.get("version") != _PROJECT_DELETION_JOURNAL_VERSION
         or value.get("project_id") != project_id
-        or value.get("state") not in {"prepared", "database_deleted"}
+        or value.get("state") not in {
+            "prepared",
+            "story_deleted",
+            "agent_deleted",
+            "knowledge_deleted",
+            "database_deleted",
+        }
         or not isinstance(value.get("project"), dict)
         or value["project"].get("id") != project_id
         or not isinstance(value.get("storage_counts"), dict)
@@ -209,7 +233,7 @@ def _project_deletion_storage(context: Any, project_id: str) -> tuple[dict[str, 
 
 
 def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Delete one confirmed project with a durable, retryable file-cleanup intent."""
+    """Delete a project across its databases and files with a durable retry log."""
 
     if not isinstance(data, Mapping) or data.get("confirm") is not True:
         raise StoryStateError("project deletion requires confirm=true")
@@ -232,27 +256,27 @@ def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None
             raise StoryStateError("default project cannot be deleted")
         if bool(project.get("is_implicit")):
             raise StoryStateError("implicit project cannot be deleted")
-        paths, counts = _project_deletion_storage(context, project_id)
-        journal = {
-            "version": _PROJECT_DELETION_JOURNAL_VERSION,
-            "project_id": project_id,
-            "state": "prepared",
-            "project": project,
-            "storage_counts": counts,
-            "deleted_rows": None,
-        }
-        _write_project_deletion_journal(journal_dir, journal_path, journal)
-        # The database remains authoritative until its own transaction
-        # succeeds. The durable intent lets retries distinguish that failure
-        # from a missing or unrelated project.
-        deleted = context.story_store.delete_project(project_id)
-        journal = {
-            **journal,
-            "state": "database_deleted",
-            "project": project,
-            "deleted_rows": deleted["deleted_rows"],
-        }
-        _write_project_deletion_journal(journal_dir, journal_path, journal)
+        if journal is None:
+            paths, counts = _project_deletion_storage(context, project_id)
+            journal = {
+                "version": _PROJECT_DELETION_JOURNAL_VERSION,
+                "project_id": project_id,
+                "state": "prepared",
+                "project": project,
+                "storage_counts": counts,
+                "deleted_rows": None,
+            }
+            _write_project_deletion_journal(journal_dir, journal_path, journal)
+        elif journal["state"] != "prepared":
+            raise StoryStateError("project deletion is pending; retry deletion before reusing this id")
+
+        # The Story transaction is the first database step. If the process
+        # stops before the next journal write, retry sees the missing catalog
+        # row and records an unknown count honestly.
+        if journal["state"] == "prepared":
+            deleted = context.story_store.delete_project(project_id)
+            journal = {**journal, "state": "story_deleted", "deleted_rows": deleted["deleted_rows"]}
+            _write_project_deletion_journal(journal_dir, journal_path, journal)
     else:
         assert journal is not None
         paths, _current_counts = _project_deletion_storage(context, project_id)
@@ -261,8 +285,57 @@ def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None
             "id": project_id,
             "name": journal["project"].get("name", ""),
             "description": journal["project"].get("description", ""),
-            # A crash after SQLite commit but before journal advancement leaves
-            # the exact per-table row counts unknowable; None states that fact.
+            "deleted_rows": journal.get("deleted_rows"),
+        }
+        if journal["state"] in {"prepared", "story_deleted"}:
+            journal = {
+                **journal,
+                "state": "story_deleted",
+                # Agent rows may also have been committed before a crash that
+                # left the file journal one phase behind.
+                "deleted_rows": None,
+            }
+            _write_project_deletion_journal(journal_dir, journal_path, journal)
+
+    assert journal is not None
+    if journal["state"] == "story_deleted":
+        agent_rows = delete_agent_project_rows(context.agent_db_path, project_id)
+        deleted_rows = journal.get("deleted_rows")
+        if isinstance(deleted_rows, dict):
+            # Migrated legacy tables can remain in story.sqlite3 as a read-only
+            # source; counts here describe the active Agent database.
+            deleted_rows = {**deleted_rows, **agent_rows}
+        journal = {**journal, "state": "agent_deleted", "deleted_rows": deleted_rows}
+        _write_project_deletion_journal(journal_dir, journal_path, journal)
+    knowledge_delete_started_here = False
+    if journal["state"] == "agent_deleted":
+        journal = {**journal, "state": "knowledge_deleting"}
+        _write_project_deletion_journal(journal_dir, journal_path, journal)
+        knowledge_delete_started_here = True
+    if journal["state"] == "knowledge_deleting":
+        knowledge_rows = delete_knowledge_project_rows(context.knowledge_db_path, project_id)
+        deleted_rows = journal.get("deleted_rows")
+        if not knowledge_delete_started_here:
+            # A crash may have committed the Knowledge cleanup before its journal
+            # update. The replay remains safe, but its exact earlier row count is unknown.
+            deleted_rows = None
+        elif isinstance(deleted_rows, dict):
+            deleted_rows = {**deleted_rows, **knowledge_rows}
+        journal = {
+            **journal,
+            "state": "knowledge_deleted",
+            "deleted_rows": deleted_rows,
+        }
+        _write_project_deletion_journal(journal_dir, journal_path, journal)
+    if journal["state"] == "knowledge_deleted":
+        journal = {**journal, "state": "database_deleted"}
+        _write_project_deletion_journal(journal_dir, journal_path, journal)
+    if "deleted" not in locals():
+        deleted = {
+            "deleted": True,
+            "id": project_id,
+            "name": journal["project"].get("name", ""),
+            "description": journal["project"].get("description", ""),
             "deleted_rows": journal.get("deleted_rows"),
         }
 
@@ -285,6 +358,7 @@ def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None
         pass
     return {
         **deleted,
+        "deleted_rows": journal.get("deleted_rows"),
         "project_id": project_id,
         "documents_removed": counts["documents"],
         "storage_removed": True,

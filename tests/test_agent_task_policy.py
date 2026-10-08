@@ -164,6 +164,15 @@ def test_legacy_explicit_scopes_keep_their_meaning_and_legacy_pov_stays_strict(t
     assert unscoped_legacy.viewer_entity_id == character["id"]
 
 
+def test_legacy_project_turn_without_scope_keeps_author_access(tmp_path):
+    story, _service, _session, _character, _place, _chapter = _world(tmp_path)
+
+    policy = resolve_task_policy(story, {}, {}, "", legacy=True)
+
+    assert policy.knowledge_mode == "author"
+    assert policy.viewer_entity_id is None
+
+
 def test_cross_project_or_deleted_viewer_never_falls_back_to_author(tmp_path):
     alpha_root = tmp_path / "alpha"
     alpha_root.mkdir()
@@ -221,6 +230,13 @@ def test_required_context_is_in_the_actual_core_instructions_and_records_consump
         "narration": "omniscient",
         "source_ids": [f"entity:{place['id']}"],
     }
+    preview = service.preview_context(
+        "alpha", session["id"], context={**context, "query": "讨论灯塔场景"}
+    )
+    context.update(
+        context_preparation_id=preview["preparation_id"],
+        context_fingerprint=preview["fingerprint"],
+    )
 
     async def run_turn():
         await service.submit_message(

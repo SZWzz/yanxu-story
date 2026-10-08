@@ -951,7 +951,7 @@ def test_restart_stages_persisted_visible_text_as_one_project_scoped_candidate(t
             "source_manifest": {"source": "chapter"},
         },
     }
-    with story_store._connect() as connection:
+    with story_store._agent_connect() as connection:
         connection.execute(
             "UPDATE agent_v2_turns SET context_json = ? WHERE id = ? AND project_id = ?",
             (json.dumps({"workflow": "continue_chapter", "recovery_source_snapshot": source_snapshot}),
@@ -1407,9 +1407,19 @@ def test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source(tm
 
     async def exercise():
         session = service.create_session("alpha", chapter_id=chapter["id"])
+        context = {
+            "chapter_id": chapter["id"],
+            "workflow": "continue_chapter",
+            "query": "续写这一章",
+        }
+        preview = service.preview_context("alpha", session["id"], context=context)
+        context.update(
+            context_preparation_id=preview["preparation_id"],
+            context_fingerprint=preview["fingerprint"],
+        )
         submission = await service.submit_message(
             "alpha", session["id"], request_id="cancel-partial", content="续写这一章",
-            context={"chapter_id": chapter["id"], "workflow": "continue_chapter"},
+            context=context,
         )
         for _ in range(500):
             current = service._store("alpha").get_turn(submission.turn["id"])
@@ -1561,7 +1571,7 @@ def test_recovery_marks_inflight_operation_unknown_before_retry(tmp_path):
         args_hash="hash",
         status="running",
     )
-    with story_store._connect() as connection:
+    with story_store._agent_connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
             (claimed["id"],),
@@ -2033,14 +2043,20 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
     assert restored_candidate["applicable"] is False
     assert restored_candidate["source_manifest"]["recovery"]["source_snapshot"]["base_fingerprint"] == "source-at-start"
 
-    deleted = catalog.delete_project("alpha")
+    from backend.project_context import ProjectContextRegistry
+    from backend.project_service import delete_project
+
+    runtime = SimpleNamespace(
+        project_id="default",
+        config={"storage": {"notes_dir": str(tmp_path)}},
+        project_contexts=ProjectContextRegistry(default_project_id="default"),
+    )
+    deleted = delete_project(runtime, "alpha", {"confirm": True})
     assert deleted["deleted_rows"]["agent_v2_sessions"] == 1
     assert deleted["deleted_rows"]["agent_v2_artifacts"] == 1
-    # 会话在删除清单里、envelope 不在，所以扫到 envelope 之前它已被外键级联带走：
-    # 这一格数到 0 证的是「级联真发生了」。至于「不留残数据」则有第二层防线
-    # （清扫按 project_id 兜底），单摘任一层都还删得掉 —— 那条不作变异断言。
-    assert deleted["deleted_rows"]["agent_v2_history_envelopes"] == 0
-    with sqlite3.connect(project_store.db_path) as connection:
+    # 独立 Agent 数据库逐表清理，历史信封的直接删除数也进入总账。
+    assert deleted["deleted_rows"]["agent_v2_history_envelopes"] == 1
+    with sqlite3.connect(project_store.agent_db_path) as connection:
         for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts", "agent_v2_artifacts", "agent_v2_history_envelopes"):
             assert connection.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = 'alpha'").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM agent_v2_history_envelopes").fetchone()[0] == 0

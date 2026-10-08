@@ -203,21 +203,30 @@ def test_the_served_model_path_turns_a_streamed_answer_into_a_reviewable_artifac
 
         async def exercise():
             session = service.create_session("alpha")
+            context = {
+                "workflow": "rewrite_selection",
+                "selection": {
+                    "document_id": written["document_id"],
+                    "path": "第一章.md",
+                    "fingerprint": written["content_fingerprint"],
+                    "start": start,
+                    "end": start + len(PASSAGE),
+                    "text": PASSAGE,
+                },
+            }
+            prepared = service.preview_context(
+                "alpha", session["id"], context={**context, "query": "把这一段改紧一点"}
+            )
             await service.submit_message(
                 "alpha",
                 session["id"],
                 request_id="req-canary",
                 content="把这一段改紧一点",
                 context={
-                    "workflow": "rewrite_selection",
-                    "selection": {
-                        "document_id": written["document_id"],
-                        "path": "第一章.md",
-                        "fingerprint": written["content_fingerprint"],
-                        "start": start,
-                        "end": start + len(PASSAGE),
-                        "text": PASSAGE,
-                    }
+                    **context,
+                    "query": "把这一段改紧一点",
+                    "context_preparation_id": prepared["preparation_id"],
+                    "context_fingerprint": prepared["fingerprint"],
                 },
             )
             for _ in range(600):

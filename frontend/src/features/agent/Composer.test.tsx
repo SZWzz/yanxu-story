@@ -100,6 +100,27 @@ const modeTrigger = () => screen.getByRole('button', { name: /^授权模式：/ 
 const composerInput = () => screen.getByLabelText('创作要求') as HTMLTextAreaElement;
 
 describe('composer task type', () => {
+  it('submits ordinary conversation without preparing retrieval context', async () => {
+    const { previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(previewAgentContext).mockClear();
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '随便聊聊这个人物。');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.change(composerInput(), { target: { value: '随便聊聊这个人物。' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(previewAgentContext).not.toHaveBeenCalled();
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('context_preparation_id');
+  });
+
   it('keeps the chapter task summary collapsed until the author opens it', () => {
     useAgentStore.setState({
       sessions: [{
@@ -170,6 +191,7 @@ describe('composer task type', () => {
 
   it('offers contextual actions for a selected passage while leaving submission to the author', async () => {
     const { sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
@@ -1005,7 +1027,7 @@ describe('composer 提交与草稿（F03 验收）', () => {
     await waitFor(() => expect(useAgentStore.getState().pending.s1).toBeUndefined());
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1][1]).toEqual(send.mock.calls[0][1]);
-    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).not.toHaveBeenCalled();
     expect(useAgentStore.getState().drafts.s1).toBe('');
   });
 

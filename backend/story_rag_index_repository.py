@@ -23,14 +23,18 @@ from typing import Any
 from .story_canonical import canonical_hash
 from .story_rag_index_contracts import DenseHit, SourceStamp, decode_vector
 from .story_rag_index_schema import (
+    INDEX_TABLES,
+    LEGACY_TABLE,
     PHASES,
     SCHEMA_VERSION,
+    ensure_legacy_rag_table,
     ensure_index_schema,
     index_schema_present,
     legacy_table_present,
 )
 from .story_rag_native import BACKEND_NATIVE, backend_policy, prepare_native
 from .story_state import StoryStateStore
+from .knowledge_store import KnowledgeStore
 
 # Candidate SQL for the dense arm.  It reads only the columns the scoring loop
 # needs — never the whole row, never the stored ``text`` of every chunk.
@@ -185,13 +189,93 @@ class RagIndexRepository:
     """Project-scoped SQL over the derived index tables."""
 
     def __init__(self, store: StoryStateStore) -> None:
-        self.store = store
+        self.story_store = store
         self.project_id = store.project_id
+        self.store = KnowledgeStore(store.knowledge_db_path, store.project_id)
 
     # ------------------------------------------------------------------ schema
     def ensure_schema(self) -> None:
         with self.store.transaction(immediate=True) as connection:
             ensure_index_schema(connection)
+            ensure_legacy_rag_table(connection)
+        self._migrate_legacy_story_rows()
+
+    def _migrate_legacy_story_rows(self) -> None:
+        """Move this project's old derived rows, then clear their legacy copies.
+
+        The copy and completion marker share one Knowledge transaction. Clearing
+        the Story copy happens afterward and is safe to repeat after a crash.
+        """
+
+        table_names = (*INDEX_TABLES, LEGACY_TABLE)
+        source_rows: dict[str, list[dict[str, Any]]] = {}
+        with self.story_store._connect() as source:
+            existing = {
+                str(row[0])
+                for row in source.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            for table in table_names:
+                if table not in existing:
+                    continue
+                source_columns = [
+                    str(row[1]) for row in source.execute(f'PRAGMA table_info("{table}")')
+                ]
+                if "project_id" not in source_columns:
+                    continue
+                projection = ", ".join(f'"{column}"' for column in source_columns)
+                rows = source.execute(
+                    f'SELECT {projection} FROM "{table}" WHERE project_id = ?',
+                    (self.project_id,),
+                ).fetchall()
+                source_rows[table] = [dict(row) for row in rows]
+
+        migration_key = "story-rag-index-to-knowledge-v1"
+        if not self.store.has_migration(migration_key):
+            with self.store.transaction(immediate=True) as destination:
+                ensure_index_schema(destination)
+                ensure_legacy_rag_table(destination)
+                for table, rows in source_rows.items():
+                    if not rows:
+                        continue
+                    destination_columns = {
+                        str(row[1])
+                        for row in destination.execute(f'PRAGMA table_info("{table}")')
+                    }
+                    columns = [key for key in rows[0] if key in destination_columns]
+                    if "project_id" not in columns:
+                        raise RagIndexConflict(f"legacy {table} rows have no project identity")
+                    column_sql = ", ".join(f'"{column}"' for column in columns)
+                    placeholders = ", ".join("?" for _ in columns)
+                    destination.executemany(
+                        f'INSERT OR REPLACE INTO "{table}" ({column_sql}) VALUES ({placeholders})',
+                        [tuple(row.get(column) for column in columns) for row in rows],
+                    )
+                    migrated_count = int(
+                        destination.execute(
+                            f'SELECT COUNT(*) FROM "{table}" WHERE project_id = ?',
+                            (self.project_id,),
+                        ).fetchone()[0]
+                    )
+                    if migrated_count != len(rows):
+                        raise RagIndexConflict(f"legacy {table} migration count mismatch")
+                destination.execute(
+                    """INSERT OR IGNORE INTO knowledge_store_migrations
+                       (project_id, migration_key, completed_at) VALUES (?, ?, ?)""",
+                    (
+                        self.project_id,
+                        migration_key,
+                        datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds"),
+                    ),
+                )
+
+        if source_rows:
+            with self.story_store.transaction(immediate=True) as source:
+                for table in source_rows:
+                    source.execute(
+                        f'DELETE FROM "{table}" WHERE project_id = ?', (self.project_id,)
+                    )
 
     def _head(self, connection: Any) -> dict[str, Any] | None:
         row = connection.execute(
@@ -456,7 +540,7 @@ class RagIndexRepository:
 
     def publish_generation(
         self, *, generation_id: str, expected_revision: int, expected_config_id: str,
-        manifest_hash: str,
+        manifest_hash: str, cleanup_superseded: bool = True,
     ) -> dict[str, Any]:
         """Verify the staged generation and switch the active pointer atomically."""
 
@@ -504,13 +588,14 @@ class RagIndexRepository:
             if inconsistent:
                 raise RagIndexConflict("staged vectors do not match their documents")
 
-            legacy_removed = self._cleanup_legacy(connection)
+            legacy_removed = self._cleanup_legacy(connection) if cleanup_superseded else 0
             generations_removed = 0
-            for other in sorted(self._generation_ids(connection)):
-                if other == generation:
-                    continue
-                self._delete_generation(connection, other)
-                generations_removed += 1
+            if cleanup_superseded:
+                for other in sorted(self._generation_ids(connection)):
+                    if other == generation:
+                        continue
+                    self._delete_generation(connection, other)
+                    generations_removed += 1
             connection.execute(
                 "UPDATE story_rag_index_heads SET active_generation = ?, building_generation = NULL, "
                 "phase = 'ready', revision = ?, updated_at = ? WHERE project_id = ?",
@@ -525,6 +610,87 @@ class RagIndexRepository:
             "legacy_rows_removed": legacy_removed,
             "generations_removed": generations_removed,
         }
+
+    def cleanup_superseded_generations(self, *, active_generation: str) -> dict[str, int]:
+        """Remove old derived rows only after the caller has durably settled its job."""
+
+        active = _generation_id(active_generation)
+        with self.store.transaction(immediate=True) as connection:
+            head = self._require_head(connection)
+            if str(head["active_generation"] or "") != active:
+                raise RagIndexConflict("generation is no longer the active index")
+            generations_removed = 0
+            for other in sorted(self._generation_ids(connection)):
+                if other == active or other == head["building_generation"]:
+                    continue
+                self._delete_generation(connection, other)
+                generations_removed += 1
+            legacy_removed = self._cleanup_legacy(connection)
+        return {"generations_removed": generations_removed, "legacy_rows_removed": legacy_removed}
+
+    def rollback_published_generation(
+        self,
+        *,
+        generation_id: str,
+        expected_published_revision: int,
+        previous_head: Mapping[str, Any],
+    ) -> bool:
+        """Compensate a published generation if its separate durable job did not settle.
+
+        Knowledge and story jobs live in separate SQLite files. This compare-and-swap
+        restores the prior pointer only while the failed worker still owns the head;
+        a newer publication is never overwritten. Revisions stay monotonic across the
+        publish/compensate pair so a preview cannot reuse an observed intermediate head.
+        """
+
+        generation = _generation_id(generation_id)
+        published_revision = _non_negative_int(
+            expected_published_revision, name="expected_published_revision"
+        )
+        with self.store.transaction(immediate=True) as connection:
+            head = self._require_head(connection)
+            if (
+                int(head["revision"]) != published_revision
+                or str(head["active_generation"] or "") != generation
+            ):
+                return False
+            if int(previous_head.get("revision") or 0) != published_revision - 1:
+                return False
+
+            previous_active = previous_head.get("active_generation")
+            previous_building = previous_head.get("building_generation")
+            root_key = str(previous_head.get("root_key") or head["root_key"])
+            config_id = str(previous_head.get("config_id") or head["config_id"])
+            space_id = str(previous_head.get("space_id") or head["space_id"])
+            dimensions = int(previous_head.get("dimensions") or head["dimensions"])
+            schema_version = int(previous_head.get("schema_version") or head["schema_version"])
+            phase = str(
+                previous_head.get("stored_phase")
+                or ("ready" if previous_active else "missing")
+            )
+            build_job_id = previous_head.get("build_job_id")
+            connection.execute(
+                "UPDATE story_rag_index_heads SET schema_version = ?, root_key = ?, config_id = ?, "
+                "space_id = ?, dimensions = ?, active_generation = ?, building_generation = ?, "
+                "revision = ?, phase = ?, build_job_id = ?, updated_at = ? WHERE project_id = ?",
+                (
+                    schema_version,
+                    root_key,
+                    config_id,
+                    space_id,
+                    dimensions,
+                    previous_active,
+                    previous_building,
+                    published_revision + 1,
+                    phase,
+                    build_job_id,
+                    _now(),
+                    self.project_id,
+                ),
+            )
+            if generation not in {previous_active, previous_building}:
+                self._delete_generation(connection, generation)
+        return True
 
     # ----------------------------------------------------------------- query
     def _require_active_generation(self, connection: Any, generation_id: str) -> dict[str, Any]:

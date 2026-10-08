@@ -353,28 +353,31 @@ def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(client, tmp
     }
 
 
-def test_deleting_a_project_removes_its_derived_index_rows(tmp_path):
+def test_deleting_a_project_removes_its_derived_index_rows(client):
     """索引是派生缓存，但它带 project_id：删除必须把本项目那几行一并带走。"""
 
-    from backend.story_rag import ensure_rag_index
+    from backend.story_rag_index_repository import RagIndexRepository
 
-    catalog = StoryStateStore(tmp_path, project_id="default")
-    catalog.get_project()
-    catalog.create_project(project_id="alpha", name="索引删除门")
-    store = StoryStateStore(tmp_path, project_id="alpha")
-    notes = tmp_path / ".storyide" / "projects" / "alpha" / "notes"
-    notes.mkdir(parents=True, exist_ok=True)
-    (notes / "a.md").write_text("灯塔规则。", encoding="utf-8")
-    ensure_rag_index(notes, store, full=True)
+    repositories = {}
+    for project_id in ("alpha", "beta"):
+        _create_project(client, project_id)
+        store = StoryStateStore(_vault_root(client), project_id=project_id)
+        repository = RagIndexRepository(store)
+        repository.ensure_schema()
+        repository.begin_generation(
+            generation_id=f"generation-{project_id}",
+            root_key=f"root-{project_id}",
+            config_id="config-v1",
+            space_id="space-v1",
+            dimensions=4,
+            expected_revision=0,
+        )
+        repositories[project_id] = repository
 
-    with store._connect() as connection:
-        assert connection.execute(
-            "SELECT count(*) FROM story_rag_index_heads WHERE project_id = 'alpha'"
-        ).fetchone()[0] == 1
+    deleted = client.request("DELETE", "/api/story/projects/alpha", json={"confirm": True})
+    assert deleted.status_code == 200, deleted.text
 
-    store.delete_project("alpha")
-
-    with store._connect() as connection:
+    with repositories["alpha"].store._connect() as connection:
         for table in (
             "story_rag_index_heads",
             "story_rag_index_documents",
@@ -385,3 +388,6 @@ def test_deleting_a_project_removes_its_derived_index_rows(tmp_path):
                 f'SELECT count(*) FROM "{table}" WHERE project_id = ?', ("alpha",)
             ).fetchone()[0]
             assert remaining == 0, f"{table} 还留着 {remaining} 行已删除项目的索引数据"
+        assert connection.execute(
+            "SELECT count(*) FROM story_rag_index_heads WHERE project_id = 'beta'"
+        ).fetchone()[0] == 1, "删除一个项目不得清理同库的另一个项目"

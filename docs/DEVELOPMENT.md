@@ -1,11 +1,47 @@
 # StoryIDE 开发档案
 
-更新：2026-10-08。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
+更新：2026-10-09。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
 
+Agent 会话库、记忆分域与故事知识挂载方案的 S0–S5 已在当前工作树实施。旧 vault 恢复、候选记忆状态、全量 Python 与 clean vaultguard 通过；全量浏览器仍有已分类失败，安装布局证明受工作树未 clean 限制。完整记录见 [DEV-20261009-001](#dev-20261009-001) 和[实施方案](superpowers/plans/2026-10-08-agent-session-knowledge-mount-plan.md)。
+
 工具路由设计变更清单七项已在当前工作树补齐：四档阶段、对象域与作用域否定、实际副作用/审批后行为、禁止替代绕过、注册/授权隐藏状态、current/preview 互斥及同树来源快照。最新实施与限制见 DEV-20261008-005 和[变更清单](implementation/tool-routing-design-change-notice-2026-10-08.md)。初始 12 failed / 32 passed 的测试先行证据已记录；工具路由和审批定向集通过，完整 `tests/agent_runtime` 与相邻合同集 **406 passed**。当前快照 80 registered / 14 legacy / 65 ask-visible / 66 full-visible；不是 10 月 8 日较早 `79/64/48` 采样值。
+
+Agent 消息受理和上下文预览中的同步上下文构建已移入工作线程，避免慢速上下文准备阻塞事件循环；前端预览/受理请求有 30 秒期限，超时后以原幂等请求 ID 保留结果未知态。后端相关回归 **136 passed**，Agent 前端服务/状态/Composer **132 passed**，typecheck 通过。本机服务已重启并通过健康探针。vaultguard 在旧服务仍运行时标记到 `data/.storyide/story.sqlite3-shm`，该轮不能记为 clean。详见 DEV-20261008-006。
+
+### DEV-20261009-001 — Agent 会话库与故事知识挂载 S0–S5
+
+日期 / 实施者：2026-10-09 / Codex。目标方案：[Agent 会话库与故事知识库隔离](superpowers/plans/2026-10-08-agent-session-knowledge-mount-plan.md)。
+
+实施范围：按方案把 Agent 会话/记忆、故事正典、派生知识索引分为 `agent.sqlite3`、`story.sqlite3` 与 `knowledge.sqlite3` 三个所有域；加入可恢复旧库迁移、备份恢复和项目删除覆盖、会话级摘要与固定记忆快照、项目限定历史 `search/open`、只读 `KnowledgeMount` 来源和有界检索，以及普通提交的快速受理与显式准备绑定。所有生成候选和正典改动仍经作者审核/提交；不引入第二套 Agent 主循环。
+
+恢复兼容修正：聚焦测试先复现两项旧 vault 问题——无章节绑定的历史项目回合被误判为 POV 任务；旧审批预览没有新版完整性摘要，批准恢复时被误判过期。历史项目回合继续使用作者范围，章节绑定的无 scope 回合仍严格要求 POV；旧预览仅在保存的参数哈希匹配后从持久化预览补建完整性摘要。另补 `TextContent` 导入，确保恢复中被拒的工具操作转为已配对的工具错误结果。
+
+旧 vault 对照：用 `fb2e21e` 旧树创建的只读副本在旧/新读者各打开一次，均读出 2 个会话并保留待审审批卡；批准后各落 1 个 `tool_finished`，工具调用配对无孤儿/重复，长期记忆保持 1 条 candidate、0 条 active。跨树比较为 **0 项意外差异**；明确允许的只有引擎摘要字段、流式/预算事件、checkpoint 恢复不重发同一工具请求，以及新引擎不附加旧 `artifact_staged` 事件（答复结果形状一致）。
+
+验证 / 结果：
+
+- `.venv/bin/python -m pytest -q` → **3517 passed, 19 skipped, 1 deprecation warning**（263.02s）。
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` → **3517 passed, 19 skipped, 1 deprecation warning**（266.75s）；`[vaultguard] clean`，未触碰 `data/.storyide/`。
+- 旧 vault：`scripts/p10_legacy_vault_proof.py --read/--compare` → 两侧恢复成功，候选记忆计数相同，**0 项意外差异**。恢复 policy、审批 baseline、checkpoint 与比较器定向测试通过。
+- Frontend：typecheck 通过、Vitest **141 files / 1527 tests passed**、生产构建通过；`docker compose config --quiet` 与 `scripts/p10_core_only_demo.py` 通过。
+- `.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md docs/superpowers/plans/README.md docs/superpowers/plans/2026-10-08-agent-session-knowledge-mount-plan.md` → exit 0，491 项中 460 OK、9 项不可判断（均为历史引用格式/位置问题，`--show-unverifiable` 已分类）、22 项上游未 vendored；`git diff --check` → exit 0。
+- 浏览器全量最近一次 **163 passed / 8 failed**；随后修正授权模式用例的旧 `<select>` 定位器，并定向复跑该用例 **1 passed**，未在修正后重跑全量。其他失败集中于 blueprint 工作流返回导航超时、文档树非空恢复、entity timeline 布局、3 项 material-types 旧断言、1024px slash popup 授权按钮缺失。
+- `scripts/p10_install_start_proof.py` 完成 build/install/import/API smoke 检查，但脚本以 exit 1 拒绝把未 clean 工作树记为通过；本次没有清理既有 WIP 来满足该条件。真实 Provider canary 未运行。
+
+限制 / 交付：全量浏览器仍未全绿，安装布局门未获得 clean-tree 证明；因此记录为实施完成、已验证核心后端与数据恢复合同，不宣称所有 UI/安装门全绿。修改保留在当前工作树，未提交或推送；已有 staged 的六个 Agent/knowledge 模块及工作树中的用户改动均保留。
+
+### DEV-20261008-006 — Agent 提交期间上下文构建阻塞事件循环
+
+日期 / 实施者：2026-10-08 / Codex。
+
+依据 / 范围：作者报告 Agent 消息长期停在“提交中”。前端会在提交消息前预览上下文，消息 POST 又会在响应受理前准备上下文；两条后端路径均从 async handler/service 直接调用同步上下文构建。改为在线程池运行这两段同步工作，并为预览/消息受理的前端请求设置 30 秒期限；超时按结果未知处理，保留同一请求 ID，作者可核对并幂等重试。未改变上下文内容、审批或模型运行语义。
+
+验证 / 结果：新增预览与提交两项事件循环响应回归测试，旧实现先红 **2 failed**（慢上下文构建期间 heartbeat 未推进）；改完后 `tests/test_agent_context_binding.py` **5 passed**，再运行 Agent 上下文、策略、预算、重建与 Story API 定向集 **136 passed / 1 deprecation warning**。新增发送请求超时回归先因悬挂而失败，增加 30 秒 AbortController 后通过；Agent service/state/Composer 前端集 **132 passed**，frontend typecheck 通过。本机 `/health/live` 返回 `{"alive":true}`，`git diff --check` 通过。
+
+限制 / 环境：在本机 StoryIDE 服务仍运行时执行 vaultguard，套件虽为 **136 passed**，但 guard 标记 `tests/test_agent_rebuild.py::test_a_provider_that_goes_silent_becomes_provider_timeout_not_a_hanging_turn` 期间触及 `data/.storyide/story.sqlite3-shm`；因此此轮不是 clean vaultguard 证明，也不能把该文件触及归因于产品测试或服务中的某一方。没有运行真实 Provider canary，未测量具体上下文构建耗时。修复改善服务并发响应，不保证慢检索本身更快；提交状态会持续到服务端受理完成。
 
 ### DEV-20261008-005 — 工具路由设计变更清单七项对齐
 

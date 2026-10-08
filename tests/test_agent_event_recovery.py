@@ -374,6 +374,12 @@ def test_v8_upgrade_backfills_sequence_state_without_rewriting_events(tmp_path):
         connection.execute("DROP TABLE agent_v2_event_state")
         connection.execute("DROP TABLE agent_v2_context_checkpoints")
         connection.execute("DROP TABLE agent_v2_context_compressions")
+        connection.execute("DROP TABLE agent_v2_context_preparations")
+        connection.execute("DROP TABLE agent_v2_session_summaries")
+        connection.execute("DROP TABLE agent_v2_history_messages")
+        connection.execute("DROP TABLE agent_v2_history_terms")
+        connection.execute("DROP TABLE agent_v2_history_index_state")
+        connection.execute("DROP TABLE agent_v2_history_search_fts")
         connection.execute("DROP INDEX idx_agent_v2_sessions_project_id")
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 8 WHERE id = 1")
 

@@ -22,7 +22,7 @@ def _store(tmp_path, project_id="alpha"):
 
 
 def _db(tmp_path, project_id="alpha"):
-    return sqlite3.connect(str(tmp_path / ".storyide" / "story.sqlite3"))
+    return sqlite3.connect(str(tmp_path / ".storyide" / "agent.sqlite3"))
 
 
 def _stamp(session_row_id, tmp_path, when):

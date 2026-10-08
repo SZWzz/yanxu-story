@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from backend.story_rag import retrieve_story_context
+from backend.story_rag_index_repository import RagIndexRepository
 from backend.story_state import StoryStateStore
 
 BIG_FILLER = "海风把缆绳吹得吱嘎响。" * 300  # 约 4200 字，切成好几块，用来数"重算了多少块"
@@ -127,7 +128,7 @@ def test_a_deleted_note_stops_answering_and_its_chunks_leave_the_index(tmp_path)
     result = retrieve_story_context(notes, store, "血债", limit=5)
     assert "章节/0001.md" not in _paths(result), result["results"]
     assert "血债" not in _snippets(result), result["results"]
-    with store._connect() as connection:
+    with RagIndexRepository(store).store._connect() as connection:
         documents = connection.execute(
             "SELECT path FROM story_rag_index_documents WHERE project_id = ?", (store.project_id,)
         ).fetchall()

@@ -24,7 +24,7 @@ def test_service_rechecks_a_lease_that_expires_after_first_project_access(tmp_pa
     claimed = journal.claim_attempt(turn["current_attempt_id"], worker_id="crashed-worker")
     assert claimed is not None
     expiry = current[0] + timedelta(seconds=30)
-    with story._connect() as connection:
+    with journal._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = ? WHERE id = ? AND project_id = ?",
             (expiry.isoformat(timespec="microseconds"), claimed["id"], "alpha"),
@@ -60,7 +60,7 @@ def test_competing_services_recover_once_and_leave_a_live_worker_alone(tmp_path,
     expired_attempt = journal.claim_attempt(expired_turn["current_attempt_id"], worker_id="stale-worker")
     assert expired_attempt is not None
     expiry = current[0] + timedelta(seconds=30)
-    with story._connect() as connection:
+    with journal._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = ? WHERE id = ? AND project_id = ?",
             (expiry.isoformat(timespec="microseconds"), expired_attempt["id"], "alpha"),
@@ -108,7 +108,7 @@ def test_expired_unknown_turn_no_longer_blocks_a_later_queued_attempt(tmp_path, 
     earlier_attempt = journal.claim_attempt(earlier["current_attempt_id"], worker_id="stale-worker")
     assert earlier_attempt is not None
     expiry = current[0] + timedelta(seconds=30)
-    with story._connect() as connection:
+    with journal._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = ? WHERE id = ? AND project_id = ?",
             (expiry.isoformat(timespec="microseconds"), earlier_attempt["id"], "alpha"),

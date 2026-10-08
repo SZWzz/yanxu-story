@@ -1279,7 +1279,9 @@ def prepare_task_context(
     apply_viewer_filter: bool = True,
     agent_memory_sources_sink: list[dict[str, Any]] | None = None,
     agent_memory_source_count_sink: list[int] | None = None,
-    include_agent_working_memory_candidates: bool = True,
+    include_agent_memory_candidates: bool = False,
+    include_agent_working_memory_candidates: bool = False,
+    agent_memory_sources_override: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。
 
@@ -1353,8 +1355,11 @@ def prepare_task_context(
         story_position_id=clean_position,
         agent_memory_sources_sink=agent_memory_sources_sink,
         agent_memory_source_count_sink=agent_memory_source_count_sink,
-        include_agent_memory_candidates=effective_purpose != "pov_missing",
+        include_agent_memory_candidates=(
+            include_agent_memory_candidates and effective_purpose != "pov_missing"
+        ),
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
+        agent_memory_sources_override=agent_memory_sources_override,
     )
     rows: list[dict[str, Any]] = []
     rows += _current_text_candidates(

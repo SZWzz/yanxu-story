@@ -181,7 +181,7 @@ GOLDEN: dict[str, Any] = json.loads(
  "entity_names_after_restore": [
   "\u6c88\u781a"
  ],
- "restored_from": "commit_id9"
+ "restored_from": "commit_id8"
 }
 """
 )

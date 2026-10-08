@@ -263,7 +263,14 @@ class ChapterWorkflowService:
         return [dict(row) for row in rows]
 
     def _artifact_rows(self, chapter_id: str) -> list[dict[str, Any]]:
-        with self.store._connect() as connection:
+        # Agent artifacts belong to agent.sqlite3. Avoid creating that database
+        # from this read-only projection when a project has never used Agent.
+        if not self.store.agent_db_path.is_file():
+            return []
+        from .agent_store import AgentStore
+
+        agent_store = AgentStore(self.store)
+        with agent_store._connect() as connection:
             # Agent 表是懒建的：这个库可能从来没有过会话。缺表时就是「没有 Agent 成果」，
             # 不是错误，也不该把一个只读投影变成 500。
             exists = connection.execute(

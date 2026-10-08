@@ -191,6 +191,62 @@ def test_a_backup_taken_before_artifacts_were_counted_still_restores_them(tmp_pa
     assert report["counts"]["agent_v2_artifacts"] == 1
 
 
+def test_backup_and_restore_carry_only_the_requested_projects_knowledge_database(tmp_path, monkeypatch):
+    from backend.story_rag_index_repository import RagIndexRepository
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    alpha = _project(tmp_path, "knowledge-alpha")
+    beta_catalog = StoryStateStore(tmp_path, project_id="default")
+    beta_catalog.create_project(project_id="knowledge-beta", name="另一项目")
+    beta = StoryStateStore(tmp_path, project_id="knowledge-beta")
+
+    for store, generation in ((alpha, "alpha-generation"), (beta, "beta-generation")):
+        repository = RagIndexRepository(store)
+        repository.ensure_schema()
+        repository.begin_generation(
+            generation_id=generation,
+            root_key=f"root-{store.project_id}",
+            config_id="config-v1",
+            space_id="space-v1",
+            dimensions=4,
+            expected_revision=0,
+        )
+
+    archive_path = create_story_backup(alpha, tmp_path, tmp_path / "knowledge.zip")
+    manifest = _manifest(archive_path)
+    assert manifest["backup_format_version"] == 3
+    assert "knowledge.sqlite3" in manifest["files"]
+    with zipfile.ZipFile(archive_path) as archive:
+        assert "knowledge.sqlite3" in archive.namelist()
+        knowledge_bytes = archive.read("knowledge.sqlite3")
+    extracted = tmp_path / "knowledge-snapshot.sqlite3"
+    extracted.write_bytes(knowledge_bytes)
+    connection = sqlite3.connect(extracted)
+    try:
+        project_ids = {
+            row[0]
+            for row in connection.execute("SELECT project_id FROM story_rag_index_heads")
+        }
+    finally:
+        connection.close()
+    assert project_ids == {"knowledge-alpha"}
+
+    restored_root = tmp_path / "knowledge-restored"
+    restore_story_backup(archive_path, restored_root, project_id="knowledge-alpha")
+    restored = StoryStateStore(restored_root, project_id="knowledge-alpha")
+    connection = sqlite3.connect(restored.knowledge_db_path)
+    try:
+        assert connection.execute(
+            "SELECT active_generation, building_generation FROM story_rag_index_heads WHERE project_id = ?",
+            ("knowledge-alpha",),
+        ).fetchone() == (None, "alpha-generation")
+        assert connection.execute(
+            "SELECT count(*) FROM story_rag_index_heads WHERE project_id = 'knowledge-beta'"
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
 def test_restore_refuses_an_archive_whose_database_lost_the_artifact_row(tmp_path):
     """The other half: rows the manifest promised and the database lacks stay refused."""
 
@@ -198,9 +254,9 @@ def test_restore_refuses_an_archive_whose_database_lost_the_artifact_row(tmp_pat
     _stage_artifact(store)
     artifact = create_story_backup(store, tmp_path, tmp_path / "loss.zip")
 
-    database = tmp_path / "lossy.sqlite3"
+    database = tmp_path / "lossy-agent.sqlite3"
     with zipfile.ZipFile(artifact) as archive:
-        original = archive.read("story.sqlite3")
+        original = archive.read("agent.sqlite3")
         database.write_bytes(original)
     connection = sqlite3.connect(database)
     connection.execute("PRAGMA foreign_keys = OFF")
@@ -216,14 +272,14 @@ def test_restore_refuses_an_archive_whose_database_lost_the_artifact_row(tmp_pat
     # artifact row while the database inside the zip has none.
     manifest = _manifest(artifact)
     assert manifest["counts"]["agent_v2_artifacts"] == 1
-    manifest["files"]["story.sqlite3"] = {
+    manifest["files"]["agent.sqlite3"] = {
         "sha256": hashlib.sha256(tampered_bytes).hexdigest(),
         "size": len(tampered_bytes),
     }
     tampered = tmp_path / "tampered.zip"
     with zipfile.ZipFile(artifact) as reader, zipfile.ZipFile(tampered, "w") as writer:
         for name in reader.namelist():
-            if name == "story.sqlite3":
+            if name == "agent.sqlite3":
                 writer.writestr(name, tampered_bytes)
             elif name == "manifest.json":
                 writer.writestr(name, json.dumps(manifest).encode("utf-8"))
@@ -365,9 +421,13 @@ def test_a_project_backup_carries_no_rows_from_another_project(tmp_path, monkeyp
 
     inner = tmp_path / "inner.sqlite3"
     with zipfile.ZipFile(artifact) as archive:
-        assert set(archive.namelist()) == {"manifest.json", "story.sqlite3", "documents/a.md"}
+        assert set(archive.namelist()) == {
+            "manifest.json", "story.sqlite3", "agent.sqlite3", "knowledge.sqlite3", "documents/a.md"
+        }
         assert Path(beta_delivery["artifact_path"]).is_file()
         inner.write_bytes(archive.read("story.sqlite3"))
+        inner_agent = tmp_path / "inner-agent.sqlite3"
+        inner_agent.write_bytes(archive.read("agent.sqlite3"))
         leaked = [
             name
             for name in archive.namelist()
@@ -376,6 +436,7 @@ def test_a_project_backup_carries_no_rows_from_another_project(tmp_path, monkeyp
     with sqlite3.connect(inner) as connection:
         owners = {row[0] for row in connection.execute("SELECT DISTINCT project_id FROM entities").fetchall()}
         projects = {row[0] for row in connection.execute("SELECT id FROM projects").fetchall()}
+    with sqlite3.connect(inner_agent) as connection:
         agent_sessions = connection.execute("SELECT COUNT(*) FROM agent_v2_sessions").fetchone()[0]
     assert owners == {"alpha"}
     assert projects == {"alpha"}
@@ -397,14 +458,26 @@ def test_the_manifest_counts_describe_the_archive_not_the_live_vault(tmp_path, m
     inner = tmp_path / "inner2.sqlite3"
     with zipfile.ZipFile(artifact) as archive:
         inner.write_bytes(archive.read("story.sqlite3"))
+        inner_agent = tmp_path / "inner2-agent.sqlite3"
+        inner_agent.write_bytes(archive.read("agent.sqlite3"))
+        inner_knowledge = tmp_path / "inner2-knowledge.sqlite3"
+        inner_knowledge.write_bytes(archive.read("knowledge.sqlite3"))
         counts = json.loads(archive.read("manifest.json"))["counts"]
-    with sqlite3.connect(inner) as connection:
-        for table, promised in counts.items():
+    for table, promised in counts.items():
+        database = (
+            inner_agent if table.startswith(("agent_", "agent_v2_"))
+            else inner_knowledge if (
+                table.startswith("story_rag_index_")
+                or table in {"story_rag_chunks", "knowledge_store_migrations"}
+            )
+            else inner
+        )
+        with sqlite3.connect(database) as connection:
             actual = connection.execute(
                 f'SELECT COUNT(*) FROM "{table}" WHERE project_id IN (?, ?)',
                 ("alpha", "__global__"),
             ).fetchone()[0]
-            assert actual == promised, table
+        assert actual == promised, table
 
 
 def test_a_restored_project_sees_only_its_own_data(tmp_path, monkeypatch):
@@ -447,7 +520,8 @@ def test_a_restored_project_does_not_present_an_interrupted_run_as_still_running
     restored = tmp_path / "restored-live"
     restore_story_backup(artifact, restored, project_id="gate-live")
 
-    with sqlite3.connect(restored / RESTORED_DB) as connection:
+    restored_store = StoryStateStore(restored, project_id="gate-live")
+    with sqlite3.connect(restored_store.agent_db_path) as connection:
         running_turns = connection.execute(
             "SELECT COUNT(*) FROM agent_v2_turns WHERE project_id = ? AND status = 'running'",
             ("gate-live",),
@@ -931,11 +1005,11 @@ def test_a_project_backup_carries_only_this_projects_index_rows(tmp_path):
     restore_story_backup(artifact, restored, project_id="alpha")
     restored_store = StoryStateStore(restored, project_id="alpha")
 
-    with restored_store._connect() as connection:
+    with sqlite3.connect(restored_store.knowledge_db_path) as connection:
         for table in INDEX_TABLES_FOR_GATES:
             rows = connection.execute(f'SELECT project_id FROM "{table}"').fetchall()
             assert rows, f"{table} 的索引行没进备份"
-            assert {str(row["project_id"]) for row in rows} == {"alpha"}, (table, rows)
+            assert {str(row[0]) for row in rows} == {"alpha"}, (table, rows)
 
 
 def test_a_restored_index_is_not_ready_until_it_is_rebuilt(tmp_path):
@@ -990,7 +1064,7 @@ def test_a_restored_index_with_a_corrupt_blob_never_answers_from_it(tmp_path):
     from backend.story_rag_index_contracts import notes_root_key
 
     info = (restored_notes / "a.md").stat()
-    with restored_store.transaction(immediate=True) as connection:
+    with sqlite3.connect(restored_store.knowledge_db_path) as connection:
         # 让 root/config 也“对得上”：否则 reconcile 会把这棵树当成新根，重建出一个
         # 干净 generation，那这一条就又量不到坏数据了。
         connection.execute(

@@ -67,7 +67,7 @@ def _artifact(store, chapter_id: str, artifact_id: str, *, session_id: str = "s1
               status: str = "staged", updated_at: str = "2026-10-04T00:00:03Z",
               base_fingerprint: str = "rev_1") -> None:
     turn_id = f"turn-{artifact_id}"
-    with store._connect() as connection:
+    with AgentStore(store)._connect() as connection:
         # artifact 有指向 turn/session 的外键：先按真实 schema 建最小会话与回合。
         connection.execute(
             "INSERT OR IGNORE INTO agent_v2_sessions "

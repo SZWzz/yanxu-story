@@ -99,6 +99,8 @@ def test_templates_lists_and_renders(tmp_path):
     # A typo in a strftime format stays visible instead of being swallowed.
     kept = note_templates.apply_template_placeholders("{{date:%Q}}", "x.md")
     assert kept == "{{date:%Q}}"
+    assert note_templates.apply_template_placeholders("{{date:%Y}}", "x.md").isdigit()
+    assert note_templates.apply_template_placeholders("{{date:%%Q}}", "x.md") == "%Q"
 
 
 def test_paths_naming_and_media_types(tmp_path):

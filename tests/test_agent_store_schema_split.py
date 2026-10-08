@@ -36,6 +36,7 @@ SCHEMA_FUNCTIONS = (
     "create_task_decision_indexes",
     "create_task_batch_tables",
     "create_task_batch_control_table",
+    "create_context_preparation_tables",
     "initialize_task_schema",
     "initialize_agent_schema",
     "agent_schema_version",

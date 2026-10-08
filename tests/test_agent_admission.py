@@ -410,7 +410,7 @@ def test_agent_row_without_a_lease_does_not_hold_another_projects_global_slot(tm
     turn = alpha.create_turn(session["id"], request_id="legacy-no-lease", prompt="legacy running row")
     running = alpha.claim_attempt(turn["current_attempt_id"], worker_id="worker-a")
     assert running is not None
-    with alpha.story_store._connect() as connection:
+    with alpha._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = NULL WHERE id = ?",
             (running["id"],),
@@ -432,7 +432,7 @@ def test_expired_agent_lease_cannot_be_renewed_or_used_as_an_active_lease(tmp_pa
     turn = store.create_turn(session["id"], request_id="expired-agent", prompt="expired")
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker-a")
     assert claimed is not None
-    with store.story_store._connect() as connection:
+    with store._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
             (claimed["id"],),
@@ -452,7 +452,7 @@ def test_agent_lease_without_expiry_is_not_valid_for_late_writes(tmp_path):
     turn = store.create_turn(session["id"], request_id="null-agent-lease", prompt="no lease")
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker-a")
     assert claimed is not None
-    with store.story_store._connect() as connection:
+    with store._connect() as connection:
         connection.execute(
             "UPDATE agent_v2_attempts SET lease_expires_at = NULL WHERE id = ?",
             (claimed["id"],),

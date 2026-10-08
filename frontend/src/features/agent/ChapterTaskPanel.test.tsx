@@ -262,6 +262,21 @@ describe('ChapterTaskPanel', () => {
     expect(baseProps.onOpenDocument).toHaveBeenCalledWith(first.note_path);
   });
 
+  it('reports a canceled reference preparation explicitly', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '正文'));
+    render(<ChapterTaskPanel
+      {...baseProps}
+      chapterId="ch-1"
+      referenceState="canceled"
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('参考资料准备已取消；可以重新准备。')).toBeTruthy();
+  });
+
   it('never displays an old preview as current after the context goes stale', async () => {
     const first = chapter('ch-1', { title: '第一章' });
     vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });

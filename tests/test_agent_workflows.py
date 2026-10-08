@@ -46,6 +46,18 @@ def _seed_document(documents, path, text):
     )
 
 
+def _prepared_context(service, project_id, session_id, content, context, *, target_selection=None):
+    request_context = {**dict(context), "query": content}
+    if target_selection is not None:
+        request_context["target_selection"] = dict(target_selection)
+    preview = service.preview_context(project_id, session_id, context=request_context)
+    return {
+        **request_context,
+        "context_preparation_id": preview["preparation_id"],
+        "context_fingerprint": preview["fingerprint"],
+    }
+
+
 def _stage(service, *, body, target, manifest, project_id="alpha", title="改后段落"):
     """Stage a target-bound artifact the way a finished turn does."""
     store = service._store(project_id)
@@ -367,13 +379,12 @@ def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
 
     async def exercise():
         session = service.create_session("alpha")
-        await service.submit_message(
+        context = _prepared_context(
+            service,
             "alpha",
             session["id"],
-            request_id="req-e2e",
-            content="把这一段改紧一点",
-            provider="fake",
-            context={
+            "把这一段改紧一点",
+            {
                 "workflow": "rewrite_selection",
                 "selection": {
                     "document_id": written["document_id"],
@@ -382,8 +393,16 @@ def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
                     "start": start,
                     "end": start + len(PASSAGE),
                     "text": PASSAGE,
-                }
+                },
             },
+        )
+        await service.submit_message(
+            "alpha",
+            session["id"],
+            request_id="req-e2e",
+            content="把这一段改紧一点",
+            provider="fake",
+            context=context,
         )
         for _ in range(600):
             turn = service.timeline("alpha", session["id"])["turns"][0]
@@ -441,6 +460,8 @@ def _real_turn(tmp_path, *, content="写", workflow=None, selection=None, chapte
         if workflow:
             context["workflow"] = workflow
         session = service.create_session(project_id, chapter_id=chapter_id)
+        if context:
+            context = _prepared_context(service, project_id, session["id"], content, context)
         await service.submit_message(
             project_id,
             session["id"],
@@ -537,12 +558,15 @@ def test_explicit_target_chapter_overrides_the_session_chapter_for_artifact_dest
 
     async def exercise():
         session = service.create_session("alpha", chapter_id=current["id"])
+        selection = {"kind": "chapter", "id": target["id"]}
+        context = _prepared_context(
+            service, "alpha", session["id"], "继续写",
+            {"workflow": "continue_chapter"}, target_selection=selection,
+        )
         await service.submit_message(
             "alpha", session["id"], request_id="req-target-chapter", content="继续写",
-            context={
-                "workflow": "continue_chapter",
-            },
-            target_selection={"kind": "chapter", "id": target["id"]},
+            context=context,
+            target_selection=selection,
         )
         for _ in range(600):
             turn = service.timeline("alpha", session["id"])["turns"][0]
@@ -575,12 +599,15 @@ def test_explicit_document_target_is_server_resolved_and_used_for_artifact(tmp_p
 
     async def exercise():
         session = service.create_session("alpha")
+        selection = {"kind": "document", "id": target["document_id"]}
+        context = _prepared_context(
+            service, "alpha", session["id"], "生成文稿",
+            {"workflow": "continue_chapter"}, target_selection=selection,
+        )
         await service.submit_message(
             "alpha", session["id"], request_id="req-target-document", content="生成文稿",
-            context={
-                "workflow": "continue_chapter",
-            },
-            target_selection={"kind": "document", "id": target["document_id"]},
+            context=context,
+            target_selection=selection,
         )
         for _ in range(600):
             turn = service.timeline("alpha", session["id"])["turns"][0]
@@ -866,13 +893,12 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
 
     async def run_turn():
         session = first.create_session("alpha")
-        await first.submit_message(
+        context = _prepared_context(
+            first,
             "alpha",
             session["id"],
-            request_id=f"req-{uuid4().hex[:8]}",
-            content="把这段改紧一点",
-            provider="fake",
-            context={
+            "把这段改紧一点",
+            {
                 "workflow": "rewrite_selection",
                 "selection": {
                     "document_id": written["document_id"],
@@ -883,6 +909,14 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
                     "text": PASSAGE,
                 },
             },
+        )
+        await first.submit_message(
+            "alpha",
+            session["id"],
+            request_id=f"req-{uuid4().hex[:8]}",
+            content="把这段改紧一点",
+            provider="fake",
+            context=context,
         )
         for _ in range(600):
             turn = first.timeline("alpha", session["id"])["turns"][0]
@@ -958,13 +992,23 @@ def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkey
     monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
 
     session = client.post(f"/api/agent/sessions?project_id={project_id}", json={}).json()["id"]
+    context = {"note": "作者附的东西", "workflow": "continuity_check", "query": "检查伏笔"}
+    preview = client.post(
+        f"/api/agent/sessions/{session}/context-preview?project_id={project_id}",
+        json={"context": context},
+    )
+    assert preview.status_code == 200, preview.text
+    context.update({
+        "context_preparation_id": preview.json()["preparation_id"],
+        "context_fingerprint": preview.json()["fingerprint"],
+    })
     accepted = client.post(
         f"/api/agent/sessions/{session}/messages?project_id={project_id}",
         json={
             "request_id": "req-route-workflow",
             "content": "检查伏笔",
             "workflow": "continuity_check",
-            "context": {"note": "作者附的东西"},
+            "context": context,
         },
     )
     assert accepted.status_code == 202, accepted.text

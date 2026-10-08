@@ -387,13 +387,14 @@ def test_structured_story_records_are_appended_to_author_rule_documents(monkeypa
 
     root = tmp_path / ".storyide" / "projects" / "alpha" / "notes"
     people = (root / "人物.md").read_text(encoding="utf-8")
-    world_content = (root / "世界.md").read_text(encoding="utf-8")
+    world_content = (root / world.json()["document_sync"]["path"]).read_text(encoding="utf-8")
     relations = (root / "关系.md").read_text(encoding="utf-8")
     threads = (root / "故事线.md").read_text(encoding="utf-8")
 
     assert "### 顾宁" in people
     assert "灯塔守望者" in people
-    assert "- 潮汐世界：潮汐决定航路（类型：世界）" in world_content
+    assert "- 类型：世界" in world_content
+    assert "- 简介：潮汐决定航路" in world_content
     assert "- 主体：顾宁" in relations
     assert "- 关系：朋友" in relations
     assert "- 谓词：守护" in relations
@@ -411,7 +412,7 @@ def test_structured_story_records_are_appended_to_author_rule_documents(monkeypa
     rules = client.get("/api/story/rules?project_id=alpha")
     assert rules.status_code == 200
     assert rules.json()["summary"]["entities"]["entry_count"] == 2
-    assert rules.json()["summary"]["world"]["entry_count"] == 1
+    assert rules.json()["summary"]["world_profiles"]["entry_count"] == 1
     assert rules.json()["summary"]["relations"]["entry_count"] == 2
     assert rules.json()["summary"]["threads"]["entry_count"] == 1
 
@@ -466,12 +467,13 @@ def test_story_rule_documents_use_chinese_values_and_accept_chinese_manual_value
     assert thread.status_code == 200
 
     people = client.get("/api/notes/人物.md?project_id=alpha").json()["content"]
-    world = client.get("/api/notes/世界.md?project_id=alpha").json()["content"]
+    world_path = world_entity.json()["document_sync"]["path"]
+    world = client.get(f"/api/notes/{world_path}?project_id=alpha").json()["content"]
     relations = client.get("/api/notes/关系.md?project_id=alpha").json()["content"]
     threads = client.get("/api/notes/故事线.md?project_id=alpha").json()["content"]
     assert "- 类型：人物" in people
     assert "- 状态：有效" in people
-    assert "（类型：世界）" in world
+    assert "- 类型：世界" in world
     assert "- 关系：朋友" in relations
     assert "- 状态：进行中" in relations
     assert "- 状态：进行中" in threads
@@ -546,8 +548,9 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     )
     assert deleted_world.status_code == 200
     assert client.get(f"/api/story/entities/{world['id']}?project_id=alpha").status_code == 404
+    world_path = world["document_sync"]["path"]
     assert f"<!-- storyide:entity:{world['id']} -->" not in client.get(
-        "/api/notes/世界.md?project_id=alpha"
+        f"/api/notes/{world_path}?project_id=alpha"
     ).json()["content"]
 
     md_person = client.post(
@@ -576,7 +579,7 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
         "/api/story/entities?project_id=alpha",
         json={"kind": "world", "name": "雾港世界"},
     ).json()
-    world_path = "/api/notes/世界.md?project_id=alpha"
+    world_path = f"/api/notes/{md_world['document_sync']['path']}?project_id=alpha"
     world_content = client.get(world_path).json()["content"]
     saved_world = post_note(client,
         world_path,

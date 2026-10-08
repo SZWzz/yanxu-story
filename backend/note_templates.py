@@ -18,6 +18,31 @@ logger = logging.getLogger("uvicorn.error")
 # disallowing '{' and '}' inside the format keeps parsing unambiguous and
 # guarantees we never swallow an adjacent placeholder.
 _STRFTIME_PLACEHOLDER_RE = re.compile(r'\{\{(date|time|datetime):([^{}]+)\}\}')
+_STRFTIME_DIRECTIVES = frozenset("aAbBcCdDeFfGgHhIklmMnprRStTuUVwWxXyYzZ")
+
+
+def _valid_strftime_format(fmt: str) -> bool:
+    """Reject unknown directives before libc can silently drop their percent sign."""
+
+    index = 0
+    while index < len(fmt):
+        if fmt[index] != "%":
+            index += 1
+            continue
+        index += 1
+        if index >= len(fmt):
+            return False
+        if fmt[index] == "%":
+            index += 1
+            continue
+        while index < len(fmt) and fmt[index] in "-_0^#:":
+            index += 1
+        if index < len(fmt) and fmt[index] in "EO":
+            index += 1
+        if index >= len(fmt) or fmt[index] not in _STRFTIME_DIRECTIVES:
+            return False
+        index += 1
+    return True
 
 
 def get_templates(notes_dir: str) -> List[Dict]:
@@ -136,6 +161,8 @@ def apply_template_placeholders(content: str, note_path: str) -> str:
 
     def _strftime_sub(match: 're.Match[str]') -> str:
         fmt = match.group(2)
+        if not _valid_strftime_format(fmt):
+            return match.group(0)
         try:
             return now.strftime(fmt)
         except (ValueError, TypeError):

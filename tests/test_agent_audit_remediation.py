@@ -129,7 +129,7 @@ def test_legacy_chapter_proposal_commit_applies_the_metadata_change(tmp_path):
     assert committed["applied"]["chapter"]["title"] == "第一章（修订）"
 
 
-def test_typed_approval_preview_contains_concrete_before_after_and_changes(tmp_path):
+def test_typed_approval_preview_keeps_after_state_as_a_staged_proposal(tmp_path):
     store, context, pov, _participant, _chapter = _context(tmp_path)
     registry = build_story_tool_registry()
     definition = registry.get("stage_entity_change")
@@ -152,7 +152,8 @@ def test_typed_approval_preview_contains_concrete_before_after_and_changes(tmp_p
     assert preview["after"]["name"] == "林默（新版）"
     assert set(preview["changed_fields"]) >= {"name", "summary"}
     assert preview["target"] == pov["id"]
-    assert preview["before_hash"] != preview["after_hash"]
+    assert preview["before_hash"]
+    assert "after_hash" not in preview
 
 
 def test_approved_proposal_rolls_back_when_story_commit_creation_fails(tmp_path, monkeypatch):

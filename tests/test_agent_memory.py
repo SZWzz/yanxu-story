@@ -99,7 +99,7 @@ def test_short_term_compaction_advances_revision_and_writes_an_audit_event(tmp_p
     assert loaded["status"] == "compacted"
     assert loaded["byte_size"] <= 512
     assert loaded["memory_revision"] == 1
-    with store._connect() as connection:
+    with store._agent_connect() as connection:
         assert connection.execute(
             "SELECT 1 FROM agent_memory_events WHERE project_id = ? AND event_type = 'short_term_compacted'",
             ("alpha",),
@@ -212,7 +212,7 @@ def test_empty_active_memory_search_skips_vectorization_and_chunk_scan(tmp_path,
     assert memory.search("把这一段改紧一点") == []
 
 
-def test_context_builder_includes_agent_memory_as_traceable_low_trust_sources(tmp_path):
+def test_context_builder_keeps_agent_memory_out_of_story_context_by_default(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     memory = AgentMemoryStore(store)
     memory.replace_short_term("# Agent 工作记忆\n\n## 当前目标\n保持叙事克制。")
@@ -234,13 +234,10 @@ def test_context_builder_includes_agent_memory_as_traceable_low_trust_sources(tm
         source for source in bundle["manifest"]
         if source["type"] in {"agent_short_term_memory", "agent_long_term_memory"}
     ]
-    assert {source["type"] for source in memory_sources} == {
-        "agent_short_term_memory",
-        "agent_long_term_memory",
-    }
-    assert all(source["project_id"] == "alpha" for source in memory_sources)
+    assert memory_sources == []
     assert bundle["fingerprint"]
-    assert "保持叙事克制" in bundle["model_input"]
+    assert "保持叙事克制" not in bundle["model_input"]
+    assert "正文保持克制" not in bundle["model_input"]
 
 
 def test_harness_injects_bounded_agent_memory_as_low_trust_data(tmp_path):
@@ -352,13 +349,15 @@ def test_successful_agent_turn_reuses_the_validated_agent_memory_sources(tmp_pat
     _submission, turn = asyncio.run(exercise())
 
     assert turn["status"] == "succeeded", turn
-    # Submit-time validation and worker-time freshness validation each build
-    # the snapshot once. The worker must reuse that exact discovery for the
-    # separately scoped Agent-memory prompt rather than querying it again.
-    assert source_calls == 2
+    # Submission captures active memory once. The worker reuses the persisted
+    # snapshot, so it cannot observe a different revision after the turn queues.
+    assert source_calls == 1
     content = AgentMemoryStore(store).read_short_term()["content"]
-    assert "请检查本章设定" in content
-    assert "已完成本章检查" in content
+    assert content == "", "普通回合摘要应写入本会话 checkpoint，不应自动追加到共享 working.md"
+    session_summary = service._store("alpha").get_session_summary(turn["session_id"])
+    assert session_summary is not None
+    assert "请检查本章设定" in session_summary["summary"]
+    assert "已完成本章检查" in session_summary["summary"]
 
 
 def test_pov_without_viewer_is_rejected_before_loading_agent_memory(tmp_path, monkeypatch):
@@ -405,6 +404,7 @@ def test_agent_memory_is_included_in_project_backup_and_restored(tmp_path):
 
     with zipfile.ZipFile(artifact) as archive:
         assert "agent-memory/working.md" in archive.namelist()
+        assert "agent.sqlite3" in archive.namelist()
         manifest = __import__("json").loads(archive.read("manifest.json"))
         assert manifest["counts"]["agent_memory_items"] == 1
 

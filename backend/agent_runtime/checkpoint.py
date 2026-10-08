@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from ..agent_core.types import (
+    TextContent,
     ToolCall,
     ToolResultMessage,
     block_to_json,

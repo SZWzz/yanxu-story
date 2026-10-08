@@ -403,7 +403,7 @@ class AgentMemoryStore:
         return candidate
 
     def _initialize(self) -> None:
-        with self._lock, self.story_store._connect() as connection:
+        with self._lock, self.story_store._agent_connect() as connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS agent_memory_items (
@@ -491,7 +491,7 @@ class AgentMemoryStore:
         payload: Mapping[str, Any] | None = None,
         idempotency_key: str = "",
     ) -> None:
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection:
             connection.execute(
                 """
                 INSERT INTO agent_memory_events
@@ -713,40 +713,26 @@ class AgentMemoryStore:
         source_session_id: str,
         source_turn_id: str,
     ) -> dict[str, Any]:
-        """Append a bounded, idempotent summary of a completed Agent turn.
+        """Compatibility shim that writes only to the owning session summary."""
 
-        This is deliberately deterministic.  It records the working state of
-        the Agent, not hidden reasoning, and the Markdown sanitizer runs before
-        the data reaches disk.  A resumed or retried turn cannot append the
-        same summary twice because the turn marker is part of the section.
-        """
+        clean_session_id = str(source_session_id or "").strip()
+        clean_turn_id = str(source_turn_id or "").strip()
+        if not clean_session_id or not clean_turn_id:
+            raise AgentMemoryError("source session and turn are required for a turn summary")
+        from .agent_history import deterministic_session_summary
+        from .agent_store import AgentStore
 
-        marker = f"<!-- agent-turn:{str(source_turn_id or '').strip()[:200]} -->"
-        if marker == "<!-- agent-turn: -->":
-            raise AgentMemoryError("source_turn_id is required for a turn summary")
-        with self._lock:
-            current = self.read_short_term()
-            if marker in str(current.get("content") or ""):
-                return current
-            prompt_text = _safe_utf8_prefix(_sanitize_memory_markdown(prompt), 1_600)
-            answer_text = _safe_utf8_prefix(_sanitize_memory_markdown(assistant_text), 2_400)
-            body = "\n".join(
-                item
-                for item in (
-                    marker,
-                    f"- 用户任务：{prompt_text}" if prompt_text else "- 用户任务：未记录",
-                    f"- Agent 结果：{answer_text}" if answer_text else "- Agent 结果：未生成文本",
-                    f"- 来源会话：{str(source_session_id or '').strip()[:200]}",
-                )
-                if item
-            )
-            return self.append_short_term(
-                "最近一次交互",
-                body,
-                expected_revision=int(current.get("memory_revision") or 0),
-                source_session_id=source_session_id,
-                source_turn_id=source_turn_id,
-            )
+        store = AgentStore(self.story_store)
+        turn = store.get_turn(clean_turn_id)
+        if turn is None or str(turn.get("session_id") or "") != clean_session_id:
+            raise AgentMemoryError("summary source turn does not belong to the source session")
+        context = turn.get("context") if isinstance(turn.get("context"), Mapping) else {}
+        return store.record_session_summary(
+            clean_session_id,
+            summary=deterministic_session_summary(prompt, assistant_text),
+            source_turn_id=clean_turn_id,
+            scope_fingerprint=str(context.get("policy_fingerprint") or ""),
+        )
 
     @staticmethod
     def _memory_row(row: Any) -> dict[str, Any] | None:
@@ -810,7 +796,7 @@ class AgentMemoryStore:
                 break
         fingerprint = _sha256(_canonical({"kind": kind, "content": clean}))
         now = _now()
-        with self._lock, self.story_store._connect() as connection:
+        with self._lock, self.story_store._agent_connect() as connection:
             existing = connection.execute(
                 """
                 SELECT * FROM agent_memory_items
@@ -870,7 +856,7 @@ class AgentMemoryStore:
         return self._memory_row(row)  # type: ignore[return-value]
 
     def get_long_term(self, memory_id: str) -> dict[str, Any] | None:
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection:
             row = connection.execute(
                 "SELECT * FROM agent_memory_items WHERE id = ? AND project_id = ? AND agent_id = ?",
                 (str(memory_id or "").strip(), self.project_id, self.agent_id),
@@ -897,7 +883,7 @@ class AgentMemoryStore:
         if kind is not None:
             clauses.append("kind = ?")
             values.append(kind)
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection:
             rows = connection.execute(
                 f"SELECT * FROM agent_memory_items WHERE {' AND '.join(clauses)} "
                 "ORDER BY updated_at DESC, id DESC LIMIT ?",
@@ -908,7 +894,7 @@ class AgentMemoryStore:
     def _active_conflict_exists(self, memory: Mapping[str, Any]) -> bool:
         if str(memory.get("kind") or "") not in EXCLUSIVE_MEMORY_KINDS:
             return False
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection:
             row = connection.execute(
                 """
                 SELECT 1 FROM agent_memory_items
@@ -939,7 +925,7 @@ class AgentMemoryStore:
             agent_profile = self.story_store.get_agent_profile()
             agent_revision = int(agent_profile.get("memory_revision") or 0)
             now = _now()
-            with self.story_store._connect() as connection:
+            with self.story_store._agent_connect() as connection:
                 cursor = connection.execute(
                     """
                     UPDATE agent_memory_items
@@ -980,7 +966,7 @@ class AgentMemoryStore:
             agent_profile = self.story_store.get_agent_profile()
             agent_revision = int(agent_profile.get("memory_revision") or 0)
             now = _now()
-            with self.story_store._connect() as connection:
+            with self.story_store._agent_connect() as connection:
                 cursor = connection.execute(
                     """
                     UPDATE agent_memory_items
@@ -1027,7 +1013,7 @@ class AgentMemoryStore:
         query_terms = set(_WORD_RE.findall(needle))
         query_vector = _memory_vector(needle) if needle else []
         now = datetime.now(timezone.utc)
-        with self.story_store._connect() as connection:
+        with self.story_store._agent_connect() as connection:
             chunk_rows = connection.execute(
                 """
                 SELECT memory_id, embedding_json
@@ -1097,29 +1083,42 @@ class AgentMemoryStore:
         results = ranked
         return results[offset : offset + max(1, min(int(limit), MAX_MEMORY_SEARCH_RESULTS))]
 
-    def context_source_count(self, query: str = "", *, limit: int = 8) -> int:
-        """Count usable memory sources without loading the working-memory body."""
+    def context_source_count(
+        self,
+        query: str = "",
+        *,
+        limit: int = 8,
+        include_working_memory: bool = False,
+    ) -> int:
+        """Count eligible sources without reading shared working memory by default."""
 
         has_working_memory = False
-        with self._lock:
-            self._assert_working_path()
-            try:
-                with self.working_path.open("r", encoding="utf-8") as handle:
-                    for line in handle:
-                        if line.replace("\x00", "").strip():
-                            has_working_memory = True
-                            break
-            except FileNotFoundError:
-                pass
-            except (OSError, UnicodeError) as exc:
-                raise AgentMemoryError("Agent short-term memory could not be read") from exc
+        if include_working_memory:
+            with self._lock:
+                self._assert_working_path()
+                try:
+                    with self.working_path.open("r", encoding="utf-8") as handle:
+                        for line in handle:
+                            if line.replace("\x00", "").strip():
+                                has_working_memory = True
+                                break
+                except FileNotFoundError:
+                    pass
+                except (OSError, UnicodeError) as exc:
+                    raise AgentMemoryError("Agent short-term memory could not be read") from exc
         return int(has_working_memory) + len(self.search(query, limit=limit))
 
-    def context_sources(self, query: str = "", *, limit: int = 8) -> list[dict[str, Any]]:
-        """Return bounded Agent-memory sources for ContextBuilder composition."""
+    def context_sources(
+        self,
+        query: str = "",
+        *,
+        limit: int = 8,
+        include_working_memory: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return active project memory; shared working.md requires an explicit opt-in."""
 
         sources: list[dict[str, Any]] = []
-        short = self.read_short_term()
+        short = self.read_short_term() if include_working_memory else {}
         if short.get("content"):
             sources.append(
                 {
@@ -1128,20 +1127,17 @@ class AgentMemoryStore:
                     "memory_kind": "working",
                     "summary": "",
                     "label": "Agent 工作记忆",
-                    # Keep the model-facing trace relative to the project;
-                    # the host's absolute vault path is an implementation
-                    # detail and must not enter tool results or prompts.
                     "path": SHORT_TERM_MEMORY_RELATIVE_PATH,
                     "locator": "working.md",
                     "status": "active",
                     "priority": 58,
-                    "reason": "项目 Agent 的跨会话短期工作记忆",
+                    "reason": "显式选择的旧项目共享工作记忆",
                     "project_id": self.project_id,
                     "agent_id": self.agent_id,
                     "excerpt": str(short["content"])[:1400],
                     "text": str(short["content"]),
                     "content_fingerprint": str(short["content_fingerprint"]),
-                    "retrieval_channel": "working-memory",
+                    "retrieval_channel": "working-memory-review",
                     "selected": False,
                     "omitted_reason": "",
                     "included_chars": 0,
@@ -1169,6 +1165,8 @@ class AgentMemoryStore:
                     "retrieval_channel": str(item.get("retrieval_channel") or "lexical"),
                     "retrieval_score": item.get("score", 0),
                     "memory_id": item["id"],
+                    "revision": int(item.get("revision") or 0),
+                    "updated_at": str(item.get("updated_at") or ""),
                     # 这条记忆引了哪些可判记录：打包层要在**进包之前**按同一道判定裁它，
                     # 而 `search()` 之外的形状里没有别的地方带着这个信息
                     "source_refs": list(item.get("source_refs") or []),
@@ -1179,6 +1177,124 @@ class AgentMemoryStore:
                 }
             )
         return sources
+
+    def snapshot_for_turn(
+        self,
+        *,
+        query: str = "",
+        scope_fingerprint: str,
+        token_budget: int = 1_500,
+        max_bytes: int = 8_192,
+        candidate_sources: Iterable[Mapping[str, Any]] | None = None,
+        pre_omitted: Iterable[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Freeze active, author-approved memory under independent token and byte caps."""
+
+        import json
+
+        from .context_prep import estimate_context_tokens
+
+        token_limit = max(0, min(int(token_budget), 1_500))
+        byte_limit = max(512, min(int(max_bytes), 8_192))
+        candidates = (
+            [dict(source) for source in candidate_sources if isinstance(source, Mapping)]
+            if candidate_sources is not None
+            else self.context_sources(query, limit=8, include_working_memory=False)
+        )
+        selected: list[dict[str, Any]] = []
+        omitted: list[dict[str, Any]] = [dict(item) for item in pre_omitted if isinstance(item, Mapping)][:8]
+        included_tokens = 0
+
+        def byte_size(sources: list[dict[str, Any]], omissions: list[dict[str, Any]]) -> int:
+            payload = {
+                "project_id": self.project_id,
+                "agent_id": self.agent_id,
+                "scope_fingerprint": str(scope_fingerprint or ""),
+                "sources": sources,
+                "omitted": omissions,
+                "budget": {
+                    "token_limit": token_limit,
+                    "included_tokens": sum(int(source.get("included_tokens") or 0) for source in sources),
+                    "byte_limit": byte_limit,
+                },
+            }
+            return len(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+        for source in candidates:
+            memory_id = str(source.get("memory_id") or "")
+            source_id = str(source.get("source_id") or "")
+            if source.get("status") != "active":
+                omitted.append({"source_id": source_id, "memory_id": memory_id, "reason": "not_active"})
+                continue
+            text = str(source.get("text") or "")
+            block = "\n".join(
+                item for item in (
+                    f"[{source.get('type', 'agent_memory')}] {source.get('label', 'Agent memory')}",
+                    text.strip(),
+                ) if item
+            )
+            token_count = estimate_context_tokens(block)
+            base = {
+                "source_id": source_id,
+                "type": "agent_long_term_memory",
+                "memory_id": memory_id,
+                "memory_kind": str(source.get("memory_kind") or ""),
+                "label": str(source.get("label") or "Agent 记忆"),
+                "project_id": self.project_id,
+                "agent_id": self.agent_id,
+                "status": "active",
+                "revision": int(source.get("revision") or 0),
+                "updated_at": str(source.get("updated_at") or ""),
+                "source_refs": list(source.get("source_refs") or []),
+                "content_fingerprint": str(source.get("content_fingerprint") or ""),
+                "text": text,
+                "selected": True,
+                "omitted_reason": "",
+                "included_chars": len(block),
+                "included_tokens": int(token_count),
+            }
+            if included_tokens + token_count > token_limit:
+                omitted.append({"source_id": source_id, "memory_id": memory_id, "revision": base["revision"], "reason": "agent_memory_token_budget"})
+                continue
+            proposed = [*selected, base]
+            if byte_size(proposed, omitted) > byte_limit:
+                omitted.append({"source_id": source_id, "memory_id": memory_id, "revision": base["revision"], "reason": "agent_memory_byte_budget"})
+                continue
+            selected.append(base)
+            included_tokens += int(token_count)
+
+        snapshot: dict[str, Any] = {
+            "project_id": self.project_id,
+            "agent_id": self.agent_id,
+            "memory_revision": int(self.profile().get("memory_revision") or 0),
+            "scope_fingerprint": str(scope_fingerprint or ""),
+            "sources": selected,
+            "omitted": omitted,
+            "budget": {
+                "token_limit": token_limit,
+                "included_tokens": included_tokens,
+                "byte_limit": byte_limit,
+                "included_bytes": byte_size(selected, omitted),
+            },
+        }
+        snapshot["fingerprint"] = _sha256(_canonical(snapshot))
+        while selected and len(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")) > byte_limit:
+            removed = selected.pop()
+            included_tokens -= int(removed.get("included_tokens") or 0)
+            omitted.append(
+                {
+                    "source_id": str(removed.get("source_id") or ""),
+                    "memory_id": str(removed.get("memory_id") or ""),
+                    "revision": int(removed.get("revision") or 0),
+                    "reason": "agent_memory_byte_budget",
+                }
+            )
+            snapshot["sources"] = selected
+            snapshot["omitted"] = omitted
+            snapshot["budget"]["included_tokens"] = included_tokens
+            snapshot["budget"]["included_bytes"] = byte_size(selected, omitted)
+            snapshot["fingerprint"] = _sha256(_canonical({key: value for key, value in snapshot.items() if key != "fingerprint"}))
+        return snapshot
 
     def cleanup_expired_short_term(self) -> dict[str, Any]:
         """Clear an old working file while retaining an auditable event."""
