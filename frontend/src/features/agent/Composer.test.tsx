@@ -53,6 +53,9 @@ vi.mock('../../services/agent', async () => {
           source_id: 'event:evt_1', type: 'event', label: '门外人现身', path: '',
           excerpt: '发生状态：计划中，尚未发生', selected: true, omitted_reason: '', omitted_code: '',
           included_chars: 16,
+        }, {
+          source_id: 'entity:hidden', type: 'entity', label: '未披露身份', path: '人物/未披露身份.md',
+          excerpt: '绝不能展示的来源正文', selected: false, omitted_reason: '角色视角不可见', omitted_code: 'viewer_filtered',
         }],
         coverage_gaps: [{ kind: 'scope_unannotated', detail: '存在未标认知资料' }],
         budget: { selected_count: 1, used_chars: 16, max_chars: 50000 },
@@ -165,6 +168,18 @@ describe('composer task type', () => {
     expect(useAgentStore.getState().workflow).toBe('');
     // 作者必须被告知选择被谁挪走了，而不是眼看着控件自己跳。
     expect(screen.getByRole('alert').textContent).toContain('需要先选中一段文字');
+  });
+
+  it('offers contextual actions for a selected passage while leaving submission to the author', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByRole('group', { name: '选段操作' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '局部重写' }));
+    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('');
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('sends the chosen task type on the wire', async () => {
@@ -744,8 +759,11 @@ describe('本次参考资料预览', () => {
     );
     // 三段式（Figma 217）：会进入的 / 被排除的 / 预算。缺口数在预算里，明细直接列出来。
     expect(screen.getByTestId('reference-included').textContent).toContain('门外人现身');
+    expect(screen.getByTestId('reference-included').querySelector('[data-testid="context-source-card"]')).toBeTruthy();
     expect(screen.getByTestId('reference-budget').textContent).toContain('存在未标认知资料');
     expect(screen.getByTestId('reference-excluded')).toBeTruthy();
+    expect(screen.getByTestId('reference-excluded').textContent).toContain('角色视角不可见');
+    expect(screen.getByTestId('reference-excluded').textContent).not.toContain('绝不能展示的来源正文');
     expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
       query: '检查门外的人', knowledge_mode: 'author', story_position_id: 'pos_1',
     }));

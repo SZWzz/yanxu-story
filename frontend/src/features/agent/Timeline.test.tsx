@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { Timeline, streamLabel } from './Timeline';
 import { useAgentStore } from '../../state/agent';
@@ -101,6 +101,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAgentStore.getState().reset();
   useArtifactsStore.getState().reset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('Timeline', () => {
@@ -217,6 +221,7 @@ describe('Timeline', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const detail = screen.getByTestId('interaction-detail');
+    expect(screen.getByTestId('approval-item').getAttribute('aria-label')).toBe('待确认：write_document');
     expect(detail.textContent).toContain('write_document');
     expect(detail.textContent).toContain('章节/第八章.md');
     expect(detail.textContent).toContain('1 项');
@@ -440,6 +445,53 @@ describe('Timeline 与成果卡片', () => {
 
     expect(screen.getByTestId('answer-body').textContent).toContain('这是给作者看的普通回答。');
     expect(screen.queryByRole('list', { name: '本回合的成果' })).toBeNull();
+  });
+
+  it('运行中的回合把真实工具步骤显示在即时活动区，并保留取消操作', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查稿件' } },
+      {
+        sequence: 2,
+        type: 'tool_requested',
+        turn_id: 't1',
+        payload: { tool_name: 'read_file', tool_call_id: 'private-call-id', args: { path: 'private-draft.md' } },
+      },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const activity = screen.getByTestId('agent-activity');
+    const loader = screen.getByTestId('agent-thinking-loader');
+    expect(loader.getAttribute('aria-hidden')).toBe('true');
+    expect(loader.children).toHaveLength(9);
+    expect((loader.children[0] as HTMLElement).style.animation).toContain('agent-pixel-on');
+    expect((loader.children[4] as HTMLElement).style.animation).toBe('none');
+    expect(activity.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
+    expect(screen.getByText('正在执行')).toBeTruthy();
+    expect(activity.textContent).toContain('正在执行 read_file');
+    expect(activity.textContent).toContain('执行中');
+    expect(activity.textContent).not.toContain('private-call-id');
+    expect(activity.textContent).not.toContain('private-draft.md');
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByRole('button', { name: '取消' })).toBeTruthy();
+  });
+
+  it('shows a shimmer label and elapsed time from the actual run_started event', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-08T12:00:05.000Z'));
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', created_at: '2026-10-08T11:59:00.000Z', payload: { prompt: '检查稿件' } },
+      { sequence: 2, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:02.000Z', payload: {} },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const label = screen.getByRole('status').querySelector('[data-testid="agent-activity-label"]');
+    expect(label?.classList.contains('agent-activity-shimmer')).toBe(true);
+    const timer = screen.getByRole('timer');
+    expect(timer.textContent).toBe('已运行 3 秒');
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(timer.textContent).toBe('已运行 4 秒');
   });
 
   it('执行记录默认折叠，只展示工具名称和结果状态，不泄露参数与调用 ID', () => {

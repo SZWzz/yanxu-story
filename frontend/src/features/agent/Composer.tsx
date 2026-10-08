@@ -1498,17 +1498,56 @@ export function Composer({
         </div>
       ) : null}
       {selection ? (
-        <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
-          <span className="rounded-chip bg-inset px-2 py-0.5">
-            选段：{selection.path} 第 {selection.start + 1}–{selection.end} 字
-          </span>
-          <span className="max-w-[46ch] truncate">
-            “{selection.text.slice(0, 40)}
-            {selection.text.length > 40 ? '…' : ''}”
-          </span>
-          {selection.dirty ? <span className="text-orange">草稿未保存</span> : null}
-          <span>随消息一起发送，Agent 只会读到这一段的引用</span>
-        </p>
+        <div className="rounded-control border border-line bg-inset p-2.5" data-testid="composer-selection-context">
+          <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
+            <span className="rounded-chip bg-surface px-2 py-0.5">
+              选段：{selection.path} 第 {selection.start + 1}–{selection.end} 字
+            </span>
+            <span className="max-w-[46ch] truncate">
+              “{selection.text.slice(0, 40)}
+              {selection.text.length > 40 ? '…' : ''}”
+            </span>
+            {selection.dirty ? <span className="text-orange">草稿未保存</span> : null}
+            <span>随消息发送；结果仍由你审阅</span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2" role="group" aria-label="选段操作">
+            <span className="mr-1 text-meta text-ink-3">针对这段：</span>
+            <button
+              type="button"
+              aria-pressed={workflow === 'rewrite_selection'}
+              disabled={submitting || retryPending}
+              onClick={() => {
+                setWorkflow('rewrite_selection');
+                setWorkflowNotice(null);
+              }}
+              className={cn(
+                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
+                workflow === 'rewrite_selection'
+                  ? 'border-accent bg-accent-tint text-accent-ink'
+                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
+              )}
+            >
+              局部重写
+            </button>
+            <button
+              type="button"
+              aria-pressed={workflow === 'continuity_check'}
+              disabled={submitting || retryPending}
+              onClick={() => {
+                setWorkflow('continuity_check');
+                setWorkflowNotice(null);
+              }}
+              className={cn(
+                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
+                workflow === 'continuity_check'
+                  ? 'border-accent bg-accent-tint text-accent-ink'
+                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
+              )}
+            >
+              连续性检查
+            </button>
+          </div>
+        </div>
       ) : null}
 
       <div className="flex min-w-0 flex-col gap-1">
@@ -1612,17 +1651,24 @@ export function Composer({
                       const excluded = excludedSourceIds.includes(row.source_id);
                       const label = row.label || row.source_id;
                       return (
-                        <li key={row.source_id} className="rounded-control border border-line p-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <strong className="max-w-full break-words font-medium text-ink">{label}</strong>
-                            <span className="text-ink-3">{row.type}</span>
-                            {mentioned ? <span className="text-accent-ink">本次 @ 引用</span> : pinned ? <span className="text-accent-ink">已固定</span> : null}
-                          </div>
-                          {row.path ? <span className="block break-all text-ink-3">{row.path}</span> : null}
-                          {row.excerpt ? (
-                            <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{row.excerpt}</p>
-                          ) : null}
-                          <div className="mt-1 flex flex-wrap gap-2">
+                        <li key={row.source_id}>
+                          <article
+                            data-testid="context-source-card"
+                            className="overflow-hidden rounded-card border border-line bg-surface shadow-hairline"
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
+                              <strong className="min-w-0 flex-1 break-words font-medium text-ink">{label}</strong>
+                              <span className="rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-2">{row.type}</span>
+                              {typeof row.included_chars === 'number' ? (
+                                <span className="text-meta tabular-nums text-ink-3">{row.included_chars} 字</span>
+                              ) : null}
+                              {mentioned ? <span className="rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">本次 @ 引用</span> : pinned ? <span className="rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">已固定</span> : null}
+                            </div>
+                            {row.excerpt ? (
+                              <p className="border-t border-line px-3 py-2 whitespace-pre-wrap break-words text-ui leading-5 text-ink-2">{row.excerpt}</p>
+                            ) : null}
+                            {row.path ? <p className="border-t border-line bg-inset px-3 py-1.5 break-all text-meta text-ink-3">{row.path}</p> : null}
+                            <div className="flex flex-wrap gap-2 border-t border-line bg-inset px-3 py-1.5">
                             {mentioned ? null : (
                               <button
                                 type="button"
@@ -1643,7 +1689,8 @@ export function Composer({
                             >
                               {excluded ? '取消排除' : '排除来源'}
                             </button>
-                          </div>
+                            </div>
+                          </article>
                         </li>
                       );
                     })}
@@ -1659,13 +1706,15 @@ export function Composer({
                   </h4>
                   <ul className="mt-1 space-y-1">
                     {currentReference.preview.manifest.filter((row) => !row.selected).map((row) => (
-                      <li key={row.source_id} className="flex min-w-0 flex-col">
-                        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-                          <strong className="max-w-full break-words font-medium text-ink">{row.label || row.source_id}</strong>
-                          <span className="text-ink-3">{row.type}</span>
-                        </span>
-                        <code className="break-all text-meta text-ink-3">{row.source_id}</code>
-                        <span className="break-words text-orange">{row.omitted_reason || '未纳入'}</span>
+                      <li key={row.source_id}>
+                        <article className="flex min-w-0 flex-col gap-1 rounded-control border border-line bg-inset px-3 py-2">
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                            <strong className="max-w-full break-words font-medium text-ink">{row.label || row.source_id}</strong>
+                            <span className="rounded-chip bg-surface px-2 py-0.5 text-meta text-ink-3">{row.type}</span>
+                          </span>
+                          <code className="break-all text-meta text-ink-3">{row.source_id}</code>
+                          <span className="break-words text-orange">{row.omitted_reason || '未纳入'}</span>
+                        </article>
                       </li>
                     ))}
                   </ul>

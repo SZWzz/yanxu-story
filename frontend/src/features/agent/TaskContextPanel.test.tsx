@@ -128,7 +128,7 @@ describe('TaskContextPanel', () => {
       'alpha', 'task-1', 'batch-1', { requestId: expect.any(String), expectedControlVersion: 4 },
     ));
     expect(await screen.findByText('排队中 · 1/2')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('button', { name: '选择此项到输入区' }));
+    fireEvent.click(await screen.findByRole('button', { name: /选择此项到输入区/ }));
     expect(useAgentStore.getState().taskBinding).toMatchObject({
       taskId: 'task-1', batchId: 'batch-1', itemId: 'item-2', label: '第二章',
     });
@@ -159,6 +159,7 @@ describe('TaskContextPanel', () => {
     expect(usage.textContent).toContain('模型请求 2 次');
     expect(usage.textContent).toContain('输入 30 · 输出 10 · 合计 40 tokens');
     expect(usage.textContent).toContain('费用未知');
+    expect(screen.getByRole('progressbar', { name: '执行批次进度' }).getAttribute('aria-valuetext')).toBe('1/1 项已完成');
     expect(screen.getByText('第 1 次 失败；第 2 次 已完成')).toBeTruthy();
   });
 

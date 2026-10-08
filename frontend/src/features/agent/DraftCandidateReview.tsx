@@ -489,14 +489,24 @@ export function DraftCandidateReview({
                   默认保留原稿；拆分和合并作为一个整体选择，唯一移动段落联动处理。
                 </span>
               </div>
-              <div className="mt-2 grid gap-2">
+              <div className="mt-2 grid gap-2" data-testid="candidate-diff-rows">
                 {visibleChanges.map((change, index) => {
                   const absoluteIndex = page * CHANGE_PAGE_SIZE + index + 1;
                   const label = CHANGE_LABEL[change.kind] ?? '修改';
                   const excerpt = (change.draftText || change.originalText).replace(/\s+/gu, ' ').slice(0, 70);
+                  const acceptsChange = acceptedIds.has(change.id);
                   return (
-                    <article key={change.id} className="rounded-control border border-line p-2">
-                      <label className="flex min-h-11 items-center gap-2 text-ui text-ink">
+                    <article
+                      key={change.id}
+                      data-testid="candidate-diff-row"
+                      data-change-kind={change.kind}
+                      data-accepted={acceptsChange}
+                      className={cn(
+                        'overflow-hidden rounded-card border bg-surface shadow-hairline transition-colors',
+                        acceptsChange ? 'border-accent/40' : 'border-line',
+                      )}
+                    >
+                      <label className="flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-ui text-ink">
                         <input
                           type="checkbox"
                           aria-label={`接受修稿：${label}第 ${absoluteIndex} 处`}
@@ -504,13 +514,25 @@ export function DraftCandidateReview({
                           disabled={stale || resolved || manualEdit || saving || applying}
                           onChange={(event) => toggleAccepted(change.id, event.currentTarget.checked)}
                         />
-                        <span>接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
+                        <span className="min-w-0 flex-1">接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
+                        <span className={cn(
+                          'shrink-0 rounded-chip px-2 py-0.5 text-meta tabular-nums',
+                          acceptsChange ? 'bg-accent-tint text-accent-ink' : 'bg-inset text-ink-3',
+                        )}>
+                          {acceptsChange ? '将采用' : '保留原稿'}
+                        </span>
                       </label>
-                      <details className="mt-1 text-ui">
-                        <summary className="cursor-pointer text-ink-3">查看原稿与修稿</summary>
-                        <div className="mt-2 grid gap-2 md:grid-cols-2">
-                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2">{change.originalText || '（无原段）'}</pre>
-                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2">{change.draftText || '（无修稿段）'}</pre>
+                      <details className="border-t border-line text-ui">
+                        <summary className="cursor-pointer px-3 py-2 text-ink-3">查看原稿与修稿</summary>
+                        <div className="grid gap-2 border-t border-line bg-inset p-2 md:grid-cols-2" aria-label={`第 ${absoluteIndex} 处改动对比`}>
+                          <section className="min-w-0 overflow-hidden rounded-control border border-red/20 bg-red-tint/35">
+                            <h6 className="border-b border-red/15 px-2.5 py-1.5 text-meta font-medium text-red">原稿段落</h6>
+                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.originalText || '（无原段）'}</pre>
+                          </section>
+                          <section className="min-w-0 overflow-hidden rounded-control border border-green/20 bg-green-tint/35">
+                            <h6 className="border-b border-green/15 px-2.5 py-1.5 text-meta font-medium text-green">修稿段落</h6>
+                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.draftText || '（无修稿段）'}</pre>
+                          </section>
                         </div>
                       </details>
                     </article>

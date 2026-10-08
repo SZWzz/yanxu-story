@@ -9,6 +9,50 @@ Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选�
 
 图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `c2b0876` 已快进推送 GitHub `main`；新前端已构建，服务从隔离 worktree 在 `127.0.0.1:8765` 运行并复用现有 vault。
 
+Agent 运行活动区（2026-10-08）：借鉴 beautiful-ui 的 ThinkingState / ToolChips 呈现方式，在真实运行回合中显示当前 Agent 状态与最近三个工具步骤，保留取消入口；工具参数和调用 ID 不显示，历史记录仍可展开。Timeline **38 passed**、typecheck/build 通过。全量浏览器门观察到 `agent-workspace` 的 context preview 返回 409（测试期望 202），运行约 3 分 40 秒后仍无可见进展而中断，未形成全量结论；详见 DEV-20261008-003。
+
+Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，将 beautiful-ui 适用模式接入真实工作流：来源上下文卡、审批卡与版本信息、逐段原稿/修稿对照优先；运行状态/工具步骤、Orbit 方块活动动画与批次任务次之；段落快捷动作和当前审阅摘要再次之。入口仍使用现有 Agent 服务与 design tokens，不复制演示数据或增加运行依赖。Agent 定向测试 **118 passed**，App 测试 **19 passed**，typecheck/build 通过；全量 Vitest **1512 passed / 5 failed**，剩余失败均在 Agent 以外，详见 DEV-20261008-004 和[适配台账](implementation/beautiful-ui-adaptations.md)。MIT 全文已归档，未提交/推送。
+
+### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。
+
+依据 / 决策 ID：用户要求按优先级把 MIT 许可的 beautiful-ui Agent 交互尽可能用于 StoryIDE。上游固定版本 `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc`；许可全文存于 `docs/licenses/beautiful-ui-MIT.txt`，与上游 `LICENSE` 逐字比对一致。
+
+适配范围与优先级：P0 作者决策与来源可见性——`Composer.tsx` 用真实 preview manifest 呈现已选来源、类型、字数、摘录、路径和 pin/exclude 状态；排除来源只呈现 ID 与排除原因，不显示摘录。`Timeline.tsx#ApprovalItem` 用审批卡呈现操作目标、绑定版本、完整预览、结果和状态，继续走原有 owner/CAS 校验。`DraftCandidateReview.tsx` 将逐段候选变更呈为原稿/修稿对照，采用选择仍由现有候选哈希、章节 revision、工作副本和保存/应用路径约束。
+
+P1 执行透明度——`Timeline.tsx#AgentActivity` 展示持久事件投影中的执行状态和最近三个工具步骤，保留取消并隐藏参数/调用 ID；历史记录默认折叠。活动区的 `AgentActivityLoader` 采用 beautiful-ui `LoadingState` 的 Orbit 像素方块，渐亮状态字，按最近的真实 `run_started` / `run_retry` 时间显示已运行时长；时间缺失或无效时不猜测，全局减少动态效果时显示静态状态字。`TaskBatchItems.tsx` 与 `TaskContextPanel.tsx` 展示服务端批次状态、尝试和目标，并用 `ProgressRing` 呈现真实完成数，仅允许当前可执行项进入输入区，不自动启动模型。
+
+P2 导航与复核——沿用 `ComposerAutocomplete` 的分组搜索和键盘选择，并在确有选中文稿时提供“局部重写/连续性检查”快捷方式；选择只切换工作流，不发送请求。`ChapterReviewReport.tsx#ReviewInsightSummary` 从当前真实审阅报告汇总目标状态、发现和作者选择，不生成指标或趋势数据。
+
+适配边界：复用 StoryIDE 组件与令牌，没有引入运行时依赖。完整逐项清点了 beautiful-ui 的 atoms、primitives 和 site 组件：不接入虚构模型思维、置信度和实体标记；不把顺序批次画成有分支的流程图；不重播真实 delta 回复；不把任务/审阅套进 CRM 表格。AgentScreen、Flowchart、RecommendationCard、FineTuneCard 等没有匹配的数据契约，保持独立设计。InsightCards 只取真实摘要模式，不引入 liveline。完整映射见[beautiful-ui 适配台账](implementation/beautiful-ui-adaptations.md)与[第三方声明](../licenses/storyide-frontend-third-party-notices.md)。
+
+验证命令 / 环境 / 结果 / 证据：新增交互断言先红后绿；本次 Agent 定向回归 `npm test -- --run src/features/agent/Composer.test.tsx src/features/agent/DraftCandidateReview.test.tsx src/features/agent/Timeline.test.tsx src/features/agent/ChapterReviewReport.test.tsx src/features/agent/TaskBatchItems.test.tsx src/features/agent/TaskContextPanel.test.tsx` → **6 files / 119 passed**；`npm run typecheck` 与 `npm run build` exit 0；`npm test -- --run src/design/third-party.guard.test.ts` → **18 passed**；修改文档的锚点复核 `<REPO>/.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md docs/implementation/beautiful-ui-adaptations.md docs/licenses/storyide-frontend-third-party-notices.md` → **497 个锚点、459 OK，exit 0**（该 worktree 没有 `.venv/`，所以使用同仓库主 checkout 的项目解释器）；`git diff --check` 与 MIT `cmp` exit 0。Agent 修改前最近一次全 Vitest 为 **1512 passed / 5 failed**：数字守卫仍要求此前按产品反馈移除的 `story-entity-tally` 锚点；间距守卫报告 `DocumentTree.tsx`、`DeliveryPanel.tsx`、`SettingsPage.tsx`、`SettingsPanel.tsx` 的既有半格间距；令牌守卫报告 `SettingsPanel.tsx` 的 `bg-field!` 和 `lib/utils.ts` 的 `text-*`；故事资料测试两个旧断言仍期待旧 action-row 与旧筛选标签。本次只改 Agent 视图和样式，没有重跑全量套件。Vite 主 JS 约 1.99 MB，保留现有 chunk size 提示；未运行浏览器套件。
+
+退出条件逐项结论：所有 atoms、primitives 和 site 组件均有适配决定，适合 Agent 的模式均已接入；演示数据和无匹配业务语义的界面没有被搬入；作者显式确认、版本竞争保护与候选复核机制保留。Agent 定向套件、typecheck 和生产构建通过；最近一次全量 Vitest 的 5 个非 Agent 失败已逐名归档。
+
+提交或未提交状态：未暂存、未提交、未推送；只在隔离 worktree `codex/agent-interaction-patterns` 留下当前工作，未改源 checkout。
+
+下一步：可在本机浏览器确认上下文来源卡、候选对照与审批卡的视觉密度；若要把全量 Vitest 变绿，单独清理这里记录的故事资料旧锚点/断言与设置、文档树、交付区的令牌/间距守卫。
+
+### DEV-20261008-003 — Agent 运行活动区与工具步骤呈现
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。
+
+依据 / 决策 ID：用户指出 beautiful-ui 中有更多适用于 Agent 的交互。按 StoryIDE 真实 Agent 事件流移植 ThinkingState 的状态呈现与 ToolChips 的步骤摘要模式，不复制 Harness 的脚本数据或模型思维内容。
+
+改动范围与原因：`frontend/src/features/agent/Timeline.tsx#AgentActivity` 的运行中回合增加即时活动区；依据真实 turn 状态显示正在处理请求、生成回复或执行具体工具，展示最近三个工具步骤及状态，并把取消操作放在活动区。历史执行记录仍默认折叠，展开后以状态芯片呈现工具名与结果状态。参数、调用 ID 和工具结果仍不进入摘要。`frontend/src/features/agent/Timeline.test.tsx` 增加真实事件夹具覆盖活动区、可访问状态播报、取消入口与敏感字段不泄露。
+
+验证命令 / 环境 / 结果 / 证据：先红 `npm test -- src/features/agent/Timeline.test.tsx` → **37 passed / 1 failed**（新活动区尚不存在）；实现后同命令 **38 passed**。`npm run typecheck` exit 0；`npm run build` exit 0（主 JS chunk 约 1.98 MB，存在构建提示）。`STORYIDE_PYTHON=<REPO>/.venv/bin/python npm run test:browser` 启动 171 个用例；观察到 `browser-tests/agent-workspace.spec.ts:80` 的发送请求预期 202、实际 409，页面和服务记录为 `context preview is stale`；全量门运行约 3 分 40 秒仍无可见进展，手动中断，因此不记全量通过或总失败数。变更后本机服务 `/health` 仍返回 healthy、UI built。
+
+未做 / 风险 / 阻塞：本轮只接入运行状态和工具步骤样式。ContextCards 的真实来源材料视图、DiffTable 与候选审阅的进一步整合仍未做；当前审批交互及作者授权边界保持原实现。浏览器全量门因上述 409 未完成，需另行复核。
+
+退出条件逐项结论：活动状态取自持久事件投影，不生成不存在的推理过程；运行中取消操作仍可用；敏感参数与调用 ID 不显示；聚焦 Vitest、typecheck 与生产构建通过。未据此声明全量浏览器验收通过。
+
+提交或未提交状态：未暂存、未提交、未推送；只在隔离 worktree `codex/agent-interaction-patterns` 留下当前工作，未改源 checkout。
+
+下一步：在浏览器确认 Agent 有真实工具事件时活动区可读；后续可从带来源引用的上下文卡片与候选差异审阅继续采用 beautiful-ui 的交互模式。
+
 ### DEV-20261008-002 — React Flow 图谱画布交互
 
 日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/story-graph-canvas`；源 checkout 的既有未提交改动保留。
