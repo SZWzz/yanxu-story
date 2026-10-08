@@ -249,6 +249,49 @@ def test_agent_provider_snapshot_uses_saved_reasoning_effort(tmp_path):
     assert snapshot["reasoning_effort_fallback"] is None
 
 
+def test_agent_prompt_identifies_configured_provider_and_model_without_credentials(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        story_store,
+        provider="command-code",
+        model="deepseek/deepseek-v4-flash",
+        api_key="secret-test-key-must-not-reach-prompt",
+    )
+    scripts: list[CoreScript] = []
+
+    def stream_fn_factory(**_kwargs):
+        script = core_script(output_text="回答")
+        scripts.append(script)
+        return script
+
+    service = AgentService(
+        lambda _project_id: story_store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=stream_fn_factory,
+    )
+
+    async def exercise():
+        session = service.create_session("alpha")
+        submission = await service.submit_message(
+            "alpha", session["id"], request_id="model-identity", content="你当前配置的模型是什么？"
+        )
+        for _ in range(200):
+            timeline = service.timeline("alpha", session["id"])
+            turn = next(item for item in timeline["turns"] if item["id"] == submission.turn["id"])
+            if turn["status"] == "succeeded":
+                return scripts[0].calls[0].messages
+            await asyncio.sleep(0.01)
+        raise AssertionError("Agent turn did not finish")
+
+    messages = _run(exercise())
+    instructions = content_text(messages[0].content)
+
+    assert messages[0].role == "system"
+    assert "command-code" in instructions
+    assert "deepseek/deepseek-v4-flash" in instructions
+    assert "secret-test-key-must-not-reach-prompt" not in instructions
+
+
 def test_harness_treats_story_direction_questions_as_optional_agent_questions(tmp_path):
     """`instructions_for` 是宿主侧唯一那份指令（0.6.0 起它是模块函数，没有 harness 实例）。"""
     context = _context(tmp_path, snapshot={"chapter_id": "chapter-1"})

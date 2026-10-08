@@ -60,12 +60,12 @@ test('F07 对比度分档：两个主题，每一档都量我自己那一格', a
     const samples: [string, Locator][] = [
       // 选择器一律走结构与 testid：`.text-\[11px\]` 这种 Tailwind 任意值类当 CSS 选择器写
       // 是非法转义，querySelectorAll 会直接抛 SyntaxError。
-      // 用 :visible 排除「attempt 用量」details 里尚未展开的说明文字，避免它改变
-      // 状态行样本的 `.last()` 选择；这里要量作者当前能看见的两行。
+      // 用 :visible 排除「attempt 用量」details 里尚未展开的说明文字；这里量作者当前
+      // 看得见的回合状态和气泡正文。
       ['回合状态行（失败的红字 12px）', page.locator('li[data-outcome="failed"] p:visible').last()],
       ['作者气泡正文（15px 于 --inset）', page.locator('li[data-outcome="failed"] p:visible').first()],
       ['技术诊断面板（11px 等宽于 --inset）', page.getByTestId('stream-diagnostics')],
-      ['页眉流状态（11px 于 --surface）', page.getByTestId('stream-status')],
+      // 正常态「已连接」只作辅助技术同步信号，不是可视文字，不纳入对比度样本。
       ['侧栏时间读数（11px，--ink-3）', row.locator('.sidebar-copy > span:nth-child(2)')],
       ['侧栏任务标题（13px）', row.locator('.sidebar-copy > span:nth-child(1)')],
     ];

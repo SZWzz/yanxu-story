@@ -56,6 +56,7 @@ export function Timeline({
   }
 
   const status = streamStatus(stream.projection);
+  const statusText = streamLabel(stream.status, status);
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
   const eventsByTurn = new Map<string, AgentEventPayload[]>();
   for (const event of stream.projection.events) {
@@ -77,9 +78,15 @@ export function Timeline({
         data-testid="stream-header"
         className="flex flex-wrap items-center gap-2 text-meta text-ink-3"
       >
-        {streamLabel(stream.status, status) ? (
-          <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
-            {streamLabel(stream.status, status)}
+        {statusText ? (
+          <span
+            data-testid="stream-status"
+            className={cn(
+              statusTone(stream.status),
+              statusText === '已连接' && 'sr-only',
+            )}
+          >
+            {statusText}
           </span>
         ) : null}
         {stream.projection.missingFrom !== null && (
@@ -164,6 +171,7 @@ function TurnRow({
   const [retryNeedsReview, setRetryNeedsReview] = useState(false);
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
+  const processedDurationMs = turn.assistantText && !inFlight ? completedRunDurationMs(events) : null;
 
   async function requestRetry() {
     const result = await retry(projectId, sessionId, turn.turnId);
@@ -225,13 +233,24 @@ function TurnRow({
   return (
     <li className="flex flex-col gap-1" data-turn={turn.turnId} data-outcome={turn.outcome}>
       {turn.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-start rounded-card bg-accent-tint px-4 py-3 text-body">
-          <span className="mr-2 text-meta uppercase text-ink-3">作者</span>
+        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body">
           {turn.prompt}
         </p>
       ) : null}
 
-      {turn.assistantText ? <AnswerBody projectId={projectId} text={turn.assistantText} /> : null}
+      {turn.assistantText ? (
+        <>
+          {processedDurationMs !== null ? (
+            <p
+              data-testid="processed-time"
+              className="max-w-[var(--answer-max)] px-1 text-meta text-ink-3 tabular-nums"
+            >
+              {processedDurationLabel(processedDurationMs)}
+            </p>
+          ) : null}
+          <AnswerBody projectId={projectId} text={turn.assistantText} />
+        </>
+      ) : null}
 
       {turn.outcome === 'running' ? (
         <AgentActivity
@@ -427,7 +446,7 @@ const ACTIVITY_ORBIT_DELAYS = Array.from({ length: 9 }, (_, index) => {
 
 function AgentActivityLoader() {
   return (
-    <span aria-hidden data-testid="agent-thinking-loader" className="grid shrink-0 grid-cols-3 gap-1">
+    <span aria-hidden data-testid="agent-thinking-loader" className="grid shrink-0 grid-cols-[repeat(3,4px)] gap-[1.5px]">
       {ACTIVITY_ORBIT_DELAYS.map((delay, index) => (
         <span
           key={index}
@@ -451,6 +470,60 @@ function latestRunStart(events: AgentEventPayload[]): number | null {
     if (!latest || event.sequence > latest.sequence) latest = { sequence: event.sequence, timestamp };
   }
   return latest?.timestamp ?? null;
+}
+
+const TERMINAL_RUN_EVENTS = new Set([
+  'run_finished', 'run_succeeded', 'run_failed', 'run_canceled', 'run_expired', 'run_unknown',
+]);
+
+function completedRunDurationMs(events: AgentEventPayload[]): number | null {
+  let terminal: AgentEventPayload | null = null;
+  for (const event of events) {
+    if (TERMINAL_RUN_EVENTS.has(event.type) && (!terminal || event.sequence > terminal.sequence)) terminal = event;
+  }
+  if (!terminal) return null;
+
+  const usage = terminal.payload?.usage;
+  if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
+    const durationMs = (usage as Record<string, unknown>).duration_ms;
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) return durationMs;
+  }
+
+  const completedAt = Date.parse(terminal.created_at ?? '');
+  if (!Number.isFinite(completedAt)) return null;
+
+  let latestStart: { sequence: number; timestamp: number } | null = null;
+  for (const event of events) {
+    if ((event.type !== 'run_started' && event.type !== 'run_retry') || event.sequence >= terminal.sequence) continue;
+    if (terminal.run_id && event.run_id && terminal.run_id !== event.run_id) continue;
+    const timestamp = Date.parse(event.created_at ?? '');
+    if (!Number.isFinite(timestamp)) continue;
+    if (!latestStart || event.sequence > latestStart.sequence) latestStart = { sequence: event.sequence, timestamp };
+  }
+  if (!latestStart) return null;
+  const durationMs = completedAt - latestStart.timestamp;
+  return durationMs >= 0 ? durationMs : null;
+}
+
+function processedDurationLabel(durationMs: number): string {
+  const milliseconds = Math.max(0, Math.round(durationMs));
+  if (milliseconds < 1_000) return `已处理时间 ${milliseconds} 毫秒`;
+
+  const tenthsOfSeconds = Math.round(milliseconds / 100);
+  if (tenthsOfSeconds < 600) return `已处理时间 ${(tenthsOfSeconds / 10).toFixed(1)} 秒`;
+
+  const totalSeconds = Math.round(milliseconds / 1_000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return seconds === 0
+    ? `已处理时间 ${minutes} 分钟`
+    : `已处理时间 ${minutes} 分 ${seconds} 秒`;
+
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return remainingMinutes === 0
+    ? `已处理时间 ${hours} 小时`
+    : `已处理时间 ${hours} 小时 ${remainingMinutes} 分`;
 }
 
 function elapsedLabel(startedAt: number, now: number): string {
@@ -1066,14 +1139,12 @@ function AnswerBody({ projectId, text }: { projectId: string; text: string }) {
   if (html === null) {
     return (
       <p data-testid="answer-body" className={cn(ANSWER_CLASS, 'whitespace-pre-wrap')}>
-        <span className="mr-2 text-meta uppercase text-ink-3">Agent</span>
         {text}
       </p>
     );
   }
   return (
     <div data-testid="answer-body" className={ANSWER_CLASS}>
-      <span className="mr-2 align-middle text-meta uppercase text-ink-3">Agent</span>
       <span dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
@@ -1173,11 +1244,9 @@ export function streamLabel(status: string, sessionState: string): string {
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
-  // 保留常规态的「已连接」：它是**事件流就绪的同步点** —— `browser-tests/` 里
+  // 常规态的「已连接」只作屏幕阅读器与自动化测试的就绪信号，页眉里视觉隐藏；`browser-tests/` 里
   // 7 支 spec、16 处断言拿它当"可以开始操作"的等待条件（`agent-workspace`、`retry`、
-  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。
-  // 设计稿 01/02 没有这一行，但为一个外观偏好去改 16 处别人 spec、换成"等一个空元素"
-  // 是更差的工程；具名例外记在设计规范 §5.4。异常态（失败 / 重试 / 需要登录）照旧。
+  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。异常态（失败 / 重试 / 需要登录）照旧显示。
   return sessionState === 'running' ? '正在接收事件' : status === 'live' ? '已连接' : '';
 }
 

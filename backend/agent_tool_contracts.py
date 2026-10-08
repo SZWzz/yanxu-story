@@ -58,6 +58,10 @@ class AgentToolContext:
     # PydanticAI has a deferred-tool channel; Python core callers set this
     # explicitly so missing approval stays a pending state, not a retry.
     defer_unapproved: bool = False
+    # Non-secret, server-selected inference identity for this run. Credentials
+    # stay inside the provider adapter and are never part of tool context.
+    model_provider: str = ""
+    model_id: str = ""
 
 
 @dataclass(frozen=True)

@@ -3780,6 +3780,8 @@ class AgentService:
             store=store.story_store,
             notes_root=Path(self.notes_root_provider(project_id)).resolve(),
             workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
+            model_provider=str((attempt.get("config") or {}).get("provider") or provider or ""),
+            model_id=str((attempt.get("config") or {}).get("model") or model or ""),
             context_snapshot={
                 **turn_context,
                 "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),

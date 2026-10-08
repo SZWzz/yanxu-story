@@ -438,13 +438,56 @@ describe('Timeline', () => {
 });
 
 describe('Timeline 与成果卡片', () => {
+  it('将作者输入靠右显示，并省略气泡中的作者标签', () => {
+    seed([{ sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '你目前有哪些能力' } }]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const prompt = document.querySelector('[data-turn="t1"] > p');
+    expect(prompt?.className).toContain('self-end');
+    expect(prompt?.textContent).toBe('你目前有哪些能力');
+  });
+
   it('普通回答只显示在对话里，不再重复显示为回答成果卡', () => {
     seedAnswer('这是给作者看的普通回答。');
     seedArtifacts([artifact({ kind: 'assistant_answer', title: '重复的回答副本' })]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     expect(screen.getByTestId('answer-body').textContent).toContain('这是给作者看的普通回答。');
+    expect(screen.getByTestId('answer-body').textContent).not.toContain('Agent');
+    expect(screen.queryByTestId('processed-time')).toBeNull();
     expect(screen.queryByRole('list', { name: '本回合的成果' })).toBeNull();
+  });
+
+  it('用服务端记录的真实耗时标注已完成回复', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', created_at: '2026-10-08T12:00:00.000Z', payload: { prompt: '总结这一章' } },
+      { sequence: 2, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:01.000Z', payload: {} },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', created_at: '2026-10-08T12:00:03.000Z', payload: { text: '章节总结。' } },
+      {
+        sequence: 4,
+        type: 'run_finished',
+        turn_id: 't1',
+        created_at: '2026-10-08T12:00:03.340Z',
+        status: 'succeeded',
+        payload: { usage: { duration_ms: 2340 } },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByTestId('processed-time').textContent).toBe('已处理时间 2.3 秒');
+    expect(screen.getByTestId('answer-body').textContent).toContain('章节总结。');
+    expect(screen.getByTestId('answer-body').textContent).not.toContain('Agent');
+  });
+
+  it('旧记录缺少耗时字段时，根据真实开始和结束时间计算', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:01.000Z', payload: {} },
+      { sequence: 2, type: 'assistant_message_completed', turn_id: 't1', created_at: '2026-10-08T12:00:03.000Z', payload: { text: '章节总结。' } },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', created_at: '2026-10-08T12:00:03.340Z', status: 'succeeded', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByTestId('processed-time').textContent).toBe('已处理时间 2.3 秒');
   });
 
   it('运行中的回合把真实工具步骤显示在即时活动区，并保留取消操作', () => {
@@ -464,6 +507,8 @@ describe('Timeline 与成果卡片', () => {
     const loader = screen.getByTestId('agent-thinking-loader');
     expect(loader.getAttribute('aria-hidden')).toBe('true');
     expect(loader.children).toHaveLength(9);
+    expect(loader.className).toContain('grid-cols-[repeat(3,4px)]');
+    expect(loader.className).toContain('gap-[1.5px]');
     expect((loader.children[0] as HTMLElement).style.animation).toContain('agent-pixel-on');
     expect((loader.children[4] as HTMLElement).style.animation).toBe('none');
     expect(activity.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
@@ -908,6 +953,15 @@ function seedAnswer(text: string) {
 }
 
 describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
+  it('正常连接状态不占据可视页眉，但保留辅助技术状态信号', () => {
+    seed([]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const status = screen.getByTestId('stream-status');
+    expect(status.textContent).toBe('已连接');
+    expect(status.className).toContain('sr-only');
+  });
+
   it('事件流状态：常规说已连接，异常说清是哪一种', () => {
     // U08 曾把「已连接」删掉过，随后撤回：`browser-tests/` 有 7 支 spec、16 处断言
     // 拿它当事件流就绪的同步点。这条用例现在把**两件事**都钉住：
@@ -956,6 +1010,7 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     render(<Timeline projectId="alpha" sessionId="s1" />);
     const body = screen.getByTestId('answer-body');
     expect(body.textContent).toContain('这一句必须原样出现在屏幕上。');
+    expect(body.textContent).not.toContain('Agent');
     // 退回的是文本节点，不是把 HTML 源码当字面量显示出来。
     expect(body.textContent).not.toContain('<p>');
     spy.mockRestore();
