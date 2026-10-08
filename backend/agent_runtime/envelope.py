@@ -129,6 +129,7 @@ class RunCheckpoint:
     # New core runs bind resume to the exact model-visible subset. Missing means a
     # legacy/full-set checkpoint and keeps the pre-routing compatibility path.
     exposure_manifest: Mapping[str, Any] | None = None
+    policy_fingerprint: str = ""
     secret: SecretReference | None = None
 
     def __post_init__(self) -> None:

@@ -4,6 +4,8 @@
 
 2026-10-08 Agent 工具路由：[最终方案 v1](2026-10-08-agent-tool-routing-plan.md)统一采用任务约束、多意图语义召回、read/propose/generate/apply 四档过滤、依赖组装与有界发现。新增写作偏好/对话任务/故事事实标签，区分候选与本体修改。目标锁定 current-main，三树目录/schema 导出、run_bash 注册与 stage_material_change 自动采用差异见[核对报告](../../implementation/tool-routing-audit-2026-10-08/README.md)；禁止通用命令/文件写入替代结构化故事工具，context reader 默认二选一。TR00–TR06 尚未按本方案验收，预算/暴露模块同期 WIP 在 TR00 核对复用。已配置且通过评测的 Embedding 可用时走 hybrid，否则回到规则/发现；授权仍经原网关，checkpoint 绑定实际清单。本轮仅设计与只读导出，不声明模型质量或运行时验收。
 
+2026-10-08 Agent 可靠性与作者工作流计划 AW00–AW11：按用户指示在隔离 worktree 完成实现与交接。实现阶段已完成；全量 Python/前端/浏览器门已运行但保留若干已分类的 WIP、平台与旧浏览器定位器失败，不宣称全项目全绿。修复排队写作任务被父 Agent working memory 更新立即判 stale 的问题。完整验收、命令、失败分类与未验证边界见[AW11 验收](../../implementation/agent-author-workflow-acceptance.md)、[AW11 交接](../../implementation/agent-author-workflow-handoff.md)、[开发档案 DEV-20261008-001](../../DEVELOPMENT.md#dev-20261008-001)。[实施计划](2026-10-06-agent-reliability-author-workflow-plan.md)的 AW11 已结项；未提交/推送。
+
 2026-10-06 界面精修（UI 规范 v1 落地）：[设计规范](../../design/storyide-ui-spec.md) 是数值与规则的唯一真相，[实施计划](2026-10-06-ui-refinement-plan.md) 分 U01–U15 落地字阶收敛（退休 12px、补上正文档 14/1.75）、等宽数字、圆角与间距收口、三栏同构、输入区控制行重排，以及五个工作面的结构改动（故事资料分组、图谱表现、蓝图两栏与新建章节、交付告警块、设置分组）。设计稿是 Figma 页面 `StoryIDE · 前端精修 2026-10-06`（11 帧），改造前基线截图在 `.planning/2026-10-06-premium-ui-refresh/shots/`。规范 §8 列了九项代码已达标项，本轮不重复施工。
 
 2026-10-05 面向作者的故事资料体验：[完整设计草案](../specs/2026-10-05-author-materials-experience-design.md)覆盖资料列表、八类预设详情与项目自定义资料类型；提出作者重点、空字段隐藏、专属档案、关系/剧情/秘密按需展开及可选扩展属性。自定义类型可有独立模板、分组和搜索，以普通资料或明确的预设档案方式承载；类型改名保ID、已使用类型可停用。当前仅交付产品方案，A–E 均未实施，未自动取代既有已批准设计或改变当前开发主线。设计与追加边界见开发档案 DEV-20261005-019 / -020。

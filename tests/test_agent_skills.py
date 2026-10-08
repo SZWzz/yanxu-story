@@ -102,6 +102,12 @@ def test_service_lists_safe_project_skill_descriptors_with_scope_filtering(tmp_p
         workspace_root_provider=lambda project_id: tmp_path / project_id,
     )
     session = service.create_session("alpha")
+    viewer = stores["alpha"].create_entity(kind="character", name="示例人物乙")
+    pov_context = {
+        "context_version": 2,
+        "knowledge_mode": "character",
+        "viewer_entity_id": viewer["id"],
+    }
 
     visible = service.list_project_skills(
         "alpha", session["id"], context={"scope": "author"}
@@ -115,7 +121,7 @@ def test_service_lists_safe_project_skill_descriptors_with_scope_filtering(tmp_p
     assert all(len(item["fingerprint"]) == 64 for item in visible["items"])
     assert "path" not in json.dumps(visible, ensure_ascii=False)
     assert "Private workflow details" not in json.dumps(visible, ensure_ascii=False)
-    hidden = service.list_project_skills("alpha", session["id"], context={"scope": "pov"})
+    hidden = service.list_project_skills("alpha", session["id"], context=pov_context)
     assert "story-review" not in {item["name"] for item in hidden["items"]}
     assert "humanized-chinese-prose" in {item["name"] for item in hidden["items"]}
     with pytest.raises(KeyError, match="agent session not found"):
@@ -125,6 +131,12 @@ def test_service_lists_safe_project_skill_descriptors_with_scope_filtering(tmp_p
 def test_http_skill_catalog_returns_only_safe_descriptors(monkeypatch, tmp_path):
     _write_skill(tmp_path, "story-review", body="# Private workflow\n\nDo not return this body.\n")
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    viewer = store.create_entity(kind="character", name="示例人物乙")
+    pov_context = {
+        "context_version": 2,
+        "knowledge_mode": "character",
+        "viewer_entity_id": viewer["id"],
+    }
     service = AgentService(
         lambda _project_id: store,
         lambda _project_id: tmp_path,
@@ -142,7 +154,7 @@ def test_http_skill_catalog_returns_only_safe_descriptors(monkeypatch, tmp_path)
         )
         hidden = client.post(
             f"/api/agent/sessions/{session['id']}/skills?project_id=alpha",
-            json={"context": {"scope": "pov"}},
+            json={"context": pov_context},
         )
 
     assert visible.status_code == 200, visible.text
@@ -159,6 +171,12 @@ def test_http_skill_catalog_returns_only_safe_descriptors(monkeypatch, tmp_path)
 def test_message_submission_re_resolves_skill_fingerprint_and_visibility(tmp_path):
     skill_file = _write_skill(tmp_path, "story-review", body="# Review\n\nKeep the author's voice.\n") / "SKILL.md"
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    viewer = store.create_entity(kind="character", name="示例人物乙")
+    pov_context = {
+        "context_version": 2,
+        "knowledge_mode": "character",
+        "viewer_entity_id": viewer["id"],
+    }
     service = AgentService(
         lambda _project_id: store,
         lambda _project_id: tmp_path,
@@ -201,7 +219,7 @@ def test_message_submission_re_resolves_skill_fingerprint_and_visibility(tmp_pat
     with pytest.raises(AgentConflict, match="skill.*unavailable"):
         asyncio.run(service.submit_message(
             "alpha", session["id"], request_id="skill-hidden", content="复核段落",
-            context={"scope": "pov"}, skills=[{
+            context=pov_context, skills=[{
                 "name": current["name"], "fingerprint": current["fingerprint"],
             }],
         ))

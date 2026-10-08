@@ -1,0 +1,257 @@
+"""Construct one safe, terminal transcript from a suspended batch's durable facts."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+from ..agent_core.types import ToolCall, ToolResultMessage, TextContent, block_from_json, message_from_json
+
+
+@dataclass(frozen=True)
+class ResumeMessages:
+    """A checkpoint transcript split into durable terminal results and approved work."""
+
+    transcript: tuple[Any, ...]
+    terminal_results: tuple[ToolResultMessage, ...]
+    execute_calls: tuple[ToolCall, ...]
+    calls: tuple[ToolCall, ...]
+    blocked_reasons: tuple[str, ...] = ()
+
+
+def _role(message: Any) -> str:
+    return str(message.get("role") or "") if isinstance(message, Mapping) else str(getattr(message, "role", "") or "")
+
+
+def _call_id(message: Any) -> str:
+    return str(message.get("tool_call_id") or "") if isinstance(message, Mapping) else str(getattr(message, "tool_call_id", "") or "")
+
+
+def _details(message: Any) -> Mapping[str, Any]:
+    value = message.get("details") if isinstance(message, Mapping) else getattr(message, "details", None)
+    return value if isinstance(value, Mapping) else {}
+
+
+def _terminal_result(message: Any) -> bool:
+    return _role(message) in {"toolResult", "tool"} and "storyide_suspend" not in _details(message)
+
+
+def _result_signature(message: ToolResultMessage) -> str:
+    value = {
+        "tool_call_id": message.tool_call_id,
+        "tool_name": message.tool_name,
+        "content": [
+            {key: item for key, item in vars(block).items() if key not in {"text_signature", "thinking_signature"}}
+            if hasattr(block, "__dict__") else str(block)
+            for block in message.content
+        ],
+        "is_error": bool(message.is_error),
+        "details": message.details,
+    }
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+
+
+def _as_tool_result(message: Any) -> ToolResultMessage:
+    if isinstance(message, ToolResultMessage):
+        return message
+    if isinstance(message, Mapping):
+        converted = message_from_json(message)
+        if isinstance(converted, ToolResultMessage):
+            return converted
+    raise ValueError("checkpoint contains a malformed terminal tool result")
+
+
+def _json_result(
+    call: ToolCall,
+    value: Any,
+    *,
+    details: Mapping[str, Any] | None = None,
+    is_error: bool = False,
+) -> ToolResultMessage:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return ToolResultMessage(
+        tool_call_id=call.id,
+        tool_name=call.name,
+        content=[TextContent(text=text)],
+        details=dict(details or {}),
+        is_error=is_error,
+    )
+
+
+def _interaction_index(interactions: Sequence[Mapping[str, Any]], call_ids: set[str]) -> tuple[dict[str, Mapping[str, Any]], list[str]]:
+    found: dict[str, Mapping[str, Any]] = {}
+    blocked: list[str] = []
+    for item in interactions:
+        call_id = str(item.get("tool_call_id") or "")
+        if call_id not in call_ids:
+            continue
+        if call_id in found:
+            blocked.append(f"tool call {call_id} has multiple interaction records")
+        else:
+            found[call_id] = item
+    return found, blocked
+
+
+def assemble_resume_messages(
+    *,
+    checkpoint: Any,
+    operations: Sequence[Mapping[str, Any]],
+    interactions: Sequence[Mapping[str, Any]],
+) -> ResumeMessages:
+    """Resolve every suspended call from checkpoint, journal, or author decision.
+
+    This function only reads its inputs. It never calls a tool, commits a domain
+    change, or turns an unresolved/unknown operation into a success result.
+    """
+
+    calls: list[ToolCall] = []
+    for raw in getattr(checkpoint, "tool_calls", ()):
+        try:
+            call = raw if isinstance(raw, ToolCall) else block_from_json(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(call, ToolCall):
+            calls.append(call)
+    transcript = [
+        message_from_json(message) if isinstance(message, Mapping) else message
+        for message in getattr(checkpoint, "messages", ())
+    ]
+    call_ids = [call.id for call in calls]
+    blocked: list[str] = []
+    if not calls or any(not call_id for call_id in call_ids):
+        blocked.append("checkpoint has no complete suspended tool-call batch")
+    if len(set(call_ids)) != len(call_ids):
+        blocked.append("checkpoint contains duplicate tool-call IDs")
+
+    call_id_set = set(call_ids)
+    interactions_by_call, duplicate_interactions = _interaction_index(interactions, call_id_set)
+    blocked.extend(duplicate_interactions)
+    operations_by_call: dict[str, Mapping[str, Any]] = {}
+    for operation in operations:
+        call_id = str(operation.get("tool_call_id") or "")
+        if call_id not in call_id_set:
+            continue
+        previous = operations_by_call.get(call_id)
+        if previous is not None and str(previous.get("status") or "") != str(operation.get("status") or ""):
+            blocked.append(f"tool call {call_id} has conflicting operation states")
+        operations_by_call[call_id] = operation
+
+    existing: dict[str, list[ToolResultMessage]] = {call_id: [] for call_id in call_ids}
+    kept_transcript: list[Any] = []
+    for message in transcript:
+        call_id = _call_id(message)
+        if call_id in call_id_set and _role(message) in {"toolResult", "tool"}:
+            if _terminal_result(message):
+                try:
+                    existing[call_id].append(_as_tool_result(message))
+                except ValueError as exc:
+                    blocked.append(str(exc))
+            # Remove both settled results and deferred placeholders here. The
+            # unique replacement results are appended after the call batch.
+            continue
+        kept_transcript.append(message)
+
+    executed = {str(call_id) for call_id in getattr(checkpoint, "executed_tool_call_ids", ())}
+    terminal_results: dict[str, ToolResultMessage] = {}
+    execute_calls: list[ToolCall] = []
+    for call in calls:
+        call_id = call.id
+        interaction = interactions_by_call.get(call_id)
+        operation = operations_by_call.get(call_id)
+        operation_status = str((operation or {}).get("status") or "")
+        interaction_status = str((interaction or {}).get("status") or "")
+        kind = str((interaction or {}).get("kind") or "")
+
+        if interaction is not None and interaction_status != "resolved":
+            blocked.append(f"tool call {call_id} is waiting for an author decision")
+            continue
+        if operation_status in {"planned", "running", "outcome_unknown", "unknown"}:
+            blocked.append(f"tool call {call_id} has an unknown operation outcome")
+            continue
+
+        recorded = existing.get(call_id) or []
+        operation_result = (operation or {}).get("result")
+        reconciled_as = (
+            str(operation_result.get("reconciled_as") or "")
+            if isinstance(operation_result, Mapping)
+            else ""
+        )
+        if operation_status == "applied" or (
+            operation_status == "reconciled" and reconciled_as == "applied"
+        ):
+            terminal_results[call_id] = _json_result(
+                call,
+                operation_result,
+                details={
+                    "replayed": True,
+                    "operation_id": str((operation or {}).get("operation_id") or ""),
+                    "args_hash": str((operation or {}).get("args_hash") or ""),
+                },
+            )
+            continue
+        if operation_status == "reconciled" and reconciled_as == "not_applied":
+            # Reconciliation proved the old write did not land. Keep the
+            # receipt immutable and let the resolved approval re-enter the
+            # gateway, which creates a fresh attempt-scoped operation row.
+            operation_status = ""
+        elif operation_status == "reconciled":
+            blocked.append(f"tool call {call_id} has an unreconciled applied state")
+            continue
+        if operation_status in {"failed", "stale"}:
+            error = (operation or {}).get("error")
+            code = str(error.get("code") or "tool_execution_failed") if isinstance(error, Mapping) else "tool_execution_failed"
+            terminal_results[call_id] = _json_result(
+                call,
+                {"error": {"code": "approval_stale" if operation_status == "stale" else code}},
+                details={"kind": "approval_stale" if operation_status == "stale" else "tool_execution_failed"},
+                is_error=True,
+            )
+            continue
+        if recorded:
+            signatures = {_result_signature(result) for result in recorded}
+            if len(signatures) != 1:
+                blocked.append(f"tool call {call_id} has conflicting terminal results")
+                continue
+            terminal_results[call_id] = recorded[0]
+            continue
+        if call_id in executed:
+            blocked.append(f"tool call {call_id} was marked executed without a durable result")
+            continue
+
+        if interaction is None:
+            blocked.append(f"tool call {call_id} has no durable decision or terminal result")
+            continue
+        decision = interaction.get("decision")
+        decision = decision if isinstance(decision, Mapping) else {}
+        if kind == "question":
+            if "answer" not in decision:
+                blocked.append(f"question tool call {call_id} has no durable author answer")
+                continue
+            terminal_results[call_id] = _json_result(
+                call,
+                {"status": "answered", "answer": str(decision.get("answer") or "")},
+                details={"kind": "question_answer", "interaction_id": str(interaction.get("interaction_id") or "")},
+            )
+            continue
+        if kind == "approval" and decision.get("approved") is False:
+            reason = str(decision.get("reason") or "该工具调用已被作者拒绝。")
+            terminal_results[call_id] = _json_result(
+                call,
+                {"error": {"code": "approval_denied", "message": reason}},
+                details={"kind": "approval_denied", "interaction_id": str(interaction.get("interaction_id") or "")},
+                is_error=True,
+            )
+            continue
+        if kind == "approval" and decision.get("approved") is True:
+            execute_calls.append(call)
+            continue
+        blocked.append(f"tool call {call_id} has an unsupported or incomplete interaction decision")
+
+    return ResumeMessages(
+        transcript=tuple(kept_transcript),
+        terminal_results=tuple(terminal_results[call.id] for call in calls if call.id in terminal_results),
+        execute_calls=tuple(execute_calls) if not blocked else (),
+        calls=tuple(calls),
+        blocked_reasons=tuple(dict.fromkeys(blocked)),
+    )

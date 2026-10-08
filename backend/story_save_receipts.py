@@ -235,13 +235,14 @@ def bound_entries_from_applied(
 
     bound: list[Any] = []
     for item in applied or ():
-        record_type = str(getattr(item, "record_type", "") or "")
-        record_id = str(getattr(item, "record_id", "") or "")
+        field = item.get if isinstance(item, Mapping) else lambda name, default="": getattr(item, name, default)
+        record_type = str(field("record_type", "") or "")
+        record_id = str(field("record_id", "") or "")
         collection = collection_for_record_type(record_type, module)
         if collection is None or not record_id:
             continue
         rows = list((entries_by_collection or {}).get(collection) or [])
-        entry_index = int(getattr(item, "entry_index", -1))
+        entry_index = int(field("entry_index", -1))
         if not 0 <= entry_index < len(rows):
             continue
         bound.append(

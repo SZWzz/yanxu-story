@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import replace
 
 import pytest
 
@@ -192,10 +193,15 @@ def test_ask_story_direction_is_an_agent_generated_story_direction_question(tmp_
 
 def test_agent_domain_changes_are_typed_approved_proposals():
     registry = build_story_tool_registry()
-    for name in PROPOSAL_TOOLS:
+    for name in PROPOSAL_TOOLS - {"stage_material_change"}:
         definition = registry.get(name)
         assert definition.access == "propose"
         assert definition.requires_approval is True
+
+    material_candidate = registry.get("stage_material_change")
+    assert material_candidate.access == "propose"
+    assert material_candidate.requires_approval is False
+    assert material_candidate.auto_commit_on_approval is False
 
     for name in APPROVED_ACTIONS:
         definition = registry.get(name)
@@ -316,6 +322,11 @@ def test_agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_
     assert preview["target"] == "chapter.md"
     assert "灯塔" in preview["diff"]
 
+    context = replace(
+        context,
+        approval_baseline=preview["approval_baseline"],
+        operation_id="session-1:turn-1:chapter-write",
+    )
     result = _run(definitions["write_chapter"].handler(context, args))
     assert result["status"] == "committed"
     assert result["commit"]["id"]

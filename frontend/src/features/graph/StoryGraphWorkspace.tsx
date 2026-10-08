@@ -1,15 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import {
+  Background,
+  BackgroundVariant,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  useNodesState,
+  useReactFlow,
+  type Connection,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react';
 import { Search } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import {
+  createRelationship,
   fetchRelationTypes,
   fetchStoryGraph,
   type StoryGraphEdge,
   type StoryGraphNode,
   type StoryGraphProjection,
   type StoryGraphWithheld,
+  type StoryRelationTypeOption,
 } from '../../services/story';
 import { cn } from '../../lib/utils';
 import { storyRelationTypeLabel } from '../story/storyLabels';
@@ -33,8 +49,60 @@ type ReadState<T> =
 type Focus = Pick<StoryGraphNode, 'id' | 'type' | 'label'>;
 
 const CANVAS_WIDTH = 880;
+const GRAPH_LAYOUT_STORAGE_PREFIX = 'storyide:graph-layout:v1:';
+const EMPTY_GRAPH_NODES: StoryGraphNode[] = [];
+const EMPTY_GRAPH_EDGES: StoryGraphEdge[] = [];
+const EMPTY_WITHHELD: StoryGraphWithheld[] = [];
 /** 力导向布图的迭代次数：固定值 ⇒ 同一张图每次落点相同（量具要的是可重复，不是随机好看）。 */
 const LAYOUT_ITERATIONS = 140;
+
+type CanvasPosition = { x: number; y: number };
+type StoredGraphPositions = { projectId: string; positions: Record<string, CanvasPosition> };
+type FlowGraphNodeData = {
+  selectionKey: string;
+  storageKey: string;
+  label: string;
+  kind: string;
+  status: string;
+  withheld: boolean;
+  isConnectionSource: boolean;
+  canConnect: boolean;
+};
+type FlowGraphNode = Node<FlowGraphNodeData, 'storyGraphNode'>;
+type FlowGraphEdge = Edge<{ withheld: boolean }>;
+
+function readGraphPositions(projectId: string): Record<string, CanvasPosition> {
+  try {
+    const raw = window.localStorage.getItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(parsed).flatMap(([key, value]) => {
+      if (!value || typeof value !== 'object') return [];
+      const position = value as Partial<CanvasPosition>;
+      return Number.isFinite(position.x) && Number.isFinite(position.y)
+        ? [[key, { x: position.x as number, y: position.y as number }]]
+        : [];
+    }));
+  } catch {
+    return {};
+  }
+}
+
+function writeGraphPositions(projectId: string, positions: Record<string, CanvasPosition>) {
+  try {
+    window.localStorage.setItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`, JSON.stringify(positions));
+  } catch {
+    // Layout persistence is a convenience; a disabled/full storage must not block graph editing.
+  }
+}
+
+function clearGraphPositions(projectId: string) {
+  try {
+    window.localStorage.removeItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`);
+  } catch {
+    // Keep the in-memory reset available if browser storage is unavailable.
+  }
+}
 
 function estimateNodeWidth(label: string) {
   const textWidth = [...label].reduce(
@@ -99,6 +167,99 @@ function kindLabel(node: StoryGraphNode) {
 
 function statusLabel(status: string) {
   return STATUS_LABEL[status] ?? status;
+}
+
+function StoryGraphCanvasNode({ data, selected }: NodeProps<FlowGraphNode>) {
+  return (
+    <div className="relative">
+      <Handle
+        id="target"
+        type="target"
+        position={Position.Left}
+        isConnectable={data.canConnect}
+        aria-label={`连接到${data.label}`}
+        data-testid={data.canConnect ? 'graph-connectable-handle' : undefined}
+        className={cn(
+          '!size-2 !border-2 !border-surface !bg-accent',
+          !data.canConnect && '!pointer-events-none !opacity-0',
+        )}
+      />
+      <button
+        type="button"
+        aria-pressed={selected}
+        title={`${data.label} · ${data.kind} · ${data.status}`}
+        className={cn(
+          'flex h-7 items-center gap-1 rounded-control border px-2.5 text-ui whitespace-nowrap transition-colors',
+          data.withheld && 'border-dashed',
+          data.isConnectionSource && 'ring-2 ring-accent/40',
+          selected
+            ? 'border-accent bg-accent-tint text-accent-ink'
+            : data.withheld
+              ? 'border-line-strong bg-surface text-ink-3 hover:text-ink-2'
+              : 'border-line-strong bg-surface text-ink-2 hover:bg-hover',
+        )}
+      >
+        <span
+          aria-hidden
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            selected ? 'bg-accent' : data.withheld ? 'border border-dashed border-line-strong' : 'bg-ink-3',
+          )}
+        />
+        {data.label}
+      </button>
+      <Handle
+        id="source"
+        type="source"
+        position={Position.Right}
+        isConnectable={data.canConnect}
+        aria-label={`从${data.label}连接`}
+        data-testid={data.canConnect ? 'graph-connectable-handle' : undefined}
+        className={cn(
+          '!size-2 !border-2 !border-surface !bg-accent',
+          !data.canConnect && '!pointer-events-none !opacity-0',
+        )}
+      />
+    </div>
+  );
+}
+
+const graphNodeTypes = { storyGraphNode: StoryGraphCanvasNode };
+
+function GraphCanvasControls({ onResetLayout }: { onResetLayout: () => void }) {
+  const { fitView, zoomIn, zoomOut } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
+  return (
+    <div
+      role="group"
+      aria-label="画布缩放与布局"
+      className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-control border border-line bg-surface/95 p-1 shadow-card backdrop-blur"
+    >
+      <Button size="xs" variant="ghost" aria-label="放大图谱" title="放大" onClick={() => { void zoomIn({ duration: 140 }); }}>
+        +
+      </Button>
+      <Button size="xs" variant="ghost" aria-label="缩小图谱" title="缩小" onClick={() => { void zoomOut({ duration: 140 }); }}>
+        −
+      </Button>
+      <Button size="xs" variant="ghost" aria-label="适配画布" title="适配画布" onClick={() => { void fitView({ padding: 0.18, maxZoom: 1.25, duration: 180 }); }}>
+        适配
+      </Button>
+      <span aria-hidden className="mx-1 h-4 w-px bg-line-strong" />
+      <Button size="xs" variant="ghost" aria-label="重置节点布局" title="重置节点布局" onClick={onResetLayout}>
+        重置布局
+      </Button>
+    </div>
+  );
+}
+
+function FitGraphOnScope({ scopeKey, nodeCount }: { scopeKey: string; nodeCount: number }) {
+  const { fitView } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
+  const fittedScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (nodeCount === 0 || fittedScope.current === scopeKey) return;
+    fittedScope.current = scopeKey;
+    void fitView({ padding: 0.18, maxZoom: 1.25, duration: 160 });
+  }, [fitView, nodeCount, scopeKey]);
+  return null;
 }
 
 /**
@@ -265,9 +426,18 @@ export function StoryGraphWorkspace({
   const [search, setSearch] = useState('');
   const [hiddenTypes, setHiddenTypes] = useState<ReadonlyArray<StoryGraphNode['type']>>([]);
   const [listing, setListing] = useState<ReadState<StoryGraphProjection>>({ kind: 'loading' });
-  /** 关系类型的作者可读名（`/story/relation-types`）：图上不直接摆英文枚举 id。 */
-  const [relationLabels, setRelationLabels] = useState<Record<string, string>>({});
+  const [relationTypes, setRelationTypes] = useState<ReadState<StoryRelationTypeOption[]>>({ kind: 'loading' });
+  const [connectionType, setConnectionType] = useState('');
+  const [connectMode, setConnectMode] = useState(false);
+  const [connectionSourceId, setConnectionSourceId] = useState<string | null>(null);
+  const [connectionBusy, setConnectionBusy] = useState(false);
+  const [connectionMessage, setConnectionMessage] = useState<{ kind: 'status' | 'error'; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [storedGraphPositions, setStoredGraphPositions] = useState<StoredGraphPositions>(() => ({
+    projectId,
+    positions: readGraphPositions(projectId),
+  }));
+  const [flowNodes, setFlowNodes, onFlowNodesChange] = useNodesState<FlowGraphNode>([]);
   /** 焦点读法是有上限的；重读用的是同一个焦点，不是「换一个更小的范围」。 */
   const [reloadToken, setReloadToken] = useState(0);
   const graphCanvas = useRef<HTMLDivElement | null>(null);
@@ -299,21 +469,37 @@ export function StoryGraphWorkspace({
 
   useEffect(() => {
     let live = true;
+    setRelationTypes({ kind: 'loading' });
     void fetchRelationTypes(projectId).then((result) => {
-      if (!live || result.kind !== 'ok') return;
-      setRelationLabels(Object.fromEntries(
-        result.types.map((type) => [type.id, storyRelationTypeLabel(type.id, result.types)]),
-      ));
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setRelationTypes({ kind: 'ready', value: result.types });
+        setConnectionType((current) => result.types.some((type) => type.id === current && type.active !== false)
+          ? current
+          : result.types.find((type) => type.active !== false)?.id ?? '');
+      } else {
+        setRelationTypes({ kind: 'failed', message: failureMessage(result) });
+      }
     });
     return () => {
       live = false;
     };
   }, [projectId]);
 
+  useEffect(() => {
+    setStoredGraphPositions({ projectId, positions: readGraphPositions(projectId) });
+  }, [projectId]);
+
 
   const graph = listing.kind === 'ready' ? listing.value : null;
-  const withheld = graph?.withheld ?? [];
+  const withheld = graph?.withheld ?? EMPTY_WITHHELD;
   const hasGraph = graph !== null;
+  const relationLabels = useMemo(() => Object.fromEntries(
+    (relationTypes.kind === 'ready' ? relationTypes.value : []).map((type) => [
+      type.id,
+      storyRelationTypeLabel(type.id, relationTypes.kind === 'ready' ? relationTypes.value : []),
+    ]),
+  ), [relationTypes]);
 
   useEffect(() => {
     const element = graphCanvas.current;
@@ -329,14 +515,14 @@ export function StoryGraphWorkspace({
   /** 视角人物选项只能来自服务端已经给过的资料节点，不在前端编名单。 */
   const viewerOptions = useMemo(() => {
     const byId = new Map<string, string>();
-    for (const node of graph?.nodes ?? []) {
+    for (const node of graph?.nodes ?? EMPTY_GRAPH_NODES) {
       if (node.type === 'entity') byId.set(node.id, node.label);
     }
     return [...byId.entries()];
   }, [graph]);
 
   const visibleNodes = useMemo(
-    () => (graph?.nodes ?? []).filter(
+    () => (graph?.nodes ?? EMPTY_GRAPH_NODES).filter(
       (node) => !hiddenTypes.includes(node.type)
         && (search.trim() === '' || node.label.includes(search.trim())),
     ),
@@ -348,6 +534,7 @@ export function StoryGraphWorkspace({
     () => new Set(withheld.map((row) => `${row.record_type}:${row.record_id}`)),
     [withheld],
   );
+  const selectedNode = (graph?.nodes ?? EMPTY_GRAPH_NODES).find((node) => nodeKey(node) === selected) ?? null;
   /**
    * 一条边留着，要两端都在图上：一端是可见节点，另一端**可以是受限记录** ——
    * 设计 215 明写"节点在图上、边在图上，只是名字不下发"，把这种边筛掉就等于
@@ -356,7 +543,7 @@ export function StoryGraphWorkspace({
   const visibleEdges = useMemo(() => {
     const onCanvas = (type: string, id: string) =>
       visibleKeys.has(`${type}:${id}`) || withheldKeys.has(`${type}:${id}`);
-    return (graph?.edges ?? []).filter(
+    return (graph?.edges ?? EMPTY_GRAPH_EDGES).filter(
       (edge) => onCanvas(edge.source_type, edge.source) && onCanvas(edge.target_type, edge.target),
     );
   }, [graph, visibleKeys, withheldKeys]);
@@ -377,20 +564,239 @@ export function StoryGraphWorkspace({
     return layoutGraph(layoutNodes, visibleEdges, canvasWidth, height);
   }, [visibleNodes, visibleEdges, withheld, canvasWidth]);
 
+  const effectiveStoredPositions = useMemo(
+    () => storedGraphPositions.projectId === projectId
+      ? storedGraphPositions.positions
+      : readGraphPositions(projectId),
+    [projectId, storedGraphPositions],
+  );
+
+  const inputFlowNodes = useMemo<FlowGraphNode[]>(() => {
+    const makeNode = (
+      selectionKey: string,
+      storageKey: string,
+      layoutKey: string,
+      label: string,
+      kind: string,
+      status: string,
+      isWithheld: boolean,
+      isEntity: boolean,
+    ): FlowGraphNode | null => {
+      const point = points.byKey.get(layoutKey);
+      if (!point) return null;
+      const flowId = `${projectId}::${selectionKey}`;
+      return {
+        id: flowId,
+        type: 'storyGraphNode',
+        position: { x: point.x - estimateNodeWidth(label) / 2, y: point.y - 14 },
+        selected: selected === selectionKey,
+        draggable: true,
+        connectable: !isWithheld && connectMode && isEntity,
+        data: {
+          selectionKey,
+          storageKey,
+          label,
+          kind,
+          status,
+          withheld: isWithheld,
+          isConnectionSource: connectionSourceId === flowId,
+          canConnect: !isWithheld && connectMode && isEntity,
+        },
+      };
+    };
+
+    const materialNodes = visibleNodes.flatMap((node) => {
+      const flowNode = makeNode(
+        nodeKey(node),
+        nodeKey(node),
+        nodeKey(node),
+        node.label,
+        kindLabel(node),
+        statusLabel(node.status),
+        false,
+        node.type === 'entity',
+      );
+      return flowNode ? [flowNode] : [];
+    });
+    const withheldNodes = withheld
+      .filter((row) => row.graph_kind !== 'edge')
+      .flatMap((row) => {
+        const selectionKey = `withheld:${row.record_type}:${row.record_id}`;
+        const layoutKey = `${row.record_type}:${row.record_id}`;
+        const flowNode = makeNode(
+          selectionKey,
+          selectionKey,
+          layoutKey,
+          '身份未披露',
+          recordTypeLabel(row.record_type),
+          '受当前范围限制',
+          true,
+          false,
+        );
+        return flowNode ? [flowNode] : [];
+      });
+    return [...materialNodes, ...withheldNodes];
+  }, [connectMode, connectionSourceId, projectId, points, selected, visibleNodes, withheld]);
+
+  useEffect(() => {
+    setFlowNodes((current) => {
+      const existingById = new Map(current.map((node) => [node.id, node]));
+      return inputFlowNodes.map((node) => {
+        const existing = existingById.get(node.id);
+        return {
+          ...node,
+          position: effectiveStoredPositions[node.data.storageKey] ?? existing?.position ?? node.position,
+        };
+      });
+    });
+  }, [effectiveStoredPositions, inputFlowNodes, setFlowNodes]);
+
+  const inputFlowEdges = useMemo<FlowGraphEdge[]>(() => visibleEdges.flatMap((edge) => {
+    const sourceKey = `${edge.source_type}:${edge.source}`;
+    const targetKey = `${edge.target_type}:${edge.target}`;
+    const sourceSelectionKey = withheldKeys.has(sourceKey) && !visibleKeys.has(sourceKey)
+      ? `withheld:${sourceKey}`
+      : sourceKey;
+    const targetSelectionKey = withheldKeys.has(targetKey) && !visibleKeys.has(targetKey)
+      ? `withheld:${targetKey}`
+      : targetKey;
+    const toWithheld = sourceSelectionKey.startsWith('withheld:') || targetSelectionKey.startsWith('withheld:');
+    const isHighlighted = selectedNode !== null && (
+      (edge.source === selectedNode.id && edge.source_type === selectedNode.type)
+      || (edge.target === selectedNode.id && edge.target_type === selectedNode.type)
+    );
+    return [{
+      id: `${projectId}::${edge.id}`,
+      source: `${projectId}::${sourceSelectionKey}`,
+      target: `${projectId}::${targetSelectionKey}`,
+      type: 'default',
+      label: toWithheld ? undefined : relationLabels[edge.type] ?? edge.label ?? edge.type,
+      labelStyle: { fill: 'var(--ink-3)', fontSize: 11 },
+      labelBgStyle: { fill: 'var(--surface)', fillOpacity: 0.96 },
+      labelBgPadding: [5, 3] as [number, number],
+      labelBgBorderRadius: 4,
+      markerEnd: { type: MarkerType.ArrowClosed, color: isHighlighted ? 'var(--accent)' : 'var(--line-strong)' },
+      style: {
+        stroke: isHighlighted ? 'var(--accent)' : 'var(--line-strong)',
+        strokeWidth: isHighlighted ? 1.8 : 1.25,
+        strokeDasharray: toWithheld ? '4 4' : undefined,
+      },
+      data: { withheld: toWithheld },
+      selectable: false,
+      deletable: false,
+      focusable: false,
+    }];
+  }), [projectId, relationLabels, selectedNode, visibleEdges, visibleKeys, withheldKeys]);
+
+  const relationTypeOptions = relationTypes.kind === 'ready'
+    ? relationTypes.value.filter((type) => type.active !== false)
+    : [];
+  const canEditConnections = range === 'full'
+    && focus === null
+    && graph !== null
+    && !graph.scope.filtered
+    && !graph.scope.limited;
+
+  useEffect(() => {
+    if (!canEditConnections) setConnectMode(false);
+  }, [canEditConnections]);
+
+  const handleConnect = useCallback(async (connection: Connection) => {
+    if (!connectMode || connectionBusy || !connection.source || !connection.target) return;
+    const sourceNode = flowNodes.find((node) => node.id === connection.source);
+    const targetNode = flowNodes.find((node) => node.id === connection.target);
+    const source = graph?.nodes.find((node) => nodeKey(node) === sourceNode?.data.selectionKey);
+    const target = graph?.nodes.find((node) => nodeKey(node) === targetNode?.data.selectionKey);
+    const relationType = relationTypeOptions.find((type) => type.id === connectionType);
+
+    if (!source || !target || source.type !== 'entity' || target.type !== 'entity') {
+      setConnectionMessage({ kind: 'error', text: '只能在两份可见资料之间创建关系。' });
+      return;
+    }
+    if (source.id === target.id) {
+      setConnectionMessage({ kind: 'error', text: '关系需要连接两份不同的资料。' });
+      return;
+    }
+    if (!relationType) {
+      setConnectionMessage({ kind: 'error', text: '先选择一种可用的关系类型。' });
+      return;
+    }
+    if (relationType.source_kinds?.length && !relationType.source_kinds.includes(source.kind ?? '')) {
+      setConnectionMessage({ kind: 'error', text: `「${relationType.label}」不能从这类资料发起。` });
+      return;
+    }
+    if (relationType.target_kinds?.length && !relationType.target_kinds.includes(target.kind ?? '')) {
+      setConnectionMessage({ kind: 'error', text: `「${relationType.label}」不能连接到这类资料。` });
+      return;
+    }
+
+    setConnectionBusy(true);
+    setConnectionMessage({ kind: 'status', text: '正在保存关系…' });
+    try {
+      const result = await createRelationship(projectId, {
+        source_entity_id: source.id,
+        target_entity_id: target.id,
+        relation_type: relationType.id,
+      });
+      if (result.kind === 'ok') {
+        setConnectionMessage({ kind: 'status', text: '关系已保存，正在更新图谱。' });
+        setConnectMode(false);
+        setConnectionSourceId(null);
+        setReloadToken((token) => token + 1);
+      } else if (result.kind === 'unknown-outcome') {
+        setConnectionMessage({ kind: 'error', text: '关系写入结果未知，正在重读图谱核对；请先不要重复连线。' });
+        setConnectMode(false);
+        setConnectionSourceId(null);
+        setReloadToken((token) => token + 1);
+      } else {
+        const message = result.kind === 'refused'
+          ? result.message
+          : result.kind === 'unauthorized'
+            ? '登录状态已失效。'
+            : result.kind === 'not-found'
+              ? '其中一份资料已不存在，请刷新图谱后重试。'
+              : result.detail;
+        setConnectionMessage({ kind: 'error', text: `关系没有保存：${message}` });
+      }
+    } catch {
+      setConnectionMessage({ kind: 'error', text: '关系写入结果未知，请重读图谱核对后再继续。' });
+      setConnectMode(false);
+      setConnectionSourceId(null);
+      setReloadToken((token) => token + 1);
+    } finally {
+      setConnectionBusy(false);
+    }
+  }, [connectionBusy, connectionType, connectMode, flowNodes, graph, projectId, relationTypeOptions]);
+
+  const handleNodeDragStop = useCallback((_event: unknown, node: FlowGraphNode) => {
+    const nextPosition = { x: node.position.x, y: node.position.y };
+    setStoredGraphPositions((current) => {
+      const positions = current.projectId === projectId ? current.positions : readGraphPositions(projectId);
+      const updated = { ...positions, [node.data.storageKey]: nextPosition };
+      writeGraphPositions(projectId, updated);
+      return { projectId, positions: updated };
+    });
+  }, [projectId]);
+
+  function resetGraphLayout() {
+    clearGraphPositions(projectId);
+    setStoredGraphPositions({ projectId, positions: {} });
+    setFlowNodes(inputFlowNodes.map((node) => ({ ...node })));
+  }
+
   const typeCounts = useMemo(() => {
     const counts = new Map<StoryGraphNode['type'], number>();
-    for (const node of graph?.nodes ?? []) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
+    for (const node of graph?.nodes ?? EMPTY_GRAPH_NODES) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
     return counts;
   }, [graph]);
 
-  const selectedNode = (graph?.nodes ?? []).find((node) => nodeKey(node) === selected) ?? null;
   const selectedWithheld = withheld.find(
     (row) => row.graph_kind !== 'edge' && `withheld:${row.record_type}:${row.record_id}` === selected,
   ) ?? null;
   const outgoing = selectedNode ? visibleEdges.filter((edge) => edge.source === selectedNode.id && edge.source_type === selectedNode.type) : [];
   const incoming = selectedNode ? visibleEdges.filter((edge) => edge.target === selectedNode.id && edge.target_type === selectedNode.type) : [];
   const byKey = useMemo(
-    () => new Map((graph?.nodes ?? []).map((node) => [nodeKey(node), node])),
+    () => new Map((graph?.nodes ?? EMPTY_GRAPH_NODES).map((node) => [nodeKey(node), node])),
     [graph],
   );
 
@@ -409,6 +815,8 @@ export function StoryGraphWorkspace({
     setRange('full');
     setViewerEntityId('');
     setSelected(null);
+    setConnectMode(false);
+    setConnectionMessage(null);
   }
 
   return (
@@ -418,7 +826,7 @@ export function StoryGraphWorkspace({
         <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
           {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
         </span>
-        <label className="ml-auto flex h-8 w-full max-w-[220px] shrink-0 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3 md:w-[220px]">
+        <label className="ml-auto flex h-8 w-full max-w-[220px] shrink-0 items-center gap-1 rounded-control bg-field px-2.5 text-ink-3 md:w-[220px]">
           <Search aria-hidden className="size-3.5 shrink-0" />
           <input
             aria-label="搜索节点"
@@ -443,6 +851,8 @@ export function StoryGraphWorkspace({
               setFocus(null);
               setRange(value);
               setSelected(null);
+              setConnectMode(false);
+              setConnectionMessage(null);
             }}
           />
         </div>
@@ -513,6 +923,53 @@ export function StoryGraphWorkspace({
         </span>
       </div>
 
+      {canEditConnections ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 text-ui">
+          <Button
+            size="xs"
+            variant={connectMode ? 'primary' : 'secondary'}
+            aria-pressed={connectMode}
+            disabled={relationTypes.kind !== 'ready' || relationTypeOptions.length === 0 || connectionBusy}
+            onClick={() => {
+              setConnectMode((current) => !current);
+              setConnectionSourceId(null);
+              setConnectionMessage(null);
+            }}
+          >
+            {connectMode ? '结束连线' : '连接资料'}
+          </Button>
+          {connectMode ? (
+            <>
+              <label className="flex items-center gap-2 text-ink-2">
+                关系类型
+                <select
+                  aria-label="画布关系类型"
+                  className="min-w-28 rounded-chip border border-line bg-surface px-2 py-1"
+                  value={connectionType}
+                  onChange={(event) => setConnectionType(event.target.value)}
+                  disabled={connectionBusy}
+                >
+                  {relationTypeOptions.map((type) => (
+                    <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, relationTypeOptions)}</option>
+                  ))}
+                </select>
+              </label>
+              <span role="status" className="text-meta text-ink-3">
+                拖动连接点，或依次点选起点和目标资料。
+              </span>
+            </>
+          ) : null}
+          {relationTypes.kind === 'failed' ? (
+            <span role="alert" className="text-meta text-red">关系类型读不到：{relationTypes.message}</span>
+          ) : null}
+          {connectionMessage ? (
+            <span role={connectionMessage.kind === 'error' ? 'alert' : 'status'} className={connectionMessage.kind === 'error' ? 'text-meta text-red' : 'text-meta text-ink-3'}>
+              {connectionMessage.text}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {graph?.scope.filtered ? (
         <p role="status" className="shrink-0 rounded-control bg-inset px-3 py-2 text-ui text-ink-2">
           已按所选人物视角过滤。部分资料受当前范围限制，隐藏身份不会显示。
@@ -546,95 +1003,78 @@ export function StoryGraphWorkspace({
           <div
             ref={graphCanvas}
             data-testid="graph-canvas"
-            className="relative min-h-[360px] min-w-0 flex-1 overflow-auto rounded-card bg-surface shadow-card @3xl:min-h-0"
+            aria-label="可交互图谱画布"
+            className="relative min-h-[360px] min-w-0 flex-1 overflow-hidden rounded-card bg-surface shadow-card @3xl:min-h-0"
           >
-            {refreshing ? <p role="status" className="absolute top-2 left-3 text-meta text-ink-3">正在更新图谱…</p> : null}
+            {refreshing ? <p role="status" className="absolute top-2 left-3 z-10 text-meta text-ink-3">正在更新图谱…</p> : null}
             {visibleNodes.length === 0 ? (
-              <p className="p-4 text-ui text-ink-3">
+              <p className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-4 text-ui text-ink-3">
                 {search.trim() === '' ? '这个范围里没有可画的资料。' : `没有名字里带「${search.trim()}」的节点。`}
               </p>
             ) : null}
-            <div className="relative mx-auto" style={{ height: points.height, width: points.width }}>
-              <svg
-                className="absolute inset-0 h-full w-full"
-                viewBox={`0 0 ${points.width} ${points.height}`}
-                preserveAspectRatio="none"
-                role="presentation"
-                aria-hidden="true"
-              >
-                {visibleEdges.map((edge) => {
-                  const source = points.byKey.get(`${edge.source_type}:${edge.source}`);
-                  const target = points.byKey.get(`${edge.target_type}:${edge.target}`);
-                  if (!source || !target) return null;
-                  const highlight = selectedNode !== null
-                    && (edge.source === selectedNode.id || edge.target === selectedNode.id);
-                  // 指向未披露记录的边画成虚线（Figma 215）：节点在、边在，但那一头没有名字。
-                  const toWithheld = withheldKeys.has(`${edge.source_type}:${edge.source}`)
-                    || withheldKeys.has(`${edge.target_type}:${edge.target}`);
-                  return (
-                    <g key={edge.id}>
-                      <line
-                        x1={source.x}
-                        y1={source.y}
-                        x2={target.x}
-                        y2={target.y}
-                        stroke={highlight ? 'var(--accent)' : 'var(--line-strong)'}
-                        strokeWidth={highlight ? 1.5 : 1}
-                        strokeDasharray={toWithheld ? '4 4' : undefined}
-                      />
-                    </g>
-                  );
-                })}
-              </svg>
-              {visibleNodes.map((node) => {
-                const point = points.byKey.get(nodeKey(node));
-                if (!point) return null;
-                const isSelected = selected === nodeKey(node);
-                return (
-                  <button
-                    key={nodeKey(node)}
-                    type="button"
-                    aria-pressed={isSelected}
-                    title={`${node.label} · ${kindLabel(node)} · ${statusLabel(node.status)}`}
-                    onClick={() => selectNode(nodeKey(node))}
-                    style={{ left: point.x, top: point.y, transform: 'translate(-50%, -50%)', borderWidth: isSelected ? 1.5 : 1 }}
-                    className={cn(
-                      'absolute flex h-7 items-center gap-1.5 rounded-control border bg-surface px-2.5 text-ui whitespace-nowrap transition-colors',
-                      isSelected ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line-strong text-ink-2 hover:bg-hover',
-                    )}
-                  >
-                    <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', isSelected ? 'bg-accent' : 'bg-ink-3')} />
-                    {node.label}
-                  </button>
-                );
-              })}
-              {/* 受限记录留在图上：虚线槽 + 身份未披露。它们没有标签，也没有可画的边。 */}
-              {withheld.filter((row) => row.graph_kind !== 'edge').map((row) => {
-                const key = `withheld:${row.record_type}:${row.record_id}`;
-                const point = points.byKey.get(`${row.record_type}:${row.record_id}`);
-                if (!point) return null;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={selected === key}
-                    onClick={() => selectNode(key)}
-                    style={{
-                      left: point.x,
-                      top: point.y,
-                      transform: 'translate(-50%, -50%)',
-                    }}
-                    className={cn(
-                      'absolute flex h-7 items-center gap-1.5 rounded-control border border-dashed bg-surface px-2.5 text-ui whitespace-nowrap',
-                      selected === key ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line-strong text-ink-3 hover:text-ink-2',
-                    )}
-                  >
-                    <span aria-hidden className="size-1.5 shrink-0 rounded-full border border-dashed border-line-strong" />
-                    身份未披露
-                  </button>
-                );
-              })}
-            </div>
+            <ReactFlow<FlowGraphNode, FlowGraphEdge>
+              nodes={flowNodes}
+              edges={inputFlowEdges}
+              nodeTypes={graphNodeTypes}
+              onNodesChange={onFlowNodesChange}
+              onNodeClick={(_event, node) => {
+                if (!connectMode) {
+                  selectNode(node.data.selectionKey);
+                  return;
+                }
+                if (!node.data.storageKey.startsWith('entity:')) {
+                  setConnectionMessage({ kind: 'error', text: '只能连接两份资料，章节和故事线不能作为端点。' });
+                  return;
+                }
+                if (!connectionSourceId) {
+                  setConnectionSourceId(node.id);
+                  setConnectionMessage({ kind: 'status', text: `已选起点：${node.data.label}。再选一份资料作为目标。` });
+                  return;
+                }
+                if (connectionSourceId === node.id) {
+                  setConnectionMessage({ kind: 'error', text: '请选择另一份资料作为目标。' });
+                  return;
+                }
+                void handleConnect({
+                  source: connectionSourceId,
+                  target: node.id,
+                  sourceHandle: 'source',
+                  targetHandle: 'target',
+                });
+              }}
+              onPaneClick={() => setSelected(null)}
+              onNodeDragStop={handleNodeDragStop}
+              onConnect={(connection) => { void handleConnect(connection); }}
+              isValidConnection={(connection) => {
+                if (!connection.source || !connection.target || connection.source === connection.target) return false;
+                const source = flowNodes.find((node) => node.id === connection.source);
+                const target = flowNodes.find((node) => node.id === connection.target);
+                return source?.data.storageKey.startsWith('entity:') === true
+                  && target?.data.storageKey.startsWith('entity:') === true;
+              }}
+              nodesConnectable={connectMode && canEditConnections}
+              nodesDraggable
+              nodesFocusable
+              edgesFocusable={false}
+              elementsSelectable={false}
+              panOnDrag
+              zoomOnScroll
+              minZoom={0.25}
+              maxZoom={2.5}
+              fitView
+              fitViewOptions={{ padding: 0.18, maxZoom: 1.25 }}
+              deleteKeyCode={null}
+              proOptions={{ hideAttribution: true }}
+              className="h-full w-full"
+              style={{ minHeight: 360 }}
+            >
+              <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--line-strong)" />
+              <GraphCanvasControls onResetLayout={resetGraphLayout} />
+              <FitGraphOnScope
+                scopeKey={`${projectId}:${range}:${focus?.id ?? viewerEntityId}`}
+                nodeCount={flowNodes.length}
+              />
+            </ReactFlow>
           </div>
 
           {selectedWithheld || selectedNode ? (
@@ -693,7 +1133,7 @@ function LinkList({
       {rows.length === 0 ? (
         <p className="mt-2 text-meta text-ink-3">没有。</p>
       ) : (
-        <ul className="mt-2 flex flex-col gap-1.5">
+        <ul className="mt-2 flex flex-col gap-2">
           {rows.map((edge) => {
             const key = direction === 'out'
               ? `${edge.target_type}:${edge.target}`

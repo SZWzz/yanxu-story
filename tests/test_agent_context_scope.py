@@ -16,16 +16,20 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from backend.agent_memory import AgentMemoryStore
 from backend.agent_runtime.tools import run_gateway_tool
 from backend.agent_tools import (
     AgentToolContext,
     PreviewStoryContextArgs,
+    _context_bundle,
     _get_current_context,
     _preview_story_context,
     build_story_tool_registry,
 )
 from backend.story_state import StoryStateStore
+from backend.story_state import StoryStateError
 from backend.utils import save_note
 
 
@@ -140,6 +144,32 @@ def test_current_context_uses_turn_pins_and_exclusions_without_bypassing_pov(tmp
     hidden = next(row for row in result["manifest"] if row["source_id"] == f"fact:{secret['id']}")
     assert excluded["omitted_reason"] == "作者排除来源"
     assert hidden["selected"] is False
+
+
+def test_context_tool_arguments_cannot_widen_or_change_turn_viewer(tmp_path):
+    store, shen, ahe, chapter, _secret = _novel(tmp_path)
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        store=store,
+        notes_root=tmp_path,
+        context_snapshot={
+            "context_version": 2,
+            "scope": "pov",
+            "knowledge_mode": "character",
+            "viewer_entity_id": shen,
+            "chapter_id": chapter["id"],
+        },
+    )
+
+    with pytest.raises(StoryStateError, match="cannot widen"):
+        _context_bundle(context, PreviewStoryContextArgs(scope="author"))
+
+    with pytest.raises(StoryStateError, match="cannot change"):
+        _context_bundle(context, PreviewStoryContextArgs(viewer_entity_id=ahe))
 
 
 def test_hidden_source_ids_in_turn_filters_do_not_reach_the_provider_manifest(tmp_path):
@@ -260,7 +290,7 @@ def test_the_context_preview_does_not_carry_the_author_rule_documents(tmp_path):
             attempt_id="attempt-1",
             store=store,
             notes_root=tmp_path,
-            context_snapshot={"scope": scope},
+            context_snapshot={"scope": scope, "chapter_id": chapter["id"]},
         )
         return asyncio.run(_preview_story_context(context, PreviewStoryContextArgs(scope=scope, **args)))
 

@@ -14,6 +14,7 @@ import {
   type StoryReviewFinding,
 } from '../../services/story';
 import { Button } from '../../components/ui/Button';
+import { StatusPill } from '../../components/ui/StatusPill';
 import { DraftCandidateReview } from './DraftCandidateReview';
 import { useDocumentsStore, type EvidenceSelection } from '../../state/documents';
 import { emptyReviewDraft, reviewDraftKey, useReviewDrafts } from '../../state/reviewDrafts';
@@ -96,6 +97,43 @@ const GOAL_LABEL: Record<ChapterGoalResult['status'], string> = {
   unmet: '未完成',
   unknown: '无法判断',
 };
+
+/** A compact summary of values already present in the current report projection. */
+function ReviewInsightSummary({
+  goals,
+  results,
+  findingCount,
+  selectedCount,
+}: {
+  goals: Array<{ id: string; text: string }>;
+  results: ChapterGoalResult[];
+  findingCount: number;
+  selectedCount: number;
+}) {
+  const byGoal = new Map(results.map((result) => [result.goal_id, result.status]));
+  const counts = { completed: 0, unmet: 0, unknown: 0, missing: 0 };
+  for (const goal of goals) {
+    const status = byGoal.get(goal.id);
+    if (status) counts[status] += 1;
+    else counts.missing += 1;
+  }
+  if (goals.length === 0 && findingCount === 0 && selectedCount === 0) return null;
+  return (
+    <div
+      aria-label="审稿结果摘要"
+      className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-line bg-inset p-2"
+      data-testid="review-insight-summary"
+      role="group"
+    >
+      <StatusPill tone="green">目标完成 {counts.completed}</StatusPill>
+      <StatusPill tone="orange">待达成 {counts.unmet}</StatusPill>
+      <StatusPill tone="neutral">未判断 {counts.unknown}</StatusPill>
+      {counts.missing > 0 ? <StatusPill tone="neutral">未返回 {counts.missing}</StatusPill> : null}
+      <StatusPill tone="accent">其他发现 {findingCount}</StatusPill>
+      {selectedCount > 0 ? <StatusPill tone="neutral">已选修稿 {selectedCount}</StatusPill> : null}
+    </div>
+  );
+}
 
 function failureText(result: Exclude<LatestNarrativeReviewResult, { kind: 'ok' }>): string {
   if (result.kind === 'unauthorized') return '需要登录后才能读取审稿报告。';
@@ -698,6 +736,13 @@ export function ChapterReviewBody({
       {report?.goal_state === 'unconfigured' || report?.state === 'unconfigured' ? (
         <p className="mt-2 text-ui text-ink-2">本章没有配置目标，模型没有补写目标。</p>
       ) : null}
+
+      <ReviewInsightSummary
+        goals={report?.goals ?? []}
+        results={report?.results ?? []}
+        findingCount={projection.findings.length}
+        selectedCount={selectedCount}
+      />
 
       {report?.goals.length ? (
         <section className="mt-2" aria-label="章节目标判断">

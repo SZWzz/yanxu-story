@@ -182,8 +182,7 @@ def test_auto_mode_commits_typed_canon_change_without_review_interaction(tmp_pat
     registry = AgentToolRegistry([build_story_tool_registry().get("stage_entity_change")])
     definition = registry.visible_definitions()[0]
 
-    # `invoke_tool_neutral` 是本构建唯一的一段工具网关：授权判定、args 指纹、operation 记账、
-    # 批准即提交都在这里，换引擎不动这一格，所以「auto 模式直接落库」必须仍然从它身上验。
+    # `auto` 授权允许 Agent 生成候选，但资料正典仍须由作者在候选审阅中明确提交。
     result = _run(
         registry.invoke_tool_neutral(
             definition.name,
@@ -199,10 +198,10 @@ def test_auto_mode_commits_typed_canon_change_without_review_interaction(tmp_pat
     )
 
     assert definition.name == "stage_entity_change"
-    assert result["status"] == "committed"
-    assert story_store.list_entities(status=None)[0]["name"] == "授权人物"
-    assert story_store.list_proposals(status="pending") == []
-    assert story_store.list_commits()[0]["author"] == "agent-authorized"
+    assert result["status"] == "pending"
+    assert story_store.list_entities(status=None) == []
+    assert len(story_store.list_proposals(status="pending")) == 1
+    assert story_store.list_commits() == []
 
 
 def test_session_authorization_mode_is_project_scoped_and_persisted(tmp_path):

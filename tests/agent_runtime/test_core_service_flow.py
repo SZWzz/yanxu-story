@@ -517,6 +517,43 @@ def test_a_declined_approval_does_not_ask_the_author_twice(tmp_path):
     assert "这一版方向不对" in settled[-1].content[0].text
 
 
+def test_a_resumed_tool_that_defers_again_returns_to_waiting_without_model_dispatch(tmp_path, monkeypatch):
+    (tmp_path / "out.md").write_text("旧的一版。", encoding="utf-8")
+    args = {"path": "out.md", "content": "需要重新确认的版本。"}
+    stream = stepping(
+        _said(tool_call("call-read", "read_file", {"path": "out.md"}), stop=StopReason.TOOL_USE),
+        _said(tool_call("call-write", "write_file", args), stop=StopReason.TOOL_USE),
+        _said(_text("已经写好了。")),
+    )
+    service, journal, _store = _service(tmp_path, stream=stream, calls={"core": 0})
+    session = service.create_session("alpha", authorization_mode="ask")
+    journal.bind_session_engine(session["id"], engine=CORE)
+    turn = _submit_and_wait(service, session["id"], "core-redefer", "把结尾改掉", {"waiting_user", "failed"})
+    assert turn["status"] == "waiting_user", turn
+
+    async def defer_again(*_args, **_kwargs):
+        return {
+            "content": [_text("需要重新确认审批。")],
+            "details": {"storyide_suspend": {"kind": "approval", "args": args}},
+            "is_error": False,
+        }
+
+    monkeypatch.setattr("backend.agent_runtime.checkpoint.run_gateway_tool", defer_again)
+    done = _resolve_and_wait(
+        service,
+        session["id"],
+        turn["id"],
+        {"waiting_user", "failed", "succeeded"},
+        approved=True,
+    )
+
+    assert done["status"] == "waiting_user", done
+    assert len(stream.calls) == 2, "重新挂起后不应向模型发出续跑请求"
+    assert (tmp_path / "out.md").read_text(encoding="utf-8") == "旧的一版。"
+    assert [item["status"] for item in journal.list_interactions(turn["id"])] == ["pending"]
+    assert done["pending_interaction"]["items"][0]["tool_call_id"] == "call-write"
+
+
 def test_a_session_with_an_unreadable_envelope_is_blocked_not_rehosted(tmp_path):
     from backend.agent_runtime.history import HISTORY_SCHEMA_VERSION
     from backend.agent_runtime.selection import SUPPORTED_HISTORY_SCHEMA_VERSIONS
@@ -757,11 +794,10 @@ def test_an_unreadable_history_column_blocks_the_turn_instead_of_forgetting_it(t
 
 
 def test_a_question_answered_by_the_author_reopens_the_run_without_reasking(tmp_path):
-    """作者答完提问：服务重开一跑，把答案写进 prompt，而不是把那个提问工具再执行一次。
+    """作者答完提问：恢复原批次，用唯一 ToolResult 承载答案，不再执行提问工具。
 
-    §5.1 的「提问没有副作用」在服务侧的形状就是这一条：第二次递给引擎的东西里带着「作者回答」，
-    而 durable interaction 停在 resolved。两次运行各自一条脚本流 —— 第二次「不再问」是模型侧的
-    选择，夹具替它做这个决定，才看得清服务到底递了什么。
+    题目调用和答案都以工具协议数据留在 checkpoint transcript；答案不是 system 指令，
+    也不会因为 recovery prompt 再出现第二次。durable interaction 停在 resolved。
     """
     store = StoryStateStore(tmp_path, project_id="alpha")
     asks: list[str] = []
@@ -790,9 +826,10 @@ def test_a_question_answered_by_the_author_reopens_the_run_without_reasking(tmp_
     item = waiting["pending_interaction"]["items"][0]
     assert item["metadata"]["question"] == "本章接下来走哪条线？", item
     assert len(asking.calls) == 1, "提问工具被问过两次就不是一回合暂停的形状"
+    answer = "让主角追查灯塔"
 
     done = _resolve_and_wait(
-        service, session["id"], waiting["id"], {"succeeded", "failed"}, answer="让主角追查灯塔"
+        service, session["id"], waiting["id"], {"succeeded", "failed"}, answer=answer
     )
 
     assert done["status"] == "succeeded", done
@@ -800,15 +837,28 @@ def test_a_question_answered_by_the_author_reopens_the_run_without_reasking(tmp_
     assert [row["status"] for row in journal.list_interactions(waiting["id"])] == ["resolved"]
     assert not scripts, "第二次运行真的发生在了 core 引擎上"
     second = answering.calls[0].messages
-    assert any("作者回答" in content_text(message.content) for message in second), [
+    answer_results = [
+        message for message in second
+        if getattr(message, "tool_call_id", None) == item["tool_call_id"]
+    ]
+    assert len(answer_results) == 1
+    assert any(answer in content_text(message.content) for message in answer_results), [
         content_text(message.content) for message in second
     ]
     roles = [message.role for message in second]
-    assert roles == ["system", "user"], f"提问之后重开的那一跑应该是干净的，不该带着被重放的提问：{roles}"
-    prompt = content_text(second[-1].content)
-    assert "作者回答" in prompt and "让主角追查灯塔" in prompt, prompt
-    assert "继续本章" in prompt, prompt
+    assert roles == ["system", "user", "assistant", "toolResult"], roles
+    assert content_text(answer_results[0].content).count(answer) == 1
+    assert "继续本章" in content_text(second[1].content)
     assert asks == ["本章接下来走哪条线？"], f"提问被执行了 {len(asks)} 次：{asks}"
+
+    repeated = _run(
+        service.resolve_interaction(
+            "alpha", session["id"], waiting["id"],
+            interaction_id=item["interaction_id"], answer=answer,
+        )
+    )
+    assert repeated["status"] == "succeeded", repeated
+    assert len(answering.calls) == 1, "重复提交同一个作者答案不能再创建恢复尝试"
 
 
 def test_task_batch_pause_restart_resume_runs_each_queued_item_once(tmp_path):
@@ -862,6 +912,7 @@ def test_task_batch_pause_restart_resume_runs_each_queued_item_once(tmp_path):
             batch_id=batch["batch_id"],
             item_id=task["items"][index]["item_id"],
             config={"authorization_mode": "ask"},
+            context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
         )
         for index, session in enumerate(sessions)
     ]

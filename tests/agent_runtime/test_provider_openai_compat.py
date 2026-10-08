@@ -162,8 +162,8 @@ def test_removed_tool_declaration_keeps_the_wire_set_in_sync_with_the_transcript
     assert [t["function"]["name"] for t in sent["tools"]] == ["alpha"]
 
 
-def test_max_tokens_uses_model_limits_and_context_window_estimate() -> None:
-    """预算口径与 `ai.py` 一致：context_window 时按 len//3 估输入并留 256 输出余量。"""
+def test_max_tokens_uses_model_limits_after_estimating_the_complete_payload() -> None:
+    """The configured output reserve is clamped only after messages and tools are counted."""
     plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
     with WireFixture([plan]) as fixture:
         model = Model(id="fixture-model", max_output_tokens=512, context_window=4000)
@@ -177,6 +177,19 @@ def test_max_tokens_uses_model_limits_and_context_window_estimate() -> None:
         call_stream(fn_for(fixture2), [UserMessage(content="问" * 100)], model=model)
         clamped = requests_of("chat/completions")[-1]["body"]["max_tokens"]
         assert clamped < 4000 and clamped > 0, "被窗口预算夹过，但不是原值"
+
+
+def test_adapter_final_gate_rejects_oversized_payload_before_http_dispatch() -> None:
+    with WireFixture([]) as fixture:
+        _kinds, final = call_stream(
+            fn_for(fixture),
+            [UserMessage(content="请完整分析：" + "海" * 6_000)],
+            model=Model(id="small-local", context_window=4096, max_output_tokens=358),
+        )
+
+    assert final.stop_reason is StopReason.ERROR
+    assert str(final.error_message).startswith("request_budget_exceeded:")
+    assert requests_of("chat/completions") == []
 
 
 def test_api_key_travels_only_as_a_header_and_never_in_payload_or_error_text() -> None:

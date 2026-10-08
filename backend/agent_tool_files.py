@@ -20,6 +20,10 @@ from .agent_tool_scope import _unique_withheld as unique_withheld, tool_scope
 from .agent_tool_workspace import workspace_path, workspace_path_text, workspace_root
 from .project_text import inside_hidden_path, project_free_text_paths
 from .story_state import StoryStateError
+from .story_write_coordinator import (
+    coordinate_rule_document_write,
+    preflight_rule_document_write,
+)
 
 
 ChapterVerdict = Callable[[AgentToolContext, Mapping[str, Any], str], dict[str, Any] | None]
@@ -367,11 +371,14 @@ async def write_file(
         )
         return {
             "project_id": ctx.project_id,
+            "operation_id": operation_id,
             "path": display,
             "mode": args.mode,
             "bytes_written": len(args.content.encode("utf-8")),
             "before_hash": args.expected_hash,
             "after_hash": replay.get("content_fingerprint"),
+            "story_sync": replay.get("story_sync"),
+            "story_commit": replay.get("story_commit"),
             "message": "文件已按作者批准的工具调用写入工作区。",
         }
 
@@ -382,6 +389,11 @@ async def write_file(
     if args.expected_hash is not None and args.expected_hash != before_hash:
         raise StoryStateError("file changed since it was read (hash mismatch)")
     content = current + args.content if args.mode == "append" else args.content
+    rule_source = preflight_rule_document_write(ctx.store, display, content)
+
+    def sync_rule_source(result: dict[str, Any]) -> None:
+        coordinate_rule_document_write(service, result, author="author via Agent")
+
     written = service.save_path(
         display,
         content,
@@ -390,14 +402,18 @@ async def write_file(
         operation_id=operation_id,
         author="agent",
         operation_args_hash=operation_args_hash,
+        before_finalize=sync_rule_source if rule_source is not None else None,
     )
     return {
         "project_id": ctx.project_id,
+        "operation_id": operation_id,
         "path": display,
         "mode": args.mode,
         "bytes_written": len(args.content.encode("utf-8")),
         "before_hash": before_hash,
         "after_hash": written.get("content_fingerprint") or sha256_text(content),
+        "story_sync": written.get("story_sync"),
+        "story_commit": written.get("story_commit"),
         "message": "文件已按作者批准的工具调用写入工作区。",
     }
 
@@ -470,11 +486,14 @@ async def apply_patch(
         )
         return {
             "project_id": ctx.project_id,
+            "operation_id": operation_id,
             "path": display,
             "replacements": int(replay.get("replacements") or 0),
             "before_hash": args.expected_hash,
             "after_hash": replay.get("content_fingerprint"),
             "preview": str(replay.get("preview") or ""),
+            "story_sync": replay.get("story_sync"),
+            "story_commit": replay.get("story_commit"),
             "message": "补丁已按作者批准的工具调用原子写入工作区。",
         }
     current = read_utf8_file(path)
@@ -487,6 +506,11 @@ async def apply_patch(
     if not args.replace_all and occurrences != 1:
         raise StoryStateError("patch target occurs more than once; set replace_all to disambiguate")
     content = current.replace(args.find, args.replace, -1 if args.replace_all else 1)
+    rule_source = preflight_rule_document_write(ctx.store, display, content)
+
+    def sync_rule_source(result: dict[str, Any]) -> None:
+        coordinate_rule_document_write(service, result, author="author via Agent")
+
     written = service.save_path(
         display,
         content,
@@ -498,13 +522,17 @@ async def apply_patch(
             "replacements": occurrences if args.replace_all else 1,
             "preview": bounded_text(content, 2_000)[0],
         },
+        before_finalize=sync_rule_source if rule_source is not None else None,
     )
     return {
         "project_id": ctx.project_id,
+        "operation_id": operation_id,
         "path": display,
         "replacements": written.get("replacements", occurrences if args.replace_all else 1),
         "before_hash": before_hash,
         "after_hash": written.get("content_fingerprint") or sha256_text(content),
         "preview": str(written.get("preview") or bounded_text(content, 2_000)[0]),
+        "story_sync": written.get("story_sync"),
+        "story_commit": written.get("story_commit"),
         "message": "补丁已按作者批准的工具调用原子写入工作区。",
     }

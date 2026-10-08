@@ -303,6 +303,8 @@ ARGS = {
     "search_story": ("query", "灯座"),
     "search_story_context": ("query", "父亲"),
     "get_story_entity": ("id", "deng"),
+    "get_material_schema": ("entity_id", "deng"),
+    "get_material_detail": ("entity_id", "deng"),
     "get_story_fact": ("id", "secret"),
     "get_story_relationship": ("id", "secret_rel"),
     "get_story_thread": ("id", "thread"),
@@ -340,6 +342,7 @@ GATED: frozenset[str] = frozenset(
     {
         "analyze_chapter_semantics", "diff_story_commit", "find_story_semantic_references",
         "get_agent_memory", "get_story_delivery", "get_story_entity", "get_story_fact",
+        "get_material_schema", "get_material_detail",
         "get_story_graph", "get_story_narrative_run", "get_story_relationship", "get_story_thread",
         "list_story_audits", "list_story_chapters", "list_story_deliveries", "list_story_entities",
         "list_story_diagnostics", "list_story_narrative_runs", "list_story_setting_candidates",

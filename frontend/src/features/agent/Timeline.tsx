@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
@@ -10,6 +10,7 @@ import type { AgentOperationRow, ReconcileDecision } from '../../services/agent'
 import { ArtifactList } from './Artifacts';
 import { ChapterReviewReport } from './ChapterReviewReport';
 import { Button } from '../../components/ui/Button';
+import { StatusPill } from '../../components/ui/StatusPill';
 import { cn } from '../../lib/utils';
 
 /**
@@ -55,6 +56,7 @@ export function Timeline({
   }
 
   const status = streamStatus(stream.projection);
+  const statusText = streamLabel(stream.status, status);
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
   const eventsByTurn = new Map<string, AgentEventPayload[]>();
   for (const event of stream.projection.events) {
@@ -76,9 +78,15 @@ export function Timeline({
         data-testid="stream-header"
         className="flex flex-wrap items-center gap-2 text-meta text-ink-3"
       >
-        {streamLabel(stream.status, status) ? (
-          <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
-            {streamLabel(stream.status, status)}
+        {statusText ? (
+          <span
+            data-testid="stream-status"
+            className={cn(
+              statusTone(stream.status),
+              statusText === '已连接' && 'sr-only',
+            )}
+          >
+            {statusText}
           </span>
         ) : null}
         {stream.projection.missingFrom !== null && (
@@ -160,8 +168,18 @@ function TurnRow({
   const [interactionResults, setInteractionResults] = useState<
     Record<string, { message: string; answer?: string }>
   >({});
+  const [retryNeedsReview, setRetryNeedsReview] = useState(false);
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
+  const processedDurationMs = turn.assistantText && !inFlight ? completedRunDurationMs(events) : null;
+
+  async function requestRetry() {
+    const result = await retry(projectId, sessionId, turn.turnId);
+    const detail = useAgentStore.getState().detail;
+    if (result === 'failed' && detail.includes('retry_requires_reconciliation')) {
+      setRetryNeedsReview(true);
+    }
+  }
 
   const resolveItem = async (
     item: Record<string, unknown>,
@@ -215,13 +233,32 @@ function TurnRow({
   return (
     <li className="flex flex-col gap-1" data-turn={turn.turnId} data-outcome={turn.outcome}>
       {turn.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-start rounded-card bg-accent-tint px-4 py-3 text-body">
-          <span className="mr-2 text-meta uppercase text-ink-3">作者</span>
+        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body">
           {turn.prompt}
         </p>
       ) : null}
 
-      {turn.assistantText ? <AnswerBody projectId={projectId} text={turn.assistantText} /> : null}
+      {turn.assistantText ? (
+        <>
+          {processedDurationMs !== null ? (
+            <p
+              data-testid="processed-time"
+              className="max-w-[var(--answer-max)] px-1 text-meta text-ink-3 tabular-nums"
+            >
+              {processedDurationLabel(processedDurationMs)}
+            </p>
+          ) : null}
+          <AnswerBody projectId={projectId} text={turn.assistantText} />
+        </>
+      ) : null}
+
+      {turn.outcome === 'running' ? (
+        <AgentActivity
+          turn={turn}
+          events={events}
+          onCancel={() => void cancel(projectId, sessionId, turn.turnId)}
+        />
+      ) : null}
 
       <ExecutionLog events={events} />
 
@@ -235,25 +272,26 @@ function TurnRow({
         />
       ) : null}
 
-      <p className={cn('flex flex-wrap items-center gap-2 text-ui', toneOf(turn.outcome))}>
-        <span>{outcomeLabel(turn.outcome)}</span>
-        {turn.errorCode ? <span className="font-mono">（{turn.errorCode}）</span> : null}
-        {turn.errorMessage ? <span className="min-w-0 truncate">{turn.errorMessage}</span> : null}
-        {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
+      {retryNeedsReview ? (
+        <AppliedOperationReview projectId={projectId} sessionId={sessionId} turnId={turn.turnId} />
+      ) : null}
 
-        <span className="ml-auto flex items-center gap-1">
-          {turn.outcome === 'running' ? (
-            <Button size="xs" variant="quiet" onClick={() => void cancel(projectId, sessionId, turn.turnId)}>
-              取消
-            </Button>
-          ) : null}
-          {finished && turn.outcome !== 'succeeded' && turn.outcome !== 'unknown' ? (
-            <Button size="xs" variant="quiet" onClick={() => void retry(projectId, sessionId, turn.turnId)}>
-              重试
-            </Button>
-          ) : null}
-        </span>
-      </p>
+      {turn.outcome !== 'running' ? (
+        <p className={cn('flex flex-wrap items-center gap-2 text-ui', toneOf(turn.outcome))}>
+          <span>{outcomeLabel(turn.outcome)}</span>
+          {turn.errorCode ? <span className="font-mono">（{turn.errorCode}）</span> : null}
+          {turn.errorMessage ? <span className="min-w-0 truncate">{turn.errorMessage}</span> : null}
+          {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
+
+          <span className="ml-auto flex items-center gap-1">
+            {finished && turn.outcome !== 'succeeded' && turn.outcome !== 'unknown' && !retryNeedsReview ? (
+              <Button size="xs" variant="quiet" onClick={() => void requestRetry()}>
+                重试
+              </Button>
+            ) : null}
+          </span>
+        </p>
+      ) : null}
 
       <AttemptUsage turn={turn} />
 
@@ -266,6 +304,81 @@ function TurnRow({
 
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
+  );
+}
+
+function AppliedOperationReview({
+  projectId,
+  sessionId,
+  turnId,
+}: {
+  projectId: string;
+  sessionId: string;
+  turnId: string;
+}) {
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [operations, setOperations] = useState<AgentOperationRow[]>([]);
+  const [error, setError] = useState('');
+
+  async function load() {
+    setPhase('loading');
+    const result = await fetchTurnOperations(projectId, sessionId, turnId);
+    if (result.kind === 'ok') {
+      setOperations(result.operations);
+      setPhase('ready');
+      return;
+    }
+    setError(result.kind === 'failed' ? result.detail : result.kind === 'unauthorized' ? '未授权' : '这一回合已经不在了');
+    setPhase('failed');
+  }
+
+  useEffect(() => {
+    void load();
+    // The panel is mounted only after the server explicitly refuses an unsafe retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, sessionId, turnId]);
+
+  const applied = operations.filter((operation) => {
+    if (operation.status === 'applied') return true;
+    if (operation.status !== 'reconciled' || !operation.result || typeof operation.result !== 'object') return false;
+    return (operation.result as Record<string, unknown>).reconciled_as === 'applied';
+  });
+
+  return (
+    <section
+      data-testid="applied-operation-review"
+      className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-ink"
+    >
+      <p role="status">这个旧回合缺少安全的继续记录。下面列出已经落地的操作结果；请核对后新建请求继续。</p>
+      {phase === 'loading' ? <p className="text-ink-2">正在读取已落地内容…</p> : null}
+      {phase === 'failed' ? (
+        <p role="alert" className="text-red">
+          读取已落地内容失败：{error}{' '}
+          <Button size="xs" variant="quiet" onClick={() => void load()}>重新读取</Button>
+        </p>
+      ) : null}
+      {phase === 'ready' ? (
+        applied.length === 0 ? (
+          <p className="text-ink-2">账本中没有已确认落地的操作。</p>
+        ) : (
+          <ol className="flex flex-col gap-2" aria-label="已落地的操作结果">
+            {applied.map((operation) => {
+              const result = typeof operation.result === 'string'
+                ? operation.result
+                : JSON.stringify(operation.result ?? null, null, 2);
+              return (
+                <li key={operation.operation_id} className="flex flex-col gap-1 border-t border-ink/10 pt-1">
+                  <span className="font-mono">{operation.tool_name} · 已落地</span>
+                  {operation.preview?.target ? <span className="break-all">目标：{operation.preview.target}</span> : null}
+                  {operation.preview?.summary ? <span className="text-ink-2">{operation.preview.summary}</span> : null}
+                  {result ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">{result.slice(0, 8_000)}{result.length > 8_000 ? '…（已截断）' : ''}</pre> : null}
+                </li>
+              );
+            })}
+          </ol>
+        )
+      ) : null}
+    </section>
   );
 }
 
@@ -317,6 +430,191 @@ function executionCalls(events: AgentEventPayload[]): ExecutionCall[] {
   return [...calls.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
+function executionTone(status: string): string {
+  if (status === '执行中') return 'bg-accent-tint text-accent-ink';
+  if (status === '等待确认') return 'bg-orange-tint text-orange';
+  if (status === '失败') return 'bg-red-tint text-red';
+  if (status === '已完成') return 'bg-green-tint text-green';
+  return 'bg-hover-2 text-ink-2';
+}
+
+const ACTIVITY_ORBIT_ORDER = [0, 1, 2, 5, 8, 7, 6, 3];
+const ACTIVITY_ORBIT_DELAYS = Array.from({ length: 9 }, (_, index) => {
+  const step = ACTIVITY_ORBIT_ORDER.indexOf(index);
+  return step < 0 ? null : step * 110;
+});
+
+function AgentActivityLoader() {
+  return (
+    <span aria-hidden data-testid="agent-thinking-loader" className="grid shrink-0 grid-cols-[repeat(3,4px)] gap-[1.5px]">
+      {ACTIVITY_ORBIT_DELAYS.map((delay, index) => (
+        <span
+          key={index}
+          className="size-1 rounded-none bg-ink"
+          style={{
+            opacity: delay === null ? 0.07 : 0.15,
+            animation: delay === null ? 'none' : `agent-pixel-on 950ms ease-in-out ${delay}ms infinite`,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function latestRunStart(events: AgentEventPayload[]): number | null {
+  let latest: { sequence: number; timestamp: number } | null = null;
+  for (const event of events) {
+    if (event.type !== 'run_started' && event.type !== 'run_retry') continue;
+    const timestamp = Date.parse(event.created_at ?? '');
+    if (!Number.isFinite(timestamp)) continue;
+    if (!latest || event.sequence > latest.sequence) latest = { sequence: event.sequence, timestamp };
+  }
+  return latest?.timestamp ?? null;
+}
+
+const TERMINAL_RUN_EVENTS = new Set([
+  'run_finished', 'run_succeeded', 'run_failed', 'run_canceled', 'run_expired', 'run_unknown',
+]);
+
+function completedRunDurationMs(events: AgentEventPayload[]): number | null {
+  let terminal: AgentEventPayload | null = null;
+  for (const event of events) {
+    if (TERMINAL_RUN_EVENTS.has(event.type) && (!terminal || event.sequence > terminal.sequence)) terminal = event;
+  }
+  if (!terminal) return null;
+
+  const usage = terminal.payload?.usage;
+  if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
+    const durationMs = (usage as Record<string, unknown>).duration_ms;
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) return durationMs;
+  }
+
+  const completedAt = Date.parse(terminal.created_at ?? '');
+  if (!Number.isFinite(completedAt)) return null;
+
+  let latestStart: { sequence: number; timestamp: number } | null = null;
+  for (const event of events) {
+    if ((event.type !== 'run_started' && event.type !== 'run_retry') || event.sequence >= terminal.sequence) continue;
+    if (terminal.run_id && event.run_id && terminal.run_id !== event.run_id) continue;
+    const timestamp = Date.parse(event.created_at ?? '');
+    if (!Number.isFinite(timestamp)) continue;
+    if (!latestStart || event.sequence > latestStart.sequence) latestStart = { sequence: event.sequence, timestamp };
+  }
+  if (!latestStart) return null;
+  const durationMs = completedAt - latestStart.timestamp;
+  return durationMs >= 0 ? durationMs : null;
+}
+
+function processedDurationLabel(durationMs: number): string {
+  const milliseconds = Math.max(0, Math.round(durationMs));
+  if (milliseconds < 1_000) return `已处理时间 ${milliseconds} 毫秒`;
+
+  const tenthsOfSeconds = Math.round(milliseconds / 100);
+  if (tenthsOfSeconds < 600) return `已处理时间 ${(tenthsOfSeconds / 10).toFixed(1)} 秒`;
+
+  const totalSeconds = Math.round(milliseconds / 1_000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return seconds === 0
+    ? `已处理时间 ${minutes} 分钟`
+    : `已处理时间 ${minutes} 分 ${seconds} 秒`;
+
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return remainingMinutes === 0
+    ? `已处理时间 ${hours} 小时`
+    : `已处理时间 ${hours} 小时 ${remainingMinutes} 分`;
+}
+
+function elapsedLabel(startedAt: number, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+  if (seconds < 60) return `已运行 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds === 0
+    ? `已运行 ${minutes} 分钟`
+    : `已运行 ${minutes} 分 ${remainingSeconds} 秒`;
+}
+
+function AgentElapsedTime({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <span role="timer" aria-label="运行时长" className="shrink-0 font-mono text-meta text-ink-3 tabular-nums">
+      {elapsedLabel(startedAt, now)}
+    </span>
+  );
+}
+
+function AgentActivity({
+  turn,
+  events,
+  onCancel,
+}: {
+  turn: TurnView;
+  events: AgentEventPayload[];
+  onCancel: () => void;
+}) {
+  const calls = executionCalls(events);
+  const activeCalls = calls.filter((call) => call.status === '执行中');
+  const activeToolName = activeCalls[activeCalls.length - 1]?.toolName;
+  const visibleCalls = calls.slice(-3);
+  const startedAt = latestRunStart(events);
+
+  return (
+    <section
+      data-testid="agent-activity"
+      className="flex max-w-[var(--answer-max)] items-start gap-3 rounded-card bg-inset px-3 py-2.5"
+    >
+      <span className="mt-1 flex size-5 shrink-0 items-center justify-center">
+        <AgentActivityLoader />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2">
+          <p role="status" aria-live="polite" className="text-ui font-medium text-ink-2">
+            <span data-testid="agent-activity-label" className="agent-activity-shimmer">
+              {activeToolName ? (
+                <>
+                  正在执行{' '}<span className="font-mono">{activeToolName}</span>
+                </>
+              ) : turn.assistantText ? '正在生成回复' : '正在执行'}
+            </span>
+          </p>
+          {startedAt !== null ? <AgentElapsedTime startedAt={startedAt} /> : null}
+        </div>
+        {visibleCalls.length > 0 ? (
+          <ul className="mt-2 flex flex-wrap gap-2" aria-label="最近的工具步骤">
+            {visibleCalls.map((call) => (
+              <li
+                key={call.key}
+                className={cn(
+                  'inline-flex min-h-6 items-center gap-2 rounded-full px-2 text-meta',
+                  executionTone(call.status),
+                )}
+              >
+                <span className="font-mono">{call.toolName}</span>
+                <span>{call.status}</span>
+              </li>
+            ))}
+            {calls.length > visibleCalls.length ? (
+              <li className="inline-flex min-h-6 items-center rounded-full bg-hover-2 px-2 text-meta text-ink-3">
+                还有 {calls.length - visibleCalls.length} 步
+              </li>
+            ) : null}
+          </ul>
+        ) : null}
+      </div>
+      <Button size="xs" variant="quiet" className="shrink-0" onClick={onCancel}>
+        取消
+      </Button>
+    </section>
+  );
+}
+
 function ExecutionLog({ events }: { events: AgentEventPayload[] }) {
   const calls = executionCalls(events);
   if (calls.length === 0) return null;
@@ -326,11 +624,17 @@ function ExecutionLog({ events }: { events: AgentEventPayload[] }) {
       className="ml-2 rounded-control bg-inset px-2 py-1 text-meta text-ink-2"
     >
       <summary className="cursor-pointer">执行记录 · {calls.length} 次工具操作</summary>
-      <ol className="mt-1 space-y-1">
+      <ol className="mt-2 flex flex-wrap gap-2" aria-label="工具调用步骤">
         {calls.map((call) => (
-          <li key={call.key} className="flex items-center gap-2">
+          <li
+            key={call.key}
+            className={cn(
+              'inline-flex min-h-6 items-center gap-2 rounded-full px-2 text-meta',
+              executionTone(call.status),
+            )}
+          >
             <span className="font-mono">{call.toolName}</span>
-            <span className="text-ink-3">{call.status}</span>
+            <span>{call.status}</span>
           </li>
         ))}
       </ol>
@@ -490,10 +794,23 @@ function ApprovalItem({
   // 作者批准的就是自己没读到的东西 —— 这一格是真后端量出来的（见进度记录 card 那一档）。
   const stringArgs = otherArgs.filter(([, value]) => isLongString(value));
   const restArgs = otherArgs.filter(([, value]) => !isLongString(value));
+  const operationLabel = toolName || String(item.kind ?? '未知操作');
 
   return (
-    <li className="flex flex-col gap-1" data-testid="approval-item">
-      <span className="font-mono">{String(item.tool_name ?? item.kind ?? '未知操作')}</span>
+    <li
+      aria-label={`${resolvedMessage ? '已处理' : isQuestion ? '待回答' : '待确认'}：${operationLabel}`}
+      className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3 shadow-hairline"
+      data-testid="approval-item"
+    >
+      <header className="flex min-w-0 items-start justify-between gap-3 border-b border-line pb-2">
+        <div className="min-w-0">
+          <p className="text-meta font-medium text-ink-3">{isQuestion ? 'Agent 提问' : '需要作者决定'}</p>
+          <p className="mt-1 break-all font-mono text-ui font-medium text-ink">{operationLabel}</p>
+        </div>
+        <StatusPill tone={resolvedMessage ? 'green' : isQuestion ? 'accent' : 'orange'} testId="approval-status">
+          {resolvedMessage ? '已处理' : isQuestion ? '等你回答' : '待你确认'}
+        </StatusPill>
+      </header>
       {isQuestion ? (
         <>
           <p className="whitespace-pre-wrap text-ink-2">{question || 'Agent 需要你补充信息。'}</p>
@@ -521,7 +838,7 @@ function ApprovalItem({
                 onChange={(event) => setAnswer(event.currentTarget.value)}
                 placeholder="写下你的回答"
                 rows={2}
-                className="w-full resize-y rounded-control bg-field px-2 py-1.5 text-ui text-ink"
+                className="w-full resize-y rounded-control border border-line bg-field px-3 py-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
               <Button
                 size="xs"
@@ -537,21 +854,23 @@ function ApprovalItem({
       ) : null}
       {/* 批准之前作者要看得见"这一笔改哪里、绑的是哪一版"：这两个值服务端本来就发下来了
           （`public_pending` 的 args/version/preview），之前前端只把字符串参数拼成一行。 */}
-      {!isQuestion && path ? (
-        <span className="text-ink-2">
-          目标 <span className="font-mono">{path}</span>
-        </span>
-      ) : null}
-      {!isQuestion && boundVersion ? (
-        <span className="text-ink-2">
-          版本 <span className="font-mono">{boundVersion}</span>
-        </span>
+      {!isQuestion && (path || boundVersion) ? (
+        <dl className="grid min-w-0 gap-1 rounded-control bg-inset px-3 py-2 text-ui sm:grid-cols-[4rem_minmax(0,1fr)]">
+          {path ? <>
+            <dt className="text-ink-3">目标</dt>
+            <dd className="min-w-0 break-all font-mono text-ink-2">{path}</dd>
+          </> : null}
+          {boundVersion ? <>
+            <dt className="text-ink-3">版本</dt>
+            <dd className="min-w-0 break-all font-mono text-ink-2">{boundVersion}</dd>
+          </> : null}
+        </dl>
       ) : null}
       {!isQuestion ? stringArgs.map(([key, value]) => (
         <ArgLine key={key} label={key} value={String(value)} />
       )) : null}
       {!isQuestion && restArgs.length > 0 ? (
-        <span className="truncate text-ink-2">
+        <span className="break-words rounded-control bg-inset px-3 py-2 text-ui text-ink-2">
           {restArgs.map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
         </span>
       ) : null}
@@ -561,21 +880,21 @@ function ApprovalItem({
             type="button"
             onClick={() => setPreviewOpen((open) => !open)}
             aria-expanded={previewOpen}
-            className="self-start text-meta text-ink-2 underline"
+            className="self-start text-meta font-medium text-accent-ink underline underline-offset-2"
           >
             {previewOpen ? '收起完整预览' : `展开完整预览（${preview.length} 字）`}
           </button>
           {/* 收起时不渲染那一段，而不是渲染了再用 CSS 藏起来：
               作者批准前要看的是"这一笔改哪里"，整篇预览铺开只会把批准按钮顶出视野。 */}
           {previewOpen ? (
-            <span data-testid="approval-preview" className="whitespace-pre-wrap text-ink-2">
+            <span data-testid="approval-preview" className="max-h-56 overflow-auto whitespace-pre-wrap rounded-control bg-inset p-3 text-ui leading-5 text-ink-2">
               {preview}
             </span>
           ) : null}
         </>
       ) : null}
       {!isQuestion && !resolvedMessage ? (
-        <span className="flex items-center gap-1">
+        <span className="flex items-center justify-end gap-2 border-t border-line pt-2">
           <Button
             size="xs"
             variant="quiet"
@@ -820,14 +1139,12 @@ function AnswerBody({ projectId, text }: { projectId: string; text: string }) {
   if (html === null) {
     return (
       <p data-testid="answer-body" className={cn(ANSWER_CLASS, 'whitespace-pre-wrap')}>
-        <span className="mr-2 text-meta uppercase text-ink-3">Agent</span>
         {text}
       </p>
     );
   }
   return (
     <div data-testid="answer-body" className={ANSWER_CLASS}>
-      <span className="mr-2 align-middle text-meta uppercase text-ink-3">Agent</span>
       <span dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
@@ -927,11 +1244,9 @@ export function streamLabel(status: string, sessionState: string): string {
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
-  // 保留常规态的「已连接」：它是**事件流就绪的同步点** —— `browser-tests/` 里
+  // 常规态的「已连接」只作屏幕阅读器与自动化测试的就绪信号，页眉里视觉隐藏；`browser-tests/` 里
   // 7 支 spec、16 处断言拿它当"可以开始操作"的等待条件（`agent-workspace`、`retry`、
-  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。
-  // 设计稿 01/02 没有这一行，但为一个外观偏好去改 16 处别人 spec、换成"等一个空元素"
-  // 是更差的工程；具名例外记在设计规范 §5.4。异常态（失败 / 重试 / 需要登录）照旧。
+  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。异常态（失败 / 重试 / 需要登录）照旧显示。
   return sessionState === 'running' ? '正在接收事件' : status === 'live' ? '已连接' : '';
 }
 

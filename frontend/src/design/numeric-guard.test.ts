@@ -42,11 +42,6 @@ const READOUTS: Readout[] = [
     anchor: 'savePhaseText(active.dirty, saveState)',
   },
   {
-    what: '故事资料 · N 类资料 · M 条',
-    file: 'features/story/StoryPanel.tsx',
-    anchor: 'data-testid="story-entity-tally"',
-  },
-  {
     what: '故事资料 · 分组计数',
     file: 'features/story/material-library/MaterialLibrary.tsx',
     anchor: '{group.rows.length}',

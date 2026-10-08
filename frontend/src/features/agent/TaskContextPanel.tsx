@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { ProgressRing } from '../../components/ui/ProgressRing';
 import { flattenTree, type DocumentEntry } from '../../domain/tree';
 import type { AgentUsageSummary } from '../../domain/agentStream';
 import { useAgentStore } from '../../state/agent';
@@ -26,6 +27,7 @@ import {
   type AgentTaskSummaryRow,
 } from '../../services/agent';
 import { readDocument } from '../../services/documents';
+import { TaskBatchItems } from './TaskBatchItems';
 
 function requestId(): string {
   const random = globalThis.crypto;
@@ -676,6 +678,16 @@ export function TaskContextPanel({
                     return (
                       <li key={batch.batch_id} className="rounded-control border border-line bg-surface p-2">
                         <div className="flex flex-wrap items-center gap-2">
+                          {batch.progress.total > 0 ? (
+                            <ProgressRing
+                              value={batch.progress.completed}
+                              max={batch.progress.total}
+                              label="执行批次进度"
+                              valueText={`${batch.progress.completed}/${batch.progress.total} 项已完成`}
+                            >
+                              {batch.progress.completed}
+                            </ProgressRing>
+                          ) : null}
                           <p className="text-meta font-medium">{batchStatus(batch.status)} · {batch.progress.completed}/{batch.progress.total}</p>
                           {canPause ? <Button variant="quiet" size="xs" disabled={busy} onClick={() => void controlBatch(batch, 'pause')}>暂停批次</Button> : null}
                           {batch.status === 'paused' ? <Button variant="secondary" size="xs" disabled={busy} onClick={() => void controlBatch(batch, 'resume')}>继续批次</Button> : null}
@@ -688,38 +700,30 @@ export function TaskContextPanel({
                           累计用量：{usageText(batch.usage)}
                         </p>
                         {batch.status === 'pause_requested' ? <p role="status" className="mt-1 text-meta text-ink-2">等待当前操作到达安全边界。</p> : null}
-                        <ol className="mt-1 space-y-1">
-                          {batch.items.map((batchItem) => {
+                        <TaskBatchItems
+                          rows={batch.items.map((batchItem) => {
                             const taskItem = selectedTask.items.find((item) => item.item_id === batchItem.item_id);
                             const isNext = firstPending?.batch_item_id === batchItem.batch_item_id;
-                            const earlierSucceeded = batch.items.filter((item) => item.ordinal < batchItem.ordinal).every((item) => item.status === 'succeeded');
-                            const canBind = isNext && earlierSucceeded && eligibleStatuses.has(batch.status) && currentSessionLinked && Boolean(sessionId);
-                            return (
-                              <li key={batchItem.batch_item_id} className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
-                                <span>{batchItem.ordinal + 1}. {taskItem?.label || batchItem.item_id} · {batchItemStatus(batchItem.status)}</span>
-                                {batchItem.attempts && batchItem.attempts.length > 1 ? (
-                                  <span className="text-ink-3">
-                                    {batchItem.attempts.map((attempt) => `第 ${attempt.attempt_no} 次 ${batchItemStatus(attempt.status)}`).join('；')}
-                                  </span>
-                                ) : null}
-                                {canBind ? (
-                                  <Button
-                                    variant="quiet"
-                                    size="xs"
-                                    onClick={() => setTaskBinding({
-                                      taskId: selectedTask.task_id,
-                                      batchId: batch.batch_id,
-                                      itemId: batchItem.item_id,
-                                      label: taskItem?.label || batchItem.item_id,
-                                    })}
-                                  >
-                                    选择此项到输入区
-                                  </Button>
-                                ) : null}
-                              </li>
-                            );
+                            const earlierSucceeded = batch.items
+                              .filter((item) => item.ordinal < batchItem.ordinal)
+                              .every((item) => item.status === 'succeeded');
+                            return {
+                              batchItem,
+                              label: taskItem?.label || batchItem.item_id,
+                              canSelect: isNext && earlierSucceeded && eligibleStatuses.has(batch.status)
+                                && currentSessionLinked && Boolean(sessionId),
+                            };
                           })}
-                        </ol>
+                          onSelect={(itemId) => {
+                            const taskItem = selectedTask.items.find((item) => item.item_id === itemId);
+                            setTaskBinding({
+                              taskId: selectedTask.task_id,
+                              batchId: batch.batch_id,
+                              itemId,
+                              label: taskItem?.label || itemId,
+                            });
+                          }}
+                        />
                         {!currentSessionLinked ? <p className="mt-1 text-meta text-ink-2">关联当前会话后才能从这里选择执行目标。</p> : null}
                       </li>
                     );

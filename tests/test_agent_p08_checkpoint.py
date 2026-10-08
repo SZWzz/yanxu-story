@@ -23,7 +23,15 @@ import pytest
 from pydantic import BaseModel
 
 from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop_continue
-from backend.agent_core.types import AgentContext, AssistantMessage, StopReason, ToolCall, UserMessage
+from backend.agent_core.types import (
+    AgentContext,
+    AssistantMessage,
+    StopReason,
+    TextContent,
+    ToolCall,
+    ToolResultMessage,
+    UserMessage,
+)
 from backend.agent_runtime.checkpoint import (
     as_record,
     checkpoint_from_pause,
@@ -104,7 +112,16 @@ def _paused_turn(tmp_path, *, calls: list[tuple[str, str]]):
         tool_calls=tool_calls,
         executed_tool_call_ids=applied_ids,
         pending_tool_call_ids=[call.id for call in tool_calls[1:]],
-        transcript=[UserMessage(content="写两笔")],
+        transcript=[
+            UserMessage(content="写两笔"),
+            AssistantMessage(content=list(tool_calls), stop_reason=StopReason.TOOL_USE),
+            ToolResultMessage(
+                tool_call_id=tool_calls[0].id,
+                tool_name=tool_calls[0].name,
+                content=[TextContent(text=json.dumps({"written": dict(tool_calls[0].arguments)["path"], "content": "x"}))],
+                details={"kind": "ok"},
+            ),
+        ],
         registry=registry,
         context=context,
     )
@@ -189,20 +206,30 @@ def _string_list(module_path: str) -> list[str]:
 
 
 def test_every_mutating_tool_is_journaled(tmp_path):
-    """幂等/unknown/重放都只写在 `requires_approval` 那条分支里 —— 漏一个写工具就是没有账本。
+    """写工具必须进入审批 operation journal，或有等价的持久、幂等候选账本。
 
-    今天 76 个注册工具都满足这条（写与提案一律要审批），所以它是**约定**而不是事实。
-    本条把约定变成守卫：新加一个 `access="mutate"` 且不审批的工具，这里先红，
-    而不是等到恢复时才发现这笔写从来没进过 journal。
+    普通 canon mutation 和 typed proposal 走 `requires_approval` journal。`stage_material_change`
+    是 AW10 明确要求的例外：它只创建 pending 候选，不写正典、不需要第二次审批；proposal 自身以
+    operation/idempotency key 持久化，`test_retried_tool_call_returns_the_same_candidate` 验证重放只返回同一候选。
+    其他未审批写工具仍会在这里失败。
     """
     registry = build_story_tool_registry()
+    durable_proposal_stagers = {"stage_material_change"}
     unjournaled = [
         definition.name
         for definition in registry.definitions()
-        if definition.access in {"mutate", "propose"} and not definition.requires_approval
+        if definition.access in {"mutate", "propose"}
+        and not definition.requires_approval
+        and definition.name not in durable_proposal_stagers
     ]
 
     assert unjournaled == [], f"这些写工具不落 operation 账，恢复时无从重放：{unjournaled}"
+    assert {
+        definition.name
+        for definition in registry.definitions()
+        if definition.access in {"mutate", "propose"}
+        and not definition.requires_approval
+    } == durable_proposal_stagers
 
 
 def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
@@ -345,6 +372,7 @@ def test_resume_replays_the_confirmed_result_instead_of_executing_again(tmp_path
     world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
     _pause_with(world)
     journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    _resumed_context(world, journal)
 
     plan = plan_resume(
         journal,
@@ -420,6 +448,34 @@ def test_resuming_the_same_pause_twice_writes_once(tmp_path):
     assert (tmp_path / "b.md").read_text(encoding="utf-8") == "x"
 
 
+def test_a_tool_that_is_deferred_again_does_not_settle_the_resume_batch(tmp_path, monkeypatch):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    context = _resumed_context(world, journal)
+
+    async def defer_again(*_args, **_kwargs):
+        return {
+            "content": [TextContent(text="需要刷新审批")],
+            "details": {"storyide_suspend": {"kind": "approval", "args": {"path": "b.md"}}},
+            "is_error": False,
+        }
+
+    monkeypatch.setattr("backend.agent_runtime.checkpoint.run_gateway_tool", defer_again)
+    result = _run(
+        resume_suspended_turn(
+            journal=journal,
+            registry=world["registry"],
+            context=context,
+            turn_id=world["turn"]["id"],
+        )
+    )
+
+    assert result.complete is False, "再次挂起的工具结果不是终结结果，不能据此请求模型"
+    assert result.executed == ()
+    assert result.blocked_reasons
+
+
 def test_resume_refuses_a_checkpoint_it_cannot_match(tmp_path):
     world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
     _pause_with(world)
@@ -440,11 +496,76 @@ def test_resume_refuses_a_checkpoint_it_cannot_match(tmp_path):
         )
 
 
+def test_resume_refuses_changed_config_instructions_or_knowledge_policy(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    captured = replace(
+        world["checkpoint"],
+        config_fingerprint="config-v1",
+        instructions_fingerprint="instructions-v1",
+        policy_fingerprint="policy-v1",
+    )
+    expected = {
+        "turn_id": world["turn"]["id"],
+        "tools_fingerprint": captured.tools_fingerprint,
+    }
+
+    for key, value, label in (
+        ("config_fingerprint", "config-v2", "配置"),
+        ("instructions_fingerprint", "instructions-v2", "指令"),
+        ("policy_fingerprint", "policy-v2", "知识政策"),
+    ):
+        with pytest.raises(AgentConflict, match=label):
+            plan_resume(
+                journal,
+                as_record(captured),
+                **expected,
+                **{key: value},
+            )
+
+
+def test_legacy_resume_may_omit_new_fingerprints_but_must_match_saved_config(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    _resumed_context(world, journal)
+    legacy = replace(
+        world["checkpoint"],
+        tools_fingerprint="",
+        instructions_fingerprint="",
+        policy_fingerprint="",
+    )
+
+    with pytest.raises(AgentConflict, match="配置"):
+        plan_resume(
+            journal,
+            as_record(replace(legacy, config_fingerprint="config-v1")),
+            turn_id=world["turn"]["id"],
+            tools_fingerprint="current-tools",
+            config_fingerprint="config-v2",
+            instructions_fingerprint="current-instructions",
+            policy_fingerprint="current-policy",
+        )
+
+    compatible = plan_resume(
+        journal,
+        as_record(replace(legacy, config_fingerprint="")),
+        turn_id=world["turn"]["id"],
+        tools_fingerprint="current-tools",
+        config_fingerprint="current-config",
+        instructions_fingerprint="current-instructions",
+        policy_fingerprint="current-policy",
+    )
+    assert [call.id for call in compatible.unexecuted] == ["call-2"]
+
+
 def test_resume_does_not_continue_from_an_assistant_tail(tmp_path):
     """§5.1#4 的字面要求：配对完成之前低层 continue 必须被拒，配平之后才从工具结果续跑。"""
     world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
     _pause_with(world)
     journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    _resumed_context(world, journal)
     plan = plan_resume(
         journal,
         load_checkpoint(journal, world["turn"]["id"]),

@@ -16,7 +16,7 @@ import backend.agent_memory as agent_memory_module  # noqa: E402
 from backend.agent_memory import AgentMemoryError, AgentMemoryStore  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness  # noqa: E402
-from backend.agent_service import AgentService, _author_preference_memory_prompt  # noqa: E402
+from backend.agent_service import AgentContextPreviewConflict, AgentService, _author_preference_memory_prompt  # noqa: E402
 from backend.agent_tools import AgentToolContext, build_story_tool_registry  # noqa: E402
 from backend.context_builder import build_context  # noqa: E402
 from backend.context_builder import estimate_context_tokens  # noqa: E402
@@ -361,7 +361,7 @@ def test_successful_agent_turn_reuses_the_validated_agent_memory_sources(tmp_pat
     assert "已完成本章检查" in content
 
 
-def test_pov_missing_agent_memory_skips_body_load_and_keeps_scope_count(tmp_path, monkeypatch):
+def test_pov_without_viewer_is_rejected_before_loading_agent_memory(tmp_path, monkeypatch):
     store = StoryStateStore(tmp_path, project_id="alpha")
     AgentMemoryStore(store).replace_short_term("# Agent 工作记忆\n\n- 作者偏好保留简短句子。")
 
@@ -378,30 +378,19 @@ def test_pov_missing_agent_memory_skips_body_load_and_keeps_scope_count(tmp_path
 
     async def exercise():
         session = service.create_session("alpha")
-        await service.submit_message(
-            "alpha",
-            session["id"],
-            request_id="missing-pov-memory-count",
-            content="请检查当前故事。",
-        )
-        for _ in range(200):
-            turn = service.timeline("alpha", session["id"])["turns"][0]
-            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
-                return session, turn
-            await asyncio.sleep(0.01)
-        raise AssertionError("回合没有在预期时间内进入终态")
+        with pytest.raises(AgentContextPreviewConflict) as error:
+            await service.submit_message(
+                "alpha",
+                session["id"],
+                request_id="missing-pov-memory-count",
+                content="请检查当前故事。",
+                context={"scope": "pov"},
+            )
+        return error.value
 
-    session, turn = asyncio.run(exercise())
+    error = asyncio.run(exercise())
 
-    assert turn["status"] == "succeeded", turn
-    events = [
-        event
-        for event in service.timeline("alpha", session["id"])["events"]
-        if event.get("type") == "memory_scope"
-    ]
-    assert len(events) == 1, events
-    assert events[0]["payload"]["withheld"] == []
-    assert events[0]["payload"]["unjudged_prose"] == 1
+    assert error.code == "viewer_required"
 
 
 def test_agent_memory_is_included_in_project_backup_and_restored(tmp_path):

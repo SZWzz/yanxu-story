@@ -1261,17 +1261,13 @@ describe('story panel', () => {
   });
 
   it('sends a row filter to the server instead of filtering what it already has', async () => {
-    // 这条用例目前**红**：类型筛选下拉的选项来自服务端目录（目录为空时那一格根本不渲染），
-    // 而且带上资料类型筛选之后列表的数据源已经换了（不再是 `fetchEntities({ kind })` 那条路）。
-    // 补夹具能让下拉出现，但下一步的"整批换成乙"仍然对不上 —— 那属于资料库那批在飞工作的语义，
-    // 需要作者确认"类型筛选该由哪个取数负责"再改，不在这里猜。
     // 上一批是「甲」，换筛选后服务端答的是「乙」：界面必须整批换掉。
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'a', name: '甲' })], options: [] });
     await mount();
     await waitFor(() => expect(screen.getByTestId('story-entity-row').textContent).toContain('甲'));
 
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    const select = screen.getByLabelText('按资料类型筛选');
+    const select = screen.getByLabelText('条目类别');
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'b', name: '乙' })], options: [] });
     fireEvent.change(select as HTMLSelectElement, { target: { value: 'character' } });
 

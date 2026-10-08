@@ -232,7 +232,7 @@ export function SettingsPanel({
       ) : null}
 
       <div className="mt-5 grid gap-x-4 gap-y-4 sm:grid-cols-2">
-        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+        <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3">
           <span>Provider</span>
           <select
             aria-label="provider"
@@ -266,7 +266,7 @@ export function SettingsPanel({
             </span>
           ) : null}
         </label>
-        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+        <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3">
           <span>Model</span>
           {catalog.kind === 'ready' && catalog.models.length > 0 ? (
             <select
@@ -324,7 +324,7 @@ export function SettingsPanel({
             </span>
           ) : null}
         </label>
-        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3 sm:col-span-2">
+        <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3 sm:col-span-2">
           <span>Base URL</span>
           <input
             aria-label="base url"
@@ -334,7 +334,7 @@ export function SettingsPanel({
             onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
           />
         </label>
-        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3 sm:col-span-2">
+        <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3 sm:col-span-2">
           <span>API Key（{settings?.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）</span>
           {/* 名字只有一个来源：可见的那句「API Key（…）」；再给一个 aria-label 会让两边说法不一致。 */}
           <input
@@ -346,7 +346,7 @@ export function SettingsPanel({
             onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value }))}
           />
         </label>
-        <label className="flex min-w-0 flex-col gap-1.5 text-meta text-ink-3">
+        <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3">
           <span>推理强度</span>
           <select
             aria-label="reasoning effort"
@@ -365,7 +365,7 @@ export function SettingsPanel({
         </label>
       </div>
 
-      <div className="mt-5 flex flex-col items-start gap-1.5 border-t border-line-soft pt-5" data-testid="theme-row">
+      <div className="mt-5 flex flex-col items-start gap-2 border-t border-line-soft pt-5" data-testid="theme-row">
         <span className="text-meta text-ink-3">主题</span>
         <SegmentedControl
           ariaLabel="主题"

@@ -106,6 +106,17 @@ describe('DraftCandidateReview', () => {
     expect(await screen.findByText('修订已写入章节。')).toBeTruthy();
   });
 
+  it('labels the old and proposed passage sides inside each expandable paragraph diff', async () => {
+    renderReview();
+
+    const diffDetails = await screen.findByText('查看原稿与修稿');
+    fireEvent.click(diffDetails);
+    expect(screen.getByText('原稿段落')).toBeTruthy();
+    expect(screen.getByText('修稿段落')).toBeTruthy();
+    expect(screen.getByText('原来的段落。')).toBeTruthy();
+    expect(screen.getByText('模型建议的段落。')).toBeTruthy();
+  });
+
   it('restores a saved mixed candidate on remount and lets the author undo a new choice', async () => {
     const view = renderReview();
 

@@ -25,6 +25,7 @@ from .agent_tool_schemas import (
     ListRelationshipsArgs,
     ListSettingCandidatesArgs,
     ListThreadsArgs,
+    MaterialEntityArgs,
     NarrativeRunDetailArgs,
     ReadChapterArgs,
     StoryIdArgs,
@@ -56,6 +57,8 @@ from .agent_tool_scope import (
     _withheld_record,
     tool_scope as _tool_scope,
 )
+from .story_material_candidates import load_target as _load_model_material
+from .story_material_profile_schema import material_profile_schema, material_profile_values
 from .story_knowledge import read_story_rule_documents
 from .story_narrative import NarrativeStore
 from .story_review import ReviewService
@@ -78,6 +81,55 @@ async def _get_story_entity(ctx: AgentToolContext, args: StoryIdArgs) -> dict[st
             "withheld": [blocked],
         }
     return {"project_id": ctx.project_id, "entity": entity, "scope": active, "withheld": []}
+
+
+async def _get_material_schema(ctx: AgentToolContext, args: MaterialEntityArgs) -> dict[str, Any]:
+    """Read the bounded preset profile schema, never author-defined field schemas."""
+
+    entity = _load_model_material(ctx.store, args.entity_id)
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+    if blocked is not None:
+        return {"project_id": ctx.project_id, "entity_id": str(entity["id"]), "scope": active, "withheld": [blocked]}
+    schema = material_profile_schema(str(entity.get("kind") or ""))
+    return {
+        "project_id": ctx.project_id,
+        "entity_id": str(entity["id"]),
+        "kind": str(entity.get("kind") or ""),
+        "schema_revision": schema["revision_id"],
+        "fields": schema["fields"],
+        "scope": active,
+        "withheld": [],
+    }
+
+
+async def _get_material_detail(ctx: AgentToolContext, args: MaterialEntityArgs) -> dict[str, Any]:
+    """Read a model-eligible built-in entity and its preset profile only."""
+
+    entity = _load_model_material(ctx.store, args.entity_id)
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "entity_id": str(entity["id"]),
+            "entity": _scrub(entity, keep=("id", "kind", "status")),
+            "profile": {},
+            "scope": active,
+            "withheld": [blocked],
+        }
+    return {
+        "project_id": ctx.project_id,
+        "entity_id": str(entity["id"]),
+        "entity": {
+            key: entity.get(key)
+            for key in ("id", "kind", "name", "summary", "aliases", "status", "revision_id")
+            if key in entity
+        },
+        "profile": material_profile_values(ctx.store, str(entity["id"]), str(entity.get("kind") or "")),
+        "scope": active,
+        "withheld": [],
+    }
 
 
 async def _get_story_relationship(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:

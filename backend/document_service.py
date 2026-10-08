@@ -184,6 +184,7 @@ class DocumentService:
         expected_revision_id: str | None = None,
         author: str = "author",
         operation_result_extra: Mapping[str, Any] | None = None,
+        before_finalize: Callable[[dict[str, Any]], Any] | None = None,
     ) -> dict[str, Any]:
         document = self.documents.get(document_id)
         if document is None:
@@ -198,6 +199,7 @@ class DocumentService:
             expected_revision_id=expected_revision_id,
             author=author,
             operation_result_extra=operation_result_extra,
+            before_finalize=before_finalize,
         )
 
     def save_path(

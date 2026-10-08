@@ -130,6 +130,9 @@ describe('chapter review report', () => {
     expect(screen.getByText('密信内容必须出现')).toBeTruthy();
     expect(screen.getByText('未完成')).toBeTruthy();
     expect(screen.getByText('无法判断')).toBeTruthy();
+    expect(screen.getByTestId('review-insight-summary').textContent).toContain('目标完成 1');
+    expect(screen.getByTestId('review-insight-summary').textContent).toContain('待达成 1');
+    expect(screen.getByTestId('review-insight-summary').textContent).toContain('未判断 1');
     expect(screen.getByText(/待作者核对/)).toBeTruthy();
 
     const choices = screen.getAllByRole('checkbox');

@@ -45,13 +45,17 @@ vi.mock('../../services/agent', async () => {
     previewAgentContext: vi.fn(async () => ({
       kind: 'ok',
       preview: {
-        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
-        fingerprint: 'ctx-fp', preparation_id: 'agentprep-ctx', viewer_filter_applied: true,
-        purpose_applied: 'pov_generation',
+        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'author',
+        context_version: 2, work_scope: 'project', knowledge_mode: 'author',
+        fingerprint: 'ctx-fp', preparation_id: 'agentprep-ctx', viewer_filter_applied: false,
+        purpose_applied: 'author_view',
         manifest: [{
           source_id: 'event:evt_1', type: 'event', label: '门外人现身', path: '',
           excerpt: '发生状态：计划中，尚未发生', selected: true, omitted_reason: '', omitted_code: '',
           included_chars: 16,
+        }, {
+          source_id: 'entity:hidden', type: 'entity', label: '未披露身份', path: '人物/未披露身份.md',
+          excerpt: '绝不能展示的来源正文', selected: false, omitted_reason: '角色视角不可见', omitted_code: 'viewer_filtered',
         }],
         coverage_gaps: [{ kind: 'scope_unannotated', detail: '存在未标认知资料' }],
         budget: { selected_count: 1, used_chars: 16, max_chars: 50000 },
@@ -162,6 +166,18 @@ describe('composer task type', () => {
     expect(useAgentStore.getState().workflow).toBe('');
     // 作者必须被告知选择被谁挪走了，而不是眼看着控件自己跳。
     expect(screen.getByRole('alert').textContent).toContain('需要先选中一段文字');
+  });
+
+  it('offers contextual actions for a selected passage while leaving submission to the author', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByRole('group', { name: '选段操作' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '局部重写' }));
+    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('');
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('sends the chosen task type on the wire', async () => {
@@ -292,7 +308,7 @@ describe('composer slash commands and target selection', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '确认压缩后续上下文' }));
     await waitFor(() => expect(confirmAgentContextCompression).toHaveBeenCalledWith(
       'alpha', 's1', vi.mocked(createAgentContextCompression).mock.calls[0][2], 0,
-      expect.objectContaining({ scope: 'pov' }),
+      expect.objectContaining({ context_version: 2, knowledge_mode: 'author' }),
     ));
     expect(cancelAgentContextCompression).not.toHaveBeenCalled();
     expect(await screen.findByText(/后续回合将使用第 1 版压缩上下文/)).toBeTruthy();
@@ -436,7 +452,9 @@ describe('composer slash commands and target selection', () => {
     expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1]).toMatchObject({
       targetSelection: { kind: 'chapter', id: 'ch_1' },
     });
-    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('target_selection');
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toHaveProperty('target_selection', {
+      kind: 'chapter', id: 'ch_1',
+    });
     fireEvent.click(screen.getByRole('button', { name: '打开本章任务详情' }));
     expect(screen.getByRole('region', { name: '本章任务详情' })).toBeTruthy();
   });
@@ -457,7 +475,7 @@ describe('composer slash commands and target selection', () => {
 
 describe('composer project context mentions', () => {
   it('adds a searchable @ reference as a removable context tag and keeps it after later search failure', async () => {
-    const { fetchAgentContextSuggestions, previewAgentContext } = await import('../../services/agent');
+    const { fetchAgentContextSuggestions, previewAgentContext, sendMessage } = await import('../../services/agent');
     vi.mocked(fetchAgentContextSuggestions).mockReset();
     vi.mocked(fetchAgentContextSuggestions).mockResolvedValueOnce({
       kind: 'ok',
@@ -498,13 +516,18 @@ describe('composer project context mentions', () => {
     await waitFor(() => expect(vi.mocked(previewAgentContext)).toHaveBeenCalled());
     expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
       source_ids: ['entity:ent_character'],
+      knowledge_mode: 'author',
+    });
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
+      knowledge_mode: 'author',
+      source_ids: ['entity:ent_character'],
     });
 
     fireEvent.click(screen.getByRole('button', { name: '移除上下文 角色：示例人物' }));
     expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull();
   });
 
-  it('sets a character POV from the slash palette and carries it through preview, skills, and submission', async () => {
+  it('sets an independent character knowledge mode from slash and carries it through preview, skills, and submission', async () => {
     const { fetchAgentContextSuggestions, fetchAgentSkills, previewAgentContext, sendMessage } =
       await import('../../services/agent');
     vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
@@ -523,7 +546,7 @@ describe('composer project context mentions', () => {
     useAgentStore.getState().setDraft('s1', '继续写 /视角');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    fireEvent.click(await screen.findByRole('option', { name: /视角.*示例人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /人物.*示例人物/ }));
     expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
 
     const skillsInput = composerInput();
@@ -539,16 +562,20 @@ describe('composer project context mentions', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(vi.mocked(previewAgentContext)).toHaveBeenCalled());
     expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
+      context_version: 2,
+      knowledge_mode: 'character',
       viewer_entity_id: 'ent_character',
     });
     await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalled());
     expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
+      context_version: 2,
+      knowledge_mode: 'character',
       viewer_entity_id: 'ent_character',
-      source_ids: ['entity:ent_character'],
+      source_ids: [],
     });
   });
 
-  it('keeps a plain @ character as a reference and offers a separate explicit POV action', async () => {
+  it('keeps @ references independent from POV and preserves them when slash mode changes', async () => {
     const { fetchAgentContextSuggestions } = await import('../../services/agent');
     vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
       kind: 'ok',
@@ -565,14 +592,32 @@ describe('composer project context mentions', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('option', { name: /^示例人物/ }));
-    expect(screen.getByTestId('pov-status').textContent).toContain('沿用章节');
+    expect(screen.getByTestId('pov-status').textContent).toContain('作者');
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
 
     const input = composerInput();
-    fireEvent.change(input, { target: { value: '读取 @沈' } });
+    fireEvent.change(input, { target: { value: '读取 /视角' } });
     input.setSelectionRange(input.value.length, input.value.length);
     fireEvent.select(input);
-    fireEvent.click(await screen.findByRole('option', { name: /设为本次视角.*示例人物/ }));
+    expect(screen.queryByRole('option', { name: /设为本次视角/ })).toBeNull();
+    fireEvent.click(await screen.findByRole('option', { name: /人物.*示例人物/ }));
     expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
+
+    fireEvent.change(composerInput(), { target: { value: '读取 @沈' } });
+    const mentionInput = composerInput();
+    mentionInput.setSelectionRange(mentionInput.value.length, mentionInput.value.length);
+    fireEvent.select(mentionInput);
+    fireEvent.click(await screen.findByRole('option', { name: /^示例人物/ }));
+    expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
+
+    fireEvent.change(composerInput(), { target: { value: '读取 /作者' } });
+    const authorInput = composerInput();
+    authorInput.setSelectionRange(authorInput.value.length, authorInput.value.length);
+    fireEvent.select(authorInput);
+    fireEvent.click(await screen.findByRole('option', { name: /^知识范围 · 作者/ }));
+    expect(screen.getByTestId('pov-status').textContent).toContain('作者');
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
   });
 });
 
@@ -712,10 +757,13 @@ describe('本次参考资料预览', () => {
     );
     // 三段式（Figma 217）：会进入的 / 被排除的 / 预算。缺口数在预算里，明细直接列出来。
     expect(screen.getByTestId('reference-included').textContent).toContain('门外人现身');
+    expect(screen.getByTestId('reference-included').querySelector('[data-testid="context-source-card"]')).toBeTruthy();
     expect(screen.getByTestId('reference-budget').textContent).toContain('存在未标认知资料');
     expect(screen.getByTestId('reference-excluded')).toBeTruthy();
+    expect(screen.getByTestId('reference-excluded').textContent).toContain('角色视角不可见');
+    expect(screen.getByTestId('reference-excluded').textContent).not.toContain('绝不能展示的来源正文');
     expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
-      query: '检查门外的人', scope: 'pov', story_position_id: 'pos_1',
+      query: '检查门外的人', knowledge_mode: 'author', story_position_id: 'pos_1',
     }));
 
     fireEvent.click(screen.getByRole('button', { name: '固定来源 门外人现身' }));
@@ -761,9 +809,10 @@ describe('本次参考资料预览', () => {
     vi.mocked(previewAgentContext).mockResolvedValueOnce({
       kind: 'ok',
       preview: {
-        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
-        fingerprint: 'changed-fingerprint', preparation_id: 'agentprep-changed', viewer_filter_applied: true,
-        purpose_applied: 'pov_generation', manifest: [], coverage_gaps: [],
+        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'author',
+        context_version: 2, work_scope: 'project', knowledge_mode: 'author',
+        fingerprint: 'changed-fingerprint', preparation_id: 'agentprep-changed', viewer_filter_applied: false,
+        purpose_applied: 'author_view', manifest: [], coverage_gaps: [],
         budget: { selected_count: 0, used_chars: 0, max_chars: 50000 }, pins: { resolved: [], refused: [] },
       },
     });

@@ -240,7 +240,8 @@ async def _fail_truncated_batch(calls: Sequence[Any], emit: EventSink) -> Any:
         )
         await emit(ToolExecutionEnd(tool_call_id=call.id, tool_name=call.name, result=result, is_error=True))
         message = ToolResultMessage(tool_call_id=call.id, tool_name=call.name, content=result["content"],
-                                    details=result["details"], is_error=True)
+                                    details=result["details"], is_error=True,
+                                    source_provenance=result.get("storyide_source_provenance"))
         await emit(MessageStart(message=message))
         await emit(MessageEnd(message=message))
         messages.append(message)

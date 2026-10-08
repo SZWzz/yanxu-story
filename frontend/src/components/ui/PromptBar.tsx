@@ -49,6 +49,7 @@ export interface PromptBarProps {
   contexts: readonly ComposerContext[];
   onRemoveContext: (id: string) => void;
   autocompleteItems?: readonly ComposerAutocompleteItem[];
+  mentionAutocompleteItems?: readonly ComposerAutocompleteItem[];
   slashAutocompleteItems?: readonly ComposerAutocompleteItem[];
   autocompleteLoading?: boolean;
   autocompleteError?: string;
@@ -88,6 +89,7 @@ export function PromptBar({
   contexts,
   onRemoveContext,
   autocompleteItems = [],
+  mentionAutocompleteItems,
   slashAutocompleteItems,
   autocompleteLoading = false,
   autocompleteError,
@@ -115,18 +117,24 @@ export function PromptBar({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const cursorRef = useRef(value.length);
+  const inputRevisionRef = useRef(0);
   const [triggerMatch, setTriggerMatch] = useState<ComposerTriggerMatch | null>(() =>
     matchComposerTrigger(value, value.length, false, slashAutocompleteItems),
   );
   const [activeIndex, setActiveIndex] = useState(0);
   const autocompleteId = 'composer-autocomplete';
+  const visibleAutocompleteItems = triggerMatch?.trigger === '/'
+    ? slashAutocompleteItems ?? autocompleteItems
+    : triggerMatch?.trigger === '@'
+      ? mentionAutocompleteItems ?? autocompleteItems
+      : autocompleteItems;
   const filteredItems = triggerMatch
-    ? filterComposerAutocompleteItems(autocompleteItems, triggerMatch.query)
+    ? filterComposerAutocompleteItems(visibleAutocompleteItems, triggerMatch.query, triggerMatch.trigger)
     : [];
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [triggerMatch?.trigger, triggerMatch?.query, autocompleteItems]);
+  }, [triggerMatch?.trigger, triggerMatch?.query, visibleAutocompleteItems]);
 
   useEffect(() => {
     onAutocompleteQueryChange?.(triggerMatch?.trigger ?? null, triggerMatch?.query ?? '');
@@ -134,6 +142,7 @@ export function PromptBar({
 
   function refreshTriggerFromInput(input: HTMLTextAreaElement) {
     cursorRef.current = input.selectionStart;
+    inputRevisionRef.current += 1;
     setTriggerMatch(matchComposerTrigger(
       input.value, cursorRef.current, composingRef.current, slashAutocompleteItems,
     ));
@@ -143,12 +152,17 @@ export function PromptBar({
     if (!triggerMatch) return;
     const nextValue = value.slice(0, triggerMatch.start) + value.slice(triggerMatch.end);
     const nextCursor = triggerMatch.start;
+    const inputRevision = inputRevisionRef.current;
     cursorRef.current = nextCursor;
     setTriggerMatch(null);
     onChange(nextValue);
     onAutocompleteSelect?.(triggerMatch.trigger, item);
     requestAnimationFrame(() => {
       const input = boxRef.current;
+      // A new edit can arrive before this caret restoration runs (for example,
+      // selecting a slash command and immediately typing an @ reference).
+      // Do not let the old selection move the author's newer cursor.
+      if (!input || inputRevisionRef.current !== inputRevision || input.value !== nextValue) return;
       input?.focus();
       input?.setSelectionRange(nextCursor, nextCursor);
     });
@@ -225,6 +239,7 @@ export function PromptBar({
         value={value}
         onChange={(event) => {
           cursorRef.current = event.target.selectionStart;
+          inputRevisionRef.current += 1;
           onChange(event.target.value);
           setTriggerMatch(matchComposerTrigger(
             event.target.value, event.target.selectionStart, composingRef.current, slashAutocompleteItems,
@@ -264,7 +279,7 @@ export function PromptBar({
               id={autocompleteId}
               trigger={triggerMatch.trigger}
               query={triggerMatch.query}
-              items={autocompleteItems}
+              items={visibleAutocompleteItems}
               activeIndex={activeIndex}
               onActiveIndexChange={setActiveIndex}
               onSelect={chooseAutocompleteItem}

@@ -774,7 +774,8 @@ def test_same_batch_cannot_execute_a_tool_that_discovery_will_add_later(tmp_path
 
 
 def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settled(tmp_path):
-    from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause
+    from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause, fingerprint_value
+    from backend.agent_tool_provenance import policy_fingerprint, policy_for_context
 
     registry = build_story_tool_registry()
     _store, journal, chapter, context = _setup(tmp_path)
@@ -837,6 +838,7 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
             operation_id=f"op-{item['tool_call_id']}",
         )
     pending["items"] = pending_items
+    resume_contract_context = run(harness._begin(leased_context, None, _Sink()))[0]
     checkpoint = checkpoint_from_pause(
         run_id=leased_context.run_id,
         tool_calls=calls,
@@ -846,6 +848,8 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
         context=leased_context,
         registry=registry,
         exposure_manifest=paused.exposure_manifest,
+        instructions_fingerprint=fingerprint_value(harness._instructions(resume_contract_context, None)),
+        policy_fingerprint=policy_fingerprint(policy_for_context(resume_contract_context)),
     )
     journal.persist_deferred_interaction(
         turn_id=leased_context.turn_id,
@@ -874,6 +878,7 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
         approved_interactions={interaction["tool_call_id"]: resolved_interaction},
     )
     continuation = stepping(_said(_text("已按审批写入，并保留 Git 检查能力。")))
+    resume_harness = CoreHarness(registry, stream_fn=continuation, routing_mode="routed")
 
     original_write_definition = registry._definitions["write_file"]
     registry._definitions["write_file"] = replace(
@@ -882,7 +887,7 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
     )
     with pytest.raises(AgentConflict, match="declaration or execution contract changed"):
         run(
-            CoreHarness(registry, stream_fn=continuation, routing_mode="routed").resume(
+            resume_harness.resume(
                 context=resume_context,
                 on_event=_Sink(),
                 turn_id=resume_context.turn_id,
@@ -897,7 +902,7 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
     )
 
     outcome = run(
-        CoreHarness(registry, stream_fn=continuation, routing_mode="routed").resume(
+        resume_harness.resume(
             context=resume_context,
             on_event=_Sink(),
             turn_id=resume_context.turn_id,

@@ -54,12 +54,12 @@ def _stage(store, context, entity, *, summary: str = "候选简介", **extra):
     return asyncio.run(definition.handler(context, args))
 
 
-def test_material_candidate_tool_is_registered_and_requires_approval():
+def test_material_candidate_tool_is_registered_as_pending_proposal_only():
     registry = build_story_tool_registry()
     definition = registry.get("stage_material_change")
 
     assert definition.access == "propose"
-    assert definition.requires_approval is True
+    assert definition.requires_approval is False
     assert definition.auto_commit_on_approval is False
     assert definition.category == "story.propose"
     assert definition.args_model is StageMaterialChangeArgs

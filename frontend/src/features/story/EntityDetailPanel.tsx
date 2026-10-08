@@ -1752,7 +1752,7 @@ export function EntityDetailPanel({
             <div className="flex min-h-11 min-w-0 items-start gap-4 border-b border-line-soft py-3">
               <dt className="w-16 shrink-0 text-ink-2 md:w-30">关联章节</dt>
               <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-ui text-ink">
-                <span className="min-w-0 basis-full md:flex-1">
+                <span className="min-w-0 flex-1 basis-full md:basis-auto">
                   {neighbours === null ? '读取中…' : `${neighbours.chapters.length} 处`}
                   {neighbours && neighbours.chapters.length > 0 ? (
                     <span> 最近：{neighbours.chapters.slice(0, 2).join('、')}</span>
@@ -1779,7 +1779,7 @@ export function EntityDetailPanel({
             <div className="flex min-h-11 min-w-0 items-start gap-4 border-b border-line-soft py-3">
               <dt className="w-16 shrink-0 text-ink-2 md:w-30">故事线</dt>
               <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words text-ui text-ink">
-                <span className="min-w-0 basis-full md:flex-1">
+                <span className="min-w-0 flex-1 basis-full md:basis-auto">
                   {neighbours === null ? '读取中…' : `${neighbours.threads.length} 条`}
                   {neighbours && neighbours.threads.length > 0 ? (
                     <span>

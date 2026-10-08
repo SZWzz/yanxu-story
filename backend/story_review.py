@@ -17,7 +17,9 @@ from typing import Any, Mapping, Sequence
 
 from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from .story_material_candidates import apply_candidate, validate_candidate
+from .story_write_coordinator import commit_record_change, preview_record_change
 from .story_semantics import SemanticError, apply_refactor, preview_refactor
+from .story_rule_documents import STORY_ENTRY_DEFINITIONS
 from .story_state import CHAPTER_STATUSES, StoryStateError, StoryStateStore
 from .utils import get_note_content
 
@@ -70,6 +72,30 @@ class ReviewService:
     def __init__(self, store: StoryStateStore, *, notes_root: str | Path | None = None) -> None:
         self.store = store
         self.notes_root = Path(notes_root).expanduser().resolve() if notes_root else None
+
+    def _preflight_source_baseline(
+        self, proposal: Mapping[str, Any], record_type: str, record_id: str
+    ) -> None:
+        payload = proposal.get("payload") or {}
+        if not isinstance(payload, Mapping):
+            return
+        expected_source = payload.get("expected_source_fingerprint")
+        expected_profiles = payload.get("expected_profile_revisions")
+        if expected_source is None and expected_profiles is None:
+            return
+        preview = preview_record_change(
+            self.store,
+            self.notes_root,
+            {"kind": f"{record_type}_update", "payload": {f"{record_type}_id": record_id}},
+        )
+        baseline = dict(preview.get("approval_baseline") or {})
+        if expected_source is not None and str(expected_source or "") != str(baseline.get("source_fingerprint") or ""):
+            raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+        if expected_profiles is not None:
+            expected = dict(expected_profiles or {})
+            actual = dict(baseline.get("profile_revisions") or {})
+            if expected != actual:
+                raise ReviewError(f"proposal_stale: {proposal.get('id')}")
 
     @staticmethod
     def _latest_commit_id(connection: Any, project_id: str) -> str | None:
@@ -801,6 +827,7 @@ class ReviewService:
         expected_updated_at = payload.get("expected_updated_at") or (proposal.get("before") or {}).get("updated_at")
         if expected_updated_at and expected_updated_at != current.get("updated_at"):
             raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+        self._preflight_source_baseline(proposal, "entity", entity_id)
         if action == "delete":
             return
         changes = payload.get("changes")
@@ -832,6 +859,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "relationship", relationship_id)
                 return
             changes = payload.get("changes")
             if not isinstance(changes, Mapping):
@@ -842,6 +870,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "relationship", relationship_id)
             try:
                 self.store.validate_relationship_input(**{
                     key: value for key, value in changes.items() if key != "metadata"
@@ -860,6 +889,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "fact", fact_id)
                 return
             changes = payload.get("changes")
             if not isinstance(changes, Mapping):
@@ -870,6 +900,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "fact", fact_id)
             try:
                 self.store.validate_fact_input(**{
                     key: value for key, value in changes.items() if key != "metadata"
@@ -888,6 +919,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "thread", thread_id)
                 return
             changes = payload.get("changes")
             if not isinstance(changes, Mapping) or not changes.get("title"):
@@ -898,6 +930,7 @@ class ReviewService:
                 expected = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
                 if expected and expected != current.get("revision_id"):
                     raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                self._preflight_source_baseline(proposal, "thread", thread_id)
             if changes.get("status") not in {"open", "resolved", "dormant", "archived"}:
                 raise ReviewError("proposal validation failed: unsupported thread status")
             for entity_id in changes.get("entity_ids", []):
@@ -1013,7 +1046,7 @@ class ReviewService:
             status = str(changes.get("status") or "planned")
             if status not in CHAPTER_STATUSES:
                 raise ReviewError(f"proposal validation failed: unsupported chapter status: {status}")
-        elif action == "update":
+        elif action in {"update", "archive"}:
             chapter_id = str(payload.get("chapter_id") or "").strip()
             current = self.store.get_chapter(chapter_id)
             if current is None:
@@ -1029,6 +1062,10 @@ class ReviewService:
             status = changes.get("status", current.get("status"))
             if status not in CHAPTER_STATUSES:
                 raise ReviewError(f"proposal validation failed: unsupported chapter status: {status}")
+            if action == "archive" and status != "archived":
+                raise ReviewError("proposal validation failed: archive action must set archived status")
+            if action == "archive" and "content" in changes:
+                raise ReviewError("proposal validation failed: archive action cannot change chapter content")
         else:
             raise ReviewError(f"proposal validation failed: unsupported chapter action: {action}")
 
@@ -1040,6 +1077,11 @@ class ReviewService:
                 raise ReviewError(f"proposal validation failed: chapter participant entity not found: {entity_id}")
         if "content" in changes and not isinstance(changes.get("content"), str):
             raise ReviewError("proposal validation failed: chapter content must be text")
+        expected_fingerprint = str(payload.get("expected_content_fingerprint") or "")
+        if "content" in changes and expected_fingerprint:
+            current_content = get_note_content(str(self.notes_root or self.store.vault_root), str(current.get("note_path") or ""))
+            if current_content is None or content_fingerprint(current_content) != expected_fingerprint:
+                raise ReviewError(f"proposal_stale: {proposal.get('id')}")
 
     def _preflight_semantic_refactor(self, proposal: Mapping[str, Any]) -> None:
         payload = proposal.get("payload")
@@ -1080,6 +1122,29 @@ class ReviewService:
         snapshots: dict[Path, str | None] = {}
         for proposal in proposals:
             kind = str(proposal.get("kind") or "").strip().lower()
+            if kind == "material_update":
+                payload = proposal.get("payload") if isinstance(proposal.get("payload"), Mapping) else {}
+                entity = self.store.get_entity(str(payload.get("entity_id") or ""))
+                source = (entity.get("metadata") or {}).get("story_rule_source") if entity else None
+                if isinstance(source, Mapping) and source:
+                    module = str(source.get("module") or "").strip()
+                    source_path = str(source.get("document_path") or "").strip()
+                    definition = STORY_ENTRY_DEFINITIONS.get(module)
+                    if (
+                        definition is not None
+                        and source_path == str(definition["path"])
+                        and str(source.get("entry_key") or "") == f"entity:{entity['id']}"
+                    ):
+                        full_path = (self.notes_root / source_path).resolve()
+                        try:
+                            full_path.relative_to(self.notes_root)
+                        except ValueError as error:
+                            raise ReviewError("invalid linked Story document path") from error
+                        try:
+                            snapshots[full_path] = full_path.read_text(encoding="utf-8") if full_path.is_file() else None
+                        except OSError as error:
+                            raise ReviewError("failed to snapshot linked Story document") from error
+                continue
             if kind not in {"chapter_create", "chapter_update", "semantic_refactor"}:
                 continue
             payload = proposal.get("payload") or {}
@@ -1094,11 +1159,37 @@ class ReviewService:
             snapshots[full_path] = get_note_content(str(self.notes_root), str(note_path))
         return snapshots
 
-    def _restore_chapter_notes(self, snapshots: Mapping[Path, str | None]) -> None:
+    def _restore_chapter_notes(
+        self,
+        snapshots: Mapping[Path, str | None],
+        applied: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+    ) -> None:
         if self.notes_root is None:
             return
         adapter = ChapterDocumentAdapter(self.notes_root, self.store)
+        applied_rows = list(applied) if isinstance(applied, (list, tuple)) else ([applied] if isinstance(applied, Mapping) else [])
+        material_writes: dict[Path, str] = {}
+        for row in applied_rows:
+            sync = row.get("document_sync") if isinstance(row.get("document_sync"), Mapping) else {}
+            if not sync.get("changed") or not sync.get("path") or not sync.get("content_fingerprint"):
+                continue
+            target = (self.notes_root / str(sync["path"])).resolve()
+            material_writes[target] = str(sync["content_fingerprint"])
         for full_path, content in snapshots.items():
+            current: str | None
+            try:
+                current = full_path.read_text(encoding="utf-8") if full_path.is_file() else None
+            except OSError as exc:
+                raise ReviewError("outcome_unknown: rollback could not read a changed Story document") from exc
+            if current == content:
+                continue
+            expected_written_fingerprint = material_writes.get(full_path)
+            if full_path in material_writes and (
+                current is None or content_fingerprint(current) != expected_written_fingerprint
+            ):
+                raise ReviewError(
+                    "outcome_unknown: linked Story document changed after material candidate adoption"
+                )
             try:
                 adapter._restore_content(full_path, content)
                 relative = full_path.relative_to(self.notes_root).as_posix()
@@ -1116,7 +1207,23 @@ class ReviewService:
         """资料候选在审批边界上重新校验：提案行是 JSON，暂存时的校验不能当数。"""
 
         try:
-            validate_candidate(self.store, proposal)
+            validated = validate_candidate(self.store, proposal)
+            entity = self.store.get_entity(validated["entity_id"])
+            if entity is None or str(entity.get("revision_id") or "") != validated["expected_revision_id"]:
+                raise StoryStateError("material_candidate_revision_moved: entity revision changed")
+            self._preflight_source_baseline(proposal, "entity", validated["entity_id"])
+            payload = proposal.get("payload") if isinstance(proposal.get("payload"), Mapping) else {}
+            expected_definitions = payload.get("expected_field_definition_revisions")
+            if expected_definitions is not None:
+                from .story_material_candidates import _field_definition_revision
+
+                expected = dict(expected_definitions or {})
+                actual = {
+                    str(path): _field_definition_revision(str(path), str(entity.get("kind") or ""))
+                    for path in expected
+                }
+                if expected != actual:
+                    raise StoryStateError("material_candidate_field_definition_stale")
         except StoryStateError as error:
             raise ReviewError(f"proposal validation failed: {error}") from error
 
@@ -1124,31 +1231,13 @@ class ReviewService:
         kind = str(proposal.get("kind") or "").lower()
         payload = proposal.get("payload") or {}
         if kind == "entity_create":
-            if not isinstance(payload, Mapping) or not isinstance(payload.get("entity"), Mapping):
-                raise ReviewError("entity_create proposal payload must be an object")
-            entity = payload["entity"]
-            created = self.store.create_entity(
-                kind=entity.get("kind", ""),
-                name=entity.get("name", ""),
-                summary=entity.get("summary", ""),
-                aliases=entity.get("aliases", []),
-                status=entity.get("status", "active"),
-                metadata=entity.get("metadata", {}),
+            return commit_record_change(
+                self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
             )
-            return {"entity": created}
         elif kind == "entity_update":
-            if not isinstance(payload, Mapping):
-                raise ReviewError("entity_update proposal payload must be an object")
-            expected_updated_at = payload.get("expected_updated_at")
-            if expected_updated_at is None:
-                expected_updated_at = (proposal.get("before") or {}).get("updated_at")
-            updated = self.store.update_entity(
-                str(payload.get("entity_id") or ""),
-                expected_revision_id=payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id"),
-                expected_updated_at=expected_updated_at,
-                **dict(payload.get("changes") or {}),
+            return commit_record_change(
+                self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
             )
-            return {"entity": updated}
         elif kind == "entity_delete":
             if not isinstance(payload, Mapping):
                 raise ReviewError("entity_delete proposal payload must be an object")
@@ -1172,9 +1261,15 @@ class ReviewService:
                     expected_revision_id=payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id"),
                 )
                 return {"relationship": deleted}
-            elif action == "create":
-                created = self.store.create_relationship(**dict(payload.get("changes") or {}))
-                return {"relationship": created}
+            elif action in {"create", "update"}:
+                coordinated = {
+                    **dict(proposal),
+                    "kind": f"relationship_{action}",
+                    "payload": {**dict(payload), "action": action},
+                }
+                return commit_record_change(
+                    self.store, self.notes_root, coordinated, operation_id=proposal.get("operation_id")
+                )
             else:
                 updated = self.store.update_relationship(
                     relationship_id,
@@ -1194,8 +1289,9 @@ class ReviewService:
                 )
                 return {"fact": deleted}
             elif action == "create":
-                created = self.store.create_fact(**dict(payload.get("changes") or {}))
-                return {"fact": created}
+                return commit_record_change(
+                    self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
+                )
             else:
                 updated = self.store.update_fact(
                     fact_id,
@@ -1204,8 +1300,8 @@ class ReviewService:
                 )
                 return {"fact": updated}
         elif kind == "material_update":
-            # 作者采用：name/summary 带 revision CAS 写进正典，建议仍留在候选里等作者决定。
-            return apply_candidate(self.store, proposal)
+            # 作者采用：所选实体字段与档案 owner 由同一协调入口写入；建议仍留在候选里。
+            return apply_candidate(self.store, proposal, notes_root=self.notes_root)
         elif kind in {"thread_create", "thread_update", "thread_delete"}:
             if not isinstance(payload, Mapping):
                 raise ReviewError("thread proposal payload must be an object")
@@ -1218,8 +1314,9 @@ class ReviewService:
                 )
                 return {"thread": deleted}
             elif action == "create":
-                created = self.store.create_thread(**dict(payload.get("changes") or {}))
-                return {"thread": created}
+                return commit_record_change(
+                    self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
+                )
             else:
                 updated = self.store.update_thread(
                     thread_id,
@@ -1259,6 +1356,7 @@ class ReviewService:
                 chapter_id,
                 expected_revision_id=payload.get("expected_revision_id") or (proposal.get("before") or {}).get("current_revision_id"),
                 expected_updated_at=payload.get("expected_updated_at") or (proposal.get("before") or {}).get("updated_at"),
+                expected_content_fingerprint=payload.get("expected_content_fingerprint"),
                 content=content,
                 content_supplied=content_supplied,
                 author="author via Agent",
@@ -1283,42 +1381,13 @@ class ReviewService:
             except (SemanticError, StoryStateError, ValueError) as exc:
                 raise ReviewError(str(exc)) from exc
         elif kind == "fact":
-            if not isinstance(payload, Mapping):
-                raise ReviewError("fact proposal payload must be an object")
-            created = self.store.create_fact(
-                subject_entity_id=payload.get("subject_entity_id", ""),
-                predicate=payload.get("predicate", ""),
-                object_entity_id=payload.get("object_entity_id"),
-                object_value=payload.get("object_value"),
-                status=payload.get("status", "active"),
-                evidence=payload.get("evidence", []),
-                valid_from=payload.get("valid_from"),
-                valid_to=payload.get("valid_to"),
-                source="author",
-                confidence=payload.get("confidence", "confirmed"),
-                source_stamp=payload.get("source_stamp", payload.get("revision_id", "proposal")),
-                notes=payload.get("notes", ""),
+            return commit_record_change(
+                self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
             )
-            return {"fact": created}
         elif kind in {"relationship", "relation"}:
-            if not isinstance(payload, Mapping):
-                raise ReviewError("relationship proposal payload must be an object")
-            created = self.store.create_relationship(
-                source_entity_id=payload.get("source_entity_id", payload.get("from_entity_id", "")),
-                target_entity_id=payload.get("target_entity_id", payload.get("to_entity_id", "")),
-                relation_type=payload.get("relation_type", payload.get("type", "")),
-                direction=payload.get("direction"),
-                evidence=payload.get("evidence", []),
-                status=payload.get("status", "active"),
-                valid_from=payload.get("valid_from"),
-                valid_to=payload.get("valid_to"),
-                visibility=payload.get("visibility", "public"),
-                source="author",
-                confidence=payload.get("confidence", "confirmed"),
-                source_stamp=payload.get("source_stamp", payload.get("revision_id", "proposal")),
-                notes=payload.get("notes", ""),
+            return commit_record_change(
+                self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
             )
-            return {"relationship": created}
         # draft/direction/outline/review proposals are intentionally staged
         # records. Only explicit canonical fact/relationship proposals mutate
         # Story state at the commit gate.
@@ -1357,7 +1426,7 @@ class ReviewService:
                     author=author,
                 )
         except BaseException:
-            self._restore_chapter_notes(snapshots)
+            self._restore_chapter_notes(snapshots, applied)
             raise
         if proposal is None or commit is None:
             raise ReviewError("approved proposal did not produce a commit")
@@ -1424,11 +1493,12 @@ class ReviewService:
         proposals = self._proposal_rows(selected_proposal_ids, audit["chapter_revision_id"])
         snapshots = self._chapter_note_snapshots(proposals)
         commit: dict[str, Any] | None = None
+        applied_rows: list[dict[str, Any]] = []
         try:
             with self.store.transaction():
                 self._preflight_proposals(proposals)
                 for proposal in proposals:
-                    self._apply_proposal(proposal)
+                    applied_rows.append(self._apply_proposal(proposal))
                 for proposal in proposals:
                     self.store.set_proposal_status(proposal["id"], "committed")
                 commit = self.store.create_commit(message=message, author=author)
@@ -1442,7 +1512,7 @@ class ReviewService:
                         (self.store.project_id, idempotency_key, payload_hash, commit["id"], _now()),
                     )
         except BaseException:
-            self._restore_chapter_notes(snapshots)
+            self._restore_chapter_notes(snapshots, applied_rows)
             raise
         if commit is None:
             raise ReviewError("review commit did not produce a Story Commit")

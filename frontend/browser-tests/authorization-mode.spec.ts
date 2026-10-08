@@ -90,7 +90,6 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
-
   await page.setViewportSize({ width: 375, height: 667 });
   const modeTrigger = page.getByTestId('authorization-mode-trigger');
   await expect(modeTrigger).toHaveAttribute('aria-label', '授权模式：请求批准');

@@ -59,6 +59,9 @@ export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
 
 export interface AgentContextSelection {
   scene: 'chapter_generation' | 'continuity_review';
+  knowledgeMode?: 'author' | 'character' | 'inherit';
+  workScope?: 'project' | 'chapter' | 'selection';
+  chapterId?: string;
   sourceIds: string[];
   excludedSourceIds: string[];
   storyPositionId?: string;
@@ -408,7 +411,21 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
+      const knowledgeMode = contextSelection?.knowledgeMode ?? (
+        workflow === 'continue_chapter' || workflow === 'rewrite_selection' ? 'inherit' : 'author'
+      );
+      const workScope = contextSelection?.workScope ?? (
+        selection
+          ? 'selection'
+          : (workflow === 'continue_chapter' || workflow === 'rewrite_selection') && contextSelection?.chapterId
+            ? 'chapter'
+            : 'project'
+      );
       const context: Record<string, unknown> = {
+        context_version: 2,
+        work_scope: workScope,
+        knowledge_mode: knowledgeMode,
+        ...(contextSelection?.chapterId ? { chapter_id: contextSelection.chapterId } : {}),
         scene,
         query: content,
         ...(get().authorWorkflowSource
@@ -424,6 +441,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           : {}),
         ...(contextSelection?.viewerEntityId
           ? { viewer_entity_id: contextSelection.viewerEntityId }
+          : {}),
+        ...(contextSelection?.targetSelection
+          ? { target_selection: { ...contextSelection.targetSelection } }
           : {}),
         ...(contextSelection?.contextPreparationId
           ? { context_preparation_id: contextSelection.contextPreparationId }

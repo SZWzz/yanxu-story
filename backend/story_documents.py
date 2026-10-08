@@ -91,7 +91,9 @@ class ChapterDocumentAdapter:
         normalized_path = normalize_note_path(note_path)
         self._full_path(normalized_path)
         existing_content = get_note_content(str(self.notes_root), normalized_path)
-        actual_content = existing_content if content is None else content
+        actual_content = (
+            existing_content if existing_content is not None else ""
+        ) if content is None else content
         if not isinstance(actual_content, str):
             raise StoryDocumentError("content must be a string")
         title = str(title or Path(normalized_path).stem).strip()

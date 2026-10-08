@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { Timeline, streamLabel } from './Timeline';
 import { useAgentStore } from '../../state/agent';
@@ -101,6 +101,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAgentStore.getState().reset();
   useArtifactsStore.getState().reset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('Timeline', () => {
@@ -217,6 +221,7 @@ describe('Timeline', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const detail = screen.getByTestId('interaction-detail');
+    expect(screen.getByTestId('approval-item').getAttribute('aria-label')).toBe('待确认：write_document');
     expect(detail.textContent).toContain('write_document');
     expect(detail.textContent).toContain('章节/第八章.md');
     expect(detail.textContent).toContain('1 项');
@@ -433,13 +438,105 @@ describe('Timeline', () => {
 });
 
 describe('Timeline 与成果卡片', () => {
+  it('将作者输入靠右显示，并省略气泡中的作者标签', () => {
+    seed([{ sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '你目前有哪些能力' } }]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const prompt = document.querySelector('[data-turn="t1"] > p');
+    expect(prompt?.className).toContain('self-end');
+    expect(prompt?.textContent).toBe('你目前有哪些能力');
+  });
+
   it('普通回答只显示在对话里，不再重复显示为回答成果卡', () => {
     seedAnswer('这是给作者看的普通回答。');
     seedArtifacts([artifact({ kind: 'assistant_answer', title: '重复的回答副本' })]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     expect(screen.getByTestId('answer-body').textContent).toContain('这是给作者看的普通回答。');
+    expect(screen.getByTestId('answer-body').textContent).not.toContain('Agent');
+    expect(screen.queryByTestId('processed-time')).toBeNull();
     expect(screen.queryByRole('list', { name: '本回合的成果' })).toBeNull();
+  });
+
+  it('用服务端记录的真实耗时标注已完成回复', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', created_at: '2026-10-08T12:00:00.000Z', payload: { prompt: '总结这一章' } },
+      { sequence: 2, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:01.000Z', payload: {} },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', created_at: '2026-10-08T12:00:03.000Z', payload: { text: '章节总结。' } },
+      {
+        sequence: 4,
+        type: 'run_finished',
+        turn_id: 't1',
+        created_at: '2026-10-08T12:00:03.340Z',
+        status: 'succeeded',
+        payload: { usage: { duration_ms: 2340 } },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByTestId('processed-time').textContent).toBe('已处理时间 2.3 秒');
+    expect(screen.getByTestId('answer-body').textContent).toContain('章节总结。');
+    expect(screen.getByTestId('answer-body').textContent).not.toContain('Agent');
+  });
+
+  it('旧记录缺少耗时字段时，根据真实开始和结束时间计算', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:01.000Z', payload: {} },
+      { sequence: 2, type: 'assistant_message_completed', turn_id: 't1', created_at: '2026-10-08T12:00:03.000Z', payload: { text: '章节总结。' } },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', created_at: '2026-10-08T12:00:03.340Z', status: 'succeeded', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.getByTestId('processed-time').textContent).toBe('已处理时间 2.3 秒');
+  });
+
+  it('运行中的回合把真实工具步骤显示在即时活动区，并保留取消操作', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查稿件' } },
+      {
+        sequence: 2,
+        type: 'tool_requested',
+        turn_id: 't1',
+        payload: { tool_name: 'read_file', tool_call_id: 'private-call-id', args: { path: 'private-draft.md' } },
+      },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const activity = screen.getByTestId('agent-activity');
+    const loader = screen.getByTestId('agent-thinking-loader');
+    expect(loader.getAttribute('aria-hidden')).toBe('true');
+    expect(loader.children).toHaveLength(9);
+    expect(loader.className).toContain('grid-cols-[repeat(3,4px)]');
+    expect(loader.className).toContain('gap-[1.5px]');
+    expect((loader.children[0] as HTMLElement).style.animation).toContain('agent-pixel-on');
+    expect((loader.children[4] as HTMLElement).style.animation).toBe('none');
+    expect(activity.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
+    expect(screen.getByText('正在执行')).toBeTruthy();
+    expect(activity.textContent).toContain('正在执行 read_file');
+    expect(activity.textContent).toContain('执行中');
+    expect(activity.textContent).not.toContain('private-call-id');
+    expect(activity.textContent).not.toContain('private-draft.md');
+    expect(screen.queryByRole('timer')).toBeNull();
+    expect(screen.getByRole('button', { name: '取消' })).toBeTruthy();
+  });
+
+  it('shows a shimmer label and elapsed time from the actual run_started event', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-08T12:00:05.000Z'));
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', created_at: '2026-10-08T11:59:00.000Z', payload: { prompt: '检查稿件' } },
+      { sequence: 2, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:02.000Z', payload: {} },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const label = screen.getByRole('status').querySelector('[data-testid="agent-activity-label"]');
+    expect(label?.classList.contains('agent-activity-shimmer')).toBe(true);
+    const timer = screen.getByRole('timer');
+    expect(timer.textContent).toBe('已运行 3 秒');
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(timer.textContent).toBe('已运行 4 秒');
   });
 
   it('执行记录默认折叠，只展示工具名称和结果状态，不泄露参数与调用 ID', () => {
@@ -683,6 +780,35 @@ function seedUnknownTurn() {
   ]);
 }
 
+it('unsafe legacy retry refusal loads and displays the recorded applied result', async () => {
+  vi.mocked(retryTurn).mockResolvedValueOnce({
+    kind: 'failed',
+    detail: 'retry_requires_reconciliation: review the applied result before continuing',
+  });
+  vi.mocked(fetchTurnOperations).mockResolvedValueOnce({
+    kind: 'ok',
+    operations: [operation({
+      status: 'applied',
+      preview: { target: 'story://characters/gu-ning', summary: '创建顾宁的人物资料' },
+      result: { entity_id: 'entity_gu_ning', name: '顾宁', summary: '已经落地的人物设定' },
+    })],
+  });
+  seed([
+    { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '创建顾宁' } },
+    { sequence: 2, type: 'run_failed', turn_id: 't1', payload: { code: 'provider_unavailable', message: '模型服务不可用' } },
+  ]);
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+  const review = await screen.findByTestId('applied-operation-review');
+  await waitFor(() => expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1'));
+  expect(review.textContent).toContain('story://characters/gu-ning');
+  expect(review.textContent).toContain('已经落地的人物设定');
+  expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1');
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+});
+
 describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
   it('落盘记录要点开才读，界面自己不会碰任何写入', async () => {
     seedUnknownTurn();
@@ -827,6 +953,15 @@ function seedAnswer(text: string) {
 }
 
 describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
+  it('正常连接状态不占据可视页眉，但保留辅助技术状态信号', () => {
+    seed([]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const status = screen.getByTestId('stream-status');
+    expect(status.textContent).toBe('已连接');
+    expect(status.className).toContain('sr-only');
+  });
+
   it('事件流状态：常规说已连接，异常说清是哪一种', () => {
     // U08 曾把「已连接」删掉过，随后撤回：`browser-tests/` 有 7 支 spec、16 处断言
     // 拿它当事件流就绪的同步点。这条用例现在把**两件事**都钉住：
@@ -875,6 +1010,7 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     render(<Timeline projectId="alpha" sessionId="s1" />);
     const body = screen.getByTestId('answer-body');
     expect(body.textContent).toContain('这一句必须原样出现在屏幕上。');
+    expect(body.textContent).not.toContain('Agent');
     // 退回的是文本节点，不是把 HTML 源码当字面量显示出来。
     expect(body.textContent).not.toContain('<p>');
     spy.mockRestore();

@@ -172,7 +172,7 @@ export function AuthorizationModeControl({
                   授权仅作用于当前任务。完全访问权限仍受 StoryIDE 服务端安全规则限制。
                 </p>
               ) : null}
-              <div className="mt-1 flex flex-col gap-0.5">
+              <div className="mt-1 flex flex-col gap-1">
                 {AUTHORIZATION_MODE_OPTIONS.map((option) => {
                   const OptionIcon = MODE_ICONS[option.id];
                   const active = option.id === selected.id;

@@ -11,6 +11,12 @@ from typing import Any, Mapping, Sequence
 
 from .agent_limits import serialized_size
 from .story_material_operations import operation_hash, run_with_receipt
+from .story_material_profile_schema import (
+    PROFILE_FIELDS,
+    material_profile_values,
+    normalize_profile_patch,
+    schema_revision,
+)
 from .story_material_scope import material_model_decision
 from .story_state_base import StoryStateError
 
@@ -21,7 +27,7 @@ MAX_SUGGESTION_TEXT = 200
 MAX_ALLOWED_SUGGESTION_KIND = 40
 MAX_PAYLOAD = 100_000
 
-ALLOWED_CHANGE_KEYS: tuple[str, ...] = ("name", "summary", "new_attribute_suggestions")
+ALLOWED_CHANGE_KEYS: tuple[str, ...] = ("name", "summary", "profile", "new_attribute_suggestions")
 # 还能被作者采用的候选状态：`accepted` 只是“点过接受”，通用审批面板只改状态、不写资料。
 ADOPTABLE_STATUSES: frozenset[str] = frozenset({"pending", "accepted"})
 ALLOWED_SUGGESTION_KEYS: tuple[str, ...] = ("name", "kind", "note")
@@ -71,8 +77,8 @@ def load_apply_target(store: Any, entity_id: Any) -> dict[str, Any]:
     return entity
 
 
-def bounded_changes(changes: Any) -> dict[str, Any]:
-    """白名单：`name` / `summary` / `new_attribute_suggestions`；未知键**拒绝**而不是忽略。"""
+def bounded_changes(changes: Any, *, entity_kind: str | None = None) -> dict[str, Any]:
+    """Validate scalar and preset-profile candidate changes; unknown fields are refused."""
 
     if changes is None:
         return {}
@@ -91,6 +97,10 @@ def bounded_changes(changes: Any) -> dict[str, Any]:
         if len(value) > MAX_TEXT:
             raise StoryStateError("material_change_text_too_long")
         bounded[key] = value
+    if "profile" in changes:
+        if entity_kind is None:
+            raise StoryStateError("material profile changes require a target entity kind")
+        bounded["profile"] = normalize_profile_patch(entity_kind, changes["profile"])
     if "new_attribute_suggestions" in changes:
         bounded["new_attribute_suggestions"] = bounded_suggestions(
             changes["new_attribute_suggestions"]
@@ -151,7 +161,7 @@ def stage(
             "material_source_revision_stale: the candidate must be based on the current "
             "material revision"
         )
-    bounded = bounded_changes(changes)
+    bounded = bounded_changes(changes, entity_kind=str(entity.get("kind") or ""))
     if not bounded:
         raise StoryStateError("material_change_requires_a_change")
     payload = {
@@ -195,7 +205,8 @@ def validate_candidate(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any
     changes = payload.get("changes")
     if not isinstance(changes, Mapping):
         raise StoryStateError("material candidate changes must be an object")
-    bounded = bounded_changes(changes)
+    entity = load_apply_target(store, entity_id)
+    bounded = bounded_changes(changes, entity_kind=str(entity.get("kind") or ""))
     if not bounded:
         raise StoryStateError("material candidate requires a change")
     expected = _text(payload.get("expected_revision_id")) or _text(
@@ -203,7 +214,6 @@ def validate_candidate(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any
     )
     if not expected:
         raise StoryStateError("material candidate requires expected_revision_id")
-    load_apply_target(store, entity_id)
     return {"entity_id": entity_id, "changes": bounded, "expected_revision_id": expected}
 
 
@@ -212,6 +222,7 @@ def apply_candidate(
     proposal: Mapping[str, Any],
     *,
     operation_id: str | None = None,
+    notes_root: Any = None,
 ) -> dict[str, Any]:
     """作者采用：把候选的 `name`/`summary` 写进正典（带 revision CAS）。
 
@@ -224,15 +235,22 @@ def apply_candidate(
     entity_id = str(validated["entity_id"])
     expected = str(validated["expected_revision_id"])
     write = {key: changes[key] for key in ("name", "summary") if key in changes}
+    profile_changes = dict(changes.get("profile") or {})
 
     def action() -> dict[str, Any]:
-        entity = (
-            store.update_entity(entity_id, expected_revision_id=expected, **write)
-            if write
-            else load_apply_target(store, entity_id)
+        from .story_write_coordinator import commit_material_candidate_change
+
+        coordinated = commit_material_candidate_change(
+            store,
+            notes_root,
+            proposal,
+            expected_revision_id=expected,
+            changes=write,
+            profile_changes=profile_changes,
         )
         return {
-            "entity": entity,
+            "entity": coordinated["entity"],
+            "document_sync": coordinated.get("document_sync"),
             "applied_suggestions": [],
             # 建议仍是建议：采用候选不会顺手建字段，作者在字段界面里逐项决定。
             "pending_suggestions": list(changes.get("new_attribute_suggestions") or []),
@@ -260,6 +278,31 @@ SELECTABLE_PATHS: tuple[str, ...] = ("name", "summary")
 CANDIDATE_LIST_LIMIT = 20
 
 
+def _candidate_paths(changes: Mapping[str, Any], entity_kind: str) -> list[str]:
+    paths = [key for key in SELECTABLE_PATHS if key in changes]
+    profile = changes.get("profile") if isinstance(changes.get("profile"), Mapping) else {}
+    profile_order = [f"builtin:{field}" for field, _label, _value_type in PROFILE_FIELDS.get(entity_kind, ())]
+    paths.extend(path for path in profile_order if path in profile)
+    return paths
+
+
+def _field_label(path: str, entity_kind: str) -> str:
+    if path in FIELD_LABELS:
+        return FIELD_LABELS[path]
+    for field, label, _value_type in PROFILE_FIELDS.get(entity_kind, ()):
+        if path == f"builtin:{field}":
+            return label
+    return path
+
+
+def _field_definition_revision(path: str, entity_kind: str) -> str:
+    if path.startswith("builtin:"):
+        return operation_hash(
+            {"kind": entity_kind, "schema_revision": schema_revision(entity_kind), "path": path}
+        )
+    return operation_hash({"path": path, "label": FIELD_LABELS.get(path, path), "kind": "built_in_material_field"})
+
+
 def clean_selection(selected_paths: Any, available: Sequence[str]) -> list[str]:
     """作者勾的字段子集：默认全选；空选择或未知路径拒绝（不写半份）。"""
 
@@ -280,11 +323,15 @@ def clean_selection(selected_paths: Any, available: Sequence[str]) -> list[str]:
     return clean
 
 
-def candidate_row(proposal: Mapping[str, Any]) -> dict[str, Any]:
-    """作者侧列表行：**不读实体**，所以不可能带出隐藏值。"""
+def candidate_row(
+    proposal: Mapping[str, Any], *, entity_kind: str | None = None
+) -> dict[str, Any]:
+    """作者侧列表行只公开字段身份；profile before/after 只在预览接口读取。"""
 
     payload = proposal.get("payload") if isinstance(proposal.get("payload"), Mapping) else {}
     changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
+    before = proposal.get("before") if isinstance(proposal.get("before"), Mapping) else {}
+    kind = _text(before.get("kind")) or _text(entity_kind)
     return {
         "proposal_id": str(proposal.get("id") or ""),
         "entity_id": _text(payload.get("entity_id")),
@@ -292,7 +339,7 @@ def candidate_row(proposal: Mapping[str, Any]) -> dict[str, Any]:
         "status": str(proposal.get("status") or ""),
         "source_revision": str(proposal.get("source_revision") or ""),
         "reason": _text(payload.get("reason")),
-        "changed_fields": [key for key in SELECTABLE_PATHS if key in changes],
+        "changed_fields": _candidate_paths(changes, kind),
         "new_attribute_suggestions": len(changes.get("new_attribute_suggestions") or []),
         "applyable": str(proposal.get("status") or "") == "pending",
         "created_at": str(proposal.get("created_at") or ""),
@@ -313,14 +360,22 @@ def list_pending_candidates(
         payload = proposal.get("payload") if isinstance(proposal.get("payload"), Mapping) else {}
         if wanted and _text(payload.get("entity_id")) != wanted:
             continue
-        rows.append(candidate_row(proposal))
+        before = proposal.get("before") if isinstance(proposal.get("before"), Mapping) else {}
+        entity_kind = _text(before.get("kind"))
+        if not entity_kind:
+            # Older author-created proposals don't carry a before snapshot. Read only the target kind
+            # so profile identities can be listed; never return entity or profile values here.
+            entity_id = _text(payload.get("entity_id"))
+            entity = store.get_entity(entity_id) if entity_id else None
+            entity_kind = _text((entity or {}).get("kind"))
+        rows.append(candidate_row(proposal, entity_kind=entity_kind))
         if len(rows) >= max(1, int(limit)):
             break
     return rows
 
 
 def preview_candidate(
-    store: Any, proposal_id: Any, selected_paths: Any = None
+    store: Any, proposal_id: Any, selected_paths: Any = None, *, notes_root: Any = None
 ) -> dict[str, Any]:
     """作者预览：比较 before/after、算出这一版选择的指纹。**只读**。"""
 
@@ -334,17 +389,42 @@ def preview_candidate(
     changes = dict(validated["changes"])
     entity_id = str(validated["entity_id"])
     current = load_apply_target(store, entity_id)
-    available = [key for key in SELECTABLE_PATHS if key in changes]
+    kind = str(current.get("kind") or "")
+    available = _candidate_paths(changes, kind)
     selected = clean_selection(selected_paths, available)
-    resolved = {key: changes[key] for key in selected}
+    profile_changes = dict(changes.get("profile") or {})
+    resolved = {
+        path: profile_changes[path] if path.startswith("builtin:") else changes[path]
+        for path in available
+    }
+    profile_before = material_profile_values(store, entity_id, kind)
     entity_revision = _text(current.get("revision_id"))
     updated_at = _text(current.get("updated_at"))
+    from .story_write_coordinator import preview_record_change
+
+    source_preview = preview_record_change(
+        store,
+        notes_root,
+        {
+            "kind": "entity_update",
+            "payload": {"entity_id": entity_id, "changes": resolved},
+        },
+    )
+    approval_baseline = dict(source_preview.get("approval_baseline") or {})
+    source_fingerprint = str(approval_baseline.get("source_fingerprint") or "")
+    field_definition_revisions = {
+        path: _field_definition_revision(path, kind) for path in available
+    }
+    approval_baseline["field_definition_revisions"] = field_definition_revisions
     preview_hash = operation_hash(
         {
             "proposal_id": clean_id,
             "payload_hash": _text(proposal.get("payload_hash")),
             "entity_revision": entity_revision,
             "updated_at": updated_at,
+            "source_fingerprint": source_fingerprint,
+            "profile_revisions": dict(approval_baseline.get("profile_revisions") or {}),
+            "field_definition_revisions": field_definition_revisions,
             "selected": selected,
             "values": resolved,
         }
@@ -357,19 +437,22 @@ def preview_candidate(
         "source_revision": str(proposal.get("source_revision") or ""),
         "entity_revision": entity_revision,
         "updated_at": updated_at,
+        "source_fingerprint": source_fingerprint,
+        "approval_baseline": approval_baseline,
+        "field_definition_revisions": field_definition_revisions,
         "preview_hash": preview_hash,
         "available_paths": available,
         "selected_paths": selected,
         "fields": [
             {
                 "path": key,
-                "label": FIELD_LABELS.get(key, key),
-                "before": current.get(key),
-                "after": changes[key],
+                "label": _field_label(key, kind),
+                "before": profile_before.get(key) if key.startswith("builtin:") else current.get(key),
+                "after": resolved[key],
             }
             for key in available
         ],
-        "requested": {key: changes[key] for key in available},
+        "requested": resolved,
         "new_attribute_suggestions": list(changes.get("new_attribute_suggestions") or []),
         # 建议永远只能是建议：采用候选不会顺手建字段。
         "suggestions_state": "author_only",
@@ -407,7 +490,7 @@ def apply_selection(
             # 已采用/已拒绝/已过期的候选不得自动复活重试；`accepted` 只是“作者点过接受”，
             # 还没有写入，仍可在这里逐项采用（通用审批面板只改状态，不会写资料）。
             raise StoryStateError(f"proposal_stale: {clean_id}")
-        preview = preview_candidate(store, clean_id, selected_paths)
+        preview = preview_candidate(store, clean_id, selected_paths, notes_root=notes_root)
         claimed_revision = _text(entity_revision)
         if claimed_revision and claimed_revision != str(preview["entity_revision"]):
             raise StoryStateError(
@@ -421,7 +504,11 @@ def apply_selection(
                 "refresh it before adopting"
             )
         selected = list(preview["selected_paths"])
-        changes = {key: preview["requested"][key] for key in selected}
+        selected_values = {key: preview["requested"][key] for key in selected}
+        changes = {key: value for key, value in selected_values.items() if not key.startswith("builtin:")}
+        profile = {key: value for key, value in selected_values.items() if key.startswith("builtin:")}
+        if profile:
+            changes["profile"] = profile
         expected = str(preview["entity_revision"])
         derived = store.create_proposal(
             kind=CANDIDATE_KIND,
@@ -430,11 +517,20 @@ def apply_selection(
                 "changes": changes,
                 "reason": _text((proposal.get("payload") or {}).get("reason")),
                 "expected_revision_id": expected,
+                "expected_source_fingerprint": preview.get("source_fingerprint"),
+                "expected_profile_revisions": dict(
+                    (preview.get("approval_baseline") or {}).get("profile_revisions") or {}
+                ),
+                "expected_field_definition_revisions": {
+                    path: preview["field_definition_revisions"][path]
+                    for path in selected
+                    if path in preview["field_definition_revisions"]
+                },
             },
             source_revision=expected,
             before={"revision_id": expected},
-            after=changes,
-            affected={"entity_id": preview["entity_id"], "changed_fields": sorted(changes)},
+            after=selected_values,
+            affected={"entity_id": preview["entity_id"], "changed_fields": selected},
             commit_message=_text(proposal.get("commit_message")),
             actor="author",
             idempotency_key=f"{clean_id}:{preview['preview_hash']}",
@@ -488,16 +584,18 @@ def candidate_preview(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any]
     validated = validate_candidate(store, proposal)
     current = load_apply_target(store, validated["entity_id"])
     changes = dict(validated["changes"])
+    kind = str(current.get("kind") or "")
+    profile_before = material_profile_values(store, validated["entity_id"], kind)
     return {
         "proposal_id": str(proposal["id"]),
         "status": str(proposal.get("status") or ""),
         "source_revision": str(proposal.get("source_revision") or ""),
-        "before": {"name": current.get("name"), "summary": current.get("summary")},
+        "before": {"name": current.get("name"), "summary": current.get("summary"), "profile": profile_before},
         "after": {
             key: changes[key]
             for key in ("name", "summary")
             if key in changes
-        },
+        } | {"profile": dict(changes.get("profile") or {})},
         "new_attribute_suggestions": list(changes.get("new_attribute_suggestions") or []),
     }
 

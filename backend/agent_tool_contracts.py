@@ -52,9 +52,16 @@ class AgentToolContext:
     # handler module back into this shared contract module.
     loop_guard: Any | None = None
     operation_id: str | None = None
+    # Frozen server-side target/source versions from the approved preview.
+    # Model arguments may repeat these values but never establish them.
+    approval_baseline: Mapping[str, Any] = field(default_factory=dict)
     # PydanticAI has a deferred-tool channel; Python core callers set this
     # explicitly so missing approval stays a pending state, not a retry.
     defer_unapproved: bool = False
+    # Non-secret, server-selected inference identity for this run. Credentials
+    # stay inside the provider adapter and are never part of tool context.
+    model_provider: str = ""
+    model_id: str = ""
 
 
 @dataclass(frozen=True)

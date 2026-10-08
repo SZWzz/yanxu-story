@@ -107,6 +107,37 @@ def test_existing_kinds_are_still_decided_by_the_existing_rules(tmp_path):
     assert verdict["reason"] != MATERIAL_MODEL_EXCLUSION_REASON
 
 
+def test_author_record_scope_still_blocks_private_relationships_without_echoing_body(tmp_path):
+    store = material_store(tmp_path)
+    first = store.create_entity(kind="character", name="示例人物")
+    second = store.create_entity(kind="character", name="示例人物丙")
+    secret = "PRIVATE_SCOPE_SENTINEL_b760"
+    relationship = store.create_relationship(
+        source_entity_id=first["id"],
+        target_entity_id=second["id"],
+        relation_type="siblings",
+        visibility="private",
+        notes=secret,
+    )
+
+    author_verdict = store.record_scope(record_type="relationship", record_id=relationship["id"])
+    pov_limited = store.create_relationship(
+        source_entity_id=first["id"],
+        target_entity_id=second["id"],
+        relation_type="mentor",
+        visibility="pov-limited",
+    )
+    author_pov_limited_verdict = store.record_scope(
+        record_type="relationship", record_id=pov_limited["id"]
+    )
+
+    assert author_verdict["purpose"] == "author_view"
+    assert author_verdict["allowed"] is False
+    assert "visibility is private" in author_verdict["reason"]
+    assert secret not in str(author_verdict)
+    assert author_pov_limited_verdict["allowed"] is True
+
+
 def test_the_catalog_covers_every_persisted_kind_and_generic_is_service_owned():
     definitions = {row["id"]: row for row in list_story_entity_type_definitions()}
 

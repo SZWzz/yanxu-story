@@ -7,18 +7,18 @@
 
 | 来源 | 本地路径 | 固定 commit | 许可 | 引入方式 |
 | --- | --- | --- | --- | --- |
-| beautiful-ui | `<VOLUME>/coding/beautiful-ui` | `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc` | MIT（`LICENSE:1-3`，Copyright (c) 2026 Shane Levine） | 源码复制并改写 |
-| react-bits | `<VOLUME>/coding/react-bits` | `fcf6679d19cb012bc3ab0888bbae315ef2bd298c` | **MIT + Commons Clause License Condition v1.0**（`LICENSE.md:1`，Copyright (c) 2026 David Haz） | 源码改写为一个受控组件 |
+| beautiful-ui | `<VOLUME>/coding/beautiful-ui` | `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc` | MIT（Copyright (c) 2026 Shane Levine；全文见 [`beautiful-ui-MIT.txt`](beautiful-ui-MIT.txt)） | 少量原语源码复制并改写；Agent 工作流模式按真实数据契约适配 |
+| react-bits | `<VOLUME>/coding/react-bits` | `fcf6679d19cb012bc3ab0888bbae315ef2bd298c` | **MIT + Commons Clause License Condition v1.0**（上游 `LICENSE.md` 第 1 行，Copyright (c) 2026 David Haz） | 源码改写为一个受控组件 |
 
 两个库在本机只作只读来源。StoryIDE 的运行与 CI 不依赖 `<VOLUME>/coding/` 路径；所选源码已进入 StoryIDE 自身版本管理。
 
 ## 2. react-bits 的 Commons Clause 边界（不得写成纯 MIT）
 
-原文（`LICENSE.md:15`）：
+原文（上游 react-bits `LICENSE.md` 第 15 行）：
 
 > You may use this Software, including for any commercial purpose, **so long as you do not sell, sublicense, or redistribute the components themselves-whether alone, in a bundle, or as a ported version.**
 
-授权范围（`LICENSE.md:5-8`）明确允许为应用/网站/产品使用、复制、修改、合并、发布与分发，条件是保留版权与许可声明（`:10-11`）。
+授权范围（上游 react-bits `LICENSE.md` 第 5–8 行）明确允许为应用/网站/产品使用、复制、修改、合并、发布与分发，条件是保留版权与许可声明（第 10–11 行）。
 
 对本项目的实际约束：
 
@@ -38,9 +38,10 @@
 | Button / Switch / Chip / StatusPill / SegmentedControl | `components/atoms/*.tsx` | `frontend/src/components/ui/` | 见下“适配清单” |
 | SidebarNav | `components/primitives/SidebarNav.tsx`（449 行） | `frontend/src/components/ui/SidebarNav.tsx` | 大幅裁剪，见下 |
 | PromptBar | `components/primitives/PromptBar.tsx`（712 行） | `frontend/src/components/ui/PromptBar.tsx` | 重写为受控组件，见下 |
+| Agent 工作流交互模式与状态原语 | `components/primitives/ThinkingState.tsx`、`LoadingState.tsx`、`ToolChips.tsx`、`TaskRows.tsx`、`ContextCards.tsx`、`DiffTable.tsx`、`ApprovalCard.tsx`、`InsightCards.tsx`、`SearchList.tsx`、`SelectionActions.tsx`、`components/atoms/ProgressRing.tsx`、`Shimmer.tsx` | `features/agent/Timeline.tsx`、`TaskContextPanel.tsx`、`TaskBatchItems.tsx`、`Composer.tsx`、`DraftCandidateReview.tsx`、`ChapterReviewReport.tsx`、`components/ui/ProgressRing.tsx`、`components/ui/ComposerAutocomplete.tsx` | 仅适配交互层级：状态字、Orbit 像素方块、真实事件运行时长、工具步骤、来源卡、段落差异、确认动作、批次环形进度、审稿摘要、搜索建议与选段快捷工作流；不展示虚构步骤、模型思维、原始参数或调用 ID。全部读取 StoryIDE 当前真实数据，沿用原服务端版本/授权/候选审阅规则 |
 | GlideMenu | `components/primitives/GlideMenu.tsx` | **未引入** | SidebarNav 的 workspace 菜单在 StoryIDE 里是项目切换，属 T05/T18 设计，不复制 demo 菜单 |
 
-**未引入**：`InsightCards`、`site/*`、`app/*`、`lib/registry.tsx`、Next.js 路由与 API、订阅/邮件收集、付费图标、`posthog-js`、`liveline`、`dialkit`、`@web-kits/audio`。
+**未复制为独立组件**：`AgentScreen`（其演示编排不对应 StoryIDE 的服务端回合/候选 owner）、`RecordsTable` / `FilterTable`（当前任务、批次和审阅数据不是 CRM 表格）、`Flowchart`（批次按序执行，没有分支拓扑）、`FineTuneCard`（模型设置已有独立流程）、`RecommendationCard`（候选没有置信度或排序语义，仍须逐段审阅）、`ChatComposer` / `StreamingText` / `StreamText`（会重放回复或引入图库脚本数据，现有 Composer 与持久 delta 流已负责输入和真实流式回复）、`InsightCards`（只采用紧凑真实摘要，不采用其商业分析图表/轮播）、`site/*`、`app/*`、`lib/registry.tsx`、Next.js 路由与 API、订阅/邮件收集、付费图标、`posthog-js`、`liveline`、`dialkit`、`@web-kits/audio`。`SearchList` 与 `SelectionActions` 的适用交互分别落在现有键盘可访问的 `ComposerAutocomplete` 与选段工作流按钮中，没有复制其 demo 任务数据或自动提交逻辑。完整清点见[beautiful-ui 适配台账](../implementation/beautiful-ui-adaptations.md)。
 
 ### 3.2 依赖变化（与主计划 §4 的偏离，必须显式记录）
 

@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from ..agent_core.types import TextContent, ToolSpec
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred, ToolRejected
+from ..agent_tool_provenance import PROVENANCE_KEY, classify_tool_sources
 from ..agent_tools import (
     SCOPE_AUDIT_KEY,
     AgentLoopCircuitOpen,
@@ -120,11 +121,21 @@ async def run_gateway_tool(
     unavailable = scope_lookup_unavailable_for_model(context, name, result=result)
     if unavailable is not None:
         safe_result = unavailable
+    provenance = classify_tool_sources(
+        context,
+        tool_name=name,
+        tool_call_id=tool_call_id,
+        arguments=args,
+        result=result,
+    )
     payload: dict[str, Any] = {
         "content": [TextContent(text=_model_text(safe_result))],
         "details": {"kind": "unavailable" if unavailable is not None else "ok"},
         "usage": None,
         "terminate": None,
+        # Host-only metadata is promoted into the native history message by
+        # the core adapter; it is intentionally not part of details/content.
+        PROVENANCE_KEY: provenance,
     }
     if scope_audit is not None:
         # DEC-003：带身份的留痕只交给作者侧。core 的 `_result_message` 与续跑侧的 runner 都只把

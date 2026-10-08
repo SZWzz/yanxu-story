@@ -105,7 +105,7 @@ export function DeliveryPanel({
           data-testid="delivery-preflight"
           role="status"
           className={cn(
-            'inline-flex min-h-[22px] items-center gap-1.5 rounded-chip px-2 text-meta',
+            'inline-flex min-h-[22px] items-center gap-2 rounded-chip px-2 text-meta',
             blocked ? 'bg-red-tint text-red' : preview?.status === 'ready' ? 'bg-green-tint text-green' : 'bg-inset text-ink-2',
           )}
         >
@@ -179,7 +179,7 @@ export function DeliveryPanel({
 
       <section aria-label="已生成的交付文件" className={cn('min-w-0 shrink-0', blocked && preview?.issues.length ? 'mt-2' : '')}>
         <h2 className="text-ui font-medium text-ink">已生成的交付文件</h2>
-        <ul className="mt-2 flex flex-col gap-1.5">
+        <ul className="mt-2 flex flex-col gap-2">
           {artifacts.length === 0 ? (
             <li className="flex h-14 items-center rounded-control bg-inset px-4 text-ui text-ink-2">还没有生成过交付文件。</li>
           ) : null}

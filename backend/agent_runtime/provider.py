@@ -33,7 +33,6 @@ from urllib.parse import urlsplit
 
 from backend.agent_core.messages import content_text, get_current_tools
 from backend.agent_limits import redact_secrets
-from .request_budget import assess_request_budget
 from backend.agent_core.types import (
     AssistantMessage,
     StopReason,
@@ -44,6 +43,7 @@ from backend.agent_core.types import (
 )
 
 from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
+from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = [
     "CAPABILITY_MATRIX",
@@ -378,6 +378,12 @@ class OpenAICompatStream:
         self._final = final
         self._push("error", final)
 
+    def reject_locally(self, final: AssistantMessage) -> None:
+        """Finish without opening a socket after a local request gate rejects."""
+        self._final = final
+        self._finished = True
+        self._push("error", final)
+
     # --- 消费端（事件循环） ----------------------------------------------------
 
     _loop: asyncio.AbstractEventLoop | None = None
@@ -625,6 +631,9 @@ class OpenAICompatStreamFn:
         output_cap = _max_tokens_for(model, messages, tools=tools, request_fields=payload)
         if output_cap is not None:
             payload["max_tokens"] = output_cap
+        report = inspect_request_budget(payload, context_window=getattr(model, "context_window", None))
+        if report["fit"] is False:
+            raise RequestBudgetExceeded(report)
         return payload
 
     def build_headers(self, api_key: str) -> dict[str, str]:
@@ -653,18 +662,11 @@ class OpenAICompatStreamFn:
         stream.attach(loop, asyncio.Event())
 
         transcript = list(getattr(context, "messages", []))
-        payload = self.build_payload(model, transcript, options)
-        budget = assess_request_budget(
-            payload,
-            context_window=getattr(model, "context_window", None),
-            output_reserve_tokens=_positive_int(payload.get("max_tokens")) or 0,
-        )
-        if budget.within_budget is False:
-            stream._fail(
-                "请求消息与工具声明超出模型上下文窗口；请缩小任务或减少可用工具。 "
-                f"估算 {budget.total_tokens} tokens，窗口 {budget.context_window} tokens。",
-                code="request_budget_exceeded",
-            )
+        try:
+            payload = self.build_payload(model, transcript, options)
+        except RequestBudgetExceeded as exc:
+            rejected = BudgetRejectedStream(model, exc.report)
+            stream.reject_locally(await rejected.result())
             return stream
         api_key = str(options.get("api_key") or self.api_key or (
             await _maybe(self.get_api_key(self.provider)) if self.get_api_key else "") or "")
@@ -811,6 +813,48 @@ class OpenAICompatStreamFn:
 # --- transcript → wire 消息 ---------------------------------------------------
 
 
+def build_wire_payload(
+    model: Any,
+    transcript: list[Any],
+    options: Mapping[str, Any],
+    *,
+    provider: str | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical OpenAI-compatible payload used by both gates."""
+    messages = [_to_wire_message(message) for message in transcript]
+    wire_model = str(model_name or getattr(model, "id", "") or "")
+    payload: dict[str, Any] = {"model": wire_model, "messages": messages, "stream": True}
+    provider_name = normalize_provider_name(provider or getattr(model, "provider", "") or "")
+    reasoning = options.get("reasoning")
+    if reasoning or capability_for(provider_name).reasoning_source == "provider_specific":
+        capability = capability_for(provider_name)
+        effort = str(reasoning) if reasoning else "none"
+        if capability.reasoning_source == "provider_specific":
+            top_level, extra_body = _opencode_go_reasoning_fields(payload["model"], effort)
+            payload.update(top_level)
+            payload.update(extra_body)
+        elif capability.reasoning_source == "wire_field":
+            payload["reasoning_effort"] = effort
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": declaration.name,
+                "description": declaration.description,
+                "parameters": dict(declaration.parameters or {}),
+            },
+        }
+        for declaration in get_current_tools(transcript)
+    ]
+    if tools:
+        payload["tools"] = tools
+    max_tokens = _max_tokens_for(model, payload)
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 def _to_wire_message(message: Any) -> dict[str, Any]:
     role = getattr(message, "role", None)
     if role == "system":
@@ -859,12 +903,13 @@ def _max_tokens_for(
     payload["messages"] = messages
     if tools:
         payload["tools"] = tools
-    assessment = assess_request_budget(
-        payload,
-        context_window=window,
-        output_reserve_tokens=0,
+    budget = inspect_request_budget(payload, context_window=window)
+    available = max(
+        1,
+        window
+        - int(budget.get("estimated_input_tokens") or 0)
+        - int(budget.get("safety_reserve") or 0),
     )
-    available = max(1, window - assessment.request_tokens - assessment.safety_margin_tokens)
     return min(limit, available) if limit is not None else available
 
 

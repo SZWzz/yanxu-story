@@ -229,7 +229,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           <label className="sr-only" htmlFor="tree-search">
             按名称查找文件
           </label>
-          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3 focus-within:ring-2 focus-within:ring-accent">
+          <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control bg-field px-2.5 text-ink-3 focus-within:ring-2 focus-within:ring-accent">
             <Search aria-hidden="true" className="size-3.5 shrink-0" />
             <input
               id="tree-search"
@@ -512,7 +512,7 @@ function Row(props: RowProps) {
         className={cn(
           // 选中态的一个语法（规范 §5.1）：surface 底 ＋ 2px accent 左竖条 ＋ 500 字重。
           // 原来用 accent-tint 铺底 —— 那是"作者的话"和"类型徽标"的用法。
-          'flex h-8 items-center gap-1.5 rounded-control border-l-2 border-transparent px-1.5 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
+          'flex h-8 items-center gap-2 rounded-control border-l-2 border-transparent px-1.5 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
           selected && 'border-accent bg-surface font-medium',
           props.dropTarget === entry.path && 'ring-1 ring-accent',
           unregistered && 'text-ink-3',

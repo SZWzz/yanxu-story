@@ -169,7 +169,12 @@ def _frozen_author_source(ctx: AgentToolContext, chapter_id: str | None) -> dict
 
 async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(ctx, args, include_context_options=True)
+    context = _context_bundle(
+        ctx,
+        args,
+        include_context_options=True,
+        include_agent_working_memory_candidates=False,
+    )
     run = narrative.create_run(
         chapter_id=args.chapter_id,
         kind=args.kind,
@@ -248,7 +253,12 @@ async def _run_story_narrative(
 
 async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(ctx, args, include_context_options=True)
+    context = _context_bundle(
+        ctx,
+        args,
+        include_context_options=True,
+        include_agent_working_memory_candidates=False,
+    )
     run = narrative.create_run(
         chapter_id=None,
         kind="setting",

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import replace
 import json
 
 import pytest
@@ -182,6 +183,22 @@ def test_write_chapter_rolls_back_file_and_revision_when_story_commit_fails(tmp_
     definition = registry.get("write_chapter")
     original = (tmp_path / "chapter.md").read_text(encoding="utf-8")
     original_revisions = store.list_chapter_revisions(chapter["id"])
+    args = definition.args_model(
+        chapter_id=chapter["id"],
+        content="# 第一章\n\n新的正文。\n",
+        expected_revision_id=chapter["current_revision_id"],
+    )
+    preview = registry.preview_call(
+        "write_chapter",
+        context,
+        args.model_dump(),
+        operation_id="session-1:turn-1:rollback-write",
+    )
+    context = replace(
+        context,
+        approval_baseline=preview["approval_baseline"],
+        operation_id="session-1:turn-1:rollback-write",
+    )
 
     def fail_commit(**_kwargs):
         raise RuntimeError("commit storage unavailable")
@@ -191,11 +208,7 @@ def test_write_chapter_rolls_back_file_and_revision_when_story_commit_fails(tmp_
         _run(
             definition.handler(
                 context,
-                definition.args_model(
-                    chapter_id=chapter["id"],
-                    content="# 第一章\n\n新的正文。\n",
-                    expected_revision_id=chapter["current_revision_id"],
-                ),
+                args,
             )
         )
 

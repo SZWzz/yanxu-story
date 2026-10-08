@@ -44,7 +44,7 @@ const NOT_A_COLOR: Record<string, Set<string>> = {
   caret: new Set(['auto', 'invert']),
   decoration: new Set(['solid', 'double', 'dotted', 'dashed', 'wavy', 'auto', '0', '1', '2', '4', '8', 'from-font', 'underline-offset-0', 'underline-offset-1', 'underline-offset-2', 'underline-offset-4', 'underline-offset-8']),
   fill: new Set(['none']),
-  stroke: new Set(['none', '0', '1', '2']),
+  stroke: new Set(['none', '0', '1', '2', 'dashoffset']),
 };
 
 /** 数字宽度与方向组合：`border-b-2`、`ring-1`、`text-2xl` 之类。 */
@@ -82,7 +82,7 @@ function offendingClasses(file: string): string[] {
     const base = raw.split('/')[0];
     const prefix = base.split('-')[0];
     if (!COLOR_PREFIXES.has(prefix)) continue;
-    const suffix = base.slice(prefix.length + 1);
+    const suffix = base.slice(prefix.length + 1).replace(/!$/, '');
     if (!suffix || suffix.startsWith('[')) continue; // 任意值 `bg-[#fff]` 不在这张表里
     if (definedColors.has(suffix)) continue;
     if (BUILTIN_COLORS.has(suffix)) continue;

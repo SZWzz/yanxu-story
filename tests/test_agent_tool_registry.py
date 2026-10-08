@@ -12,8 +12,9 @@ def test_catalog_module_owns_the_registered_tool_definitions():
 
     assert build_story_tool_catalog.__module__ == "backend.agent_tool_registry"
     assert facade.AgentToolRegistry.__module__ == "backend.agent_tools"
-    # AM21 加入 `stage_material_change`，TR04 加入受限能力发现工具：78 → 80。
-    assert len(catalog_names) == 80
+    # AW10 adds the two bounded built-in profile reads: 79 → 81.
+    # TR04 adds request_tool_capabilities and material staging adds one more tool: 78 → 82.
+    assert len(catalog_names) == 82
     assert len(set(catalog_names)) == len(catalog_names)
     assert registry_names == catalog_names
     assert definitions == registry.definitions()

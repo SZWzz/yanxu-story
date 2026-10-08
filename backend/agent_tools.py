@@ -243,6 +243,7 @@ from .agent_tool_proposals import (
     _thread_change_values,
 )
 from .story_material_candidates import bounded_changes as bounded_material_changes
+from .story_write_coordinator import preview_record_change
 from .agent_tool_skills import (
     list_skills as _list_skills,
     manage_skill as _manage_skill,
@@ -257,6 +258,8 @@ from .agent_tool_story_reads import (
     _get_story_card_set,
     _get_story_delivery,
     _get_story_entity,
+    _get_material_detail,
+    _get_material_schema,
     _get_story_fact,
     _get_story_graph,
     _get_story_narrative_run,
@@ -340,7 +343,7 @@ from .scope_projection import (
 from .story_knowledge import read_story_rule_documents
 from .story_review import ReviewError, ReviewService
 from .story_semantics import SemanticError, analyze_story_document, find_story_references, preview_refactor
-from .story_documents import ChapterDocumentAdapter
+from .story_documents import ChapterDocumentAdapter, content_fingerprint
 from .story_job_worker import StoryJobWorker
 from .story_state import (
     CHAPTER_STATUSES,
@@ -654,6 +657,114 @@ def _tool_args_hash(value: Any) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _freeze_approval_baseline(preview: Mapping[str, Any], raw_args: Any) -> dict[str, Any]:
+    """Attach the canonical call fingerprint and immutable preview digest."""
+
+    frozen = dict(preview)
+    baseline = dict(frozen.get("approval_baseline") or {})
+    baseline.setdefault(
+        "target_id",
+        frozen.get("chapter_id") or frozen.get("entity_id") or frozen.get("target"),
+    )
+    baseline["args_hash"] = _tool_args_hash(raw_args)
+    baseline.pop("preview_hash", None)
+    digest = _tool_args_hash(
+        {
+            "target_id": baseline.get("target_id"),
+            "baseline": baseline,
+            "preview": {
+                key: frozen.get(key)
+                for key in (
+                    "operation",
+                    "before",
+                    "after",
+                    "changed_fields",
+                    "before_hash",
+                    "after_hash",
+                    "diff",
+                    "source",
+                    "request",
+                )
+                if key in frozen
+            },
+        }
+    )
+    baseline["preview_hash"] = digest
+    frozen["approval_baseline"] = baseline
+    return frozen
+
+
+_VERSION_BOUND_TOOLS = frozenset(
+    {
+        "stage_entity_change",
+        "stage_relationship_change",
+        "stage_fact_change",
+        "stage_thread_change",
+        "stage_material_change",
+        "stage_chapter_change",
+        "manage_chapter",
+        "refactor_story_semantics",
+        "stage_semantic_refactor",
+        "write_chapter",
+    }
+)
+
+
+def _bind_approved_revision_args(
+    tool_name: str, args: BaseModel, baseline: Mapping[str, Any], raw_args: Mapping[str, Any]
+) -> BaseModel:
+    """Use the durable server preview as the write baseline, never a fresh read."""
+
+    if tool_name not in _VERSION_BOUND_TOOLS:
+        return args
+    expected_hash = str(baseline.get("args_hash") or "")
+    if not expected_hash or expected_hash != _tool_args_hash(raw_args):
+        raise ToolRejected("approval_stale: approved arguments no longer match the frozen preview")
+    requested_target = next(
+        (
+            str(getattr(args, field) or "")
+            for field in ("entity_id", "relationship_id", "fact_id", "thread_id", "chapter_id")
+            if getattr(args, field, None)
+        ),
+        "",
+    )
+    frozen_target = str(baseline.get("target_id") or "")
+    if requested_target and frozen_target and requested_target != frozen_target:
+        raise ToolRejected("approval_stale: approved target differs from the frozen preview")
+
+    updates: dict[str, Any] = {}
+
+    def bind_revision(field: str, baseline_value: Any, *, required: bool = True) -> None:
+        frozen_value = str(baseline_value or "")
+        supplied = str(getattr(args, field, None) or "")
+        if required and not frozen_value:
+            raise ToolRejected("approval_stale: approved preview has no version baseline; reapproval required")
+        if supplied and frozen_value and supplied != frozen_value:
+            raise ToolRejected("approval_stale: supplied revision differs from the approved preview")
+        if frozen_value:
+            updates[field] = frozen_value
+
+    if isinstance(args, StageEntityChangeArgs) and args.action in {"update", "delete"}:
+        bind_revision("expected_revision_id", baseline.get("entity_revision") or baseline.get("record_revision"))
+        bind_revision("expected_updated_at", baseline.get("record_updated_at"), required=False)
+    elif isinstance(args, (StageRelationshipChangeArgs, StageFactChangeArgs, StageThreadChangeArgs)) and args.action in {"update", "delete"}:
+        bind_revision("expected_revision_id", baseline.get("record_revision"))
+    elif isinstance(args, StageChapterChangeArgs):
+        if args.action in {"update", "archive"}:
+            bind_revision("expected_revision_id", baseline.get("chapter_revision_id") or baseline.get("record_revision"))
+            bind_revision("expected_updated_at", baseline.get("record_updated_at"), required=False)
+            if args.content is not None and not baseline.get("file_fingerprint"):
+                raise ToolRejected("approval_stale: approved chapter preview has no file fingerprint; reapproval required")
+    elif isinstance(args, StageMaterialChangeArgs):
+        bind_revision("source_revision", baseline.get("entity_revision"))
+    elif isinstance(args, WriteChapterArgs):
+        bind_revision("expected_revision_id", baseline.get("chapter_revision_id") or baseline.get("record_revision"))
+    elif isinstance(args, StageSemanticRefactorArgs):
+        bind_revision("expected_revision_id", baseline.get("chapter_revision_id") or baseline.get("record_revision"))
+        bind_revision("expected_input_fingerprint", baseline.get("semantic_input_fingerprint"))
+    return args.model_copy(update=updates) if updates else args
+
+
 def _operation_result(value: Any) -> Any:
     if not isinstance(value, Mapping):
         return value
@@ -819,13 +930,14 @@ class AgentToolRegistry:
             }
         else:
             preview = definition.preview(context, args)
-        return {
+        result = {
             "operation_id": operation_id,
             "tool_name": definition.name,
             "category": definition.category,
             "access": definition.access,
             **dict(preview),
         }
+        return _freeze_approval_baseline(result, parsed_args)
 
     async def invoke_tool_neutral(
         self,
@@ -980,6 +1092,57 @@ class AgentToolRegistry:
                     raise ToolRejected("approved file or Skill arguments no longer match the preview")
                 if before_hash is not None:
                     args = args.model_copy(update={"expected_hash": before_hash})
+            prior_applied = journal.find_applied_operation(
+                turn_id=tool_context.turn_id,
+                tool_name=_definition.name,
+                args_hash=expected_args_hash,
+            )
+            if prior_applied is not None:
+                # Provider call IDs are transport labels. Replaying the exact
+                # same registered tool and complete argument fingerprint in a
+                # retry must return its receipt even if the provider generated
+                # a new ID. Similar names or partially matching arguments do
+                # not qualify.
+                result = prior_applied.get("result")
+                if tool_context.loop_guard is not None:
+                    tool_context.loop_guard.mark_server_verification()
+                    tool_context.loop_guard.observe_result(
+                        result,
+                        tool_name=_definition.name,
+                        read_only=False,
+                    )
+                if serialized_size(result) > _definition.max_result_chars:
+                    return payload_too_large(_definition.max_result_chars)
+                return _bounded(result, _definition.max_result_chars)
+            prior_identity = journal.get_operation(operation_id)
+            prior_result = (prior_identity or {}).get("result")
+            if (
+                prior_identity is not None
+                and str(prior_identity.get("status") or "") == "reconciled"
+                and isinstance(prior_result, Mapping)
+                and prior_result.get("reconciled_as") == "not_applied"
+            ):
+                # A proven non-application is safe to execute as a new attempt,
+                # but the old terminal journal row remains immutable. Scope the
+                # new identity to this retry attempt and refresh its preview.
+                operation_id = operation_identity(
+                    session_id=tool_context.session_id,
+                    turn_id=tool_context.turn_id,
+                    tool_call_id=f"{tool_call_id or _definition.name}:retry:{tool_context.attempt_id}",
+                    args=raw_args,
+                )
+                approval_preview = self.preview_call(
+                    _definition.name,
+                    tool_context,
+                    raw_args,
+                    operation_id=operation_id,
+                )
+                approval_preview = {
+                    **dict(approval_preview),
+                    "authorization_mode": authorization.mode,
+                    "authorization_reason": authorization.reason,
+                    "authorization_grant": "session" if not authorization.requires_user_approval else "author",
+                }
             operation = journal.create_operation(
                 operation_id=operation_id,
                 turn_id=tool_context.turn_id,
@@ -1004,7 +1167,12 @@ class AgentToolRegistry:
                 expected_statuses=("planned",),
                 **lease_kwargs(),
             )
-            tool_context = replace(tool_context, operation_id=operation_id)
+            baseline = approval_preview.get("approval_baseline")
+            tool_context = replace(
+                tool_context,
+                operation_id=operation_id,
+                approval_baseline=dict(baseline) if isinstance(baseline, Mapping) else {},
+            )
         if tool_context.loop_guard is not None:
             # 计数放在授权之后：被挂起、被拒、参数不对的那一笔**没有写**。
             # 把它算成一次写，会让「写完必须核对」那道门在一笔根本没发生的写之后拦住收尾。
@@ -1013,10 +1181,23 @@ class AgentToolRegistry:
                 raw_args,
                 mutating=_definition.access != "read",
             )
+        operation_status: str | None = None
         try:
+            if journal is not None and operation_id:
+                frozen_preview = _freeze_approval_baseline(approval_preview, raw_args)
+                frozen_baseline = dict(frozen_preview.get("approval_baseline") or {})
+                if str(frozen_baseline.get("preview_hash") or "") != str(
+                    tool_context.approval_baseline.get("preview_hash") or ""
+                ):
+                    raise ToolRejected("approval_stale: approved preview integrity changed; reapproval required")
+                args = _bind_approved_revision_args(
+                    _definition.name,
+                    args,
+                    tool_context.approval_baseline,
+                    raw_args,
+                )
             if journal is not None and operation_id and not lease_is_valid():
                 raise ToolRejected("approved operation lease is no longer active")
-            operation_status: str | None = None
             result = _definition.handler(tool_context, args)
             if inspect.isawaitable(result):
                 result = await result
@@ -1076,9 +1257,9 @@ class AgentToolRegistry:
             raise
         except ToolOutcome as exc:
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()
-                    for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                    for marker in ("hash", "changed", "preview", "target was not found", "revision", "fingerprint", "approval_stale", "candidate_stale", "proposal_stale")
                 )
                 if stale:
                     journal.update_operation(
@@ -1104,19 +1285,20 @@ class AgentToolRegistry:
                         "approval_stale: approved preview is stale; file hash changed; reapproval required"
                     ) from exc
                 else:
+                    outcome_unknown = "outcome unknown" in str(exc).lower()
                     journal.update_operation(
                         operation_id,
-                        status="outcome_unknown" if _definition.name == "run_bash" else "failed",
-                        error={"code": "tool_execution_failed"},
+                        status="outcome_unknown" if _definition.name == "run_bash" or outcome_unknown else "failed",
+                        error={"code": "outcome_unknown" if outcome_unknown else "tool_execution_failed"},
                         expected_statuses=("running",),
                         **lease_kwargs(),
                     )
             raise
         except Exception as exc:
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()
-                    for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                    for marker in ("hash", "changed", "preview", "target was not found", "revision", "fingerprint", "approval_stale", "candidate_stale", "proposal_stale")
                 )
                 if stale:
                     journal.update_operation(
@@ -1139,10 +1321,11 @@ class AgentToolRegistry:
                         "approval_stale: approved preview is stale; file hash changed; reapproval required"
                     ) from exc
                 else:
+                    outcome_unknown = "outcome unknown" in str(exc).lower()
                     journal.update_operation(
                         operation_id,
-                        status="outcome_unknown" if _definition.name == "run_bash" else "failed",
-                        error={"code": "tool_execution_failed"},
+                        status="outcome_unknown" if _definition.name == "run_bash" or outcome_unknown else "failed",
+                        error={"code": "outcome_unknown" if outcome_unknown else "tool_execution_failed"},
                         expected_statuses=("running",),
                         **lease_kwargs(),
                     )
@@ -1285,6 +1468,36 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
                 StageThreadChangeArgs,
             ),
         )
+        source_preview = None
+        approval_baseline: dict[str, Any] = {
+            "target_id": str(resource_id or "") or None,
+            "record_type": resource_name,
+            "record_revision": str(current.get("revision_id") or "") or None,
+            "record_updated_at": str(current.get("updated_at") or "") or None,
+        }
+        if resource_name in {"entity", "relationship", "fact", "thread"}:
+            record_preview = preview_record_change(
+                ctx.store,
+                ctx.notes_root,
+                {
+                    "kind": f"{resource_name}_{action or 'update'}",
+                    "payload": data,
+                },
+                operation_id=ctx.operation_id,
+            )
+            source_preview = record_preview.get("source")
+            approval_baseline = dict(record_preview.get("approval_baseline") or approval_baseline)
+        elif resource_name == "chapter" and current:
+            note_path = str(current.get("note_path") or "")
+            chapter_content = get_note_content(str(ctx.notes_root), note_path) if ctx.notes_root and note_path else None
+            approval_baseline.update(
+                {
+                    "chapter_revision_id": str(current.get("current_revision_id") or "") or None,
+                    "file_fingerprint": content_fingerprint(chapter_content) if chapter_content is not None else None,
+                    "source_fingerprint": content_fingerprint(chapter_content) if chapter_content is not None else None,
+                    "note_path": note_path,
+                }
+            )
         preview = {
             "operation": operation,
             "summary": (
@@ -1302,6 +1515,8 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
             "reversible": True,
             "project_id": ctx.project_id,
             "staged_only": staged_only,
+            "source": source_preview,
+            "approval_baseline": approval_baseline,
         }
         # These typed material operations stage a review record; they do not
         # claim to have written the proposed `after` value into canon. The
@@ -1326,6 +1541,18 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
             "revision_id": chapter.get("current_revision_id") if chapter else None,
             "input_fingerprint": preview["input_fingerprint"],
         }
+        chapter_content = content or ""
+        approval_baseline = {
+            "target_id": args.chapter_id,
+            "record_type": "chapter",
+            "record_revision": str((chapter or {}).get("current_revision_id") or "") or None,
+            "chapter_revision_id": str((chapter or {}).get("current_revision_id") or "") or None,
+            "record_updated_at": str((chapter or {}).get("updated_at") or "") or None,
+            "file_fingerprint": content_fingerprint(chapter_content),
+            "source_fingerprint": content_fingerprint(chapter_content),
+            "semantic_input_fingerprint": str(preview.get("input_fingerprint") or ""),
+            "note_path": str((chapter or {}).get("note_path") or ""),
+        }
         after = {"replacement": args.replacement, "changes": preview["changes"]}
         return {
             "operation": "semantic_refactor",
@@ -1339,6 +1566,7 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
             "request": bounded_value(data, 4_000),
             "reversible": True,
             "project_id": ctx.project_id,
+            "approval_baseline": approval_baseline,
         }
 
     target = next(
@@ -1381,9 +1609,10 @@ def _preview_write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> Map
     if chapter is None:
         raise StoryStateError("chapter not found")
     current_revision_id = str(chapter.get("current_revision_id") or "")
-    if args.expected_revision_id != current_revision_id:
+    if args.expected_revision_id and args.expected_revision_id != current_revision_id:
         raise StoryStateError("chapter revision changed since it was read")
     current = str(chapter.get("content") or "")
+    fingerprint = content_fingerprint(current)
     return {
         "operation": "write_chapter",
         "summary": f"将完整内容写入正典章节「{chapter.get('title') or args.chapter_id}」，并记录 Story Commit",
@@ -1397,6 +1626,16 @@ def _preview_write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> Map
         "before_hash": _sha256_text(current),
         "after_hash": _sha256_text(args.content),
         "diff": _diff_preview(current, args.content, str(chapter.get("note_path") or args.chapter_id)),
+        "approval_baseline": {
+            "target_id": args.chapter_id,
+            "record_type": "chapter",
+            "record_revision": current_revision_id,
+            "chapter_revision_id": current_revision_id,
+            "record_updated_at": str(chapter.get("updated_at") or "") or None,
+            "file_fingerprint": fingerprint,
+            "source_fingerprint": fingerprint,
+            "note_path": str(chapter.get("note_path") or ""),
+        },
         "reversible": True,
     }
 
@@ -1460,6 +1699,9 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
     if chapter is None:
         raise StoryStateError("chapter not found")
     old_content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or ""))
+    expected_content_fingerprint = str(ctx.approval_baseline.get("file_fingerprint") or "")
+    if not expected_content_fingerprint:
+        raise ToolRejected("approval_stale: approved preview has no file fingerprint; reapproval required")
     operation_id = ctx.operation_id or f"agent-chapter-{uuid.uuid4().hex}"
     message = str(args.author_message or f"Agent 写入 {chapter.get('title') or '章节'}").strip()
     message = f"{message} [agent-operation:{operation_id}]"
@@ -1469,6 +1711,7 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
             "chapter_id": args.chapter_id,
             "content": args.content,
             "expected_revision_id": args.expected_revision_id,
+            "expected_content_fingerprint": expected_content_fingerprint,
             "author_message": args.author_message,
         }
     )
@@ -1479,6 +1722,7 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
     updated = adapter.update(
         args.chapter_id,
         expected_revision_id=args.expected_revision_id,
+        expected_content_fingerprint=expected_content_fingerprint,
         content=args.content,
         content_supplied=True,
         author="author via Agent",
@@ -1494,6 +1738,11 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
     commit = stored_result.get("callback_result")
     if not isinstance(commit, Mapping):
         raise StoryStateError("chapter operation did not record its Story Commit result")
+    if ctx.loop_guard is not None:
+        # The document operation receipt and its Story Commit are durable
+        # server-owned postflight evidence. A second model read would not add
+        # confidence after this readback and can trigger an unnecessary loop.
+        ctx.loop_guard.mark_server_verification()
     base_revision = next(
         (
             revision
@@ -1828,6 +2077,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_get_story_card_set', _get_story_card_set),
         ('_get_story_delivery', _get_story_delivery),
         ('_get_story_entity', _get_story_entity),
+        ('_get_material_detail', _get_material_detail),
+        ('_get_material_schema', _get_material_schema),
         ('_get_story_fact', _get_story_fact),
         ('_get_story_graph', _get_story_graph),
         ('_get_story_narrative_run', _get_story_narrative_run),

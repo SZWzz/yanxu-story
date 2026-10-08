@@ -48,6 +48,9 @@ def belief_projection_text(
     to the canonical title, summary, or body.
     """
 
+    purpose = str(verdict.get("purpose") or "")
+    if purpose and purpose != "pov_generation":
+        return None
     epistemic = str(verdict.get("epistemic") or "")
     label = _BELIEF_LABELS.get(epistemic)
     if label is None:

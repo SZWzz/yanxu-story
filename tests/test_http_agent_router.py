@@ -11,7 +11,7 @@ def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 54
+    assert len(routes) == 55
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
@@ -20,6 +20,7 @@ def test_agent_routes_live_in_a_main_independent_router():
     assert "/agent/sessions/{session_id}/context-compressions/latest" in paths
     assert "/agent/sessions/{session_id}/context-compressions/{operation_id}/confirm" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile" in paths
+    assert "/agent/sessions/{session_id}/artifacts/{artifact_id}/continue" in paths
     assert all(route.path.startswith("/agent/") for route in routes)
     registrations = [
         (route.path, method)

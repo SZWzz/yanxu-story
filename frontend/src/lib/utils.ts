@@ -4,7 +4,7 @@ import { extendTailwindMerge } from 'tailwind-merge';
 const twMerge = extendTailwindMerge({
   extend: {
     theme: {
-      // Tailwind Merge otherwise treats these `text-*` font-size tokens as
+      // Tailwind Merge otherwise treats these text-prefixed font-size tokens as
       // text colors and can drop a Button variant's foreground color.
       text: ['display', 'title', 'body', 'manuscript', 'ui', 'meta'],
     },

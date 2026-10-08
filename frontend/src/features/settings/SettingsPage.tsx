@@ -959,7 +959,7 @@ export function SettingsPage({
             {GROUPS.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}
           </select>
         </label>
-        <nav aria-label="设置分组" className="hidden shrink-0 space-y-0.5 overflow-y-auto @3xl:block @3xl:w-[220px]">
+        <nav aria-label="设置分组" className="hidden shrink-0 space-y-1 overflow-y-auto @3xl:block @3xl:w-[220px]">
           {GROUPS.map((row) => (
             <button
               key={row.id}
@@ -968,7 +968,7 @@ export function SettingsPage({
               aria-pressed={group === row.id}
               onClick={() => setGroup(row.id)}
               className={
-                'flex h-12 w-full flex-col justify-center gap-0.5 rounded-control border-l-2 px-2.5 py-1.5 text-left ' +
+                'flex h-12 w-full flex-col justify-center gap-1 rounded-control border-l-2 px-2.5 py-1.5 text-left ' +
                 (group === row.id
                   ? 'border-accent bg-surface text-ink'
                   : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')

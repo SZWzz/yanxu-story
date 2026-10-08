@@ -29,11 +29,12 @@ from .agent_harness import (
 )
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
 from .agent_memory import AgentMemoryStore, partition_memory_sources
-from .agent_core.types import AssistantMessage, Model, ToolCall, ToolResultMessage
+from .agent_core.types import AssistantMessage, Model, StopReason, ToolCall, ToolResultMessage
 from .agent_runtime.checkpoint import (
     as_record,
     checkpoint_from_legacy_batch,
     checkpoint_from_pause,
+    fingerprint_value,
     load_checkpoint,
 )
 from .agent_runtime.history import (
@@ -52,6 +53,7 @@ from .agent_runtime.selection import decide_engine
 from .agent_store import (
     AGENT_CORE_ENGINE,
     LEGACY_ENGINE,
+    MAX_CHECKPOINT_CHARS,
     MAX_CONTEXT_COMPRESSION_CHARS,
     AgentConflict,
     AgentExpired,
@@ -67,13 +69,16 @@ from .agent_tools import (
     _read_utf8_file,
     _workspace_path,
     build_story_tool_registry,
+    _tool_args_hash,
     operation_identity,
 )
 from .agent_tool_scope import resolve_turn_scope, scope_history_for_turn
+from .agent_tool_provenance import PROVENANCE_KEY, policy_fingerprint, policy_for_context
 from .agent_contracts import public_operation
 from .agent_event_stream import AgentEventFanout
 from .agent_interaction_host import resolve_pending_decision
 from .agent_task_host import AgentTaskHost
+from .agent_task_policy import AgentTaskPolicyError, ResolvedTaskPolicy, resolve_task_policy
 from .agent_turn_order import AgentTurnOrder
 from .context_builder import build_context, estimate_context_tokens
 from .ai import (
@@ -330,6 +335,8 @@ class _StreamPhaseState:
 
     assistant_text: list[str]
     usage: dict[str, Any]
+    result_history: list[Any]
+    continuation_checkpoint: dict[str, Any] | None
     completion_payload: dict[str, Any]
     deferred_events: list[HarnessEvent]
     assistant_delta_buffer: list[str]
@@ -337,6 +344,8 @@ class _StreamPhaseState:
     assistant_delta_flush_task: asyncio.Task[Any] | None
     assistant_delta_flush_error: Exception | None
     heartbeat_task: asyncio.Task[Any] | None
+    context_consumption_payload: dict[str, Any]
+    context_consumption_recorded: bool
 
 class AgentService:
     """Durable session API plus in-process stream fan-out."""
@@ -417,19 +426,14 @@ class AgentService:
             store = AgentStore(self.store_provider(project_id))
             self._stores[project_id] = store
         store = self._stores[project_id]
-        if project_id not in self._recovered_projects:
-            self._recovered_projects.add(project_id)
-            for turn in store.recover_incomplete_turns():
-                self._append(
-                    project_id,
-                    turn["session_id"],
-                    turn_id=turn["id"],
-                    run_id=f"agent_run_recovery_{uuid.uuid4().hex}",
-                    attempt_id=f"agent_attempt_recovery_{uuid.uuid4().hex}",
-                    event_type="run_unknown",
-                    status="outcome_unknown",
-                    payload={"code": "service_restarted", "retryable": True},
-                )
+        self._recovered_projects.add(project_id)
+        # A project may first be observed while a lease is still live and only
+        # expire later. Recheck a bounded page on each existing service access;
+        # the store's transaction/CAS makes concurrent service checks single-winner.
+        for recovered in store.recover_incomplete_turns(limit=50):
+            event = recovered.get("_recovery_event")
+            if isinstance(event, Mapping):
+                self._publish(project_id, str(recovered.get("session_id") or ""), dict(event))
         if project_id not in self._compression_recovered_projects:
             store.recover_incomplete_context_compressions()
             self._compression_recovered_projects.add(project_id)
@@ -485,11 +489,26 @@ class AgentService:
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
-        snapshot = dict(session.get("context") or {})
-        snapshot.update(self._validate_context(context))
-        snapshot["chapter_id"] = str(
-            snapshot.get("chapter_id") or session.get("chapter_id") or ""
-        ).strip()
+        requested = self._validate_context(context)
+        target_selection = requested.get("target_selection")
+        if isinstance(target_selection, Mapping):
+            target_binding = self._resolve_target_selection(project_id, target_selection)
+            target_chapter_id = str(target_binding.get("target_chapter_id") or "").strip()
+            requested["chapter_id"] = target_chapter_id
+        else:
+            target_chapter_id = str(
+                requested.get("chapter_id") or session.get("chapter_id") or ""
+            ).strip()
+        snapshot, _task_policy = self._context_with_task_policy(
+            store.story_store,
+            session,
+            requested,
+            workflow=str(requested.get("workflow") or ""),
+            target={"chapter_id": target_chapter_id},
+            legacy="scope" in requested and not any(
+                key in requested for key in ("context_version", "knowledge_mode")
+            ),
+        )
         workspace_root = Path(self.workspace_root_provider(project_id)).resolve()
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
         tool_context = AgentToolContext(
@@ -537,6 +556,7 @@ class AgentService:
         session_id: str,
         scoped_history: Sequence[Mapping[str, Any]],
         turn_scope: Mapping[str, Any],
+        task_policy_fingerprint: str = "",
     ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
         """Use a confirmed summary for model input while retaining its source prefix."""
 
@@ -547,7 +567,10 @@ class AgentService:
         covered_count = int(checkpoint.get("covered_message_count") or 0)
         if covered_count <= 0 or covered_count > len(history):
             return history, {}, []
-        current_scope_fingerprint = self._compression_history_fingerprint([dict(turn_scope)])
+        current_scope_rows: list[Mapping[str, Any]] = [dict(turn_scope)]
+        if task_policy_fingerprint:
+            current_scope_rows.append({"task_policy_fingerprint": task_policy_fingerprint})
+        current_scope_fingerprint = self._compression_history_fingerprint(current_scope_rows)
         if current_scope_fingerprint != str(checkpoint.get("scope_fingerprint") or ""):
             return history, {}, []
         covered_prefix = history[:covered_count]
@@ -614,9 +637,17 @@ class AgentService:
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
-        snapshot = self._validate_context(context)
-        snapshot["chapter_id"] = str(snapshot.get("chapter_id") or session.get("chapter_id") or "").strip()
-        snapshot["scope"] = str(snapshot.get("scope") or "pov").strip().lower()
+        requested = self._validate_context(context)
+        snapshot, task_policy = self._context_with_task_policy(
+            store.story_store,
+            session,
+            requested,
+            workflow=str(requested.get("workflow") or ""),
+            target={"chapter_id": requested.get("chapter_id") or session.get("chapter_id")},
+            legacy="scope" in requested and not any(
+                key in requested for key in ("context_version", "knowledge_mode")
+            ),
+        )
         turn_scope = resolve_turn_scope(store.story_store, snapshot)
         history_value = session.get("message_history") or []
         history = [dict(item) for item in history_value if isinstance(item, Mapping)]
@@ -627,10 +658,17 @@ class AgentService:
             viewer_entity_id=turn_scope["viewer_entity_id"] or None,
             story_position_id=turn_scope["story_position_id"] or None,
             reader_position_id=turn_scope["reader_position_id"] or None,
+            scope=turn_scope["scope"],
+            chapter_id=snapshot.get("chapter_id"),
+            notes_root=str(Path(self.notes_root_provider(project_id)).resolve()),
+            workspace_root=str(Path(self.workspace_root_provider(project_id)).resolve()),
         )
         if not scoped_history:
             raise AgentConflict("当前视角下没有可压缩的对话历史")
-        scope_fingerprint = self._compression_history_fingerprint([turn_scope])
+        scope_rows: list[Mapping[str, Any]] = [turn_scope]
+        if task_policy.context_version >= 2:
+            scope_rows.append({"task_policy_fingerprint": task_policy.policy_fingerprint})
+        scope_fingerprint = self._compression_history_fingerprint(scope_rows)
         covered_history_fingerprint = self._compression_history_fingerprint(scoped_history)
         transcript = self._compression_history_text(scoped_history)
         return {
@@ -933,10 +971,11 @@ class AgentService:
     ) -> dict[str, Any]:
         """Build the exact context bundle a turn will use and bind every input to its id."""
 
-        chapter_id = str(context.get("chapter_id") or session.get("chapter_id") or "").strip() or None
+        chapter_value = context.get("chapter_id") if "chapter_id" in context else session.get("chapter_id")
+        chapter_id = str(chapter_value or "").strip() or None
         scene = str(context.get("scene") or "chapter_generation").strip()
         query = str(prompt if prompt is not None else context.get("query") or "").strip()
-        scope = scope_override or str(context.get("scope") or "pov").strip().lower() or "pov"
+        scope = scope_override or str(context.get("scope") or "author").strip().lower() or "author"
         if scope not in {"pov", "author", "project"}:
             raise ValueError("unsupported context scope")
         selection = context.get("selection")
@@ -982,6 +1021,11 @@ class AgentService:
             "scene": scene,
             "query": query,
             "scope": scope,
+            "context_version": context.get("context_version", 1),
+            "work_scope": context.get("work_scope") or "",
+            "knowledge_mode": context.get("resolved_knowledge_mode") or context.get("knowledge_mode") or "",
+            "narration": context.get("narration") or "unspecified",
+            "policy_fingerprint": context.get("policy_fingerprint") or "",
             "story_position_id": story_position_id or "",
             "reader_position_id": reader_position_id or "",
             "viewer_entity_id": str(context.get("viewer_entity_id") or ""),
@@ -1003,8 +1047,60 @@ class AgentService:
         bundle["chapter_id"] = chapter_id or ""
         bundle["scene"] = scene
         bundle["scope"] = scope
+        bundle["context_version"] = int(context.get("context_version") or 1)
+        bundle["work_scope"] = str(context.get("work_scope") or "project")
+        bundle["knowledge_mode"] = str(
+            context.get("resolved_knowledge_mode") or context.get("knowledge_mode") or "author"
+        )
+        bundle["requested_knowledge_mode"] = str(context.get("knowledge_mode") or "author")
+        bundle["viewer_entity_id"] = str(context.get("viewer_entity_id") or "")
+        bundle["viewer_entity_source"] = str(context.get("viewer_entity_source") or "")
+        bundle["narration"] = str(context.get("narration") or "unspecified")
+        bundle["policy_fingerprint"] = str(context.get("policy_fingerprint") or "")
         bundle["reader_position_id"] = reader_position_id or ""
         return bundle
+
+    @staticmethod
+    def _context_with_task_policy(
+        story_store: StoryStateStore,
+        session: Mapping[str, Any],
+        request_context: Mapping[str, Any] | None,
+        *,
+        workflow: str = "",
+        target: Mapping[str, Any] | None = None,
+        legacy: bool = False,
+    ) -> tuple[dict[str, Any], ResolvedTaskPolicy]:
+        """Merge session defaults with one request and freeze its resolved policy."""
+
+        merged = dict(session.get("context") or {})
+        requested = dict(request_context or {})
+        merged.update(requested)
+        # Knowledge policy is per turn. A session's old POV choice must not
+        # silently carry into a new ordinary message when this request did not
+        # choose a mode of its own.
+        if "knowledge_mode" not in requested:
+            for key in ("knowledge_mode", "resolved_knowledge_mode"):
+                merged.pop(key, None)
+        if "scope" not in requested:
+            merged.pop("scope", None)
+        if "viewer_entity_id" not in requested:
+            merged.pop("viewer_entity_id", None)
+        if "viewer_entity_source" not in requested:
+            merged.pop("viewer_entity_source", None)
+        target_value = dict(target or {})
+        target_value.setdefault("chapter_id", merged.get("chapter_id") or session.get("chapter_id"))
+        try:
+            policy = resolve_task_policy(
+                story_store,
+                merged,
+                target_value,
+                workflow,
+                legacy=legacy,
+            )
+        except AgentTaskPolicyError as exc:
+            raise AgentContextPreviewConflict(exc.code, str(exc)) from exc
+        merged.update(policy.as_context())
+        return merged, policy
 
     def preview_context(
         self,
@@ -1020,15 +1116,34 @@ class AgentService:
         if session is None:
             raise KeyError("agent session not found")
         provider_snapshot = self._provider_snapshot(project_id)
+        preview_context = dict(context or {})
+        target_selection = preview_context.get("target_selection")
+        if isinstance(target_selection, Mapping):
+            target_binding = self._resolve_target_selection(project_id, target_selection)
+            target_chapter_id = str(target_binding.get("target_chapter_id") or "").strip()
+            preview_context["chapter_id"] = target_chapter_id
+        else:
+            target_chapter_id = str(
+                preview_context.get("chapter_id") or session.get("chapter_id") or ""
+            ).strip()
+        normalized, policy = self._context_with_task_policy(
+            store.story_store,
+            session,
+            preview_context,
+            workflow=str(preview_context.get("workflow") or ""),
+            target={"chapter_id": target_chapter_id},
+            legacy="scope" in preview_context and not any(
+                key in preview_context for key in ("context_version", "knowledge_mode")
+            ),
+        )
         bundle = self._context_bundle_for(
             project_id,
             self.notes_root_provider(project_id),
             store.story_store,
             session,
-            context,
+            normalized,
             context_window=int(provider_snapshot.get("context_window") or 0) or None,
             max_output_tokens=int(provider_snapshot.get("max_output_tokens") or 0) or None,
-            scope_override="pov",
         )
         return {
             "project_id": project_id,
@@ -1036,6 +1151,15 @@ class AgentService:
             "chapter_id": bundle["chapter_id"],
             "scene": bundle["scene"],
             "scope": bundle["scope"],
+            "context_version": policy.context_version,
+            "work_scope": policy.work_scope,
+            "requested_knowledge_mode": policy.requested_knowledge_mode,
+            "knowledge_mode": policy.knowledge_mode,
+            "viewer_entity_id": policy.viewer_entity_id or "",
+            "viewer_entity_source": policy.viewer_entity_source,
+            "narration": policy.narration,
+            "requires_context": policy.requires_context,
+            "policy_fingerprint": policy.policy_fingerprint,
             "fingerprint": bundle["fingerprint"],
             "preparation_id": bundle["agent_preparation_id"],
             "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
@@ -1552,7 +1676,12 @@ class AgentService:
         fingerprint = document_service.current_fingerprint(target_id)
         if fingerprint is None:
             raise AgentConflict("所选文档目标当前不可写入，请重新选择目标")
-        return {"target_document_id": target_id, "base_fingerprint": fingerprint}
+        binding = {"target_document_id": target_id, "base_fingerprint": fingerprint}
+        note_path = str(document.get("path") or "").replace("\\", "/").strip()
+        chapter_id = self.store_provider(project_id).chapter_id_by_note_path().get(note_path)
+        if chapter_id:
+            binding["target_chapter_id"] = str(chapter_id)
+        return binding
 
     def _recovery_source_snapshot(
         self,
@@ -2510,11 +2639,36 @@ class AgentService:
             }
             if not recovery_candidate_id:
                 raise ValueError("recovery candidate binding is required")
-        bound_chapter_id = str(
-            chapter_id or turn_context.get("chapter_id") or session.get("chapter_id") or ""
-        ).strip() or None
+        if normalized_target_selection is not None:
+            bound_chapter_id = str(target_binding.get("target_chapter_id") or "").strip() or None
+        else:
+            bound_chapter_id = str(
+                chapter_id or turn_context.get("chapter_id") or session.get("chapter_id") or ""
+            ).strip() or None
         if bound_chapter_id:
             turn_context["chapter_id"] = bound_chapter_id
+        elif normalized_target_selection is not None:
+            # An unrelated document target clears the session chapter as the
+            # policy target. The durable artifact is still bound to the chosen
+            # document, while inherit resolves to author access if it has no POV.
+            turn_context["chapter_id"] = ""
+        if normalized_target_selection is not None:
+            turn_context["target_selection"] = normalized_target_selection
+        if workflow:
+            turn_context["workflow"] = workflow
+        turn_context, task_policy = self._context_with_task_policy(
+            store.story_store,
+            session,
+            turn_context,
+            workflow=workflow,
+            target={
+                "chapter_id": bound_chapter_id,
+                "target_chapter_id": target_binding.get("target_chapter_id"),
+            },
+            legacy="scope" in turn_context and not any(
+                key in turn_context for key in ("context_version", "knowledge_mode")
+            ),
+        )
         turn_context["query"] = prompt
         context_window = int(provider_snapshot.get("context_window") or 0) or None
         max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
@@ -2534,8 +2688,6 @@ class AgentService:
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             prompt=prompt,
-            # Only a preview created through the POV preview endpoint may bind a POV send.
-            scope_override="pov" if requested_preparation_id else None,
         )
         if requested_preparation_id and (
             requested_preparation_id != context_bundle["agent_preparation_id"]
@@ -2553,6 +2705,7 @@ class AgentService:
         turn_context.update(
             {
                 "scope": context_bundle["scope"],
+                "policy_fingerprint": task_policy.policy_fingerprint,
                 "scene": context_bundle["scene"],
                 "query": prompt,
                 "context_char_budget": context_bundle["context_char_budget"],
@@ -2832,6 +2985,17 @@ class AgentService:
             raise ValueError(f"agent context exceeds {MAX_AGENT_CONTEXT_CHARS} characters")
         return value
 
+    @staticmethod
+    def _resume_config_fingerprint(config: Mapping[str, Any]) -> str:
+        """Fingerprint the server config fields that affect a resumed request; never hash credentials."""
+
+        fields = (
+            "provider", "model", "reasoning_effort", "context_window", "context_window_override",
+            "context_window_source", "max_output_tokens", "authorization_mode", "temperature", "top_p",
+            "frequency_penalty", "presence_penalty", "base_url",
+        )
+        return fingerprint_value({key: config[key] for key in fields if key in config})
+
 
     @staticmethod
     def _question_resume_prompt(
@@ -2951,27 +3115,29 @@ class AgentService:
             )
 
     def _core_resume_ready(self, store: AgentStore, turn_id: str) -> bool:
-        """checkpoint 在、等的那几笔作者都答了，**且那一批不是提问** —— 才走恢复。
+        """checkpoint 中每一项交互都有 durable 决定时，统一走 core 恢复消息组装。
 
         只看「有没有 checkpoint」会把批完之后的第三次尝试也带回恢复路径；判据必须落在
         checkpoint 自己声明的那些 `tool_call_id` 上。
-
-        提问要单独排除：重放一个提问等于把同一个问题再问作者一遍，而答案早就落在 interaction 行里。
-        提问没有副作用，所以它由 `resume_prompt` 那条路重开一跑（作者的答案写进 prompt）。
-        混批（同一批里既有审批又有提问）按审批处理：那一格的**实际形状**已跨树测过（专项进度 §25，
-        新场景 `mixed_batch`），登记过的差只是「答过的提问不再发一次 `tool_finished`」——
-        答案由 `resume_prompt` 那条路折进重开那一跑的提示词，提问不被重放。
         """
         checkpoint = load_checkpoint(store, turn_id)
-        if checkpoint is None or not checkpoint.pending_interactions:
+        if checkpoint is None:
+            return False
+        if (
+            checkpoint.outcome.status in {"failed", "canceled"}
+            and checkpoint.tool_calls
+            and not checkpoint.pending_interactions
+        ):
+            return True
+        if not checkpoint.pending_interactions:
             return False
         declared = {item.tool_call_id for item in checkpoint.pending_interactions}
         rows = [
             item for item in store.list_interactions(turn_id) if str(item.get("tool_call_id") or "") in declared
         ]
-        if not rows:
+        if len(rows) != len(declared) or {str(item.get("tool_call_id") or "") for item in rows} != declared:
             return False
-        if all(str(item.get("kind") or "") == "question" for item in rows):
+        if any(str(item.get("kind") or "") not in {"question", "approval"} for item in rows):
             return False
         resolved = {
             str(item.get("tool_call_id") or "")
@@ -3147,7 +3313,12 @@ class AgentService:
         才仍然带着旧引擎的 wire JSON —— 那种时候 envelope 才是权威，把旧形状当中立历史读会
         把整段上下文读空（这一条就是那么被读空的）。
         """
-        stored = attempt.get("result_history") or turn.get("message_history") or []
+        stored = (
+            attempt.get("result_history")
+            or attempt.get("base_history")
+            or turn.get("message_history")
+            or []
+        )
         payload: list[Any] = []
         if stored:
             payload = self._readable_history(store, session_id, list(stored), "本次尝试/回合留下的历史")
@@ -3250,6 +3421,7 @@ class AgentService:
         messages: Sequence[Any],
         pending: Mapping[str, Any],
         exposure_manifest: Mapping[str, Any] | None = None,
+        outcome_status: str = "suspended",
     ) -> dict[str, Any]:
         """把 core 暂停那一刻的批次打包成 P08#2 的恢复凭据（同事务写进 checkpoint 表）。"""
         batch: list[ToolCall] = []
@@ -3265,6 +3437,9 @@ class AgentService:
             for message in messages
             if isinstance(message, ToolResultMessage) and not (message.details or {}).get("storyide_suspend")
         }
+        stable_context_snapshot = dict(context.context_snapshot)
+        stable_context_snapshot.pop("resume_recovery_mode", None)
+        stable_context = replace(context, context_snapshot=stable_context_snapshot)
         return as_record(
             checkpoint_from_pause(
                 run_id=run_id,
@@ -3274,11 +3449,68 @@ class AgentService:
                 transcript=list(messages),
                 context=context,
                 registry=registry,
-                config_fingerprint=str(context.context_snapshot.get("config_fingerprint") or ""),
-                instructions_fingerprint=str(context.context_snapshot.get("instructions_fingerprint") or ""),
+                instructions_fingerprint=(
+                    str(context.context_snapshot.get("instructions_fingerprint") or "")
+                    or fingerprint_value(instructions_for(stable_context))
+                ),
                 exposure_manifest=exposure_manifest,
+                outcome_status=outcome_status,
+                config_fingerprint=(
+                    str(context.context_snapshot.get("resume_config_fingerprint") or "")
+                    or str(context.context_snapshot.get("config_fingerprint") or "")
+                ),
+                policy_fingerprint=policy_fingerprint(policy_for_context(stable_context)),
             )
         )
+
+    def _failed_continuation_checkpoint(
+        self,
+        *,
+        registry: AgentToolRegistry,
+        context: AgentToolContext,
+        run_id: str,
+        messages: Sequence[Any],
+        outcome_status: str,
+    ) -> dict[str, Any] | None:
+        """Freeze a fully settled last tool batch so an explicit retry can use P08's assembler."""
+        source = list(messages)
+        batch_index = -1
+        batch: list[ToolCall] = []
+        for index in range(len(source) - 1, -1, -1):
+            message = source[index]
+            if not isinstance(message, AssistantMessage):
+                continue
+            candidate = [block for block in message.content or [] if isinstance(block, ToolCall)]
+            if candidate:
+                batch_index = index
+                batch = candidate
+                break
+        if not batch:
+            return None
+        result_indexes: dict[str, int] = {}
+        for index, message in enumerate(source[batch_index + 1 :], start=batch_index + 1):
+            if (
+                isinstance(message, ToolResultMessage)
+                and not (message.details or {}).get("storyide_suspend")
+            ):
+                result_indexes[message.tool_call_id] = index
+        if any(call.id not in result_indexes for call in batch):
+            return None
+        transcript = source[: max(result_indexes[call.id] for call in batch) + 1]
+        checkpoint = self._core_checkpoint(
+            registry=registry,
+            context=context,
+            run_id=run_id,
+            messages=transcript,
+            pending={"items": []},
+            outcome_status=outcome_status,
+        )
+        payload_json = json.dumps(
+            checkpoint.get("payload") or {}, ensure_ascii=False, separators=(",", ":"), default=str
+        )
+        if serialized_size(payload_json) > MAX_CHECKPOINT_CHARS:
+            return None
+        return checkpoint
 
     def _prepare_claimed_run(self, *, attempt_id, claimed, lease_token, model, project_id, provider, resume_prompt, run_id, session_id, store, token, turn, turn_id) -> Any:
         """Context-assembly phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
@@ -3323,6 +3555,31 @@ class AgentService:
             except AgentContextPreviewConflict as exc:
                 raise AgentEngineBlocked(exc.code, str(exc)) from exc
         preparation_id = str(turn_context.get("context_preparation_id") or "")
+        legacy_policy = not any(
+            key in turn_context for key in ("context_version", "knowledge_mode", "resolved_knowledge_mode")
+        )
+        stored_policy_fingerprint = str(turn_context.get("policy_fingerprint") or "")
+        workflow = str(turn_context.get("workflow") or "").strip()
+        try:
+            turn_context, task_policy = self._context_with_task_policy(
+                store.story_store,
+                session,
+                turn_context,
+                workflow=workflow,
+                target={
+                    "chapter_id": turn.get("chapter_id") or turn_context.get("chapter_id"),
+                    "target_chapter_id": turn_context.get("target_chapter_id"),
+                },
+                legacy=legacy_policy,
+            )
+        except AgentContextPreviewConflict as exc:
+            raise AgentEngineBlocked(exc.code, str(exc)) from exc
+        if stored_policy_fingerprint and stored_policy_fingerprint != task_policy.policy_fingerprint:
+            raise AgentEngineBlocked(
+                "context_stale",
+                "the selected target or knowledge policy changed while this turn was queued; review and submit again",
+            )
+        turn_context["workflow"] = workflow
         fingerprint = str(turn_context.get("context_fingerprint") or "")
         if bool(preparation_id) != bool(fingerprint):
             raise AgentEngineBlocked(
@@ -3361,6 +3618,8 @@ class AgentService:
                 "context_required_budget",
                 "required context does not fit the current budget; refresh the context or narrow the required source",
             )
+        prepared_context_bundle["policy_fingerprint"] = task_policy.policy_fingerprint
+        prepared_context_bundle["context_version"] = task_policy.context_version
         self._require_core_engine(store, session_id)
         self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
         self._require_approved_batch_is_resumable(store, turn_id, interactions)
@@ -3394,9 +3653,19 @@ class AgentService:
             viewer_entity_id=turn_scope["viewer_entity_id"] or None,
             story_position_id=turn_scope["story_position_id"] or None,
             reader_position_id=turn_scope["reader_position_id"] or None,
+            scope=turn_scope["scope"],
+            chapter_id=turn_context.get("chapter_id") or turn.get("chapter_id"),
+            notes_root=str(Path(self.notes_root_provider(project_id)).resolve()),
+            workspace_root=str(Path(self.workspace_root_provider(project_id)).resolve()),
         )
         history, compressed_context_snapshot, compression_restore_history = self._context_history_after_checkpoint(
-            store, session_id, history, turn_scope
+            store,
+            session_id,
+            history,
+            turn_scope,
+            task_policy_fingerprint=(
+                task_policy.policy_fingerprint if task_policy.context_version >= 2 else ""
+            ),
         )
         history = bounded_core_history(history, max_chars=char_budget)
         if history_scope_actions:
@@ -3416,9 +3685,11 @@ class AgentService:
             for item in interactions
             if item.get("status") == "resolved" and str(item.get("kind") or "") == "question"
         }
-        if answered:
-            # 提问没有副作用，作者的答案按既有宿主规矩重开一轮（同款文案与判据），
-            # 而不是把回答过的 `ask_user_question` 再执行一次 —— 那一执行就是再问一次。
+        if answered and not self._core_resume_ready(store, turn_id):
+            # Only a checkpoint-less legacy turn needs the fallback prompt. A
+            # current checkpoint resumes its original tool batch, with each
+            # durable answer paired as a ToolResult instead of being injected
+            # a second time into planning instructions.
             resume_prompt = self._question_resume_prompt(
                 str(turn.get("prompt") or ""), interactions, answered
             )
@@ -3562,18 +3833,34 @@ class AgentService:
             store=store.story_store,
             notes_root=Path(self.notes_root_provider(project_id)).resolve(),
             workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
+            model_provider=str((attempt.get("config") or {}).get("provider") or provider or ""),
+            model_id=str((attempt.get("config") or {}).get("model") or model or ""),
             context_snapshot={
                 **turn_context,
                 "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),
                 "context_window": context_window,
                 "context_window_source": str(config.get("context_window_source") or "unknown"),
                 "max_output_tokens": max_output_tokens,
+                "resume_config_fingerprint": self._resume_config_fingerprint(config),
                 "context_char_budget": context_input_char_budget(
                     context_window,
                     max_output_tokens=max_output_tokens,
                 ),
                 "context_token_budget": int(prepared_context_bundle.get("context_token_budget") or 0),
                 "prepared_context_bundle": prepared_context_bundle,
+                "required_context_model_input": (
+                    str(prepared_context_bundle.get("model_input") or "")
+                    if task_policy.requires_context
+                    else ""
+                ),
+                "required_context_model_input_fingerprint": str(
+                    prepared_context_bundle.get("model_input_fingerprint") or ""
+                ) if task_policy.requires_context else "",
+                "required_context_preparation_id": str(
+                    prepared_context_bundle.get("agent_preparation_id")
+                    or prepared_context_bundle.get("preparation_id")
+                    or ""
+                ) if task_policy.requires_context else "",
                 **context_budget,
                 **memory_snapshot,
                 **compressed_context_snapshot,
@@ -3739,6 +4026,25 @@ class AgentService:
         """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
         if state.assistant_delta_flush_error is not None:
             raise state.assistant_delta_flush_error
+        if (
+            not state.context_consumption_recorded
+            and state.context_consumption_payload
+            and event.type in {"assistant_message_delta", "assistant_message_completed", "tool_finished"}
+        ):
+            self._append(
+                project_id,
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="context_consumed",
+                status="consumed",
+                payload=state.context_consumption_payload,
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+                store=store,
+            )
+            state.context_consumption_recorded = True
         if event.type == "run_usage":
             state.usage.update(dict(event.payload))
         if event.type == "assistant_message_completed":
@@ -3890,6 +4196,7 @@ class AgentService:
         *,
         store: AgentStore,
         harness: Any,
+        registry: AgentToolRegistry,
         context: AgentToolContext,
         history: Sequence[Any],
         turn: Mapping[str, Any],
@@ -3908,6 +4215,27 @@ class AgentService:
         token: CancellationToken,
     ) -> Any:
         """Provider-stream phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        if context.context_snapshot.get("required_context_model_input"):
+            prepared = context.context_snapshot.get("prepared_context_bundle")
+            prepared = prepared if isinstance(prepared, Mapping) else {}
+            manifest = prepared.get("manifest")
+            state.context_consumption_payload = {
+                "context_version": int(context.context_snapshot.get("context_version") or 1),
+                "work_scope": str(context.context_snapshot.get("work_scope") or "project"),
+                "knowledge_mode": str(
+                    context.context_snapshot.get("resolved_knowledge_mode")
+                    or context.context_snapshot.get("knowledge_mode")
+                    or "author"
+                ),
+                "policy_fingerprint": str(context.context_snapshot.get("policy_fingerprint") or ""),
+                "preparation_id": str(
+                    context.context_snapshot.get("required_context_preparation_id") or ""
+                ),
+                "model_input_fingerprint": str(
+                    context.context_snapshot.get("required_context_model_input_fingerprint") or ""
+                ),
+                "source_count": len(manifest) if isinstance(manifest, list) else 0,
+            }
         core_resume = self._core_resume_ready(store, turn_id)
         if core_resume:
             result = await harness.resume(
@@ -3919,8 +4247,16 @@ class AgentService:
                 cancellation_token=token,
             )
         else:
+            continue_saved_history = (
+                str(attempt.get("trigger") or "") == "retry_continue"
+                and resume_prompt is None
+            )
             result = await harness.run(
-                prompt=resume_prompt if resume_prompt is not None else turn["prompt"],
+                prompt=(
+                    resume_prompt
+                    if resume_prompt is not None
+                    else None if continue_saved_history else turn["prompt"]
+                ),
                 context=context,
                 on_event=(lambda event: self._handle_harness_event(event, state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)),
                 planning_prompt=resume_prompt or turn["prompt"],
@@ -3934,6 +4270,15 @@ class AgentService:
         if state.assistant_delta_flush_error is not None:
             raise state.assistant_delta_flush_error
         await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
+        state.result_history = list(getattr(result, "messages", ()) or ())
+        if result.status in {"failed", "canceled"}:
+            state.continuation_checkpoint = self._failed_continuation_checkpoint(
+                registry=registry,
+                context=context,
+                run_id=run_id,
+                messages=state.result_history,
+                outcome_status=str(result.status),
+            )
         if isinstance(result.usage, Mapping):
             state.usage.update(dict(result.usage))
         if result.status == "canceled":
@@ -3986,6 +4331,30 @@ class AgentService:
         result_history_json = core_history_json(
             bounded_core_history(durable_messages, max_chars=MAX_SESSION_HISTORY_CHARS)
         )
+        # The policy key is internal transcript metadata. The Provider adapter
+        # serializes only the core role/content fields, while later turns use
+        # this key to keep ordinary same-branch author continuity and to redact
+        # assistant prose that crossed a viewer, chapter, or position change.
+        current_policy_fingerprint = policy_fingerprint(policy_for_context(context))
+        source_dependency_call_ids: set[str] = set()
+        for message in result_history_json:
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role") or "")
+            if role == "user":
+                source_dependency_call_ids.clear()
+            elif role in {"tool", "toolResult"}:
+                provenance = message.get(PROVENANCE_KEY)
+                if isinstance(provenance, Mapping):
+                    call_id = str(message.get("tool_call_id") or provenance.get("tool_call_id") or "")
+                    if call_id:
+                        source_dependency_call_ids.add(call_id)
+            elif role == "assistant":
+                message["storyide_policy_fingerprint"] = current_policy_fingerprint
+                if source_dependency_call_ids:
+                    message["storyide_source_dependency_call_ids"] = sorted(source_dependency_call_ids)
+                else:
+                    message.pop("storyide_source_dependency_call_ids", None)
         pending = self._pending_with_previews(result.pending, registry=registry, context=context)
         if pending is not None:
             persisted = store.persist_deferred_interaction(
@@ -4089,6 +4458,11 @@ class AgentService:
         """Canceled terminal phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
         await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
         partial_text = "".join(state.assistant_text)
+        result_history = (
+            core_history_json(bounded_core_history(state.result_history, max_chars=MAX_SESSION_HISTORY_CHARS))
+            if state.result_history
+            else None
+        )
         try:
             finalized = store.finalize_terminal(
                 attempt_id=attempt_id,
@@ -4102,6 +4476,8 @@ class AgentService:
                 run_id=run_id,
                 event_type="run_canceled",
                 payload={"message": "已取消"},
+                result_history=result_history,
+                checkpoint=state.continuation_checkpoint,
                 incomplete_artifact=(
                     _incomplete_artifact_spec(
                         frozen_artifact_spec,
@@ -4157,7 +4533,26 @@ class AgentService:
             if failed_tool_events:
                 code, message = self._safe_failure_with_tool_event(exc, failed_tool_events[-1])
         partial_text = "".join(state.assistant_text)
+        # Deterministic stream adapters and some provider result variants expose
+        # terminal text on the final AssistantMessage without emitting deltas.
+        # Preserve only a LENGTH-stopped final answer in that case; older
+        # assistant turns from the checkpoint are not a partial current answer.
+        if not partial_text.strip() and code == "output_incomplete":
+            for terminal_message in reversed(state.result_history):
+                if not isinstance(terminal_message, AssistantMessage) or terminal_message.stop_reason != StopReason.LENGTH:
+                    continue
+                partial_text = "".join(
+                    str(getattr(block, "text", ""))
+                    for block in terminal_message.content
+                    if getattr(block, "type", None) == "text"
+                )
+                break
         has_partial_text = bool(partial_text.strip())
+        result_history = (
+            core_history_json(bounded_core_history(state.result_history, max_chars=MAX_SESSION_HISTORY_CHARS))
+            if state.result_history
+            else None
+        )
         degraded_codes = {
             "usage_limit_exceeded",
             "agent_loop_circuit_open",
@@ -4190,6 +4585,8 @@ class AgentService:
                     "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
                     "degraded": code in degraded_codes,
                 },
+                result_history=result_history,
+                checkpoint=state.continuation_checkpoint,
                 # Persist only author-visible text. Every unsuccessful partial run
                 # stays separate from the completed-answer column and is read-only.
                 incomplete_artifact=(
@@ -4318,6 +4715,8 @@ class AgentService:
         state = _StreamPhaseState(
             assistant_text=[],
             usage={},
+            result_history=[],
+            continuation_checkpoint=None,
             completion_payload={},
             deferred_events=[],
             assistant_delta_buffer=[],
@@ -4325,6 +4724,8 @@ class AgentService:
             assistant_delta_flush_task=None,
             assistant_delta_flush_error=None,
             heartbeat_task=None,
+            context_consumption_payload={},
+            context_consumption_recorded=False,
         )
 
         try:
@@ -4339,6 +4740,7 @@ class AgentService:
             result = await self._drive_harness(
                 store=store,
                 harness=harness,
+                registry=registry,
                 context=context,
                 history=history,
                 turn=turn,
@@ -4697,9 +5099,96 @@ class AgentService:
         if turn["status"] not in {"failed", "canceled", "expired", "outcome_unknown"}:
             raise ValueError("only failed, canceled, expired, or unknown turns can be retried")
         if store.has_reconciled_applied_operation(turn_id):
-            raise AgentConflict("a mutating operation was proven applied; start a new request instead of replaying it")
+            raise AgentConflict(
+                "retry_requires_reconciliation: a mutating operation was proven applied; "
+                "review its recorded result and start a new request instead of replaying it"
+            )
         if store.has_unknown_mutating_operation(turn_id):
-            raise AgentConflict("mutating Agent operation outcome is unknown; reconcile before retry")
+            raise AgentConflict(
+                "retry_requires_reconciliation: mutating Agent operation outcome is unknown; "
+                "reconcile before retry after checking the workspace effect"
+            )
+        current_attempt = store.get_attempt(str(turn.get("current_attempt_id") or ""))
+        operations = store.list_operations(turn_id)
+        applied_operations = [item for item in operations if str(item.get("status") or "") == "applied"]
+        retry_trigger = "retry"
+        if applied_operations:
+            history = (
+                current_attempt.get("result_history")
+                if current_attempt is not None
+                else None
+            ) or turn.get("message_history") or []
+            assistant_calls: set[tuple[str, str, str]] = set()
+            terminal_results: set[tuple[str, str]] = set()
+            for message in history if isinstance(history, list) else ():
+                if not isinstance(message, Mapping):
+                    continue
+                role = str(message.get("role") or "")
+                if role == "assistant":
+                    for block in message.get("content") or ():
+                        if not isinstance(block, Mapping) or str(block.get("type") or "") != "toolCall":
+                            continue
+                        call_id = str(block.get("id") or "")
+                        name = str(block.get("name") or "")
+                        args = block.get("arguments") if isinstance(block.get("arguments"), Mapping) else {}
+                        if call_id and name:
+                            assistant_calls.add((call_id, name, _tool_args_hash(args)))
+                elif role == "toolResult" and not bool(message.get("is_error")):
+                    call_id = str(message.get("tool_call_id") or "")
+                    name = str(message.get("tool_name") or "")
+                    if call_id and name:
+                        terminal_results.add((call_id, name))
+            covered = all(
+                (
+                    str(operation.get("tool_call_id") or ""),
+                    str(operation.get("tool_name") or ""),
+                    str(operation.get("args_hash") or ""),
+                ) in assistant_calls
+                and (
+                    str(operation.get("tool_call_id") or ""),
+                    str(operation.get("tool_name") or ""),
+                ) in terminal_results
+                for operation in applied_operations
+            )
+            if not covered:
+                raise AgentConflict(
+                    "retry_requires_reconciliation: an earlier write is already applied but this attempt "
+                    "has no matching durable tool result; review the applied result and start a new request"
+                )
+            try:
+                checkpoint = load_checkpoint(store, turn_id)
+            except AgentConflict as exc:
+                raise AgentConflict(
+                    "retry_requires_reconciliation: the saved applied result has no compatible recovery checkpoint; "
+                    "review the recorded result and start a new request"
+                ) from exc
+            if checkpoint is None:
+                raise AgentConflict(
+                    "retry_requires_reconciliation: this older attempt has no recovery checkpoint; "
+                    "review the recorded applied result and start a new request"
+                )
+            checkpoint_calls: set[tuple[str, str, str]] = set()
+            for message in checkpoint.messages:
+                if not isinstance(message, AssistantMessage):
+                    continue
+                for call in message.content or []:
+                    if isinstance(call, ToolCall) and call.id and call.name:
+                        checkpoint_calls.add(
+                            (call.id, call.name, _tool_args_hash(dict(call.arguments)))
+                        )
+            if not all(
+                (
+                    str(operation.get("tool_call_id") or ""),
+                    str(operation.get("tool_name") or ""),
+                    str(operation.get("args_hash") or ""),
+                ) in checkpoint_calls
+                for operation in applied_operations
+            ):
+                raise AgentConflict(
+                    "retry_requires_reconciliation: the recovery checkpoint does not cover every applied write; "
+                    "review the recorded result and start a new request"
+                )
+            retry_trigger = "retry_continue"
         previous_task = self._tasks.get(turn_id)
         if previous_task is not None and not previous_task.done() and previous_task is not asyncio.current_task():
             previous_token = self._tokens.get(turn_id)
@@ -4711,7 +5200,11 @@ class AgentService:
         # 作者按「重试」就是此刻的动作：拿**现在**的配置再跑一次，而不是重放那份已经
         # 退休的快照。不刷新的话，改过设置之后每一次重试都会被 `resolve_agent_endpoint`
         # 的配置漂移闸拒掉，而它回的那句「please retry」正是重试这条路径永远做不到的事。
-        retry_attempt = store.create_retry_attempt(turn_id, retry_config=self._provider_snapshot(project_id))
+        retry_attempt = store.create_retry_attempt(
+            turn_id,
+            trigger=retry_trigger,
+            retry_config=self._provider_snapshot(project_id),
+        )
         retry = store.get_turn(turn_id) or turn
         self._append(
             project_id,

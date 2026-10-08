@@ -75,11 +75,297 @@ Agent 工具路由（2026-10-08）：完成[最终方案 v1](superpowers/plans/2
 
 环境 / 限制：首次探索曾使用不存在的 harness.py/agent_tool_catalog.py 文件名，CodeGraph 明确报告未匹配，已按 runner.py/agent_tool_registry.py 重查；查找尚不存在的专项记录时 zsh glob 返回 no matches found，改用已有计划和开发档案。没有项目数据读写、提交或推送。
 
+Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选择隔离 worktree 后完成全部计划阶段；AW11 修复叙事/设定子任务快照被父 Agent 自动更新的 working memory 立刻判 stale。定向后端集 **125 passed / 1 warning**；全量 Python **3380 passed / 12 failed / 19 skipped**（vaultguard clean），Vitest **1502 passed / 7 failed**，前端 typecheck/build 与 Docker 配置通过。全量浏览器 **164 passed / 6 failed**；修复后目标跨会话浏览器走过 V1/O1 真实 stub 输入、候选审阅和修稿断言，最后停在旧测试第 1276 行分组标题定位器。完整逐名分类见 [AW11 验收](implementation/agent-author-workflow-acceptance.md)。552 个 backend/frontend/src 源摘要在全量 Python 门前后相同；真实 Provider 与真实 vault 未运行，未暂存/提交/推送。详见 DEV-20261008-001。
+
+图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `c2b0876` 已快进推送 GitHub `main`；新前端已构建，服务从隔离 worktree 在 `127.0.0.1:8765` 运行并复用现有 vault。
+
+Agent 运行活动区（2026-10-08）：借鉴 beautiful-ui 的 ThinkingState / ToolChips 呈现方式，在真实运行回合中显示当前 Agent 状态与最近三个工具步骤，保留取消入口；工具参数和调用 ID 不显示，历史记录仍可展开。Timeline **38 passed**、typecheck/build 通过。全量浏览器门观察到 `agent-workspace` 的 context preview 返回 409（测试期望 202），运行约 3 分 40 秒后仍无可见进展而中断，未形成全量结论；详见 DEV-20261008-003。
+
+Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，将 beautiful-ui 适用模式接入真实工作流：来源上下文卡、审批卡与版本信息、逐段原稿/修稿对照优先；运行状态/工具步骤、Orbit 方块活动动画与批次任务次之；段落快捷动作和当前审阅摘要再次之。入口仍使用现有 Agent 服务与 design tokens，不复制演示数据或增加运行依赖。Agent 定向测试 **118 passed**，App 测试 **19 passed**，typecheck/build 通过；全量 Vitest **1512 passed / 5 failed**，剩余失败均在 Agent 以外，详见 DEV-20261008-004 和[适配台账](implementation/beautiful-ui-adaptations.md)。MIT 全文已归档，未提交/推送。
+
+### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。
+
+依据 / 决策 ID：用户要求按优先级把 MIT 许可的 beautiful-ui Agent 交互尽可能用于 StoryIDE。上游固定版本 `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc`；许可全文存于 `docs/licenses/beautiful-ui-MIT.txt`，与上游 `LICENSE` 逐字比对一致。
+
+适配范围与优先级：P0 作者决策与来源可见性——`Composer.tsx` 用真实 preview manifest 呈现已选来源、类型、字数、摘录、路径和 pin/exclude 状态；排除来源只呈现 ID 与排除原因，不显示摘录。`Timeline.tsx#ApprovalItem` 用审批卡呈现操作目标、绑定版本、完整预览、结果和状态，继续走原有 owner/CAS 校验。`DraftCandidateReview.tsx` 将逐段候选变更呈为原稿/修稿对照，采用选择仍由现有候选哈希、章节 revision、工作副本和保存/应用路径约束。
+
+P1 执行透明度——`Timeline.tsx#AgentActivity` 展示持久事件投影中的执行状态和最近三个工具步骤，保留取消并隐藏参数/调用 ID；历史记录默认折叠。活动区的 `AgentActivityLoader` 采用 beautiful-ui `LoadingState` 的 Orbit 像素方块，渐亮状态字，按最近的真实 `run_started` / `run_retry` 时间显示已运行时长；时间缺失或无效时不猜测，全局减少动态效果时显示静态状态字。`TaskBatchItems.tsx` 与 `TaskContextPanel.tsx` 展示服务端批次状态、尝试和目标，并用 `ProgressRing` 呈现真实完成数，仅允许当前可执行项进入输入区，不自动启动模型。
+
+P2 导航与复核——沿用 `ComposerAutocomplete` 的分组搜索和键盘选择，并在确有选中文稿时提供“局部重写/连续性检查”快捷方式；选择只切换工作流，不发送请求。`ChapterReviewReport.tsx#ReviewInsightSummary` 从当前真实审阅报告汇总目标状态、发现和作者选择，不生成指标或趋势数据。
+
+适配边界：复用 StoryIDE 组件与令牌，没有引入运行时依赖。完整逐项清点了 beautiful-ui 的 atoms、primitives 和 site 组件：不接入虚构模型思维、置信度和实体标记；不把顺序批次画成有分支的流程图；不重播真实 delta 回复；不把任务/审阅套进 CRM 表格。AgentScreen、Flowchart、RecommendationCard、FineTuneCard 等没有匹配的数据契约，保持独立设计。InsightCards 只取真实摘要模式，不引入 liveline。完整映射见[beautiful-ui 适配台账](implementation/beautiful-ui-adaptations.md)与[第三方声明](../licenses/storyide-frontend-third-party-notices.md)。
+
+验证命令 / 环境 / 结果 / 证据：新增交互断言先红后绿；本次 Agent 定向回归 `npm test -- --run src/features/agent/Composer.test.tsx src/features/agent/DraftCandidateReview.test.tsx src/features/agent/Timeline.test.tsx src/features/agent/ChapterReviewReport.test.tsx src/features/agent/TaskBatchItems.test.tsx src/features/agent/TaskContextPanel.test.tsx` → **6 files / 119 passed**；`npm run typecheck` 与 `npm run build` exit 0；`npm test -- --run src/design/third-party.guard.test.ts` → **18 passed**；修改文档的锚点复核 `<REPO>/.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md docs/implementation/beautiful-ui-adaptations.md docs/licenses/storyide-frontend-third-party-notices.md` → **497 个锚点、459 OK，exit 0**（该 worktree 没有 `.venv/`，所以使用同仓库主 checkout 的项目解释器）；`git diff --check` 与 MIT `cmp` exit 0。Agent 修改前最近一次全 Vitest 为 **1512 passed / 5 failed**：数字守卫仍要求此前按产品反馈移除的 `story-entity-tally` 锚点；间距守卫报告 `DocumentTree.tsx`、`DeliveryPanel.tsx`、`SettingsPage.tsx`、`SettingsPanel.tsx` 的既有半格间距；令牌守卫报告 `SettingsPanel.tsx` 的 `bg-field!` 和 `lib/utils.ts` 的 `text-*`；故事资料测试两个旧断言仍期待旧 action-row 与旧筛选标签。本次只改 Agent 视图和样式，没有重跑全量套件。Vite 主 JS 约 1.99 MB，保留现有 chunk size 提示；未运行浏览器套件。
+
+退出条件逐项结论：所有 atoms、primitives 和 site 组件均有适配决定，适合 Agent 的模式均已接入；演示数据和无匹配业务语义的界面没有被搬入；作者显式确认、版本竞争保护与候选复核机制保留。Agent 定向套件、typecheck 和生产构建通过；最近一次全量 Vitest 的 5 个非 Agent 失败已逐名归档。
+
+提交或未提交状态：未暂存、未提交、未推送；只在隔离 worktree `codex/agent-interaction-patterns` 留下当前工作，未改源 checkout。
+
+下一步：可在本机浏览器确认上下文来源卡、候选对照与审批卡的视觉密度；若要把全量 Vitest 变绿，单独清理这里记录的故事资料旧锚点/断言与设置、文档树、交付区的令牌/间距守卫。
+
+### DEV-20261008-003 — Agent 运行活动区与工具步骤呈现
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。
+
+依据 / 决策 ID：用户指出 beautiful-ui 中有更多适用于 Agent 的交互。按 StoryIDE 真实 Agent 事件流移植 ThinkingState 的状态呈现与 ToolChips 的步骤摘要模式，不复制 Harness 的脚本数据或模型思维内容。
+
+改动范围与原因：`frontend/src/features/agent/Timeline.tsx#AgentActivity` 的运行中回合增加即时活动区；依据真实 turn 状态显示正在处理请求、生成回复或执行具体工具，展示最近三个工具步骤及状态，并把取消操作放在活动区。历史执行记录仍默认折叠，展开后以状态芯片呈现工具名与结果状态。参数、调用 ID 和工具结果仍不进入摘要。`frontend/src/features/agent/Timeline.test.tsx` 增加真实事件夹具覆盖活动区、可访问状态播报、取消入口与敏感字段不泄露。
+
+验证命令 / 环境 / 结果 / 证据：先红 `npm test -- src/features/agent/Timeline.test.tsx` → **37 passed / 1 failed**（新活动区尚不存在）；实现后同命令 **38 passed**。`npm run typecheck` exit 0；`npm run build` exit 0（主 JS chunk 约 1.98 MB，存在构建提示）。`STORYIDE_PYTHON=<REPO>/.venv/bin/python npm run test:browser` 启动 171 个用例；观察到 `browser-tests/agent-workspace.spec.ts:80` 的发送请求预期 202、实际 409，页面和服务记录为 `context preview is stale`；全量门运行约 3 分 40 秒仍无可见进展，手动中断，因此不记全量通过或总失败数。变更后本机服务 `/health` 仍返回 healthy、UI built。
+
+未做 / 风险 / 阻塞：本轮只接入运行状态和工具步骤样式。ContextCards 的真实来源材料视图、DiffTable 与候选审阅的进一步整合仍未做；当前审批交互及作者授权边界保持原实现。浏览器全量门因上述 409 未完成，需另行复核。
+
+退出条件逐项结论：活动状态取自持久事件投影，不生成不存在的推理过程；运行中取消操作仍可用；敏感参数与调用 ID 不显示；聚焦 Vitest、typecheck 与生产构建通过。未据此声明全量浏览器验收通过。
+
+提交或未提交状态：未暂存、未提交、未推送；只在隔离 worktree `codex/agent-interaction-patterns` 留下当前工作，未改源 checkout。
+
+下一步：在浏览器确认 Agent 有真实工具事件时活动区可读；后续可从带来源引用的上下文卡片与候选差异审阅继续采用 beautiful-ui 的交互模式。
+
+### DEV-20261008-002 — React Flow 图谱画布交互
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/story-graph-canvas`；源 checkout 的既有未提交改动保留。
+
+依据 / 决策 ID：用户要求图谱加入拖拽摆放、缩放平移与手动连线交互。采用 React Flow `@xyflow/react`，复用现有 `/story/graph`、关系类型读取和 `createRelationship` 写入服务，不另建图数据存储。
+
+改动范围与原因：将静态 SVG 节点视图替换为 React Flow 交互画布；首屏仍从当前投影确定性布图，作者拖动后以 `project_id` 隔离的浏览器本地布局记录保存坐标，可重置布局。加入缩放、平移、适配画布控件和点选/拖动连接点两种关系编辑方式。只在完整、未过滤的作者项目图中提供连接器；章节/故事线、受限记录、筛选投影不成为可写端点，未披露身份仍使用匿名节点与虚线边。
+
+验证命令 / 环境 / 结果 / 证据：`npm run typecheck` 通过；`npm run build` 通过（Vite 提示主 JS chunk 约 1.98 MB，作为既有构建预算提示保留）。`npm test -- --run src/features/graph/StoryGraphWorkspace.test.tsx` → **10 passed**。`STORYIDE_PYTHON=<REPO>/.venv/bin/python npm run test:browser -- graph-face.spec.ts` → **2 passed**，真实 throwaway vault 验证拖节点并保存本地坐标、按钮缩放、拖动平移、拖连接点后关系落入图谱 API。`npm test` → **1507 passed / 5 failed**：数字守卫缺少故事资料计数锚点；间距守卫命中 `DocumentTree.tsx`、`DeliveryPanel.tsx`、`SettingsPage.tsx`、`SettingsPanel.tsx`；颜色守卫命中 `SettingsPanel.tsx` 和 `lib/utils.ts`；故事资料面板两个旧断言分别找不到 action row `span.flex-1` 与旧筛选 label。失败来源文件均不在本次代码改动范围。首次浏览器启动因 worktree 没有 `.venv` 退出 127；显式指向源 checkout Python 3.12 后通过，应用使用 Playwright 配置生成的独立临时 vault。
+
+未做 / 风险 / 阻塞：全前端套件仍有上述 5 个非图谱失败；React Flow 增加约 1.98 MB 未压缩 chunk，构建已发出 chunk size 提示。未运行整个浏览器套件或真实 Provider。浏览器回归使用 throwaway vault；运行中的本地服务以 `<REPO>/data` 为 notes dir，按配置复用其 `.storyide` 状态目录和 `default` 项目，插件路径复用源 checkout `plugins/`，认证关闭。首次启动时将状态目录误作 notes dir，随即停止并清理本次创建的空嵌套状态库后按 `config.yaml` 重启；原项目页恢复为“示例作品”，图谱 API 返回 2 个节点。
+
+提交或未提交状态：`c2b0876 feat(graph): add interactive React Flow canvas` 已推送至 GitHub `main`；本交付档案随后作为跟进提交同步。源 checkout 的本地 `main` 因存在大量未提交改动而保留在原位；服务直接从已推送的隔离 worktree 启动。
+
+下一步：服务已在 `127.0.0.1:8765` 运行，可在浏览器切到图谱工作面检视；若需要全绿，再单独处理 DEVELOPMENT 当前所列的前端守卫与故事资料测试失败。
+
+### DEV-20261008-001 — Agent 可靠性与作者工作流计划 AW11 验收交接
+
+日期 / 实施者：2026-10-08 / Codex。继续在用户选择的隔离 worktree `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`；源 checkout `<REPO>` 未改。
+
+依据 / 决策 ID：用户“开启目标模式开始实施”；[Agent 可靠性与作者工作流计划](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW11；[实施基线](implementation/agent-author-workflow-baseline.md)。
+
+改动范围与原因：AW11 增补真实 AgentService/core/registry 的资料候选→作者采用完整剧本；为 `build_context`/`prepare_task_context` 增加可回放的 working-memory source policy。持久叙事/设定子任务排队时排除会在父回合完成时自动变化的 `agent-memory:working`，同时保留作者确认长期记忆及其他任务的默认行为。测试先红：父任务更新 working memory 后 worker 报 `context_preview_stale`；修正后真实 worker freshness 检查保持有效。新增 [验收档案](implementation/agent-author-workflow-acceptance.md) 与[交接](implementation/agent-author-workflow-handoff.md)，同步计划索引与本计划 AW11 状态。
+
+验证命令 / 环境 / 结果 / 证据：Agent 作者工作流集成、上下文/记忆/worker focused 集 `125 passed / 1 warning`，vaultguard clean；全量 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p no:cacheprovider -p vaultguard` 得 **12 failed / 3380 passed / 19 skipped / 1 warning in 267.37s**，vaultguard clean。12 个失败逐名记录于验收档案：router 守卫 72/97；release 路径因 14 个未跟踪 WIP 文件；sqlite-vec correctness 两项；story_knowledge 世界文档 3 项（相关模块本轮未改）；当前 macOS sqlite extension API 4 项；AW01 已登记的 relation golden 差异；系统 strftime `%Q` 差异。
+
+前端 `npm --prefix frontend test` 为 **7 failed / 1502 passed**；失败是既有 numeric/spacing/token/graph/material-label 守卫，详见验收档案。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`docker compose config --quiet` 通过。全量 Browser **6 failed / 164 passed**，材料筛选标签、文档恢复重名和共享状态下的 stale 均逐项列入验收。修复后定向 Browser：Agent workspace 1 passed；长蓝图脚本通过 V1 与 O1 Provider 输入核对、跨会话候选审阅及修稿检查，最后在第 1276 行因旧测试将列表外分组标题用于 `listitem` 筛选而 360 秒超时。真实浏览器使用临时 vault 与本地 stub。全量 Python 前后共有 **552 个** backend/frontend/src 文件摘要完全相同；摘要记录在 `/tmp/aw11-source-final-before.sha256` 与 `/tmp/aw11-source-final-after.log`（机器临时文件，不入库）。`py_compile`、`git diff --check`、计划/验收 docs_anchor 与 Docker 配置结果一并列于验收档案。
+
+未做 / 风险 / 阻塞：全项目门存在已分类的基线/平台/WIP失败，不宣称全绿。修复后蓝图脚本最后的 Playwright locator 仍是独立旧测试问题，本轮保留该文件原样。未读取作者真实 `data/.storyide/`，未运行真实 Provider canary、mutation battery 或共享服务；无新 schema/备份迁移。Git status 保留隔离 worktree 原有 WIP与新文件，未暂存/提交/推送。
+
+退出条件逐项结论：AW11 集成行为、全项目门执行与失败分类、文档锚点检查、源摘要对照、验收与恢复交接均完成。AW00–AW11 代码阶段完成；全项目发布门有未关闭项，真实 Provider 未验证，Git 交付未执行，五项结论分开记录。
+
+提交或未提交状态：未暂存、未提交、未推送；源 checkout 保持原样。
+
+下一步：如需全绿，先独立处理验收档案列出的既有 WIP/平台问题并修复蓝图浏览器第 1276 行定位器；真实 Provider 质量验收需另行授权。
+
+Agent 可靠性计划 AW00–AW10（2026-10-07）：在隔离 worktree 保留现有 WIP，完成来源协调、审批 CAS、可见性/历史政策、恢复与安全 retry、最终请求预算、诚实完成状态、章节合同和按任务知识范围。AW07 预算门 **86 passed**，AW08 finish/chapter 门 **46 passed / 1 warning**，AW09 后端门 **61 passed / 1 warning**、前端 Composer/services/state **130 passed**、作者流程浏览器 **1 passed**；AW10 后端资料候选/profile/API/契约 **60 passed / 1 warning**、前端候选组件/service **36 passed**、throwaway-vault 浏览器 **4 passed**；vaultguard clean，typecheck/build 通过。作者范围默认不强制 POV；`/` POV 与 `@` 来源引用独立，策略指纹贯穿预览、起跑与历史。端到端修复了切会话后延迟光标回调关闭人物搜索菜单的问题。最终 wire gate 复用来源去重/完整块预算和按完整 user 回合裁历史；冻结包后不做 provenance 不明的删改，剩余超限直接拒绝。作者规则文档槽位断言 4/5 未归因；路由数期望 72/实得 97 与规则投影 golden 不符，留给 AW11 复核。证据见 [Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md)、DEV-20261007-005 至 DEV-20261007-014。AW00–AW10 完成，进入 AW11 集成验收；未提交/推送。
+
 项目删除确认面板（2026-10-07）：长项目列表会挤出确认面板，造成点击删除没有反馈；现在进入确认时列表会让位。项目切换器测试先红后绿（7 passed），前端构建/typecheck、`git diff --check` 通过，浏览器确认框可见。详见 DEV-20261007-004；未执行最终删除。
 
 故事资料草图适配首轮（2026-10-07）：按当前连接的“前端精修 2026-10-06”故事资料画板适配布局，保留实际项目的扩展组件与操作链。关联摘要改为对象名/关系类型；长简介与详情共用滚动区，窄屏简介整行阅读。构建与 25 条定向浏览器测试通过；故事资料/设计单元集 391 passed / 2 failed（已有类型筛选测试与同期颜色守卫）。[适配与验证边界](implementation/story-materials-figma-codegen.md)，详见 DEV-20261007-002；未提交/推送，不声明全项目或逐像素验收。
 
 故事资料第二栏（2026-10-07）：档案/关联/证据/可见性/披露改为同一标签列的行式阅读，标题与简介紧邻；编辑、展开全文和实际额外组件保留。两批定向浏览器测试 **26+9 passed**，故事资料/设计单元集 **392 passed / 2 failed**（同上两项已有失败）；已看实际桌面与浅深色测试截图。详见 DEV-20261007-003 和[适配记录](implementation/story-materials-figma-codegen.md)。未提交/推送。
+
+### DEV-20261007-015 — Agent 作者工作流计划 AW10 完整预设档案候选
+
+日期 / 实施者：2026-10-07 / Codex。继续在用户选择的隔离 worktree 实施；源 checkout 保持原样。
+
+依据 / 决策 ID：AW10，见本计划与 Agent 作者工作流基线。
+
+改动范围与原因：新增 story_material_profile_schema，为 character/place/location/organization/faction/world/world_rule/object/item/term 建立稳定 builtin 字段身份、目录与现有 typed profile 规范化。Agent 只读工具 get_material_schema/get_material_detail 复用目标资格和 scope 闸门，detail 只含预设值，不含扩展字段或作者资料文档。stage_material_change 的候选只暂存 pending；作者预览显示结构化 profile before/after，逐项采用时由一次协调器检查 entity/profile/字段定义/源文件基线，再写 typed profile、实体与链接 Markdown，并记录一条 Story Commit。测试覆盖十种 profile owner、未采用不写、非法值整批拒绝、来源陈旧拒绝、文件与数据库回滚、author-only 扩展隔离；保留拒绝候选和建议建字段。
+
+验证命令 / 环境 / 结果 / 证据：初始 profile/tool 合同 RED 为 4 failed，确认稳定 profile 字段未支持、工具未注册、候选会走审批/自动提交。后端指定集 PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_material_profiles.py tests/test_agent_material_proposals.py tests/test_story_material_candidates.py tests/test_story_material_candidate_apply.py tests/test_story_material_candidate_api.py tests/test_agent_tool_contracts.py tests/test_agent_tool_registry.py → 60 passed / 1 Starlette deprecation warning，vaultguard clean。浏览器首轮发现作者 API 创建的 profile proposal 没有 before.kind，候选列表未提供可选字段；新 API 回归先 RED（1 failed），再 7 passed。作者列表只补字段身份，不返回档案值。前端候选组件与 storyMaterials 定向测试 36 passed；typecheck/build 通过；material-candidates throwaway vault 浏览器 4 passed。生产 build 保留大 JS chunk 提示；浏览器启动提示 7 个分享/打印 offline vendor 缺失，不影响本批路径。
+
+未做 / 风险 / 阻塞：未运行真实 Provider、作者 .storyide vault、共享服务或 mutation battery；自定义类型/扩展字段的模型授权仍是独立范围。AW11 全项目门与集成剧本未运行；AW00 冻结的规则文档槽位 4/5、router 数量 72/97 与规则投影 golden 差异仍待复核。
+
+退出条件逐项结论：候选采用后进入真实 typed profile；未采用不写；每种内置 profile owner 有路由用例；非法值不会局部落地；文件与数据库按一次协调采用并可回滚；外部源变更不覆盖作者内容；模型工具不返回扩展值且暂存不会自动提交；浏览器验证真实 profile 值改变且 entity metadata 不冒充 profile。AW10 完成。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中 WIP 保留，源 checkout 未改。
+
+下一步：AW11 集成验收矩阵、全项目门与交接文档。
+
+### DEV-20261007-014 — Agent 作者工作流计划 AW09 默认作者与任务视角
+
+日期 / 实施者：2026-10-07 / Codex。继续在隔离 worktree 实施；源 checkout 保持原样。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW09；[Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md) 的 AW09 状态。
+
+改动范围与原因：新增 `backend/agent_task_policy.py#resolve_task_policy`，按显式请求、目标 POV、作者默认顺序解析知识范围，校验 viewer 项目归属与存续状态。策略身份进入 context preview、checkpoint、required source 包、上下文消费事件及历史/摘要分支；普通作者请求不继承上一回合人物 POV，必需资料在起跑前通过 AW07 预算门进入实际输入。模型工具只可收窄范围或选取允许来源，不能将人物政策提升为作者。Composer 沿用 `/` 作者/人物/继承目标命令和 `@` 来源标签，保留旧写入授权 UI；修复 PromptBar 光标恢复回调覆盖后续新输入的竞态。
+
+验证命令 / 环境 / 结果 / 证据：后端 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_task_policy.py tests/test_agent_contracts.py tests/test_agent_context_binding.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py` → **61 passed / 1 warning**，vaultguard clean。`npm --prefix frontend test -- --run src/features/agent/Composer.test.tsx src/services/agent.test.ts src/state/agent.test.ts` → **130 passed**；PromptBar/autocomplete/Composer 聚焦集 → **59 passed**。光标竞态组件测试在旧实现上 RED，修复后通过。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过；`npm --prefix frontend run test:browser -- agent-author-mode` → throwaway vault **1 passed**，验证实际请求中的 author/character 模式、viewer ID、`@` 稳定来源 ID、移除引用与视角保留。生产构建提示既有的大 JS chunk；浏览器启动提示离线分享/打印 vendor 文件缺失，与该工作流门无关。
+
+未做 / 风险 / 阻塞：未运行真实 Provider、作者 `.storyide` vault、共享服务或 mutation battery；AW11 再运行全项目门并复核已知槽位/golden 差异。
+
+退出条件逐项结论：无 POV 的普通请求可用作者范围运行；显式人物缺失/失效拒绝；目标继承、作者默认、工具不可扩权、`/` 与 `@` 分离、预览/模型输入身份一致均已覆盖。AW09 完成。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中复制来的 WIP 保留，源 checkout 未改。
+
+下一步：AW10 完成允许资料的预设档案候选、逐项采用与多 owner 协调。
+
+### DEV-20261007-013 — Agent 作者工作流计划 AW08 完成态与章节合同
+
+日期 / 实施者：2026-10-07 / Codex。继续在隔离 worktree 实施；源 checkout 保持原样。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW08（F05/F07/F08）；[Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md) 的 AW08 状态。
+
+改动范围与原因：core 按最终 `StopReason.LENGTH` 返回 `output_incomplete`，不把累计正文误判成功；若 Provider result 没有增量事件，服务层只从本轮 LENGTH 终结消息提取正文，保留为不可应用的不完整候选，apply API 继续强制拒绝。`manage_chapter` archive 通过 preview/授权/preflight 后提交 archived。`ChapterDocumentAdapter.create` 区分缺省正文和空字符串：新路径创建空文档，已有文件只登记且保留原文，明确正文继续走带版本保护的文稿写入。
+
+验证命令 / 环境 / 结果 / 证据：新增 `tests/test_agent_finish_contract.py` 和 `tests/test_agent_chapter_actions.py`；定向 RED 曾观察到 archive、缺省 content 与 LENGTH 残稿断言失败。指定门 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_finish_contract.py tests/test_agent_chapter_actions.py tests/test_agent_workflows.py tests/test_agent_artifacts_apply.py` → **46 passed / 1 warning**，vaultguard clean。章节测试包含归档批准的重复调用、归档后文件可读、空章、登记已有正文、显式正文、已登记路径冲突和跨项目拒绝。完整生产诊断矩阵同为 **21 passed**，vaultguard clean；`compileall`、`git diff --check` exit0。
+
+未做 / 风险 / 阻塞：未运行真实 Provider、真实 vault、共享服务或 mutation battery；AW11 全量集成门尚未运行。
+
+退出条件逐项结论：LENGTH 正文不能作为完整成功或应用候选；正常 STOP 可完成；章节 archive 与缺省正文动作都与工具 schema 对齐；AW08 完成。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中复制来的 WIP 保留，源 checkout 未改。
+
+下一步：AW09 实现默认作者模式与按任务解析视角，继续遵守既有 `/` POV 和 `@` 来源边界。
+
+### DEV-20261007-012 — Agent 作者工作流计划 AW07 最终请求预算
+
+日期 / 实施者：2026-10-07 / Codex。继续在隔离 worktree 实施；源 checkout 保持原样。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW07（HC.C03）；[Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md) 的 AW07 状态。
+
+改动范围与原因：新增 `backend/agent_runtime/request_budget.py#inspect_request_budget`，统一估算完整序列化 messages、tools 与输出预留并加协议安全余量；core runner 在每次 dispatch 前检查，Provider 在最终 wire payload 完成后复查。诊断只发计数、窗口和 payload 单向 fingerprint，不含原始请求或密钥。估算超限时用正常错误流返回，不进入传输层；输出额度按完整 payload 剩余预算计算。
+
+验证命令 / 环境 / 结果 / 证据：AW07 指定集 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_request_budget.py tests/test_agent_context_budget.py tests/agent_runtime/test_provider_openai_compat.py tests/test_agent_context_compression.py` → **86 passed**，vaultguard clean。包括 4096 窗口、6000 中文字符和完整工具声明的生产宿主诊断；同一完整生产诊断矩阵 `tests/test_agent_author_workflow_diagnostics.py` → **21 passed**，HC.C03 转绿。`compileall` 与 `git diff --check` 通过。
+
+未做 / 风险 / 阻塞：最终 gate 不对冻结请求做第二次无 provenance 的裁剪；预备上下文已有来源去重、完整块预算和 fingerprint，历史按完整 user 回合裁剪。完整 payload 仍超限时明确拒绝。未运行真实 Provider、真实 vault、共享服务或 mutation battery。
+
+退出条件逐项结论：最终请求在 transport 前被检查，超预算工具 schema/正文被拒绝，首请求、工具后与恢复 dispatch 共用 gate。AW07 完成。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中复制来的 WIP 保留，源 checkout 未改。
+
+下一步：AW08 关闭 LENGTH 伪成功和章节 schema/执行差异。
+
+### DEV-20261007-011 — Agent 作者工作流计划 AW06 副作用恢复与租约回收
+
+日期 / 实施者：2026-10-07 / Codex。继续在隔离 worktree 实施，源 checkout 保持原样。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW06（F04/F06）；[Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md) 的 AW06 状态。
+
+改动范围与原因：failed/canceled finalize 原子保留已结算操作结果及安全 continuation checkpoint；普通 retry 通过 AW05 transcript assembler 续跑，缺少能证明已应用操作的旧 checkpoint 时拒绝盲重放，并在 Timeline 展示 applied operation 的只读核对内容。dedupe 按完整工具名与参数 hash 判定相同意图，不依赖可变 call ID；明确 not-applied 进入新 attempt，unknown/reconciled 冲突需要核对。expired lease 的有界回收使用服务器时钟、CAS 与租约字段，每次服务访问都能重新发现启动后才过期的操作；迟到 worker 不能覆盖终态。
+
+验证命令 / 环境 / 结果 / 证据：AW06 指定集 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_retry_effects.py tests/test_agent_lease_recovery.py tests/test_agent_durability.py tests/agent_runtime/test_fault_windows.py` → **62 passed**，vaultguard clean。Timeline 定向测试 `npm --prefix frontend test -- src/features/agent/Timeline.test.tsx` → **37 passed**；`npm --prefix frontend run typecheck`、`compileall` 与 `git diff --check` 通过。完整生产诊断矩阵为 **3 failed / 17 passed**，AW06 的 lease 与 retry 诊断均转绿；仅剩 AW07 的 HC.C03 与 AW08 的 F07/F08。详见基线报告。
+
+未做 / 风险 / 阻塞：不运行真实 Provider、真实 vault、共享服务或 mutation battery。真实部署重启不在此处模拟；lease 恢复由临时 vault、可控时钟与竞争服务测试覆盖。
+
+退出条件逐项结论：已应用操作不因 call ID 改变而重复；安全 checkpoint 通过 AW05 组装器恢复，旧 checkpoint 无充分证据时提供核对出口；首次访问未过期、后续过期以及竞争/迟到 worker 均有测试。AW06 完成。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中复制来的用户 WIP 保留，源 checkout 未改。
+
+下一步：AW07 给每次最终模型请求统一预算，并在任何 transport dispatch 前拒绝超限 payload。
+
+### DEV-20261007-010 — Agent 作者工作流计划 AW05 恢复 transcript 与交互恢复
+
+日期 / 实施者：2026-10-07 / Codex。用户授权实施计划，并选择隔离 worktree；原 checkout 与复制来的 WIP 保持。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW05；[Agent 作者工作流基线](implementation/agent-author-workflow-baseline.md) 的 H01/H02。
+
+改动范围与原因：新增 `backend/agent_runtime/resume_messages.py#assemble_resume_messages`，只组合 checkpoint、操作账本与 durable interaction，不在组装阶段执行工具或写入。真实读取结果只保留一次；applied/reconciled operation 复用账本结果；question 答案按 call ID 编为一次 ToolResult，拒绝审批变为带作者理由的错误结果。待决定 interaction、冲突结果及未知 operation 阻断整批续跑。runner 按原工具调用顺序配对 terminal result；批准调用在恢复时再次被网关挂起，会以正常等待事件保存新 checkpoint 并返回 `waiting_user`，不发下一次模型请求。拒绝/回答结果进入事件时间线，避免只改模型消息而留下缺失终态。
+
+checkpoint 新增非秘密 `policy_fingerprint`，并保存工具、配置和 instructions 指纹；配置仅使用 provider/model/推理/窗口/授权等安全白名单字段，不包含 API key。新 native checkpoint 缺少或不匹配这些契约时拒绝恢复。旧迁移批次仅在缺少可比较的新契约与工具指纹时容许新指纹缺席；如旧记录已保存 config fingerprint，仍必须匹配。答案有重复提交时复用同一已完成 turn，不创建第二个恢复尝试。
+
+验证命令 / 环境 / 结果 / 证据：AW05 指定命令 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p no:cacheprovider -p vaultguard tests/agent_runtime/test_resume_batch_contract.py tests/agent_runtime/test_core_service_flow.py tests/agent_runtime/test_interaction_wire_contract.py tests/test_agent_p08_checkpoint.py` → **56 passed**，vaultguard clean。H01/H02 两种决定顺序及 re-defer 不发模型请求均通过。新增 re-defer 用例先 RED：resume 返回 `complete=True`；改后恢复到 durable pending 并通过服务端流程。完整生产诊断同命令 → **4 failed / 16 passed**，vaultguard clean；剩余失败逐名为 `test_restart_rechecks_a_lease_that_expires_after_startup`、`test_manage_chapter_archive_matches_exposed_schema`、`test_manage_chapter_create_accepts_omitted_optional_content`、`test_small_window_large_chinese_request_is_rejected_before_provider_dispatch`，属 AW06–AW08 目标。`compileall` 与 `git diff --check` 均 exit 0。
+
+未做 / 风险 / 阻塞：不运行真实 Provider、真实 vault、共享服务或 mutation battery。AW11 集成门未运行；旧迁移 checkpoint 本身没有工具配置来源时，保留既有兼容恢复路径，无法证明迁移前的 provider/tool 文案未变化。
+
+退出条件逐项结论：H01 read+write 无重复结果，H02 question+write 两决定顺序都把作者答案送入模型一次；多提问/多审批、拒绝、重复答案、重启、失败账本结果与再次挂起均有测试。未结算或 unknown 批次不进入模型。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 中保留用户原有 66 个已跟踪差异及 27 个未跟踪路径，原 checkout 未改。
+
+后续：AW06 已完成，当前继续 AW07 的最终请求预算。
+
+### DEV-20261007-005 — Agent 作者工作流计划 AW00 基线与生产路径诊断
+
+日期 / 实施者：2026-10-07 / Codex。用户明确要求开始实施计划，并选择隔离 worktree；源 checkout 保持原样。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW00；[两份 Agent/Harness 评审](implementation/2026-10-05-core-agent-review.md)、[作者资料交接](implementation/author-materials-handoff.md)。计划源文档不改。原评审临时目录缺失，因此从已提交评审报告建立稳定测试，没有搬入 `.scratch` 与随机 ID。
+
+改动范围与原因：在 `tests/test_agent_author_workflow_diagnostics.py` 增加真实 `AgentService`、生产 registry、持久 approval/checkpoint、`prepare_task_context` 与本地 Provider stub 的诊断；覆盖 F01–F08、HC.C01–C04、H01/H02，补普通 Agent 创建/草稿保存、新鲜章节审批、两项目隔离对照。新增 [基线报告](implementation/agent-author-workflow-baseline.md)，记录隔离工作区、测试命令和当前逐项状态。当前复现 F01/F02/F03/F06/F07/F08、HC.C01–C04、H01/H02；F04/F05 在当前测试路径未复现，具体限度已写明。
+
+验证命令 / 环境 / 结果 / 证据：隔离 worktree 原计划矩阵 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p no:cacheprovider -p vaultguard tests/agent_runtime/test_core_service_flow.py tests/agent_runtime/test_tool_gateway.py tests/test_agent_authorization.py tests/test_agent_workflows.py tests/test_agent_artifacts_apply.py tests/test_agent_history_scope.py tests/test_agent_context_scope.py tests/test_agent_material_proposals.py tests/test_story_material_candidate_apply.py` → **153 passed, 1 warning**，vaultguard clean。完整诊断 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q --tb=line -p no:cacheprovider -p vaultguard tests/test_agent_author_workflow_diagnostics.py` → **15 failed / 5 passed**；失败是预期行为 RED，不是 suite gate。Stub 仅访问本地 Provider，不调用真实模型。
+
+未做 / 风险 / 阻塞：本阶段没有生产代码修改；F04 的“新 call ID 下重发相同创建意图”在当前确定性重试流未复现，故不宣称已修复或已关闭。真实 Provider、真实 vault、服务重启、mutation battery 均未运行。
+
+退出条件逐项结论：AW00 已完成基线冻结、生产边界红绿证据、正常控制和两项目隔离对照。计划项 F04/F05 记录为当前路径未复现，后续实现阶段保留回归；其余已复现缺陷由 AW01–AW08 依计划处理。没有把旧评审状态直接当作当前事实。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 保留用户原 WIP，源 checkout 未改。
+
+下一步：AW01 先补协调器目标测试，再统一 Agent/规则文档/文稿的领域写入路径。
+
+### DEV-20261007-006 — Agent 作者工作流计划 AW01 规则来源协调
+
+日期 / 实施者：2026-10-07 / Codex。继续在 `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE` 实施，源 checkout 与 real vault 未触碰。
+
+依据 / 决策 ID：Agent 作者工作流计划 AW01（F01/F02）。复用现有 `story_record_markdown`、DocumentService 补偿/operation journal、Story Commit 与章节协议；没有新增并行事实账本。
+
+改动范围与原因：新增 `backend/story_write_coordinator.py`，将 Agent typed entity create/update、fact/thread/relationship 创建与关系更新路由到现有来源同步；故事记录 HTTP entity update 使用同一领域路径。Agent `write_file`/`apply_patch` 与编辑器保存对项目根规则文档先解析稳定身份，再在 DocumentService 的 `before_finalize` 边界同步结构化投影；同一次操作记录 `story_sync` 与可核对的 Story Commit operation ID。重复明确 marker 在文件写入前拒绝；能确认补偿时回滚，不能确认时记录 `outcome_unknown`。章节正文继续使用既有章节写入工具，普通正文不进入规则同步。新增 `tests/test_agent_source_coordination.py`，覆盖 character/place/term、fact/thread 创建、patch/write 双向回路、歧义、补偿、崩溃后回执重放。编辑器规则同步失败现在返回明确错误，不会吞错后报告保存成功。
+
+验证命令 / 环境 / 结果 / 证据：协调器与领域回归 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q --tb=short -p no:cacheprovider -p vaultguard tests/test_agent_source_coordination.py tests/test_story_state.py tests/test_story_api.py tests/test_story_commit_protocol_split.py tests/test_story_rag_invalidation.py` → **107 passed / 1 warning**，vaultguard clean。编辑器规则保存、回滚与 receipt HTTP 回归 → **3 passed / 1 warning**；编辑器案例断言 Story Commit 包含 document operation ID。AW00 生产诊断现为 **12 failed / 8 passed**，F01/F02 三项旧红测转绿，vaultguard clean。`git diff --check` exit0。
+
+未做 / 风险 / 阻塞：额外相邻测试共 11 passed / 2 failed，不影响本任务门但需保留给 AW11：`test_story_record_routes_live_in_a_main_independent_router` 仍断言 72 条路由、当前注册器返回 97；`test_sync_projection_matches_the_pre_refactor_baseline` 的旧 golden 与当前同步结果不符。未更改这些测试/逻辑，未据此宣称全套回归通过。真实 Provider、服务器重启、共享源 vault、mutation battery 均未运行。
+
+退出条件逐项结论：Agent 与编辑器同源协调、marker 往返、普通文稿边界、稳定 operation/Story Commit 回执、文件回滚/未知结果及重启后重复回执均由定向测试覆盖。AW01 完成；AW02 开始处理审批 CAS。没有提交或推送。
+
+提交或未提交状态：未暂存、未提交、未推送；worktree 中原有用户 WIP 保留，源 checkout 未改。
+
+下一步：AW02 为实体和章节审批冻结预览时的 revision/fingerprint，并在批准执行时做 CAS。
+
+### DEV-20261007-007 — Agent 作者工作流计划 AW02 审批预览版本基线
+
+日期 / 实施者：2026-10-07 / Codex。继续在 `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`；源 checkout 未改。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW02（F03）；AW00 在 `tests/test_agent_author_workflow_diagnostics.py` 冻结的两个旧审批竞争窗口。
+
+改动范围与原因：工具 preview 现记录 server-owned `approval_baseline`，包含目标、参数 hash、preview hash、适用的 entity/profile/chapter revision 与实际来源文件指纹。批准执行核对 durable preview 与参数完整性，并从基线绑定 expected revision；模型可省略 revision，手工提供的 revision 若与预览不符则变 stale。Entity/profile 和 managed source 在 ReviewService commit preflight 再做 CAS；章节正文在 ChapterDocumentAdapter 写入边界校验内容指纹。资料候选采纳继续保留 selected paths 与 preview hash，同时把来源文件、档案版本和选中内建字段定义版本纳入哈希。
+
+验证命令 / 环境 / 结果 / 证据：AW02 核心回归 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q --tb=short -p no:cacheprovider -p vaultguard tests/test_agent_approval_baseline.py tests/test_agent_authorization.py tests/test_agent_artifacts_apply.py tests/test_story_material_candidate_apply.py tests/test_story_material_candidate_api.py` → **45 passed / 1 warning**，vaultguard clean。ReviewService/章节/候选/文稿回归同样用 pytest 与 vaultguard → **163 passed / 1 warning**。F03 旧实体与旧章节生产诊断、fresh-write 控制和两项目隔离 → **4 passed**。完整诊断矩阵现 **10 failed / 10 passed**，剩余红项属于 AW03–AW08；`compileall` 与 `git diff --check` exit0。
+
+未做 / 风险 / 阻塞：额外相邻门仍有两个已有失败：router 守卫期望 72 条、当前 97 条；规则投影 golden 不匹配当前工作树。AW02 未改对应来源，证据留给 AW11。真实 Provider、真实 vault、共享服务、mutation battery 均未运行。
+
+退出条件逐项结论：旧 preview 不再覆盖后续实体或文件编辑；revision 可省略但仍绑定服务端预览；资料候选来源/profile/字段定义变更会使旧哈希失效；冲突保留作者新值。AW02 完成，AW03 开始处理可见性与 POV 投影。
+
+提交或未提交状态：未暂存、未提交、未推送；worktree 内原用户 WIP 保留，源 checkout 保持原样。
+
+下一步：AW03 分离全局模型可见性与 POV 投影，并保留 manifest/input/fingerprint 一致性。
+
+### DEV-20261007-008 — Agent 作者工作流计划 AW03 全局资格与 POV 投影
+
+日期 / 实施者：2026-10-07 / Codex。继续在 `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`；源 checkout 未改。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW03（HC.C01/C04）；AW00 生产诊断与新建的上下文模型边界测试。
+
+改动范围与原因：`_apply_scope` 移除 `enabled=False` 绕过所有记录可见性判定的分支；作者范围依旧保留合法正典自由文本，但所有记录都通过唯一 `record_scope` 资格判定。`_clip_embedded_records` 只在 POV 下投影嵌入事实；`belief_projection_text` 对非 POV verdict fail-closed。`get_current_context` 拒绝 scope 与当前 turn 不一致的冻结 prepared bundle，避免 author 原文被 POV 回合复用。AM19 的 `story_rag.py` 与故事资料检索闸门不变。新增 `tests/test_agent_context_model_boundary.py`，覆盖 prepare、builder、prepared/fallback tool、嵌入正典、POV 信念与 scope 错配。
+
+验证命令 / 环境 / 结果 / 证据：新增测试初始 RED 复现 private 关系泄漏和合法作者笔记丢失；prepared scope 错配及 author verdict 进入 belief projection 的测试也先 RED 再修复。AW03 指定门 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q --tb=short -p no:cacheprovider -p vaultguard tests/test_agent_context_model_boundary.py tests/test_context_prep_service.py tests/test_agent_context_scope.py tests/test_story_material_scope.py tests/test_author_material_rag_scope.py tests/test_story_material_source_scope.py` → **68 passed / 1 warning**，vaultguard clean。完整诊断 `tests/test_agent_author_workflow_diagnostics.py` → **8 failed / 12 passed**，HC.C01/C04 已转绿，vaultguard clean。额外广测包含 `tests/test_agent_tool_scope.py`、`tests/test_story_cognition_scope.py` 得 **153 passed / 9 failed**：8 条与同一诊断矩阵失败一致；另有一条作者规则文档槽位测试预期 4 项、实际 5 项，当前没有前阶段对照，暂不归因。`compileall` 与 `git diff --check` exit0。
+
+未做 / 风险 / 阻塞：AW04 仍需处理作者读取历史在后续 POV 中被重放；AW05–AW08 的其余诊断尚未修复。规则文档槽位 4/5 的额外观察留待集成复核。真实 Provider、真实 vault、共享服务、mutation battery 均未运行。
+
+退出条件逐项结论：作者模式仍能读取允许的正典，private 记录始终不进模型；人物上下文仅传人物信念投影；作者嵌入笔记的独有正文保持可见，manifest/source fingerprint 与最终模型输入一致；prepared/fallback 两条工具路径使用同一资格边界。AW03 完成，下一阶段进入 AW04。
+
+提交或未提交状态：未暂存、未提交、未推送；隔离 worktree 的原 WIP 保留，源 checkout 未改。
+
+下一步：为历史工具结果添加 provenance，并在范围或 POV 变化时重判，禁止旧 author 原文进入后续 POV 输入。
+
+### DEV-20261007-009 — Agent 作者工作流计划 AW04 历史来源与人物分支
+
+日期 / 实施者：2026-10-07 / Codex。继续在 `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`；源 checkout 与真实 vault 未触碰。
+
+依据 / 决策 ID：[`2026-10-06-agent-reliability-author-workflow-plan.md`](superpowers/plans/2026-10-06-agent-reliability-author-workflow-plan.md) AW04（HC.C02，历史正文边界）；AW00 生产诊断与 AW03 视角模型边界。
+
+改动范围与原因：新增 `backend/agent_tool_provenance.py`，按实际工具调用/返回分类章节笔记、项目自由文本、结构化故事记录、workspace 文件与未知结果；仅记录相对身份、稳定 chapter/record ID、版本/内容哈希和来源政策，不保存正文或凭据。provenance 作为 host-only 元数据进入中立 history JSON，provider wire serializer 不发送该字段。`scope_history_for_turn` 先校验源文件 SHA-256、章节路径映射及故事记录 revision；人物视角下不可见/旧版工具结果用中立 ToolResult 替换，保留原 call/result pairing。助手历史按精确政策 fingerprint 分支，且记录派生工具结果 call IDs；源版本改变或无法核实时一并中和派生正文。作者同分支的普通对话连续性保留。压缩前复用同一历史过滤，来源改变会改变 covered-history fingerprint，旧摘要 preview 无法确认。历史 envelope 增可选 `provenance_version`，旧形状照常读取；未新增 DB 表/列，因此无备份或删除登记改动。
+
+验证命令 / 环境 / 结果 / 证据：AW04 指定门 `PYTHONPATH=tests PYTHONIOENCODING=utf-8 .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_history_provenance.py tests/test_agent_history_scope.py tests/test_agent_memory_scope.py tests/test_agent_context_compression.py tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py` → **79 passed / 1 warning**，vaultguard clean。history codec/store/provider/core service 回归 → **139 passed**；author-read → POV 的真实 service/stub 集成 → **1 passed**。完整生产诊断为 **7 failed / 13 passed**，C02 已通过；剩余失败属 AW05 H01/H02、AW06 F06、AW07 HC.C03、AW08 F07/F08。源文件变更压缩 preview 回归确认旧结果/助手派生文本都被中和且 stale preview 拒绝。`compileall`、`git diff --check` exit0。
+
+未做 / 风险 / 阻塞：`tests/test_agent_tool_scope.py::test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces` 仍为槽位 4/5 断言差异；非本阶段改动范围，尚无前阶段对照。真实 Provider、真实 vault、共享服务、mutation battery 未运行。
+
+退出条件逐项结论：author file sentinel 不再穿过旧历史进入 POV provider request；切换人物/章节/位置会隔离旧 assistant 正文；来源变更使工具结果、派生 assistant 文本和 compression preview 同时失效；作者同支对话与工具调用配对保持可用。AW04 完成，下一步 AW05 统一构造恢复 transcript。没有提交或推送。
+
+提交或未提交状态：未暂存、未提交、未推送；worktree 原 WIP 保留，源 checkout 未改。
+
+下一步：AW05 收敛 checkpoint/journal/interaction 恢复消息，修复 H01/H02。
 
 ### DEV-20261007-004 — 项目删除确认面板被长列表挤出可视区域
 

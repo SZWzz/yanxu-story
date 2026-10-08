@@ -51,6 +51,15 @@ export interface AgentContextPreview {
   chapter_id: string;
   scene: string;
   scope: string;
+  context_version?: number;
+  work_scope?: 'project' | 'chapter' | 'selection' | string;
+  requested_knowledge_mode?: 'author' | 'character' | 'inherit' | string;
+  knowledge_mode?: 'author' | 'character' | 'inherit' | string;
+  viewer_entity_id?: string;
+  viewer_entity_source?: string;
+  narration?: string;
+  requires_context?: boolean;
+  policy_fingerprint?: string;
   fingerprint: string;
   preparation_id: string;
   viewer_filter_applied: boolean;

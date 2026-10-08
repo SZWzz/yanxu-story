@@ -453,11 +453,20 @@ def test_patch_is_conditionally_applied_and_reports_a_conflict(client):
 def test_archiving_a_busy_session_is_refused_with_a_machine_readable_code(client):
     alpha = _project(client, "meta-running")
     session = client.post(f"/api/agent/sessions?project_id={alpha}", json={"title": "在跑"}).json()
-    _add_running_turn(client_vault(client), session["id"], project_id=alpha)
+    journal = AgentStore(StoryStateStore(client_vault(client), project_id=alpha))
+    turn = journal.create_turn(
+        session["id"], request_id="busy-session-turn", prompt="真实租约仍在运行",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
+    )
+    claimed = journal.claim_attempt(turn["current_attempt_id"], worker_id="busy-session-test")
+    assert claimed is not None
+    current_session = client.get(
+        f"/api/agent/sessions/{session['id']}?project_id={alpha}"
+    ).json()["session"]
 
     refused = client.patch(
         f"/api/agent/sessions/{session['id']}?project_id={alpha}",
-        json={"archived": True, "expected_updated_at": session["updated_at"]},
+        json={"archived": True, "expected_updated_at": current_session["updated_at"]},
     )
     assert refused.status_code == 409
     assert refused.json()["detail"]["code"] == "session_running"

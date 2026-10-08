@@ -20,6 +20,7 @@ from .agent_tool_files import hidden_project_text_paths as _hidden_project_text_
 from .agent_tool_scope_filters import _scope_filter_tree, _scope_partition
 from .context_builder import build_context
 from .story_rag import retrieve_story_context
+from .story_state import StoryStateError
 
 
 async def get_current_context(
@@ -61,6 +62,11 @@ async def get_current_context(
     active = tool_scope(ctx, allow_missing_pov=True)
     prepared = ctx.context_snapshot.get("prepared_context_bundle")
     if isinstance(prepared, Mapping):
+        prepared_scope = str(prepared.get("scope") or "").strip()
+        if prepared_scope and prepared_scope != str(active.get("scope") or ""):
+            # A frozen bundle is authoritative only for the scope that produced
+            # it. Keep this refusal independent of source names and prose.
+            raise StoryStateError("prepared context scope does not match the active scope")
         # The host already rebuilt and validated this exact bundle before the provider
         # started. Reusing it prevents a later source edit from silently changing the
         # bytes behind the preview during the same run.
@@ -160,6 +166,7 @@ def _context_bundle(
     args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs,
     *,
     include_context_options: bool = False,
+    include_agent_working_memory_candidates: bool = True,
 ) -> dict[str, Any]:
 
     # 参数没给的那些格回到**这一趟**的范围（`#_tool_scope` 读的就是这份快照）：
@@ -168,13 +175,23 @@ def _context_bundle(
 
     snapshot = ctx.context_snapshot or {}
 
+    active = _tool_scope(ctx, allow_missing_pov=True)
     chapter_id = _arg_or_turn(args, snapshot, "chapter_id") or None
+    if "chapter_id" in getattr(args, "model_fields_set", set()):
+        requested_chapter = str(getattr(args, "chapter_id", None) or "").strip()
+        active_chapter = str(snapshot.get("chapter_id") or "").strip()
+        if active_chapter and requested_chapter != active_chapter:
+            raise StoryStateError("context tool cannot change the turn's chapter target")
+        if requested_chapter and not active_chapter and str(active.get("scope") or "") == "pov":
+            raise StoryStateError("context tool cannot choose a new POV target for this turn")
 
     scene = _arg_or_turn(args, snapshot, "scene", "chapter_generation") or "chapter_generation"
 
     query = _arg_or_turn(args, snapshot, "query")
 
-    scope = _arg_or_turn(args, snapshot, "scope", "pov") or "pov"
+    scope = _arg_or_turn(args, snapshot, "scope", str(active.get("scope") or "author")) or str(
+        active.get("scope") or "author"
+    )
 
     max_chars = int(getattr(args, "max_chars", 12_000) or 12_000)
 
@@ -185,6 +202,22 @@ def _context_bundle(
     excluded_source_ids = _arg_list_or_turn(args, snapshot, "excluded_source_ids")
 
     viewer_entity_id = _arg_or_turn(args, snapshot, "viewer_entity_id") or None
+    explicit_fields = getattr(args, "model_fields_set", set())
+    if "scope" in explicit_fields and scope != str(active.get("scope") or ""):
+        raise StoryStateError("context tool cannot widen or change the turn's knowledge scope")
+    if "viewer_entity_id" in explicit_fields and (viewer_entity_id or "") != str(
+        active.get("viewer_entity_id") or ""
+    ):
+        raise StoryStateError("context tool cannot change the turn's POV viewer")
+    for field, active_field in (
+        ("story_position_id", "story_position_id"),
+        ("reader_position_id", "reader_position_id"),
+    ):
+        if field in explicit_fields:
+            requested = str(getattr(args, field, None) or "").strip()
+            bound = str(active.get(active_field) or "").strip()
+            if requested != bound:
+                raise StoryStateError("context tool cannot change the turn's position policy")
 
     story_position_id = _arg_or_turn(args, snapshot, "story_position_id") or None
 
@@ -217,6 +250,8 @@ def _context_bundle(
         story_position_id=story_position_id,
 
         reader_position_id=reader_position_id,
+
+        include_agent_working_memory_candidates=include_agent_working_memory_candidates,
 
     )
 

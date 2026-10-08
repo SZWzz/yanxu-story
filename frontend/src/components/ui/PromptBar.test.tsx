@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { PromptBar, type PromptBarProps } from './PromptBar';
 
@@ -67,6 +68,46 @@ describe('PromptBar', () => {
 
     expect(onAutocompleteSelect).toHaveBeenCalledWith('/', expect.objectContaining({ id: 'continue' }));
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('does not let a pending autocomplete caret move overwrite a newer cursor position', () => {
+    const scheduled: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      scheduled.push(callback);
+      return scheduled.length;
+    });
+    function Harness() {
+      const [value, setValue] = useState('/');
+      return (
+        <PromptBar
+          value={value}
+          onChange={setValue}
+          onSubmit={vi.fn()}
+          contexts={[]}
+          onRemoveContext={vi.fn()}
+          modelSummary={{ label: 'deepseek · deepseek-chat', tone: 'ok' }}
+          onOpenSettings={vi.fn()}
+          autocompleteItems={[{ id: 'agent:pov:author', label: '知识范围 · 作者' }]}
+          slashAutocompleteItems={[{ id: 'agent:pov:author', label: '知识范围 · 作者' }]}
+          mentionAutocompleteItems={[{ id: 'source:entity-1', label: '人物参考' }]}
+          onAutocompleteSelect={vi.fn()}
+        />
+      );
+    }
+    render(<Harness />);
+
+    fireEvent.click(screen.getByRole('option', { name: '知识范围 · 作者' }));
+    const input = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '@人物参考' } });
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.select(input);
+    expect(input.selectionStart).toBe(input.value.length);
+
+    scheduled.forEach((callback) => callback(0));
+
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(screen.getByRole('listbox', { name: '项目资料建议' })).toBeTruthy();
+    vi.unstubAllGlobals();
   });
 
   it('does not select or submit an autocomplete option while an IME candidate is composing', () => {

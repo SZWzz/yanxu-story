@@ -83,6 +83,59 @@ test('候选逐项采用：只改勾中的字段，并留下带候选号的一�
   await expect(page.getByTestId('material-candidates')).toHaveCount(0);
 });
 
+test('预设档案候选：采用后写入结构化 profile，而不是实体 metadata', async ({ page, request }) => {
+  const name = `档案候选${stamp}`;
+  const created = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name, summary: '只检查结构化档案' },
+  });
+  expect(created.status(), await created.text()).toBe(200);
+  const entity = (await created.json()) as { id: string; revision_id: string };
+
+  const staged = await request.post(`/api/story/proposals?project_id=${project}`, {
+    data: {
+      kind: 'material_update',
+      payload: {
+        entity_id: entity.id,
+        changes: { profile: { 'builtin:appearance': `候选外貌${stamp}` } },
+        reason: '补全档案',
+        expected_revision_id: entity.revision_id,
+      },
+      source_revision: entity.revision_id,
+    },
+  });
+  expect(staged.status(), await staged.text()).toBe(200);
+
+  const before = (await (
+    await request.get(`/api/story/entities/${entity.id}/profile?project_id=${project}`)
+  ).json()) as { profile: Record<string, unknown> };
+  expect(before.profile.appearance).toBeUndefined();
+
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await openStoryPanel(page);
+  await page.getByRole('treeitem', { name, exact: true }).click();
+
+  const section = page.getByTestId('material-candidates');
+  await expect(section).toBeVisible();
+  await expect(section.getByLabel('采用外貌')).toBeChecked();
+  await expect(section).toContainText(`候选外貌${stamp}`);
+  await section.getByRole('button', { name: '采用所选' }).click();
+
+  await expect
+    .poll(async () => {
+      const current = (await (
+        await request.get(`/api/story/entities/${entity.id}/profile?project_id=${project}`)
+      ).json()) as { profile: Record<string, unknown> };
+      return current.profile.appearance;
+    })
+    .toBe(`候选外貌${stamp}`);
+
+  const after = (await (
+    await request.get(`/api/story/entities/${entity.id}?project_id=${project}`)
+  ).json()) as { metadata: Record<string, unknown> };
+  expect(after.metadata).not.toHaveProperty('profile');
+});
+
 test('预览过期：拒绝写入、保留作者的手改，候选仍待处理', async ({ page, request }) => {
   const name = `过期候选${stamp}`;
   const created = await request.post(`/api/story/entities?project_id=${project}`, {

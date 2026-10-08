@@ -189,7 +189,7 @@ class ReadChapterArgs(StrictToolArgs):
 class WriteChapterArgs(StrictToolArgs):
     chapter_id: str = Field(min_length=1, max_length=200, description="Chapter id to update")
     content: str = Field(min_length=1, max_length=200_000, description="Complete Markdown content for the chapter")
-    expected_revision_id: str = Field(min_length=1, max_length=200, description="Current chapter revision read by the Agent")
+    expected_revision_id: str | None = Field(default=None, max_length=200, description="Optional chapter revision observed by the Agent; the server binds the approved preview revision")
     author_message: str = Field(default="", max_length=240, description="Optional Story Commit message")
 
 
@@ -354,6 +354,10 @@ class PreviewStoryContextArgs(StrictToolArgs):
 
 class StoryIdArgs(StrictToolArgs):
     id: str = Field(min_length=1, max_length=200)
+
+
+class MaterialEntityArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200, description="Existing material entity stable ID")
 
 
 class ChapterSemanticArgs(StrictToolArgs):
@@ -667,8 +671,8 @@ class StageBlueprintProposalArgs(StrictToolArgs):
 class StageMaterialChangeArgs(StrictToolArgs):
     """资料候选的模型侧输入：只有目标、来源版本、候选内容与理由。
 
-    项目、Provider、模型由服务端决定，模型提交不了；扩展值也不在这张表里 ——
-    候选只写正典的 name/summary 与新属性**建议**，采用与否由作者定。
+    项目、Provider、模型由服务端决定；档案用稳定 builtin:<field> 身份，扩展值不在这里。
+    候选只暂存，名称/简介/预设档案和新属性建议最终都由作者选择是否采用。
     """
 
     entity_id: str = Field(max_length=200, description="Target material entity id")
@@ -679,6 +683,6 @@ class StageMaterialChangeArgs(StrictToolArgs):
     )
     changes: dict[str, Any] = Field(
         default_factory=dict,
-        description="Bounded change: name, summary, new_attribute_suggestions",
+        description="Bounded change: name, summary, profile keyed by builtin:<field> IDs, new_attribute_suggestions",
     )
     reason: str = Field(default="", max_length=500, description="Why the candidate is proposed")

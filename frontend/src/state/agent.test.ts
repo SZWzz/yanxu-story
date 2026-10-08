@@ -375,6 +375,9 @@ describe('composer and turn actions', () => {
     });
     const args = vi.mocked(sendMessage).mock.calls.at(-1)![1];
     expect(args.context).toEqual({
+      context_version: 2,
+      work_scope: 'selection',
+      knowledge_mode: 'author',
       selection: {
         document_id: 'd1',
         path: '章节/第一章.md',
@@ -410,6 +413,9 @@ describe('composer and turn actions', () => {
     });
 
     expect(vi.mocked(sendMessage).mock.calls.at(-1)![1].context).toEqual({
+      context_version: 2,
+      work_scope: 'project',
+      knowledge_mode: 'author',
       scene: 'continuity_review',
       query: '检查这条线索',
       source_ids: ['event:evt_1'],

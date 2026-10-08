@@ -248,6 +248,7 @@ export function Composer({
   const [povSuggestionsError, setPovSuggestionsError] = useState<string | undefined>();
   const [selectedReferences, setSelectedReferences] = useState<AgentContextSuggestion[]>([]);
   const [selectedViewer, setSelectedViewer] = useState<AgentContextSuggestion | null>(null);
+  const [selectedKnowledgeMode, setSelectedKnowledgeMode] = useState<'author' | 'character' | 'inherit' | null>(null);
   const [skillCatalog, setSkillCatalog] = useState<AgentSkillDescriptor[]>([]);
   const [skillCatalogStatus, setSkillCatalogStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
   const [skillCatalogError, setSkillCatalogError] = useState<string | undefined>();
@@ -308,6 +309,7 @@ export function Composer({
     setPovSuggestionsStatus('idle');
     setPovSuggestionsError(undefined);
     setSelectedViewer(null);
+    setSelectedKnowledgeMode(null);
     if (skillCatalogTimer.current) clearTimeout(skillCatalogTimer.current);
     skillCatalogAbort.current?.abort();
     skillCatalogAbort.current = null;
@@ -429,7 +431,23 @@ export function Composer({
   const viewerEntityId = selectedViewer?.kind === 'character' && selectedViewer.sourceId.startsWith('entity:')
     ? selectedViewer.sourceId.slice('entity:'.length)
     : undefined;
-  const contextKeyFor = (
+  const policyChapterId = targetSelection?.kind === 'chapter'
+    ? targetSelection.id
+    : targetSelection?.kind === 'document'
+      ? null
+      : session?.chapter_id ?? browsedChapterId ?? null;
+  const defaultKnowledgeMode = (
+    workflow === 'continue_chapter' || workflow === 'rewrite_selection'
+      ? 'inherit'
+      : 'author'
+  ) as 'author' | 'inherit';
+  const knowledgeMode = selectedKnowledgeMode ?? defaultKnowledgeMode;
+  const workScope: AgentContextSelection['workScope'] = selection
+    ? 'selection'
+    : (targetSelection?.kind === 'chapter' || workflow) && policyChapterId
+      ? 'chapter'
+      : 'project';
+  const contextKeyFor = useCallback((
     fixed: string[],
     excluded: string[],
     positionId = storyPositionId,
@@ -439,9 +457,12 @@ export function Composer({
       projectId,
       sessionId,
       chapterId: session?.chapter_id ?? '',
+      targetSelection: targetSelection ? `${targetSelection.kind}:${targetSelection.id}` : '',
       scene: contextScene,
       query: contextQuery,
       viewerEntityId: viewerEntityId ?? '',
+      knowledgeMode,
+      workScope,
       storyPositionId: positionId,
       readerPositionId: readerPosition,
       selection: selection
@@ -458,21 +479,42 @@ export function Composer({
       fixed,
       excluded,
       selectedReferences: selectedReferences.map((item) => item.sourceId),
-    });
-  const sourceIdsFor = (fixed: string[]) =>
-    [...new Set([...fixed, ...selectedReferences.map((item) => item.sourceId)])];
-  const contextFor = (
+    }), [
+    projectId,
+    sessionId,
+    session?.chapter_id,
+    targetSelection,
+    contextScene,
+    contextQuery,
+    viewerEntityId,
+    knowledgeMode,
+    workScope,
+    storyPositionId,
+    readerPositionId,
+    selection,
+    selectedReferences,
+  ]);
+  const sourceIdsFor = useCallback((fixed: string[]) =>
+    [...new Set([...fixed, ...selectedReferences.map((item) => item.sourceId)])], [selectedReferences]);
+  const contextFor = useCallback((
     fixed: string[],
     excluded: string[],
     positionId = storyPositionId,
     readerPosition = readerPositionId,
   ): Record<string, unknown> => ({
+    context_version: 2,
+    work_scope: workScope,
+    knowledge_mode: knowledgeMode,
+    ...(policyChapterId ? { chapter_id: policyChapterId } : {}),
+    ...(targetSelection
+      ? { target_selection: { kind: targetSelection.kind, id: targetSelection.id } }
+      : {}),
+    ...(workflow ? { workflow } : {}),
     scene: contextScene,
     query: contextQuery,
-    scope: 'pov',
     source_ids: sourceIdsFor(fixed),
     excluded_source_ids: excluded,
-    ...(viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
+    ...(knowledgeMode === 'character' && viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
     ...(positionId ? { story_position_id: positionId } : {}),
     ...(readerPosition ? { reader_position_id: readerPosition } : {}),
     ...(selection
@@ -488,7 +530,20 @@ export function Composer({
           },
         }
       : {}),
-  });
+  }), [
+    workScope,
+    knowledgeMode,
+    policyChapterId,
+    targetSelection,
+    workflow,
+    contextScene,
+    contextQuery,
+    sourceIdsFor,
+    viewerEntityId,
+    storyPositionId,
+    readerPositionId,
+    selection,
+  ]);
   const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds);
   const currentReference = referencePreview?.key === referenceKey ? referencePreview : null;
   const staleReference = referencePreview !== null && currentReference === null;
@@ -783,11 +838,7 @@ export function Composer({
       setSkillCatalogError(undefined);
       skillCatalogTimer.current = setTimeout(() => {
         void fetchAgentSkills(projectId, sessionId, {
-          scope: 'pov',
-          chapter_id: session?.chapter_id ?? '',
-          ...(viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
-          ...(storyPositionId ? { story_position_id: storyPositionId } : {}),
-          ...(readerPositionId ? { reader_position_id: readerPositionId } : {}),
+          ...contextFor(fixedSourceIds, excludedSourceIds),
         }, query, {
           signal: controller.signal,
         }).then((result) => {
@@ -904,7 +955,7 @@ export function Composer({
           setContextSuggestionsError(error instanceof Error ? error.message : '项目资料搜索失败');
         });
     }, 120);
-  }, [loadTargetChapters, projectId, readerPositionId, session?.chapter_id, sessionId, storyPositionId, viewerEntityId]);
+  }, [contextFor, loadTargetChapters, projectId, sessionId]);
 
   const slashItems = useMemo<ComposerAutocompleteItem[]>(() => {
     const rows: ComposerAutocompleteItem[] = WORKFLOWS.map((item) => ({
@@ -914,15 +965,23 @@ export function Composer({
       group: '工作流',
       disabled: Boolean(item.needsSelection && !selection),
     }));
-    rows.push({
-      id: 'agent:pov:inherit',
-      label: '叙事视角 · 沿用章节设置',
-      description: '使用本章 POV；若本章没有设置视角，预览会明确提示，不会切换到作者范围',
-      group: '叙事视角',
-    });
+    rows.push(
+      {
+        id: 'agent:pov:author',
+        label: '知识范围 · 作者',
+        description: '按作者可用资料回答，不继承上一条任务的人物 POV',
+        group: '叙事视角',
+      },
+      {
+        id: 'agent:pov:inherit',
+        label: '知识范围 · 继承目标 POV',
+        description: '使用当前目标人物视角；目标未设置人物时按作者范围处理',
+        group: '叙事视角',
+      },
+    );
     povSuggestions.forEach((suggestion) => rows.push({
       id: `agent:pov:${suggestion.sourceId}`,
-      label: `设为视角 · ${suggestion.label}`,
+      label: `知识范围 · 人物 · ${suggestion.label}`,
       description: `本次请求以${suggestion.label}为叙述视角`,
       group: '叙事视角',
       disabled: !suggestion.selectable,
@@ -939,8 +998,8 @@ export function Composer({
     } else if (povSuggestions.some((suggestion) => suggestion.kind === 'character') && povSuggestions.length >= 50) {
       rows.push({
         id: 'agent:pov:search-more',
-        label: '角色较多；可在 @ 中搜索具体人物',
-        description: '搜索后可用“设为本次视角”明确选择',
+      label: '人物较多；可在 / 中搜索具体人物',
+      description: '搜索后从知识范围菜单明确选择',
         group: '叙事视角',
         disabled: true,
       });
@@ -1037,8 +1096,7 @@ export function Composer({
     targetDocuments,
   ]);
   const mentionItems = useMemo<ComposerAutocompleteItem[]>(() => [
-    ...contextSuggestions.flatMap((suggestion) => [
-      {
+    ...contextSuggestions.map((suggestion) => ({
         id: `source:${suggestion.sourceId}`,
         label: suggestion.label,
         description: [
@@ -1047,15 +1105,7 @@ export function Composer({
         ].filter(Boolean).join(' · '),
         group: CONTEXT_KIND_LABELS[suggestion.kind],
         disabled: !suggestion.selectable,
-      },
-      ...(suggestion.kind === 'character' ? [{
-        id: `pov:${suggestion.sourceId}`,
-        label: `设为本次视角 · ${suggestion.label}`,
-        description: `显式以${suggestion.label}作为本次请求的叙事 POV`,
-        group: '叙事视角',
-        disabled: !suggestion.selectable,
-      }] : []),
-    ]),
+      })),
     {
       id: 'reference:manage',
       label: '管理自动参考范围',
@@ -1157,19 +1207,13 @@ export function Composer({
       !suggestion.sourceId.startsWith('entity:')
     ) return;
     setSelectedViewer(suggestion);
-    setSelectedReferences((current) =>
-      current.some((row) => row.sourceId === suggestion.sourceId) ? current : [...current, suggestion],
-    );
+    setSelectedKnowledgeMode('character');
     setReferenceNotice(null);
   }
 
   function handleAutocompleteSelect(trigger: '/' | '@', item: ComposerAutocompleteItem) {
     if (trigger === '@') {
       if (item.id === 'reference:manage') toggleReferencePanel();
-      else if (item.id.startsWith('pov:')) {
-        const sourceId = item.id.slice('pov:'.length);
-        selectViewerSuggestion(contextSuggestions.find((row) => row.sourceId === sourceId));
-      }
       else if (item.id.startsWith('source:')) {
         const sourceId = item.id.slice('source:'.length);
         const suggestion = contextSuggestions.find((row) => row.sourceId === sourceId);
@@ -1181,7 +1225,13 @@ export function Composer({
       }
       return;
     }
+    if (item.id === 'agent:pov:author') {
+      setSelectedKnowledgeMode('author');
+      setSelectedViewer(null);
+      return;
+    }
     if (item.id === 'agent:pov:inherit') {
+      setSelectedKnowledgeMode('inherit');
       setSelectedViewer(null);
       return;
     }
@@ -1317,6 +1367,9 @@ export function Composer({
     }
     const outcome = await submit(projectId, sessionId, selection, {
       scene: contextScene,
+      knowledgeMode,
+      workScope,
+      ...(policyChapterId ? { chapterId: policyChapterId } : {}),
       sourceIds: sourceIdsFor(fixedSourceIds),
       excludedSourceIds,
       ...(storyPositionId ? { storyPositionId } : {}),
@@ -1427,17 +1480,56 @@ export function Composer({
         </div>
       ) : null}
       {selection ? (
-        <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
-          <span className="rounded-chip bg-inset px-2 py-0.5">
-            选段：{selection.path} 第 {selection.start + 1}–{selection.end} 字
-          </span>
-          <span className="max-w-[46ch] truncate">
-            “{selection.text.slice(0, 40)}
-            {selection.text.length > 40 ? '…' : ''}”
-          </span>
-          {selection.dirty ? <span className="text-orange">草稿未保存</span> : null}
-          <span>随消息一起发送，Agent 只会读到这一段的引用</span>
-        </p>
+        <div className="rounded-control border border-line bg-inset p-2.5" data-testid="composer-selection-context">
+          <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
+            <span className="rounded-chip bg-surface px-2 py-0.5">
+              选段：{selection.path} 第 {selection.start + 1}–{selection.end} 字
+            </span>
+            <span className="max-w-[46ch] truncate">
+              “{selection.text.slice(0, 40)}
+              {selection.text.length > 40 ? '…' : ''}”
+            </span>
+            {selection.dirty ? <span className="text-orange">草稿未保存</span> : null}
+            <span>随消息发送；结果仍由你审阅</span>
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2" role="group" aria-label="选段操作">
+            <span className="mr-1 text-meta text-ink-3">针对这段：</span>
+            <button
+              type="button"
+              aria-pressed={workflow === 'rewrite_selection'}
+              disabled={submitting || retryPending}
+              onClick={() => {
+                setWorkflow('rewrite_selection');
+                setWorkflowNotice(null);
+              }}
+              className={cn(
+                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
+                workflow === 'rewrite_selection'
+                  ? 'border-accent bg-accent-tint text-accent-ink'
+                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
+              )}
+            >
+              局部重写
+            </button>
+            <button
+              type="button"
+              aria-pressed={workflow === 'continuity_check'}
+              disabled={submitting || retryPending}
+              onClick={() => {
+                setWorkflow('continuity_check');
+                setWorkflowNotice(null);
+              }}
+              className={cn(
+                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
+                workflow === 'continuity_check'
+                  ? 'border-accent bg-accent-tint text-accent-ink'
+                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
+              )}
+            >
+              连续性检查
+            </button>
+          </div>
+        </div>
       ) : null}
 
       <div className="flex min-w-0 flex-col gap-1">
@@ -1516,6 +1608,16 @@ export function Composer({
             </button>
             {currentReference?.status === 'ready' && currentReference.preview ? (
               <>
+                <p data-testid="context-policy" className="rounded-control bg-inset px-2 py-1 text-ink-2">
+                  本次知识范围：{currentReference.preview.knowledge_mode === 'character'
+                    ? `人物视角${currentReference.preview.viewer_entity_id ? ` · ${currentReference.preview.viewer_entity_id}` : ''}`
+                    : currentReference.preview.knowledge_mode === 'inherit'
+                      ? '继承目标 POV'
+                      : '作者范围'}
+                  {' · '}目标：{currentReference.preview.work_scope || workScope}
+                  {currentReference.preview.chapter_id ? ` · 章节 ${currentReference.preview.chapter_id}` : ''}
+                  {' · '}资料读取规则与写入授权（{mode}）分别生效。
+                </p>
                 {/* 三段照 Figma 217 排：会进入的 / 被排除的 / 预算。
                     排除项只带类型、id 与理由 —— 判定理由不能写成内容摘要，
                     所以被排除那一栏**不画 excerpt**。 */}
@@ -1531,17 +1633,24 @@ export function Composer({
                       const excluded = excludedSourceIds.includes(row.source_id);
                       const label = row.label || row.source_id;
                       return (
-                        <li key={row.source_id} className="rounded-control border border-line p-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                            <strong className="max-w-full break-words font-medium text-ink">{label}</strong>
-                            <span className="text-ink-3">{row.type}</span>
-                            {mentioned ? <span className="text-accent-ink">本次 @ 引用</span> : pinned ? <span className="text-accent-ink">已固定</span> : null}
-                          </div>
-                          {row.path ? <span className="block break-all text-ink-3">{row.path}</span> : null}
-                          {row.excerpt ? (
-                            <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{row.excerpt}</p>
-                          ) : null}
-                          <div className="mt-1 flex flex-wrap gap-2">
+                        <li key={row.source_id}>
+                          <article
+                            data-testid="context-source-card"
+                            className="overflow-hidden rounded-card border border-line bg-surface shadow-hairline"
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
+                              <strong className="min-w-0 flex-1 break-words font-medium text-ink">{label}</strong>
+                              <span className="rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-2">{row.type}</span>
+                              {typeof row.included_chars === 'number' ? (
+                                <span className="text-meta tabular-nums text-ink-3">{row.included_chars} 字</span>
+                              ) : null}
+                              {mentioned ? <span className="rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">本次 @ 引用</span> : pinned ? <span className="rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">已固定</span> : null}
+                            </div>
+                            {row.excerpt ? (
+                              <p className="border-t border-line px-3 py-2 whitespace-pre-wrap break-words text-ui leading-5 text-ink-2">{row.excerpt}</p>
+                            ) : null}
+                            {row.path ? <p className="border-t border-line bg-inset px-3 py-1.5 break-all text-meta text-ink-3">{row.path}</p> : null}
+                            <div className="flex flex-wrap gap-2 border-t border-line bg-inset px-3 py-1.5">
                             {mentioned ? null : (
                               <button
                                 type="button"
@@ -1562,7 +1671,8 @@ export function Composer({
                             >
                               {excluded ? '取消排除' : '排除来源'}
                             </button>
-                          </div>
+                            </div>
+                          </article>
                         </li>
                       );
                     })}
@@ -1578,13 +1688,15 @@ export function Composer({
                   </h4>
                   <ul className="mt-1 space-y-1">
                     {currentReference.preview.manifest.filter((row) => !row.selected).map((row) => (
-                      <li key={row.source_id} className="flex min-w-0 flex-col">
-                        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-                          <strong className="max-w-full break-words font-medium text-ink">{row.label || row.source_id}</strong>
-                          <span className="text-ink-3">{row.type}</span>
-                        </span>
-                        <code className="break-all text-meta text-ink-3">{row.source_id}</code>
-                        <span className="break-words text-orange">{row.omitted_reason || '未纳入'}</span>
+                      <li key={row.source_id}>
+                        <article className="flex min-w-0 flex-col gap-1 rounded-control border border-line bg-inset px-3 py-2">
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                            <strong className="max-w-full break-words font-medium text-ink">{row.label || row.source_id}</strong>
+                            <span className="rounded-chip bg-surface px-2 py-0.5 text-meta text-ink-3">{row.type}</span>
+                          </span>
+                          <code className="break-all text-meta text-ink-3">{row.source_id}</code>
+                          <span className="break-words text-orange">{row.omitted_reason || '未纳入'}</span>
+                        </article>
                       </li>
                     ))}
                   </ul>
@@ -1681,17 +1793,13 @@ export function Composer({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
-        <span data-testid="pov-status">本次 POV：{selectedViewer?.label ?? '沿用章节设定'}</span>
-        {selectedViewer ? (
-          <Button
-            size="xs"
-            variant="quiet"
-            aria-label="恢复章节 POV"
-            onClick={() => setSelectedViewer(null)}
-          >
-            恢复章节 POV
-          </Button>
-        ) : null}
+        <span data-testid="pov-status">
+          本次知识范围：{knowledgeMode === 'character'
+            ? `人物 · ${selectedViewer?.label ?? '人物不可用'}`
+            : knowledgeMode === 'inherit'
+              ? '继承目标 POV（未设置时按作者范围）'
+              : '作者'}
+        </span>
       </div>
 
       <PromptBar
@@ -1705,6 +1813,7 @@ export function Composer({
           />
         }
         autocompleteItems={paletteTrigger === '/' ? slashItems : mentionItems}
+        mentionAutocompleteItems={mentionItems}
         slashAutocompleteItems={slashItems}
         onAttach={() => documentImportInput.current?.click()}
         attachDisabled={importingDocuments || submitting || retryPending}

@@ -6,6 +6,12 @@ import json
 from typing import Any, Callable, Mapping
 
 from .agent_tool_contracts import AgentToolContext
+from .agent_tool_provenance import (
+    policy_descriptor,
+    policy_fingerprint,
+    provenance_from_message,
+    provenance_sources_current,
+)
 from .scope_projection import project_cognitive_record
 from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryStateStore
 
@@ -307,15 +313,107 @@ def _history_payloads_of(message: Mapping[str, Any]) -> list[Any]:
     return payloads
 
 
-def _message_records(message: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _message_records(
+    message: Mapping[str, Any],
+    *,
+    note_index: Mapping[str, str] | None = None,
+    bare_types: Mapping[str, str] | None = None,
+) -> list[tuple[str, str]]:
     records: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for payload in _history_payloads_of(message):
-        for record in _records_inside(payload):
+        for record in _records_inside(payload, note_index=note_index, bare_types=bare_types):
             if record not in seen:
                 seen.add(record)
                 records.append(record)
     return records
+
+
+def _identity_ids(node: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key in {"id", "record_id"} and isinstance(value, (str, int)):
+                found.append(str(value))
+            elif isinstance(value, (Mapping, list, tuple)):
+                found.extend(_identity_ids(value))
+            elif isinstance(value, str) and value.lstrip()[:1] in {"{", "["}:
+                embedded = _embedded_json(value)
+                if embedded is not None:
+                    found.extend(_identity_ids(embedded))
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            found.extend(_identity_ids(item))
+    return found
+
+
+def _assistant_for_policy(
+    message: dict[str, Any], *, current_policy_fingerprint: str
+) -> tuple[dict[str, Any], bool]:
+    """Keep assistant prose only on the exact policy branch that produced it."""
+
+    if str(message.get("storyide_policy_fingerprint") or "") == current_policy_fingerprint:
+        return message, False
+    content = message.get("content")
+    changed = False
+    if isinstance(content, str):
+        if content.strip():
+            message["content"] = "[历史回答因知识范围变化而省略]"
+            changed = True
+    elif isinstance(content, list):
+        safe_blocks = [
+            dict(block)
+            for block in content
+            if isinstance(block, Mapping) and str(block.get("type") or "") == "toolCall"
+        ]
+        had_prose = any(
+            isinstance(block, Mapping)
+            and str(block.get("type") or "") in {"text", "thinking"}
+            and str(block.get("text") or block.get("thinking") or "").strip()
+            for block in content
+        )
+        if had_prose:
+            safe_blocks.insert(0, {"type": "text", "text": "[历史回答因知识范围变化而省略]"})
+            changed = True
+        if len(safe_blocks) != len(content) or changed:
+            message["content"] = safe_blocks
+            changed = True
+    if changed:
+        message.pop("storyide_policy_fingerprint", None)
+    return message, changed
+
+
+def _assistant_for_stale_sources(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Remove prose that was produced from a source revision that has changed."""
+
+    content = message.get("content")
+    changed = False
+    if isinstance(content, str):
+        if content.strip():
+            message["content"] = "[历史回答依赖的资料版本已变化或无法核对，正文已省略]"
+            changed = True
+    elif isinstance(content, list):
+        safe_blocks = [
+            dict(block)
+            for block in content
+            if isinstance(block, Mapping) and str(block.get("type") or "") == "toolCall"
+        ]
+        had_prose = any(
+            isinstance(block, Mapping)
+            and str(block.get("type") or "") in {"text", "thinking"}
+            and str(block.get("text") or block.get("thinking") or "").strip()
+            for block in content
+        )
+        if had_prose:
+            safe_blocks.insert(0, {"type": "text", "text": "[历史回答依赖的资料版本已变化或无法核对，正文已省略]"})
+            changed = True
+        if len(safe_blocks) != len(content) or changed:
+            message["content"] = safe_blocks
+            changed = True
+    if changed:
+        message.pop("storyide_policy_fingerprint", None)
+        message.pop("storyide_source_dependency_call_ids", None)
+    return message, changed
 
 
 def scope_history_for_turn(
@@ -326,6 +424,10 @@ def scope_history_for_turn(
     viewer_entity_id: str | None,
     story_position_id: str | None,
     reader_position_id: str | None = None,
+    scope: str | None = None,
+    chapter_id: str | None = None,
+    notes_root: str | None = None,
+    workspace_root: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
 
@@ -333,9 +435,37 @@ def scope_history_for_turn(
     "有结果没调用"或反过来的历史当坏请求拒收，一次净化不该把整回合变成发不出去。没有 POV 时，
     保留作者/Agent 对话文本并一并移除工具调用，避免丢失会话指代，也避免故事资料随工具历史流入。
 
-    模型自己复述过的那段话（assistant/user 文本）**不擦**：按关键词改写会造出
-    "历史已净化"的假保证，而这一层恰恰给不出那个保证。那一格只报 `history_prose_unbounded`。
+    助手原文只在精确政策分支内复用；来源版本变化或无法核对时，同时移除依赖该来源的助手正文。
+    这里不扫描正文关键词，也不碰作者主动输入的用户文字。
     """
+
+    current_policy = policy_descriptor(
+        purpose_applied=purpose_applied,
+        viewer_entity_id=viewer_entity_id,
+        story_position_id=story_position_id,
+        reader_position_id=reader_position_id,
+        scope=scope,
+        chapter_id=chapter_id,
+    )
+    current_fingerprint = policy_fingerprint(current_policy)
+    actions: list[dict[str, Any]] = []
+
+    stale_source_call_ids: set[str] = set()
+    for item in history:
+        if str(item.get("role") or "") not in {"toolResult", "tool"}:
+            continue
+        provenance = provenance_from_message(item)
+        if not isinstance(provenance, Mapping):
+            continue
+        if not provenance_sources_current(
+            store,
+            provenance,
+            notes_root=notes_root,
+            workspace_root=workspace_root,
+        ):
+            call_id = str(item.get("tool_call_id") or provenance.get("tool_call_id") or "")
+            if call_id:
+                stale_source_call_ids.add(call_id)
 
     if purpose_applied == "pov_missing":
         # The missing-POV boundary is about project/story material, not about
@@ -345,77 +475,134 @@ def scope_history_for_turn(
         # smuggle story data into a turn whose reader is unknown.
         kept: list[dict[str, Any]] = []
         withheld = False
-        for item in history:
+        for index, item in enumerate(history):
             message = dict(item)
             role = str(message.get("role") or "")
             if role == "user":
                 kept.append(message)
                 continue
+            if role == "assistant":
+                dependencies = message.get("storyide_source_dependency_call_ids")
+                if isinstance(dependencies, list) and stale_source_call_ids.intersection(
+                    str(item) for item in dependencies
+                ):
+                    message, changed = _assistant_for_stale_sources(message)
+                else:
+                    message, changed = _assistant_for_policy(
+                        message, current_policy_fingerprint=current_fingerprint
+                    )
+                content = message.get("content")
+                if isinstance(content, list):
+                    text_blocks = [
+                        dict(block)
+                        for block in content
+                        if isinstance(block, Mapping) and str(block.get("type") or "") == "text"
+                    ]
+                    if len(text_blocks) != len(content):
+                        withheld = True
+                    message["content"] = text_blocks
+                if message.get("stop_reason") == "toolUse":
+                    message["stop_reason"] = "stop"
+                if message.pop("tool_calls", None) or message.pop("deferred", None):
+                    withheld = True
+                if changed:
+                    withheld = True
+                    actions.append({"kind": "history_prose_withheld", "index": index})
+                if message.get("content"):
+                    kept.append(message)
+                continue
             if role != "assistant":
                 withheld = True
                 continue
 
-            content = message.get("content")
-            if isinstance(content, str):
-                text = content.strip()
-                if text:
-                    message["content"] = content
-                    kept.append(message)
-                elif content:
-                    withheld = True
-                continue
-            if not isinstance(content, list):
-                withheld = withheld or bool(content)
-                continue
-
-            text_blocks = [
-                dict(block)
-                for block in content
-                if isinstance(block, Mapping) and str(block.get("type") or "") == "text"
-            ]
-            if len(text_blocks) != len(content):
-                withheld = True
-            if not text_blocks:
-                continue
-            message["content"] = text_blocks
-            if message.get("stop_reason") == "toolUse":
-                message["stop_reason"] = "stop"
-            # Some migrated transcripts keep these at the message level.
-            if message.pop("tool_calls", None):
-                withheld = True
-            if message.pop("deferred", None):
-                withheld = True
-            kept.append(message)
-
-        actions = (
-            [{"kind": "history_withheld", "note": "POV 未设置，本轮保留对话文本，移除历史工具调用与结果"}]
-            if withheld
-            else []
-        )
+        if withheld:
+            actions.append({"kind": "history_withheld", "note": "POV 未设置，本轮保留同范围对话文本，移除历史工具调用与结果"})
         return kept, actions
     if purpose_applied != "pov_generation" or not viewer_entity_id:
         return [dict(item) for item in history], []
     kept: list[dict[str, Any]] = []
-    actions: list[dict[str, Any]] = []
     position = story_position_id or None
     reader_position = reader_position_id or position
     for index, item in enumerate(history):
         message = dict(item)
         role = str(message.get("role") or "")
-        if role == "assistant" and str(_history_text_of(message) or "").strip():
-            actions.append(
-                {
-                    "kind": "history_prose_unbounded",
-                    "index": index,
-                    "note": "上一回合的模型自述里可能带着本回合视角不该看的内容：这一层不擦，只报",
-                }
-            )
+        if role == "assistant":
+            dependencies = message.get("storyide_source_dependency_call_ids")
+            if isinstance(dependencies, list) and stale_source_call_ids.intersection(
+                str(item) for item in dependencies
+            ):
+                message, changed = _assistant_for_stale_sources(message)
+            else:
+                message, changed = _assistant_for_policy(
+                    message, current_policy_fingerprint=current_fingerprint
+                )
+            if changed:
+                actions.append(
+                    {
+                        "kind": "history_prose_withheld",
+                        "index": index,
+                        "note": "上一回合的助手正文来自不同或未知知识范围，已替换为中立占位",
+                    }
+                )
             kept.append(message)
             continue
         if role not in {"toolResult", "tool"}:
             kept.append(message)
             continue
-        records = _message_records(message)
+        payloads = _history_payloads_of(message)
+        identity_ids = [ident for payload in payloads for ident in _identity_ids(payload)]
+        bare_types = store.record_types_for_ids(identity_ids) if identity_ids else {}
+        note_index = {
+            str(path).replace("\\", "/"): str(chapter_id)
+            for path, chapter_id in store.chapter_id_by_note_path().items()
+        }
+        records = _message_records(message, note_index=note_index, bare_types=bare_types)
+        provenance = provenance_from_message(message)
+        if isinstance(provenance, Mapping):
+            identity = provenance.get("source_identity")
+            if isinstance(identity, Mapping):
+                refs = identity.get("records")
+                if isinstance(refs, list):
+                    records.extend(
+                        (str(row.get("record_type") or ""), str(row.get("record_id") or ""))
+                        for row in refs
+                        if isinstance(row, Mapping)
+                    )
+            records = list(dict.fromkeys(records))
+
+        source_class = str(provenance.get("classification") or "") if isinstance(provenance, Mapping) else "unclassified"
+        source_policy_fingerprint = (
+            str(provenance.get("policy_fingerprint") or "")
+            if isinstance(provenance, Mapping)
+            else ""
+        )
+        branch_matches = bool(source_policy_fingerprint) and source_policy_fingerprint == current_fingerprint
+
+        if isinstance(provenance, Mapping) and not provenance_sources_current(
+            store,
+            provenance,
+            notes_root=notes_root,
+            workspace_root=workspace_root,
+        ):
+            kept.append(_neutral_history_result(message, reason="来源版本已变化"))
+            actions.append({"kind": "history_withheld", "index": index, "reason": "历史来源版本已变化"})
+            continue
+
+        # Author rules, Skills and other project free-text sources are not
+        # record-scoped. They remain author-only even if a stale or forged
+        # result happens to carry the current branch fingerprint.
+        if source_class == "project_free_text":
+            kept.append(_neutral_history_result(message, reason="项目自由文本只允许在作者范围内复用"))
+            actions.append({"kind": "history_withheld", "index": index, "reason": "项目自由文本不进入人物视角"})
+            continue
+        if not records and not branch_matches:
+            # Missing/legacy provenance is not evidence that arbitrary prose
+            # was safe. Unknown tool output is only reusable on its exact
+            # server-created policy branch.
+            placeholder = _neutral_history_result(message)
+            kept.append(placeholder)
+            actions.append({"kind": "history_withheld", "index": index, "reason": "来源无法按本轮知识范围重判"})
+            continue
         if not records:
             kept.append(message)
             continue
@@ -427,9 +614,9 @@ def scope_history_for_turn(
                 reader_position_id=reader_position,
             )
         except StoryStateError:
-            # 判不动就当没这格？不行：那一格要留下"本轮没能重判历史"这句话
-            actions.append({"kind": "history_scope_unverifiable", "index": index})
-            kept.append(message)
+            # 判不动就当没这格？不行：失败必须 fail closed，不能让旧正文继续进入模型。
+            kept.append(_neutral_history_result(message))
+            actions.append({"kind": "history_withheld", "index": index, "reason": "历史来源无法重判"})
             continue
         blocked = verdicts["excluded"]
         if not blocked:
@@ -439,6 +626,12 @@ def scope_history_for_turn(
                     for row in verdicts["allowed"]
                 }
                 projected, changed = _project_history_message(store, message, allowed)
+                if any(
+                    row[0] in COGNITION_BEARING_RECORD_TYPES for row in records
+                ) and not changed:
+                    kept.append(_neutral_history_result(message))
+                    actions.append({"kind": "history_withheld", "index": index, "reason": "人物认知没有可验证的信念投影"})
+                    continue
                 kept.append(projected)
                 if changed:
                     actions.append(
@@ -451,25 +644,10 @@ def scope_history_for_turn(
             else:
                 kept.append(message)
             continue
-        placeholder = {
-            "withheld_by_history_scope": {
-                "reason": "；".join(
-                    dict.fromkeys(str(row.get("reason") or "") for row in blocked if row.get("reason"))
-                )
-                or "本回合的视角无权再看这一格",
-                "count": len(blocked),
-            },
-            "tool_name": str(message.get("tool_name") or ""),
-            "content": "",
-        }
-        # 占位里不留任何记录 id：那条 id 本身就是"存在这么一条"的线索
-        serialized = json.dumps(placeholder, ensure_ascii=False)
-        # provider 对 `role:"tool"` 期望的是**字符串**，对中立 `toolResult` 期望的是块列表：
-        # 换内容不许顺手换坏形状（一次净化不该把整回合变成发不出去的坏请求）
-        message["content"] = (
-            serialized if isinstance(item.get("content"), str) else [{"type": "text", "text": serialized}]
-        )
-        message["details"] = placeholder
+        reason = "；".join(
+            dict.fromkeys(str(row.get("reason") or "") for row in blocked if row.get("reason"))
+        ) or "本回合的视角无权再看这一格"
+        message = _neutral_history_result(message, reason=reason)
         kept.append(message)
         actions.append(
             {
@@ -477,10 +655,27 @@ def scope_history_for_turn(
                 "index": index,
                 "tool_name": str(message.get("tool_name") or ""),
                 "records": [f"{row['record_type']}:{row['record_id']}" for row in blocked],
-                "reason": placeholder["withheld_by_history_scope"]["reason"],
+                "reason": reason,
             }
         )
     return kept, actions
+
+
+def _neutral_history_result(
+    message: Mapping[str, Any], *, reason: str = "来源无法按本轮知识范围重判"
+) -> dict[str, Any]:
+    """Replace result prose while retaining the provider's tool call/result pair."""
+
+    output = dict(message)
+    placeholder = {"withheld_by_history_scope": {"reason": str(reason)}}
+    serialized = json.dumps(placeholder, ensure_ascii=False)
+    output["content"] = (
+        serialized
+        if isinstance(message.get("content"), str)
+        else [{"type": "text", "text": serialized}]
+    )
+    output["details"] = {"kind": "withheld"}
+    return output
 
 
 def _project_history_tree(
@@ -600,11 +795,17 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
         scope = "pov"
     bound_id = str(snapshot.get("chapter_id") or "").strip()
     chapter = store.get_chapter(bound_id) if bound_id else None
+    viewer_id = str(snapshot.get("viewer_entity_id") or "").strip() or None
+    # Preserve where a frozen viewer came from. Passing the resolved chapter POV back
+    # as if the caller selected it changes the audit/source identity to "caller".
+    # Re-resolve it from the bound chapter so history and tool scope share provenance.
+    if str(snapshot.get("viewer_entity_source") or "") == "chapter_pov":
+        viewer_id = None
     purpose_applied, viewer, source = resolve_reader(
         store,
         chapter=chapter,
         scope=scope,
-        viewer_entity_id=str(snapshot.get("viewer_entity_id") or "").strip() or None,
+        viewer_entity_id=viewer_id,
     )
     position = str(snapshot.get("story_position_id") or "").strip() or None
     reader_position = str(snapshot.get("reader_position_id") or "").strip() or position

@@ -65,6 +65,9 @@ def record_scope(store: Any, *, record_type: str, record_id: str, viewer_entity_
         `reader_position_id` 是读者读到哪（管披露进度）。§4.3 的三条硬规则都在这里：
         缺认知标注 **不等于** 人物已知；证据过期不当最新事实；
         排除项只带类型与理由，**不带秘密正文**。
+
+        作者范围也必须调用这道判定：它忽略人物认知投影，但 `private`、未知可见性
+        与仅作者可读资料仍不能进入模型。关闭 POV 投影不能跳过模型资格检查。
         """
         clean_viewer = str(viewer_entity_id or "").strip() or None
         clean_at = str(at_position_id or "").strip() or None

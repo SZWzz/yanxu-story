@@ -35,6 +35,7 @@ from backend.agent_tools import (  # noqa: E402
     AgentToolContext,
     AgentToolRegistry,
     ToolDefinition,
+    _freeze_approval_baseline,
     _tool_args_hash,
     build_story_tool_registry,
 )
@@ -73,7 +74,8 @@ def test_queued_attempt_is_claimed_after_service_restart(tmp_path):
     )
     session = first.create_session("alpha")
     queued = first._store("alpha").create_turn(
-        session["id"], request_id="restart-queued", prompt="继续", provider="fake"
+        session["id"], request_id="restart-queued", prompt="继续", provider="fake",
+        context={"context_version": 2, "knowledge_mode": "author", "work_scope": "project"},
     )
 
     second = AgentService(
@@ -1884,7 +1886,13 @@ def test_operation_after_hash_mismatch_remains_outcome_unknown(tmp_path):
     )
     registry = build_story_tool_registry()
     raw_args = {"path": "draft.md", "content": "after"}
-    preview = {**registry.preview_call("write_file", context, raw_args, operation_id="unknown-result"), "after_hash": "stale"}
+    preview = _freeze_approval_baseline(
+        {
+            **registry.preview_call("write_file", context, raw_args, operation_id="unknown-result"),
+            "after_hash": "stale",
+        },
+        raw_args,
+    )
     bound_context = replace(
         context,
         approved_interactions={
@@ -1917,6 +1925,7 @@ def test_author_approved_entity_tool_applies_canon_without_review_queue(tmp_path
     root.mkdir()
     story_store = StoryStateStore(tmp_path, project_id="alpha")
     entity = story_store.create_entity(kind="character", name="顾宁")
+    original_summary = story_store.get_entity(entity["id"])["summary"]
     store = AgentStore(story_store)
     session = store.create_session()
     turn = store.create_turn(session["id"], request_id="approved-entity", prompt="更新顾宁")
@@ -1957,10 +1966,10 @@ def test_author_approved_entity_tool_applies_canon_without_review_queue(tmp_path
     assert "stage_entity_change" in {definition.name for definition in registry.visible_definitions()}
     result = _run(registry.invoke_tool_neutral("stage_entity_change", bound_context, "call-entity", raw_args))
 
-    assert result["status"] == "committed"
-    assert story_store.get_entity(entity["id"])["summary"] == "灯塔守望者"
-    assert story_store.list_proposals()[0]["status"] == "committed"
-    assert story_store.list_commits()[0]["author"] == "agent-authorized"
+    assert result["status"] == "pending"
+    assert story_store.get_entity(entity["id"])["summary"] == original_summary
+    assert story_store.list_proposals()[0]["status"] == "pending"
+    assert story_store.list_commits() == []
 
 
 def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
