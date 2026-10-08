@@ -19,7 +19,7 @@ Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选�
 
 验证命令 / 环境 / 结果 / 证据：`npm run typecheck` 通过；`npm run build` 通过（Vite 提示主 JS chunk 约 1.98 MB，作为既有构建预算提示保留）。`npm test -- --run src/features/graph/StoryGraphWorkspace.test.tsx` → **10 passed**。`STORYIDE_PYTHON=<REPO>/.venv/bin/python npm run test:browser -- graph-face.spec.ts` → **2 passed**，真实 throwaway vault 验证拖节点并保存本地坐标、按钮缩放、拖动平移、拖连接点后关系落入图谱 API。`npm test` → **1507 passed / 5 failed**：数字守卫缺少故事资料计数锚点；间距守卫命中 `DocumentTree.tsx`、`DeliveryPanel.tsx`、`SettingsPage.tsx`、`SettingsPanel.tsx`；颜色守卫命中 `SettingsPanel.tsx` 和 `lib/utils.ts`；故事资料面板两个旧断言分别找不到 action row `span.flex-1` 与旧筛选 label。失败来源文件均不在本次代码改动范围。首次浏览器启动因 worktree 没有 `.venv` 退出 127；显式指向源 checkout Python 3.12 后通过，应用使用 Playwright 配置生成的独立临时 vault。
 
-未做 / 风险 / 阻塞：全前端套件仍有上述 5 个非图谱失败；React Flow 增加约 1.98 MB 未压缩 chunk，构建已发出 chunk size 提示。未运行整个浏览器套件或真实 Provider。浏览器回归使用 throwaway vault；运行中的本地服务使用原有 `<REPO>/data/.storyide`，认证关闭。
+未做 / 风险 / 阻塞：全前端套件仍有上述 5 个非图谱失败；React Flow 增加约 1.98 MB 未压缩 chunk，构建已发出 chunk size 提示。未运行整个浏览器套件或真实 Provider。浏览器回归使用 throwaway vault；运行中的本地服务以 `<REPO>/data` 为 notes dir，按配置复用其 `.storyide` 状态目录和 `default` 项目，插件路径复用源 checkout `plugins/`，认证关闭。首次启动时将状态目录误作 notes dir，随即停止并清理本次创建的空嵌套状态库后按 `config.yaml` 重启；原项目页恢复为“示例作品”，图谱 API 返回 2 个节点。
 
 提交或未提交状态：`c2b0876 feat(graph): add interactive React Flow canvas` 已推送至 GitHub `main`；本交付档案随后作为跟进提交同步。源 checkout 的本地 `main` 因存在大量未提交改动而保留在原位；服务直接从已推送的隔离 worktree 启动。
 
