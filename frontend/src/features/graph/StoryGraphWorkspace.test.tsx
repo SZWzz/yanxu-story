@@ -1,12 +1,19 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchStoryGraph, type StoryGraphProjection } from '../../services/story';
+import {
+  createRelationship,
+  fetchRelationTypes,
+  fetchStoryGraph,
+  type StoryGraphProjection,
+} from '../../services/story';
 import { StoryGraphWorkspace } from './StoryGraphWorkspace';
 
 vi.mock('../../services/story', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchStoryGraph: vi.fn(),
+  fetchRelationTypes: vi.fn(),
+  createRelationship: vi.fn(),
 }));
 
 /**
@@ -46,10 +53,63 @@ function projection(over: Partial<StoryGraphProjection> = {}): StoryGraphProject
 }
 
 const okFull = { kind: 'ok' as const, graph: projection() };
+const originalResizeObserver = globalThis.ResizeObserver;
+const originalDomMatrix = window.DOMMatrixReadOnly;
+const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+const originalGetBBox = Object.getOwnPropertyDescriptor(SVGElement.prototype, 'getBBox');
 
 beforeEach(() => {
+  class GraphResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+
+    observe(target: Element) {
+      const isNode = target.classList.contains('react-flow__node');
+      const width = isNode ? 180 : 640;
+      const height = isNode ? 28 : 480;
+      const contentRect = { x: 0, y: 0, top: 0, right: width, bottom: height, left: 0, width, height, toJSON: () => ({}) };
+      this.callback([{ target, contentRect } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = GraphResizeObserver as unknown as typeof ResizeObserver;
+  window.DOMMatrixReadOnly = class {
+    m22 = 1;
+    constructor(_transform?: string) {}
+  } as unknown as typeof DOMMatrixReadOnly;
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+    configurable: true,
+    get() { return this.classList.contains('react-flow__node') ? 180 : 640; },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get() { return this.classList.contains('react-flow__node') ? 28 : 480; },
+  });
+  Object.defineProperty(SVGElement.prototype, 'getBBox', {
+    configurable: true,
+    value: () => ({ x: 0, y: 0, width: 36, height: 16 }),
+  });
   vi.clearAllMocks();
   vi.mocked(fetchStoryGraph).mockResolvedValue(okFull);
+  vi.mocked(fetchRelationTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'friend', label: '朋友', direction: 'symmetric' }] });
+  vi.mocked(createRelationship).mockResolvedValue({
+    kind: 'ok',
+    row: {} as never,
+    sync: null,
+  });
+});
+
+afterEach(() => {
+  globalThis.ResizeObserver = originalResizeObserver;
+  window.DOMMatrixReadOnly = originalDomMatrix;
+  if (originalOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
+  else delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+  if (originalOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+  else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+  if (originalGetBBox) Object.defineProperty(SVGElement.prototype, 'getBBox', originalGetBBox);
+  else delete (SVGElement.prototype as { getBBox?: () => DOMRect }).getBBox;
 });
 
 function renderWorkspace(onOpenEntity = vi.fn()) {
@@ -65,9 +125,9 @@ describe('StoryGraphWorkspace', () => {
     await screen.findByText(/4 个节点 · 2 条关系 · 全项目/);
     expect(screen.getByText('决裂之后的小说 · 4 个节点 · 2 条关系 · 全项目')).toBeTruthy();
     // 数字来自响应；上限说明说的是“只在焦点图生效”，不是给全量图假装一个 100。
-    expect(screen.getByText('资料 2')).toBeTruthy();
-    expect(screen.getByText('章节 1')).toBeTruthy();
-    expect(screen.getByText('故事线 1')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /资料 2/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /章节 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /故事线 1/ })).toBeTruthy();
     expect(screen.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
@@ -94,7 +154,7 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '城北驿站' }));
 
     const sidebar = screen.getByRole('complementary', { name: '选中节点' });
-    expect(within(sidebar).getByText('中心度 1')).toBeTruthy();
+    expect(within(sidebar).getByText('中心度').parentElement?.textContent).toBe('中心度1');
     // 反向链接不是新接口：全量图一次就把 edges 给了，这里只是按方向筛一遍。
     expect(within(sidebar).getByRole('heading', { name: '谁指向它' })).toBeTruthy();
     expect(within(sidebar).getByText('示例人物')).toBeTruthy();
@@ -139,7 +199,7 @@ describe('StoryGraphWorkspace', () => {
     // 节点在、边在，只是不给名字：藏起来会让作者以为资料不存在。
     const unnamed = screen.getByRole('button', { name: '身份未披露' });
     // 指向未披露者那条边是虚线：它是"这一头有名字、那一头没有"的唯一画面证据。
-    expect(document.querySelector('line[stroke-dasharray]')).not.toBeNull();
+    expect(document.querySelector('.react-flow__edge path[style*="stroke-dasharray"]')).not.toBeNull();
     fireEvent.click(unnamed);
     const sidebar = screen.getByRole('complementary', { name: '选中节点' });
     expect(within(sidebar).getByText(/能看到的只有形态/)).toBeTruthy();
@@ -202,5 +262,57 @@ describe('StoryGraphWorkspace', () => {
     expect(screen.getByRole('button', { name: '城北驿站' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '示例人物' })).toBeNull();
     expect(fetchStoryGraph).toHaveBeenCalledTimes(1);
+  });
+
+  it('provides canvas zoom controls and enables handle connections in the full project view', async () => {
+    renderWorkspace();
+
+    await screen.findByRole('button', { name: '示例人物' });
+    await waitFor(() => expect(fetchRelationTypes).toHaveBeenCalledWith('alpha'));
+    expect(screen.getByRole('button', { name: '放大图谱' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '缩小图谱' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '适配画布' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '连接资料' }));
+    expect(screen.getByRole('combobox', { name: '画布关系类型' })).toBeTruthy();
+    expect(screen.getByText('拖动连接点，或依次点选起点和目标资料。')).toBeTruthy();
+    expect(document.querySelectorAll('[data-testid="graph-connectable-handle"]')).toHaveLength(4);
+  });
+
+  it('creates a saved relationship by selecting two visible entity nodes in connection mode', async () => {
+    renderWorkspace();
+
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('button', { name: '连接资料' }));
+    fireEvent.click(screen.getByRole('button', { name: '示例人物' }));
+    await screen.findByText('已选起点：示例人物。再选一份资料作为目标。');
+    fireEvent.click(screen.getByRole('button', { name: '城北驿站' }));
+
+    await waitFor(() => expect(createRelationship).toHaveBeenCalledWith('alpha', {
+      source_entity_id: 'ent_1',
+      target_entity_id: 'ent_2',
+      relation_type: 'friend',
+    }));
+    await screen.findByText('关系已保存，正在更新图谱。');
+    await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not offer relationship editing while reading a filtered POV graph', async () => {
+    const limited = projection({
+      nodes: [projection().nodes[0], projection().nodes[1]],
+      scope: {
+        purpose: 'pov_generation', viewer_entity_id: 'ent_1', at_position_id: null,
+        reader_position_id: null, filtered: true, limited: true,
+      },
+    });
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: limited });
+    renderWorkspace();
+
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('tab', { name: '按视角人物' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '视角人物' }), { target: { value: 'ent_1' } });
+    await screen.findByText('已按所选人物视角过滤。部分资料受当前范围限制，隐藏身份不会显示。');
+
+    expect(screen.queryByRole('button', { name: '连接资料' })).toBeNull();
   });
 });

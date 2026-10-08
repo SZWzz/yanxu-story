@@ -7,6 +7,24 @@
 
 Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选择隔离 worktree 后完成全部计划阶段；AW11 修复叙事/设定子任务快照被父 Agent 自动更新的 working memory 立刻判 stale。定向后端集 **125 passed / 1 warning**；全量 Python **3380 passed / 12 failed / 19 skipped**（vaultguard clean），Vitest **1502 passed / 7 failed**，前端 typecheck/build 与 Docker 配置通过。全量浏览器 **164 passed / 6 failed**；修复后目标跨会话浏览器走过 V1/O1 真实 stub 输入、候选审阅和修稿断言，最后停在旧测试第 1276 行分组标题定位器。完整逐名分类见 [AW11 验收](implementation/agent-author-workflow-acceptance.md)。552 个 backend/frontend/src 源摘要在全量 Python 门前后相同；真实 Provider 与真实 vault 未运行，未暂存/提交/推送。详见 DEV-20261008-001。
 
+图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。本次在隔离 worktree `codex/story-graph-canvas` 实施，未提交/推送。
+
+### DEV-20261008-002 — React Flow 图谱画布交互
+
+日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/story-graph-canvas`；源 checkout 未改。
+
+依据 / 决策 ID：用户要求图谱加入拖拽摆放、缩放平移与手动连线交互。采用 React Flow `@xyflow/react`，复用现有 `/story/graph`、关系类型读取和 `createRelationship` 写入服务，不另建图数据存储。
+
+改动范围与原因：将静态 SVG 节点视图替换为 React Flow 交互画布；首屏仍从当前投影确定性布图，作者拖动后以 `project_id` 隔离的浏览器本地布局记录保存坐标，可重置布局。加入缩放、平移、适配画布控件和点选/拖动连接点两种关系编辑方式。只在完整、未过滤的作者项目图中提供连接器；章节/故事线、受限记录、筛选投影不成为可写端点，未披露身份仍使用匿名节点与虚线边。
+
+验证命令 / 环境 / 结果 / 证据：`npm run typecheck` 通过；`npm run build` 通过（Vite 提示主 JS chunk 约 1.98 MB，作为既有构建预算提示保留）。`npm test -- --run src/features/graph/StoryGraphWorkspace.test.tsx` → **10 passed**。`STORYIDE_PYTHON=<REPO>/.venv/bin/python npm run test:browser -- graph-face.spec.ts` → **2 passed**，真实 throwaway vault 验证拖节点并保存本地坐标、按钮缩放、拖动平移、拖连接点后关系落入图谱 API。`npm test` → **1507 passed / 5 failed**：数字守卫缺少故事资料计数锚点；间距守卫命中 `DocumentTree.tsx`、`DeliveryPanel.tsx`、`SettingsPage.tsx`、`SettingsPanel.tsx`；颜色守卫命中 `SettingsPanel.tsx` 和 `lib/utils.ts`；故事资料面板两个旧断言分别找不到 action row `span.flex-1` 与旧筛选 label。失败来源文件均不在本次代码改动范围。首次浏览器启动因 worktree 没有 `.venv` 退出 127；显式指向源 checkout Python 3.12 后通过，应用使用 Playwright 配置生成的独立临时 vault。
+
+未做 / 风险 / 阻塞：全前端套件仍有上述 5 个非图谱失败；React Flow 增加约 1.98 MB 未压缩 chunk，构建已发出 chunk size 提示。未运行整个浏览器套件、真实 vault 或真实 Provider；未提交/推送。
+
+提交或未提交状态：仅工作区改动，未暂存、未提交、未推送；源 checkout 保持原样。
+
+下一步：由作者在图谱工作面检视交互和视觉密度；若需要全绿，再单独处理 DEVELOPMENT 当前所列的前端守卫与故事资料测试失败。
+
 ### DEV-20261008-001 — Agent 可靠性与作者工作流计划 AW11 验收交接
 
 日期 / 实施者：2026-10-08 / Codex。继续在用户选择的隔离 worktree `<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`；源 checkout `<REPO>` 未改。
