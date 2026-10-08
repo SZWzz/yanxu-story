@@ -3560,3 +3560,11 @@ RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discover
 ## 2026-10-08：授权模式图标面板适配
 
 按 Codex 权限菜单参考，将 Composer 原生下拉替换为图标入口和应用内三档权限面板；当前档有勾选，完全访问权限保留橙色风险说明，面板通过视口限宽/限高和定位适配窄屏，并支持键盘操作。授权档位仍通过原有会话 API 保存。新增回归覆盖：展开“了解更多”后焦点保持在该控件。验证：`npm --prefix frontend test -- AuthorizationModeControl.test.tsx Composer.test.tsx`（44 passed）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser -- authorization-mode.spec.ts`（1 passed）、`git diff --check` 均通过。浏览器预览截图确认 375×667 窄屏下菜单在视口内完整显示；构建仍报告既有的大 JS chunk 提示。当前手动打开的 8765 页面由另一 worktree 服务，未加载本次构建。
+
+## 2026-10-08：main 合并、重建与启动
+
+将本地作者工作流/路由提交与 `origin/main` 合并到 `main`（合并提交 `f560098`，远端基线 `758076d`）。合并验证补齐 `get_material_schema` 与 `get_material_detail` 的 `materials.read` 路由归属；更新故事资料页测试，对应已移除的标题统计和当前“条目类别”控件；修正色板守卫对 CSS 属性、尾随重要标记的识别，并将零散半格间距调整到 4pt 网格。
+
+验证结果：后端聚焦回归 **550 passed**（vaultguard clean），启动检查 **25 passed**（vaultguard clean）；前端全量 **1524 passed**，typecheck 通过，生产构建成功（2057 个模块；Vite 保留大于 500KB 的 JS chunk 提示）；授权菜单和图谱画布浏览器用例 **3 passed**，`git diff --check` 通过。未运行真实 Provider canary。
+
+合并后重启本地服务：停止旧的图谱 worktree 服务，从当前 main 工作目录以 `backend.main:app` 在 `127.0.0.1:8765` 启动。GET `/` 返回页面并引用本次构建的 `index-BZLl6pNV.js` 与 `index-lBhd2Nn4.css`；监听进程工作目录确认为 `<REPO>`。
