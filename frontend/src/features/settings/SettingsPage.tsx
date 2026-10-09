@@ -1293,15 +1293,17 @@ function SemanticRoutingGroup({
   return (
     <GroupFrame
       title="语义路由"
-      description="规则先判断任务；需要时再由 Jev 从安全的读取路由中选择。模型只选路，不获得资料写入、提案采纳、审批或命令执行权限。"
+      description="可完全使用规则，也可让 Jev 协助选择安全的读取路由。模型只选路，不获得资料写入、提案采纳、审批或命令执行权限。"
       notice={notice}
     >
-      <Row label="路由优先级" hint="规则优先：规则已识别任务时不调用语义模型；决策模型优先：对安全的读取路由先询问 Jev，低置信度时回退到规则。">
+      <Row label="路由模式" hint="纯规则：只按确定性规则路由，不调用语义模型；规则优先：规则未识别时才询问 Jev；决策模型优先：先询问 Jev，低置信度时回退到规则。">
         <SegmentedControl
-          ariaLabel="语义路由优先级"
-          options={['规则优先', '决策模型优先']}
-          value={strategy === 'decision_first' ? '决策模型优先' : '规则优先'}
-          onChange={(choice) => setStrategy(choice === '决策模型优先' ? 'decision_first' : 'rules_first')}
+          ariaLabel="语义路由模式"
+          options={['纯规则', '规则优先', '决策模型优先']}
+          value={strategy === 'rules_only' ? '纯规则' : strategy === 'decision_first' ? '决策模型优先' : '规则优先'}
+          onChange={(choice) => setStrategy(
+            choice === '纯规则' ? 'rules_only' : choice === '决策模型优先' ? 'decision_first' : 'rules_first',
+          )}
         />
       </Row>
       <Row label="语义模型提供商">
@@ -1386,7 +1388,9 @@ function SemanticRoutingGroup({
       </Row>
       <div className="rounded-control border border-line p-3 text-meta text-ink-3">
         <p>
-          {effectiveRoutingMode === 'routed'
+          {strategy === 'rules_only'
+            ? '纯规则模式已启用：只按确定性规则筛选工具能力，不调用语义模型。'
+            : effectiveRoutingMode === 'routed'
             ? '当前 Agent 已使用工具路由。'
             : effectiveRoutingMode === 'off'
               ? '当前 Agent 工具路由已关闭，语义模型不会被调用。'
@@ -1394,7 +1398,7 @@ function SemanticRoutingGroup({
                 ? '当前 Agent 明确设置为影子路由；语义模型不会改变工具暴露，也不会发起远程请求。'
                 : '保存可用的语义模型密钥后，会启用安全工具路由；没有密钥时不会发起远程请求。'}
         </p>
-        <p className="mt-1">请求只发送当前消息（去掉引用和代码后的有界文本），不发送小说上下文或对话历史；规则优先命中规则时不消耗模型请求。</p>
+        <p className="mt-1">启用语义模型时，请求只发送当前消息（去掉引用和代码后的有界文本），不发送小说上下文或对话历史；规则优先命中规则时不消耗模型请求。</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={!dirty || saving || !model.trim() || !validTimeout} onClick={save}>

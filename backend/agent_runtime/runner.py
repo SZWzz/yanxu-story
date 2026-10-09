@@ -130,7 +130,7 @@ class CoreHarness:
         self.routing_mode = routing_mode if routing_mode in {"off", "shadow", "routed"} else "off"
         self.routing_strategy = routing_strategy if routing_strategy in {"rules", "hybrid"} else "rules"
         self.semantic_router = semantic_router
-        self.semantic_priority = semantic_priority if semantic_priority in {"rules_first", "decision_first"} else "rules_first"
+        self.semantic_priority = semantic_priority if semantic_priority in {"rules_only", "rules_first", "decision_first"} else "rules_first"
 
     # -- 新回合 -------------------------------------------------------------------
 
@@ -580,7 +580,7 @@ class CoreHarness:
                 if self.semantic_router is not None:
                     priority_aware = bool(getattr(self.semantic_router, "respects_semantic_priority", False))
                     semantic_phase_allowed = decision.phase == "read"
-                    should_route = (
+                    should_route = self.semantic_priority != "rules_only" and (
                         not priority_aware
                         or (
                             semantic_phase_allowed
@@ -606,11 +606,14 @@ class CoreHarness:
                             semantic_fallback = "semantic_backend_failed"
                     else:
                         semantic_status = "skipped"
-                        semantic_fallback = (
-                            "semantic_rules_matched"
-                            if self.semantic_priority == "rules_first" and decision.profile_ids
-                            else "semantic_phase_forbidden"
-                        )
+                        if self.semantic_priority == "rules_only":
+                            semantic_fallback = "semantic_rules_only"
+                        else:
+                            semantic_fallback = (
+                                "semantic_rules_matched"
+                                if self.semantic_priority == "rules_first" and decision.profile_ids
+                                else "semantic_phase_forbidden"
+                            )
                 decision = route_agent_tools(
                     prompt,
                     candidate_definitions,

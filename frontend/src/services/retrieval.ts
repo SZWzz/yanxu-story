@@ -102,7 +102,7 @@ export interface AgenticRagSettings {
 
 export interface SemanticRoutingSettings {
   scope: string;
-  strategy: 'rules_first' | 'decision_first';
+  strategy: 'rules_only' | 'rules_first' | 'decision_first';
   provider: 'typesafe' | 'command-code';
   providerLabel: string;
   baseUrl: string;
@@ -340,7 +340,9 @@ function semanticRoutingOf(payload: unknown): SemanticRoutingSettings | null {
   const credentials = (body.provider_credentials ?? {}) as Record<string, Record<string, unknown>>;
   return {
     scope: stringOr(body.scope, 'global'),
-    strategy: body.strategy === 'decision_first' ? 'decision_first' : 'rules_first',
+    strategy: body.strategy === 'rules_only' || body.strategy === 'decision_first'
+      ? body.strategy
+      : 'rules_first',
     provider: body.provider,
     providerLabel: stringOr(body.provider_label, body.provider === 'command-code' ? 'CommandCode' : 'TypeSafe'),
     baseUrl: stringOr(body.base_url),

@@ -476,6 +476,10 @@ class AgentService:
             settings_store = self.semantic_settings_store_provider()
             settings = get_semantic_routing_settings(settings_store)
             priority = str(settings.get("strategy") or "rules_first")
+            if priority == "rules_only":
+                # This mode intentionally bypasses every semantic router,
+                # including an injected local router, and keeps deterministic routing.
+                return None, "rules", priority, routing_mode
             # An explicit semantic provider configuration opts the Agent into
             # the existing capability router when its default is shadow mode.
             # Explicit off/shadow/routed settings remain authoritative.

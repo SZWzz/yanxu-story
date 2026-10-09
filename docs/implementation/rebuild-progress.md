@@ -3741,8 +3741,10 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 
 ## 2026-10-09：增加 TypeSafe / CommandCode 语义路由设置
 
-设置页新增“语义路由”模块，提供“规则优先”和“决策模型优先”、TypeSafe 与 CommandCode、Jev 模型名及请求超时配置。TypeSafe 密钥只写入全局 Provider 凭据库；选择 CommandCode 时直接复用“模型与连接”已保存的 CommandCode 密钥，不新增第二份密钥字段或把密钥回传浏览器。默认规则优先：命中规则就跳过远端判断；决策模型优先只用于可安全选择的读取路由，置信度不足、超时或响应无效时回到规则路由。语义模型收到的是当前有界消息文本，不传小说上下文或历史。模型输出不能开提案、资料写入、审批或命令权限；仅在具备可用密钥且运行环境未显式指定路由模式时，从默认影子模式启用现有工具路由。运行环境明确指定 `off` 或 `shadow` 时保留该设置，不发出语义请求。
+设置页新增“语义路由”模块，提供“纯规则”“规则优先”和“决策模型优先”，以及 TypeSafe 与 CommandCode、Jev 模型名及请求超时配置。纯规则模式完全跳过语义路由器，只按现有确定性规则筛选工具能力，不因已配置密钥而调用 Jev。TypeSafe 密钥只写入全局 Provider 凭据库；选择 CommandCode 时直接复用“模型与连接”已保存的 CommandCode 密钥，不新增第二份密钥字段或把密钥回传浏览器。规则优先模式命中规则就跳过远端判断；决策模型优先只用于可安全选择的读取路由，置信度不足、超时或响应无效时回到规则路由。语义模型收到的是当前有界消息文本，不传小说上下文或历史。模型输出不能开提案、资料写入、审批或命令权限；仅在具备可用密钥且运行环境未显式指定路由模式时，从默认影子模式启用现有工具路由。运行环境明确指定 `off` 或 `shadow` 时保留该设置，不发出语义请求。
 
 System One 使用 `POST /v1/systemone` 的互斥 `choice` 判断和置信度结果；TypeSafe 默认模型为 `jev-latest`，CommandCode 默认模型为 `typesafe/jev`。Jev 上下文窗口按用户提供的规格标为 32K（32,768 tokens）；其他自定义模型仍显示未知，不推测窗口大小。
 
 静态验证：触及的后端模块 `py_compile` 通过，`npm --prefix frontend run typecheck` 和 `npm --prefix frontend run build` 通过，`git diff --check` 通过。构建保留既有约 2 MB 主 JS chunk 警告。未运行测试，也未向 TypeSafe 或 CommandCode 发起真实语义请求。API 结构参照 [TypeSafe System One 官方 OpenAPI 文档](https://api.typesafe.ai/openapi.json)。
+
+后续补充：增加独立“纯规则”模式，服务端会跳过已配置的远程或注入语义路由器，仅使用确定性工具规则。Python 语法检查、前端类型检查与生产构建、`git diff --check` 均通过；未运行测试。

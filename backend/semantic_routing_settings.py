@@ -146,8 +146,8 @@ def update_semantic_routing_settings(
         provider_changed = next_provider != normalize_provider_name(values.get("provider") or "typesafe")
 
         next_strategy = str(strategy if strategy is not None else values.get("strategy") or "rules_first").strip().lower()
-        if next_strategy not in {"rules_first", "decision_first"}:
-            raise ValueError("semantic routing strategy must be rules_first or decision_first")
+        if next_strategy not in {"rules_only", "rules_first", "decision_first"}:
+            raise ValueError("semantic routing strategy must be rules_only, rules_first, or decision_first")
 
         default_model = SEMANTIC_ROUTING_PROVIDERS[next_provider]["model"]
         next_model = str(model if model is not None else (default_model if provider_changed else values.get("model") or default_model)).strip()
