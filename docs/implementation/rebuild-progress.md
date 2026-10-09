@@ -3573,4 +3573,4 @@ RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discover
 
 CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216，而发出的值为 935,068。配置已知上下文窗口为 1,000,000，设置预算也已算出默认输出额度 8,192；但 Agent 的 `Model` 只收到服务商明确声明的 `max_output_tokens`（此模型未提供），Provider 因而把剩余上下文当成输出额度。普通回合与上下文压缩请求现在都将 `context_budget_details` 的有效输出额度传给 Provider；若模型声明了更低的输出上限则取两者较小值，配置快照和上下文窗口不变。
 
-静态验证：`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。未运行测试，也未重发真实 Provider 请求；本地重启与 GitHub 推送待本阶段收尾。
+静态验证：`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。未运行测试，也未重发真实 Provider 请求。修复提交 `7738b8e` 已推送到 `origin/main`；重启本地 `backend.main:app` 后，`/health/live` 返回 HTTP 200，`/` 正常提供工作区，监听进程 cwd 为当前 StoryIDE 主工作目录。
