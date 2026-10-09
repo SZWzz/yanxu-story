@@ -3600,3 +3600,9 @@ Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the d
 向量和重排分别配置来源、端点、超时与 API Key（密钥各自保存在服务进程内存中），可组合内置、本地 Qwen3、远程 API。设置页明确了远程调用的数据范围：远程向量接收文稿分段与查询，远程重排接收候选标题和片段；启用某一项本地模型不会改变另一项的配置。向量侧故障时保留其他检索通道；重排侧故障时沿用融合排序并报告回退。
 
 验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，首页加载 `index-BOIz0Q2N.js` 与 `index-BRFtFq8L.css`。未运行测试或真实 Provider 请求。
+
+## 2026-10-09：来源选择器标明默认、本地与 API 三态
+
+向量与重排各自保留三态来源选择器，将界面标签改为“默认 / 本地 / API”，便于看出两组独立选择可组合为九种情况。没有改变用户当前保存的来源配置。
+
+验证：`npm --prefix frontend run build`（含 typecheck）及 `git diff --check` 通过。重启 `backend.main:app` 后健康接口返回 `{"alive":true}`，首页加载 `index-BBQ59QKP.js` 与 `index-BRFtFq8L.css`。未运行测试。

@@ -60,8 +60,8 @@ export type SettingsGroup =
 const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'connection', label: '连接', hint: '模型与连接' },
   { id: 'retrieval', label: '检索', hint: '检索策略' },
-  { id: 'embedding', label: '向量', hint: '内置 / 本地高级 / 远程' },
-  { id: 'reranker', label: '重排', hint: '内置 / 本地高级 / 远程' },
+  { id: 'embedding', label: '向量', hint: '默认 / 本地 / API' },
+  { id: 'reranker', label: '重排', hint: '默认 / 本地 / API' },
   { id: 'agentic', label: 'Agentic 检索', hint: '独立模型配置' },
   { id: 'project', label: '项目', hint: '名字与简介' },
   { id: 'appearance', label: '外观', hint: '主题与布局' },
@@ -534,8 +534,8 @@ function ProviderGroup({
       title={kind === 'embedding' ? '向量' : '重排'}
       description={
         kind === 'embedding'
-          ? '向量与重排来源相互独立，可混用。此处选择内置轻量向量、本地 Qwen3 向量，或远程向量 API。'
-          : '向量与重排来源相互独立，可混用。此处选择内置轻量重排、本地 Qwen3 重排，或远程重排 API。'
+          ? '向量和重排分别选择“默认、本地或 API”，组合互不限制。此处设置向量来源。'
+          : '向量和重排分别选择“默认、本地或 API”，组合互不限制。此处设置重排来源。'
       }
       notice={notice}
     >
@@ -544,12 +544,12 @@ function ProviderGroup({
           ariaLabel={kind === 'embedding' ? '向量来源' : '重排来源'}
           options={['builtin-local', 'local-qwen3', 'remote'] as const}
           value={value.provider === 'builtin-local' ? 'builtin-local' : isLocalAdvanced ? 'local-qwen3' : 'remote'}
-          labels={{ 'builtin-local': '内置', 'local-qwen3': '本地高级', remote: '远程' }}
+          labels={{ 'builtin-local': '默认', 'local-qwen3': '本地', remote: 'API' }}
           onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
         />
       </Row>
       <p className="text-meta text-ink-3">
-        向量和重排各自选择来源、独立配置 API Key；例如本地向量可以搭配远程重排。
+        每项各有“默认 / 本地 / API”三个按钮，向量与重排独立选择；例如本地向量可以搭配 API 重排。
       </p>
       {isBuiltin ? (
         <>
@@ -561,7 +561,7 @@ function ProviderGroup({
             ) : null}
           </dl>
           <p className="text-meta text-ink-3">
-            此处的内置模型只在本机处理，不联网也不需要密钥；另一项若选择远程，仍会按该项设置发送输入。
+            此处的默认模型只在本机处理，不联网也不需要密钥；另一项若选择 API，仍会按该项设置发送输入。
           </p>
           <p className="text-meta text-ink-3">密钥：不需要密钥。</p>
         </>
@@ -654,8 +654,8 @@ function ProviderGroup({
           </Row>
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '此处的向量在本机生成；若重排选择远程，候选片段仍会发送给重排 API。'
-              : '此处的重排在本机完成；若向量选择远程，文稿分段和查询仍会发送给向量 API。'}
+              ? '此处的向量在本机生成；若重排选择 API，候选片段仍会发送给重排 API。'
+              : '此处的重排在本机完成；若向量选择 API，文稿分段和查询仍会发送给向量 API。'}
             {' '}本机推理不需要 API Key；下载完成后，选用此来源时会按需启动模型。
           </p>
           {localModelNotice ? <p role="alert" className="text-meta text-red">{localModelNotice}</p> : null}
@@ -723,8 +723,8 @@ function ProviderGroup({
           </div>
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '远程向量会把文稿分段发送给 API 建索引，并在查询时发送问题文本。'
-              : '远程重排会把候选标题和片段发送给 API。'}
+              ? 'API 向量会把文稿分段发送给远程服务建索引，并在查询时发送问题文本。'
+              : 'API 重排会把候选标题和片段发送给远程服务。'}
             {' '}使用 OpenAI-compatible {kind === 'embedding' ? '/embeddings' : '/rerank'} 请求；推理时需要此项自己的 API Key。
           </p>
         </>
