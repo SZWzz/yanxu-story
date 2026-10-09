@@ -358,7 +358,14 @@ class OpenAICompatibleProvider:
             self.model,
             str(requested_reasoning or "none"),
         )
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        # Keep generation requests on the same truthful client identity as the
+        # model catalog request. Some provider front doors apply Cloudflare's
+        # browser-signature check to POST routes as well as /models.
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            **CLIENT_IDENTITY_HEADERS,
+        }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if self.header_builder:

@@ -173,6 +173,24 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 下一步：作者选择其他模型时，页面会按该模型清单显示对应值；真实服务商清单若被上游拒绝，则只能显示可获得的已缓存数据或“未提供”。
 
+### DEV-20261009-006 — Provider 连接测试复用客户端身份并显示上游原因
+
+日期 / 实施者：2026-10-09 / Codex。
+
+背景与判断：设置页连接测试显示 `provider_failed`。该状态本身只表示 OpenAI-compatible Provider 返回错误；之前的连接测试结果未在服务端访问日志留存，上游确切 HTTP 状态不可恢复，因此不能断言本次就是 403。代码核对发现 `/models` GET 已带 `CLIENT_IDENTITY_HEADERS`，而模型测试/生成 POST 漏掉了同一组头。结合 DEV-20261009-004 已核实的 Cloudflare browser-signature 拦截，这次很可能是同一根因。
+
+改动范围与原因：`OpenAICompatibleProvider.generate` 现在与模型目录请求共用真实的 `HTTP-Referer`、`X-Title` 和 `StoryIDE/0.3.2` User-Agent；仍保留 Bearer Key 与 provider 自定义头。设置页连接失败时同时显示服务端的 `message` 与分类 `code`，网络不可达状态也显示可用的具体原因，避免只见通用 `provider_failed`。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0（保留既有主 bundle 超过 500 kB 提示，产物 JS 2,004.62 kB）；`.venv/bin/python -m py_compile backend/provider_openai.py` 与 `git diff --check` exit 0。Uvicorn 从 PID 59441 重启到 PID 61254，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`；浏览器刷新后提供新构建。没有重放真实 Provider 请求；作者重新点击“测试连接”即可查看上游返回的准确原因。
+
+未做 / 风险 / 阻塞：旧连接测试的实际上游 HTTP 状态无法从现有日志恢复。若身份头一致后仍被 Cloudflare 拦截，需要 CommandCode 服务端放行或由服务商支持处理，客户端无法绕过站点策略。未运行测试套件或真实 Provider canary。
+
+退出条件逐项结论：连接测试请求头与目录请求统一，错误详情可见，前端类型检查与构建通过，服务已重启。本记录不代表上游已确认恢复。
+
+提交或未提交状态：本轮代码和记录将单独提交、推送；其他工作树改动继续保留。
+
+下一步：刷新设置页后重新点击“测试连接”，根据显示的服务端消息确认是否仍为 Cloudflare 403。
+
 ### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
 
 日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。

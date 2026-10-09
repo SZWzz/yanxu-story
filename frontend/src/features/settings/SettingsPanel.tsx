@@ -541,12 +541,14 @@ export function SettingsPanel({
         >
           测试连接
         </Button>
-        <span data-testid="connection-verdict" role="status" className="text-ui text-ink-2">
+        <span data-testid="connection-verdict" role="status" className="min-w-0 max-w-full break-words text-ui text-ink-2">
           {test.kind === 'unreachable'
-            ? `${TEST_LABEL.unreachable}：${test.code}`
-            : test.kind === 'connected'
-              ? `${TEST_LABEL.connected}：${test.provider}/${test.model}`
-              : TEST_LABEL[test.kind]}
+            ? `${TEST_LABEL.unreachable}：${test.message || 'Provider 返回错误'}（${test.code}）`
+            : test.kind === 'failed'
+              ? `${TEST_LABEL.failed}：${test.detail}`
+              : test.kind === 'connected'
+                ? `${TEST_LABEL.connected}：${test.provider}/${test.model}`
+                : TEST_LABEL[test.kind]}
         </span>
       </div>
     </section>
