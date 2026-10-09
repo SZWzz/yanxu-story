@@ -534,8 +534,8 @@ function ProviderGroup({
       title={kind === 'embedding' ? '向量' : '重排'}
       description={
         kind === 'embedding'
-          ? '选择内置轻量向量、本地 Qwen3 向量，或 OpenAI-compatible 远程向量服务。'
-          : '选择内置轻量重排、本地 Qwen3 重排，或 OpenAI-compatible 远程重排服务。'
+          ? '向量与重排来源相互独立，可混用。此处选择内置轻量向量、本地 Qwen3 向量，或远程向量 API。'
+          : '向量与重排来源相互独立，可混用。此处选择内置轻量重排、本地 Qwen3 重排，或远程重排 API。'
       }
       notice={notice}
     >
@@ -548,6 +548,9 @@ function ProviderGroup({
           onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
         />
       </Row>
+      <p className="text-meta text-ink-3">
+        向量和重排各自选择来源、独立配置 API Key；例如本地向量可以搭配远程重排。
+      </p>
       {isBuiltin ? (
         <>
           <dl className="space-y-1 text-ui">
@@ -558,7 +561,7 @@ function ProviderGroup({
             ) : null}
           </dl>
           <p className="text-meta text-ink-3">
-            内置是本地算的：不联网、不要密钥、开箱就是 ready。这两格由服务端覆写，所以画成只读。
+            此处的内置模型只在本机处理，不联网也不需要密钥；另一项若选择远程，仍会按该项设置发送输入。
           </p>
           <p className="text-meta text-ink-3">密钥：不需要密钥。</p>
         </>
@@ -650,7 +653,10 @@ function ProviderGroup({
             />
           </Row>
           <p className="text-meta text-ink-3">
-            本机推理不需要 API Key，也不会把文本发到远程服务。下载完成后，选用此来源时会按需启动模型。
+            {kind === 'embedding'
+              ? '此处的向量在本机生成；若重排选择远程，候选片段仍会发送给重排 API。'
+              : '此处的重排在本机完成；若向量选择远程，文稿分段和查询仍会发送给向量 API。'}
+            {' '}本机推理不需要 API Key；下载完成后，选用此来源时会按需启动模型。
           </p>
           {localModelNotice ? <p role="alert" className="text-meta text-red">{localModelNotice}</p> : null}
         </>
@@ -716,7 +722,10 @@ function ProviderGroup({
             ) : null}
           </div>
           <p className="text-meta text-ink-3">
-            远程服务使用 OpenAI-compatible {kind === 'embedding' ? '/embeddings' : '/rerank'} 请求；推理时需要有效的 API Key。
+            {kind === 'embedding'
+              ? '远程向量会把文稿分段发送给 API 建索引，并在查询时发送问题文本。'
+              : '远程重排会把候选标题和片段发送给 API。'}
+            {' '}使用 OpenAI-compatible {kind === 'embedding' ? '/embeddings' : '/rerank'} 请求；推理时需要此项自己的 API Key。
           </p>
         </>
       )}

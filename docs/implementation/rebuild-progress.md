@@ -3594,3 +3594,9 @@ CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216
 验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m compileall -q backend`、`git diff --check`、`docker compose config --quiet` 通过。重启主工作区 `backend.main:app` 后，`/health/live` 返回 `{"alive":true}`，模型状态接口列出两个“未下载”模型及当前开发环境缺少 `llama-server`，首页提供 `index-JThpudbl.js` 和 `index-BRFtFq8L.css`。未运行测试、未下载权重、未调用真实模型。
 
 Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the docker API at unix://<HOME>/.docker/run/docker.sock`（daemon 未运行）。
+
+## 2026-10-09：向量与重排来源可独立混用
+
+向量和重排分别配置来源、端点、超时与 API Key（密钥各自保存在服务进程内存中），可组合内置、本地 Qwen3、远程 API。设置页明确了远程调用的数据范围：远程向量接收文稿分段与查询，远程重排接收候选标题和片段；启用某一项本地模型不会改变另一项的配置。向量侧故障时保留其他检索通道；重排侧故障时沿用融合排序并报告回退。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，首页加载 `index-BOIz0Q2N.js` 与 `index-BRFtFq8L.css`。未运行测试或真实 Provider 请求。
