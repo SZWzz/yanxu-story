@@ -80,9 +80,17 @@ export interface ModelCatalog {
   models: string[];
   source: string;
   metadataSource: string;
+  modelMetadata?: Record<string, ModelMetadata>;
   reasoningEffortOptionsByModel?: Record<string, { value: string; label?: string }[]>;
   code?: string;
   message?: string;
+}
+
+export interface ModelMetadata {
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  contextWindowSource: string;
+  metadataSource: string;
 }
 
 export interface ProviderOption {
@@ -158,6 +166,25 @@ function reasoningEffortOptionsByModelOf(value: unknown): Record<string, { value
       }];
     });
     if (options.length) result[model] = options;
+  }
+  return result;
+}
+
+function modelMetadataByModelOf(value: unknown): Record<string, ModelMetadata> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, ModelMetadata> = {};
+  for (const [model, rawMetadata] of Object.entries(value as Record<string, unknown>)) {
+    if (!model.trim() || !rawMetadata || typeof rawMetadata !== 'object' || Array.isArray(rawMetadata)) continue;
+    const metadata = rawMetadata as Record<string, unknown>;
+    const contextWindow = nullableNumber(metadata.context_window);
+    const maxOutputTokens = nullableNumber(metadata.max_output_tokens);
+    if (contextWindow === null && maxOutputTokens === null) continue;
+    result[model] = {
+      contextWindow,
+      maxOutputTokens,
+      contextWindowSource: stringOr(metadata.context_window_source),
+      metadataSource: stringOr(metadata.metadata_source),
+    };
   }
   return result;
 }
@@ -387,6 +414,7 @@ export async function fetchProviderModels(
       models,
       source: stringOr(payload.source),
       metadataSource: stringOr(payload.metadata_source),
+      modelMetadata: modelMetadataByModelOf(payload.model_metadata),
       reasoningEffortOptionsByModel: reasoningEffortOptionsByModelOf(payload.reasoning_effort_options_by_model),
       code: typeof payload.code === 'string' ? payload.code : undefined,
       message: typeof payload.message === 'string' ? payload.message : undefined,

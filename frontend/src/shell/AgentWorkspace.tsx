@@ -112,10 +112,12 @@ export function AgentWorkspace({
           所以工作面不画它：文稿入口在轨道那一格，交付/故事资料不需要它。 */}
       {workspaceSection === 'task' ? (
       <header className="flex h-7 shrink-0 items-center gap-3">
-        {taskTitle ? (
+        {taskTitle !== null ? (
           // `min-w-0` 是必需的：flex 子项默认不肯缩到内容宽度以下，长任务名会把
           // 390px 的视口撑出横向滚动（narrow-faces 那条量具量的就是这个）。
-          <h1 className="min-w-0 shrink truncate text-display font-semibold">{taskTitle}</h1>
+          <h1 className="min-w-0 shrink truncate text-display font-semibold">
+            {taskTitle.trim() || '未命名任务'}
+          </h1>
         ) : null}
         <span className="flex-1" />
         <Button

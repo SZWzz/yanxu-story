@@ -128,7 +128,7 @@ export function App() {
 
   const onNewTask = useCallback(async () => {
     if (!projectId) return;
-    const created = await createAndOpen(projectId, '未命名任务');
+    const created = await createAndOpen(projectId, '');
     if (created) setSelectedTaskId(created);
   }, [projectId, createAndOpen]);
 

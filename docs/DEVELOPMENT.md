@@ -7,6 +7,12 @@
 
 Agent 会话库、记忆分域与故事知识挂载方案的 S0–S5 已在当前工作树实施。旧 vault 恢复、候选记忆状态、全量 Python 与 clean vaultguard 通过；全量浏览器仍有已分类失败，安装布局证明受工作树未 clean 限制。完整记录见 [DEV-20261009-001](#dev-20261009-001) 和[实施方案](superpowers/plans/2026-10-08-agent-session-knowledge-mount-plan.md)。
 
+Agent 新会话在首条消息受理后会尝试用当前模型异步生成简短标题；打开既有“未命名任务”会先改用首条消息标题，再尝试模型升级。模型不可用时保留首条消息标题，作者手动改名始终优先。实现与构建结果见 [DEV-20261009-002](#dev-20261009-002)。
+
+模型目录请求现在会向前端传递上游错误响应中的安全 `code/message`，便于诊断 CommandCode 等 Provider 的 HTTP 错误；原始错误体不转发，已配置密钥会脱敏。模型目录也复用 StoryIDE 客户端身份头，避免发送 `Python-urllib/...` 默认标识。详见 [DEV-20261009-003](#dev-20261009-003) 与 [DEV-20261009-004](#dev-20261009-004)。
+
+模型设置现在显示当前模型的上下文长度及来源；自动值来自服务商模型清单（缺失时如实显示未提供），可选填写手动覆盖或恢复自动默认。实现、构建与本地页面核对见 [DEV-20261009-005](#dev-20261009-005)。
+
 工具路由设计变更清单七项已在当前工作树补齐：四档阶段、对象域与作用域否定、实际副作用/审批后行为、禁止替代绕过、注册/授权隐藏状态、current/preview 互斥及同树来源快照。最新实施与限制见 DEV-20261008-005 和[变更清单](implementation/tool-routing-design-change-notice-2026-10-08.md)。初始 12 failed / 32 passed 的测试先行证据已记录；工具路由和审批定向集通过，完整 `tests/agent_runtime` 与相邻合同集 **406 passed**。当前快照 80 registered / 14 legacy / 65 ask-visible / 66 full-visible；不是 10 月 8 日较早 `79/64/48` 采样值。
 
 Agent 消息受理和上下文预览中的同步上下文构建已移入工作线程，避免慢速上下文准备阻塞事件循环；前端预览/受理请求有 30 秒期限，超时后以原幂等请求 ID 保留结果未知态。后端相关回归 **136 passed**，Agent 前端服务/状态/Composer **132 passed**，typecheck 通过。本机服务已重启并通过健康探针。vaultguard 在旧服务仍运行时标记到 `data/.storyide/story.sqlite3-shm`，该轮不能记为 clean。详见 DEV-20261008-006。
@@ -118,6 +124,54 @@ Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选�
 Agent 运行活动区（2026-10-08）：借鉴 beautiful-ui 的 ThinkingState / ToolChips 呈现方式，在真实运行回合中显示当前 Agent 状态与最近三个工具步骤，保留取消入口；工具参数和调用 ID 不显示，历史记录仍可展开。Timeline **38 passed**、typecheck/build 通过。全量浏览器门观察到 `agent-workspace` 的 context preview 返回 409（测试期望 202），运行约 3 分 40 秒后仍无可见进展而中断，未形成全量结论；详见 DEV-20261008-003。
 
 Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，将 beautiful-ui 适用模式接入真实工作流：来源上下文卡、审批卡与版本信息、逐段原稿/修稿对照优先；运行状态/工具步骤、Orbit 方块活动动画与批次任务次之；段落快捷动作和当前审阅摘要再次之。入口仍使用现有 Agent 服务与 design tokens，不复制演示数据或增加运行依赖。Agent 定向测试 **118 passed**，App 测试 **19 passed**，typecheck/build 通过；全量 Vitest **1512 passed / 5 failed**，剩余失败均在 Agent 以外，详见 DEV-20261008-004 和[适配台账](implementation/beautiful-ui-adaptations.md)。MIT 全文已归档，未提交/推送。
+
+### DEV-20261009-002 — Agent 会话标题自动命名
+
+日期 / 实施者：2026-10-09 / Codex。
+
+范围：新建会话先保留“未命名任务”空态；首条消息受理后，立即以消息开头作为可用标题，并由服务端用项目当前模型配置异步生成简短标题。打开既有“未命名任务”占位时也会先把首条消息设为即时标题，再尝试模型命名。命名请求最多读取首条消息 2,000 字，不带入故事资料或 Agent 历史；模型失败时保留即时标题。数据库只在标题仍等于请求开始时的占位或即时值时采用更新，因此作者并发手动改名不会被覆盖。左侧任务列表和工作区页头通过现有会话状态更新显示结果。
+
+验证 / 结果：`.venv/bin/python -m py_compile backend/agent_service.py backend/agent_store.py backend/http/routers/agent.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 均通过；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` 为 491 锚点、460 OK、exit 0。Vite 保留既有大 chunk 提示（主 JS 约 2.00 MB）。本机服务重启后 `/health/live` 与 `/` 均返回 200。打开旧“未命名任务”后，工作区与侧栏改为首条消息标题“你好呀”；自动命名接口返回 `generated=false`，本机当前模型状态为 `configured_unverified`，因此这次只验证了安全回退，未验证到 AI 生成标题。未运行测试套件或 Provider canary。
+
+交付状态：实现留在当前工作树，尚未提交或推送。现有四张作者材料截图改动与 `.figwright/` 未触碰。
+
+### DEV-20261009-003 — Provider 模型目录错误诊断
+
+日期 / 实施者：2026-10-09 / Codex。
+
+背景：作者确认 CommandCode 账号为 Goat 套餐，前端模型清单显示上游 HTTP 403。不能再据此推断账号属于 Go 计划；旧实现丢弃了 HTTP 错误响应体，只显示 `provider returned HTTP 403`。模型目录仍从服务端同一凭据解析路径取得密钥，并在存在密钥时发送 `Authorization: Bearer …`。
+
+变更：模型目录的 HTTP 错误仅解析 JSON `error/detail` 中的 `code` 与 `message`，单字段限长、压成单行，并移除当前配置密钥；非 JSON 错误体继续回退到状态码。未记录或转发请求头、原始错误体或密钥。服务已重启，后续打开设置页重新查询时可查看上游具体错误码/原因。
+
+验证 / 限制：`.venv/bin/python -m py_compile backend/provider_openai.py`、`git diff --check` 通过；`GET /health/live` 返回 `{"alive":true}`。未运行测试套件，也未重放模型目录请求或真实 Provider canary。作者随后提供的错误详情确认是 Cloudflare browser-signature 拦截，见 DEV-20261009-004。
+
+### DEV-20261009-004 — CommandCode 模型目录 Cloudflare 签名拦截
+
+日期 / 实施者：2026-10-09 / Codex。
+
+背景与判断：作者返回的上游错误正文明确包含 “blocked access based on your browser's signature”，与 Cloudflare Error 1010 的浏览器签名拦截说明吻合。模型目录 GET 由 `urllib` 发出，旧请求只显式带 `Accept` 与 Bearer Key，触发 Python 默认 `Python-urllib/...` User-Agent 的可能性较高。不能再把该 403 归因于 Goat 套餐或缺少 API Key。
+
+变更：模型目录 GET 复用 `CLIENT_IDENTITY_HEADERS`（`HTTP-Referer`、`X-Title`、真实的 `StoryIDE/0.3.2` User-Agent），与已有模型调用保持同一客户端身份；没有伪装成浏览器。若 CommandCode 的 Cloudflare 规则仍拒绝服务端 API 客户端，需由 CommandCode 调整或放行，客户端无法绕过站点所有者的拦截。
+
+验证 / 限制：`.venv/bin/python -m py_compile backend/provider_openai.py`、`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md`（491 锚点，460 OK）和 `git diff --check` 通过；服务重启后 `GET /health/live` 返回 `{"alive":true}`。未运行测试套件，也未调用真实 Provider。作者重新触发模型清单请求后确认 Cloudflare 是否接受该客户端身份；若仍返回 Error 1010，可把完整错误页与 Cloudflare Ray ID 提交给 CommandCode 支持。
+
+### DEV-20261009-005 — 模型设置展示服务商上下文长度
+
+日期 / 实施者：2026-10-09 / Codex。
+
+依据 / 决策：作者指出模型设置页缺少上下文长度，并确认默认值应从服务商获取。
+
+改动范围与原因：`fetchProviderModels` 解析服务端已有的逐模型 `model_metadata`，保留上下文长度和来源。设置页在当前模型下显示自动值及来源；未知时明确显示服务商尚未提供。可选的正整数输入只在作者填写时保存为手动覆盖，清空既有覆盖后保存会恢复 Provider 默认。切换模型时不携带上一模型的手动覆盖。
+
+验证命令 / 环境 / 结果 / 证据：首次 `npm --prefix frontend run typecheck` 因旧 `ModelCatalog` 测试构造没有新字段而失败；将新 metadata 属性保持可选、由真实 API 解析器提供后，复跑 exit 0。`npm --prefix frontend run build` exit 0，保留 Vite 主 bundle 超过 500 kB 的既有提示（产物 JS 2,004.50 kB）；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` → 491 锚点，460 OK、9 无从判断、22 上游未 vendored；`git diff --check` exit 0。本地 Uvicorn 由 PID 55307 重启为 PID 59441；重启后的 `/` 显示新字段，浏览器当前 CommandCode / `deepseek/deepseek-v4-flash` 显示 `1,000,000 tokens · 服务商默认`。`/health/live` 返回 `{"alive":true}`。未运行测试套件或真实 Provider canary。
+
+未做 / 风险 / 阻塞：服务商模型清单本身没有给出上下文长度时，不猜测值；模型目录不可用且设置中也没有已缓存值时显示未提供。此轮没有向上游重试 403。
+
+退出条件逐项结论：自动长度与来源展示、手动覆盖与恢复默认入口、正整数输入校验、前端 typecheck/build、本地重启与页面检查均完成。测试套件未运行。
+
+提交或未提交状态：仅此功能新增 `frontend/src/features/settings/SettingsPanel.tsx` 与 `frontend/src/services/retrieval.ts`，以及本文记录；保留同工作树其他未提交改动，尚未暂存、提交或推送。
+
+下一步：作者选择其他模型时，页面会按该模型清单显示对应值；真实服务商清单若被上游拒绝，则只能显示可获得的已缓存数据或“未提供”。
 
 ### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
 

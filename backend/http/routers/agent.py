@@ -853,6 +853,17 @@ async def update_agent_session(session_id: str, data: dict, project_id: str | No
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/sessions/{session_id}/auto-title", tags=["Agent"])
+async def auto_title_agent_session(session_id: str, project_id: str | None = None):
+    """Generate a short session label from its first message when the author has not renamed it."""
+    try:
+        return await get_story_agent_service().auto_title_session(
+            _agent_project_id(project_id), session_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.delete("/agent/sessions/{session_id}", tags=["Agent"])
 async def delete_agent_session(session_id: str, data: dict, project_id: str | None = None):
     """Permanently remove an archived session at the version shown to the author."""

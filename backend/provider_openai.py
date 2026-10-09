@@ -240,6 +240,61 @@ class FakeProvider:
         return _result(request, text, output, provider=self.name, model=request.model or "fake")
 
 
+def _provider_catalog_http_error_message(
+    exc: urllib_error.HTTPError,
+    *,
+    api_key: str,
+) -> str:
+    """Keep a bounded, redacted error code/message for model-catalog diagnosis."""
+
+    try:
+        raw = exc.read(16_384)
+    except OSError:
+        raw = b""
+    finally:
+        try:
+            exc.close()
+        except OSError:
+            pass
+
+    payload: Any = None
+    try:
+        payload = json.loads(raw.decode("utf-8")) if raw else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+
+    details: Any = payload.get("error") if isinstance(payload, Mapping) else None
+    if not isinstance(details, Mapping) and isinstance(payload, Mapping):
+        details = payload.get("detail")
+    if not isinstance(details, Mapping):
+        details = payload if isinstance(payload, Mapping) else {}
+
+    def safe_text(value: Any, *, limit: int) -> str:
+        if not isinstance(value, str):
+            return ""
+        result = value.replace(api_key, "[redacted]") if api_key else value
+        result = " ".join(result.split())
+        return result[:limit]
+
+    upstream_code = safe_text(
+        details.get("code") or details.get("type"),
+        limit=96,
+    )
+    upstream_message = safe_text(
+        details.get("message") or details.get("detail")
+        or (payload.get("detail") if isinstance(payload, Mapping) else None),
+        limit=320,
+    )
+    suffix = "; ".join(
+        item for item in (
+            f"code={upstream_code}" if upstream_code else "",
+            upstream_message,
+        ) if item
+    )
+    base = f"provider returned HTTP {exc.code}"
+    return f"{base} ({suffix})" if suffix else base
+
+
 class OpenAICompatibleProvider:
     """Minimal standard-library OpenAI Chat Completions adapter."""
 
@@ -456,7 +511,10 @@ class OpenAICompatibleProvider:
         if models_base_url.endswith(self.endpoint_path):
             models_base_url = models_base_url[: -len(self.endpoint_path)]
         endpoint = models_base_url if models_base_url.endswith("/models") else f"{models_base_url}/models"
-        headers = {"Accept": "application/json"}
+        # Use the same truthful StoryIDE client identity as generation requests.
+        # Without this urllib supplies `Python-urllib/...`, which can trip a
+        # provider's Cloudflare Browser Integrity Check on the catalog route.
+        headers = {"Accept": "application/json", **CLIENT_IDENTITY_HEADERS}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if self.header_builder:
@@ -473,7 +531,9 @@ class OpenAICompatibleProvider:
             with urllib_request.urlopen(http_request, timeout=self.timeout_seconds) as response:
                 raw = response.read()
         except urllib_error.HTTPError as exc:
-            raise ModelServiceError(f"provider returned HTTP {exc.code}") from exc
+            raise ModelServiceError(
+                _provider_catalog_http_error_message(exc, api_key=self.api_key)
+            ) from exc
         except urllib_error.URLError as exc:
             reason = str(getattr(exc, "reason", "connection failed"))
             if "timed out" in reason.lower():

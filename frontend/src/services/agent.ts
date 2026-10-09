@@ -309,6 +309,13 @@ export type SessionResult =
   | Unauthorized
   | Failure;
 
+export type AutoTitleResult =
+  | { kind: 'ok'; session: AgentSessionRow; generated: boolean }
+  | { kind: 'unknown'; detail: string }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
 export type DeleteSessionResult =
   | { kind: 'ok' }
   | { kind: 'running' }
@@ -733,6 +740,31 @@ export async function createSession(
   if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
   const session = sessionOf(result.body);
   return session ? { kind: 'ok', session } : { kind: 'failed', detail: 'malformed session payload' };
+}
+
+export async function generateAgentSessionTitle(
+  projectId: string,
+  sessionId: string,
+): Promise<AutoTitleResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/auto-title?${query(projectId)}`,
+  );
+  if (isUnauthorized(result)) return result;
+  if (isFailure(result)) return result.detail === 'network' ? { kind: 'unknown', detail: 'network' } : result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) {
+    const { detail } = codes(result.body);
+    return result.response.status >= 500
+      ? { kind: 'unknown', detail: `http-${result.response.status}` }
+      : { kind: 'failed', detail };
+  }
+  const body = result.body as { session?: unknown; generated?: unknown } | null;
+  const session = sessionOf(body?.session);
+  if (!session || typeof body?.generated !== 'boolean') {
+    return { kind: 'failed', detail: 'malformed automatic title response' };
+  }
+  return { kind: 'ok', session, generated: body.generated };
 }
 
 export async function patchSession(

@@ -3156,6 +3156,37 @@ class AgentStore:
             ).fetchone()
         return self._session_row(row)  # type: ignore[return-value]
 
+    def update_session_title_if_current(
+        self,
+        session_id: str,
+        title: str,
+        *,
+        expected_title: str,
+    ) -> dict[str, Any] | None:
+        """Apply an automatic title only while the author-visible fallback is unchanged."""
+
+        normalized = str(title or "").strip()[:160]
+        expected = str(expected_title or "").strip()[:160]
+        if not normalized or not expected:
+            return None
+        now = _now()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE agent_v2_sessions
+                SET title = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND title = ?
+                """,
+                (normalized, now, session_id, self.project_id, expected),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        return self._session_row(row)
+
     def create_turn(
         self,
         session_id: str,
@@ -6058,6 +6089,19 @@ class AgentStore:
                 (session_id, self.project_id),
             ).fetchall()
         return [self._turn_row(row) for row in rows if row is not None]
+
+    def first_turn(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM agent_v2_turns
+                WHERE session_id = ? AND project_id = ?
+                ORDER BY created_at, id
+                LIMIT 1
+                """,
+                (session_id, self.project_id),
+            ).fetchone()
+        return self._turn_row(row)
 
     def list_timeline_turns(self, session_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
         """Read only the newest bounded window for a public timeline."""

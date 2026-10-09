@@ -2,7 +2,7 @@ import { type Ref, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
-import { fetchProviderModels, fetchProviderOptions, type ProviderOption } from '../../services/retrieval';
+import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore } from '../../state/settings';
 import { useThemeStore } from '../../state/theme';
 
@@ -23,6 +23,18 @@ function defaultReasoningEffort(options: ReasoningEffortOption[] | undefined): s
 
 function compatibleReasoningEffort(value: string, options: ReasoningEffortOption[]): string {
   return options.some((option) => option.value === value) ? value : defaultReasoningEffort(options);
+}
+
+function contextWindowSourceLabel(source: string): string {
+  if (source === 'provider') return '服务商默认';
+  if (source === 'models.dev') return '模型目录默认';
+  if (source === 'mixed') return '服务商与模型目录';
+  if (source === 'manual') return '手动覆盖';
+  return '当前配置值';
+}
+
+function formatContextWindow(value: number): string {
+  return value.toLocaleString('zh-CN');
 }
 
 function reasoningEffortOptionsForModel(
@@ -70,17 +82,20 @@ export function SettingsPanel({
   const theme = useThemeStore((state) => state.theme);
   const setTheme = useThemeStore((state) => state.setTheme);
   const [draft, setDraft] = useState({ provider: '', baseUrl: '', model: '', apiKey: '', reasoningEffort: '' });
+  const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [providerCatalog, setProviderCatalog] = useState<{
     kind: 'loading' | 'ready' | 'failed'; providers: ProviderOption[]; message: string;
   }>({ kind: 'loading', providers: [], message: '' });
   /** Provider 与 Model 的下拉选项分别来自服务端的 provider/model 清单接口。 */
   const [catalog, setCatalog] = useState<{
     kind: 'loading' | 'ready' | 'failed';
+    provider: string;
     models: string[];
     message: string;
+    modelMetadata: Record<string, ModelMetadata>;
     reasoningEffortOptionsByModel: Record<string, ReasoningEffortOption[]>;
   }>({
-    kind: 'loading', models: [], message: '', reasoningEffortOptionsByModel: {},
+    kind: 'loading', provider: '', models: [], message: '', modelMetadata: {}, reasoningEffortOptionsByModel: {},
   });
 
   useEffect(() => {
@@ -108,6 +123,11 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!settings) return;
+    setContextWindowOverride(
+      settings.contextWindowSource === 'manual' && settings.contextWindow !== null
+        ? String(settings.contextWindow)
+        : '',
+    );
     setDraft((current) => {
       const provider = current.provider || settings.provider;
       const reasoningEffort = current.reasoningEffort || settings.reasoningEffort;
@@ -127,7 +147,14 @@ export function SettingsPanel({
   useEffect(() => {
     if (!draft.provider) return;
     let live = true;
-    setCatalog({ kind: 'loading', models: [], message: '', reasoningEffortOptionsByModel: {} });
+    setCatalog({
+      kind: 'loading',
+      provider: draft.provider,
+      models: [],
+      message: '',
+      modelMetadata: {},
+      reasoningEffortOptionsByModel: {},
+    });
     const timeout = window.setTimeout(() => {
       void fetchProviderModels(projectId, {
         provider: draft.provider,
@@ -140,10 +167,12 @@ export function SettingsPanel({
           const reasoningEffortOptionsByModel = result.catalog.reasoningEffortOptionsByModel ?? {};
           setCatalog({
             kind: 'ready',
+            provider: result.catalog.provider,
             models: result.catalog.models,
             message: result.catalog.status === 'failed'
               ? result.catalog.message ?? result.catalog.code ?? '模型清单没列出来'
               : '',
+            modelMetadata: result.catalog.modelMetadata ?? {},
             reasoningEffortOptionsByModel,
           });
           setDraft((current) => {
@@ -165,11 +194,32 @@ export function SettingsPanel({
           return;
         }
         if (result.kind === 'refused') {
-          setCatalog({ kind: 'failed', models: [], message: result.message, reasoningEffortOptionsByModel: {} });
+          setCatalog({
+            kind: 'failed',
+            provider: draft.provider,
+            models: [],
+            message: result.message,
+            modelMetadata: {},
+            reasoningEffortOptionsByModel: {},
+          });
         } else if (result.kind === 'unauthorized') {
-          setCatalog({ kind: 'failed', models: [], message: '需要登录。', reasoningEffortOptionsByModel: {} });
+          setCatalog({
+            kind: 'failed',
+            provider: draft.provider,
+            models: [],
+            message: '需要登录。',
+            modelMetadata: {},
+            reasoningEffortOptionsByModel: {},
+          });
         } else {
-          setCatalog({ kind: 'failed', models: [], message: result.detail, reasoningEffortOptionsByModel: {} });
+          setCatalog({
+            kind: 'failed',
+            provider: draft.provider,
+            models: [],
+            message: result.detail,
+            modelMetadata: {},
+            reasoningEffortOptionsByModel: {},
+          });
         }
       });
     }, draft.apiKey ? 350 : 0);
@@ -188,6 +238,27 @@ export function SettingsPanel({
     catalog.reasoningEffortOptionsByModel,
     settings?.reasoningEffortOptions,
   );
+  const selectedModelMetadata = catalog.provider === draft.provider
+    ? catalog.modelMetadata?.[draft.model]
+    : undefined;
+  const isSavedModel = draft.provider === settings?.provider && draft.model === settings?.model;
+  const providerContextWindow = selectedModelMetadata?.contextWindow
+    ?? (isSavedModel && settings?.contextWindowSource !== 'manual' ? settings?.contextWindow ?? null : null);
+  const contextWindowSource = selectedModelMetadata?.contextWindowSource
+    || (isSavedModel ? settings?.contextWindowSource ?? '' : '');
+  const parsedContextWindowOverride = Number(contextWindowOverride);
+  const hasValidContextWindowOverride = contextWindowOverride.trim() !== ''
+    && Number.isSafeInteger(parsedContextWindowOverride)
+    && parsedContextWindowOverride > 0;
+  const invalidContextWindowOverride = contextWindowOverride.trim() !== '' && !hasValidContextWindowOverride;
+  const contextWindowSummary = hasValidContextWindowOverride
+    ? `${formatContextWindow(parsedContextWindowOverride)} tokens · ${contextWindowSourceLabel('manual')}`
+    : providerContextWindow
+      ? `${formatContextWindow(providerContextWindow)} tokens · ${contextWindowSourceLabel(contextWindowSource)}`
+      : '服务商尚未提供此模型的上下文长度';
+  const contextWindowPlaceholder = providerContextWindow
+    ? `留空使用默认值 ${formatContextWindow(providerContextWindow)}`
+    : '留空使用服务商默认值';
 
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
@@ -196,6 +267,21 @@ export function SettingsPanel({
     if (draft.model && draft.model !== settings?.model) patch.model = draft.model;
     if (draft.reasoningEffort && draft.reasoningEffort !== settings?.reasoningEffort) {
       patch.reasoningEffort = draft.reasoningEffort;
+    }
+    if (hasValidContextWindowOverride) {
+      if (
+        !isSavedModel
+        || settings?.contextWindowSource !== 'manual'
+        || parsedContextWindowOverride !== settings.contextWindow
+      ) {
+        patch.contextWindow = parsedContextWindowOverride;
+      }
+    } else if (
+      contextWindowOverride.trim() === ''
+      && isSavedModel
+      && settings?.contextWindowSource === 'manual'
+    ) {
+      patch.contextWindow = null;
     }
     if (draft.apiKey) patch.apiKey = draft.apiKey.trim();
     if (Object.keys(patch).length === 0) return;
@@ -252,6 +338,7 @@ export function SettingsPanel({
                   ? compatibleReasoningEffort(current.reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
                   : current.reasoningEffort,
               }));
+              setContextWindowOverride('');
             }}
           >
             {!draft.provider ? <option value="">{providerCatalog.kind === 'loading' ? '正在读取…' : '选择 Provider'}</option> : null}
@@ -288,6 +375,14 @@ export function SettingsPanel({
                     ),
                   ),
                 }));
+                setContextWindowOverride(
+                  model === settings?.model
+                    && draft.provider === settings?.provider
+                    && settings.contextWindowSource === 'manual'
+                    && settings.contextWindow !== null
+                    ? String(settings.contextWindow)
+                    : '',
+                );
               }}
             >
               {catalog.models.includes(draft.model) ? null : (
@@ -302,19 +397,30 @@ export function SettingsPanel({
               aria-label="model"
               className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={draft.model}
-              onChange={(event) => setDraft((current) => ({
-                ...current,
-                model: event.target.value,
-                reasoningEffort: compatibleReasoningEffort(
-                  current.reasoningEffort,
-                  reasoningEffortOptionsForModel(
-                    current.provider,
-                    event.target.value,
-                    catalog.reasoningEffortOptionsByModel,
-                    settings?.reasoningEffortOptions,
+              onChange={(event) => {
+                const model = event.target.value;
+                setDraft((current) => ({
+                  ...current,
+                  model,
+                  reasoningEffort: compatibleReasoningEffort(
+                    current.reasoningEffort,
+                    reasoningEffortOptionsForModel(
+                      current.provider,
+                      model,
+                      catalog.reasoningEffortOptionsByModel,
+                      settings?.reasoningEffortOptions,
+                    ),
                   ),
-                ),
-              }))}
+                }));
+                setContextWindowOverride(
+                  model === settings?.model
+                    && draft.provider === settings?.provider
+                    && settings.contextWindowSource === 'manual'
+                    && settings.contextWindow !== null
+                    ? String(settings.contextWindow)
+                    : '',
+                );
+              }}
             />
           )}
           {catalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在列模型…</span> : null}
@@ -324,6 +430,41 @@ export function SettingsPanel({
             </span>
           ) : null}
         </label>
+        <div className="flex min-w-0 flex-col gap-2 text-meta text-ink-3 sm:col-span-2">
+          <label htmlFor="context-window-override">上下文长度</label>
+          <span className="text-ui text-ink" data-testid="context-window-summary">{contextWindowSummary}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="context-window-override"
+              aria-label="context window override"
+              type="number"
+              min="1"
+              step="1"
+              inputMode="numeric"
+              className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent sm:max-w-sm"
+              value={contextWindowOverride}
+              placeholder={contextWindowPlaceholder}
+              aria-invalid={invalidContextWindowOverride}
+              onChange={(event) => setContextWindowOverride(event.target.value)}
+            />
+            {contextWindowOverride !== '' ? (
+              <Button
+                className="h-8 rounded-control! bg-field px-3 shadow-none hover:bg-hover"
+                size="sm"
+                variant="quiet"
+                onClick={() => setContextWindowOverride('')}
+                disabled={saving}
+              >
+                恢复服务商默认
+              </Button>
+            ) : null}
+          </div>
+          <span className={invalidContextWindowOverride ? 'text-meta text-orange' : 'text-meta text-ink-3'}>
+            {invalidContextWindowOverride
+              ? '请输入正整数令牌数。'
+              : '默认值按当前模型的服务商清单读取；留空使用默认值，填写后作为手动覆盖。'}
+          </span>
+        </div>
         <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3 sm:col-span-2">
           <span>Base URL</span>
           <input
@@ -377,7 +518,7 @@ export function SettingsPanel({
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line-soft pt-5">
-        <Button className="h-8 rounded-control! px-3.5" size="sm" variant="accent" onClick={() => void submit()} disabled={saving}>
+        <Button className="h-8 rounded-control! px-3.5" size="sm" variant="accent" onClick={() => void submit()} disabled={saving || invalidContextWindowOverride}>
           保存
         </Button>
         {settings?.hasApiKey ? (

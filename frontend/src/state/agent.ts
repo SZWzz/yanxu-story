@@ -12,6 +12,7 @@ import {
   cancelTurn,
   createSession,
   deleteSession as deleteAgentSession,
+  generateAgentSessionTitle,
   resolveInteraction,
   fetchSessionPage,
   fetchTimeline,
@@ -190,6 +191,7 @@ interface AgentState {
  * 要么把丢了响应的会话永久锁死。F03 实测到的是前者：连点两次，sendMessage 被调两次。
  */
 const submitsInFlight = new Set<string>();
+const autoTitlesInFlight = new Set<string>();
 
 const base = create<AgentState>()((set, get) => {  // Every async result carries the generation it was produced under; a stale one
   // is dropped instead of painting a project the author has already left.
@@ -219,6 +221,20 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     const next = [...sessions];
     next[index] = row;
     set({ sessions: next });
+  }
+
+  function requestAutoTitle(projectId: string, sessionId: string, expectedTitle: string) {
+    const key = `${projectId} ${sessionId}`;
+    if (!expectedTitle.trim() || autoTitlesInFlight.has(key)) return;
+    autoTitlesInFlight.add(key);
+    void generateAgentSessionTitle(projectId, sessionId)
+      .then((titleResult) => {
+        if (titleResult.kind !== 'ok' || get().projectId !== projectId) return;
+        const currentSession = get().sessions.find((row) => row.id === sessionId);
+        if (currentSession?.title.trim() === expectedTitle.trim()) upsertSession(titleResult.session);
+      })
+      .catch(() => undefined)
+      .finally(() => autoTitlesInFlight.delete(key));
   }
 
   return {
@@ -365,6 +381,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       patchStream(sessionId, {
         projection: reduceTimeline(result.timeline, baseline),
       });
+      const currentSession = get().sessions.find((row) => row.id === sessionId);
+      if (currentSession?.title.trim() === '未命名任务') {
+        requestAutoTitle(projectId, sessionId, currentSession.title);
+      }
     },
 
     closeStream: (sessionId) => {
@@ -403,6 +423,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     submit: async (projectId, sessionId, selection = null, contextSelection) => {
       const content = (get().drafts[sessionId] ?? '').trim();
+      const shouldGenerateTitle = !String(
+        get().sessions.find((row) => row.id === sessionId)?.title ?? '',
+      ).trim();
       const existing = get().pending[sessionId];
       if (!content && !existing) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
@@ -518,6 +541,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         set({ pending, submitting: { ...get().submitting, [sessionId]: false } });
       }
       if (result.kind === 'accepted') {
+        if (result.session.project_id === projectId) upsertSession(result.session);
         set({ drafts: { ...get().drafts, [sessionId]: '' }, authorWorkflowSource: null });
         const selectedBinding = get().taskBinding;
         if (
@@ -531,6 +555,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           patchStream(sessionId, {
             projection: noteAcceptedTurn(stream.projection, result.turn.id, content),
           });
+        }
+        if (shouldGenerateTitle) {
+          requestAutoTitle(projectId, sessionId, result.session.title);
         }
         return 'accepted';
       }
