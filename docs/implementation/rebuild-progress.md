@@ -3568,3 +3568,9 @@ RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discover
 验证结果：后端聚焦回归 **550 passed**（vaultguard clean），启动检查 **25 passed**（vaultguard clean）；前端全量 **1524 passed**，typecheck 通过，生产构建成功（2057 个模块；Vite 保留大于 500KB 的 JS chunk 提示）；授权菜单和图谱画布浏览器用例 **3 passed**，`git diff --check` 通过。未运行真实 Provider canary。
 
 合并后重启本地服务：停止旧的图谱 worktree 服务，从当前 main 工作目录以 `backend.main:app` 在 `127.0.0.1:8765` 启动。GET `/` 返回页面并引用本次构建的 `index-BZLl6pNV.js` 与 `index-lBhd2Nn4.css`；监听进程工作目录确认为 `<REPO>`。
+
+## 2026-10-09：Agent 请求输出预算修正
+
+CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216，而发出的值为 935,068。配置已知上下文窗口为 1,000,000，设置预算也已算出默认输出额度 8,192；但 Agent 的 `Model` 只收到服务商明确声明的 `max_output_tokens`（此模型未提供），Provider 因而把剩余上下文当成输出额度。普通回合与上下文压缩请求现在都将 `context_budget_details` 的有效输出额度传给 Provider；若模型声明了更低的输出上限则取两者较小值，配置快照和上下文窗口不变。
+
+静态验证：`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。未运行测试，也未重发真实 Provider 请求；本地重启与 GitHub 推送待本阶段收尾。

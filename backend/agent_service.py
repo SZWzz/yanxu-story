@@ -808,6 +808,15 @@ class AgentService:
             async def ignore_event(_event: HarnessEvent) -> None:
                 return None
 
+            output_budget = context_budget_details(
+                provider_snapshot.get("context_window"),
+                max_output_tokens=provider_snapshot.get("max_output_tokens"),
+            )
+            request_output_tokens = int(output_budget["effective_output_tokens"] or 0) or None
+            provider_output_limit = int(provider_snapshot.get("max_output_tokens") or 0) or None
+            if request_output_tokens is not None and provider_output_limit is not None:
+                request_output_tokens = min(request_output_tokens, provider_output_limit)
+
             harness = CoreHarness(
                 AgentToolRegistry(),
                 stream_fn=self._core_stream_fn(
@@ -827,7 +836,7 @@ class AgentService:
                     id=str(provider_snapshot.get("model") or ""),
                     provider=str(provider_snapshot.get("provider") or ""),
                     context_window=provider_snapshot.get("context_window"),
-                    max_output_tokens=provider_snapshot.get("max_output_tokens"),
+                    max_output_tokens=request_output_tokens,
                 ),
             )
             outcome = await harness.run(
@@ -4226,6 +4235,9 @@ class AgentService:
             context_window,
             max_output_tokens=max_output_tokens,
         )
+        request_output_tokens = int(context_budget["effective_output_tokens"] or 0) or None
+        if request_output_tokens is not None and max_output_tokens is not None:
+            request_output_tokens = min(request_output_tokens, max_output_tokens)
         char_budget = context_input_char_budget(
             context_window,
             max_output_tokens=max_output_tokens,
@@ -4714,12 +4726,12 @@ class AgentService:
             # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
             # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
             instructions_for=instructions_for,
-            # 作者设定的窗口/输出上限随请求走：适配器靠它算 `max_tokens`。
+            # 适配器使用上下文预算算出的输出额度，而不是把整个窗口剩余量当作生成目标。
             model=Model(
                 id=str((attempt.get("config") or {}).get("model") or model or ""),
                 provider=str((attempt.get("config") or {}).get("provider") or ""),
                 context_window=context_window,
-                max_output_tokens=max_output_tokens,
+                max_output_tokens=request_output_tokens,
             ),
             # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
             # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
