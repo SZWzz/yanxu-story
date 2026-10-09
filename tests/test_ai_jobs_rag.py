@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
+
 import pytest
 
 from backend.ai import (
@@ -777,6 +780,78 @@ def test_enabled_agentic_rag_sends_glm_binary_thinking_mode_from_its_own_setting
 
     assert result["trace"]["agentic_rag"]["status"] == "succeeded"
     assert calls["request"].metadata["reasoning_effort"] == "enabled"
+
+
+def test_agentic_glm_47_flash_planner_serializes_concurrent_requests(tmp_path, monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "世界.md").write_text("潮汐改变时必须熄灭灯火。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_agentic_rag_settings(
+        store,
+        enabled=True,
+        provider="glm",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        model="glm-4.7-flash",
+        api_key="glm-agentic-secret",
+    )
+
+    first_entered = Event()
+    second_started = Event()
+    release_first = Event()
+    active_lock = Lock()
+    active_calls = 0
+    max_active_calls = 0
+    overlapping_call = Event()
+
+    class StubProvider:
+        name = "glm"
+
+        def __init__(self, **kwargs):
+            del kwargs
+
+        def generate(self, request):
+            nonlocal active_calls, max_active_calls
+            with active_lock:
+                active_calls += 1
+                max_active_calls = max(max_active_calls, active_calls)
+                if active_calls > 1:
+                    overlapping_call.set()
+                else:
+                    first_entered.set()
+            release_first.wait(timeout=2)
+            with active_lock:
+                active_calls -= 1
+            return ModelResult(
+                status="succeeded",
+                text='{"queries": []}',
+                output={"queries": []},
+                provider="glm",
+                model="glm-4.7-flash",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr("backend.ai.OpenAICompatibleProvider", StubProvider)
+
+    def retrieve(second: bool = False):
+        if second:
+            second_started.set()
+        return retrieve_story_context(notes, store, "潮汐灯火", limit=20)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(retrieve)
+        assert first_entered.wait(timeout=2)
+        second = pool.submit(retrieve, True)
+        try:
+            assert second_started.wait(timeout=2)
+            assert not overlapping_call.wait(timeout=0.1)
+        finally:
+            release_first.set()
+        assert first.result(timeout=2)["trace"]["agentic_rag"]["status"] == "succeeded"
+        assert second.result(timeout=2)["trace"]["agentic_rag"]["status"] == "succeeded"
+
+    assert max_active_calls == 1
 
 
 def test_agentic_rag_rejects_non_object_query_plans_and_keeps_deterministic_results(tmp_path, monkeypatch):

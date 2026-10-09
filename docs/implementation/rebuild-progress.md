@@ -3666,3 +3666,9 @@ Agentic 检索配置现在返回并保存所选模型的推理选项。GLM-4.7-F
 按作者反馈，移除上下文预算底部的来源规则说明，以及包含服务状态、各 Provider 密钥配置和固定最大检索轮数的“只读事实”区块。模型上下文窗口、来源、输出上限与服务端计算的有效预算仍保留；后端配置和预算计算不变。
 
 验证先 RED：设置页回归测试因仍显示“有效预算仍由服务端计算”说明而失败。实现后 `npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx` **12 passed**，`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过，`git diff --check` 通过。构建保留既有的大 JS chunk 体积提示。
+
+## 2026-10-09：串行执行 GLM-4.7-Flash Agentic 请求
+
+GLM Agentic 检索使用 GLM-4.7-Flash 时，在模型调用处使用进程级锁串行执行，跨项目的并行检索也共用同一把锁；同服务的其它模型不受影响。每轮请求结束即释放锁，不改变 Agentic 多轮上限和确定性检索结果。
+
+验证先 RED：新增并发回归测试在旧实现中观察到两次重叠请求。实现后 `PYTHONPATH=tests .venv/bin/python -m pytest -q tests/test_ai_jobs_rag.py tests/test_story_api.py` **87 passed**，含一条既有 Starlette/anyio 弃用警告；`.venv/bin/python -m py_compile backend/story_rag.py` 与 `git diff --check` 通过。未向真实智谱 API 发送请求。并发锁按当前单进程应用配置生效，多 Uvicorn worker 部署不共享进程内锁。

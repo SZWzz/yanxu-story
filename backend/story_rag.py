@@ -81,6 +81,7 @@ _EMBEDDING_SECRET_VALUES: dict[str, str] = {}
 _RERANKER_SECRET_VALUES: dict[str, str] = {}
 _EMBEDDING_SETTINGS_LOCK = RLock()
 _AGENTIC_RAG_SETTINGS_LOCK = RLock()
+_GLM_47_FLASH_AGENTIC_RAG_LOCK = RLock()
 
 
 class _RejectLocalRedirects(urllib_request.HTTPRedirectHandler):
@@ -2148,7 +2149,14 @@ def _agentic_rag_expand(
             },
         )
         try:
-            result = planner.generate(request)
+            normalized_model = model.strip().casefold().rsplit("/", 1)[-1]
+            if provider == "glm" and normalized_model == "glm-4.7-flash":
+                # GLM-4.7-Flash is limited to one concurrent request. Keep this
+                # process-wide across projects so parallel Agentic retrievals queue.
+                with _GLM_47_FLASH_AGENTIC_RAG_LOCK:
+                    result = planner.generate(request)
+            else:
+                result = planner.generate(request)
         except ProviderError as exc:
             trace.update(
                 status="unavailable",
