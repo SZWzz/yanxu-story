@@ -455,7 +455,11 @@ class StageEntityChangeArgs(StrictToolArgs):
     entity_id: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, max_length=80)
     name: str | None = Field(default=None, max_length=300)
-    summary: str | None = Field(default=None, max_length=12_000)
+    summary: str | None = Field(
+        default=None,
+        max_length=12_000,
+        description="Short overview only; use stage_material_change for structured character/world/place and other material profile fields",
+    )
     aliases: list[str] | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=40)
     metadata: dict[str, Any] | None = None
@@ -722,6 +726,10 @@ class StageMaterialChangeArgs(StrictToolArgs):
     )
     changes: dict[str, Any] = Field(
         default_factory=dict,
-        description="Bounded change: name, summary, profile keyed by builtin:<field> IDs, new_attribute_suggestions",
+        description=(
+            "Bounded change: name, summary, profile keyed by builtin:<field> IDs returned by get_material_schema, "
+            "or new_attribute_suggestions. Use profile for structured character, world, place, and other dossier fields; "
+            "summary is only the short overview."
+        ),
     )
     reason: str = Field(default="", max_length=500, description="Why the candidate is proposed")

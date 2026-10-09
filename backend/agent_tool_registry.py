@@ -682,10 +682,12 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="apply_story_proposals",
             description=(
-                "Apply exact pending entity, relationship, fact, or story-thread proposals created in this conversation. "
+                "Apply exact pending entity, material-profile, relationship, fact, or story-thread proposals created in this conversation. "
                 "This tool is available only when the author's current message explicitly approves/adopts the proposals; "
                 "that chat decision is the authorization, so do not ask for a second approval. It validates each proposal "
-                "and records a Story Commit. Never use it for drafts, outlines, blueprints, or directions."
+                "and records a Story Commit. For character, world, place, and other structured material profiles, "
+                "apply the pending material proposal here after explicit approval. Never use it for drafts, outlines, "
+                "blueprints, or directions."
             ),
             args_model=ApplyStoryProposalsArgs,
             category="story.materials.apply",
@@ -888,8 +890,12 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             name="stage_material_change",
             description=(
                 "Stage a bounded candidate change to one model-eligible built-in material (name, summary, "
-                "preset profile fields, or new field suggestions). This only creates a pending candidate; "
-                "the material is not modified until the author previews and adopts selected fields."
+                "preset profile fields, or new field suggestions). For character, world, place, organization, "
+                "world-rule, object, and term dossiers, read get_material_schema and get_material_detail first, "
+                "then put structured values in changes.profile using the returned builtin:<field> IDs; summary "
+                "is only the short overview. This creates a pending candidate. When the author explicitly approves "
+                "it in the conversation, apply it with apply_story_proposals so the existing profile is updated and "
+                "recorded in a Story Commit."
             ),
             args_model=StageMaterialChangeArgs,
             category="story.propose",

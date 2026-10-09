@@ -41,6 +41,7 @@ from .utils import get_note_content
 _DIRECT_STORY_PROPOSAL_KINDS = frozenset(
     {
         "entity_create", "entity_update", "entity_delete",
+        "material_update",
         "relationship_create", "relationship_update", "relationship_delete",
         "fact_create", "fact_update", "fact_delete",
         "thread_create", "thread_update", "thread_delete",

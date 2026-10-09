@@ -3710,3 +3710,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 当前会话已有的七条获作者明确采用的提案已按现有提交服务写入正典；随后只读核对显示七条均为 `committed`：更新顾宁资料，以及新建小满、张文远、器修少女、沉默刀客、旧案师父、黑暗灯塔之主。
 
 验证：`.venv/bin/python -m py_compile backend/agent_authorization.py backend/agent_harness.py backend/agent_tool_proposals.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tool_schemas.py backend/agent_tools.py` 与 `git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`；只读 API 核对七条提案均为 `committed`，七个人物资料均可从实体列表读取。未运行测试或真实 Provider 请求。
+
+## 2026-10-09：Agent 对话批准可写入结构化故事档案
+
+排查发现，Agent 已有读取预设档案字段和暂存 `material_update` 的工具，后端也有对应的档案写入与 Story Commit 路径，但“对话批准后直接采用”白名单只允许实体简介等通用提案，漏掉了结构化资料提案；路由词和工具说明也没有清楚引导人物、世界等档案更新。现将 `material_update` 纳入当前对话批准的采用流程，并明确要求先读取字段目录、再按 `builtin:<field>` 提交结构化档案值。批准后仍通过候选校验、版本 CAS 和 `ReviewService.commit_agent_proposal` 写入正典。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_proposals.py backend/agent_tool_registry.py backend/agent_tool_schemas.py backend/agent_tool_routing.py` 与 `git diff --check` 通过。未运行测试或真实 Provider 请求。
