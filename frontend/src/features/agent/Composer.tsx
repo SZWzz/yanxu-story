@@ -1952,6 +1952,7 @@ export function Composer({
           anchor={modelPickerAnchor}
           onClose={closeModelPicker}
           onApply={applyModelSelection}
+          onEditModels={onOpenSettings}
         />
       ) : null}
       {compressionDialogOpen ? (
