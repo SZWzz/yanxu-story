@@ -3684,3 +3684,9 @@ GLM Agentic 检索使用 GLM-4.7-Flash 时，在模型调用处使用进程级�
 Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次模型请求最大输入 token 数与当前模型上下文窗口计算进度，超过 60% 后变为橙色，其他已知占用为蓝色。后端新增 `max_input_tokens`，避免将 Agent 工具循环中的多次请求相加后误报成单次上下文占用；兼容旧的单请求用量记录。用量或窗口未知时显示空环，并通过悬浮提示和无障碍名称说明用量不可用。
 
 验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m py_compile backend/agent_runtime/event_projection.py`、`git diff --check` 通过；重启 8765 工作区后 `/health/live` 返回 `{"alive":true}`，浏览器首页重新加载为 StoryIDE。未运行测试或真实 Provider 请求。构建保留既有的大 JS chunk 体积提示。
+
+## 2026-10-09：将上下文用量环从模型按钮拆开
+
+上下文用量环现在是独立的无障碍进度指示，放在模型选择按钮左侧并额外留出间距；模型按钮的边框、点击区域和名称只对应模型选择，不再包含用量环，也不再复用上下文提示作为按钮标题。
+
+验证：`git diff --check`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过。测试未运行；构建保留既有的大 JS chunk 体积提示。

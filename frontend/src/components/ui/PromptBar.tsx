@@ -345,6 +345,39 @@ export function PromptBar({
         <div className="ml-auto flex items-center gap-2">
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
+        <span
+          className="mr-1 grid size-4 shrink-0 place-items-center"
+          role="progressbar"
+          aria-label="上下文使用"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={contextPercent ?? undefined}
+          aria-valuetext={contextUsageLabel}
+          title={contextUsageLabel}
+        >
+          <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle
+              cx="10"
+              cy="10"
+              r="8"
+              strokeWidth="2"
+              className="stroke-current text-ink-3"
+            />
+            <circle
+              cx="10"
+              cy="10"
+              r="8"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+              strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
+              className={cn(
+                'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
+                contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
+              )}
+            />
+          </svg>
+        </span>
         <Button
           variant="quiet"
           size="xs"
@@ -354,35 +387,8 @@ export function PromptBar({
           }}
           aria-haspopup={onOpenModelPicker ? 'dialog' : undefined}
           aria-expanded={onOpenModelPicker ? modelPickerOpen : undefined}
-          aria-label={onOpenModelPicker
-            ? `选择模型，当前模型 ${modelSummary.label}；${contextUsageLabel}`
-            : '打开模型设置'}
-          title={contextUsageLabel}
+          aria-label={onOpenModelPicker ? `选择模型，当前模型 ${modelSummary.label}` : '打开模型设置'}
         >
-          <span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
-            <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none">
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                strokeWidth="2"
-                className="stroke-current text-ink-3"
-              />
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-                strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
-                className={cn(
-                  'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
-                  contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
-                )}
-              />
-            </svg>
-          </span>
           <span
             data-testid="model-summary"
             role="status"
