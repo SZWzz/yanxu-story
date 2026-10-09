@@ -202,6 +202,10 @@ _MATERIALS_APPLY_CUES = (
     "直接进库", "直接入库", "提交到正典", "写入正典", "批准并入库", "按批准结果进库",
 )
 _MATERIALS_APPLY_QUESTION_CUES = ("是不是", "是否", "会不会", "能不能", "可不可以", "要不要", "该不该")
+_EXPLICIT_MATERIALS_APPLY_COUNT = re.compile(
+    r"(?:采用|采纳|批准|通过)\s*(?:(?:这|那|上面|上述|刚才|其中|全部)\s*)?"
+    r"(?:[0-9]{1,3}|[一二三四五六七八九十百]+)\s*(?:条|项)"
+)
 _EXPLICIT_STORY_APPLY_TARGET = re.compile(
     r"(?:写入|写进|更新(?:到)?|应用(?:到)?|保存(?:到)?)\s*"
     r"(?:第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章|正文|章节|本章|这一章|这章|这一段|当前章节)"
@@ -787,7 +791,7 @@ def _contains_explicit_materials_apply(text: str) -> bool:
             continue
         if current.endswith(("吗", "么", "呢")):
             continue
-        if _contains_any(current, _MATERIALS_APPLY_CUES):
+        if _contains_any(current, _MATERIALS_APPLY_CUES) or _EXPLICIT_MATERIALS_APPLY_COUNT.search(current):
             return True
     return False
 
@@ -823,6 +827,16 @@ def route_agent_tools(
         "preview" if _contains_any(text, _PREVIEW_CONTEXT_CUES) else "current"
     )
     matched_rules = tuple(rule for rule in _ROUTING_RULES if _contains_any(text, rule.phrases))
+    if _contains_explicit_materials_apply(text) and not any(
+        rule.profile_id == "materials_apply" for rule in matched_rules
+    ):
+        # Numbered author selections such as “采用这 7 条” are explicit
+        # adoption requests even though they cannot be represented by a
+        # fixed phrase in the routing catalog.
+        matched_rules = (
+            *matched_rules,
+            next(rule for rule in _ROUTING_RULES if rule.profile_id == "materials_apply"),
+        )
     profile_ids = tuple(
         profile.id
         for profile in sorted(ROUTING_PROFILES, key=lambda row: (row.context_priority, row.id))

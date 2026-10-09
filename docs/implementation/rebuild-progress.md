@@ -3732,3 +3732,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 通用档案字段之外，Agent 可按目标资料类型提出自定义字段和初始值，例如人物的“修为：筑基期”。字段定义和值都留在资料候选中；作者在候选预览勾选并采用，或在对话中明确批准后，才会建字段、绑定值并记录 Story Commit。字段目录使用当前资料的作者类型；扩展属性 Markdown 会与数据库同步，提交失败时纳入文档快照恢复。字段名不能重复通用设定字段或当前资料类型已有字段；带值的自动创建支持文本、长文本和数字。旧版只有字段名的候选仍可兼容为仅建字段。
 
 验证：`.venv/bin/python -m py_compile backend/*.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。测试未运行；构建提示主 JS chunk 超过 500 kB。
+
+## 2026-10-09：识别带数量的资料采纳指令
+
+修复 Agent 工具路由漏识别“采用这 7 条”一类明确指令的问题。现在路由把“采用/采纳/批准/通过 + 指示词或数量 + 条/项”识别为资料采纳阶段，并将 `materials.apply.v1` 写入当前回合的授权清单；疑问句和单纯讨论仍不会开启采纳权限。之前失败的采纳调用因此不会再因缺少回合授权清单而返回 `author_approval_required`，原待处理提案仍可重新发起采纳。
+
+验证：Python 路由矩阵手动检查确认“采用这 7 条”“采纳这7条”“采用这七项提案”会进入 `materials_apply/apply`，而“要不要采用这 7 条”“这 7 条采用不采用？”和“请解释这 7 条”不会；`.venv/bin/python -m py_compile backend/agent_tool_routing.py` 与 `git diff --check` 通过。测试未运行。
