@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { Button } from '../../components/ui/Button';
+import { ModelPickerDialog } from './ModelPickerDialog';
 import { AUTHORIZATION_MODE_OPTIONS, AuthorizationModeControl } from './AuthorizationModeControl';
 import { ChapterTaskPanel } from './ChapterTaskPanel';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
@@ -60,7 +61,7 @@ export function modelSummaryOf(status: SettingsStatus, settings: ModelSettings |
   if (status === 'failed') return { label: '读取模型配置失败，可在设置里重试', tone: 'error' };
   if (status !== 'ready' || settings === null) return { label: '模型配置读取中…', tone: 'neutral' };
   if (settings.status === 'offline' || settings.model.trim() === '') return { label: '未配置模型', tone: 'warn' };
-  return { label: `${settings.provider} · ${settings.model}`, tone: 'ok' };
+  return { label: settings.model, tone: 'ok' };
 }
 
 const NOOP_OPEN_DOCUMENT = (_path: string) => {};
@@ -151,7 +152,7 @@ export function Composer({
 }: {
   projectId: string;
   sessionId: string | null;
-  /** 摘要只读；要改模型就得去设置那一格（那里改的是安装级全局，见 G2）。 */
+  /** 未配置模型时打开连接设置；已配置时可从当前服务商清单中选择模型。 */
   onOpenSettings: () => void;
   onOpenDocument?: (path: string) => void;
   /** 打开本章蓝图（B13）：由 shell 切到蓝图面并带上这一章的作用域。 */
@@ -168,7 +169,33 @@ export function Composer({
   const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
   const settingsStatus = useSettingsStore((state) => state.status);
   const settings = useSettingsStore((state) => state.settings);
+  const saveModelSettingsPatch = useSettingsStore((state) => state.save);
+  const modelSettingsSaving = useSettingsStore((state) => state.saving);
   const chapterModelSummary = useMemo(() => modelSummaryOf(settingsStatus, settings), [settingsStatus, settings]);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelPickerAvailable = settingsStatus === 'ready'
+    && settings !== null
+    && settings.status !== 'offline'
+    && settings.model.trim() !== '';
+  const openModelPicker = useCallback(() => {
+    if (!modelPickerAvailable) {
+      onOpenSettings();
+      return;
+    }
+    setModelPickerOpen(true);
+  }, [modelPickerAvailable, onOpenSettings]);
+  const closeModelPicker = useCallback(() => setModelPickerOpen(false), []);
+  const applyModelSelection = useCallback(async (model: string, reasoningEffort?: string) => {
+    const outcome = await saveModelSettingsPatch({
+      model,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    });
+    if (outcome === 'ok') return { ok: true as const };
+    return {
+      ok: false as const,
+      message: useSettingsStore.getState().notice || '模型设置没有保存，当前配置仍然有效。',
+    };
+  }, [saveModelSettingsPatch]);
   const setDraft = useAgentStore((state) => state.setDraft);
   const taskBinding = useAgentStore((state) => state.taskBinding);
   const setTaskBinding = useAgentStore((state) => state.setTaskBinding);
@@ -1905,6 +1932,7 @@ export function Composer({
         }}
         modelSummary={modelSummaryOf(settingsStatus, settings)}
         onOpenSettings={onOpenSettings}
+        onOpenModelPicker={modelPickerAvailable ? openModelPicker : undefined}
         disabled={blocked !== null}
         disabledReason={blocked}
         submitting={submitting}
@@ -1914,6 +1942,15 @@ export function Composer({
         autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
         autocompleteError={paletteTrigger === '@' ? contextSuggestionsError : undefined}
       />
+      {modelPickerOpen && settings ? (
+        <ModelPickerDialog
+          projectId={projectId}
+          settings={settings}
+          saving={modelSettingsSaving}
+          onClose={closeModelPicker}
+          onApply={applyModelSelection}
+        />
+      ) : null}
       {compressionDialogOpen ? (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-canvas/80 p-4">
           <div

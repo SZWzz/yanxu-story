@@ -951,13 +951,13 @@ describe('composer 模型摘要（F03 / U03）', () => {
 
   const summary = () => screen.getByTestId('model-summary');
 
-  it('服务端配好模型时说出真名，而不是「未配置模型」', () => {
+  it('服务端配好模型时只显示当前模型名', () => {
     // F01 实测到的那格假话：桩 provider 已经写进服务端配置且写入成功，
     // 界面仍然显示「未配置模型」—— 因为 Composer 硬传 models={[]}。
     useSettingsStore.setState({ status: 'ready', settings: settings({ provider: 'openai', model: 'glm-5.3-flash', status: 'configured', hasApiKey: true }) });
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    expect(summary().textContent).toContain('openai');
-    expect(summary().textContent).toContain('glm-5.3-flash');
+    expect(summary().textContent).toBe('glm-5.3-flash');
+    expect(summary().textContent).not.toContain('openai');
     expect(summary().textContent).not.toContain('未配置模型');
   });
 

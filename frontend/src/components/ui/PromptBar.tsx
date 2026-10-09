@@ -61,14 +61,11 @@ export interface PromptBarProps {
   leading?: ReactNode;
   /** 显示在上传文档动作旁的常驻控制项（例如授权模式）。 */
   controls?: ReactNode;
-  /**
-   * 服务端配置的只读摘要（F03 / G2）。这里**没有**模型选择器：provider、base_url、model
-   * 与密钥都必须来自服务端那一份配置快照，而写它的那一格是安装级全局、不分项目
-   * （`backend/main.py` 的 `get_global_story_store()`，`project_id` 收下不用）——
-   * 所以在输入区放一个能改模型的控件，等于让一次点击跨项目改配置。
-   */
+  /** 服务端配置中的当前模型名；模型目录通过服务端已保存的连接配置读取。 */
   modelSummary: ModelSummary;
   onOpenSettings: () => void;
+  /** 打开模型目录；只有 Composer 已读取到当前模型时才启用。 */
+  onOpenModelPicker?: () => void;
   /** 文稿侧预填（B13）：>0 时把光标移进输入框；递增的 token，所以可重复聚焦。 */
   focusToken?: number;
   /** `null` with `disabledReason` renders the "模型未配置" guidance, not a fake send. */
@@ -101,6 +98,7 @@ export function PromptBar({
   controls,
   modelSummary,
   onOpenSettings,
+  onOpenModelPicker,
   disabled = false,
   disabledReason = null,
   submitting = false,
@@ -329,14 +327,15 @@ export function PromptBar({
         <Button
           variant="quiet"
           size="xs"
-          onClick={onOpenSettings}
-          aria-label="打开模型设置"
+          onClick={onOpenModelPicker ?? onOpenSettings}
+          aria-haspopup={onOpenModelPicker ? 'dialog' : undefined}
+          aria-label={onOpenModelPicker ? `选择模型，当前模型 ${modelSummary.label}` : '打开模型设置'}
         >
           <span
             data-testid="model-summary"
             role="status"
             aria-labelledby="composer-model-label"
-            className={cn('max-w-[10ch] truncate', SUMMARY_TONE[modelSummary.tone])}
+            className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
           >
             {modelSummary.label}
           </span>
