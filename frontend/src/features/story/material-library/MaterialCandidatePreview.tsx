@@ -150,6 +150,9 @@ export function MaterialCandidatePreview({
           : '已采用所选字段，并记录了一条 Story Commit。',
       );
       onEntityReloaded(result.value.entity);
+      if (result.value.applied_paths.some((path) => path.startsWith('new_attribute:'))) {
+        await onFieldsChanged?.();
+      }
       await load();
       return;
     }
@@ -278,7 +281,7 @@ export function MaterialCandidatePreview({
       {preview.new_attribute_suggestions.length ? (
         <div className="mt-2 space-y-1" data-testid="material-candidate-suggestions">
           <p className="text-meta text-ink-2">
-            建议的新属性（不会被自动采用，要作者逐条决定）：
+            新属性不会被自动采用；勾选上方对应条目并采用后，会一起创建字段并保存字段值：
           </p>
           <ul className="space-y-1">
             {preview.new_attribute_suggestions.map((item) => (
@@ -287,15 +290,19 @@ export function MaterialCandidatePreview({
                   {item.name}
                   {item.note ? `：${item.note}` : ''}
                 </span>
-                <Button
-                  size="xs"
-                  variant="quiet"
-                  aria-label={`把建议${item.name}建成字段`}
-                  disabled={busy}
-                  onClick={() => void adoptSuggestion(item)}
-                >
-                  建为字段
-                </Button>
+                {item.value === undefined ? (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    aria-label={`把建议${item.name}建成字段`}
+                    disabled={busy}
+                    onClick={() => void adoptSuggestion(item)}
+                  >
+                    仅建字段
+                  </Button>
+                ) : (
+                  <span>字段和值已在上方列出</span>
+                )}
               </li>
             ))}
           </ul>

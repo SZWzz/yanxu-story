@@ -833,6 +833,8 @@ export interface MaterialCandidateSuggestion {
   name: string;
   kind: string;
   note: string;
+  /** New candidates carry the initial value; absent only on older name-only suggestions. */
+  value?: unknown;
 }
 
 export interface MaterialCandidatePreview {

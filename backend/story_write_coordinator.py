@@ -272,6 +272,7 @@ def commit_material_candidate_change(
     expected_revision_id: str,
     changes: Mapping[str, Any],
     profile_changes: Mapping[str, Any],
+    extension_suggestions: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Adopt selected material owners in one preflighted record operation.
 
@@ -288,6 +289,7 @@ def commit_material_candidate_change(
         profile_reader,
         profile_writer,
     )
+    from .story_material_field_service import MaterialFieldService
 
     with store.transaction(immediate=True):
         validated = validate_candidate(store, proposal)
@@ -332,6 +334,33 @@ def commit_material_candidate_change(
             if profile_record is not None
             else None
         )
+        custom_fields = list(extension_suggestions or [])
+        field_service = MaterialFieldService(store) if custom_fields else None
+        extension_type_key = ""
+        if field_service is not None:
+            extension_type_key = str(field_service.read_values(entity_id)["type_key"])
+            existing_names = {
+                str(field["label"]).casefold()
+                for field in field_service.list_fields(extension_type_key, include_inactive=True)
+                if field.get("owner_entity_id") is None
+                or str(field.get("owner_entity_id") or "") == entity_id
+            }
+            requested_names: set[str] = set()
+            for suggestion in custom_fields:
+                if not isinstance(suggestion, Mapping):
+                    raise StoryStateError("new attribute suggestion must be an object")
+                label = str(suggestion.get("name") or "").strip()
+                value_type = str(suggestion.get("kind") or "text").strip().lower()
+                if not label or "value" not in suggestion:
+                    raise StoryStateError("new attribute suggestion requires a name and value")
+                if value_type not in {"text", "long_text", "number"}:
+                    raise StoryStateError("new attribute suggestion has an unsupported value type")
+                folded = label.casefold()
+                if folded in existing_names or folded in requested_names:
+                    raise StoryStateError(f"material_attribute_already_exists: {label}")
+                requested_names.add(folded)
+
+        applied_extension_fields: list[dict[str, str]] = []
 
         def persist_owners() -> dict[str, Any]:
             current = store.get_entity(entity_id)
@@ -353,6 +382,29 @@ def commit_material_candidate_change(
                     expected_updated_at=str(current.get("updated_at") or ""),
                     **dict(changes),
                 )
+            if field_service is not None:
+                extension_values: dict[str, Any] = {}
+                for suggestion in custom_fields:
+                    field = field_service.create_field(
+                        extension_type_key,
+                        str(suggestion["name"]),
+                        str(suggestion.get("kind") or "text"),
+                    )
+                    extension_values[str(field["id"])] = suggestion["value"]
+                    applied_extension_fields.append(
+                        {"field_id": str(field["id"]), "label": str(field["label"])}
+                    )
+                current = store.get_entity(entity_id)
+                if current is None:
+                    raise StoryStateError("entity not found before writing extension values")
+                field_service.write_values(
+                    entity_id,
+                    extension_values,
+                    expected_revision_id=str(current.get("revision_id") or ""),
+                )
+                current = store.get_entity(entity_id)
+                if current is None:
+                    raise StoryStateError("entity not found after writing extension values")
             return current
 
         source = (entity.get("metadata") or {}).get("story_rule_source")
@@ -455,10 +507,42 @@ def commit_material_candidate_change(
             current_entity = persist_owners()
         if current_entity is None:
             raise StoryStateError("entity not found after material adoption")
+
+        extension_document_sync: dict[str, Any] = {
+            "path": None,
+            "changed": False,
+            "operation_id": None,
+            "content_fingerprint": None,
+        }
+        if field_service is not None and notes_root is not None:
+            from .story_material_sync import sync_material_extension
+
+            field_snapshot = field_service.read_values(entity_id)
+            type_row = field_service._type_row_for(current_entity)
+            field_values = field_service._extension_field_values(
+                current_entity, field_snapshot.get("values") or {}
+            )
+            receipt = sync_material_extension(
+                store,
+                notes_root,
+                entity_id,
+                type_id=str(type_row["id"]),
+                type_label=str(type_row["label"]),
+                field_values=field_values,
+                create_if_missing=True,
+            )
+            extension_document_sync = {
+                "path": receipt["path"],
+                "changed": bool(receipt.get("changed")),
+                "operation_id": receipt.get("operation_id"),
+                "content_fingerprint": receipt.get("fingerprint"),
+            }
         return {
             "entity": current_entity,
             "profile": reader(entity_id).get("profile", {}) if profile_changes else None,
             "document_sync": document_sync,
+            "extension_document_sync": extension_document_sync,
+            "applied_suggestions": applied_extension_fields,
         }
 
 

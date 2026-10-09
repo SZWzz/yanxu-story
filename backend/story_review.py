@@ -1120,7 +1120,7 @@ class ReviewService:
             raise ReviewError("proposal validation failed: semantic refactor has no changes")
 
     def _chapter_note_snapshots(self, proposals: Sequence[Mapping[str, Any]]) -> dict[Path, str | None]:
-        """Capture note files that a proposal may change for rollback."""
+        """Capture author documents that a proposal may change for rollback."""
 
         if self.notes_root is None:
             return {}
@@ -1150,6 +1150,25 @@ class ReviewService:
                             snapshots[full_path] = full_path.read_text(encoding="utf-8") if full_path.is_file() else None
                         except OSError as error:
                             raise ReviewError("failed to snapshot linked Story document") from error
+                changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
+                suggestions = changes.get("new_attribute_suggestions")
+                if isinstance(suggestions, (list, tuple)) and any(
+                    isinstance(item, Mapping) and "value" in item for item in suggestions
+                ):
+                    from .story_material_sync import material_document_path
+
+                    root = Path(self.notes_root).expanduser().resolve()
+                    extension_path = (root / material_document_path("material_extension")).resolve()
+                    try:
+                        extension_path.relative_to(root)
+                    except ValueError as error:
+                        raise ReviewError("invalid material extension document path") from error
+                    try:
+                        snapshots[extension_path] = (
+                            extension_path.read_text(encoding="utf-8") if extension_path.is_file() else None
+                        )
+                    except OSError as error:
+                        raise ReviewError("failed to snapshot material extension document") from error
                 continue
             if kind not in {"chapter_create", "chapter_update", "semantic_refactor"}:
                 continue
@@ -1176,11 +1195,12 @@ class ReviewService:
         applied_rows = list(applied) if isinstance(applied, (list, tuple)) else ([applied] if isinstance(applied, Mapping) else [])
         material_writes: dict[Path, str] = {}
         for row in applied_rows:
-            sync = row.get("document_sync") if isinstance(row.get("document_sync"), Mapping) else {}
-            if not sync.get("changed") or not sync.get("path") or not sync.get("content_fingerprint"):
-                continue
-            target = (self.notes_root / str(sync["path"])).resolve()
-            material_writes[target] = str(sync["content_fingerprint"])
+            for sync_key in ("document_sync", "extension_document_sync"):
+                sync = row.get(sync_key) if isinstance(row.get(sync_key), Mapping) else {}
+                if not sync.get("changed") or not sync.get("path") or not sync.get("content_fingerprint"):
+                    continue
+                target = (self.notes_root / str(sync["path"])).resolve()
+                material_writes[target] = str(sync["content_fingerprint"])
         for full_path, content in snapshots.items():
             current: str | None
             try:
@@ -1306,7 +1326,7 @@ class ReviewService:
                 )
                 return {"fact": updated}
         elif kind == "material_update":
-            # 作者采用：所选实体字段与档案 owner 由同一协调入口写入；建议仍留在候选里。
+            # 作者采用时，自定义属性的字段定义和值也由同一协调入口写入。
             return apply_candidate(self.store, proposal, notes_root=self.notes_root)
         elif kind in {"thread_create", "thread_update", "thread_delete"}:
             if not isinstance(payload, Mapping):

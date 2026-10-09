@@ -3726,3 +3726,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 人物设定等专用档案旁新增作者自定义扩展属性区：扩展属性紧跟内置档案，便于作为补充设定一起编辑；没有专用档案的资料仍在通用明细区显示。继续保留扩展属性默认折叠、展开后才读取的行为，也不改变作者可见范围。
 
 验证：`npm --prefix frontend run build`（含 TypeScript 类型检查）与 `git diff --check` 通过。测试未运行；构建提示现有主 JS chunk 超过 500 kB。
+
+## 2026-10-09：Agent 可提案创建资料扩展属性
+
+通用档案字段之外，Agent 可按目标资料类型提出自定义字段和初始值，例如人物的“修为：筑基期”。字段定义和值都留在资料候选中；作者在候选预览勾选并采用，或在对话中明确批准后，才会建字段、绑定值并记录 Story Commit。字段目录使用当前资料的作者类型；扩展属性 Markdown 会与数据库同步，提交失败时纳入文档快照恢复。字段名不能重复通用设定字段或当前资料类型已有字段；带值的自动创建支持文本、长文本和数字。旧版只有字段名的候选仍可兼容为仅建字段。
+
+验证：`.venv/bin/python -m py_compile backend/*.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。测试未运行；构建提示主 JS chunk 超过 500 kB。

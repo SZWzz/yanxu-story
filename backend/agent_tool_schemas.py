@@ -738,8 +738,8 @@ class StageBlueprintProposalArgs(StrictToolArgs):
 class StageMaterialChangeArgs(StrictToolArgs):
     """资料候选的模型侧输入：只有目标、来源版本、候选内容与理由。
 
-    项目、Provider、模型由服务端决定；档案用稳定 builtin:<field> 身份，扩展值不在这里。
-    候选只暂存，名称/简介/预设档案和新属性建议最终都由作者选择是否采用。
+    项目、Provider、模型由服务端决定；通用档案字段用稳定 builtin:<field> 身份，新增扩展属性必须走候选。
+    候选只暂存，名称/简介/预设档案和新属性（字段定义及初始值）最终都由作者选择是否采用。
     """
 
     entity_id: str = Field(max_length=200, description="Target material entity id")
@@ -753,7 +753,10 @@ class StageMaterialChangeArgs(StrictToolArgs):
         description=(
             "Bounded change: name, summary, profile keyed by builtin:<field> IDs returned by get_material_schema, "
             "or new_attribute_suggestions. Use profile for structured character, world, place, and other dossier fields; "
-            "summary is only the short overview."
+            "summary is only the short overview. If a needed fact is not one of those built-in profile fields, "
+            "propose a custom field as {name, kind, value, note}; kind is text, long_text, or number, and value is "
+            "the proposed initial value (for example, {name: '修为', kind: 'text', value: '筑基期'}). The field "
+            "definition and value remain staged until the author adopts them."
         ),
     )
     reason: str = Field(default="", max_length=500, description="Why the candidate is proposed")

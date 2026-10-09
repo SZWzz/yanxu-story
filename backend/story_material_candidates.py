@@ -17,6 +17,7 @@ from .story_material_profile_schema import (
     normalize_profile_patch,
     schema_revision,
 )
+from .story_material_field_rules import MATERIAL_FIELD_LABEL_MAX_CHARS, normalize_value
 from .story_material_scope import material_model_decision
 from .story_state_base import StoryStateError
 
@@ -26,11 +27,12 @@ MAX_SUGGESTIONS = 10
 MAX_SUGGESTION_TEXT = 200
 MAX_ALLOWED_SUGGESTION_KIND = 40
 MAX_PAYLOAD = 100_000
+NEW_ATTRIBUTE_PATH_PREFIX = "new_attribute:"
 
 ALLOWED_CHANGE_KEYS: tuple[str, ...] = ("name", "summary", "profile", "new_attribute_suggestions")
 # 还能被作者采用的候选状态：`accepted` 只是“点过接受”，通用审批面板只改状态、不写资料。
 ADOPTABLE_STATUSES: frozenset[str] = frozenset({"pending", "accepted"})
-ALLOWED_SUGGESTION_KEYS: tuple[str, ...] = ("name", "kind", "note")
+ALLOWED_SUGGESTION_KEYS: tuple[str, ...] = ("name", "kind", "note", "value")
 
 AUTHOR_ONLY_REFUSAL = (
     "material_not_model_visible: author-only material is not available to the model"
@@ -78,7 +80,7 @@ def load_apply_target(store: Any, entity_id: Any) -> dict[str, Any]:
 
 
 def bounded_changes(changes: Any, *, entity_kind: str | None = None) -> dict[str, Any]:
-    """Validate scalar and preset-profile candidate changes; unknown fields are refused."""
+    """Validate scalar, preset-profile, and staged custom-field changes."""
 
     if changes is None:
         return {}
@@ -103,13 +105,13 @@ def bounded_changes(changes: Any, *, entity_kind: str | None = None) -> dict[str
         bounded["profile"] = normalize_profile_patch(entity_kind, changes["profile"])
     if "new_attribute_suggestions" in changes:
         bounded["new_attribute_suggestions"] = bounded_suggestions(
-            changes["new_attribute_suggestions"]
+            changes["new_attribute_suggestions"], entity_kind=entity_kind
         )
     return bounded
 
 
-def bounded_suggestions(raw: Any) -> list[dict[str, str]]:
-    """新属性建议只是**候选定义**：有界、只含名字/类型/说明，不写字段表。"""
+def bounded_suggestions(raw: Any, *, entity_kind: str | None = None) -> list[dict[str, Any]]:
+    """Bound custom field definitions and values without writing either one."""
 
     if raw is None:
         return []
@@ -117,7 +119,14 @@ def bounded_suggestions(raw: Any) -> list[dict[str, str]]:
         raise StoryStateError("new_attribute_suggestions must be a list")
     if len(raw) > MAX_SUGGESTIONS:
         raise StoryStateError("too_many_new_attribute_suggestions")
-    suggestions: list[dict[str, str]] = []
+    suggestions: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    builtin_labels = {
+        name.casefold()
+        for field, label, _value_type in PROFILE_FIELDS.get(str(entity_kind or ""), ())
+        for name in (field, label)
+    }
+    builtin_labels.update({"name", "summary", "名称", "简介"})
     for item in raw:
         if not isinstance(item, Mapping):
             raise StoryStateError("new attribute suggestion must be an object")
@@ -127,15 +136,35 @@ def bounded_suggestions(raw: Any) -> list[dict[str, str]]:
         name = _text(item.get("name"))
         if not name:
             raise StoryStateError("new_attribute_suggestion_requires_name")
-        kind = _text(item.get("kind")) or "text"
+        normalized_name = name.casefold()
+        if normalized_name in builtin_labels:
+            raise StoryStateError("new_attribute_duplicates_builtin_profile_field")
+        if normalized_name in seen_names:
+            raise StoryStateError("duplicate_new_attribute_suggestion_name")
+        seen_names.add(normalized_name)
+        kind = _text(item.get("kind")).lower() or "text"
         note = _text(item.get("note"))
         if (
-            len(name) > MAX_SUGGESTION_TEXT
+            len(name) > MATERIAL_FIELD_LABEL_MAX_CHARS
             or len(note) > MAX_SUGGESTION_TEXT
             or len(kind) > MAX_ALLOWED_SUGGESTION_KIND
         ):
             raise StoryStateError("new_attribute_suggestion_too_long")
-        suggestions.append({"name": name, "kind": kind, "note": note})
+        suggestion: dict[str, Any] = {"name": name, "kind": kind, "note": note}
+        if "value" in item:
+            if kind not in {"text", "long_text", "number"}:
+                raise StoryStateError("new_attribute_suggestion_unsupported_value_type")
+            raw_value = item.get("value")
+            if raw_value is None or isinstance(raw_value, bool) or not isinstance(raw_value, (str, int, float)):
+                raise StoryStateError("new_attribute_suggestion_value_must_be_scalar")
+            try:
+                normalized_value = normalize_value(kind, str(raw_value))
+            except StoryStateError as exc:
+                raise StoryStateError("new_attribute_suggestion_value_invalid") from exc
+            if normalized_value is None or normalized_value == "":
+                raise StoryStateError("new_attribute_suggestion_value_required")
+            suggestion["value"] = normalized_value
+        suggestions.append(suggestion)
     return suggestions
 
 
@@ -224,7 +253,7 @@ def apply_candidate(
     operation_id: str | None = None,
     notes_root: Any = None,
 ) -> dict[str, Any]:
-    """作者采用：把候选的 `name`/`summary` 写进正典（带 revision CAS）。
+    """作者采用候选字段与扩展属性（带 revision CAS）。
 
     带**持久回执**：同一张候选重放（同一 `operation_id` + 同一指纹）直接回原结果，
     不会写第二遍；回执与正典写入同处一个连接，失败一起回滚。
@@ -236,6 +265,9 @@ def apply_candidate(
     expected = str(validated["expected_revision_id"])
     write = {key: changes[key] for key in ("name", "summary") if key in changes}
     profile_changes = dict(changes.get("profile") or {})
+    suggestions = list(changes.get("new_attribute_suggestions") or [])
+    extension_suggestions = [item for item in suggestions if "value" in item]
+    pending_suggestions = [item for item in suggestions if "value" not in item]
 
     def action() -> dict[str, Any]:
         from .story_write_coordinator import commit_material_candidate_change
@@ -247,13 +279,14 @@ def apply_candidate(
             expected_revision_id=expected,
             changes=write,
             profile_changes=profile_changes,
+            extension_suggestions=extension_suggestions,
         )
         return {
             "entity": coordinated["entity"],
             "document_sync": coordinated.get("document_sync"),
-            "applied_suggestions": [],
-            # 建议仍是建议：采用候选不会顺手建字段，作者在字段界面里逐项决定。
-            "pending_suggestions": list(changes.get("new_attribute_suggestions") or []),
+            "extension_document_sync": coordinated.get("extension_document_sync"),
+            "applied_suggestions": list(coordinated.get("applied_suggestions") or []),
+            "pending_suggestions": pending_suggestions,
         }
 
     receipt = run_with_receipt(
@@ -283,15 +316,34 @@ def _candidate_paths(changes: Mapping[str, Any], entity_kind: str) -> list[str]:
     profile = changes.get("profile") if isinstance(changes.get("profile"), Mapping) else {}
     profile_order = [f"builtin:{field}" for field, _label, _value_type in PROFILE_FIELDS.get(entity_kind, ())]
     paths.extend(path for path in profile_order if path in profile)
+    suggestions = changes.get("new_attribute_suggestions")
+    if isinstance(suggestions, (list, tuple)):
+        paths.extend(
+            f"{NEW_ATTRIBUTE_PATH_PREFIX}{index}"
+            for index, item in enumerate(suggestions)
+            if isinstance(item, Mapping) and "value" in item
+        )
     return paths
 
 
-def _field_label(path: str, entity_kind: str) -> str:
+def _field_label(
+    path: str, entity_kind: str, changes: Mapping[str, Any] | None = None
+) -> str:
     if path in FIELD_LABELS:
         return FIELD_LABELS[path]
     for field, label, _value_type in PROFILE_FIELDS.get(entity_kind, ()):
         if path == f"builtin:{field}":
             return label
+    if path.startswith(NEW_ATTRIBUTE_PATH_PREFIX):
+        try:
+            index = int(path[len(NEW_ATTRIBUTE_PATH_PREFIX):])
+        except ValueError:
+            return path
+        suggestions = (changes or {}).get("new_attribute_suggestions")
+        if isinstance(suggestions, (list, tuple)) and 0 <= index < len(suggestions):
+            item = suggestions[index]
+            if isinstance(item, Mapping):
+                return f"新增属性：{_text(item.get('name'))}"
     return path
 
 
@@ -393,10 +445,16 @@ def preview_candidate(
     available = _candidate_paths(changes, kind)
     selected = clean_selection(selected_paths, available)
     profile_changes = dict(changes.get("profile") or {})
-    resolved = {
-        path: profile_changes[path] if path.startswith("builtin:") else changes[path]
-        for path in available
-    }
+    suggestions = list(changes.get("new_attribute_suggestions") or [])
+    resolved: dict[str, Any] = {}
+    for path in available:
+        if path.startswith("builtin:"):
+            resolved[path] = profile_changes[path]
+        elif path.startswith(NEW_ATTRIBUTE_PATH_PREFIX):
+            index = int(path[len(NEW_ATTRIBUTE_PATH_PREFIX):])
+            resolved[path] = suggestions[index]["value"]
+        else:
+            resolved[path] = changes[path]
     profile_before = material_profile_values(store, entity_id, kind)
     entity_revision = _text(current.get("revision_id"))
     updated_at = _text(current.get("updated_at"))
@@ -413,7 +471,9 @@ def preview_candidate(
     approval_baseline = dict(source_preview.get("approval_baseline") or {})
     source_fingerprint = str(approval_baseline.get("source_fingerprint") or "")
     field_definition_revisions = {
-        path: _field_definition_revision(path, kind) for path in available
+        path: _field_definition_revision(path, kind)
+        for path in available
+        if not path.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
     }
     approval_baseline["field_definition_revisions"] = field_definition_revisions
     preview_hash = operation_hash(
@@ -446,16 +506,19 @@ def preview_candidate(
         "fields": [
             {
                 "path": key,
-                "label": _field_label(key, kind),
-                "before": profile_before.get(key) if key.startswith("builtin:") else current.get(key),
+                "label": _field_label(key, kind, changes),
+                "before": (
+                    "（尚未创建）"
+                    if key.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
+                    else profile_before.get(key) if key.startswith("builtin:") else current.get(key)
+                ),
                 "after": resolved[key],
             }
             for key in available
         ],
         "requested": resolved,
         "new_attribute_suggestions": list(changes.get("new_attribute_suggestions") or []),
-        # 建议永远只能是建议：采用候选不会顺手建字段。
-        "suggestions_state": "author_only",
+        "suggestions_state": "author_selectable",
         "applyable": status in ADOPTABLE_STATUSES,
         "blocked_reason": None if status in ADOPTABLE_STATUSES else f"proposal_{status}",
     }
@@ -505,7 +568,30 @@ def apply_selection(
             )
         selected = list(preview["selected_paths"])
         selected_values = {key: preview["requested"][key] for key in selected}
-        changes = {key: value for key, value in selected_values.items() if not key.startswith("builtin:")}
+        suggestion_changes = dict((proposal.get("payload") or {}).get("changes") or {})
+        all_suggestions = list(suggestion_changes.get("new_attribute_suggestions") or [])
+        selected_attribute_indexes = {
+            int(path[len(NEW_ATTRIBUTE_PATH_PREFIX):])
+            for path in selected
+            if path.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
+        }
+        changes = {
+            key: value
+            for key, value in selected_values.items()
+            if not key.startswith("builtin:")
+            and not key.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
+        }
+        selected_suggestions = [
+            item for index, item in enumerate(all_suggestions)
+            if index in selected_attribute_indexes and isinstance(item, Mapping) and "value" in item
+        ]
+        pending_suggestions = [
+            item for index, item in enumerate(all_suggestions)
+            if isinstance(item, Mapping)
+            and ("value" not in item or index not in selected_attribute_indexes)
+        ]
+        if selected_suggestions:
+            changes["new_attribute_suggestions"] = selected_suggestions
         profile = {key: value for key, value in selected_values.items() if key.startswith("builtin:")}
         if profile:
             changes["profile"] = profile
@@ -548,7 +634,7 @@ def apply_selection(
             "story_commit_id": str((committed.get("commit") or {}).get("id") or ""),
             "entity": store.get_entity(preview["entity_id"]),
             "applied_paths": selected,
-            "pending_suggestions": list(preview["new_attribute_suggestions"]),
+            "pending_suggestions": pending_suggestions,
             "preview_hash": preview["preview_hash"],
         }
 
