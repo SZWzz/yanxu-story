@@ -23,6 +23,16 @@ from .provider_contracts import (
     _validate_output,
 )
 from .provider_credentials import normalize_provider_name
+from .provider_protocols import (
+    ANTHROPIC_MESSAGES,
+    OPENAI_CHAT_COMPLETIONS,
+    OPENAI_RESPONSES,
+    api_base_url,
+    default_endpoint_kind,
+    endpoint_kind_for_model,
+    endpoint_path_for_kind,
+    normalize_endpoint_kind,
+)
 
 
 _REASONING_EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -305,7 +315,7 @@ def _provider_http_error_message(
 
 
 class OpenAICompatibleProvider:
-    """Minimal standard-library OpenAI Chat Completions adapter."""
+    """Standard-library adapter for the supported OpenAI/Anthropic request shapes."""
 
     name = "openai-compatible"
 
@@ -317,7 +327,8 @@ class OpenAICompatibleProvider:
         api_key: str = "",
         timeout_seconds: float = 30.0,
         provider_name: str | None = None,
-        endpoint_path: str = "/chat/completions",
+        endpoint_path: str | None = None,
+        endpoint_kind: str | None = None,
         header_builder: Callable[[ModelRequest], Mapping[str, str]] | None = None,
         context_window: int | None = None,
         max_output_tokens: int | None = None,
@@ -329,7 +340,17 @@ class OpenAICompatibleProvider:
         self.api_key = str(api_key or "")
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.name = provider_name or type(self).name
-        self.endpoint_path = "/" + endpoint_path.strip("/")
+        inferred_kind = (
+            default_endpoint_kind(self.model)
+            if normalize_provider_name(self.name) == "command-code"
+            else OPENAI_CHAT_COMPLETIONS
+        )
+        if endpoint_path:
+            advertised_kind = endpoint_kind_for_model(self.model, [endpoint_path])
+            if advertised_kind:
+                inferred_kind = advertised_kind
+        self.endpoint_kind = normalize_endpoint_kind(endpoint_kind, fallback=inferred_kind)
+        self.endpoint_path = endpoint_path_for_kind(self.endpoint_kind)
         self.header_builder = header_builder
         self.context_window = _positive_int(context_window)
         self.max_output_tokens = _positive_int(max_output_tokens)
@@ -348,7 +369,7 @@ class OpenAICompatibleProvider:
             return urllib_request.urlopen(request, timeout=self.timeout_seconds)
 
     def generate(self, request: ModelRequest) -> ModelResult:
-        endpoint = self.base_url if self.base_url.endswith(self.endpoint_path) else f"{self.base_url}{self.endpoint_path}"
+        endpoint = f"{api_base_url(self.base_url)}{self.endpoint_path}"
         max_tokens = request.max_tokens
         if self.context_window:
             estimated_input_tokens = max(1, len(request.prompt) // 3)
@@ -381,20 +402,38 @@ class OpenAICompatibleProvider:
             headers.update(self.header_builder(request))
 
         def build_payload(*, include_reasoning: bool, include_response_format: bool) -> dict[str, Any]:
-            payload: dict[str, Any] = {
-                "model": self.model,
-                "messages": [{"role": "user", "content": request.prompt}],
-            }
-            if max_tokens is not None:
-                payload["max_tokens"] = max_tokens
-            if include_response_format and request.output_mode == "json":
-                payload["response_format"] = {"type": "json_object"}
-            if include_reasoning and self.name == "opencode-go":
-                top_level, extra_body = _opencode_go_reasoning_fields(self.model, reasoning_effort)
-                payload.update(top_level)
-                payload.update(extra_body)
-            elif include_reasoning and reasoning_effort and reasoning_effort != "none":
-                payload["reasoning_effort"] = reasoning_effort
+            if self.endpoint_kind == OPENAI_RESPONSES:
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "input": request.prompt,
+                }
+                if max_tokens is not None:
+                    payload["max_output_tokens"] = max_tokens
+                if include_response_format and request.output_mode == "json":
+                    payload["text"] = {"format": {"type": "json_object"}}
+                if include_reasoning and reasoning_effort and reasoning_effort != "none":
+                    payload["reasoning"] = {"effort": reasoning_effort}
+            elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+                payload = {
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": request.prompt}],
+                    "max_tokens": max_tokens or 8192,
+                }
+            else:
+                payload = {
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": request.prompt}],
+                }
+                if max_tokens is not None:
+                    payload["max_tokens"] = max_tokens
+                if include_response_format and request.output_mode == "json":
+                    payload["response_format"] = {"type": "json_object"}
+                if include_reasoning and self.name == "opencode-go":
+                    top_level, extra_body = _opencode_go_reasoning_fields(self.model, reasoning_effort)
+                    payload.update(top_level)
+                    payload.update(extra_body)
+                elif include_reasoning and reasoning_effort and reasoning_effort != "none":
+                    payload["reasoning_effort"] = reasoning_effort
             return payload
 
         # OpenCode Go does not consistently support OpenAI's structured-output
@@ -402,7 +441,11 @@ class OpenAICompatibleProvider:
         # provider on HTTP 400 without the unsupported fields. This must also
         # cover requests with no reasoning setting: the model test endpoint
         # sends those requests with ``reasoning_effort=none``.
-        compatibility_retry = self.name == "opencode-go" and request.output_mode == "json"
+        compatibility_retry = (
+            self.endpoint_kind == OPENAI_CHAT_COMPLETIONS
+            and self.name == "opencode-go"
+            and request.output_mode == "json"
+        )
         # The relay accepts prompt-enforced JSON, but its OpenAI-compatible
         # endpoint rejects response_format for some models. Do not send that
         # optional field to OpenCode Go in the first place.
@@ -454,8 +497,26 @@ class OpenAICompatibleProvider:
         def decode_response(response_raw: bytes) -> tuple[dict[str, Any], Any]:
             try:
                 response_json = json.loads(response_raw.decode("utf-8"))
-                content = response_json["choices"][0]["message"]["content"]
-            except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+                if self.endpoint_kind == OPENAI_RESPONSES:
+                    content = response_json.get("output_text")
+                    if not isinstance(content, str):
+                        output = response_json.get("output", [])
+                        content = "".join(
+                            str(part.get("text") or "")
+                            for item in output if isinstance(item, Mapping)
+                            for part in (item.get("content") or [])
+                            if isinstance(part, Mapping)
+                            and str(part.get("type") or "") in {"output_text", "text"}
+                        )
+                elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+                    content = "".join(
+                        str(part.get("text") or "")
+                        for part in response_json.get("content", [])
+                        if isinstance(part, Mapping) and part.get("type") == "text"
+                    )
+                else:
+                    content = response_json["choices"][0]["message"]["content"]
+            except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError) as exc:
                 raise ModelServiceError("provider response did not contain message content") from exc
             if isinstance(content, list):
                 content = "".join(
@@ -537,9 +598,7 @@ class OpenAICompatibleProvider:
         project_id: str = "",
         metadata: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        models_base_url = self.base_url
-        if models_base_url.endswith(self.endpoint_path):
-            models_base_url = models_base_url[: -len(self.endpoint_path)]
+        models_base_url = api_base_url(self.base_url)
         endpoint = models_base_url if models_base_url.endswith("/models") else f"{models_base_url}/models"
         # Use the same truthful StoryIDE client identity as generation requests.
         # Without this urllib supplies `Python-urllib/...`, which can trip a

@@ -23,6 +23,8 @@ from typing import Any, Iterator, Mapping
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .provider_protocols import normalize_endpoint_kind
+
 
 _FILE_VERSION = 1
 _CONFIG_FILE_ENV = "STORYIDE_PROVIDER_CONFIG_FILE"
@@ -42,6 +44,7 @@ _REASONING_EFFORT_VALUES = (
 _PROFILE_FIELDS = (
     "base_url",
     "model",
+    "endpoint_kind",
     "timeout_seconds",
     "context_window",
     "max_output_tokens",
@@ -340,6 +343,7 @@ def _provider_profiles_from_payload(payload: Mapping[str, Any]) -> dict[str, dic
         profile: dict[str, Any] = {
             "base_url": str(raw_profile.get("base_url") or "").strip(),
             "model": str(raw_profile.get("model") or "").strip(),
+            "endpoint_kind": normalize_endpoint_kind(raw_profile.get("endpoint_kind"), fallback=""),
             "timeout_seconds": float(raw_profile.get("timeout_seconds") or 30),
             "context_window": _positive_profile_int(raw_profile.get("context_window")),
             "max_output_tokens": _positive_profile_int(raw_profile.get("max_output_tokens")),
@@ -373,6 +377,7 @@ def _normalize_provider_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "base_url": str(profile.get("base_url") or "").strip().rstrip("/"),
         "model": str(profile.get("model") or "").strip(),
+        "endpoint_kind": normalize_endpoint_kind(profile.get("endpoint_kind"), fallback=""),
         "timeout_seconds": timeout_seconds,
         "context_window": _positive_profile_int(profile.get("context_window")),
         "max_output_tokens": _positive_profile_int(profile.get("max_output_tokens")),

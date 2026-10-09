@@ -139,6 +139,7 @@ def test_provider_config_file_keeps_each_provider_profile_with_the_credential(tm
         "base_url": "https://example.test/v1",
         "context_window": 131072,
         "context_window_source": "manual",
+        "endpoint_kind": "openai-chat-completions",
         "max_output_tokens": None,
         "model": "gpt-5-mini",
         "reasoning_effort": "high",

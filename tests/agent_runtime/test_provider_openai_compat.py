@@ -125,6 +125,188 @@ def test_payload_carries_the_transcript_in_wire_shape() -> None:
     assert sent["stream"] is True
 
 
+def test_command_code_responses_route_builds_responses_api_payload_and_parses_text() -> None:
+    frames = [
+        frame('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"完成"}\n\n'),
+        frame(
+            'event: response.completed\ndata: '
+            '{"type":"response.completed","response":{"status":"completed",'
+            '"output":[{"type":"message","content":[{"type":"output_text","text":"完成"}]}],'
+            '"usage":{"input_tokens":4,"output_tokens":2}}}\n\n'
+        ),
+    ]
+    with WireFixture([stream_plan(*frames)]) as fixture:
+        fn = fn_for(fixture, provider="command-code", endpoint_kind="openai-responses")
+        kinds, final = call_stream(
+            fn,
+            [SystemMessage(content="系统约束"), UserMessage(content="写下一章")],
+            model=Model(id="openai/gpt-5.5", context_window=100_000, max_output_tokens=8192),
+            options={"reasoning": "high"},
+        )
+
+    sent = requests_of("/responses")[-1]
+    assert sent["body"]["input"] == [
+        {"role": "system", "content": [{"type": "input_text", "text": "系统约束"}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "写下一章"}]},
+    ]
+    assert sent["body"]["max_output_tokens"] == 8192
+    assert sent["body"]["reasoning"] == {"effort": "high"}
+    assert "messages" not in sent["body"]
+    assert "text_delta" in kinds
+    assert final.stop_reason is StopReason.STOP
+    assert [block.text for block in final.content if isinstance(block, TextContent)] == ["完成"]
+    assert final.usage.input == 4
+    assert final.usage.output == 2
+
+
+def test_command_code_responses_route_preserves_function_tool_calls() -> None:
+    tool = make_tool("stage", ok_result)
+    declaration = to_tool_declaration(tool)
+    frames = [
+        frame(
+            "event: response.output_item.added\ndata: "
+            + json.dumps(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": {
+                        "type": "function_call",
+                        "id": "fc-1",
+                        "call_id": "call-1",
+                        "name": "stage",
+                        "arguments": "",
+                    },
+                }
+            )
+            + "\n\n"
+        ),
+        frame(
+            "event: response.function_call_arguments.delta\ndata: "
+            + json.dumps(
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "output_index": 0,
+                    "call_id": "call-1",
+                    "delta": '{"chapter":"next"}',
+                }
+            )
+            + "\n\n"
+        ),
+        frame(
+            "event: response.completed\ndata: "
+            + json.dumps(
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "output": [
+                            {
+                                "type": "function_call",
+                                "id": "fc-1",
+                                "call_id": "call-1",
+                                "name": "stage",
+                                "arguments": '{"chapter":"next"}',
+                            }
+                        ],
+                        "usage": {"input_tokens": 9, "output_tokens": 3},
+                    },
+                }
+            )
+            + "\n\n"
+        ),
+    ]
+    with WireFixture([stream_plan(*frames)]) as fixture:
+        fn = fn_for(fixture, provider="command-code", endpoint_kind="openai-responses")
+        kinds, final = call_stream(
+            fn,
+            [
+                SystemMessage(content="请调用工具", tools_added=[declaration]),
+                UserMessage(content="写下一章"),
+            ],
+            model=Model(id="openai/gpt-5.5", context_window=100_000, max_output_tokens=8192),
+        )
+
+    sent = requests_of("/responses")[-1]["body"]
+    assert sent["tools"] == [{
+        "type": "function",
+        "name": "stage",
+        "description": tool.description,
+        "parameters": tool.parameters,
+    }]
+    assert "messages" not in sent
+    assert "toolcall_delta" in kinds
+    calls = [block for block in final.content if isinstance(block, ToolCall)]
+    assert len(calls) == 1
+    assert calls[0].id == "call-1"
+    assert calls[0].name == "stage"
+    assert calls[0].arguments == {"chapter": "next"}
+    assert final.stop_reason is StopReason.TOOL_USE
+    assert final.usage.input == 9
+    assert final.usage.output == 3
+
+
+def test_command_code_anthropic_route_builds_messages_payload_and_parses_tool_calls() -> None:
+    tool = make_tool("stage", ok_result)
+    declaration = to_tool_declaration(tool)
+    frames = [
+        frame(
+            'event: message_start\ndata: '
+            '{"type":"message_start","message":{"usage":{"input_tokens":7}}}\n\n'
+        ),
+        frame(
+            'event: content_block_start\ndata: '
+            '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use",'
+            '"id":"call-1","name":"stage","input":{}}}\n\n'
+        ),
+        frame(
+            "event: content_block_delta\ndata: "
+            + json.dumps(
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": '{"chapter":"next"}',
+                    },
+                }
+            )
+            + "\n\n"
+        ),
+        frame('event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'),
+        frame(
+            'event: message_delta\ndata: '
+            '{"type":"message_delta","delta":{"stop_reason":"tool_use"},'
+            '"usage":{"output_tokens":3}}\n\n'
+        ),
+        frame('event: message_stop\ndata: {"type":"message_stop"}\n\n'),
+    ]
+    with WireFixture([stream_plan(*frames)]) as fixture:
+        fn = fn_for(fixture, provider="command-code", endpoint_kind="anthropic-messages")
+        kinds, final = call_stream(
+            fn,
+            [
+                SystemMessage(content="请使用工具", tools_added=[declaration]),
+                UserMessage(content="写下一章"),
+            ],
+            model=Model(id="claude-sonnet-5", context_window=200_000, max_output_tokens=64_000),
+        )
+
+    sent = requests_of("/messages")[-1]
+    assert sent["body"]["system"] == "请使用工具"
+    assert sent["body"]["messages"] == [{"role": "user", "content": "写下一章"}]
+    assert sent["body"]["max_tokens"] == 64_000
+    assert sent["body"]["stream"] is True
+    assert sent["body"]["tools"][0]["name"] == "stage"
+    assert "toolcall_delta" in kinds
+    assert final.stop_reason is StopReason.TOOL_USE
+    calls = [block for block in final.content if isinstance(block, ToolCall)]
+    assert len(calls) == 1
+    assert calls[0].name == "stage"
+    assert calls[0].arguments == {"chapter": "next"}
+    assert final.usage.input == 7
+    assert final.usage.output == 3
+
+
 def test_tools_are_taken_from_the_transcript_not_from_a_second_source() -> None:
     """计划 §4.1：transcript 是 LLM 边界的唯一真相，工具集由 system 消息的声明推出来。
 

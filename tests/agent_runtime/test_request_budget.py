@@ -100,6 +100,22 @@ def test_request_budget_counts_other_wire_fields_but_not_output_cap() -> None:
         json.dumps(input_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
 
+
+def test_responses_max_output_tokens_are_reserved_without_counting_as_input() -> None:
+    payload = {
+        "model": "fixture-model",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "你好"}]}],
+        "max_output_tokens": 64,
+    }
+    input_payload = {key: value for key, value in payload.items() if key != "max_output_tokens"}
+
+    report = inspect_request_budget(payload, context_window=256)
+
+    assert report["estimated_input_tokens"] == estimate_context_tokens(
+        json.dumps(input_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
+    assert report["output_reserve"] == 64
+
 def test_unknown_context_window_is_reported_as_unknown_not_as_a_pass() -> None:
     report = assess_request_budget(
         {"messages": [{"role": "user", "content": "你好"}], "tools": []},

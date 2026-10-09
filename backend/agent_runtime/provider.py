@@ -43,6 +43,15 @@ from backend.agent_core.types import (
 )
 
 from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
+from backend.provider_protocols import (
+    ANTHROPIC_MESSAGES,
+    OPENAI_CHAT_COMPLETIONS,
+    OPENAI_RESPONSES,
+    api_base_url,
+    default_endpoint_kind,
+    endpoint_path_for_kind,
+    normalize_endpoint_kind,
+)
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = [
@@ -188,11 +197,12 @@ class _Parser:
     # （`delta_kind` / `delta_text`），后贴的 thinking 把正文覆盖掉 → 流式界面一个字都不出，
     # 全文只在终态出现。槽换成列表，两条通道各留各的。
     deltas: list[tuple[str, str]] = field(default_factory=list)
+    protocol_state: dict[str, Any] = field(default_factory=dict)
 
     def apply(self, payload: Mapping[str, Any]) -> None:
         self.saw_frame = True
         if isinstance(payload.get("usage"), Mapping):
-            self.usage = _usage_from(payload["usage"])
+            self.usage = _merge_usage(self.usage, _usage_from(payload["usage"]))
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices:
             return
@@ -288,13 +298,24 @@ def _usage_from(raw: Mapping[str, Any]) -> Usage:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     return Usage(
-        input=number("prompt_tokens"),
-        output=number("completion_tokens"),
+        input=number("prompt_tokens", "input_tokens"),
+        output=number("completion_tokens", "output_tokens"),
         cache_read=optional_int(prompt_details, "cached_tokens"),
         cache_write=None,
         reasoning=optional_int(details, "reasoning_tokens"),
         total_tokens=number("total_tokens"),
         cost=None,
+    )
+
+
+def _merge_usage(previous: Usage, current: Usage) -> Usage:
+    """Streaming protocols often split input and output counts across frames."""
+
+    return Usage(
+        **{
+            name: getattr(current, name) if getattr(current, name) is not None else getattr(previous, name)
+            for name in Usage.__dataclass_fields__
+        }
     )
 
 
@@ -565,18 +586,19 @@ class OpenAICompatStream:
 
 
 class OpenAICompatStreamFn:
-    """core 的 `StreamFn`：把一次模型请求打到 `<base_url>/chat/completions` 并解析 SSE。"""
+    """core 的 `StreamFn`：按选中模型声明的 API 协议发请求并解析 SSE。"""
 
     def __init__(
         self,
         *,
         base_url: str,
         provider: str = "openai-compatible",
+        endpoint_kind: str | None = None,
         model_name: str = "",
         api_key: str = "",
         get_api_key: Callable[[str], Any] | None = None,
         timeout_seconds: float = 30.0,
-        endpoint_path: str = "/chat/completions",
+        endpoint_path: str | None = None,
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
         text_delta_batch_chars: int = 0,
         text_delta_batch_max_wait_seconds: float = 0.05,
@@ -584,10 +606,25 @@ class OpenAICompatStreamFn:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
         self.model_name = str(model_name or "").strip()
+        inferred_endpoint_kind = (
+            default_endpoint_kind(self.model_name)
+            if self.provider == "command-code"
+            else OPENAI_CHAT_COMPLETIONS
+        )
+        if endpoint_path:
+            requested_path = "/" + str(endpoint_path).strip("/")
+            endpoint_kind_from_path = normalize_endpoint_kind(
+                requested_path.rsplit("/", 1)[-1]
+                if requested_path.endswith(("/responses", "/messages"))
+                else requested_path,
+                fallback=inferred_endpoint_kind,
+            )
+            inferred_endpoint_kind = endpoint_kind_from_path
+        self.endpoint_kind = normalize_endpoint_kind(endpoint_kind, fallback=inferred_endpoint_kind)
         self.api_key = str(api_key or "")
         self.get_api_key = get_api_key
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
-        self.endpoint_path = "/" + str(endpoint_path or "/chat/completions").strip("/")
+        self.endpoint_path = endpoint_path_for_kind(self.endpoint_kind)
         self.header_builder = header_builder
         self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         self.text_delta_batch_max_wait_seconds = max(
@@ -605,12 +642,42 @@ class OpenAICompatStreamFn:
         转成 wire 之后那份信息就不在参数里了（第一版正是这么漏掉 tools 的）。
         """
         messages = [_to_wire_message(m) for m in transcript]
-        payload: dict[str, Any] = {"model": self.model_name or getattr(model, "id", "") or "", "messages": messages,
-                                   "stream": True}
+        model_id = self.model_name or getattr(model, "id", "") or ""
+        if self.endpoint_kind == OPENAI_RESPONSES:
+            payload = _responses_payload(model_id, transcript, options)
+        elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+            payload = _anthropic_messages_payload(model_id, transcript)
+        else:
+            payload = {"model": model_id, "messages": messages, "stream": True}
+            tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": declaration.name,
+                        "description": declaration.description,
+                        "parameters": dict(declaration.parameters or {}),
+                    },
+                }
+                for declaration in get_current_tools(transcript)
+            ]
+            if tools:
+                payload["tools"] = tools
+        tools = payload.get("tools") or []
+        output_cap = _max_tokens_for(model, messages, tools=tools, request_fields=payload)
+        if output_cap is not None:
+            output_field = "max_output_tokens" if self.endpoint_kind == OPENAI_RESPONSES else "max_tokens"
+            payload[output_field] = output_cap
+
+        if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS:
+            self._apply_chat_reasoning(payload, options)
+        report = inspect_request_budget(payload, context_window=getattr(model, "context_window", None))
+        if report["fit"] is False:
+            raise RequestBudgetExceeded(report)
+        return payload
+
+    def _apply_chat_reasoning(self, payload: dict[str, Any], options: Mapping[str, Any]) -> None:
         reasoning = options.get("reasoning")
         if reasoning or capability_for(self.provider).reasoning_source == "provider_specific":
-            # `provider_specific` 那一格连「关」都是一个要显式发出去的字段（opencode-go 的
-            # DeepSeek/Kimi 默认开思考）；不发不等于关掉，而是把作者的设置悄悄改回默认。
             capability = capability_for(self.provider)
             effort = str(reasoning) if reasoning else "none"
             if capability.reasoning_source == "provider_specific":
@@ -619,22 +686,6 @@ class OpenAICompatStreamFn:
                 payload.update(extra_body)
             elif capability.reasoning_source == "wire_field":
                 payload["reasoning_effort"] = effort
-            # reasoning_source == "none" → 能力未知/不支持就不发，别赌端点会忽略它
-        tools = [
-            {"type": "function",
-             "function": {"name": declaration.name, "description": declaration.description,
-                          "parameters": dict(declaration.parameters or {})}}
-            for declaration in get_current_tools(transcript)
-        ]
-        if tools:
-            payload["tools"] = tools
-        output_cap = _max_tokens_for(model, messages, tools=tools, request_fields=payload)
-        if output_cap is not None:
-            payload["max_tokens"] = output_cap
-        report = inspect_request_budget(payload, context_window=getattr(model, "context_window", None))
-        if report["fit"] is False:
-            raise RequestBudgetExceeded(report)
-        return payload
 
     def build_headers(self, api_key: str) -> dict[str, str]:
         headers = {
@@ -651,6 +702,7 @@ class OpenAICompatStreamFn:
         parser = _Parser(
             model_id=getattr(model, "id", "") or self.model_name,
             provider=self.provider,
+            api=self.endpoint_kind,
         )
         stream = OpenAICompatStream(
             parser,
@@ -777,21 +829,7 @@ class OpenAICompatStreamFn:
     def _dispatch(self, stream: OpenAICompatStream, data: str) -> str:
         parser = stream._parser
         if data.strip() == "[DONE]":
-            snapshot = parser.snapshot(terminal=True)
-            if snapshot.stop_reason is StopReason.ERROR:  # 一帧都没见到 → 不是成功
-                stream._fail("模型服务一个字都没说就收线了（provider stream ended before the first frame (EOF)）",
-                                         code="provider_failed")
-                return "error"
-            broken = [index for index, slot in parser.calls.items()
-                      if slot["arguments"].strip() and _parse_arguments(slot["arguments"])[1]]
-            if broken:
-                # 参数拼不回 JSON 就不能交给执行器：那不是「一次可用的工具调用」，
-                # 把它当成功的调用发出去会让宿主按 operation 事实去猜。
-                stream._fail(f"模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
-                                         f"not parse as JSON (indexes {sorted(broken)})）", code="provider_failed")
-                return "error"
-            stream._push("done", snapshot)
-            return "done"
+            return self._finish_stream(stream)
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -802,12 +840,239 @@ class OpenAICompatStreamFn:
             stream._fail("模型服务送来的流里有一帧不是对象（provider sent a non-object chunk in the stream）",
                                      code="provider_failed")
             return "error"
+        terminal = False
+        if self.endpoint_kind == ANTHROPIC_MESSAGES:
+            payload, terminal, failed = self._anthropic_frame(stream, parser, payload)
+            if failed:
+                return "error"
+        elif self.endpoint_kind == OPENAI_RESPONSES:
+            payload, terminal, failed = self._responses_frame(stream, parser, payload)
+            if failed:
+                return "error"
+        if payload is None:
+            return self._finish_stream(stream) if terminal else "skip"
         parser.apply(payload)
         # 一帧多条增量就推多条（正文在前、thinking 在后）：只推一条会把另一条通道丢掉。
         frame_deltas, parser.deltas = parser.deltas, []
         for delta_kind, delta_text in frame_deltas:
             stream._push("delta", (delta_kind, delta_text))
+        if terminal:
+            return self._finish_stream(stream)
         return "ok" if frame_deltas else "skip"
+
+    def _finish_stream(self, stream: OpenAICompatStream) -> str:
+        parser = stream._parser
+        snapshot = parser.snapshot(terminal=True)
+        if snapshot.stop_reason is StopReason.ERROR:
+            stream._fail("模型服务一个字都没说就收线了（provider stream ended before the first frame (EOF)）",
+                         code="provider_failed")
+            return "error"
+        broken = [
+            index
+            for index, slot in parser.calls.items()
+            if slot["arguments"].strip() and _parse_arguments(slot["arguments"])[1]
+        ]
+        if broken:
+            stream._fail(
+                "模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
+                f"not parse as JSON (indexes {sorted(broken)})）",
+                code="provider_failed",
+            )
+            return "error"
+        stream._push("done", snapshot)
+        return "done"
+
+    def _anthropic_frame(
+        self,
+        stream: OpenAICompatStream,
+        parser: _Parser,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool, bool]:
+        frame_type = str(payload.get("type") or "")
+        choices: list[dict[str, Any]] = []
+        patch: dict[str, Any] = {}
+        usage: dict[str, Any] = {}
+
+        if frame_type == "error":
+            error = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
+            detail = _safe(str(error.get("message") or error.get("type") or "Anthropic Messages stream failed"))
+            stream._fail(f"模型服务流式请求失败（{detail[:240]}）", code="provider_failed")
+            return None, False, True
+        if frame_type == "message_start":
+            message = payload.get("message") if isinstance(payload.get("message"), Mapping) else {}
+            if isinstance(message.get("usage"), Mapping):
+                usage = dict(message["usage"])
+        elif frame_type == "content_block_start":
+            block = payload.get("content_block") if isinstance(payload.get("content_block"), Mapping) else {}
+            index = _nonnegative_index(payload.get("index"))
+            block_type = str(block.get("type") or "")
+            if block_type == "tool_use":
+                patch["tool_calls"] = [{
+                    "index": index,
+                    "id": str(block.get("id") or ""),
+                    "type": "function",
+                    "function": {"name": str(block.get("name") or ""), "arguments": ""},
+                }]
+            elif block_type == "text" and isinstance(block.get("text"), str):
+                patch["content"] = block["text"]
+            elif block_type == "thinking" and isinstance(block.get("thinking"), str):
+                patch["reasoning_content"] = block["thinking"]
+        elif frame_type == "content_block_delta":
+            index = _nonnegative_index(payload.get("index"))
+            delta = payload.get("delta") if isinstance(payload.get("delta"), Mapping) else {}
+            delta_type = str(delta.get("type") or "")
+            if delta_type == "text_delta" and isinstance(delta.get("text"), str):
+                patch["content"] = delta["text"]
+            elif delta_type == "thinking_delta" and isinstance(delta.get("thinking"), str):
+                patch["reasoning_content"] = delta["thinking"]
+            elif delta_type == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                patch["tool_calls"] = [{
+                    "index": index,
+                    "function": {"arguments": delta["partial_json"]},
+                }]
+        elif frame_type == "message_delta":
+            delta = payload.get("delta") if isinstance(payload.get("delta"), Mapping) else {}
+            stop_reason = str(delta.get("stop_reason") or "")
+            mapped_finish = {
+                "end_turn": "stop",
+                "stop_sequence": "stop",
+                "tool_use": "tool_calls",
+                "max_tokens": "length",
+            }.get(stop_reason)
+            if mapped_finish:
+                choices.append({"index": 0, "delta": {}, "finish_reason": mapped_finish})
+            if isinstance(payload.get("usage"), Mapping):
+                usage = dict(payload["usage"])
+        elif frame_type == "message_stop":
+            choices.append({"index": 0, "delta": {}, "finish_reason": parser.raw_finish or "stop"})
+        elif frame_type in {"ping", "content_block_stop"}:
+            pass
+        else:
+            return None, False, False
+
+        if not choices:
+            choices.append({"index": 0, "delta": patch, "finish_reason": None})
+        normalized: dict[str, Any] = {"choices": choices}
+        if usage:
+            normalized["usage"] = usage
+        return normalized, frame_type == "message_stop", False
+
+    def _responses_frame(
+        self,
+        stream: OpenAICompatStream,
+        parser: _Parser,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool, bool]:
+        frame_type = str(payload.get("type") or "")
+        patch: dict[str, Any] = {}
+        choices: list[dict[str, Any]] = []
+        usage: dict[str, Any] = {}
+
+        if frame_type in {"response.output_text.delta", "response.refusal.delta"}:
+            if isinstance(payload.get("delta"), str):
+                patch["content"] = payload["delta"]
+        elif frame_type in {"response.reasoning.delta", "response.reasoning_summary_text.delta"}:
+            if isinstance(payload.get("delta"), str):
+                patch["reasoning_content"] = payload["delta"]
+        elif frame_type == "response.output_item.added":
+            item = payload.get("item") if isinstance(payload.get("item"), Mapping) else {}
+            if str(item.get("type") or "") == "function_call":
+                index = _nonnegative_index(payload.get("output_index"))
+                patch["tool_calls"] = [_responses_tool_fragment(index, item)]
+        elif frame_type == "response.function_call_arguments.delta":
+            index = _nonnegative_index(payload.get("output_index"))
+            slot = parser.calls.get(index) or {}
+            patch["tool_calls"] = [{
+                "index": index,
+                "id": str(payload.get("call_id") or slot.get("id") or ""),
+                "function": {"arguments": str(payload.get("delta") or "")},
+            }]
+        elif frame_type in {"response.function_call_arguments.done", "response.output_item.done"}:
+            item = payload.get("item") if isinstance(payload.get("item"), Mapping) else payload
+            if str(item.get("type") or "") == "function_call":
+                index = _nonnegative_index(payload.get("output_index"))
+                slot = parser.calls.get(index) or {}
+                arguments = item.get("arguments")
+                if isinstance(arguments, Mapping):
+                    arguments = json.dumps(arguments, ensure_ascii=False)
+                if isinstance(arguments, str) and arguments and not slot.get("arguments"):
+                    patch["tool_calls"] = [_responses_tool_fragment(index, item)]
+        elif frame_type in {"response.completed", "response.incomplete"}:
+            response = payload.get("response") if isinstance(payload.get("response"), Mapping) else {}
+            incomplete = frame_type == "response.incomplete" or str(response.get("status") or "") == "incomplete"
+            finish_reason = "length" if incomplete else "stop"
+            output = response.get("output") if isinstance(response.get("output"), list) else []
+            for output_index, item in enumerate(output):
+                if not isinstance(item, Mapping):
+                    continue
+                item_type = str(item.get("type") or "")
+                if item_type == "function_call":
+                    slot = parser.calls.get(output_index) or {}
+                    if not slot:
+                        patch.setdefault("tool_calls", []).append(
+                            _responses_tool_fragment(output_index, item)
+                        )
+                    else:
+                        slot["id"] = str(item.get("call_id") or item.get("id") or slot.get("id") or "")
+                        if not slot.get("name"):
+                            slot["name"] = str(item.get("name") or "")
+                        arguments = item.get("arguments")
+                        if isinstance(arguments, str) and arguments and not slot.get("arguments"):
+                            patch.setdefault("tool_calls", []).append({
+                                "index": output_index,
+                                "function": {"arguments": arguments},
+                            })
+                    finish_reason = "tool_calls"
+                elif item_type == "message" and not parser.text:
+                    content = item.get("content") if isinstance(item.get("content"), list) else []
+                    text = "".join(
+                        str(block.get("text") or "")
+                        for block in content
+                        if isinstance(block, Mapping)
+                        and str(block.get("type") or "") in {"output_text", "text"}
+                    )
+                    if text:
+                        patch["content"] = patch.get("content", "") + text
+            if isinstance(response.get("usage"), Mapping):
+                usage = dict(response["usage"])
+            choices.append({"index": 0, "delta": patch, "finish_reason": finish_reason})
+        elif frame_type in {"response.created", "response.in_progress"}:
+            return None, False, False
+        elif frame_type in {"response.failed", "error"}:
+            response = payload.get("response") if isinstance(payload.get("response"), Mapping) else {}
+            error = payload.get("error") or response.get("error") or {}
+            error = error if isinstance(error, Mapping) else {}
+            detail = _safe(str(error.get("message") or error.get("code") or "Responses stream failed"))
+            stream._fail(f"模型服务流式请求失败（{detail[:240]}）", code="provider_failed")
+            return None, False, True
+        else:
+            return None, False, False
+
+        if not choices:
+            choices.append({"index": 0, "delta": patch, "finish_reason": None})
+        normalized: dict[str, Any] = {"choices": choices}
+        if usage:
+            normalized["usage"] = usage
+        return normalized, frame_type in {"response.completed", "response.incomplete"}, False
+
+
+def _nonnegative_index(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _responses_tool_fragment(index: int, item: Mapping[str, Any]) -> dict[str, Any]:
+    arguments = item.get("arguments")
+    if isinstance(arguments, Mapping):
+        arguments = json.dumps(arguments, ensure_ascii=False)
+    return {
+        "index": index,
+        "id": str(item.get("call_id") or item.get("id") or ""),
+        "type": "function",
+        "function": {
+            "name": str(item.get("name") or ""),
+            "arguments": arguments if isinstance(arguments, str) else "",
+        },
+    }
 
 
 # --- transcript → wire 消息 ---------------------------------------------------
@@ -882,8 +1147,117 @@ def _to_wire_message(message: Any) -> dict[str, Any]:
     raise ValueError(f"Provider Adapter 不认识 role {role!r}：自定义消息必须在进边界前被 convertToLlm 翻译掉")
 
 
+def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[str, Any]) -> dict[str, Any]:
+    input_items: list[dict[str, Any]] = []
+    for message in transcript:
+        role = getattr(message, "role", None)
+        if role in {"system", "user"}:
+            text = content_text(getattr(message, "content", "") or "")
+            input_items.append({
+                "role": role,
+                "content": [{"type": "input_text", "text": text}],
+            })
+        elif role == "assistant":
+            for block in list(getattr(message, "content", []) or []):
+                if getattr(block, "type", None) == "text" and getattr(block, "text", ""):
+                    input_items.append({
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": str(block.text)}],
+                    })
+                elif getattr(block, "type", None) == "toolCall":
+                    input_items.append({
+                        "type": "function_call",
+                        "call_id": str(getattr(block, "id", "") or ""),
+                        "name": str(getattr(block, "name", "") or ""),
+                        "arguments": json.dumps(getattr(block, "arguments", {}) or {}, ensure_ascii=False),
+                    })
+        elif role == "toolResult":
+            input_items.append({
+                "type": "function_call_output",
+                "call_id": str(getattr(message, "tool_call_id", "") or ""),
+                "output": content_text(getattr(message, "content", "") or ""),
+            })
+        else:
+            raise ValueError(f"Responses Adapter 不认识 role {role!r}")
+
+    payload: dict[str, Any] = {"model": model_id, "input": input_items, "stream": True}
+    tools = [
+        {
+            "type": "function",
+            "name": declaration.name,
+            "description": declaration.description,
+            "parameters": dict(declaration.parameters or {}),
+        }
+        for declaration in get_current_tools(transcript)
+    ]
+    if tools:
+        payload["tools"] = tools
+    reasoning = options.get("reasoning")
+    if reasoning and str(reasoning).strip().lower() != "none":
+        payload["reasoning"] = {"effort": str(reasoning).strip().lower()}
+    return payload
+
+
+def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[str, Any]:
+    systems: list[str] = []
+    messages: list[dict[str, Any]] = []
+    for message in transcript:
+        role = getattr(message, "role", None)
+        if role == "system":
+            text = content_text(getattr(message, "content", "") or "")
+            if text:
+                systems.append(text)
+        elif role == "user":
+            messages.append({
+                "role": "user",
+                "content": content_text(getattr(message, "content", "") or ""),
+            })
+        elif role == "assistant":
+            content: list[dict[str, Any]] = []
+            for block in list(getattr(message, "content", []) or []):
+                block_type = getattr(block, "type", None)
+                if block_type == "text" and getattr(block, "text", ""):
+                    content.append({"type": "text", "text": str(block.text)})
+                elif block_type == "toolCall":
+                    arguments = getattr(block, "arguments", {})
+                    content.append({
+                        "type": "tool_use",
+                        "id": str(getattr(block, "id", "") or ""),
+                        "name": str(getattr(block, "name", "") or ""),
+                        "input": dict(arguments) if isinstance(arguments, Mapping) else {},
+                    })
+            if content:
+                messages.append({"role": "assistant", "content": content})
+        elif role == "toolResult":
+            messages.append({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": str(getattr(message, "tool_call_id", "") or ""),
+                    "content": content_text(getattr(message, "content", "") or ""),
+                }],
+            })
+        else:
+            raise ValueError(f"Anthropic Messages Adapter 不认识 role {role!r}")
+
+    payload: dict[str, Any] = {"model": model_id, "messages": messages, "stream": True}
+    if systems:
+        payload["system"] = "\n\n".join(systems)
+    tools = [
+        {
+            "name": declaration.name,
+            "description": declaration.description,
+            "input_schema": dict(declaration.parameters or {}),
+        }
+        for declaration in get_current_tools(transcript)
+    ]
+    if tools:
+        payload["tools"] = tools
+    return payload
+
+
 def stream_endpoint(base_url: str, endpoint_path: str) -> str:
-    normalized = str(base_url or "").rstrip("/")
+    normalized = api_base_url(base_url).rstrip("/")
     return normalized if normalized.endswith(endpoint_path) else f"{normalized}{endpoint_path}"
 
 
@@ -900,8 +1274,9 @@ def _max_tokens_for(
     if window is None:
         return limit
     payload = dict(request_fields or {})
-    payload["messages"] = messages
-    if tools:
+    if "messages" not in payload and "input" not in payload:
+        payload["messages"] = messages
+    if tools and "tools" not in payload:
         payload["tools"] = tools
     budget = inspect_request_budget(payload, context_window=window)
     available = max(

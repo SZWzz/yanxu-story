@@ -20,6 +20,8 @@ from backend.ai import (
     update_model_settings,
 )
 from backend.story_state import StoryStateStore
+from backend.model_settings import resolve_agent_endpoint
+from backend.provider_protocols import endpoint_kind_for_model
 
 
 class _Response:
@@ -128,6 +130,82 @@ def test_command_code_uses_openai_compatible_chat_and_models_endpoints(tmp_path)
     assert payload["model"] == "deepseek/deepseek-v4-flash"
 
 
+def test_command_code_responses_model_uses_responses_endpoint_for_single_shot_generation(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="command-code",
+        model="openai/gpt-5.5",
+        api_key="command-code-secret",
+    )
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {
+                "data": [
+                    {
+                        "id": "openai/gpt-5.5",
+                        "supported_endpoints": ["/provider/v1/chat/completions", "/provider/v1/responses"],
+                    }
+                ]
+            }
+        ),
+    ):
+        list_provider_models(store, provider="command-code")
+    request = ModelRequest(
+        task="direction",
+        prompt="给出一个故事方向",
+        project_id="alpha",
+        output_mode="text",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response({"output_text": "保留悬念", "usage": {"input_tokens": 4, "output_tokens": 2}}),
+    ) as urlopen:
+        result = provider_for(store).generate(request)
+
+    sent = urlopen.call_args.args[0]
+    payload = json.loads(sent.data.decode("utf-8"))
+    assert result.status == "succeeded"
+    assert sent.full_url == "https://api.commandcode.ai/provider/v1/responses"
+    assert payload == {"model": "openai/gpt-5.5", "input": "给出一个故事方向"}
+    assert result.text == "保留悬念"
+
+
+def test_command_code_anthropic_model_uses_messages_endpoint_for_single_shot_generation(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="command-code",
+        model="claude-sonnet-5",
+        api_key="command-code-secret",
+    )
+    request = ModelRequest(
+        task="direction",
+        prompt="给出一个故事方向",
+        project_id="alpha",
+        output_mode="text",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response({"content": [{"type": "text", "text": "保留悬念"}]}),
+    ) as urlopen:
+        result = provider_for(store).generate(request)
+
+    sent = urlopen.call_args.args[0]
+    payload = json.loads(sent.data.decode("utf-8"))
+    assert result.status == "succeeded"
+    assert sent.full_url == "https://api.commandcode.ai/provider/v1/messages"
+    assert payload == {
+        "model": "claude-sonnet-5",
+        "messages": [{"role": "user", "content": "给出一个故事方向"}],
+        "max_tokens": 8192,
+    }
+    assert result.text == "保留悬念"
+
+
 def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     with patch(
@@ -138,9 +216,19 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
                     {
                         "id": "deepseek/deepseek-v4-flash",
                         "context_length": 1000000,
-                        "supported_endpoints": ["/provider/v1/chat/completions", "/provider/v1/responses"],
+                        "supported_endpoints": ["/provider/v1/chat/completions"],
                     },
-                    {"id": "claude-sonnet-4-6", "supported_endpoints": ["/provider/v1/messages"]},
+                    {
+                        "id": "claude-sonnet-4-6",
+                        "context_length": 200000,
+                        "supported_endpoints": ["/provider/v1/messages"],
+                    },
+                    {
+                        "id": "openai/gpt-5.5",
+                        "context_length": 400000,
+                        "max_output_tokens": 64000,
+                        "supported_endpoints": ["/provider/v1/responses"],
+                    },
                 ]
             }
         ),
@@ -155,10 +243,80 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
     assert result["status"] == "succeeded"
     assert result["provider"] == "command-code"
     assert result["source"] == "remote"
-    assert result["models"] == ["deepseek/deepseek-v4-flash"]
+    assert result["models"] == [
+        "deepseek/deepseek-v4-flash",
+        "claude-sonnet-4-6",
+        "openai/gpt-5.5",
+    ]
+    assert result["endpoint_kind_by_model"] == {
+        "deepseek/deepseek-v4-flash": "openai-chat-completions",
+        "claude-sonnet-4-6": "anthropic-messages",
+        "openai/gpt-5.5": "openai-responses",
+    }
     assert result["model_metadata"]["deepseek/deepseek-v4-flash"]["context_window"] == 1000000
+    assert result["model_metadata"]["openai/gpt-5.5"] == {
+        "context_window": 400000,
+        "max_output_tokens": 64000,
+        "context_window_source": "provider",
+        "metadata_source": "provider",
+    }
     assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
     assert get_model_settings(store)["has_api_key"] is False
+
+
+def test_command_code_route_selection_uses_advertised_responses_and_safe_missing_field_fallback():
+    assert endpoint_kind_for_model(
+        "openai/gpt-5.5",
+        ["/provider/v1/chat/completions", "/provider/v1/responses"],
+    ) == "openai-responses"
+    assert endpoint_kind_for_model("openai/gpt-5.5", []) == "openai-chat-completions"
+    assert endpoint_kind_for_model("claude-sonnet-5", []) == "anthropic-messages"
+
+
+def test_command_code_catalog_persists_selected_endpoint_kind_for_agent_dispatch(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="command-code",
+        model="vendor/agent-special",
+        api_key="command-code-secret",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {
+                "data": [
+                    {
+                        "id": "vendor/agent-special",
+                        "supported_endpoints": ["/provider/v1/messages"],
+                    }
+                ]
+            }
+        ),
+    ):
+        catalog = list_provider_models(store, provider="command-code")
+
+    assert catalog["endpoint_kind_by_model"]["vendor/agent-special"] == "anthropic-messages"
+    endpoint = resolve_agent_endpoint(store)
+    assert endpoint["endpoint_kind"] == "anthropic-messages"
+
+
+def test_provider_override_uses_command_code_model_family_after_provider_switch(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(store, provider="openai", model="gpt-5-mini", api_key="openai-secret")
+
+    provider = provider_for(
+        store,
+        settings_override={
+            "provider": "command-code",
+            "base_url": "https://api.commandcode.ai/provider/v1",
+            "model": "claude-sonnet-5",
+            "api_key": "command-code-secret",
+        },
+    )
+
+    assert provider.endpoint_kind == "anthropic-messages"
 
 
 def test_command_code_catalog_uses_models_endpoint_when_base_url_includes_chat_endpoint(tmp_path):
@@ -190,7 +348,7 @@ def test_command_code_catalog_uses_models_endpoint_when_base_url_includes_chat_e
     assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
 
 
-def test_command_code_model_catalog_returns_reasoning_options_per_chat_model(tmp_path):
+def test_command_code_model_catalog_returns_reasoning_options_per_routed_model(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     with patch(
         "backend.ai.urllib_request.urlopen",
@@ -221,12 +379,16 @@ def test_command_code_model_catalog_returns_reasoning_options_per_chat_model(tmp
             api_key="draft-command-code-key",
         )
 
-    assert result["models"] == ["deepseek/deepseek-v4-flash", "openai/gpt-5.5"]
+    assert result["models"] == ["deepseek/deepseek-v4-flash", "openai/gpt-5.5", "claude-sonnet-5"]
     assert result["reasoning_effort_options_by_model"] == {
         "deepseek/deepseek-v4-flash": [
             {"value": "none"}, {"value": "low"}, {"value": "high"},
         ],
         "openai/gpt-5.5": [
+            {"value": "none"}, {"value": "low"}, {"value": "medium"},
+            {"value": "high"}, {"value": "xhigh"}, {"value": "max"},
+        ],
+        "claude-sonnet-5": [
             {"value": "none"}, {"value": "low"}, {"value": "medium"},
             {"value": "high"}, {"value": "xhigh"}, {"value": "max"},
         ],
@@ -245,7 +407,14 @@ def test_connection_test_uses_unsaved_provider_fields_without_persisting_them(tm
     with patch(
         "backend.ai.urllib_request.urlopen",
         return_value=_Response(
-            {"choices": [{"message": {"content": "connected"}}], "usage": {"total_tokens": 2}}
+            {
+                "data": [
+                    {
+                        "id": "deepseek/deepseek-v4-flash",
+                        "supported_endpoints": ["/provider/v1/chat/completions"],
+                    }
+                ]
+            }
         ),
     ) as urlopen:
         result = run_provider_test(
@@ -264,14 +433,15 @@ def test_connection_test_uses_unsaved_provider_fields_without_persisting_them(tm
         "status": "succeeded",
         "provider": "command-code",
         "model": "deepseek/deepseek-v4-flash",
-        "output_mode": "text",
-        "input_fingerprint": "",
+        "endpoint_kind": "openai-chat-completions",
+        "verification": "catalog",
         "simulated": False,
     }
     sent = urlopen.call_args.args[0]
-    assert sent.full_url == "https://api.commandcode.ai/provider/v1/chat/completions"
+    assert sent.full_url == "https://api.commandcode.ai/provider/v1/models"
+    assert sent.get_method() == "GET"
     assert sent.get_header("Authorization") == "Bearer cmd-draft-key"
-    assert json.loads(sent.data.decode("utf-8"))["model"] == "deepseek/deepseek-v4-flash"
+    assert sent.data is None
     assert get_model_settings(store)["provider"] == "offline"
     assert get_model_settings(store)["has_api_key"] is False
 

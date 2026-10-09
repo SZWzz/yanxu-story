@@ -3569,6 +3569,14 @@ RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discover
 
 合并后重启本地服务：停止旧的图谱 worktree 服务，从当前 main 工作目录以 `backend.main:app` 在 `127.0.0.1:8765` 启动。GET `/` 返回页面并引用本次构建的 `index-BZLl6pNV.js` 与 `index-lBhd2Nn4.css`；监听进程工作目录确认为 `<REPO>`。
 
+## 2026-10-09：CommandCode 多协议适配
+
+参考 [patlux/pi-commandcode-provider](https://github.com/patlux/pi-commandcode-provider) 与 CommandCode Provider API 文档，为 CommandCode 模型目录读取 `supported_endpoints`，并按模型保存选中的非敏感协议路由。目录声明 `/responses` 时使用 OpenAI Responses；Claude/Messages 路由使用 Anthropic Messages；Chat Completions 继续使用原协议。目录没有路由字段时采用 Chat Completions，Claude 家族回退到 Messages，避免从 GPT 名称猜测 Responses。上下文窗口与最大输出 token 元数据仍取服务商目录，Responses 请求的输出上限也进入现有请求预算。
+
+Agent 流式适配器现在支持 Responses 与 Anthropic Messages 的请求体、流式文本/工具调用/usage 解析；单次 Provider 生成也按选中协议发送。连接测试只发带 API Key 的 `GET /models`，确认模型被列出且路由可用，不发送生成请求。新增回归覆盖模型路由、路由持久化、两种协议的工具调用、输出预算以及连接测试不生成文本。
+
+验证：`.venv/bin/python -m py_compile` 涉及模块通过；后端聚焦组合 **262 passed, 1 warning**（Story API、启动门、Provider/Agent 路由与凭据套件），`git diff --check` 通过。未触发真实 Provider 请求或 canary。该改动解决模型接口形状选错导致的 400；不会绕过先前 Cloudflare 浏览器签名 403，也未声称已验证实时连接。
+
 ## 2026-10-09：Agent 请求输出预算修正
 
 CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216，而发出的值为 935,068。配置已知上下文窗口为 1,000,000，设置预算也已算出默认输出额度 8,192；但 Agent 的 `Model` 只收到服务商明确声明的 `max_output_tokens`（此模型未提供），Provider 因而把剩余上下文当成输出额度。普通回合与上下文压缩请求现在都将 `context_budget_details` 的有效输出额度传给 Provider；若模型声明了更低的输出上限则取两者较小值，配置快照和上下文窗口不变。

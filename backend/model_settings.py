@@ -32,6 +32,13 @@ from .provider_contracts import (
     _result,
     _validate_output,
 )
+from .provider_protocols import (
+    OPENAI_CHAT_COMPLETIONS,
+    api_base_url,
+    default_endpoint_kind,
+    endpoint_kind_for_model,
+    normalize_endpoint_kind,
+)
 from .provider_credentials import (
     clear_provider_api_key,
     get_provider_api_key,
@@ -201,15 +208,19 @@ def list_provider_models(
         endpoint_error = exc
         model_details = []
 
-    # CommandCode's catalog also includes models that only implement other
-    # protocol families (for example Anthropic /messages). StoryIDE's adapter
-    # always dispatches OpenAI Chat Completions, so exposing those models here
-    # would offer choices that cannot work in Agent.
+    # CommandCode serves different model families on different API routes.
+    # Resolve those routes from the provider's own catalog rather than showing
+    # models that the Agent would later send to a guessed endpoint.
     if next_provider == "command-code":
-        model_details = [
-            row for row in model_details
-            if _supports_chat_completions(row.get("supported_endpoints"))
-        ]
+        routed_details: list[dict[str, Any]] = []
+        for row in model_details:
+            endpoint_kind = endpoint_kind_for_model(
+                str(row.get("id") or ""),
+                row.get("supported_endpoints"),
+            )
+            if endpoint_kind:
+                routed_details.append({**row, "endpoint_kind": endpoint_kind})
+        model_details = routed_details
 
     models_dev_provider = MODELS_DEV_PROVIDER_IDS.get(next_provider)
     needs_models_dev = bool(models_dev_provider) and (
@@ -295,6 +306,19 @@ def list_provider_models(
         )
         for model_id in catalog_models
     }
+    endpoint_kind_by_model: dict[str, str] = {}
+    if next_provider == "command-code":
+        for model_id in catalog_models:
+            row = selected_model_rows.get(model_id) or {}
+            endpoint_kind = normalize_endpoint_kind(
+                row.get("endpoint_kind"),
+                fallback=default_endpoint_kind(model_id),
+            )
+            endpoint_kind_by_model[model_id] = endpoint_kind
+            if models:
+                _MODEL_ENDPOINT_KINDS[
+                    (_settings_key(store), next_provider, api_base_url(resolved_base_url), model_id)
+                ] = endpoint_kind
     model_metadata = {
         row["id"]: row["metadata"]
         for row in model_details
@@ -306,19 +330,14 @@ def list_provider_models(
     saved_provider = normalize_provider_name(values.get("provider") or "offline")
     saved_model = str(values.get("model") or "").strip()
     if persist_settings and saved_provider == next_provider and saved_model:
-        selected_metadata = next(
-            (
-                dict(row.get("metadata") or {})
-                for row in model_details
-                if str(row.get("id") or "").strip() == saved_model and row.get("metadata")
-            ),
-            None,
-        )
-        if (
-            selected_metadata
-            and _positive_int(selected_metadata.get("context_window"))
+        selected_row = selected_model_rows.get(saved_model)
+        selected_metadata = dict(selected_row.get("metadata") or {}) if selected_row else {}
+        selected_endpoint_kind = str(selected_row.get("endpoint_kind") or "") if selected_row else ""
+        should_persist_metadata = bool(
+            _positive_int(selected_metadata.get("context_window"))
             and str(values.get("context_window_source") or "").strip().lower() != "manual"
-        ):
+        )
+        if should_persist_metadata:
             selected_source = str(selected_metadata.get("context_window_source") or "provider")
             with store._connect() as connection:
                 connection.execute(
@@ -340,12 +359,26 @@ def list_provider_models(
             set_provider_profile(
                 next_provider,
                 {
+                    **get_provider_profile(next_provider),
                     "base_url": values.get("base_url") or PROVIDER_DEFAULTS[next_provider]["base_url"],
                     "model": saved_model,
                     "timeout_seconds": values.get("timeout_seconds") or 30,
                     "context_window": _positive_int(selected_metadata.get("context_window")),
                     "max_output_tokens": _positive_int(selected_metadata.get("max_output_tokens")),
                     "context_window_source": selected_source,
+                },
+            )
+        if selected_endpoint_kind:
+            profile = get_provider_profile(next_provider)
+            set_provider_profile(
+                next_provider,
+                {
+                    **profile,
+                    "base_url": values.get("base_url") or PROVIDER_DEFAULTS[next_provider]["base_url"],
+                    "model": saved_model,
+                    "timeout_seconds": values.get("timeout_seconds") or 30,
+                    "endpoint_kind": selected_endpoint_kind,
+                    "reasoning_effort": values.get("reasoning_effort") or "none",
                 },
             )
     metadata_sources = {
@@ -366,6 +399,7 @@ def list_provider_models(
         "models": catalog_models,
         "reasoning_effort_options_by_model": reasoning_effort_options_by_model,
         "model_metadata": model_metadata,
+        "endpoint_kind_by_model": endpoint_kind_by_model,
         "source": "remote" if endpoint_succeeded and models else "models-dev" if models else "builtin",
         "metadata_source": metadata_source,
     }
@@ -375,6 +409,7 @@ _SETTINGS_LOCK = RLock()
 
 
 _MODEL_METADATA: dict[tuple[tuple[str, str], str, str], dict[str, Any]] = {}
+_MODEL_ENDPOINT_KINDS: dict[tuple[tuple[str, str], str, str, str], str] = {}
 
 
 _GLOBAL_SCOPE_ID = "__global__"
@@ -622,6 +657,7 @@ def _settings_values(store: Any) -> dict[str, Any]:
         "context_window_source": "",
         "context_window_updated_at": "",
         "reasoning_effort": "none",
+        "endpoint_kind": "",
         }
     # The provider registry is the authoritative per-provider profile.  The
     # SQLite row remains a compatibility mirror for old installations and for
@@ -639,9 +675,16 @@ def _settings_values(store: Any) -> dict[str, Any]:
             "max_output_tokens",
             "context_window_source",
             "reasoning_effort",
+            "endpoint_kind",
         ):
             if field in profile:
                 values[field] = profile[field]
+    values["endpoint_kind"] = normalize_endpoint_kind(
+        values.get("endpoint_kind"),
+        fallback=default_endpoint_kind(str(values.get("model") or ""))
+        if provider == "command-code"
+        else OPENAI_CHAT_COMPLETIONS,
+    )
     return values
 
 
@@ -678,6 +721,12 @@ def _public_settings(
         provider,
         str(values.get("model") or ""),
         requested_reasoning_effort,
+    )
+    endpoint_kind = normalize_endpoint_kind(
+        values.get("endpoint_kind"),
+        fallback=default_endpoint_kind(str(values.get("model") or ""))
+        if provider == "command-code"
+        else OPENAI_CHAT_COMPLETIONS,
     )
     provider_credentials = {}
     for provider_name in sorted(PROVIDERS):
@@ -716,6 +765,7 @@ def _public_settings(
         "provider": provider,
         "base_url": str(values.get("base_url") or ""),
         "model": str(values.get("model") or ""),
+        "endpoint_kind": endpoint_kind,
         "timeout_seconds": float(values.get("timeout_seconds") or 30),
         "context_window": context_window,
         "max_output_tokens": max_output_tokens,
@@ -830,6 +880,7 @@ def _refuse_if_provider_config_drifted(store: Any, snapshot: Mapping[str, Any]) 
         "timeout_seconds",
         "context_window",
         "max_output_tokens",
+        "endpoint_kind",
         "secret_source",
     ):
         expected = snapshot.get(key)
@@ -866,7 +917,7 @@ def assert_story_model_settings_snapshot_current(store: Any, snapshot: Mapping[s
     stable_snapshot = {
         key: snapshot[key]
         for key in (
-            "provider", "base_url", "model", "timeout_seconds", "secret_source",
+            "provider", "base_url", "model", "endpoint_kind", "timeout_seconds", "secret_source",
             "secret_storage", "settings_updated_at", "secret_version",
             "secret_fingerprint",
         )
@@ -932,6 +983,10 @@ def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None
         "api_key": api_key,
         "timeout_seconds": float(values.get("timeout_seconds") or 30.0),
         "reasoning_effort": str(values.get("reasoning_effort") or "none"),
+        "endpoint_kind": normalize_endpoint_kind(
+            values.get("endpoint_kind"),
+            fallback=default_endpoint_kind(model) if provider == "command-code" else OPENAI_CHAT_COMPLETIONS,
+        ),
     }
 
 
@@ -989,6 +1044,31 @@ def update_model_settings(
             next_provider == normalize_provider_name(values.get("provider") or "offline")
             and next_model == str(values.get("model") or "").strip()
         )
+        cached_endpoint_kind = _MODEL_ENDPOINT_KINDS.get(
+            (_settings_key(store), next_provider, api_base_url(next_base_url), next_model)
+        )
+        if cached_endpoint_kind:
+            next_endpoint_kind = cached_endpoint_kind
+        elif same_model:
+            next_endpoint_kind = normalize_endpoint_kind(
+                values.get("endpoint_kind"),
+                fallback=default_endpoint_kind(next_model)
+                if next_provider == "command-code"
+                else OPENAI_CHAT_COMPLETIONS,
+            )
+        elif provider_changed and str(saved_provider_profile.get("model") or "").strip() == next_model:
+            next_endpoint_kind = normalize_endpoint_kind(
+                saved_provider_profile.get("endpoint_kind"),
+                fallback=default_endpoint_kind(next_model)
+                if next_provider == "command-code"
+                else OPENAI_CHAT_COMPLETIONS,
+            )
+        else:
+            next_endpoint_kind = (
+                default_endpoint_kind(next_model)
+                if next_provider == "command-code"
+                else OPENAI_CHAT_COMPLETIONS
+            )
         next_reasoning_effort = str(
             reasoning_effort
             if reasoning_effort is not None
@@ -1061,6 +1141,7 @@ def update_model_settings(
             {
                 "base_url": next_base_url,
                 "model": next_model,
+                "endpoint_kind": next_endpoint_kind,
                 "timeout_seconds": next_timeout,
                 "context_window": cached_metadata.get("context_window"),
                 "max_output_tokens": cached_metadata.get("max_output_tokens"),
@@ -1110,6 +1191,7 @@ def update_model_settings(
             max_output_tokens=cached_metadata.get("max_output_tokens"),
             context_window_source=cached_metadata.get("context_window_source", "") if cached_metadata else "",
             reasoning_effort=next_reasoning_effort,
+            endpoint_kind=next_endpoint_kind,
             _db_path=key[0],
         )
         resolved_key = _resolved_api_key(store, next_provider)
@@ -1171,6 +1253,8 @@ def provider_for(
                 reasoning_effort = profile.get("reasoning_effort") or "none"
             else:
                 reasoning_effort = values.get("reasoning_effort") or "none"
+            active_model = str(values.get("model") or "").strip()
+            active_endpoint_kind = values.get("endpoint_kind")
             values.update({
                 "provider": provider,
                 "base_url": _validate_base_url(str(base_url or "")),
@@ -1178,6 +1262,46 @@ def provider_for(
                 "timeout_seconds": float(timeout_seconds),
                 "reasoning_effort": str(reasoning_effort or "none"),
             })
+            normalized_base_url = str(values["base_url"])
+            normalized_model = str(values["model"])
+            cached_endpoint_kind = _MODEL_ENDPOINT_KINDS.get(
+                (
+                    _settings_key(store),
+                    provider,
+                    api_base_url(normalized_base_url),
+                    normalized_model,
+                )
+            )
+            if settings_override.get("endpoint_kind"):
+                selected_override_endpoint_kind = normalize_endpoint_kind(
+                    settings_override.get("endpoint_kind"),
+                    fallback=default_endpoint_kind(normalized_model)
+                    if provider == "command-code"
+                    else OPENAI_CHAT_COMPLETIONS,
+                )
+            elif cached_endpoint_kind:
+                selected_override_endpoint_kind = cached_endpoint_kind
+            elif provider_changed and str(profile.get("model") or "").strip() == normalized_model:
+                selected_override_endpoint_kind = normalize_endpoint_kind(
+                    profile.get("endpoint_kind"),
+                    fallback=default_endpoint_kind(normalized_model)
+                    if provider == "command-code"
+                    else OPENAI_CHAT_COMPLETIONS,
+                )
+            elif not provider_changed and normalized_model == active_model:
+                selected_override_endpoint_kind = normalize_endpoint_kind(
+                    active_endpoint_kind,
+                    fallback=default_endpoint_kind(normalized_model)
+                    if provider == "command-code"
+                    else OPENAI_CHAT_COMPLETIONS,
+                )
+            else:
+                selected_override_endpoint_kind = (
+                    default_endpoint_kind(normalized_model)
+                    if provider == "command-code"
+                    else OPENAI_CHAT_COMPLETIONS
+                )
+            values["endpoint_kind"] = selected_override_endpoint_kind
             if provider_changed:
                 values["context_window"] = profile.get("context_window")
                 values["max_output_tokens"] = profile.get("max_output_tokens")
@@ -1193,6 +1317,17 @@ def provider_for(
             raise ProviderUnavailable(f"unsupported model provider: {provider}")
         definition = PROVIDER_DEFAULTS[provider]
         selected_model = str(model_override or values.get("model") or definition["model"]).strip()
+        selected_endpoint_kind = _MODEL_ENDPOINT_KINDS.get(
+            (_settings_key(store), provider, api_base_url(str(values.get("base_url") or definition["base_url"])), selected_model)
+        )
+        if not selected_endpoint_kind:
+            selected_endpoint_kind = (
+                values.get("endpoint_kind")
+                if selected_model == str(values.get("model") or "").strip()
+                else default_endpoint_kind(selected_model)
+                if provider == "command-code"
+                else OPENAI_CHAT_COMPLETIONS
+            )
         values = _merge_cached_model_metadata(store, values)
         manual_context_window = (
             _positive_int(values.get("context_window"))
@@ -1210,6 +1345,12 @@ def provider_for(
             context_window=manual_context_window or model_metadata.get("context_window") or _positive_int(values.get("context_window")),
             max_output_tokens=model_metadata.get("max_output_tokens") or _positive_int(values.get("max_output_tokens")),
             reasoning_effort=str(values.get("reasoning_effort") or "none"),
+            endpoint_kind=normalize_endpoint_kind(
+                selected_endpoint_kind,
+                fallback=default_endpoint_kind(selected_model)
+                if provider == "command-code"
+                else OPENAI_CHAT_COMPLETIONS,
+            ),
             dispatch_guard=(
                 (lambda: story_model_settings_snapshot_guard(store, settings_snapshot))
                 if settings_snapshot is not None
@@ -1228,7 +1369,7 @@ def test_provider(
     """Probe a provider's model catalog without generating billable text.
 
     Catalog-capable adapters send the configured API key with a GET /models request and
-    confirm that the selected model is listed and supports this adapter's chat endpoint.
+    confirm that the selected model is listed and has a protocol StoryIDE can dispatch.
     Catalog APIs do not universally enforce inference permissions, so this is not proof
     that a later generation request will be accepted. Local fake/offline adapters retain
     their existing behavior.
@@ -1256,17 +1397,26 @@ def test_provider(
                     "simulated": False,
                 }
             supported_endpoints = model_detail.get("supported_endpoints")
-            if supported_endpoints and not _supports_chat_completions(supported_endpoints):
+            if provider_instance.name == "command-code":
+                selected_endpoint_kind = endpoint_kind_for_model(selected_model, supported_endpoints)
+            else:
+                selected_endpoint_kind = (
+                    OPENAI_CHAT_COMPLETIONS
+                    if not supported_endpoints or _supports_chat_completions(supported_endpoints)
+                    else None
+                )
+            if not selected_endpoint_kind:
                 return {
                     "status": "failed",
                     "code": "model_endpoint_unsupported",
-                    "message": "服务商清单未声明此模型支持 /chat/completions。",
+                    "message": "服务商清单未声明此模型支持 StoryIDE 可用的请求接口。",
                     "simulated": False,
                 }
             return {
                 "status": "succeeded",
                 "provider": provider_instance.name,
                 "model": selected_model,
+                "endpoint_kind": selected_endpoint_kind,
                 "verification": "catalog",
                 "simulated": False,
             }

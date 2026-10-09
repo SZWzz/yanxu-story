@@ -116,7 +116,8 @@ def inspect_request_budget(payload: Mapping[str, Any], *, context_window: int | 
     """
 
     window = int(context_window or 0)
-    input_payload = {key: value for key, value in payload.items() if key != "max_tokens"}
+    output_fields = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+    input_payload = {key: value for key, value in payload.items() if key not in output_fields}
     serialized = json.dumps(
         input_payload,
         ensure_ascii=False,
@@ -125,7 +126,16 @@ def inspect_request_budget(payload: Mapping[str, Any], *, context_window: int | 
         default=str,
     )
     input_tokens = estimate_context_tokens(serialized)
-    raw_output = payload.get("max_tokens")
+    raw_output = next(
+        (
+            payload.get(name)
+            for name in output_fields
+            if isinstance(payload.get(name), int)
+            and not isinstance(payload.get(name), bool)
+            and payload.get(name) > 0
+        ),
+        None,
+    )
     output_reserve = (
         int(raw_output)
         if isinstance(raw_output, int) and not isinstance(raw_output, bool) and raw_output > 0

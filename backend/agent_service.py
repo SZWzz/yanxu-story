@@ -4080,6 +4080,7 @@ class AgentService:
         return OpenAICompatStreamFn(
             base_url=endpoint["base_url"],
             provider=endpoint["provider"],
+            endpoint_kind=endpoint["endpoint_kind"],
             model_name=endpoint["model"],
             api_key=endpoint["api_key"],
             timeout_seconds=float(endpoint["timeout_seconds"] or 30.0),
