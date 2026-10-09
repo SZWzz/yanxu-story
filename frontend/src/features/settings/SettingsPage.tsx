@@ -460,6 +460,133 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
   );
 }
 
+function LocalRagModelManagerCard({
+  kind,
+  status,
+  active,
+  startingDownload,
+  startingModel,
+  stoppingModel,
+  notice,
+  onDownload,
+  onStart,
+  onStop,
+}: {
+  kind: LocalRagModelKind;
+  status: LocalRagModelsStatus | null;
+  active: boolean;
+  startingDownload: boolean;
+  startingModel: boolean;
+  stoppingModel: boolean;
+  notice: string | null;
+  onDownload: (kind: LocalRagModelKind) => void;
+  onStart: (kind: LocalRagModelKind) => void;
+  onStop: (kind: LocalRagModelKind) => void;
+}) {
+  const model = status?.models[kind];
+  const downloading = model?.status === 'downloading';
+  return (
+    <section
+      aria-label={kind === 'embedding' ? '本地向量模型控制' : '本地重排模型控制'}
+      className="rounded-card bg-inset p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
+          <p className="mt-1 text-meta text-ink-3">
+            {active
+              ? '当前来源为本地，此模型会参与检索。'
+              : '模型可独立下载、启动和停止；只有将来源切换为“本地”时才会参与检索。'}
+          </p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <Button
+            size="sm"
+            variant={model?.downloaded ? 'secondary' : 'primary'}
+            disabled={startingDownload || downloading || model?.downloaded === true}
+            onClick={() => onDownload(kind)}
+          >
+            {model?.downloaded ? '已下载' : downloading ? '正在下载…' : model?.status === 'partial' || model?.status === 'failed' || model?.status === 'invalid' ? '继续 / 重试' : '下载模型'}
+          </Button>
+          <Button
+            size="sm"
+            variant={model?.running ? 'secondary' : 'primary'}
+            disabled={
+              startingModel
+              || startingDownload
+              || downloading
+              || model?.downloaded !== true
+              || !status?.engine.available
+              || model?.running === true
+            }
+            onClick={() => onStart(kind)}
+          >
+            {model?.running
+              ? '已启动'
+              : startingModel
+                ? '正在启动…'
+                : model?.downloaded === true && model.runtimeError
+                  ? '重试启动'
+                  : '启动模型'}
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!model?.running || startingModel || stoppingModel}
+            onClick={() => onStop(kind)}
+          >
+            {stoppingModel ? '正在停止…' : '停止'}
+          </Button>
+        </div>
+      </div>
+      {!model ? (
+        <p role="status" className="mt-2 text-meta text-ink-3">正在读取模型状态…</p>
+      ) : (
+        <div className="mt-2 space-y-1">
+          {downloading ? (
+            <>
+              <progress
+                aria-label="模型下载进度"
+                className="h-1.5 w-full accent-accent"
+                max={1}
+                value={model.progress}
+              />
+              <p role="status" className="text-meta text-ink-3">
+                下载中：{(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB
+              </p>
+            </>
+          ) : model.downloaded ? (
+            <p role="status" className="text-meta text-ink-3">
+              {model.running
+                ? '已下载并校验；本机推理服务正在运行。点击“停止”后，下次实际使用时会自动重新启动。'
+                : '文件已下载；可手动启动，也会在首次使用时按需启动本机推理服务。'}
+            </p>
+          ) : model.status === 'partial' ? (
+            <p role="status" className="text-meta text-ink-3">
+              上次下载中断，可继续：{(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB
+            </p>
+          ) : model.status === 'not_downloaded' ? (
+            <p role="status" className="text-meta text-ink-3">
+              尚未下载（约 {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB）；下载后可单独启动此模型。
+            </p>
+          ) : model.status === 'invalid' ? (
+            <p role="alert" className="text-meta text-red">已有模型文件与清单不符；重新下载会替换这个不完整文件。</p>
+          ) : model.error ? (
+            <p role="alert" className="text-meta text-red">{model.error}</p>
+          ) : null}
+          {model.runtimeError ? (
+            <p role="alert" className="text-meta text-red">推理服务启动失败：{model.runtimeError}</p>
+          ) : null}
+        </div>
+      )}
+      {status && !status.engine.available ? (
+        <p className="mt-2 text-meta text-ink-3">{status.engine.message}</p>
+      ) : null}
+      {notice ? <p role="alert" className="mt-2 text-meta text-red">{notice}</p> : null}
+    </section>
+  );
+}
+
 function ProviderGroup({
   projectId,
   kind,
@@ -482,7 +609,7 @@ function ProviderGroup({
   const [startingDownload, setStartingDownload] = useState(false);
   const [startingModel, setStartingModel] = useState(false);
   const [stoppingModel, setStoppingModel] = useState(false);
-  const showLocalModelControls = state.kind === 'ready' && state.value.provider === 'local-qwen3';
+  const shouldPollLocalModels = state.kind === 'ready';
   const refreshLocalModels = useCallback(async () => {
     const result = await fetchLocalRagModels();
     if (result.kind === 'ok') {
@@ -493,11 +620,11 @@ function ProviderGroup({
     }
   }, []);
   useEffect(() => {
-    if (!showLocalModelControls) return;
+    if (!shouldPollLocalModels) return;
     void refreshLocalModels();
     const timer = window.setInterval(() => void refreshLocalModels(), 1200);
     return () => window.clearInterval(timer);
-  }, [refreshLocalModels, showLocalModelControls]);
+  }, [refreshLocalModels, shouldPollLocalModels]);
   const downloadModel = async (modelKind: LocalRagModelKind) => {
     setStartingDownload(true);
     const result = await startLocalRagModelDownload(modelKind);
@@ -593,112 +720,6 @@ function ProviderGroup({
         </>
       ) : isLocalAdvanced ? (
         <>
-          <Row label="模型">
-            <input
-              aria-label={`${kind} model`}
-              className={inputClass}
-              value={`${value.model} · GGUF Q4_K_M (INT4)`}
-              readOnly
-            />
-          </Row>
-          <section
-            aria-label={kind === 'embedding' ? '向量模型下载' : '重排模型下载'}
-            className="rounded-card bg-inset p-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
-                <p className="mt-1 text-meta text-ink-3">约 377 MiB · 仅在点击下载后保存到本机</p>
-              </div>
-              {(() => {
-                const model = localModels?.models[kind];
-                const downloading = model?.status === 'downloading';
-                return (
-                  <div className="flex shrink-0 gap-2">
-                    <Button
-                      size="sm"
-                      variant={model?.downloaded ? 'secondary' : 'primary'}
-                      disabled={startingDownload || downloading || model?.downloaded === true}
-                      onClick={() => void downloadModel(kind)}
-                    >
-                      {model?.downloaded ? '已下载' : downloading ? '正在下载…' : model?.status === 'partial' || model?.status === 'failed' || model?.status === 'invalid' ? '继续 / 重试' : '下载模型'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={model?.running ? 'secondary' : 'primary'}
-                      disabled={
-                        startingModel
-                        || startingDownload
-                        || downloading
-                        || model?.downloaded !== true
-                        || !localModels?.engine.available
-                        || model?.running === true
-                      }
-                      onClick={() => void startModel(kind)}
-                    >
-                      {model?.running
-                        ? '已启动'
-                        : startingModel
-                          ? '正在启动…'
-                          : localModels && !localModels.engine.available
-                            ? '缺少运行时'
-                            : model?.downloaded !== true
-                              ? '先下载'
-                              : model?.runtimeError
-                                ? '重试启动'
-                        : '启动模型'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={!model?.running || startingModel || stoppingModel}
-                      onClick={() => void stopModel(kind)}
-                    >
-                      {stoppingModel ? '正在停止…' : '停止'}
-                    </Button>
-                  </div>
-                );
-              })()}
-            </div>
-            {(() => {
-              const model = localModels?.models[kind];
-              if (!model) return <p role="status" className="mt-2 text-meta text-ink-3">正在读取模型状态…</p>;
-              const received = `${(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / ${(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB`;
-              return (
-                <div className="mt-2 space-y-1">
-                  {model.status === 'downloading' ? (
-                    <>
-                      <progress
-                        aria-label="模型下载进度"
-                        className="h-1.5 w-full accent-accent"
-                        max={1}
-                        value={model.progress}
-                      />
-                      <p role="status" className="text-meta text-ink-3">下载中：{received}</p>
-                    </>
-                  ) : model.downloaded ? (
-                    <p role="status" className="text-meta text-ink-3">
-                      {model.running
-                        ? '已下载并校验；本机推理服务正在运行。点击“停止”后，下次实际使用时会自动重新启动。'
-                        : '文件已下载；可手动启动，也会在首次使用时按需启动本机推理服务。'}
-                    </p>
-                  ) : model.status === 'partial' ? (
-                    <p role="status" className="text-meta text-ink-3">上次下载中断，可继续：{received}</p>
-                  ) : model.status === 'invalid' ? (
-                    <p role="alert" className="text-meta text-red">已有模型文件与清单不符；重新下载会替换这个不完整文件。</p>
-                  ) : model.error ? (
-                    <p role="alert" className="text-meta text-red">{model.error}</p>
-                  ) : null}
-                </div>
-              );
-            })()}
-            {localModels?.models[kind].runtimeError ? (
-              <p role="alert" className="mt-2 text-meta text-red">推理服务启动失败：{localModels.models[kind].runtimeError}</p>
-            ) : null}
-            {localModels && !localModels.engine.available ? (
-              <p className="mt-2 text-meta text-ink-3">{localModels.engine.message}</p>
-            ) : null}
-          </section>
           <Row label="超时（秒）" hint="范围 1–120。首次加载模型可能需要更长时间。">
             <input
               aria-label={`${kind} timeout`}
@@ -717,9 +738,8 @@ function ProviderGroup({
             {kind === 'embedding'
               ? '此处的向量在本机生成；若重排选择 API，候选片段仍会发送给重排 API。'
               : '此处的重排在本机完成；若向量选择 API，文稿分段和查询仍会发送给向量 API。'}
-            {' '}本机推理不需要 API Key；下载完成后，选用此来源时会按需启动模型。
+            {' '}本机推理不需要 API Key；本机高级模型可以在下方单独下载、启动或停止。
           </p>
-          {localModelNotice ? <p role="alert" className="text-meta text-red">{localModelNotice}</p> : null}
         </>
       ) : (
         <>
@@ -790,6 +810,18 @@ function ProviderGroup({
           </p>
         </>
       )}
+      <LocalRagModelManagerCard
+        kind={kind}
+        status={localModels}
+        active={isLocalAdvanced}
+        startingDownload={startingDownload}
+        startingModel={startingModel}
+        stoppingModel={stoppingModel}
+        notice={localModelNotice}
+        onDownload={(modelKind) => void downloadModel(modelKind)}
+        onStart={(modelKind) => void startModel(modelKind)}
+        onStop={(modelKind) => void stopModel(modelKind)}
+      />
       {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>
   );

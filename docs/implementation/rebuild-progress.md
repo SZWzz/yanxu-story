@@ -3618,3 +3618,9 @@ Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the d
 Embedding 与 Reranker 各自提供模型下载、启动和停止操作，并保持进程相互独立。启动复用权重 SHA-256 校验及 loopback 就绪检查；停止仅结束指定模型的 llama-server，终止超时后升级为 kill，退出确认后释放对应日志句柄。设置页轮询运行状态，停止后下次真实检索仍按需重启。启动失败会清理未就绪进程，避免遗留后台服务。
 
 验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`docker compose config --quiet`、`git diff --check` 均通过。重启本地 `backend.main:app` 后，`/health/live` 与 `/` 均返回 HTTP 200；OpenAPI 包含按 kind 区分的 `/start`、`/stop` 路由，首页加载 `index-DJpuvCg4.js` 和 `index-BRFtFq8L.css`。开发环境未安装 `llama-server` 且未下载权重，因此未实际启动模型；未运行测试或下载模型。
+
+## 2026-10-09：本机高级模型操作区不再依赖来源选择
+
+修正向量/重排设置页的管理入口：此前下载、启动、停止按钮被嵌在“本地”来源分支，当前选择“默认”或“API”时会完全隐藏。现将 Qwen3 管理卡片常驻在两个设置页中，分别显示下载、启动、停止和运行时状态；只在来源选为“本地”时参与检索，不改动当前来源。设置页在打开时读取状态并持续轮询。
+
+验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。重启 8765 工作区后，浏览器在“重排 → 默认”状态下已可见三个独立按钮；未下载权重且开发环境缺少 `llama-server`，因此启动按钮正确禁用。未运行测试。
