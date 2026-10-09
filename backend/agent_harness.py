@@ -114,6 +114,7 @@ def build_execution_plan(
     mutation_terms = (
         "修改", "写入", "更新", "删除", "创建", "重构", "替换", "整理", "生成", "改", "写", "落库",
         "完善", "补充", "丰富", "扩写", "续写", "润色", "优化", "梳理", "同步", "关联", "调整", "重写",
+        "直接进库", "直接入库", "全部采用", "全部采纳", "采用吧", "采纳吧", "提交到正典", "写入正典",
         "write", "update", "delete", "create", "refactor", "replace", "generate", "apply", "improve", "expand",
     )
     direction_terms = (
@@ -445,6 +446,16 @@ def instructions_for(
         "proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete "
         "content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not "
         "a second approval gate, and do not route the author to a review."
+    )
+    base_instructions += (
+        "\nStory-material approval protocol: staging an entity, relationship, fact, or story-thread change leaves it "
+        "pending and does not change canon. Only when the author's current message clearly says to adopt, accept, "
+        "or commit those pending story-material proposals, inspect them with list_pending_proposals and call "
+        "apply_story_proposals with the exact matching IDs from this conversation. That explicit chat decision is "
+        "the authorization; do not ask for a second UI approval. The tool validates each item and records Story Commits. "
+        "Do not infer approval from the original request, the assistant's own suggestion, or a question about whether "
+        "something should be adopted. Drafts, directions, blueprints, and chapter candidates remain staged for their "
+        "separate author action."
     )
     # The author picked one of the three delivered tasks, and the shape of the answer is
     # part of that choice: an artifact whose text will be spliced into a quoted range is

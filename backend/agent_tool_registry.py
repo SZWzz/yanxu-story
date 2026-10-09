@@ -8,6 +8,7 @@ from dataclasses import replace
 from .agent_tool_contracts import ToolDefinition, ToolHandler
 from .agent_tool_schemas import (
     ApplyPatchArgs,
+    ApplyStoryProposalsArgs,
     AskStoryDirectionArgs,
     AskUserQuestionArgs,
     CardSetDetailArgs,
@@ -96,6 +97,7 @@ _TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
     "write_chapter": ("document_write", "canon_write"),
     "manage_chapter": ("document_write", "canon_write"),
     "stage_entity_change": ("candidate_write",),
+    "apply_story_proposals": ("canon_write",),
     "stage_relationship_change": ("candidate_write",),
     "stage_fact_change": ("candidate_write",),
     "stage_material_change": ("candidate_write",),
@@ -674,6 +676,25 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.proposals",
             access="read",
             handler=handlers['_list_pending_proposals'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="apply_story_proposals",
+            description=(
+                "Apply exact pending entity, relationship, fact, or story-thread proposals created in this conversation. "
+                "This tool is available only when the author's current message explicitly approves/adopts the proposals; "
+                "that chat decision is the authorization, so do not ask for a second approval. It validates each proposal "
+                "and records a Story Commit. Never use it for drafts, outlines, blueprints, or directions."
+            ),
+            args_model=ApplyStoryProposalsArgs,
+            category="story.materials.apply",
+            access="author_action",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=handlers["_preview_apply_story_proposals"],
+            handler=handlers["_apply_story_proposals"],
         )
     )
     definitions.append(

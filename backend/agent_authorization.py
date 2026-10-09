@@ -49,6 +49,12 @@ def decide_tool_authorization(definition: object, mode: str | None) -> ToolAutho
     name = str(getattr(definition, "name", "") or "")
     category = str(getattr(definition, "category", "") or "")
 
+    if access == "author_action":
+        # The current-turn author intent is checked against the server-owned
+        # routing manifest again in the tool handler; this access class avoids
+        # creating a second, redundant approval interaction. The gateway still
+        # journals the operation because the definition requires approval.
+        return ToolAuthorization(normalized, True, False, "explicit_author_intent")
     if not requires_approval or access == "read":
         return ToolAuthorization(normalized, True, False, "read_only")
     if normalized == "ask":

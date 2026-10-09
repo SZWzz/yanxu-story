@@ -229,6 +229,7 @@ from .agent_tool_files import (
     write_file as _write_file_impl,
 )
 from .agent_tool_proposals import (
+    _apply_story_proposals,
     _chapter_change_values,
     _fact_values,
     _relationship_values,
@@ -243,6 +244,7 @@ from .agent_tool_proposals import (
     _stage_thread_change,
     _stage_typed_proposal,
     _thread_change_values,
+    _preview_apply_story_proposals,
 )
 from .story_material_candidates import bounded_changes as bounded_material_changes
 from .story_write_coordinator import preview_record_change
@@ -1039,7 +1041,9 @@ class AgentToolRegistry:
         def lease_is_valid() -> bool:
             return tool_context.lease_is_valid is None or bool(tool_context.lease_is_valid())
 
-        if journal is not None and _definition.requires_approval:
+        if journal is not None and (
+            _definition.requires_approval or _definition.access == "author_action"
+        ):
             expected_args_hash = _tool_args_hash(raw_args)
             if authorization.requires_user_approval:
                 if not binding or binding.get("status") != "resolved":
@@ -2071,6 +2075,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
 
     return dict((
         ('_analyze_chapter_semantics', _analyze_chapter_semantics),
+        ('_apply_story_proposals', _apply_story_proposals),
         ('_apply_patch', _apply_patch),
         ('_ask_story_direction', _ask_story_direction),
         ('_ask_user_question', _ask_user_question),
@@ -2120,6 +2125,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_list_story_threads', _list_story_threads),
         ('_manage_skill', _manage_skill),
         ('_preview_apply_patch', _preview_apply_patch),
+        ('_preview_apply_story_proposals', _preview_apply_story_proposals),
         ('_preview_forget_agent_memory', _preview_forget_agent_memory),
         ('_preview_manage_skill', _preview_manage_skill),
         ('_preview_propose_agent_memory', _preview_propose_agent_memory),

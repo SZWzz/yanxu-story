@@ -3702,3 +3702,11 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 排查发现，用量投影器算出的 `max_input_tokens` 被尝试记录的存储和公开字段白名单过滤；多请求 Agent 回合恢复后只剩累计输入量，前端无法判断其中最大的单次上下文用量。现将该字段加入持久化快照与恢复 API 白名单。旧回合没有保存各次请求的输入量峰值，无法安全从累计值还原，继续显示未知；新回合完成后会记录并显示单次最大上下文用量。
 
 验证：`.venv/bin/python -m py_compile backend/agent_store_util.py backend/agent_store.py backend/agent_contracts.py`、`git diff --check` 通过。未运行测试或真实 Provider 请求。
+
+## 2026-10-09：故事资料提案可由对话中的明确批准直接采用
+
+新增 `apply_story_proposals`：作者在当前对话明确说采用、采纳、批准或进库后，Agent 读取待审提案并以精确 ID 提交；工具只对当前会话的正典人物、关系、事实、故事线提案开放，继续走 `ReviewService.commit_agent_proposal` 的原有校验并为每项记录 Story Commit。路由清单和操作日志都绑定当前项目、会话、回合；作者的这条明确对话决策就是授权，不再弹第二次批准。疑问句、普通讨论、生成提案时的原始请求，以及蓝图、草稿、方向等候选都不会因此写入正典。提交失败会明确报告已完成项和失败项，不伪报全部成功。
+
+当前会话已有的七条获作者明确采用的提案已按现有提交服务写入正典；随后只读核对显示七条均为 `committed`：更新顾宁资料，以及新建小满、张文远、器修少女、沉默刀客、旧案师父、黑暗灯塔之主。
+
+验证：`.venv/bin/python -m py_compile backend/agent_authorization.py backend/agent_harness.py backend/agent_tool_proposals.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tool_schemas.py backend/agent_tools.py` 与 `git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`；只读 API 核对七条提案均为 `committed`，七个人物资料均可从实体列表读取。未运行测试或真实 Provider 请求。

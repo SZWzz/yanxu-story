@@ -124,6 +124,12 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                  ("人物资料", "人物关系", "是什么身份", "是什么关系", "关系是什么", "故事线", "查一下设定", "正典资料")),
     _RoutingRule("materials.propose.v1", "materials_propose",
                  ("新增人物", "新增顾宁", "建立关系", "新增设定", "提出资料变更", "把设定记下来", "人物设定记下来", "创建人物资料")),
+    _RoutingRule("materials.apply.v1", "materials_apply",
+                 ("全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
+                  "采用这些资料", "采纳这些资料", "采用这些提案", "采纳这些提案", "确认采用", "确认采纳",
+                  "批准这些提案", "批准刚才的提案", "通过这些提案", "通过刚才的提案",
+                  "采用上面的提案", "采纳上面的提案", "采用吧", "采纳吧", "进库吧", "入库吧",
+                  "直接进库", "直接入库", "提交到正典", "写入正典", "批准并入库", "按批准结果进库")),
     _RoutingRule("semantics.v1", "semantics",
                  ("人物引用", "实体引用", "语义分析", "语义问题", "所有称呼", "别名引用")),
     _RoutingRule("semantics.apply.v1", "semantics_apply",
@@ -180,6 +186,14 @@ _APPLY_EFFECTS = frozenset({"canon_write", "document_write", "workspace_write", 
 _STORY_APPLY_CUES = (
     "写进正文", "替换正文", "更新到正文", "更新第三章", "应用到正文", "保存到正文"
 )
+_MATERIALS_APPLY_CUES = (
+    "全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
+    "采用这些资料", "采纳这些资料", "采用这些提案", "采纳这些提案", "确认采用", "确认采纳",
+    "批准这些提案", "批准刚才的提案", "通过这些提案", "通过刚才的提案",
+    "采用上面的提案", "采纳上面的提案", "采用吧", "采纳吧", "进库吧", "入库吧",
+    "直接进库", "直接入库", "提交到正典", "写入正典", "批准并入库", "按批准结果进库",
+)
+_MATERIALS_APPLY_QUESTION_CUES = ("是不是", "是否", "会不会", "能不能", "可不可以", "要不要", "该不该")
 _EXPLICIT_STORY_APPLY_TARGET = re.compile(
     r"(?:写入|写进|更新(?:到)?|应用(?:到)?|保存(?:到)?)\s*"
     r"(?:第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章|正文|章节|本章|这一章|这章|这一段|当前章节)"
@@ -239,6 +253,11 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    phases=("propose",), context_priority=35,
                    effect_tags=("reviewable_candidate", "candidate_write"), requires=("materials.read",),
                    mutation_domains=("story.material.proposals",),
+                   forbidden_substitutes=("workspace.command", "workspace.write", "chapter.edit")),
+    ToolCapability("materials.apply", "采用故事资料提案", "将作者在当前对话中明确批准的正典资料提案写入故事资料库。",
+                   ("apply_story_proposals",), phases=("apply",), context_priority=36,
+                   effect_tags=("canon_write",), requires=("materials.read",),
+                   mutation_domains=("story.material.canon",),
                    forbidden_substitutes=("workspace.command", "workspace.write", "chapter.edit")),
     ToolCapability("story.semantics", "语义与引用", "读取章节语义和实体引用。",
                    ("analyze_chapter_semantics", "find_story_semantic_references"),
@@ -381,6 +400,15 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         memory_subjects=("character", "relationship", "world", "plot"),
         source_pipeline=("material_read", "reviewable_proposal"), context_priority=30,
         effect_tags=("reviewable_candidate",),
+    ),
+    WorkflowProfile(
+        "materials_apply", "采用故事资料提案", "只在作者当前消息明确采用或批准时，将当前会话的正典资料提案写入资料库。",
+        ("全部采用刚才的人物资料提案", "批准后把这些故事资料写入正典"),
+        ("这些资料是否应该进库", "讨论是否采用这份提案"), "apply", ("materials.apply",),
+        optional_capabilities=("materials.read",),
+        memory_subjects=("character", "relationship", "world", "plot"),
+        source_pipeline=("pending_material_proposal", "current_author_approval", "story_commit"),
+        context_priority=31, effect_tags=("explicit_author_apply", "canon_write"),
     ),
     WorkflowProfile(
         "semantics", "语义与引用检查", "检查章节中引用、别名与语义问题，不修改正文。",
@@ -564,6 +592,7 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "story_direction": ("story.plot",),
     "materials_read": ("story.material",),
     "materials_propose": ("story.material",),
+    "materials_apply": ("story.material",),
     "semantics": ("story.chapter.canon", "story.entity.references"),
     "semantics_apply": ("story.chapter.canon", "story.entity.references"),
     "review": ("story.project", "story.chapter.canon"),
@@ -740,6 +769,21 @@ def _contains_explicit_story_apply_target(text: str) -> bool:
     return False
 
 
+def _contains_explicit_materials_apply(text: str) -> bool:
+    """Only route direct story-material writes for a clear, current adoption instruction."""
+
+    clauses = re.split(r"[，,。；;！？!?\n]", text)
+    for clause in clauses:
+        current = clause.strip()
+        if not current or any(cue in current for cue in _MATERIALS_APPLY_QUESTION_CUES):
+            continue
+        if current.endswith(("吗", "么", "呢")):
+            continue
+        if _contains_any(current, _MATERIALS_APPLY_CUES):
+            return True
+    return False
+
+
 def route_agent_tools(
     prompt: str,
     definitions: Iterable[ToolDefinition],
@@ -777,6 +821,10 @@ def route_agent_tools(
         if any(rule.profile_id == profile.id for rule in matched_rules)
     )
     profile_by_id = _PROFILE_BY_ID
+
+    if not _contains_explicit_materials_apply(text):
+        profile_ids = tuple(item for item in profile_ids if item != "materials_apply")
+        matched_rules = tuple(rule for rule in matched_rules if rule.profile_id != "materials_apply")
 
     if _contains_any(text, _CANDIDATE_FORBID_CUES):
         profile_ids = tuple(

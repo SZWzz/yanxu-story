@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from .story_state import StoryStateStore
 
 
+# ``author_action`` is authorized by the current turn's explicit author intent;
+# its handler must validate the trusted exposure manifest before writing.
 ToolAccess = Literal["read", "propose", "mutate", "author_action"]
 ToolHandler = Callable[["AgentToolContext", BaseModel], Any | Awaitable[Any]]
 ToolPreview = Callable[["AgentToolContext", BaseModel], Mapping[str, Any]]

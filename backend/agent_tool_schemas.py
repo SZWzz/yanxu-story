@@ -161,6 +161,24 @@ class ListProposalsArgs(StrictToolArgs):
     limit: int = Field(default=20, ge=1, le=100, description="Maximum number of proposals")
 
 
+class ApplyStoryProposalsArgs(StrictToolArgs):
+    proposal_ids: list[str] = Field(
+        min_length=1,
+        max_length=12,
+        description="Exact pending story-material proposal IDs explicitly approved by the author in this conversation",
+    )
+
+    @field_validator("proposal_ids")
+    @classmethod
+    def validate_proposal_ids(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value]
+        if any(not item or len(item) > 200 for item in normalized):
+            raise ValueError("proposal IDs must be non-empty and at most 200 characters")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("proposal IDs must not contain duplicates")
+        return normalized
+
+
 class ListCardSetsArgs(StrictToolArgs):
     chapter_id: str | None = Field(default=None, max_length=200, description="Optional chapter filter")
     limit: int = Field(default=20, ge=1, le=100, description="Maximum number of card sets")
@@ -227,6 +245,7 @@ ToolCapabilityId = Literal[
     "story.direction",
     "materials.read",
     "materials.propose",
+    "materials.apply",
     "story.semantics",
     "story.semantics.apply",
     "story.review",
