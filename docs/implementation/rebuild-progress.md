@@ -3678,3 +3678,9 @@ GLM Agentic 检索使用 GLM-4.7-Flash 时，在模型调用处使用进程级�
 恢复检查点时，先验证旧工具清单与原检查点的身份，再将清单绑定到当前续跑的 `run_id`。这样续跑再次挂起时，新检查点和清单保持同一身份，仍保留原有严格校验。修复了当前失败会话最近一条检查点中沿用了前一尝试 `run_id` 的单字段错位；其项目、会话、回合与尝试身份均在修复前逐项核对。
 
 静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py`、`git diff --check` 通过。修复后的检查点身份只读核验通过；重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，`/` 返回 HTTP 200。未运行测试、未自动重试会话、未调用真实 Provider。
+
+## 2026-10-09：在模型选择器显示上下文用量环
+
+Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次模型请求最大输入 token 数与当前模型上下文窗口计算进度，超过 60% 后变为橙色，其他已知占用为蓝色。后端新增 `max_input_tokens`，避免将 Agent 工具循环中的多次请求相加后误报成单次上下文占用；兼容旧的单请求用量记录。用量或窗口未知时显示空环，并通过悬浮提示和无障碍名称说明用量不可用。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m py_compile backend/agent_runtime/event_projection.py`、`git diff --check` 通过；重启 8765 工作区后 `/health/live` 返回 `{"alive":true}`，浏览器首页重新加载为 StoryIDE。未运行测试或真实 Provider 请求。构建保留既有的大 JS chunk 体积提示。

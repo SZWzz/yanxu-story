@@ -172,6 +172,32 @@ export function Composer({
   const saveModelSettingsPatch = useSettingsStore((state) => state.save);
   const modelSettingsSaving = useSettingsStore((state) => state.saving);
   const chapterModelSummary = useMemo(() => modelSummaryOf(settingsStatus, settings), [settingsStatus, settings]);
+  const contextInputTokens = useAgentStore((state) => {
+    const projection = sessionId ? state.streams[sessionId]?.projection : undefined;
+    if (!projection) return null;
+    for (let turnIndex = projection.order.length - 1; turnIndex >= 0; turnIndex -= 1) {
+      const turn = projection.turns[projection.order[turnIndex]];
+      if (!turn) continue;
+      const attempts = [...turn.attempts].sort((left, right) => right.attempt_no - left.attempt_no);
+      for (const attempt of attempts) {
+        const usage = attempt.usage;
+        if (!usage) continue;
+        if (typeof usage.max_input_tokens === 'number' && Number.isFinite(usage.max_input_tokens)) {
+          return Math.max(0, usage.max_input_tokens);
+        }
+        // Older stored attempts only have a sum. It is exact context size when
+        // the Agent made one provider request; multi-request sums are not.
+        if (usage.requests === 1 && typeof usage.input_tokens === 'number' && Number.isFinite(usage.input_tokens)) {
+          return Math.max(0, usage.input_tokens);
+        }
+        return null;
+      }
+    }
+    return null;
+  });
+  const contextUsage = contextInputTokens !== null && settings?.contextWindow && settings.contextWindow > 0
+    ? { usedTokens: contextInputTokens, contextWindow: settings.contextWindow }
+    : null;
   const [modelPickerAnchor, setModelPickerAnchor] = useState<HTMLButtonElement | null>(null);
   const modelPickerOpen = modelPickerAnchor !== null;
   const modelPickerAvailable = settingsStatus === 'ready'
@@ -1932,6 +1958,7 @@ export function Composer({
           setSelectedReferences((current) => current.filter((item) => item.sourceId !== id));
         }}
         modelSummary={modelSummaryOf(settingsStatus, settings)}
+        contextUsage={contextUsage}
         onOpenSettings={onOpenSettings}
         onOpenModelPicker={modelPickerAvailable ? openModelPicker : undefined}
         modelPickerOpen={modelPickerOpen}

@@ -108,6 +108,7 @@ class EventProjector:
         self._requests = 0
         self._tool_calls = 0
         self._input_tokens = 0
+        self._max_input_tokens = 0
         self._output_tokens = 0
         self._total_tokens = 0
         self._cost_total = 0.0
@@ -134,6 +135,7 @@ class EventProjector:
             self._unknown.add("input")
         else:
             self._input_tokens += usage.input
+            self._max_input_tokens = max(self._max_input_tokens, usage.input)
         if usage.output is None:
             self._unknown.add("output")
         else:
@@ -283,6 +285,9 @@ class EventProjector:
             "requests": self._requests,
             "tool_calls": self._tool_calls,
             "input_tokens": known("input", self._input_tokens),
+            # Context use is the largest individual provider request, not the sum
+            # of requests made while the Agent calls tools and continues its turn.
+            "max_input_tokens": known("input", self._max_input_tokens),
             "output_tokens": known("output", self._output_tokens),
             "total_tokens": known("total", self._total_tokens),
             "cost": known("cost", f"{self._cost_total:g}"),

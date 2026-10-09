@@ -35,6 +35,13 @@ export interface ModelSummary {
   tone: 'ok' | 'warn' | 'error' | 'neutral';
 }
 
+export interface ContextUsage {
+  usedTokens: number;
+  contextWindow: number;
+}
+
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * 8;
+
 const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
   ok: 'text-ink-2',
   warn: 'text-orange',
@@ -63,6 +70,8 @@ export interface PromptBarProps {
   controls?: ReactNode;
   /** 服务端配置中的当前模型名；模型目录通过服务端已保存的连接配置读取。 */
   modelSummary: ModelSummary;
+  /** 最近一次已知模型请求的上下文占用；未知时仍显示空环。 */
+  contextUsage?: ContextUsage | null;
   onOpenSettings: () => void;
   /** 打开模型目录；只有 Composer 已读取到当前模型时才启用。 */
   onOpenModelPicker?: (trigger: HTMLButtonElement) => void;
@@ -98,6 +107,7 @@ export function PromptBar({
   leading,
   controls,
   modelSummary,
+  contextUsage = null,
   onOpenSettings,
   onOpenModelPicker,
   modelPickerOpen = false,
@@ -110,6 +120,15 @@ export function PromptBar({
   focusToken = 0,
 }: PromptBarProps) {
   const canSend = !disabled && !submitting && (retryPending || value.trim().length > 0);
+  const contextRatio = contextUsage && Number.isFinite(contextUsage.usedTokens)
+    && contextUsage.usedTokens >= 0 && Number.isFinite(contextUsage.contextWindow)
+    && contextUsage.contextWindow > 0
+    ? Math.max(0, Math.min(1, contextUsage.usedTokens / contextUsage.contextWindow))
+    : null;
+  const contextPercent = contextRatio === null ? null : Math.round(contextRatio * 100);
+  const contextUsageLabel = contextRatio === null
+    ? '上下文用量暂不可用'
+    : `上下文使用 ${contextPercent}%（${contextUsage?.usedTokens.toLocaleString('zh-CN')} / ${contextUsage?.contextWindow.toLocaleString('zh-CN')} tokens）`;
   /**
    * 文稿侧的预填（B13）：字进来之后光标要跟过去，否则作者得先自己找到输入区。
    * 用递增的 token 而不是布尔值，所以连点同一个动作也能再聚焦一次。
@@ -335,8 +354,35 @@ export function PromptBar({
           }}
           aria-haspopup={onOpenModelPicker ? 'dialog' : undefined}
           aria-expanded={onOpenModelPicker ? modelPickerOpen : undefined}
-          aria-label={onOpenModelPicker ? `选择模型，当前模型 ${modelSummary.label}` : '打开模型设置'}
+          aria-label={onOpenModelPicker
+            ? `选择模型，当前模型 ${modelSummary.label}；${contextUsageLabel}`
+            : '打开模型设置'}
+          title={contextUsageLabel}
         >
+          <span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+            <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none">
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                strokeWidth="2"
+                className="stroke-current text-ink-3"
+              />
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
+                className={cn(
+                  'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
+                  contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
+                )}
+              />
+            </svg>
+          </span>
           <span
             data-testid="model-summary"
             role="status"

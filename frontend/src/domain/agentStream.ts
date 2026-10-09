@@ -25,6 +25,8 @@ export interface AgentAttemptUsage {
   requests: number | null;
   tool_calls: number | null;
   input_tokens: number | null;
+  /** Largest single provider request in this attempt, for context-window usage. */
+  max_input_tokens?: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
   cost: string | null;
