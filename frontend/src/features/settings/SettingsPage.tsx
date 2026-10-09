@@ -68,8 +68,8 @@ export type SettingsGroup =
 const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'connection', label: '连接', hint: '模型与连接' },
   { id: 'retrieval', label: '检索', hint: '检索策略' },
-  { id: 'embedding', label: '向量', hint: '默认 / 本地 / API' },
-  { id: 'reranker', label: '重排', hint: '默认 / 本地 / API' },
+  { id: 'embedding', label: '向量', hint: '默认 / 高级 / API' },
+  { id: 'reranker', label: '重排', hint: '默认 / 高级 / API' },
   { id: 'agentic', label: 'Agentic 检索', hint: '独立模型配置' },
   { id: 'semantic', label: '语义路由', hint: '规则优先 / Jev' },
   { id: 'project', label: '项目', hint: '名字与简介' },
@@ -683,8 +683,8 @@ function ProviderGroup({
       title={kind === 'embedding' ? '向量' : '重排'}
       description={
         kind === 'embedding'
-          ? '向量和重排分别选择“默认、本地或 API”，组合互不限制。此处设置向量来源。'
-          : '向量和重排分别选择“默认、本地或 API”，组合互不限制。此处设置重排来源。'
+          ? '向量和重排分别选择“默认、高级或 API”，组合互不限制。此处设置向量来源。'
+          : '向量和重排分别选择“默认、高级或 API”，组合互不限制。此处设置重排来源。'
       }
       notice={notice}
     >
@@ -693,12 +693,12 @@ function ProviderGroup({
           ariaLabel={kind === 'embedding' ? '向量来源' : '重排来源'}
           options={['builtin-local', 'local-qwen3', 'remote'] as const}
           value={value.provider === 'builtin-local' ? 'builtin-local' : isLocalAdvanced ? 'local-qwen3' : 'remote'}
-          labels={{ 'builtin-local': '默认', 'local-qwen3': '本地', remote: 'API' }}
+          labels={{ 'builtin-local': '默认', 'local-qwen3': '高级', remote: 'API' }}
           onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
         />
       </Row>
       <p className="text-meta text-ink-3">
-        每项一次只使用一种来源；向量与重排独立选择，例如本地向量可以搭配 API 重排。
+        选择来源后会自动保存并立即生效；向量与重排独立设置，每项一次只使用一种来源。高级使用本机 Qwen3 INT4 模型，例如高级向量可以搭配 API 重排。
       </p>
       {isBuiltin ? (
         <>

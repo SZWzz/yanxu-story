@@ -3748,3 +3748,7 @@ System One 使用 `POST /v1/systemone` 的互斥 `choice` 判断和置信度结�
 静态验证：触及的后端模块 `py_compile` 通过，`npm --prefix frontend run typecheck` 和 `npm --prefix frontend run build` 通过，`git diff --check` 通过。构建保留既有约 2 MB 主 JS chunk 警告。未运行测试，也未向 TypeSafe 或 CommandCode 发起真实语义请求。API 结构参照 [TypeSafe System One 官方 OpenAPI 文档](https://api.typesafe.ai/openapi.json)。
 
 后续补充：增加独立“纯规则”模式，服务端会跳过已配置的远程或注入语义路由器，仅使用确定性工具规则。Python 语法检查、前端类型检查与生产构建、`git diff --check` 均通过；未运行测试。
+
+## 2026-10-09：明确向量与重排来源自动保存
+
+向量与重排共用的来源选择器在每次选择时已立即写入对应的全局设置，并显示保存结果。本次将这点明确写进说明，并把来源选项“本地”更名为“高级”；两项的导航提示、标题说明、选项标签与组合示例同步使用“默认 / 高级 / API”。
