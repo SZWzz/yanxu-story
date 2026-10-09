@@ -185,17 +185,45 @@ def commit_record_change(
         entity_payload = payload.get("entity")
         if not isinstance(entity_payload, Mapping):
             raise StoryStateError("entity_create proposal payload must contain entity")
-        entity = store.create_entity(
-            kind=entity_payload.get("kind", ""),
-            name=entity_payload.get("name", ""),
-            summary=entity_payload.get("summary", ""),
-            aliases=entity_payload.get("aliases", []),
-            status=entity_payload.get("status", "active"),
-            metadata=entity_payload.get("metadata", {}),
+        from .story_material_profile_schema import (
+            merge_profile_values,
+            normalize_profile_patch,
+            profile_writer,
         )
-        if root is not None:
-            entity["document_sync"] = sync_story_record(root, store, "entity", entity)
-        return {"entity": entity}
+
+        entity_kind = str(entity_payload.get("kind", "")).strip().lower()
+        raw_profile = entity_payload.get("profile")
+        profile_patch = normalize_profile_patch(entity_kind, raw_profile) if raw_profile is not None else {}
+        writer = profile_writer(store, entity_kind) if profile_patch else None
+        if profile_patch and writer is None:
+            raise StoryStateError("material_profile_not_supported_for_entity_kind")
+
+        with store.transaction(immediate=True):
+            entity = store.create_entity(
+                kind=entity_kind,
+                name=entity_payload.get("name", ""),
+                summary=entity_payload.get("summary", ""),
+                aliases=entity_payload.get("aliases", []),
+                status=entity_payload.get("status", "active"),
+                metadata=entity_payload.get("metadata", {}),
+            )
+            profile_record = None
+            if writer is not None:
+                profile_record = writer(
+                    str(entity["id"]),
+                    merge_profile_values({}, profile_patch),
+                    expected_revision_id=str(entity.get("revision_id") or ""),
+                )
+                refreshed = store.get_entity(str(entity["id"]))
+                if refreshed is None:
+                    raise StoryStateError("entity not found after profile creation")
+                entity = refreshed
+            if root is not None:
+                entity["document_sync"] = sync_story_record(root, store, "entity", entity)
+            result = {"entity": entity}
+            if profile_record is not None:
+                result["profile"] = profile_record
+            return result
 
     if kind in {"relationship_create", "fact_create", "thread_create", "fact", "relationship", "relation"}:
         record_type = "relationship" if kind in {"relationship", "relation"} else kind.split("_", 1)[0]

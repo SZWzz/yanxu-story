@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 
 from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from .story_material_candidates import apply_candidate, validate_candidate
+from .story_material_profile_schema import normalize_profile_patch
 from .story_write_coordinator import commit_record_change, preview_record_change
 from .story_semantics import SemanticError, apply_refactor, preview_refactor
 from .story_rule_documents import STORY_ENTRY_DEFINITIONS
@@ -813,6 +814,11 @@ class ReviewService:
                 raise ReviewError("proposal validation failed: entity name is required")
             if str(entity.get("status") or "active") not in {"active", "archived", "stale"}:
                 raise ReviewError("proposal validation failed: unsupported entity status")
+            if entity.get("profile") is not None:
+                try:
+                    normalize_profile_patch(entity_kind, entity.get("profile"))
+                except StoryStateError as error:
+                    raise ReviewError(f"proposal validation failed: {error}") from error
             return
 
         entity_id = str(payload.get("entity_id") or "").strip()

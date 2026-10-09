@@ -47,6 +47,7 @@ from .agent_tool_schemas import (
     OpenStoryKnowledgeArgs,
     ListThreadsArgs,
     MaterialEntityArgs,
+    MaterialSchemaArgs,
     ManageSkillArgs,
     NarrativeRunDetailArgs,
     OpenAgentHistoryArgs,
@@ -553,9 +554,10 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
                 name="get_material_schema",
                 description=(
                     "Read the stable IDs, labels, types, limits, and proposal eligibility of preset profile fields "
-                    "for one model-eligible material. Author-defined schemas and extensions are excluded."
+                    "for an existing model-eligible material by entity_id, or by kind when preparing a new entity. "
+                    "Author-defined schemas and extensions are excluded."
                 ),
-                args_model=MaterialEntityArgs,
+                args_model=MaterialSchemaArgs,
                 category="story.materials",
                 access="read",
                 handler=handlers["_get_material_schema"],
@@ -849,7 +851,14 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
     for definition in (
         ToolDefinition(
             name="stage_entity_change",
-            description="Stage a typed entity-change candidate after author approval; it does not write canon or adopt the candidate.",
+            description=(
+                "Stage a typed entity-change candidate for author review. When creating a character, world, place, "
+                "organization, faction, world-rule, object, or term with structured archive fields, first read "
+                "get_material_schema(kind), put those values in profile using its builtin:<field> IDs, and keep "
+                "summary as a short overview. Existing entity profiles use stage_material_change. A proposal only "
+                "writes after the author explicitly approves it in the conversation and it is applied with "
+                "apply_story_proposals."
+            ),
             args_model=StageEntityChangeArgs,
             category="story.propose",
             access="propose",

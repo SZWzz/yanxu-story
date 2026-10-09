@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StrictToolArgs(BaseModel):
@@ -399,6 +399,17 @@ class MaterialEntityArgs(StrictToolArgs):
     entity_id: str = Field(min_length=1, max_length=200, description="Existing material entity stable ID")
 
 
+class MaterialSchemaArgs(StrictToolArgs):
+    entity_id: str | None = Field(default=None, min_length=1, max_length=200)
+    kind: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "MaterialSchemaArgs":
+        if (self.entity_id is None) == (self.kind is None):
+            raise ValueError("provide exactly one of entity_id or kind")
+        return self
+
+
 class ChapterSemanticArgs(StrictToolArgs):
     chapter_id: str | None = Field(default=None, max_length=200)
 
@@ -458,11 +469,15 @@ class StageEntityChangeArgs(StrictToolArgs):
     summary: str | None = Field(
         default=None,
         max_length=12_000,
-        description="Short overview only; use stage_material_change for structured character/world/place and other material profile fields",
+        description="Short overview only. For a new entity use profile for structured archive fields; for an existing entity use stage_material_change.",
     )
     aliases: list[str] | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=40)
     metadata: dict[str, Any] | None = None
+    profile: dict[str, Any] | None = Field(
+        default=None,
+        description="For create only: structured profile values keyed by builtin:<field> IDs from get_material_schema(kind).",
+    )
     expected_revision_id: str | None = Field(default=None, max_length=200)
     expected_updated_at: str | None = Field(default=None, max_length=80)
     commit_message: str = Field(default="", max_length=240)
@@ -474,6 +489,15 @@ class StageEntityChangeArgs(StrictToolArgs):
             _validate_nested_payload(value)
             if serialized_size(value) > 20_000:
                 raise ValueError("entity metadata exceeds the aggregate tool argument limit")
+        return value
+
+    @field_validator("profile")
+    @classmethod
+    def validate_profile(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 20_000:
+                raise ValueError("entity profile exceeds the aggregate tool argument limit")
         return value
 
 

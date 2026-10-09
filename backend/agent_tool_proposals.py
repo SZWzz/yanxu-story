@@ -21,6 +21,7 @@ from .agent_tool_schemas import (
 from .agent_tool_workspace import workspace_path as _workspace_path
 from .story_material_candidates import result_payload as material_candidate_result
 from .story_material_candidates import stage as stage_material_candidate
+from .story_material_profile_schema import normalize_profile_patch
 from .story_semantics import SemanticError, preview_refactor
 from .story_state import (
     CHAPTER_STATUSES,
@@ -237,6 +238,8 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
             "status": status,
             "metadata": dict(args.metadata or {}),
         }
+        if args.profile is not None:
+            entity["profile"] = normalize_profile_patch(kind, args.profile)
         return _stage_typed_proposal(
             ctx,
             kind="entity_create",
@@ -247,6 +250,11 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
         )
     if current is None:
         raise StoryStateError("entity not found")
+    if args.profile is not None:
+        raise StoryStateError(
+            "structured profiles can only be included when creating an entity; "
+            "use stage_material_change for existing entities"
+        )
     if action == "delete":
         return _stage_typed_proposal(
             ctx,

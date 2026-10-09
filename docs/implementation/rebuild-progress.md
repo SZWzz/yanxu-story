@@ -3716,3 +3716,7 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 排查发现，Agent 已有读取预设档案字段和暂存 `material_update` 的工具，后端也有对应的档案写入与 Story Commit 路径，但“对话批准后直接采用”白名单只允许实体简介等通用提案，漏掉了结构化资料提案；路由词和工具说明也没有清楚引导人物、世界等档案更新。现将 `material_update` 纳入当前对话批准的采用流程，并明确要求先读取字段目录、再按 `builtin:<field>` 提交结构化档案值。批准后仍通过候选校验、版本 CAS 和 `ReviewService.commit_agent_proposal` 写入正典。
 
 验证：`.venv/bin/python -m py_compile backend/agent_tool_proposals.py backend/agent_tool_registry.py backend/agent_tool_schemas.py backend/agent_tool_routing.py` 与 `git diff --check` 通过。未运行测试或真实 Provider 请求。
+
+同日补齐新建实体路径：Agent 可按 kind 查询人物、世界、地点等内置档案字段，再把 `builtin:<field>` 字段和简介一起放入新实体提案。作者在当前对话批准并采用后，协调器在同一事务内创建实体、保存结构化档案并同步故事资料 Markdown；既有实体仍使用资料候选更新流程。提案预检和最终写入都会重新验证字段类型与限制。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py backend/agent_tool_story_reads.py backend/agent_tool_registry.py backend/agent_tool_proposals.py backend/story_review.py backend/story_write_coordinator.py backend/agent_tool_routing.py` 与 `git diff --check` 通过。测试未运行。

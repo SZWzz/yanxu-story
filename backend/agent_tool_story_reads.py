@@ -26,6 +26,7 @@ from .agent_tool_schemas import (
     ListSettingCandidatesArgs,
     ListThreadsArgs,
     MaterialEntityArgs,
+    MaterialSchemaArgs,
     NarrativeRunDetailArgs,
     ReadChapterArgs,
     StoryIdArgs,
@@ -83,19 +84,27 @@ async def _get_story_entity(ctx: AgentToolContext, args: StoryIdArgs) -> dict[st
     return {"project_id": ctx.project_id, "entity": entity, "scope": active, "withheld": []}
 
 
-async def _get_material_schema(ctx: AgentToolContext, args: MaterialEntityArgs) -> dict[str, Any]:
+async def _get_material_schema(ctx: AgentToolContext, args: MaterialSchemaArgs) -> dict[str, Any]:
     """Read the bounded preset profile schema, never author-defined field schemas."""
 
-    entity = _load_model_material(ctx.store, args.entity_id)
     active = _tool_scope(ctx)
-    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
-    if blocked is not None:
-        return {"project_id": ctx.project_id, "entity_id": str(entity["id"]), "scope": active, "withheld": [blocked]}
-    schema = material_profile_schema(str(entity.get("kind") or ""))
+    if args.entity_id is not None:
+        entity = _load_model_material(ctx.store, args.entity_id)
+        blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+        if blocked is not None:
+            return {"project_id": ctx.project_id, "entity_id": str(entity["id"]), "scope": active, "withheld": [blocked]}
+        kind = str(entity.get("kind") or "")
+        entity_id = str(entity["id"])
+    else:
+        kind = str(args.kind or "").strip().lower()
+        entity_id = None
+    schema = material_profile_schema(kind)
+    if not schema["fields"]:
+        raise StoryStateError("material_profile_not_supported_for_entity_kind")
     return {
         "project_id": ctx.project_id,
-        "entity_id": str(entity["id"]),
-        "kind": str(entity.get("kind") or ""),
+        **({"entity_id": entity_id} if entity_id is not None else {}),
+        "kind": kind,
         "schema_revision": schema["revision_id"],
         "fields": schema["fields"],
         "scope": active,
