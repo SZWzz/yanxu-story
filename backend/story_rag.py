@@ -10,6 +10,7 @@ redacted secrets and observable fallback states.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -50,13 +51,18 @@ RAG_GLOBAL_SCOPE_ID = "__global__"
 RAG_CHUNK_SIZE = 1200
 RAG_CHUNK_OVERLAP = 120
 RAG_SNIPPET_MAX_CHARS = 2400
-EMBEDDING_PROVIDERS = {"builtin-local", "openai-compatible"}
+EMBEDDING_PROVIDERS = {"builtin-local", "openai-compatible", "local-qwen3"}
 EMBEDDING_LEGACY_PROVIDERS = {"offline"}
 EMBEDDING_LOCAL_MODEL = "storyide-local-hash-384"
 EMBEDDING_LOCAL_DIMENSIONS = 384
+EMBEDDING_QWEN3_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+EMBEDDING_QWEN3_BASE_URL = "http://127.0.0.1:8080/v1"
+EMBEDDING_QWEN3_DIMENSIONS = 1024
 EMBEDDING_DEFAULT_TIMEOUT = 30.0
-RERANKER_PROVIDERS = {"builtin-local", "openai-compatible"}
+RERANKER_PROVIDERS = {"builtin-local", "openai-compatible", "local-qwen3"}
 RERANKER_LOCAL_MODEL = "storyide-local-reranker-v1"
+RERANKER_QWEN3_MODEL = "Qwen/Qwen3-Reranker-0.6B"
+RERANKER_QWEN3_BASE_URL = "http://127.0.0.1:8000"
 RERANKER_DEFAULT_TIMEOUT = 30.0
 AGENTIC_RAG_GLOBAL_SCOPE_ID = "__global__"
 AGENTIC_RAG_DEFAULT_TIMEOUT = 15.0
@@ -65,6 +71,16 @@ _EMBEDDING_SECRET_VALUES: dict[str, str] = {}
 _RERANKER_SECRET_VALUES: dict[str, str] = {}
 _EMBEDDING_SETTINGS_LOCK = RLock()
 _AGENTIC_RAG_SETTINGS_LOCK = RLock()
+
+
+class _RejectLocalRedirects(urllib_request.HTTPRedirectHandler):
+    """Keep local model requests on loopback if the configured service redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
+_LOCAL_MODEL_OPENER = urllib_request.build_opener(_RejectLocalRedirects())
 
 
 def _agentic_rag_provider_catalog() -> tuple[set[str], Mapping[str, Mapping[str, str]]]:
@@ -613,6 +629,8 @@ def _embedding_values(store: StoryStateStore, *, create: bool = True) -> dict[st
         values["provider"] = _normalize_embedding_provider(values.get("provider"))
         if values["provider"] == "builtin-local" and not str(values.get("model") or "").strip():
             values["model"] = EMBEDDING_LOCAL_MODEL
+        elif values["provider"] == "local-qwen3":
+            values["model"] = EMBEDDING_QWEN3_MODEL
         return values
     return {
         "scope_id": RAG_GLOBAL_SCOPE_ID,
@@ -634,7 +652,7 @@ def embedding_spec(store: StoryStateStore, *, create: bool = True) -> EmbeddingS
     values = _embedding_values(store, create=create)
     provider = str(values.get("provider") or "builtin-local")
     base_url = str(values.get("base_url") or "")
-    endpoint = _embedding_endpoint(base_url) if provider == "openai-compatible" else ""
+    endpoint = _embedding_endpoint(base_url) if provider in {"openai-compatible", "local-qwen3"} else ""
     return EmbeddingSpec(
         provider=provider,
         endpoint=endpoint,
@@ -658,10 +676,31 @@ def _validate_embedding_base_url(value: str) -> str:
     return normalized
 
 
+def _validate_local_model_base_url(value: str) -> str:
+    normalized = _validate_embedding_base_url(value)
+    if not normalized:
+        return ""
+    hostname = (urlsplit(normalized).hostname or "").rstrip(".").lower()
+    if hostname == "localhost":
+        return normalized
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError as exc:
+        raise ValueError("local model base_url must use localhost or a loopback IP address") from exc
+    if not address.is_loopback:
+        raise ValueError("local model base_url must use localhost or a loopback IP address")
+    return normalized
+
+
 def _public_embedding_settings(values: dict[str, Any], *, has_api_key: bool) -> dict[str, Any]:
     provider = _normalize_embedding_provider(values.get("provider"))
     is_builtin = provider == "builtin-local"
-    model = str(values.get("model") or (EMBEDDING_LOCAL_MODEL if is_builtin else ""))
+    is_qwen3 = provider == "local-qwen3"
+    model = (
+        EMBEDDING_LOCAL_MODEL if is_builtin else
+        EMBEDDING_QWEN3_MODEL if is_qwen3 else
+        str(values.get("model") or "")
+    )
     configured = is_builtin or bool(values.get("base_url") and model)
     return {
         "scope": "global",
@@ -669,10 +708,10 @@ def _public_embedding_settings(values: dict[str, Any], *, has_api_key: bool) -> 
         "base_url": "" if is_builtin else str(values.get("base_url") or ""),
         "model": model,
         "timeout_seconds": float(values.get("timeout_seconds") or EMBEDDING_DEFAULT_TIMEOUT),
-        "has_api_key": bool(has_api_key),
+        "has_api_key": bool(has_api_key) if not is_qwen3 else False,
         "status": "ready" if is_builtin else ("configured_unverified" if configured else "unconfigured"),
-        "runtime": "builtin" if is_builtin else "remote",
-        "dimensions": EMBEDDING_LOCAL_DIMENSIONS if is_builtin else None,
+        "runtime": "builtin" if is_builtin else ("local-service" if is_qwen3 else "remote"),
+        "dimensions": EMBEDDING_LOCAL_DIMENSIONS if is_builtin else (EMBEDDING_QWEN3_DIMENSIONS if is_qwen3 else None),
         "secret_storage": "process-memory",
     }
 
@@ -707,16 +746,27 @@ def update_embedding_settings(
         if next_provider == "builtin-local":
             next_base_url = ""
             next_model = EMBEDDING_LOCAL_MODEL
+        elif next_provider == "local-qwen3":
+            if base_url is not None:
+                next_base_url = _validate_local_model_base_url(str(base_url))
+            elif values.get("provider") == "local-qwen3":
+                next_base_url = _validate_local_model_base_url(str(values.get("base_url") or ""))
+            else:
+                next_base_url = EMBEDDING_QWEN3_BASE_URL
+            next_model = EMBEDDING_QWEN3_MODEL
         else:
+            same_provider = values.get("provider") == "openai-compatible"
             next_base_url = _validate_embedding_base_url(
-                str(base_url if base_url is not None else values.get("base_url", ""))
+                str(base_url if base_url is not None else (values.get("base_url", "") if same_provider else ""))
             )
-            next_model = str(model if model is not None else values.get("model", "")).strip()
+            next_model = str(model if model is not None else (values.get("model", "") if same_provider else "")).strip()
         next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", EMBEDDING_DEFAULT_TIMEOUT))
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
         key = _embedding_settings_key(store)
-        if clear_api_key:
+        if next_provider == "local-qwen3" or clear_api_key or (
+            values.get("provider") == "local-qwen3" and next_provider != "local-qwen3"
+        ):
             _EMBEDDING_SECRET_VALUES.pop(key, None)
         elif api_key:
             _EMBEDDING_SECRET_VALUES[key] = str(api_key)
@@ -743,7 +793,11 @@ def update_embedding_settings(
         )
         return _public_embedding_settings(
             values,
-            has_api_key=bool(_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", "")),
+            has_api_key=(
+                False
+                if next_provider == "local-qwen3"
+                else bool(_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", ""))
+            ),
         )
 
 
@@ -775,7 +829,11 @@ def _reranker_values(store: StoryStateStore) -> dict[str, Any]:
             (RAG_GLOBAL_SCOPE_ID,),
         ).fetchone()
     if row:
-        return dict(row)
+        values = dict(row)
+        values["provider"] = str(values.get("provider") or "builtin-local").strip().lower()
+        if values["provider"] == "local-qwen3":
+            values["model"] = RERANKER_QWEN3_MODEL
+        return values
     return {
         "scope_id": RAG_GLOBAL_SCOPE_ID,
         "provider": "builtin-local",
@@ -788,7 +846,12 @@ def _reranker_values(store: StoryStateStore) -> dict[str, Any]:
 def _public_reranker_settings(values: Mapping[str, Any], *, has_api_key: bool) -> dict[str, Any]:
     provider = str(values.get("provider") or "builtin-local").strip().lower()
     is_builtin = provider == "builtin-local"
-    model = str(values.get("model") or (RERANKER_LOCAL_MODEL if is_builtin else ""))
+    is_qwen3 = provider == "local-qwen3"
+    model = (
+        RERANKER_LOCAL_MODEL if is_builtin else
+        RERANKER_QWEN3_MODEL if is_qwen3 else
+        str(values.get("model") or "")
+    )
     configured = is_builtin or bool(values.get("base_url") and model)
     return {
         "scope": "global",
@@ -796,9 +859,9 @@ def _public_reranker_settings(values: Mapping[str, Any], *, has_api_key: bool) -
         "base_url": "" if is_builtin else str(values.get("base_url") or ""),
         "model": model,
         "timeout_seconds": float(values.get("timeout_seconds") or RERANKER_DEFAULT_TIMEOUT),
-        "has_api_key": bool(has_api_key),
+        "has_api_key": bool(has_api_key) if not is_qwen3 else False,
         "status": "ready" if is_builtin else ("configured_unverified" if configured else "unconfigured"),
-        "runtime": "builtin" if is_builtin else "remote",
+        "runtime": "builtin" if is_builtin else ("local-service" if is_qwen3 else "remote"),
         "secret_storage": "process-memory",
     }
 
@@ -831,16 +894,27 @@ def update_reranker_settings(
         if next_provider == "builtin-local":
             next_base_url = ""
             next_model = RERANKER_LOCAL_MODEL
+        elif next_provider == "local-qwen3":
+            if base_url is not None:
+                next_base_url = _validate_local_model_base_url(str(base_url))
+            elif values.get("provider") == "local-qwen3":
+                next_base_url = _validate_local_model_base_url(str(values.get("base_url") or ""))
+            else:
+                next_base_url = RERANKER_QWEN3_BASE_URL
+            next_model = RERANKER_QWEN3_MODEL
         else:
-            next_base_url = _validate_embedding_base_url(str(base_url if base_url is not None else values.get("base_url", "")))
-            next_model = str(model if model is not None else values.get("model", "")).strip()
-            if not next_base_url or not next_model:
-                raise ValueError("remote reranker requires base_url and model")
+            same_provider = values.get("provider") == "openai-compatible"
+            next_base_url = _validate_embedding_base_url(
+                str(base_url if base_url is not None else (values.get("base_url", "") if same_provider else ""))
+            )
+            next_model = str(model if model is not None else (values.get("model", "") if same_provider else "")).strip()
         next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", RERANKER_DEFAULT_TIMEOUT))
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
         key = _reranker_settings_key(store)
-        if clear_api_key:
+        if next_provider == "local-qwen3" or clear_api_key or (
+            values.get("provider") == "local-qwen3" and next_provider != "local-qwen3"
+        ):
             _RERANKER_SECRET_VALUES.pop(key, None)
         elif api_key:
             _RERANKER_SECRET_VALUES[key] = str(api_key)
@@ -862,7 +936,11 @@ def update_reranker_settings(
         values.update(provider=next_provider, base_url=next_base_url, model=next_model, timeout_seconds=next_timeout)
         return _public_reranker_settings(
             values,
-            has_api_key=bool(_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", "")),
+            has_api_key=(
+                False
+                if next_provider == "local-qwen3"
+                else bool(_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", ""))
+            ),
         )
 
 
@@ -968,26 +1046,45 @@ def _embedding_endpoint(base_url: str) -> str:
     return normalized if normalized.endswith("/embeddings") else f"{normalized}/embeddings"
 
 
+def _open_model_request(request: urllib_request.Request, timeout: float, *, local_only: bool):
+    if local_only:
+        return _LOCAL_MODEL_OPENER.open(request, timeout=timeout)
+    return urllib_request.urlopen(request, timeout=timeout)
+
+
 def _remote_embeddings(store: StoryStateStore, texts: list[str]) -> list[tuple[float, ...]]:
     values = _embedding_values(store)
+    provider = str(values.get("provider") or "builtin-local")
+    local_only = provider == "local-qwen3"
+    base_url = str(values.get("base_url") or "")
+    if local_only:
+        base_url = _validate_local_model_base_url(base_url)
+        if not base_url:
+            raise ValueError("local embedding service is not configured")
     key = _embedding_settings_key(store)
-    api_key = _EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", "")
-    if not api_key:
+    api_key = "" if local_only else (_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", ""))
+    if not local_only and not api_key:
         raise ValueError("embedding provider is configured without an API key")
     payload = json.dumps({"model": values.get("model", ""), "input": texts}, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "StoryIDE/0.4",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib_request.Request(
-        _embedding_endpoint(str(values.get("base_url") or "")),
+        _embedding_endpoint(base_url),
         data=payload,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "StoryIDE/0.4",
-        },
+        headers=headers,
         method="POST",
     )
     try:
-        with urllib_request.urlopen(request, timeout=float(values.get("timeout_seconds") or EMBEDDING_DEFAULT_TIMEOUT)) as response:
+        with _open_model_request(
+            request,
+            float(values.get("timeout_seconds") or EMBEDDING_DEFAULT_TIMEOUT),
+            local_only=local_only,
+        ) as response:
             data = json.loads(response.read().decode("utf-8"))
     except (urllib_error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         raise ValueError("embedding provider unavailable") from exc
@@ -1009,8 +1106,8 @@ def _embed_texts(store: StoryStateStore, texts: list[str]) -> tuple[list[tuple[f
     provider = str(values.get("provider") or "builtin-local")
     if provider == "builtin-local":
         return builtin_local_embeddings(texts), "builtin-local"
-    if provider == "openai-compatible":
-        return _remote_embeddings(store, texts), "openai-compatible"
+    if provider in {"openai-compatible", "local-qwen3"}:
+        return _remote_embeddings(store, texts), provider
     raise ValueError(f"unsupported embedding provider: {provider}")
 
 
@@ -1556,37 +1653,57 @@ def _reranker_endpoint(base_url: str) -> str:
 
 def _remote_rerank(store: StoryStateStore, query: str, candidates: list[dict[str, Any]]) -> list[float]:
     values = _reranker_values(store)
+    provider = str(values.get("provider") or "builtin-local")
+    local_only = provider == "local-qwen3"
+    base_url = str(values.get("base_url") or "")
+    if local_only:
+        base_url = _validate_local_model_base_url(base_url)
+        if not base_url:
+            raise ValueError("local reranker service is not configured")
     key = _reranker_settings_key(store)
-    api_key = _RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", "")
-    if not api_key:
+    api_key = "" if local_only else (_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", ""))
+    if not local_only and not api_key:
         raise ValueError("reranker provider is configured without an API key")
-    documents = [
-        {"id": item.get("id", ""), "text": f"{item.get('title', '')}\n{item.get('snippet', '')}"}
-        for item in candidates
-    ]
+    document_texts = [f"{item.get('title', '')}\n{item.get('snippet', '')}" for item in candidates]
+    documents: list[Any]
+    if local_only:
+        documents = document_texts
+    else:
+        documents = [
+            {"id": item.get("id", ""), "text": text}
+            for item, text in zip(candidates, document_texts)
+        ]
+    payload_values: dict[str, Any] = {
+        "model": values.get("model", ""),
+        "query": query,
+        "documents": documents,
+        "top_n": len(documents),
+    }
+    if not local_only:
+        payload_values["return_documents"] = False
     payload = json.dumps(
-        {
-            "model": values.get("model", ""),
-            "query": query,
-            "documents": documents,
-            "top_n": len(documents),
-            "return_documents": False,
-        },
+        payload_values,
         ensure_ascii=False,
     ).encode("utf-8")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "StoryIDE/0.4",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib_request.Request(
-        _reranker_endpoint(str(values.get("base_url") or "")),
+        _reranker_endpoint(base_url),
         data=payload,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "StoryIDE/0.4",
-        },
+        headers=headers,
         method="POST",
     )
     try:
-        with urllib_request.urlopen(request, timeout=float(values.get("timeout_seconds") or RERANKER_DEFAULT_TIMEOUT)) as response:
+        with _open_model_request(
+            request,
+            float(values.get("timeout_seconds") or RERANKER_DEFAULT_TIMEOUT),
+            local_only=local_only,
+        ) as response:
             data = json.loads(response.read().decode("utf-8"))
     except (urllib_error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         raise ValueError("reranker provider unavailable") from exc

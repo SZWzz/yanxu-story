@@ -56,8 +56,8 @@ export type SettingsGroup =
 const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'connection', label: '连接', hint: '模型与连接' },
   { id: 'retrieval', label: '检索', hint: '检索策略' },
-  { id: 'embedding', label: '向量', hint: '内置 / 远程' },
-  { id: 'reranker', label: '重排', hint: '内置 / 远程' },
+  { id: 'embedding', label: '向量', hint: '内置 / 本地高级 / 远程' },
+  { id: 'reranker', label: '重排', hint: '内置 / 本地高级 / 远程' },
   { id: 'agentic', label: 'Agentic 检索', hint: '独立模型配置' },
   { id: 'project', label: '项目', hint: '名字与简介' },
   { id: 'appearance', label: '外观', hint: '主题与布局' },
@@ -485,6 +485,7 @@ function ProviderGroup({
   if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
   const value = state.value;
   const isBuiltin = value.runtime === 'builtin';
+  const isLocalAdvanced = value.provider === 'local-qwen3' || value.runtime === 'local-service';
   const save = (patch: Parameters<typeof saveEmbeddingSettings>[1]) => {
     setSaving(true);
     const writer = kind === 'embedding' ? saveEmbeddingSettings : saveRerankerSettings;
@@ -499,18 +500,18 @@ function ProviderGroup({
       title={kind === 'embedding' ? '向量' : '重排'}
       description={
         kind === 'embedding'
-          ? '走 OpenAI 兼容的 /embeddings：base url 与模型都必填，缺一个服务端直接拒。'
-          : '走 OpenAI 兼容的重排端点：base url 与模型都必填，缺一个服务端直接拒。'
+          ? '选择内置轻量向量、本地 Qwen3 向量，或 OpenAI-compatible 远程向量服务。'
+          : '选择内置轻量重排、本地 Qwen3 重排，或 OpenAI-compatible 远程重排服务。'
       }
       notice={notice}
     >
-      <Row label="用哪一家的">
+      <Row label="模型来源">
         <SegmentedControl
           ariaLabel={kind === 'embedding' ? '向量来源' : '重排来源'}
-          options={['builtin-local', 'remote'] as const}
-          value={value.provider === 'builtin-local' ? 'builtin-local' : 'remote'}
-          labels={{ 'builtin-local': '内置', remote: '远程' }}
-          onChange={(nextProvider) => save({ provider: nextProvider })}
+          options={['builtin-local', 'local-qwen3', 'remote'] as const}
+          value={value.provider === 'builtin-local' ? 'builtin-local' : isLocalAdvanced ? 'local-qwen3' : 'remote'}
+          labels={{ 'builtin-local': '内置', 'local-qwen3': '本地高级', remote: '远程' }}
+          onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
         />
       </Row>
       {isBuiltin ? (
@@ -526,6 +527,46 @@ function ProviderGroup({
             内置是本地算的：不联网、不要密钥、开箱就是 ready。这两格由服务端覆写，所以画成只读。
           </p>
           <p className="text-meta text-ink-3">密钥：不需要密钥。</p>
+        </>
+      ) : isLocalAdvanced ? (
+        <>
+          <Row
+            label="本机服务地址"
+            hint={kind === 'embedding'
+              ? '仅接受 localhost 或回环 IP。默认接入本机 TEI 的 OpenAI-compatible /v1/embeddings。'
+              : '仅接受 localhost 或回环 IP。默认接入本机 vLLM 的 /rerank。'}
+          >
+            <input
+              aria-label={`${kind} local service url`}
+              className={inputClass}
+              defaultValue={value.baseUrl}
+              onBlur={(event) => {
+                if (event.target.value !== value.baseUrl) save({ baseUrl: event.target.value });
+              }}
+            />
+          </Row>
+          <Row label="模型">
+            <input aria-label={`${kind} model`} className={inputClass} value={value.model} readOnly />
+          </Row>
+          <Row label="超时（秒）" hint="范围 1–120。首次加载模型可能需要更长时间。">
+            <input
+              aria-label={`${kind} timeout`}
+              type="number"
+              min={1}
+              max={120}
+              className={inputClass}
+              defaultValue={value.timeoutSeconds}
+              onBlur={(event) => {
+                const next = Number(event.target.value);
+                if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
+              }}
+            />
+          </Row>
+          <p className="text-meta text-ink-3">
+            权重和推理服务需单独安装、启动；本地服务不需要 API Key。
+            {value.status === 'configured_unverified' ? '地址已保存，服务尚未验证可用性。' : '先填写本机服务地址。'}
+          </p>
+          <p className="text-meta text-ink-3">运行说明见 docs/implementation/local-rag-models.md。</p>
         </>
       ) : (
         <>
@@ -588,6 +629,9 @@ function ProviderGroup({
               </Button>
             ) : null}
           </div>
+          <p className="text-meta text-ink-3">
+            远程服务使用 OpenAI-compatible {kind === 'embedding' ? '/embeddings' : '/rerank'} 请求；推理时需要有效的 API Key。
+          </p>
         </>
       )}
       {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
