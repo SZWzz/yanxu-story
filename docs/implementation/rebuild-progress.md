@@ -3690,3 +3690,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 上下文用量环现在是独立的无障碍进度指示，放在模型选择按钮左侧并额外留出间距；模型按钮的边框、点击区域和名称只对应模型选择，不再包含用量环，也不再复用上下文提示作为按钮标题。
 
 验证：`git diff --check`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过。测试未运行；构建保留既有的大 JS chunk 体积提示。
+
+## 2026-10-09：恢复上下文用量环悬浮提示
+
+在独立进度环上加入样式化悬浮提示，鼠标悬浮或键盘聚焦时显示当前百分比和已用/总 token 数；用量未知时显示“上下文用量暂不可用”。环可通过键盘聚焦，无障碍描述也保留在进度条上。
+
+验证：`git diff --check`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过。测试未运行；构建保留既有的大 JS chunk 体积提示。

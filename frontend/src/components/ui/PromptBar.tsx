@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { NavArrowDown, Plus, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import {
@@ -129,6 +129,7 @@ export function PromptBar({
   const contextUsageLabel = contextRatio === null
     ? '上下文用量暂不可用'
     : `上下文使用 ${contextPercent}%（${contextUsage?.usedTokens.toLocaleString('zh-CN')} / ${contextUsage?.contextWindow.toLocaleString('zh-CN')} tokens）`;
+  const contextUsageTooltipId = useId();
   /**
    * 文稿侧的预填（B13）：字进来之后光标要跟过去，否则作者得先自己找到输入区。
    * 用递增的 token 而不是布尔值，所以连点同一个动作也能再聚焦一次。
@@ -345,38 +346,48 @@ export function PromptBar({
         <div className="ml-auto flex items-center gap-2">
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
-        <span
-          className="mr-1 grid size-4 shrink-0 place-items-center"
-          role="progressbar"
-          aria-label="上下文使用"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={contextPercent ?? undefined}
-          aria-valuetext={contextUsageLabel}
-          title={contextUsageLabel}
-        >
-          <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle
-              cx="10"
-              cy="10"
-              r="8"
-              strokeWidth="2"
-              className="stroke-current text-ink-3"
-            />
-            <circle
-              cx="10"
-              cy="10"
-              r="8"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-              strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
-              className={cn(
-                'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
-                contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
-              )}
-            />
-          </svg>
+        <span className="group/context-ring relative mr-1 inline-grid size-4 shrink-0 place-items-center">
+          <span
+            role="progressbar"
+            aria-label="上下文使用"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={contextPercent ?? undefined}
+            aria-valuetext={contextPercent === null ? '暂不可用' : `${contextPercent}%`}
+            aria-describedby={contextUsageTooltipId}
+            tabIndex={0}
+            className="grid size-4 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                strokeWidth="2"
+                className="stroke-current text-ink-3"
+              />
+              <circle
+                cx="10"
+                cy="10"
+                r="8"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
+                className={cn(
+                  'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
+                  contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
+                )}
+              />
+            </svg>
+          </span>
+          <span
+            id={contextUsageTooltipId}
+            role="tooltip"
+            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[min(80vw,24rem)] -translate-x-1/2 rounded-control bg-ink px-2.5 py-1.5 text-[11px] leading-snug text-surface opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
+          >
+            {contextUsageLabel}
+          </span>
         </span>
         <Button
           variant="quiet"
