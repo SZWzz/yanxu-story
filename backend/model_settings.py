@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
@@ -1233,12 +1234,20 @@ def test_provider(
     """
 
     simulated = fake_response is not None
+    # A connection check only needs a short reply. Do not let an unknown
+    # output limit turn the model's full context window into a huge max_tokens
+    # request (for example, nearly 1M for a 1M-context model).
+    test_request = replace(
+        request,
+        max_tokens=min(request.max_tokens or 64, 64),
+        metadata={**request.metadata, "_connection_test": True},
+    )
     try:
         result = provider_for(
             store,
             fake_response=fake_response,
             settings_override=settings_override,
-        ).generate(request)
+        ).generate(test_request)
     except ProviderError as exc:
         return {"status": "failed", "code": exc.code, "message": str(exc), "simulated": simulated}
     return {

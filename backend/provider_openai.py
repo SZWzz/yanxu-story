@@ -240,12 +240,14 @@ class FakeProvider:
         return _result(request, text, output, provider=self.name, model=request.model or "fake")
 
 
-def _provider_catalog_http_error_message(
+def _provider_http_error_message(
     exc: urllib_error.HTTPError,
     *,
     api_key: str,
+    include_message: bool = True,
+    sensitive_values: tuple[str, ...] = (),
 ) -> str:
-    """Keep a bounded, redacted error code/message for model-catalog diagnosis."""
+    """Keep a bounded, redacted error code/message for provider diagnosis."""
 
     try:
         raw = exc.read(16_384)
@@ -273,6 +275,9 @@ def _provider_catalog_http_error_message(
         if not isinstance(value, str):
             return ""
         result = value.replace(api_key, "[redacted]") if api_key else value
+        for sensitive_value in sensitive_values:
+            if sensitive_value:
+                result = result.replace(sensitive_value, "[request redacted]")
         result = " ".join(result.split())
         return result[:limit]
 
@@ -280,9 +285,13 @@ def _provider_catalog_http_error_message(
         details.get("code") or details.get("type"),
         limit=96,
     )
+    provider_message = (
+        details.get("message")
+        or details.get("detail")
+        or (payload.get("detail") if isinstance(payload, Mapping) else None)
+    )
     upstream_message = safe_text(
-        details.get("message") or details.get("detail")
-        or (payload.get("detail") if isinstance(payload, Mapping) else None),
+        provider_message if include_message else None,
         limit=320,
     )
     suffix = "; ".join(
@@ -422,7 +431,14 @@ class OpenAICompatibleProvider:
             except urllib_error.HTTPError as exc:
                 if compatibility_retry and exc.code == 400 and index < len(attempts) - 1:
                     continue
-                raise ModelServiceError(f"provider returned HTTP {exc.code}") from exc
+                raise ModelServiceError(
+                    _provider_http_error_message(
+                        exc,
+                        api_key=self.api_key,
+                        include_message=request.metadata.get("_connection_test") is True,
+                        sensitive_values=(request.prompt,),
+                    )
+                ) from exc
             except urllib_error.URLError as exc:
                 reason = str(getattr(exc, "reason", "connection failed"))
                 if "timed out" in reason.lower():
@@ -475,7 +491,14 @@ class OpenAICompatibleProvider:
                 with self._open_request(retry_request) as response:
                     retry_raw = response.read()
             except urllib_error.HTTPError as exc:
-                raise ModelServiceError(f"provider returned HTTP {exc.code}") from exc
+                raise ModelServiceError(
+                    _provider_http_error_message(
+                        exc,
+                        api_key=self.api_key,
+                        include_message=request.metadata.get("_connection_test") is True,
+                        sensitive_values=(request.prompt,),
+                    )
+                ) from exc
             except urllib_error.URLError as exc:
                 reason = str(getattr(exc, "reason", "connection failed"))
                 if "timed out" in reason.lower():
@@ -539,7 +562,7 @@ class OpenAICompatibleProvider:
                 raw = response.read()
         except urllib_error.HTTPError as exc:
             raise ModelServiceError(
-                _provider_catalog_http_error_message(exc, api_key=self.api_key)
+                _provider_http_error_message(exc, api_key=self.api_key)
             ) from exc
         except urllib_error.URLError as exc:
             reason = str(getattr(exc, "reason", "connection failed"))

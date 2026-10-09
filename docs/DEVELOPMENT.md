@@ -191,6 +191,24 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 下一步：刷新设置页后重新点击“测试连接”，根据显示的服务端消息确认是否仍为 Cloudflare 403。
 
+### DEV-20261009-007 — 限制连接探测输出并保留 Provider 错误详情
+
+日期 / 实施者：2026-10-09 / Codex。
+
+背景与判断：作者复测后得到 `provider returned HTTP 400`，表明请求已到达 Provider，错误类型与此前 Cloudflare 403 不同。读取本地非密钥设置 DTO 得到当前模型上下文为 1,000,000、`max_output_tokens` 未提供。连接测试发 `prompt="连接测试"` 且没有 `max_tokens`；`OpenAICompatibleProvider.generate` 会把剩余上下文当输出额度，因此构造约 999,743 的 `max_tokens`。这是本次 400 最可疑的请求字段；旧 HTTPError 正文被丢弃，实际原因无法追溯。CommandCode 官方文档说明该端点采用 OpenAI Chat Completions schema；文档示例只用模型与消息构造基础请求。
+
+改动范围与原因：`test_provider` 将诊断请求的输出限制到最多 64 tokens（小于该值的显式限制仍保留）。Provider HTTP 错误使用有界解析器读取 JSON `error.code/type` 与 `error.message`，压平文本并移除当前 API Key；只在固定用途的连接测试中向设置页提供 message，并从该 message 中移除探测 prompt。普通故事生成仍只回报 HTTP 状态与安全的错误类型，不把可能回显故事正文的服务商错误文本发给前端。
+
+验证命令 / 环境 / 结果 / 证据：`.venv/bin/python -m py_compile backend/provider_openai.py backend/model_settings.py` 与 `git diff --check` exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）；Uvicorn 从 PID 61254 重启到 PID 63825，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。未重放真实 Provider 请求；刷新后重新点“测试连接”可验证小额度请求是否通过，并在仍失败时看到服务端错误消息。
+
+未做 / 风险 / 阻塞：无法恢复旧 400 的上游正文，因此超大 `max_tokens` 是代码证据支持的高概率原因，而不是服务商确认的原因。未运行测试套件或真实 Provider canary。
+
+退出条件逐项结论：连接测试最大输出额度有界；Provider 错误信息经长度限制、凭据及测试 prompt 移除后可诊断。静态验证通过，服务已重启。
+
+提交或未提交状态：本轮代码和记录将单独提交、推送；工作树其他未提交文件继续保留。
+
+下一步：由作者在设置页重试一次；成功即确认超大输出预算导致拒绝，若仍失败则按新显示的具体错误继续修正。
+
 ### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
 
 日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。
