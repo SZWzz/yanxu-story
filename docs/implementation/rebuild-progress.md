@@ -3696,3 +3696,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 在独立进度环上加入样式化悬浮提示，鼠标悬浮或键盘聚焦时显示当前百分比和已用/总 token 数；用量未知时显示“上下文用量暂不可用”。环可通过键盘聚焦，无障碍描述也保留在进度条上。
 
 验证：`git diff --check`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过。测试未运行；构建保留既有的大 JS chunk 体积提示。
+
+## 2026-10-09：持久化单次请求最大上下文用量
+
+排查发现，用量投影器算出的 `max_input_tokens` 被尝试记录的存储和公开字段白名单过滤；多请求 Agent 回合恢复后只剩累计输入量，前端无法判断其中最大的单次上下文用量。现将该字段加入持久化快照与恢复 API 白名单。旧回合没有保存各次请求的输入量峰值，无法安全从累计值还原，继续显示未知；新回合完成后会记录并显示单次最大上下文用量。
+
+验证：`.venv/bin/python -m py_compile backend/agent_store_util.py backend/agent_store.py backend/agent_contracts.py`、`git diff --check` 通过。未运行测试或真实 Provider 请求。
