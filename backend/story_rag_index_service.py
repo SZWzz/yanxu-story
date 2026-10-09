@@ -42,6 +42,7 @@ from .story_rag_index_contracts import (
     vector_space_id,
 )
 from .story_rag_index_repository import RagIndexRepository
+from .story_rule_documents import agent_visible_story_rule_content
 from .story_state import StoryStateStore
 from .utils import validate_path_security
 
@@ -343,8 +344,9 @@ class RagIndexService:
                 errors.append({"path": path, "reason": "read_failed"})
                 continue
             content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            chunks = chunk_text(content, size=spec.chunk_size, overlap=spec.chunk_overlap)
-            if not content:
+            indexed_content = agent_visible_story_rule_content(path, content)
+            chunks = chunk_text(indexed_content, size=spec.chunk_size, overlap=spec.chunk_overlap)
+            if not indexed_content:
                 chunks = []
             stored = stamps.get(path)
             # 深度对账也要先把"内容哈希一致"这一格走完：否则第一份文件会绕过"未改就不重嵌"，

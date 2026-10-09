@@ -908,6 +908,19 @@ def story_rule_module_for_path(note_path: str) -> str | None:
     return None
 
 
+def agent_visible_story_rule_content(note_path: str, content: str) -> str:
+    """Hide HTML-commented scaffolding from Agent reads of canonical rule docs.
+
+    Keep line breaks stable for file-tool line ranges and preserve standalone
+    StoryIDE identity markers, matching the parser's interpretation of these
+    documents. Ordinary project notes remain byte-for-byte visible.
+    """
+
+    if story_rule_module_for_path(note_path) is None:
+        return content
+    return _strip_markdown_comments(content, keep_line_breaks=True)
+
+
 def _write_story_document(
     store: StoryStateStore,
     root: Path,

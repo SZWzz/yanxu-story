@@ -3585,6 +3585,24 @@ CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216
 
 静态验证：`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。未运行测试，也未重发真实 Provider 请求。修复提交 `7738b8e` 已推送到 `origin/main`；重启本地 `backend.main:app` 后，`/health/live` 返回 HTTP 200，`/` 正常提供工作区，监听进程 cwd 为当前 StoryIDE 主工作目录。
 
+## 2026-10-09：Agent 尝试用量与工具调用折叠详情
+
+按 beautiful-ui 的 TaskRows / ToolChips 交互模式，将“尝试与用量”整理为回合摘要和逐次尝试两层展开；每次尝试继续显示真实状态、重试来源与请求/Token/费用信息，缺失字段仍标为未知。工具执行记录改为逐条可展开的状态时间线，读取真实 `tool_requested`、`approval_required`、`tool_finished` 事件及有效事件时间；调用参数、调用 ID、结果正文仍不进入可见 UI。两个区域共用 Timeline 内的 `DisclosureRow`，包含 `aria-expanded` / `aria-controls`、折叠态 inert 与减少动态效果处理。没有更改后端事件契约。
+
+验证先 RED：Timeline 测试在旧实现下分别因缺少回合摘要按钮和逐工具调用展开按钮失败；实现后 `npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx` **43 passed**，`npm --prefix frontend run typecheck` 通过，`npm --prefix frontend run build` 通过（保留既有大于 500KB 的 JS chunk 提示）。`git diff --check` 通过；8765 工作区已加载新构建，浏览器可访问性树确认尝试/用量作为折叠按钮呈现。未发起 Provider 请求。
+
+## 2026-10-09：Agent 不再读取规则文档里的格式示例
+
+结构化规则解析已忽略 HTML 注释，但 Agent 的文件读取、文件搜索、知识检索与知识打开此前会把原始注释交给模型。现在仅对四份根级规则文档在 Agent 输出边界剥离 HTML 注释；保留换行与 StoryIDE 稳定实体标记，普通 Markdown 笔记不变。RAG 新建索引时也会先剥离规则注释；检索结果在交给远程重排器、检索规划器和模型上下文前再次清理，因此旧索引中的示例也不会进入这些上下文。
+
+静态验证：`.venv/bin/python -m py_compile backend/story_rule_documents.py backend/agent_tool_files.py backend/agent_tool_context.py backend/story_rag.py backend/story_rag_index_service.py`、模块导入检查、`git diff --check` 通过。未运行测试或调用真实 Provider，也未更改用户项目的现有蓝图或笔记。重启本地 `backend.main:app` 后，`/health/live` 与 `/` 均返回 HTTP 200；监听进程 cwd 为 `<REPO>`。
+
+## 2026-10-09：接入可选 Qwen3 本地检索模型
+
+保留 `builtin-local` 哈希向量与规则重排，并为向量、重排分别增加 `local-qwen3` 配置。向量固定使用 Qwen3-Embedding-0.6B，通过 TEI/OpenAI-compatible `/v1/embeddings` 返回 1024 维；索引指纹包含本地服务端点和模型，切换后标记索引待刷新。重排固定使用 Qwen3-Reranker-0.6B，适配 vLLM `/rerank` 的文本列表格式；原有远程服务请求与 API Key 校验保留。设置页提供内置/本地高级/远程三种来源，模型固定、服务地址与超时可调。本地地址限制为 localhost/回环 IP，本地请求不带远程 Key 且拒绝重定向。新增 `docs/implementation/local-rag-models.md` 记录服务启动方式和协议。
+
+静态验证：`.venv/bin/python -m py_compile backend/story_rag.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 全部通过。构建仍有既有的大 JS chunk 提示。遵循本轮工具约束，未添加或运行测试，也未下载权重、调用真实模型服务。重启本地 `backend.main:app`；`/health/live` 与 `/` 均返回 HTTP 200，最终页面引用新构建的 `index-OpqpcA8M.js` 和 `index-BC-aaxhc.css`，监听 cwd 为 `<REPO>`。
+
 ## 2026-10-09：Qwen3 INT4 模型手动下载与本机运行时
 
 两个本地高级模型固定为 Qwen3 Embedding/Reranker 0.6B 的 GGUF Q4_K_M 文件。设置页各有独立下载按钮；文件下载到 vault 的 `.storyide/models/qwen3-q4_k_m/`，固定 Hugging Face revision，支持续传，完整 SHA-256 校验通过后才原子安装。不会在安装、启动或切换设置时自动下载权重。Embedding 索引身份包含量化 revision，切换后需显式刷新。保留原有 builtin-local 与远程服务。
@@ -3607,12 +3625,6 @@ Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the d
 
 验证：`npm --prefix frontend run build`（含 typecheck）及 `git diff --check` 通过。重启 `backend.main:app` 后健康接口返回 `{"alive":true}`，首页加载 `index-BBQ59QKP.js` 与 `index-BRFtFq8L.css`。未运行测试。
 
-## 2026-10-09：本地向量与重排增加独立启动按钮
-
-为 Embedding 与 Reranker 分别增加启动 API 和设置页按钮。启动复用各自的模型文件哈希校验与 loopback 服务就绪检查，在后台线程等待，不阻塞 API 事件循环；未下载或缺少 llama-server 时按钮禁用并显示对应状态。首次实际使用仍会按需启动。
-
-验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`docker compose config --quiet`、`git diff --check` 通过。服务重启后 `/health/live` 返回 `{"alive":true}`，OpenAPI 中存在按 kind 区分的 `/start` 路由，首页加载 `index-DXb22YgG.js` 和 `index-BRFtFq8L.css`。当前开发环境没有 `llama-server`，两个权重也未下载，因此没有实际启动模型；未运行测试或下载权重。
-
 ## 2026-10-09：本地向量与重排增加独立启动、停止按钮
 
 Embedding 与 Reranker 各自提供模型下载、启动和停止操作，并保持进程相互独立。启动复用权重 SHA-256 校验及 loopback 就绪检查；停止仅结束指定模型的 llama-server，终止超时后升级为 kill，退出确认后释放对应日志句柄。设置页轮询运行状态，停止后下次真实检索仍按需重启。启动失败会清理未就绪进程，避免遗留后台服务。
@@ -3630,3 +3642,21 @@ Embedding 与 Reranker 各自提供模型下载、启动和停止操作，并保
 根据来源是互斥三选一的规则，设置页现在只在选中“本地”时展示 Qwen3 操作区，并根据模型状态只给出下载、启动或停止中的适用动作；“默认”继续使用无独立进程的内置实现，“API”只显示远程连接配置。离开“本地”时若 Qwen3 仍在运行，保留精简的运行提示和停止入口。向量与重排各自执行同一套规则，仍可独立组合。
 
 验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。浏览器检查“向量 → 默认”时确认仅显示内置模型信息，没有 Qwen 启动按钮；没有切换并保存当前来源。未运行测试或启动模型。
+
+## 2026-10-09：Agentic 上下文窗口沿用模型连接的来源逻辑
+
+Agentic 检索设置现在调用独立的 Agentic 模型清单路由，复用服务商 `/models` 能力信息和 models.dev 补充逻辑；读取到上下文窗口后会保存其来源和输出上限，服务端继续统一计算有效预算。作者可以编辑上下文窗口作为手动覆盖，也可以恢复模型默认。模型清单请求不生成文本，也不写入主模型连接配置。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 HTTP 200；未运行测试或发起真实 Provider 请求。
+
+## 2026-10-09：GLM-4.7-Flash 使用开关控制思考
+
+按智谱对该模型的能力定义，设置页与 Agent 单次请求选项显示“关闭思考 / 开启思考”，聊天补全请求发送 `thinking.type=disabled/enabled`，不再发 `reasoning_effort`。其他 GLM 模型及其他 Provider 保留原有强度选项。旧配置里的强度档位运行时映射到“开启思考”，设置页展示有效开关状态。
+
+验证先 RED：新增用例在旧实现下因模型选项错误、`enabled` 无法保存及缺少 `thinking` 请求字段而失败。随后 `.venv/bin/python -m pytest -q tests/test_ai_providers.py tests/agent_runtime/test_provider_openai_compat.py` **100 passed**；`.venv/bin/python -m pytest -q tests/test_provider_credentials.py` **8 passed**；设置页测试 **10 passed**，Composer 测试 **44 passed**，但 Vitest 仍报告 3 个无关提交流程的 mock 未处理错误。GLM 开关设置页与 Composer 聚焦用例均通过；`npm --prefix frontend run build`（含 typecheck）、Python `py_compile`、`git diff --check` 通过。没有再次发起真实 Provider 推理调用。重启 8765 工作区后 `/health/live` 为 HTTP 200，首页已引用 `index-DrBu60Cf.js`。构建保留既有的大 JS chunk 体积提示。
+
+## 2026-10-09：Agentic 检索支持独立思考模式
+
+Agentic 检索配置现在返回并保存所选模型的推理选项。GLM-4.7-Flash 会显示独立的“关闭思考 / 开启思考”控件；开启时，Agentic 查询规划请求传递 `reasoning_effort=enabled`，由兼容 Provider 转成 `thinking.type=enabled`。新配置默认关闭；切换到不支持当前选项的模型时会回退到该模型支持的默认值。旧数据库会在线补上字段并保留原配置。
+
+验证先 RED：服务层因不接受 `reasoning_effort` 参数失败，API 响应缺少选项，设置页找不到思考模式控件。随后 `.venv/bin/python -m pytest -q tests/test_ai_jobs_rag.py tests/test_story_api.py` **86 passed**；`npm --prefix frontend test -- src/features/settings/SettingsPage.test.tsx` **12 passed**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过。构建仍有既有的大 JS chunk 体积提示。重启 8765 工作区后 `/health/live` 返回 HTTP 200，首页加载 `index-CfnGs1Fk.js`；设置 API 返回关闭默认值和“开启思考”选项。未发起真实 Provider 推理请求。

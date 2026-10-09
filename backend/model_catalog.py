@@ -20,6 +20,32 @@ MODELS_DEV_URL = "https://models.dev/api.json"
 MODELS_DEV_TTL_SECONDS = 4 * 60 * 60
 
 
+# Some providers document model limits outside their OpenAI-compatible /models
+# response. Keep only verified, provider-published limits here; API metadata
+# still takes precedence, followed by these official docs and then models.dev.
+_PROVIDER_DOCUMENTED_MODEL_LIMITS: dict[str, dict[str, dict[str, int]]] = {
+    "glm": {
+        "glm-4.7-flash": {
+            "context_window": 200_000,
+            "max_output_tokens": 128 * 1024,
+        },
+    },
+}
+
+
+def _provider_documentation_metadata_for_model(provider: str, model: str) -> dict[str, int]:
+    provider_id = str(provider or "").strip().lower()
+    model_id = str(model or "").strip().lower()
+    if not provider_id or not model_id:
+        return {}
+    catalog = _PROVIDER_DOCUMENTED_MODEL_LIMITS.get(provider_id, {})
+    for candidate in (model_id, model_id.rsplit("/", 1)[-1]):
+        metadata = catalog.get(candidate)
+        if metadata:
+            return dict(metadata)
+    return {}
+
+
 def _model_metadata(row: Mapping[str, Any]) -> dict[str, int]:
     nested = row.get("limits") if isinstance(row.get("limits"), Mapping) else {}
     limit = row.get("limit") if isinstance(row.get("limit"), Mapping) else {}

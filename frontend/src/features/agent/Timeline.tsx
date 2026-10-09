@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
@@ -387,15 +388,45 @@ interface ExecutionCall {
   toolName: string;
   status: string;
   sequence: number;
+  steps: ExecutionStep[];
+}
+
+interface ExecutionStep {
+  sequence: number;
+  label: string;
+  createdAt: string | null;
 }
 
 const TOOL_EVENT_TYPES = new Set(['tool_requested', 'tool_finished', 'approval_required']);
+
+function executionStep(event: AgentEventPayload): ExecutionStep {
+  const payload = event.payload ?? {};
+  let label = '调用状态已更新';
+  if (event.type === 'tool_requested') label = '工具调用已请求';
+  else if (event.type === 'approval_required') label = '等待作者确认';
+  else if (event.type === 'tool_finished') {
+    const succeeded = event.status === 'succeeded' || payload.outcome === 'success';
+    const failed = event.status === 'failed' || payload.outcome === 'failed';
+    label = succeeded ? '工具调用已完成' : failed ? '工具调用失败' : '工具调用结束，结果未知';
+  }
+  return {
+    sequence: event.sequence,
+    label,
+    createdAt: typeof event.created_at === 'string' ? event.created_at : null,
+  };
+}
+
+function appendExecutionStep(steps: ExecutionStep[], step: ExecutionStep): ExecutionStep[] {
+  if (steps.some((current) => current.sequence === step.sequence)) return steps;
+  return [...steps, step].sort((left, right) => left.sequence - right.sequence);
+}
 
 function executionCalls(events: AgentEventPayload[]): ExecutionCall[] {
   const calls = new Map<string, ExecutionCall>();
   for (const event of events) {
     if (!TOOL_EVENT_TYPES.has(event.type)) continue;
     const payload = event.payload ?? {};
+    const step = executionStep(event);
     if (event.type === 'approval_required') {
       const approvals = Array.isArray(payload.approvals) ? payload.approvals : [];
       for (const [index, raw] of approvals.entries()) {
@@ -403,11 +434,13 @@ function executionCalls(events: AgentEventPayload[]): ExecutionCall[] {
         const approval = raw as Record<string, unknown>;
         const callId = typeof approval.tool_call_id === 'string' ? approval.tool_call_id : '';
         const key = callId || `approval:${event.sequence}:${index}`;
+        const existing = calls.get(key);
         calls.set(key, {
           key,
           toolName: typeof approval.tool_name === 'string' ? approval.tool_name : '工具操作',
           status: '等待确认',
-          sequence: event.sequence,
+          sequence: existing?.sequence ?? event.sequence,
+          steps: appendExecutionStep(existing?.steps ?? [], step),
         });
       }
       continue;
@@ -425,6 +458,7 @@ function executionCalls(events: AgentEventPayload[]): ExecutionCall[] {
       toolName,
       status: succeeded ? '已完成' : failed ? '失败' : event.type === 'tool_requested' ? '执行中' : existing?.status ?? '状态未知',
       sequence: existing?.sequence ?? event.sequence,
+      steps: appendExecutionStep(existing?.steps ?? [], step),
     });
   }
   return [...calls.values()].sort((left, right) => left.sequence - right.sequence);
@@ -615,30 +649,124 @@ function AgentActivity({
   );
 }
 
+function DisclosureRow({
+  title,
+  summary,
+  children,
+  className,
+  panelClassName,
+  testId,
+}: {
+  title: ReactNode;
+  summary?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  panelClassName?: string;
+  testId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const panelId = `agent-disclosure-${useId().replace(/:/g, '')}`;
+  return (
+    <div data-testid={testId} className={cn('min-w-0', className)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((current) => !current)}
+        className="group flex min-h-7 w-full min-w-0 items-center gap-2 rounded-control px-2 text-left text-meta text-ink-2 transition-colors duration-150 hover:bg-hover-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {summary ? <span className="shrink-0">{summary}</span> : null}
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={cn('shrink-0 transition-transform duration-200 motion-reduce:transition-none', open && 'rotate-180')}
+        >
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      <div
+        id={panelId}
+        aria-hidden={!open}
+        inert={!open}
+        className="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
+        style={{ gridTemplateRows: open ? '1fr' : '0fr', opacity: open ? 1 : 0 }}
+      >
+        <div className={cn('min-h-0 overflow-hidden', panelClassName)}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function stepTimeLabel(createdAt: string | null): string | null {
+  if (!createdAt) return null;
+  const timestamp = Date.parse(createdAt);
+  if (!Number.isFinite(timestamp)) return null;
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(timestamp);
+}
+
 function ExecutionLog({ events }: { events: AgentEventPayload[] }) {
   const calls = executionCalls(events);
   if (calls.length === 0) return null;
   return (
-    <details
-      data-testid="execution-log"
-      className="ml-2 rounded-control bg-inset px-2 py-1 text-meta text-ink-2"
+    <DisclosureRow
+      testId="execution-log"
+      title="执行记录"
+      summary={<span className="font-mono tabular-nums">{calls.length} 次工具操作</span>}
+      className="ml-2 rounded-control bg-inset px-1 py-1 text-meta text-ink-2"
+      panelClassName="px-1 pb-1"
     >
-      <summary className="cursor-pointer">执行记录 · {calls.length} 次工具操作</summary>
-      <ol className="mt-2 flex flex-wrap gap-2" aria-label="工具调用步骤">
-        {calls.map((call) => (
-          <li
-            key={call.key}
-            className={cn(
-              'inline-flex min-h-6 items-center gap-2 rounded-full px-2 text-meta',
-              executionTone(call.status),
-            )}
-          >
-            <span className="font-mono">{call.toolName}</span>
-            <span>{call.status}</span>
+      <ol className="mt-1 flex flex-col gap-1" aria-label="工具调用步骤">
+        {calls.map((call, index) => (
+          <li key={call.key}>
+            <DisclosureRow
+              testId="execution-call"
+              title={(
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-ink-3 tabular-nums">{index + 1}.</span>
+                  <span className="truncate font-mono">{call.toolName}</span>
+                </span>
+              )}
+              summary={(
+                <span className={cn('inline-flex min-h-5 items-center rounded-full px-2 font-medium', executionTone(call.status))}>
+                  {call.status}
+                </span>
+              )}
+              className="rounded-control"
+              panelClassName="pb-1 pl-8 pr-2"
+            >
+              <ol className="flex flex-col gap-1 border-t border-line pt-1.5" aria-label={`${call.toolName} 状态记录`}>
+                {call.steps.map((step) => {
+                  const timeLabel = stepTimeLabel(step.createdAt);
+                  return (
+                    <li key={step.sequence} className="flex min-w-0 items-center justify-between gap-3">
+                      <span className="min-w-0 text-ui text-ink-2">{step.label}</span>
+                      {timeLabel ? (
+                        <time dateTime={step.createdAt ?? undefined} className="shrink-0 font-mono text-meta text-ink-3 tabular-nums">
+                          {timeLabel}
+                        </time>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
+            </DisclosureRow>
           </li>
         ))}
       </ol>
-    </details>
+    </DisclosureRow>
   );
 }
 
@@ -660,6 +788,14 @@ function usageDetail(usage: AgentAttemptUsage | null): string {
   return [requests, tokens, cost].join(' · ');
 }
 
+function attemptTone(status: string): string {
+  if (status === 'succeeded' || status === 'resolved' || status === 'reconciled') return 'bg-green-tint text-green';
+  if (status === 'failed' || status === 'expired') return 'bg-red-tint text-red';
+  if (status === 'waiting_user' || status === 'outcome_unknown' || status === 'unknown') return 'bg-orange-tint text-orange';
+  if (status === 'running') return 'bg-accent-tint text-accent-ink';
+  return 'bg-hover-2 text-ink-2';
+}
+
 function AttemptUsage({ turn }: { turn: TurnView }) {
   if (turn.attempts.length === 0) return null;
   const attemptNoById = new Map(turn.attempts.map((attempt) => [attempt.id, attempt.attempt_no]));
@@ -668,9 +804,14 @@ function AttemptUsage({ turn }: { turn: TurnView }) {
     ? `${aggregate.attempts} 次 · ${aggregate.state === 'complete' ? '用量完整' : aggregate.state === 'partial' ? '用量部分可知' : '累计用量未知'}`
     : `${turn.attempts.length} 次`;
   return (
-    <details className="ml-2 rounded-control bg-inset px-2 py-1 font-mono text-meta text-ink-2" data-testid="attempt-usage">
-      <summary className="cursor-pointer">尝试与用量 · {summary}</summary>
-      <ol className="mt-1 space-y-1">
+    <DisclosureRow
+      testId="attempt-usage"
+      title="尝试与用量"
+      summary={<span className="font-mono tabular-nums">· {summary}</span>}
+      className="ml-2 rounded-control bg-inset px-1 py-1 text-meta text-ink-2"
+      panelClassName="px-1 pb-1"
+    >
+      <ol className="mt-1 flex flex-col gap-1 border-t border-line pt-1" aria-label="模型请求尝试">
         {turn.attempts
           .slice()
           .sort((left, right) => left.attempt_no - right.attempt_no)
@@ -683,13 +824,27 @@ function AttemptUsage({ turn }: { turn: TurnView }) {
               : '';
             return (
               <li key={attempt.id} data-attempt={attempt.id}>
-                第 {attempt.attempt_no} 次 · {ATTEMPT_STATUS_LABEL[attempt.status] ?? '状态未知'}{retrySource}
-                <p className="pl-2 text-ink-3">{usageDetail(attempt.usage)}</p>
+                <DisclosureRow
+                  title={`第 ${attempt.attempt_no} 次`}
+                  summary={(
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      <span aria-hidden="true"> · </span>
+                      <span className={cn('inline-flex min-h-5 items-center rounded-full px-2 font-medium', attemptTone(attempt.status))}>
+                        {ATTEMPT_STATUS_LABEL[attempt.status] ?? '状态未知'}
+                      </span>
+                      {retrySource ? <span className="text-ink-3">{retrySource}</span> : null}
+                    </span>
+                  )}
+                  className="rounded-control"
+                  panelClassName="pb-1 pl-8 pr-2"
+                >
+                  <p className="border-t border-line pt-1.5 text-meta text-ink-3">{usageDetail(attempt.usage)}</p>
+                </DisclosureRow>
               </li>
             );
           })}
       </ol>
-    </details>
+    </DisclosureRow>
   );
 }
 

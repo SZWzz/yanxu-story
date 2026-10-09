@@ -80,6 +80,14 @@ def _clamp_reasoning_effort(
     )
 
 
+def supports_binary_thinking_mode(provider: str, model: str) -> bool:
+    """Whether this provider/model supports a thinking toggle without effort levels."""
+
+    provider_name = normalize_provider_name(provider)
+    normalized_model = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    return provider_name == "glm" and normalized_model == "glm-4.7-flash"
+
+
 def reasoning_effort_options(
     provider: str,
     model: str,
@@ -97,6 +105,11 @@ def reasoning_effort_options(
 
     provider_name = normalize_provider_name(provider)
     normalized_model = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    if supports_binary_thinking_mode(provider_name, model):
+        return [
+            {"value": "none", "label": "关闭思考"},
+            {"value": "enabled", "label": "开启思考"},
+        ]
     if provider_name in {"offline", "fake", "test"}:
         supported = ("none",)
     elif provider_name == "opencode-go":
@@ -213,10 +226,19 @@ def normalize_reasoning_effort(
     """
 
     requested_value = str(requested or "none").strip().lower()
-    if requested_value not in _REASONING_EFFORT_LADDER:
-        return "none", f"requested effort {requested_value or '<empty>'} is unsupported"
+    binary_thinking = supports_binary_thinking_mode(provider, model)
     if requested_value == "none":
         return "none", None
+    if binary_thinking:
+        if requested_value == "enabled":
+            return "enabled", None
+        if requested_value in _REASONING_EFFORT_LADDER:
+            return "enabled", (
+                f"GLM-4.7-Flash supports thinking on/off only; legacy effort {requested_value} mapped to enabled"
+            )
+        return "none", f"requested effort {requested_value or '<empty>'} is unsupported"
+    if requested_value not in _REASONING_EFFORT_LADDER:
+        return "none", f"requested effort {requested_value or '<empty>'} is unsupported"
     provider_value = normalize_provider_name(provider)
     if provider_value == "command-code":
         if requested_value in _COMMAND_CODE_REASONING_EFFORTS:
@@ -432,6 +454,10 @@ class OpenAICompatibleProvider:
                     top_level, extra_body = _opencode_go_reasoning_fields(self.model, reasoning_effort)
                     payload.update(top_level)
                     payload.update(extra_body)
+                elif include_reasoning and supports_binary_thinking_mode(self.name, self.model):
+                    payload["thinking"] = {
+                        "type": "enabled" if reasoning_effort == "enabled" else "disabled"
+                    }
                 elif include_reasoning and reasoning_effort and reasoning_effort != "none":
                     payload["reasoning_effort"] = reasoning_effort
             return payload

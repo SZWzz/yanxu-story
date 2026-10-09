@@ -33,6 +33,7 @@ _STORE_LOCK = RLock()
 _EXCLUSIVE_LOCK_STATE = local()
 _REASONING_EFFORT_VALUES = (
     "none",
+    "enabled",
     "minimal",
     "low",
     "medium",

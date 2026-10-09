@@ -10,6 +10,7 @@ import {
   runRetrievalTrial,
   type RetrievalTrial,
   cancelIndexJob,
+  fetchAgenticRagModels,
   fetchAgenticRagSettings,
   fetchEmbeddingSettings,
   fetchIndexJob,
@@ -35,6 +36,7 @@ import {
   type IndexStatus,
   type LocalRagModelKind,
   type LocalRagModelsStatus,
+  type ModelMetadata,
   type RerankerSettings,
   type RetrievalSettings,
   type StoryProject,
@@ -839,6 +841,24 @@ function ProviderGroup({
   );
 }
 
+type AgenticModelCatalogState = {
+  kind: 'idle' | 'loading' | 'ready' | 'failed';
+  provider: string;
+  baseUrl: string;
+  model: string;
+  message: string;
+  modelMetadata: Record<string, ModelMetadata>;
+};
+
+function modelMetadataSourceLabel(source: string): string {
+  if (source === 'provider') return '服务商模型清单';
+  if (source === 'zhipu-docs') return '智谱官方文档';
+  if (source === 'models.dev') return 'models.dev 模型目录';
+  if (source === 'mixed') return '多个来源';
+  if (source === 'manual') return '手动覆盖';
+  return source || '未报';
+}
+
 function AgenticGroup({
   projectId,
   onDirtyChange,
@@ -853,6 +873,11 @@ function AgenticGroup({
     fetchAgenticRagSettings,
   );
   const [apiKey, setApiKey] = useState('');
+  const [contextWindowOverride, setContextWindowOverride] = useState('');
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
+  const [modelCatalog, setModelCatalog] = useState<AgenticModelCatalogState>({
+    kind: 'idle', provider: '', baseUrl: '', model: '', message: '', modelMetadata: {},
+  });
   const typedKey = apiKey.trim() !== '';
   useEffect(() => {
     onDirtyChange?.(typedKey);
@@ -862,16 +887,118 @@ function AgenticGroup({
     setApiKey('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
-  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取 Agentic 检索设置中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
-  const value = state.value;
-  const save = (patch: Parameters<typeof saveAgenticRagSettings>[1]) => {
+  const readyValue = state.kind === 'ready' ? state.value : null;
+  const save = useCallback((patch: Parameters<typeof saveAgenticRagSettings>[1]) => {
     setSaving(true);
     void saveAgenticRagSettings(projectId, patch).then((outcome) => {
       setSaving(false);
       settleSave(outcome, setState, setNotice, '已保存。');
-      if (outcome.kind === 'ok') setApiKey('');
+      if (outcome.kind === 'ok' && patch.apiKey) {
+        setApiKey('');
+        setCatalogRefresh((current) => current + 1);
+      }
     });
+  }, [projectId, setNotice, setSaving, setState]);
+
+  useEffect(() => {
+    if (!readyValue) return;
+    setContextWindowOverride(
+      readyValue.contextWindowSource === 'manual' && readyValue.contextWindow !== null
+        ? String(readyValue.contextWindow)
+        : '',
+    );
+  }, [readyValue?.contextWindow, readyValue?.contextWindowSource]);
+
+  useEffect(() => {
+    if (!readyValue || readyValue.provider === 'offline' || readyValue.provider === 'fake' || !readyValue.baseUrl || !readyValue.model) {
+      setModelCatalog({ kind: 'idle', provider: '', baseUrl: '', model: '', message: '', modelMetadata: {} });
+      return;
+    }
+    let live = true;
+    const config = { provider: readyValue.provider, baseUrl: readyValue.baseUrl, model: readyValue.model };
+    setModelCatalog({ ...config, kind: 'loading', message: '', modelMetadata: {} });
+    const timeout = window.setTimeout(() => {
+      void fetchAgenticRagModels(projectId, config).then((result) => {
+        if (!live) return;
+        if (result.kind !== 'ok') {
+          const message = result.kind === 'unauthorized'
+            ? '需要登录。'
+            : result.kind === 'refused'
+              ? result.message
+              : result.detail;
+          setModelCatalog({ ...config, kind: 'failed', message, modelMetadata: {} });
+          return;
+        }
+        const catalog = result.catalog;
+        const modelMetadata = catalog.modelMetadata ?? {};
+        const detail = modelMetadata[config.model];
+        setModelCatalog({
+          ...config,
+          kind: 'ready',
+          message: catalog.status === 'failed'
+            ? catalog.message ?? catalog.code ?? '服务商没有列出模型'
+            : catalog.message ?? '',
+          modelMetadata,
+        });
+        if (
+          detail?.contextWindow
+          && readyValue.contextWindowSource !== 'manual'
+          && (
+            readyValue.contextWindow !== detail.contextWindow
+            || readyValue.maxOutputTokens !== detail.maxOutputTokens
+            || readyValue.contextWindowSource !== (detail.contextWindowSource || detail.metadataSource || 'provider')
+          )
+        ) {
+          save({
+            defaultContextWindow: detail.contextWindow,
+            maxOutputTokens: detail.maxOutputTokens,
+            contextWindowSource: detail.contextWindowSource || detail.metadataSource || 'provider',
+          });
+        }
+      });
+    }, 0);
+    return () => {
+      live = false;
+      window.clearTimeout(timeout);
+    };
+  }, [catalogRefresh, projectId, save, readyValue?.baseUrl, readyValue?.contextWindow,
+    readyValue?.contextWindowSource, readyValue?.maxOutputTokens, readyValue?.model, readyValue?.provider]);
+
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取 Agentic 检索设置中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
+  const value = state.value;
+  const selectedCatalog = modelCatalog.provider === value.provider
+    && modelCatalog.baseUrl === value.baseUrl
+    && modelCatalog.model === value.model
+    ? modelCatalog
+    : null;
+  const reasoningEffortOptions = value.reasoningEffortOptions;
+  const isBinaryThinkingMode = reasoningEffortOptions.some((option) => option.value === 'enabled');
+  const reasoningControlLabel = isBinaryThinkingMode ? '思考模式' : '推理强度';
+  const modelMetadata = selectedCatalog?.modelMetadata[value.model];
+  const automaticContextWindow = modelMetadata?.contextWindow
+    ?? (value.contextWindowSource !== 'manual' ? value.contextWindow : null);
+  const automaticContextSource = modelMetadata?.contextWindowSource
+    || (modelMetadata?.contextWindow ? modelMetadata.metadataSource : '')
+    || (value.contextWindowSource !== 'manual' ? value.contextWindowSource : '');
+  const parsedContextWindowOverride = Number(contextWindowOverride);
+  const hasValidContextWindowOverride = contextWindowOverride.trim() !== ''
+    && Number.isSafeInteger(parsedContextWindowOverride)
+    && parsedContextWindowOverride > 0;
+  const invalidContextWindowOverride = contextWindowOverride.trim() !== '' && !hasValidContextWindowOverride;
+  const contextWindowInputValue = contextWindowOverride !== ''
+    ? contextWindowOverride
+    : automaticContextWindow !== null ? String(automaticContextWindow) : '';
+  const restoreAutomaticContextWindow = () => {
+    setContextWindowOverride('');
+    if (value.contextWindowSource !== 'manual' && contextWindowOverride === '') return;
+    const patch: Parameters<typeof saveAgenticRagSettings>[1] = { clearContextWindowOverride: true };
+    if (automaticContextWindow !== null) {
+      patch.defaultContextWindow = automaticContextWindow;
+      patch.maxOutputTokens = modelMetadata?.maxOutputTokens ?? value.maxOutputTokens;
+      patch.contextWindowSource = automaticContextSource || 'provider';
+    }
+    save(patch);
   };
   const credentialRows = Object.entries(value.providerCredentials);
   return (
@@ -914,6 +1041,25 @@ function AgenticGroup({
           }}
         />
       </Row>
+      {reasoningEffortOptions.length > 1 ? (
+        <Row label={reasoningControlLabel}>
+          <select
+            aria-label={isBinaryThinkingMode ? 'agentic thinking mode' : 'agentic reasoning effort'}
+            className={inputClass}
+            value={value.reasoningEffort}
+            disabled={saving}
+            onChange={(event) => {
+              if (event.target.value !== value.reasoningEffort) {
+                save({ reasoningEffort: event.target.value });
+              }
+            }}
+          >
+            {reasoningEffortOptions.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </Row>
+      ) : null}
       <Row label={`API Key（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}>
         <input
           type="password"
@@ -943,17 +1089,94 @@ function AgenticGroup({
       </Row>
 
       <fieldset className="rounded-control border border-line p-3" data-testid="context-budget">
-        <legend className="px-1 text-ui text-ink-2">上下文预算（服务端当场算的只读事实）</legend>
+        <legend className="px-1 text-ui text-ink-2">上下文预算</legend>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={saving || modelCatalog.kind === 'loading' || value.provider === 'offline' || value.provider === 'fake'}
+            onClick={() => setCatalogRefresh((current) => current + 1)}
+          >
+            {modelCatalog.kind === 'loading' ? '正在读取模型清单…' : '刷新模型清单'}
+          </Button>
+          <span role="status" className="text-meta text-ink-3">
+            {selectedCatalog?.kind === 'failed'
+              ? `模型清单：${selectedCatalog.message}`
+              : modelMetadata?.contextWindow
+                ? `模型信息来源：${modelMetadataSourceLabel(modelMetadata.contextWindowSource || modelMetadata.metadataSource)}`
+                : selectedCatalog?.kind === 'ready'
+                  ? '服务商清单未提供上下文长度；可手动填写。'
+                  : value.provider === 'offline' || value.provider === 'fake'
+                    ? '离线模型没有服务商清单。'
+                    : modelCatalog.kind === 'loading'
+                      ? '正在读取当前模型的能力信息。'
+                      : '尚未读取当前模型的能力信息。'}
+          </span>
+        </div>
         <dl className="grid gap-x-4 gap-y-1 text-ui sm:grid-cols-2">
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">上下文窗口</dt><dd>{value.contextWindow ?? '未报'}</dd></div>
+          <div className="flex min-w-0 flex-col gap-2 sm:col-span-2">
+            <label htmlFor="agentic-context-window" className="text-ink-3">上下文窗口</label>
+            <span className="text-ink" data-testid="agentic-context-window-source">
+              {contextWindowOverride !== '' && hasValidContextWindowOverride
+                ? modelMetadataSourceLabel('manual')
+                : automaticContextWindow !== null
+                  ? modelMetadataSourceLabel(automaticContextSource)
+                  : '服务商尚未提供此模型的上下文长度'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="agentic-context-window"
+                aria-label="agentic context window override"
+                type="number"
+                min="1"
+                step="1"
+                inputMode="numeric"
+                className={`${inputClass} sm:max-w-sm`}
+                value={contextWindowInputValue}
+                placeholder={automaticContextWindow !== null ? undefined : '服务商未提供默认值'}
+                aria-invalid={invalidContextWindowOverride}
+                onChange={(event) => setContextWindowOverride(event.target.value)}
+                onBlur={(event) => {
+                  if (
+                    event.relatedTarget instanceof HTMLElement
+                    && event.relatedTarget.dataset.action === 'restore-agentic-context'
+                  ) return;
+                  if (contextWindowOverride.trim() === '') {
+                    if (value.contextWindowSource === 'manual') restoreAutomaticContextWindow();
+                    return;
+                  }
+                  if (!hasValidContextWindowOverride) return;
+                  if (value.contextWindowSource === 'manual' && value.contextWindow === parsedContextWindowOverride) return;
+                  save({ contextWindow: parsedContextWindowOverride });
+                }}
+              />
+              {contextWindowOverride !== '' || value.contextWindowSource === 'manual' ? (
+                <Button
+                  className="h-8 rounded-control! bg-field px-3 shadow-none hover:bg-hover"
+                  size="sm"
+                  variant="quiet"
+                  disabled={saving}
+                  data-action="restore-agentic-context"
+                  onClick={restoreAutomaticContextWindow}
+                >
+                  {automaticContextWindow !== null ? '恢复模型默认' : '清除手动值'}
+                </Button>
+              ) : null}
+            </div>
+            <span className={invalidContextWindowOverride ? 'text-meta text-orange' : 'text-meta text-ink-3'}>
+              {invalidContextWindowOverride
+                ? '请输入正整数令牌数。'
+              : '优先读取服务商模型清单；智谱已公布的规格使用官网数据，其它缺项再由 models.dev 补充。修改后保存为手动覆盖。'}
+            </span>
+          </div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">最大输出</dt><dd>{value.maxOutputTokens ?? '未报'}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入</dt><dd>{value.effectiveInputTokens === null ? '未报' : `${value.effectiveInputTokens} tokens`}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输出</dt><dd>{value.effectiveOutputTokens === null ? '未报' : `${value.effectiveOutputTokens} tokens`}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入字符</dt><dd>{value.effectiveInputChars === null ? '未报' : `${value.effectiveInputChars} 字`}</dd></div>
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">来源</dt><dd>{value.contextWindowSource || '未报'}</dd></div>
+          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">来源</dt><dd>{modelMetadataSourceLabel(value.contextWindowSource)}</dd></div>
         </dl>
         <p className="mt-2 text-meta text-ink-3">
-          这几行是 `context_budget_details` 的投影：设置页、排队回合快照、模型工厂三处读的是同一个数。
+          默认值优先来自服务商模型清单；已知的智谱官方规格优先于 models.dev 模型目录。有效预算仍由服务端计算，设置页、排队回合快照和模型工厂读取同一份结果。
         </p>
       </fieldset>
 

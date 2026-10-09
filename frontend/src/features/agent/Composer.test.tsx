@@ -435,6 +435,26 @@ describe('composer slash commands and target selection', () => {
     expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).not.toHaveProperty('reasoning_effort');
   });
 
+  it('labels GLM-4.7-Flash choices as a thinking mode in the slash palette', () => {
+    useSettingsStore.setState({
+      projectId: 'alpha', status: 'ready', loading: false, detail: '',
+      settings: settings({
+        provider: 'glm', model: 'glm-4.7-flash', reasoningEffort: 'high', effectiveReasoningEffort: 'enabled',
+        reasoningEffortOptions: [
+          { value: 'none', label: '关闭思考' },
+          { value: 'enabled', label: '开启思考' },
+        ],
+      }),
+    });
+    useAgentStore.getState().setDraft('s1', '/思考模式');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    const defaultThinking = screen.getByRole('option', { name: /思考模式 · 使用模型默认/ });
+    expect(defaultThinking.textContent).toContain('当前模型默认：开启思考');
+    expect(screen.getByRole('option', { name: /思考模式 · 开启思考/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /思考模式 · 关闭思考/ })).toBeTruthy();
+  });
+
   it('shows workflows and targets in one command palette and selection never sends the draft', async () => {
     const { sendMessage } = await import('../../services/agent');
     vi.mocked(sendMessage).mockClear();

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
-import { fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
+import { adoptBlueprintDraft, fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
 import type { BlueprintContent, BlueprintCurrent, BlueprintDraftSummary } from './types';
 
 export type ProposalSummary = { status: 'loading' | 'failed' } | { status: 'ready'; count: number; hasMore: boolean };
@@ -9,10 +9,8 @@ export type ProposalSummary = { status: 'loading' | 'failed' } | { status: 'read
 /**
  * AI 提案一览（B07）。
  *
- * 这里**只**做三件事：列出 `proposed` 提案、把某一份复制成手工工作副本、拒绝某一份。
- *
- * 不做的事：不自动采用、不静默替换作者正在写的工作副本、不做第二套合并算法。整份采用或
- * 「调整后再采用」都在编辑器里完成 —— 那边只有一条采用路径。
+ * 提案仍是待审稿件；只有作者点击「采用提案」才会走服务端 CAS 并替换当前蓝图。
+ * 作者也可以先复制到编辑器调整，或拒绝提案。
  */
 
 function newOperationId(): string {
@@ -38,6 +36,7 @@ export function BlueprintProposalReview({
   const [proposals, setProposals] = useState<BlueprintDraftSummary[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [unknownAdoptionId, setUnknownAdoptionId] = useState<string | null>(null);
 
   const load = async () => {
     onSummary?.({ status: 'loading' });
@@ -95,6 +94,42 @@ export function BlueprintProposalReview({
           : '提案不存在或不可见。');
   };
 
+  const adopt = async (proposal: BlueprintDraftSummary) => {
+    setBusy(true);
+    setMessage(null);
+    const result = await adoptBlueprintDraft(projectId, {
+      draft_id: proposal.id,
+      expected_draft_revision: proposal.revision,
+      expected_current_hash: current.content_hash,
+      expected_adopted_revision_id: current.adopted_revision_id,
+      operation_id: newOperationId(),
+    });
+    setBusy(false);
+
+    if (result.kind === 'ok') {
+      setUnknownAdoptionId(null);
+      onRefresh();
+      await load();
+      setMessage('提案已采用；当前蓝图已更新。');
+      return;
+    }
+
+    if (result.kind === 'conflict') onRefresh();
+    if (result.kind === 'unknown') {
+      setUnknownAdoptionId(proposal.id);
+      onRefresh();
+    }
+    setMessage(result.kind === 'conflict'
+      ? `采用未完成：${result.message}`
+      : result.kind === 'unknown'
+        ? `采用结果未知（${result.detail}）；请核对当前蓝图后再决定，不要重复提交。`
+        : result.kind === 'unauthorized'
+          ? '需要登录才能采用提案。'
+          : result.kind === 'refused'
+            ? `采用被拒绝：${result.message}`
+            : '提案不存在或已处理；请刷新列表。');
+  };
+
   const freshLabel = (proposal: BlueprintDraftSummary) => {
     const state = proposal.freshness?.state ?? 'fresh';
     if (state === 'fresh') return '基于当前版本';
@@ -102,39 +137,62 @@ export function BlueprintProposalReview({
     return '来源无法核验';
   };
 
+  const timestampLabel = (value: string) => {
+    const timestamp = new Date(value);
+    if (Number.isNaN(timestamp.getTime())) return value;
+    return new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    }).format(timestamp);
+  };
+
+  const refresh = async () => {
+    setUnknownAdoptionId(null);
+    await load();
+    onRefresh();
+  };
+
   return (
-    <section aria-label="AI 提案" className="mt-2 rounded-control border border-line p-2" data-testid="blueprint-proposals">
-      <div className="flex flex-wrap items-center gap-2">
+    <section aria-label="AI 提案" className="mt-2 rounded-control border border-line bg-surface p-3" data-testid="blueprint-proposals">
+      <header className="flex flex-wrap items-center gap-2">
         <h3 className="text-ui font-semibold text-ink">AI 提案</h3>
-        <span className="text-ui text-ink-3">
-          {proposals === null ? '正在读取…' : proposals.length ? `${proposals.length} 份待处理提案` : '没有待处理提案'}
+        <span className="rounded-chip bg-field px-2 py-0.5 text-meta text-ink-2">
+          {proposals === null ? '读取中' : `${proposals.length}${proposals.length === 50 ? '+' : ''} 份待处理`}
         </span>
-        <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void load(); }}>刷新提案</Button>
-      </div>
+        <Button className="ml-auto" size="sm" variant="quiet" disabled={busy} onClick={() => { void refresh(); }}>刷新</Button>
+      </header>
       {proposals?.length ? (
-        <ul className="mt-1">
+        <ul className="mt-3 flex flex-col gap-2">
           {proposals.map((proposal) => (
             <li
               key={proposal.id}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-1.5 text-ui first:border-t-0"
+              className="rounded-control border border-line-soft bg-page-v2 p-3"
             >
-              <span className="min-w-0 flex-1 truncate text-ink">
-                {proposal.id} · {proposal.source?.kind ?? '来源未标注'}
-              </span>
-              <span className="text-ink-3">{freshLabel(proposal)}</span>
-              <span className="text-ink-3">{proposal.updated_at}</span>
-              <Button size="xs" variant="quiet" disabled={busy} onClick={() => { void copyToEdit(proposal); }}>
-                以此提案编辑
-              </Button>
-              <Button size="xs" variant="quiet" disabled={busy} onClick={() => { void reject(proposal); }}>
-                拒绝提案
-              </Button>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium text-ink">待你确认</span>
+                <span className="min-w-0 truncate font-mono text-meta text-ink-3" title={proposal.id}>{proposal.id}</span>
+                <span className="ml-auto text-meta text-ink-3" title={proposal.updated_at}>{timestampLabel(proposal.updated_at)}</span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-3">
+                <span>{freshLabel(proposal)}</span>
+                {proposal.freshness?.reason ? <span>· {proposal.freshness.reason}</span> : null}
+                <span>· {proposal.source?.kind ?? '来源未标注'}</span>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="accent" disabled={busy || unknownAdoptionId === proposal.id} onClick={() => { void adopt(proposal); }}>
+                  {busy ? '正在处理…' : unknownAdoptionId === proposal.id ? '先核对结果' : '采用提案'}
+                </Button>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => { void copyToEdit(proposal); }}>
+                  以此提案编辑
+                </Button>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => { void reject(proposal); }}>
+                  拒绝提案
+                </Button>
+              </div>
             </li>
           ))}
         </ul>
-      ) : null}
-      <p className="mt-1 text-meta text-ink-3">AI 只会提出提案；采用由你在编辑器里明确完成。</p>
-      {message ? <p role="status" className="mt-1 text-ui text-ink-2">{message}</p> : null}
+      ) : proposals !== null ? <p className="mt-3 rounded-control bg-page-v2 px-3 py-2 text-ui text-ink-3">没有待处理提案。</p> : null}
+      {message ? <p role="status" className="mt-2 text-ui text-ink-2">{message}</p> : null}
     </section>
   );
 }

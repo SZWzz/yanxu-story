@@ -174,7 +174,14 @@ describe('Timeline', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const disclosure = screen.getByTestId('attempt-usage');
-    fireEvent.click(disclosure.querySelector('summary') as HTMLElement);
+    const groupButton = disclosure.querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(groupButton.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(groupButton);
+    const firstAttempt = screen.getByRole('button', { name: /^第 1 次/ });
+    expect(firstAttempt.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(firstAttempt);
+    expect(firstAttempt.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: /第 2 次/ }));
     expect(disclosure.textContent).toContain('第 1 次 · 失败');
     expect(disclosure.textContent).toContain('第 2 次 · 失败 · 重试自第 1 次');
     expect(disclosure.textContent).toContain('输入 12 · 输出 未知 · 合计 未知 tokens');
@@ -539,7 +546,7 @@ describe('Timeline 与成果卡片', () => {
     expect(timer.textContent).toBe('已运行 4 秒');
   });
 
-  it('执行记录默认折叠，只展示工具名称和结果状态，不泄露参数与调用 ID', () => {
+  it('执行记录按工具调用展开真实状态变化，不泄露参数、结果与调用 ID', () => {
     seed([
       { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查稿件' } },
       {
@@ -559,12 +566,19 @@ describe('Timeline 与成果卡片', () => {
     ]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
-    const log = screen.getByTestId('execution-log') as HTMLDetailsElement;
-    expect(log.open).toBe(false);
-    fireEvent.click(screen.getByText(/执行记录/));
-    expect(log.open).toBe(true);
+    const log = screen.getByTestId('execution-log');
+    const groupButton = log.querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(groupButton.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(groupButton);
+    expect(groupButton.getAttribute('aria-expanded')).toBe('true');
+    const callButton = screen.getByRole('button', { name: /read_file.*已完成/ });
+    expect(callButton.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(callButton);
+    expect(callButton.getAttribute('aria-expanded')).toBe('true');
     expect(log.textContent).toContain('read_file');
     expect(log.textContent).toContain('已完成');
+    expect(log.textContent).toContain('工具调用已请求');
+    expect(log.textContent).toContain('工具调用已完成');
     expect(log.textContent).not.toContain('private-call-id');
     expect(log.textContent).not.toContain('private-draft.md');
     expect(log.textContent).not.toContain('private result');

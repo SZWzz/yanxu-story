@@ -19,6 +19,7 @@ from .agent_tool_schemas import (
 from .agent_tool_scope import _unique_withheld as unique_withheld, tool_scope
 from .agent_tool_workspace import workspace_path, workspace_path_text, workspace_root
 from .project_text import inside_hidden_path, project_free_text_paths
+from .story_rule_documents import agent_visible_story_rule_content
 from .story_state import StoryStateError
 from .story_write_coordinator import (
     coordinate_rule_document_write,
@@ -207,7 +208,7 @@ async def read_file(
                     "scope": active,
                     "withheld": [blocked],
                 }
-    text = read_utf8_file(path)
+    text = agent_visible_story_rule_content(display, read_utf8_file(path))
     lines = text.splitlines()
     start = args.start_line or 1
     end = args.end_line or max(1, len(lines))
@@ -272,7 +273,7 @@ async def search_files(
                 continue
             if resolved.stat().st_size > 1_000_000:
                 continue
-            text = read_utf8_file(resolved)
+            text = agent_visible_story_rule_content(relative, read_utf8_file(resolved))
         except (OSError, StoryStateError):
             continue
         files_scanned += 1

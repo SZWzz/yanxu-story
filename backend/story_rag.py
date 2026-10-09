@@ -43,6 +43,7 @@ from .story_rag_index_contracts import (
 from .story_rag_index_repository import RagIndexConflict, RagIndexRepository
 from .story_rag_index_service import NoteScan, RagIndexService, scan_notes, walk_notes
 from .story_rag_index_schema import ensure_legacy_rag_table
+from .story_rule_documents import agent_visible_story_rule_content
 from .utils import EMBEDDED_MARKER_RE, validate_path_security
 
 
@@ -145,6 +146,7 @@ def _ensure_agentic_rag_settings_table(store: StoryStateStore) -> None:
                 context_window INTEGER,
                 max_output_tokens INTEGER,
                 context_window_source TEXT NOT NULL DEFAULT '',
+                reasoning_effort TEXT NOT NULL DEFAULT 'none',
                 updated_at TEXT NOT NULL
             )
             """
@@ -155,6 +157,7 @@ def _ensure_agentic_rag_settings_table(store: StoryStateStore) -> None:
             "context_window": "ALTER TABLE story_agentic_rag_settings ADD COLUMN context_window INTEGER",
             "max_output_tokens": "ALTER TABLE story_agentic_rag_settings ADD COLUMN max_output_tokens INTEGER",
             "context_window_source": "ALTER TABLE story_agentic_rag_settings ADD COLUMN context_window_source TEXT NOT NULL DEFAULT ''",
+            "reasoning_effort": "ALTER TABLE story_agentic_rag_settings ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'none'",
         }
         for name, statement in migrations.items():
             if name not in columns:
@@ -180,6 +183,7 @@ def _agentic_rag_values(store: StoryStateStore) -> dict[str, Any]:
         "context_window": None,
         "max_output_tokens": None,
         "context_window_source": "",
+        "reasoning_effort": "none",
     }
 
 
@@ -187,7 +191,10 @@ def _public_agentic_rag_settings(
     store: StoryStateStore,
     values: Mapping[str, Any],
 ) -> dict[str, Any]:
+    from .provider_openai import reasoning_effort_options
+
     provider = normalize_provider_name(values.get("provider") or "offline")
+    model = str(values.get("model") or "")
     context_window = _positive_int(values.get("context_window"))
     max_output_tokens = _positive_int(values.get("max_output_tokens"))
     effective_input_tokens = None
@@ -217,6 +224,8 @@ def _public_agentic_rag_settings(
         "provider": provider,
         "base_url": "" if provider == "offline" else str(values.get("base_url") or ""),
         "model": str(values.get("model") or ""),
+        "reasoning_effort": str(values.get("reasoning_effort") or "none"),
+        "reasoning_effort_options": reasoning_effort_options(provider, model),
         "timeout_seconds": float(values.get("timeout_seconds") or AGENTIC_RAG_DEFAULT_TIMEOUT),
         "context_window": context_window,
         "max_output_tokens": max_output_tokens,
@@ -249,6 +258,7 @@ def update_agentic_rag_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
     timeout_seconds: float | None = None,
+    reasoning_effort: str | None = None,
     context_window: int | None = None,
     max_output_tokens: int | None = None,
     context_window_source: str | None = None,
@@ -258,6 +268,7 @@ def update_agentic_rag_settings(
     """Persist role settings while keeping the secret in the shared registry."""
 
     from .provider_credentials import clear_provider_api_key, set_provider_api_key
+    from .provider_openai import reasoning_effort_options
 
     with _AGENTIC_RAG_SETTINGS_LOCK:
         values = _agentic_rag_values(store)
@@ -285,6 +296,15 @@ def update_agentic_rag_settings(
             ).strip()
             if not next_base_url or not next_model:
                 raise ValueError("Agentic RAG remote provider requires base_url and model")
+        effort_options = reasoning_effort_options(next_provider, next_model)
+        supported_efforts = {str(option.get("value") or "") for option in effort_options}
+        if reasoning_effort is not None:
+            next_reasoning_effort = str(reasoning_effort).strip().lower()
+            if next_reasoning_effort not in supported_efforts:
+                raise ValueError("reasoning_effort is unsupported for the selected provider/model")
+        else:
+            configured_effort = str(values.get("reasoning_effort") or "none").strip().lower()
+            next_reasoning_effort = configured_effort if configured_effort in supported_efforts else "none"
         try:
             next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", AGENTIC_RAG_DEFAULT_TIMEOUT))
         except (TypeError, ValueError) as exc:
@@ -339,8 +359,8 @@ def update_agentic_rag_settings(
                 """
                 INSERT INTO story_agentic_rag_settings
                 (scope_id, enabled, provider, base_url, model, timeout_seconds,
-                 context_window, max_output_tokens, context_window_source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                 context_window, max_output_tokens, context_window_source, reasoning_effort, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(scope_id) DO UPDATE SET
                     enabled = excluded.enabled,
                     provider = excluded.provider,
@@ -350,6 +370,7 @@ def update_agentic_rag_settings(
                     context_window = excluded.context_window,
                     max_output_tokens = excluded.max_output_tokens,
                     context_window_source = excluded.context_window_source,
+                    reasoning_effort = excluded.reasoning_effort,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -362,6 +383,7 @@ def update_agentic_rag_settings(
                     next_context_window,
                     next_output_tokens,
                     next_context_source,
+                    next_reasoning_effort,
                 ),
             )
         values.update(
@@ -373,6 +395,7 @@ def update_agentic_rag_settings(
             context_window=next_context_window,
             max_output_tokens=next_output_tokens,
             context_window_source=next_context_source,
+            reasoning_effort=next_reasoning_effort,
         )
         return _public_agentic_rag_settings(store, values)
 
@@ -1876,7 +1899,11 @@ def _hybrid_note_retrieval(
             "content_fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest() if content else "",
         }
         results.append(result)
-    results, reranker = _rerank_candidates(store, query, results)
+    # Remote rerankers receive snippet text, so remove commented examples before
+    # the candidate list crosses that model boundary too.
+    results, reranker = _rerank_candidates(
+        store, query, _agent_visible_note_results(results)
+    )
     return {
         "results": results[:limit],
         "graph_results": graph.get("graph_results", []),
@@ -1977,6 +2004,24 @@ def _agentic_rag_merge_story_results(
     return list(merged.values())[:limit]
 
 
+def _agent_visible_note_results(rows: Sequence[Any]) -> list[Any]:
+    """Hide comments in canonical rule-note text before any retrieval model sees it."""
+
+    visible_rows: list[Any] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            visible_rows.append(row)
+            continue
+        visible = dict(row)
+        path = str(visible.get("path") or "")
+        for field in ("snippet", "excerpt", "content", "text"):
+            value = visible.get(field)
+            if isinstance(value, str):
+                visible[field] = agent_visible_story_rule_content(path, value)
+        visible_rows.append(visible)
+    return visible_rows
+
+
 def _agentic_rag_expand(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1992,6 +2037,7 @@ def _agentic_rag_expand(
 ) -> dict[str, Any]:
     """Run a bounded query-planning loop and execute only deterministic reads."""
 
+    notes = _agent_visible_note_results(notes)
     values = _agentic_rag_values(store)
     provider = normalize_provider_name(values.get("provider") or "offline")
     model = str(values.get("model") or "").strip()
@@ -2095,7 +2141,11 @@ def _agentic_rag_expand(
             project_id=store.project_id,
             input_fingerprint=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             max_tokens=max_output_tokens,
-            metadata={"agentic_rag": True, "round": round_index, "reasoning_effort": "none"},
+            metadata={
+                "agentic_rag": True,
+                "round": round_index,
+                "reasoning_effort": str(values.get("reasoning_effort") or "none"),
+            },
         )
         try:
             result = planner.generate(request)
@@ -2144,14 +2194,16 @@ def _agentic_rag_expand(
                 )
                 expanded_notes = _agentic_rag_merge_results(
                     expanded_notes,
-                    extra.get("results", []),
+                    _agent_visible_note_results(extra.get("results", [])),
                     limit=limit,
                 )
                 expanded_graph.extend(extra.get("graph_results", []))
             else:
                 expanded_notes = _agentic_rag_merge_results(
                     expanded_notes,
-                    lexical_search(notes_root, planned_query, limit=limit),
+                    _agent_visible_note_results(
+                        lexical_search(notes_root, planned_query, limit=limit)
+                    ),
                     limit=limit,
                 )
             if include_story_data:
@@ -2175,7 +2227,7 @@ def _agentic_rag_expand(
         trace["status"] = "succeeded"
     trace["fallback"] = bool(trace.get("fallback", False))
     return {
-        "results": expanded_notes[:limit],
+        "results": _agent_visible_note_results(expanded_notes[:limit]),
         "graph_results": expanded_graph,
         "story_results": expanded_story[:limit],
         "trace": trace,
@@ -2251,6 +2303,9 @@ def retrieve_story_context(
         rag_settings=settings,
     )
     notes = agentic["results"]
+    # The local index can contain raw Markdown from before this read boundary
+    # hid examples; sanitize again in case another retrieval path is added.
+    notes = _agent_visible_note_results(notes)
     structured = agentic["story_results"]
     hybrid["graph_results"] = agentic["graph_results"]
     hybrid["trace"] = {

@@ -6,8 +6,8 @@
  * - 密钥写入型：只发不回显；`clearApiKey` 是独立动作，不发就等于保留已存的那把；
  * - 相对权重：服务端只校验非负、有限、不全为 0 ⇒ 界面不写「合计 100%」；
  * - `context_budget_details` 的派生值是服务端当场算的，界面只读；
- * - Provider 的选项来自 `GET /story/model-settings/providers`；Model 的选项来自
- *   `POST /story/model-settings/models`，不在前端写死品牌表。
+ * - Provider 的选项来自 `GET /story/model-settings/providers`；主模型与 Agentic 的模型清单
+ *   分别走各自的服务端路由，复用相同的 Provider/模型能力元数据，不在前端写死品牌表。
  */
 
 export type Failure = { kind: 'failed'; detail: string };
@@ -83,6 +83,8 @@ export interface AgenticRagSettings {
   provider: string;
   baseUrl: string;
   model: string;
+  reasoningEffort: string;
+  reasoningEffortOptions: { value: string; label: string }[];
   timeoutSeconds: number;
   contextWindow: number | null;
   maxOutputTokens: number | null;
@@ -194,6 +196,20 @@ function reasoningEffortOptionsByModelOf(value: unknown): Record<string, { value
   return result;
 }
 
+function reasoningEffortOptionsOf(value: unknown): { value: string; label: string }[] {
+  if (!Array.isArray(value)) return [{ value: 'none', label: 'none' }];
+  const options = value.flatMap((rawOption) => {
+    if (!rawOption || typeof rawOption !== 'object' || Array.isArray(rawOption)) return [];
+    const option = rawOption as Record<string, unknown>;
+    if (typeof option.value !== 'string' || !option.value.trim()) return [];
+    return [{
+      value: option.value,
+      label: typeof option.label === 'string' ? option.label : option.value,
+    }];
+  });
+  return options.length ? options : [{ value: 'none', label: 'none' }];
+}
+
 function modelMetadataByModelOf(value: unknown): Record<string, ModelMetadata> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const result: Record<string, ModelMetadata> = {};
@@ -277,6 +293,8 @@ function agenticOf(payload: unknown): AgenticRagSettings | null {
     provider: body.provider,
     baseUrl: stringOr(body.base_url),
     model: stringOr(body.model),
+    reasoningEffort: stringOr(body.reasoning_effort, 'none'),
+    reasoningEffortOptions: reasoningEffortOptionsOf(body.reasoning_effort_options),
     timeoutSeconds: numberOr(body.timeout_seconds, 15),
     contextWindow: nullableNumber(body.context_window),
     maxOutputTokens: nullableNumber(body.max_output_tokens),
@@ -470,15 +488,21 @@ export function saveAgenticRagSettings(
   projectId: string,
   patch: ProviderPatch & {
     enabled?: boolean;
+    reasoningEffort?: string;
     contextWindow?: number | null;
+    defaultContextWindow?: number | null;
     maxOutputTokens?: number | null;
+    contextWindowSource?: string;
     clearContextWindowOverride?: boolean;
   },
 ) {
   const body = providerBody(patch);
   if (patch.enabled !== undefined) body.enabled = patch.enabled;
+  if (patch.reasoningEffort !== undefined) body.reasoning_effort = patch.reasoningEffort;
   if (patch.contextWindow !== undefined) body.context_window_override = patch.contextWindow;
+  if (patch.defaultContextWindow !== undefined) body.context_window = patch.defaultContextWindow;
   if (patch.maxOutputTokens !== undefined) body.max_output_tokens = patch.maxOutputTokens;
+  if (patch.contextWindowSource !== undefined) body.context_window_source = patch.contextWindowSource;
   if (patch.clearContextWindowOverride) body.clear_context_window_override = true;
   return writeSettings(projectId, `${BASE}/agentic-rag-settings`, body, agenticOf);
 }
@@ -489,8 +513,9 @@ export function saveAgenticRagSettings(
  * 服务端的 `status` 是这次查询自己的结论：`failed` 说的是「这个 provider 现在列不出模型」
  * （可能端点不可达），不是「没有模型」——两种情况都要照样把那句话带给作者。
  */
-export async function fetchProviderModels(
+async function fetchModelCatalog(
   projectId: string,
+  path: string,
   args: { provider?: string; baseUrl?: string; model?: string; apiKey?: string } = {},
 ): Promise<{ kind: 'ok'; catalog: ModelCatalog } | Refused | Unauthorized | Failure> {
   const body: Record<string, unknown> = {};
@@ -498,7 +523,7 @@ export async function fetchProviderModels(
   if (args.baseUrl !== undefined) body.base_url = args.baseUrl;
   if (args.model !== undefined) body.model = args.model;
   if (args.apiKey) body.api_key = args.apiKey;
-  const result = await send('POST', withProject(projectId, `${BASE}/model-settings/models`), body);
+  const result = await send('POST', withProject(projectId, path), body);
   if (isTransport(result)) return result;
   if (result.response.status >= 400) {
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code ?? 'models_rejected';
@@ -523,6 +548,16 @@ export async function fetchProviderModels(
     },
   };
 }
+
+export const fetchAgenticRagModels = (
+  projectId: string,
+  args: { provider?: string; baseUrl?: string; model?: string; apiKey?: string } = {},
+) => fetchModelCatalog(projectId, `${BASE}/agentic-rag-settings/models`, args);
+
+export const fetchProviderModels = (
+  projectId: string,
+  args: { provider?: string; baseUrl?: string; model?: string; apiKey?: string } = {},
+) => fetchModelCatalog(projectId, `${BASE}/model-settings/models`, args);
 
 export async function fetchProviderOptions(
   projectId: string,

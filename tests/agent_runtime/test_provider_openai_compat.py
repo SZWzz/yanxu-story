@@ -407,6 +407,18 @@ def test_reasoning_from_options_maps_onto_the_provider_field() -> None:
         assert "reasoning_effort" not in requests_of("chat/completions")[-1]["body"]
 
 
+def test_glm_47_flash_maps_binary_thinking_mode_without_reasoning_effort() -> None:
+    for selected, expected in (("none", "disabled"), ("enabled", "enabled")):
+        plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+        with WireFixture([plan]) as fixture:
+            fn = fn_for(fixture, provider="glm", model_name="glm-4.7-flash")
+            call_stream(fn, [UserMessage(content="问")], options={"reasoning": selected})
+            body = requests_of("chat/completions")[-1]["body"]
+
+        assert body["thinking"] == {"type": expected}
+        assert "reasoning_effort" not in body
+
+
 def test_opencode_go_reasoning_fields_use_the_existing_mapping() -> None:
     """能力矩阵里唯一有非标准 reasoning 字段的品牌，必须复用 `ai.py` 的映射而不是新写一套。"""
     from backend.ai import _opencode_go_reasoning_fields

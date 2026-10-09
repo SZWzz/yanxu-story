@@ -43,6 +43,7 @@ from backend.agent_core.types import (
 )
 
 from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
+from backend.provider_openai import supports_binary_thinking_mode
 from backend.provider_protocols import (
     ANTHROPIC_MESSAGES,
     OPENAI_CHAT_COMPLETIONS,
@@ -677,6 +678,11 @@ class OpenAICompatStreamFn:
 
     def _apply_chat_reasoning(self, payload: dict[str, Any], options: Mapping[str, Any]) -> None:
         reasoning = options.get("reasoning")
+        if supports_binary_thinking_mode(self.provider, str(payload.get("model") or "")):
+            payload["thinking"] = {
+                "type": "enabled" if str(reasoning or "none").strip().lower() != "none" else "disabled"
+            }
+            return
         if reasoning or capability_for(self.provider).reasoning_source == "provider_specific":
             capability = capability_for(self.provider)
             effort = str(reasoning) if reasoning else "none"

@@ -582,6 +582,40 @@ def test_agentic_rag_provider_settings_are_separate_from_main_agent(tmp_path):
     assert "rag-agent-secret" not in store.db_path.read_text(encoding="utf-8", errors="ignore")
 
 
+def test_agentic_rag_settings_add_reasoning_default_to_an_existing_table(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE story_agentic_rag_settings (
+                scope_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                provider TEXT NOT NULL DEFAULT 'offline',
+                base_url TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                timeout_seconds REAL NOT NULL DEFAULT 15,
+                context_window INTEGER,
+                max_output_tokens INTEGER,
+                context_window_source TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """INSERT INTO story_agentic_rag_settings
+               (scope_id, enabled, provider, base_url, model, timeout_seconds, updated_at)
+               VALUES ('__global__', 1, 'glm', 'https://open.bigmodel.cn/api/paas/v4',
+                       'glm-4.7-flash', 15, 'before-migration')"""
+        )
+
+    configured = get_agentic_rag_settings(store)
+
+    assert configured["enabled"] is True
+    assert configured["model"] == "glm-4.7-flash"
+    assert configured["reasoning_effort"] == "none"
+    assert {option["value"] for option in configured["reasoning_effort_options"]} == {"none", "enabled"}
+
+
 def test_agentic_rag_accepts_command_code_alias_and_uses_shared_provider_profile(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
 
@@ -700,6 +734,49 @@ def test_enabled_agentic_rag_uses_its_role_provider_for_bounded_query_planning(t
     assert calls["request"].max_tokens == 512
     assert any(item["path"] == "世界.md" for item in result["results"])
     assert get_model_settings(store)["provider"] == "opencode-go"
+
+
+def test_enabled_agentic_rag_sends_glm_binary_thinking_mode_from_its_own_settings(tmp_path, monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "世界.md").write_text("潮汐改变时必须熄灭灯火。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    configured = update_agentic_rag_settings(
+        store,
+        enabled=True,
+        provider="glm",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        model="glm-4.7-flash",
+        reasoning_effort="enabled",
+        api_key="glm-agentic-secret",
+    )
+    assert configured["reasoning_effort"] == "enabled"
+
+    calls = {}
+
+    class StubProvider:
+        name = "glm"
+
+        def __init__(self, **kwargs):
+            calls["provider_init"] = kwargs
+
+        def generate(self, request):
+            calls["request"] = request
+            return ModelResult(
+                status="succeeded",
+                text='{"queries": []}',
+                output={"queries": []},
+                provider="glm",
+                model="glm-4.7-flash",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr("backend.ai.OpenAICompatibleProvider", StubProvider)
+    result = retrieve_story_context(notes, store, "潮汐灯火", limit=20)
+
+    assert result["trace"]["agentic_rag"]["status"] == "succeeded"
+    assert calls["request"].metadata["reasoning_effort"] == "enabled"
 
 
 def test_agentic_rag_rejects_non_object_query_plans_and_keeps_deterministic_results(tmp_path, monkeypatch):

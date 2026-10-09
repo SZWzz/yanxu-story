@@ -15,9 +15,29 @@ Agent 新会话在首条消息受理后会尝试用当前模型异步生成简�
 
 真实 Provider 的连接测试只在按钮旁呈现探测结果，不再显示常驻的目录校验说明；模拟与离线模式仍说明不会访问服务商/网络。见 [DEV-20261009-010](#dev-20261009-010)。
 
+蓝图版本区的 AI 提案现在可以在卡片内由作者直接采用；采用仍通过现有服务端 CAS 写路径，编辑副本与拒绝操作保留。采用历史默认折叠，展开时才读取。见 [DEV-20261009-011](#dev-20261009-011)。
+
 工具路由设计变更清单七项已在当前工作树补齐：四档阶段、对象域与作用域否定、实际副作用/审批后行为、禁止替代绕过、注册/授权隐藏状态、current/preview 互斥及同树来源快照。最新实施与限制见 DEV-20261008-005 和[变更清单](implementation/tool-routing-design-change-notice-2026-10-08.md)。初始 12 failed / 32 passed 的测试先行证据已记录；工具路由和审批定向集通过，完整 `tests/agent_runtime` 与相邻合同集 **406 passed**。当前快照 80 registered / 14 legacy / 65 ask-visible / 66 full-visible；不是 10 月 8 日较早 `79/64/48` 采样值。
 
 Agent 消息受理和上下文预览中的同步上下文构建已移入工作线程，避免慢速上下文准备阻塞事件循环；前端预览/受理请求有 30 秒期限，超时后以原幂等请求 ID 保留结果未知态。后端相关回归 **136 passed**，Agent 前端服务/状态/Composer **132 passed**，typecheck 通过。本机服务已重启并通过健康探针。vaultguard 在旧服务仍运行时标记到 `data/.storyide/story.sqlite3-shm`，该轮不能记为 clean。详见 DEV-20261008-006。
+
+### DEV-20261009-011 — 蓝图提案卡直接采用与历史折叠
+
+日期 / 实施者：2026-10-09 / Codex。
+
+依据 / 决策 ID：作者对蓝图“版本与提案”区域的界面反馈；既有 [B07 蓝图验收](implementation/blueprint-acceptance.md) 的作者采用边界。AI 只暂存提案，采用必须由作者发起。
+
+改动范围与原因：`BlueprintProposalReview` 改成分组提案卡，突出 freshness 与来源，压缩冗长时间戳；新增「采用提案」主操作，直接调用 `adoptBlueprintDraft`，提交提案 revision、当前蓝图 hash、当前 adopted revision 与 operation ID，沿用服务端事务 CAS。保留「以此提案编辑」与「拒绝提案」。冲突和未知结果分别提示；未知结果会锁住该提案的再次采用，需作者先手动刷新核对。`BlueprintHistory` 改为默认折叠，首次展开时再读记录，历史行使用紧凑版本 ID 与格式化时间。
+
+验证 / 结果：新增直接采用成功、CAS 冲突、unknown 防重复提交，以及历史折叠/延迟读取用例；旧实现下新采用按钮不存在且历史在折叠时仍发读取请求，先红。`npm --prefix frontend test -- --run src/features/blueprint/BlueprintProposalReview.test.tsx src/features/blueprint/BlueprintHistory.test.tsx src/features/blueprint/BlueprintWorkspace.test.tsx` → **26 passed**。`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 保留大于 500 KB 的 bundle 提示。构建后在本地 8765 页面验证可访问性树含「采用提案」，历史默认折叠；没有点击实际采用按钮，避免改写当前项目蓝图。
+
+未做 / 风险 / 阻塞：未对真实项目执行 adoption API；新前端写路径由 service mock 验证，服务端 CAS 属既有实现。没有模型请求。
+
+退出条件逐项结论：界面直接采用、现有 CAS 参数、失败/unknown 状态、历史折叠与延迟读取已实现并通过定向前端测试；未执行真实数据采用，不能据此宣称真实 Provider 或实际 adoption 端到端通过。
+
+提交或未提交状态：未暂存、未提交、未推送；同一工作树中的其他改动保留。
+
+下一步：若作者接受当前卡片布局，可按需再做窄屏实测；没有待解的实现阻塞。
 
 ### DEV-20261009-001 — Agent 会话库与故事知识挂载 S0–S5
 
@@ -9564,6 +9584,17 @@ RED→GREEN（两处都是**行为性**失败，不是导入错误）：后端�
 下一步：AM20 的 HTTP/UI 收尾，或按顺序进 AM21（复用现有 Agent 的资料修改候选工具）——注意 AM19 的检索层保护仍待作者裁决落点。
 （补记，同一轮）AM20 的 **HTTP 层**随后补齐：`POST /story/materials/{entity_id}/copy-preview`、`POST /{entity_id}/copy`、`GET /story/materials/operations/{operation_id}`（静态路径先注册、错误码复用 `story_http_error`），客户端加 `previewMaterialCopy/executeMaterialCopy/fetchMaterialOperation`，新增 `tests/test_story_material_copy_api.py`（3 条真机用例：预览→执行→同 operation 重放不双建 + 回执读回、非法路径/陈旧 hash/未知回执的错误码、回执跨项目 404）。`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_material_copy_api.py tests/test_story_material_copy.py tests/test_backend_bootstrap.py` → exit0 **36 passed**，vaultguard clean；`npm --prefix frontend run typecheck` exit0。仍缺：`MaterialCopyDialog` 界面、文件来源/outcome_unknown/reconcile 那一支。
 
+
+### DEV-20261009-001 — 智谱 GLM-4.7-Flash 官方上下文规格回退
+
+- 日期 / 实施者：2026-10-09，Codex。
+- 依据 / 决策：作者确认智谱官网公布 GLM-4.7-Flash 为 200K 上下文、128K 最大输出；当前模型清单响应没有这些限制字段，界面此前因此显示 models.dev 来源。
+- 改动范围与原因：保留服务商 `/models` 能力数据优先级；对 `glm-4.7-flash` 在其缺失时补入智谱官方规格，再回退到 models.dev。存储值为上下文 `200000`、输出 `131072`（128 Ki tokens）。设置页将来源标为“智谱官方文档”。
+- 验证命令 / 环境 / 结果：先运行新增回归测试确认旧行为失败，失败值来自 models.dev；`.venv/bin/python -m pytest -q tests/test_ai_providers.py tests/test_agent_context_budget.py` → 43 passed；`npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx` → 11 passed；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过（保留既有大于 500 kB 的 chunk 提示）；`git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，首页引用 `assets/index--7fOT8Pl.js` 与 `assets/index-BRFtFq8L.css`，监听进程 cwd 为 StoryIDE 主工作区。
+- 未做 / 风险 / 阻塞：没有使用已配置的智谱 Key 发真实请求；规格来源是作者提供的官网值。暂时只维护这个确切型号的官方规格。
+- 退出条件逐项结论：官方数值及来源标记进入模型目录回退；服务商未来若返回元数据，服务商值仍优先；测试、构建、重启检查通过。
+- 提交或未提交状态：未提交、未推送；工作区仍含与本项无关的用户修改，本轮没有一并推送。
+- 下一步：无需额外迁移；当前本地服务已加载新构建。
 
 ## 记录与归档规则
 

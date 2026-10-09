@@ -180,6 +180,7 @@ async def update_story_agentic_rag_settings(data: dict, project_id: str | None =
             api_key=data.get("api_key"),
             clear_api_key=bool(data.get("clear_api_key", False)),
             timeout_seconds=data.get("timeout_seconds"),
+            reasoning_effort=data.get("reasoning_effort"),
             context_window=data.get("context_window"),
             max_output_tokens=data.get("max_output_tokens"),
             context_window_source=data.get("context_window_source"),

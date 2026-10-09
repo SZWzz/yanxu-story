@@ -92,6 +92,28 @@ def test_agentic_rag_settings_are_global_and_model_catalog_is_separate(monkeypat
     assert called["offloaded_function"] is fake_list_agentic_models
 
 
+def test_agentic_rag_settings_api_round_trips_reasoning_effort(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    configured = client.put(
+        "/api/story/agentic-rag-settings",
+        json={
+            "provider": "glm",
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "model": "glm-4.7-flash",
+            "reasoning_effort": "enabled",
+        },
+    )
+
+    assert configured.status_code == 200
+    assert configured.json()["reasoning_effort"] == "enabled"
+    assert {option["value"] for option in configured.json()["reasoning_effort_options"]} == {"none", "enabled"}
+    reloaded = client.get("/api/story/agentic-rag-settings")
+    assert reloaded.status_code == 200
+    assert reloaded.json()["reasoning_effort"] == "enabled"
+
+
 def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)

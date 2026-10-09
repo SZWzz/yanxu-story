@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   runRetrievalTrial,
 
+  fetchAgenticRagModels,
   fetchAgenticRagSettings,
   fetchEmbeddingSettings,
   fetchIndexJob,
   fetchIndexStatus,
+  fetchLocalRagModels,
   fetchRerankerSettings,
   fetchRetrievalSettings,
   fetchStoryProject,
@@ -39,12 +41,14 @@ vi.mock('../../services/retrieval', () => ({
   fetchRerankerSettings: vi.fn(),
   saveRerankerSettings: vi.fn(),
   fetchAgenticRagSettings: vi.fn(),
+  fetchAgenticRagModels: vi.fn(),
   saveAgenticRagSettings: vi.fn(),
   fetchProviderModels: vi.fn(),
   fetchProviderOptions: vi.fn(),
   fetchStoryProject: vi.fn(),
   saveStoryProject: vi.fn(),
   fetchIndexStatus: vi.fn(),
+  fetchLocalRagModels: vi.fn(),
   requestIndexRefresh: vi.fn(),
   fetchIndexJob: vi.fn(),
   runIndexJob: vi.fn(),
@@ -87,6 +91,7 @@ const embedding: EmbeddingSettings = {
 
 const agentic: AgenticRagSettings = {
   scope: 'global', role: 'agentic_rag', enabled: false, provider: 'offline', baseUrl: '', model: '',
+  reasoningEffort: 'none', reasoningEffortOptions: [{ value: 'none', label: 'none' }],
   timeoutSeconds: 15, contextWindow: 32768, maxOutputTokens: 4096,
   effectiveInputTokens: 24576, effectiveOutputTokens: 4096, effectiveInputChars: 73728,
   contextWindowSource: '模型默认', hasApiKey: false, status: 'offline', secretStorage: 'process-memory',
@@ -115,6 +120,13 @@ beforeEach(() => {
     settings: { ...embedding, model: 'storyide-local-reranker' },
   });
   vi.mocked(fetchAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: agentic });
+  vi.mocked(fetchAgenticRagModels).mockResolvedValue({
+    kind: 'ok',
+    catalog: {
+      status: 'succeeded', provider: 'offline', models: [], source: 'builtin', metadataSource: 'unknown',
+      modelMetadata: {},
+    },
+  });
   vi.mocked(fetchStoryProject).mockResolvedValue({ kind: 'ok', project });
   // 默认「存下了」：单个用例要用拒收时才覆盖它。
   vi.mocked(saveRetrievalSettings).mockResolvedValue({ kind: 'ok', settings: retrieval });
@@ -127,6 +139,24 @@ beforeEach(() => {
       projectId: 'alpha', phase: 'dirty', backend: 'python',
       backendReason: 'import-ModuleNotFoundError', generationId: 'gen-1', indexRevision: 1,
       readyDocuments: 3, dirtyDocuments: 1, chunkCount: 12, coverage: 0.75, refreshJobId: null,
+    },
+  });
+  vi.mocked(fetchLocalRagModels).mockResolvedValue({
+    kind: 'ok',
+    status: {
+      engine: { available: false, message: 'llama.cpp unavailable' },
+      models: {
+        embedding: {
+          kind: 'embedding', label: 'Qwen3 向量模型', model: 'Qwen3-Embedding-0.6B', format: 'GGUF Q4_K_M',
+          filename: 'embedding.gguf', sizeBytes: 1, downloadedBytes: 0, progress: 0,
+          status: 'not_downloaded', downloaded: false, running: false, error: '', runtimeError: '', serviceBaseUrl: '',
+        },
+        reranker: {
+          kind: 'reranker', label: 'Qwen3 重排模型', model: 'Qwen3-Reranker-0.6B', format: 'GGUF Q4_K_M',
+          filename: 'reranker.gguf', sizeBytes: 1, downloadedBytes: 0, progress: 0,
+          status: 'not_downloaded', downloaded: false, running: false, error: '', runtimeError: '', serviceBaseUrl: '',
+        },
+      },
     },
   });
   vi.mocked(fetchIndexJob).mockResolvedValue({
@@ -279,8 +309,8 @@ describe('settings page', () => {
     expect(screen.getByText('384')).toBeTruthy();
     expect(screen.getByText('密钥：不需要密钥。')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('tab', { name: '远程' }));
-    await waitFor(() => expect(vi.mocked(saveEmbeddingSettings)).toHaveBeenCalledWith('alpha', { provider: 'remote' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'API' }));
+    await waitFor(() => expect(vi.mocked(saveEmbeddingSettings)).toHaveBeenCalledWith('alpha', { provider: 'openai-compatible' }));
   });
 
   it('shows the agentic context budget as read-only facts the server computed', async () => {
@@ -288,11 +318,85 @@ describe('settings page', () => {
     await openGroup('Agentic 检索');
     const budget = await screen.findByTestId('context-budget');
 
-    expect(budget.textContent).toContain('32768');
+    expect((screen.getByLabelText('agentic context window override') as HTMLInputElement).value).toBe('32768');
     expect(budget.textContent).toContain('24576 tokens');
     expect(budget.textContent).toContain('73728 字');
     expect(screen.getByText(/openai-compatible 已配置/)).toBeTruthy();
     expect(screen.getByText(/最多检索轮数：2/)).toBeTruthy();
+  });
+
+  it('labels Zhipu model limits from official documentation', async () => {
+    vi.mocked(fetchAgenticRagSettings).mockResolvedValue({
+      kind: 'ok',
+      settings: {
+        ...agentic,
+        provider: 'glm',
+        model: 'glm-4.7-flash',
+        contextWindow: 200000,
+        maxOutputTokens: 131072,
+        contextWindowSource: 'zhipu-docs',
+      },
+    });
+    vi.mocked(fetchAgenticRagModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded', provider: 'glm', models: ['glm-4.7-flash'], source: 'remote', metadataSource: 'zhipu-docs',
+        modelMetadata: {
+          'glm-4.7-flash': {
+            contextWindow: 200000,
+            maxOutputTokens: 131072,
+            contextWindowSource: 'zhipu-docs',
+            metadataSource: 'zhipu-docs',
+          },
+        },
+      },
+    });
+
+    mount();
+    await openGroup('Agentic 检索');
+    await waitFor(() => expect(screen.getByTestId('agentic-context-window-source').textContent).toBe('智谱官方文档'));
+    expect((screen.getByLabelText('agentic context window override') as HTMLInputElement).value).toBe('200000');
+    expect(screen.getByTestId('context-budget').textContent).toContain('131072');
+  });
+
+  it('lets Agentic retrieval switch GLM-4.7-Flash thinking mode independently', async () => {
+    const glmAgentic = {
+      ...agentic,
+      provider: 'glm',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      model: 'glm-4.7-flash',
+      reasoningEffort: 'none',
+      reasoningEffortOptions: [
+        { value: 'none', label: '关闭思考' },
+        { value: 'enabled', label: '开启思考' },
+      ],
+      contextWindow: 200000,
+      maxOutputTokens: 131072,
+      contextWindowSource: 'zhipu-docs',
+    } as AgenticRagSettings;
+    vi.mocked(fetchAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: glmAgentic });
+    vi.mocked(fetchAgenticRagModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded', provider: 'glm', models: ['glm-4.7-flash'], source: 'remote', metadataSource: 'zhipu-docs',
+        modelMetadata: {},
+        reasoningEffortOptionsByModel: {
+          'glm-4.7-flash': [
+            { value: 'none', label: '关闭思考' },
+            { value: 'enabled', label: '开启思考' },
+          ],
+        },
+      },
+    });
+    vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: glmAgentic });
+
+    mount();
+    await openGroup('Agentic 检索');
+    const thinking = await screen.findByLabelText('agentic thinking mode');
+
+    fireEvent.change(thinking, { target: { value: 'enabled' } });
+
+    await waitFor(() => expect(saveAgenticRagSettings).toHaveBeenCalledWith('alpha', { reasoningEffort: 'enabled' }));
   });
 
   it('renames the project through PUT /story/project, only when something changed', async () => {

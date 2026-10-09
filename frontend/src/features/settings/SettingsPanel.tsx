@@ -27,8 +27,9 @@ function compatibleReasoningEffort(value: string, options: ReasoningEffortOption
 
 function contextWindowSourceLabel(source: string): string {
   if (source === 'provider') return '服务商默认';
+  if (source === 'zhipu-docs') return '智谱官方文档';
   if (source === 'models.dev') return '模型目录默认';
-  if (source === 'mixed') return '服务商与模型目录';
+  if (source === 'mixed') return '多个来源';
   if (source === 'manual') return '手动覆盖';
   return '当前配置值';
 }
@@ -126,7 +127,12 @@ export function SettingsPanel({
     );
     setDraft((current) => {
       const provider = current.provider || settings.provider;
-      const reasoningEffort = current.reasoningEffort || settings.reasoningEffort;
+      const usesBinaryThinkingMode = settings.reasoningEffortOptions.some(
+        (option) => option.value === 'enabled',
+      );
+      const reasoningEffort = current.reasoningEffort || (
+        usesBinaryThinkingMode ? settings.effectiveReasoningEffort : settings.reasoningEffort
+      );
       return {
         provider,
         baseUrl: current.baseUrl || settings.baseUrl,
@@ -234,6 +240,8 @@ export function SettingsPanel({
     catalog.reasoningEffortOptionsByModel,
     settings?.reasoningEffortOptions,
   );
+  const isBinaryThinkingMode = reasoningEffortOptions.some((option) => option.value === 'enabled');
+  const reasoningControlLabel = isBinaryThinkingMode ? '思考模式' : '推理强度';
   const selectedModelMetadata = catalog.provider === draft.provider
     ? catalog.modelMetadata?.[draft.model]
     : undefined;
@@ -489,9 +497,9 @@ export function SettingsPanel({
           />
         </label>
         <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3">
-          <span>推理强度</span>
+          <span>{reasoningControlLabel}</span>
           <select
-            aria-label="reasoning effort"
+            aria-label={isBinaryThinkingMode ? 'thinking mode' : 'reasoning effort'}
             className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={draft.reasoningEffort}
             onChange={(event) => setDraft((current) => ({ ...current, reasoningEffort: event.target.value }))}

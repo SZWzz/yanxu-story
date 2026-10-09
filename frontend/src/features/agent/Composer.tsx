@@ -1051,18 +1051,29 @@ export function Composer({
       group: 'Agent',
       disabled: sessionId === null,
     });
+    const isBinaryThinkingMode = Boolean(
+      settings?.reasoningEffortOptions.some((option) => option.value === 'enabled'),
+    );
+    const reasoningControlLabel = isBinaryThinkingMode ? '思考模式' : '思考强度';
+    const defaultReasoningValue = isBinaryThinkingMode
+      ? settings?.effectiveReasoningEffort
+      : settings?.reasoningEffort;
+    const defaultReasoningLabel = settings?.reasoningEffortOptions.find(
+      (option) => option.value === defaultReasoningValue,
+    )?.label ?? defaultReasoningValue;
+    const defaultReasoningDescription = defaultReasoningValue
+      ? `当前模型默认：${defaultReasoningLabel}；仅影响本次请求`
+      : isBinaryThinkingMode ? '使用模型设置中的默认思考模式' : '使用模型设置中的默认档位';
     rows.push({
       id: 'agent:effort:default',
-      label: '思考强度 · 使用模型默认',
-      description: settings?.reasoningEffort
-        ? `当前模型默认：${settings.reasoningEffort}；仅影响本次请求`
-        : '使用模型设置中的默认档位',
+      label: `${reasoningControlLabel} · 使用模型默认`,
+      description: defaultReasoningDescription,
       group: 'Agent 设置',
     });
     if (settingsStatus === 'ready' && settings) {
       settings.reasoningEffortOptions.forEach((option) => rows.push({
         id: `agent:effort:${option.value}`,
-        label: `思考强度 · ${option.label}`,
+        label: `${reasoningControlLabel} · ${option.label}`,
         description: '仅影响本次请求',
         group: 'Agent 设置',
       }));

@@ -21,6 +21,7 @@ from .agent_tool_files import hidden_project_text_paths as _hidden_project_text_
 from .agent_tool_scope_filters import _scope_filter_tree, _scope_partition
 from .context_builder import build_context
 from .knowledge_mount import KnowledgeMount
+from .story_rule_documents import agent_visible_story_rule_content
 from .story_state import StoryStateError
 
 
@@ -412,6 +413,10 @@ async def _open_story_knowledge(ctx: AgentToolContext, args: OpenStoryKnowledgeA
                 12_000,
             )
         result = filtered[0]
+        if isinstance(result.get("excerpt"), str):
+            result["excerpt"] = agent_visible_story_rule_content(
+                str(result.get("path") or ""), result["excerpt"]
+            )
         result["withheld"] = withheld
     result["scope"] = active
     return _bounded(result, 12_000)

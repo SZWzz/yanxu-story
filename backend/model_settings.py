@@ -17,6 +17,7 @@ from .model_catalog import (
     _metadata_has_limits,
     _metadata_with_source,
     _models_dev_metadata_for_model,
+    _provider_documentation_metadata_for_model,
 )
 from .provider_contracts import (
     InvalidModelOutput,
@@ -61,6 +62,7 @@ from .provider_openai import (
     _validate_base_url,
     normalize_reasoning_effort,
     reasoning_effort_options,
+    supports_binary_thinking_mode,
 )
 
 
@@ -145,6 +147,28 @@ MODELS_DEV_PROVIDER_IDS: dict[str, str] = {
     "minimax": "minimax",
     "grok": "xai",
 }
+
+
+def _merge_missing_model_metadata(
+    metadata: Mapping[str, Any],
+    fallback_metadata: Mapping[str, Any],
+    *,
+    fallback_source: str,
+) -> dict[str, Any]:
+    merged = dict(metadata)
+    added: list[str] = []
+    for key in ("context_window", "max_output_tokens"):
+        if _positive_int(merged.get(key)) is None and _positive_int(fallback_metadata.get(key)) is not None:
+            merged[key] = fallback_metadata[key]
+            added.append(key)
+    if added:
+        if "context_window" in added:
+            merged["context_window_source"] = fallback_source
+        existing_source = str(merged.get("metadata_source") or "")
+        merged["metadata_source"] = (
+            "mixed" if existing_source and existing_source != fallback_source else fallback_source
+        )
+    return merged
 
 
 def list_provider_models(
@@ -245,6 +269,10 @@ def list_provider_models(
     )
 
     if endpoint_error is not None and not models_dev_catalog:
+        documented_metadata = _metadata_with_source(
+            _provider_documentation_metadata_for_model(next_provider, resolved_model),
+            "zhipu-docs",
+        )
         return {
             "status": "failed",
             "provider": next_provider,
@@ -253,7 +281,7 @@ def list_provider_models(
                 model_id: reasoning_effort_options(next_provider, model_id)
                 for model_id in fallback
             },
-            "model_metadata": {},
+            "model_metadata": {resolved_model: documented_metadata} if documented_metadata else {},
             "source": "builtin",
             "metadata_source": "unknown",
             "code": endpoint_error.code,
@@ -265,19 +293,35 @@ def list_provider_models(
         enriched_details: list[dict[str, Any]] = []
         for row in model_details:
             provider_metadata = _metadata_with_source(row.get("metadata"), "provider")
+            documented_metadata = _metadata_with_source(
+                _provider_documentation_metadata_for_model(next_provider, row["id"]),
+                "zhipu-docs",
+            )
+            provider_metadata = _merge_missing_model_metadata(
+                provider_metadata,
+                documented_metadata,
+                fallback_source="zhipu-docs",
+            )
             registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, row["id"])
-            if registry_metadata and not _positive_int(provider_metadata.get("context_window")):
-                provider_metadata.update(_metadata_with_source(registry_metadata, "models.dev"))
-            elif registry_metadata and not _positive_int(provider_metadata.get("max_output_tokens")):
-                provider_metadata["max_output_tokens"] = registry_metadata["max_output_tokens"]
-                provider_metadata["metadata_source"] = "mixed"
+            provider_metadata = _merge_missing_model_metadata(
+                provider_metadata,
+                _metadata_with_source(registry_metadata, "models.dev"),
+                fallback_source="models.dev",
+            )
             enriched_details.append({**row, "metadata": provider_metadata})
         model_details = enriched_details
     elif models_dev_catalog:
         model_details = [
             {
                 "id": model_id,
-                "metadata": _metadata_with_source(metadata, "models.dev"),
+                "metadata": _merge_missing_model_metadata(
+                    _metadata_with_source(
+                        _provider_documentation_metadata_for_model(next_provider, model_id),
+                        "zhipu-docs",
+                    ),
+                    _metadata_with_source(metadata, "models.dev"),
+                    fallback_source="models.dev",
+                ),
             }
             for model_id, metadata in models_dev_catalog.items()
         ]
@@ -287,11 +331,19 @@ def list_provider_models(
     model_ids = {str(row.get("id") or "").strip() for row in model_details}
     if resolved_model and resolved_model not in model_ids:
         registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, resolved_model)
-        if registry_metadata:
+        model_metadata = _merge_missing_model_metadata(
+            _metadata_with_source(
+                _provider_documentation_metadata_for_model(next_provider, resolved_model),
+                "zhipu-docs",
+            ),
+            _metadata_with_source(registry_metadata, "models.dev"),
+            fallback_source="models.dev",
+        )
+        if model_metadata:
             model_details.append(
                 {
                     "id": resolved_model,
-                    "metadata": _metadata_with_source(registry_metadata, "models.dev"),
+                    "metadata": model_metadata,
                 }
             )
 
@@ -715,7 +767,13 @@ def _public_settings(
         effective_output_tokens = budget["effective_output_tokens"]
         effective_input_chars = budget["effective_input_chars"]
     requested_reasoning_effort = str(values.get("reasoning_effort") or "none").strip().lower()
-    if requested_reasoning_effort not in _REASONING_EFFORT_LADDER:
+    if (
+        requested_reasoning_effort not in _REASONING_EFFORT_LADDER
+        and not (
+            requested_reasoning_effort == "enabled"
+            and supports_binary_thinking_mode(provider, str(values.get("model") or ""))
+        )
+    ):
         requested_reasoning_effort = "none"
     effective_reasoning_effort, reasoning_effort_fallback = normalize_reasoning_effort(
         provider,
@@ -746,7 +804,13 @@ def _public_settings(
             provider_secret_storage = _secret_storage_label(None, provider_name, provider_key)
             provider_model = str(provider_profile.get("model") or "")
             provider_requested_effort = str(provider_profile.get("reasoning_effort") or "none").strip().lower()
-            if provider_requested_effort not in _REASONING_EFFORT_LADDER:
+            if (
+                provider_requested_effort not in _REASONING_EFFORT_LADDER
+                and not (
+                    provider_requested_effort == "enabled"
+                    and supports_binary_thinking_mode(provider_name, provider_model)
+                )
+            ):
                 provider_requested_effort = "none"
         provider_effective_effort, provider_effort_fallback = normalize_reasoning_effort(
             provider_name,
@@ -1079,7 +1143,13 @@ def update_model_settings(
             )
             or "none"
         ).strip().lower()
-        if next_reasoning_effort not in _REASONING_EFFORT_LADDER:
+        if (
+            next_reasoning_effort not in _REASONING_EFFORT_LADDER
+            and not (
+                next_reasoning_effort == "enabled"
+                and supports_binary_thinking_mode(next_provider, next_model)
+            )
+        ):
             raise ValueError("reasoning_effort is unsupported")
         manual_context_window = _positive_int(context_window_override)
         if context_window_override is not None and not manual_context_window:

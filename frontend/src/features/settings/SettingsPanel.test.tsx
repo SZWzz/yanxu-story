@@ -163,6 +163,49 @@ describe('settings panel', () => {
     expect(effort.value).toBe('none');
   });
 
+  it('shows GLM-4.7-Flash thinking as an on/off mode instead of an effort ladder', async () => {
+    vi.mocked(fetchModelSettings).mockResolvedValueOnce({
+      kind: 'ok',
+      settings: {
+        ...settings,
+        provider: 'glm',
+        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+        model: 'glm-4.7-flash',
+        reasoningEffort: 'high',
+        effectiveReasoningEffort: 'enabled',
+        reasoningEffortOptions: [
+          { value: 'none', label: '关闭思考' },
+          { value: 'enabled', label: '开启思考' },
+        ],
+      },
+    });
+    vi.mocked(fetchProviderModels).mockResolvedValueOnce({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded',
+        provider: 'glm',
+        models: ['glm-4.7-flash'],
+        source: 'remote',
+        metadataSource: 'provider',
+        reasoningEffortOptionsByModel: {
+          'glm-4.7-flash': [
+            { value: 'none', label: '关闭思考' },
+            { value: 'enabled', label: '开启思考' },
+          ],
+        },
+      },
+    });
+
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const thinkingMode = await screen.findByLabelText('thinking mode') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(thinkingMode.options).map((option) => option.textContent)).toEqual([
+      '关闭思考', '开启思考',
+    ]));
+    expect(screen.getByText('思考模式')).toBeTruthy();
+    expect(thinkingMode.value).toBe('enabled');
+  });
+
   it('tests the unsaved provider and endpoint draft instead of the previously saved provider', async () => {
     vi.mocked(fetchProviderModels).mockResolvedValue({
       kind: 'ok',
@@ -266,4 +309,3 @@ describe('settings panel', () => {
     document.documentElement.classList.remove('dark');
   });
 });
-

@@ -4,10 +4,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 vi.mock('./services', () => ({
   fetchBlueprintDrafts: vi.fn(),
   fetchBlueprintDraft: vi.fn(),
+  adoptBlueprintDraft: vi.fn(),
   rejectBlueprintProposal: vi.fn(),
 }));
 
-import { fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
+import { adoptBlueprintDraft, fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
 import { BlueprintProposalReview } from './BlueprintProposalReview';
 import type { BlueprintContent, BlueprintCurrent, BlueprintDraftSummary } from './types';
 
@@ -123,6 +124,74 @@ describe('BlueprintProposalReview', () => {
     expect(await screen.findByText(/提案本身不变/)).toBeTruthy();
     // 复制不是采用：这条路径根本不调用 adopt。
     expect(rejectBlueprintProposal).not.toHaveBeenCalled();
+  });
+
+  it('adopts a proposal directly from the proposal list using current-version CAS', async () => {
+    vi.mocked(adoptBlueprintDraft).mockResolvedValue({
+      kind: 'ok', value: {
+        project_id: 'alpha', operation_id: 'op_test', scope_key: 'book', revision_id: 'rev_2',
+        content_hash: 'h_ai', adopted_from_draft_id: 'draft_ai_1',
+      },
+    });
+    const onRefresh = vi.fn();
+    render(
+      <BlueprintProposalReview
+        projectId="alpha"
+        scopeKey="book"
+        current={current}
+        onCopyToEdit={vi.fn(async () => null)}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '采用提案' }));
+
+    await waitFor(() => expect(adoptBlueprintDraft).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(adoptBlueprintDraft).mock.calls[0]![0]).toBe('alpha');
+    expect(vi.mocked(adoptBlueprintDraft).mock.calls[0]![1]).toMatchObject({
+      draft_id: 'draft_ai_1',
+      expected_draft_revision: 1,
+      expected_current_hash: 'hash_1',
+      expected_adopted_revision_id: 'rev_1',
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('提案已采用；当前蓝图已更新。')).toBeTruthy();
+  });
+
+  it('keeps a failed compare-and-swap visible without treating the proposal as adopted', async () => {
+    vi.mocked(adoptBlueprintDraft).mockResolvedValue({
+      kind: 'conflict', code: 'blueprint_stale', message: '当前蓝图已变化；请刷新后重新比较再采用。',
+    });
+    const onRefresh = vi.fn();
+    render(
+      <BlueprintProposalReview
+        projectId="alpha"
+        scopeKey="book"
+        current={current}
+        onCopyToEdit={vi.fn(async () => null)}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '采用提案' }));
+
+    expect(await screen.findByText(/采用未完成：当前蓝图已变化/)).toBeTruthy();
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks repeating an adoption with unknown outcome until the author refreshes', async () => {
+    vi.mocked(adoptBlueprintDraft).mockResolvedValue({ kind: 'unknown', detail: 'network' });
+    renderReview();
+
+    fireEvent.click(await screen.findByRole('button', { name: '采用提案' }));
+
+    const blocked = await screen.findByRole('button', { name: '先核对结果' });
+    expect(blocked).toHaveProperty('disabled', true);
+    expect(await screen.findByText(/采用结果未知/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    expect(await screen.findByRole('button', { name: '采用提案' })).toBeTruthy();
+    expect(adoptBlueprintDraft).toHaveBeenCalledTimes(1);
   });
 
   it('refuses to copy while the author has unsaved local edits', async () => {

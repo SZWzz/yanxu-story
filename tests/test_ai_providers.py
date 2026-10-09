@@ -264,6 +264,38 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
     assert get_model_settings(store)["has_api_key"] is False
 
 
+def test_zhipu_glm_47_flash_uses_official_documented_limits_before_models_dev(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with (
+        patch(
+            "backend.ai.urllib_request.urlopen",
+            return_value=_Response({"data": [{"id": "glm-4.7-flash"}]}),
+        ),
+        patch(
+            "backend.model_settings._load_models_dev_catalog",
+            return_value={
+                "glm-4.7-flash": {
+                    "context_window": 100000,
+                    "max_output_tokens": 64000,
+                }
+            },
+        ),
+    ):
+        result = list_provider_models(
+            store,
+            provider="glm",
+            model="glm-4.7-flash",
+            api_key="draft-secret",
+        )
+
+    assert result["model_metadata"]["glm-4.7-flash"] == {
+        "context_window": 200000,
+        "max_output_tokens": 131072,
+        "context_window_source": "zhipu-docs",
+        "metadata_source": "zhipu-docs",
+    }
+
+
 def test_command_code_route_selection_uses_advertised_responses_and_safe_missing_field_fallback():
     assert endpoint_kind_for_model(
         "openai/gpt-5.5",
@@ -454,6 +486,63 @@ def test_reasoning_normalization_records_requested_effective_and_fallback_reason
     assert "medium" in fallback
     assert "high" in fallback
     assert normalize_reasoning_effort("openai", "gpt-5", "high") == ("high", None)
+
+
+def test_glm_47_flash_exposes_a_binary_thinking_mode_and_accepts_legacy_efforts():
+    from backend.ai import reasoning_effort_options
+
+    assert reasoning_effort_options("glm", "glm-4.7-flash") == [
+        {"value": "none", "label": "关闭思考"},
+        {"value": "enabled", "label": "开启思考"},
+    ]
+    assert reasoning_effort_options("glm", "glm-5.2") == [
+        {"value": "none"}, {"value": "low"}, {"value": "medium"}, {"value": "high"},
+    ]
+    assert normalize_reasoning_effort("glm", "glm-4.7-flash", "enabled") == ("enabled", None)
+    assert normalize_reasoning_effort("openai", "gpt-5", "enabled")[0] == "none"
+
+    effective, fallback = normalize_reasoning_effort("glm", "glm-4.7-flash", "high")
+    assert effective == "enabled"
+    assert fallback and "high" in fallback
+
+
+def test_glm_47_flash_thinking_mode_is_saved_and_sent_as_a_switch(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    legacy = update_model_settings(
+        store,
+        provider="glm",
+        model="glm-4.7-flash",
+        api_key="glm-secret",
+        reasoning_effort="high",
+    )
+    assert legacy["reasoning_effort"] == "high"
+    assert legacy["effective_reasoning_effort"] == "enabled"
+
+    saved = update_model_settings(
+        store,
+        provider="glm",
+        model="glm-4.7-flash",
+        api_key="glm-secret",
+        reasoning_effort="enabled",
+    )
+    assert saved["reasoning_effort"] == "enabled"
+    assert saved["effective_reasoning_effort"] == "enabled"
+
+    request = ModelRequest(
+        task="direction",
+        prompt="测试思考开关",
+        project_id="alpha",
+        output_mode="text",
+    )
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response({"choices": [{"message": {"content": "已开启"}}]}),
+    ) as urlopen:
+        provider_for(store).generate(request)
+
+    payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+    assert payload["thinking"] == {"type": "enabled"}
+    assert "reasoning_effort" not in payload
 
 
 def test_opencode_go_reasoning_capabilities_follow_the_selected_model():
