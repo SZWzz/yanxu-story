@@ -23,7 +23,33 @@ WORKDIR /build
 COPY scripts/vendor_assets.py scripts/vendor_lock.json ./scripts/
 RUN python scripts/vendor_assets.py --dest /vendor
 
-# Stage 3: Install Python dependencies
+# Stage 3: Build the pinned local GGUF inference runtime
+FROM python:3.11-slim AS llama-builder
+
+ARG LLAMA_CPP_COMMIT=3d65c90d04d337e88f2b1f7f0061f40a5324e662
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git /llama.cpp \
+    && git -C /llama.cpp checkout "${LLAMA_CPP_COMMIT}" \
+    && cmake -S /llama.cpp -B /llama.cpp/build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=OFF \
+        -DLLAMA_BUILD_COMMON=ON \
+        -DLLAMA_BUILD_SERVER=ON \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_OPENSSL=OFF \
+    && cmake --build /llama.cpp/build --config Release --target llama-server --parallel 2 \
+    && cmake --install /llama.cpp/build --prefix /install \
+    && cp /llama.cpp/LICENSE /install/LICENSE
+
+# Stage 4: Install Python dependencies
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
@@ -38,10 +64,20 @@ RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || tru
     find /install -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true && \
     find /install -type d -name "*.dist-info" -exec rm -rf {}/RECORD {} + 2>/dev/null || true
 
-# Stage 4: Final minimal image
+# Stage 5: Final runtime image
 FROM python:3.11-slim
 
 WORKDIR /app
+
+# llama-server uses OpenMP for its portable CPU backend.
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=llama-builder /install /opt/llama
+ENV PATH="/opt/llama/bin:${PATH}" \
+    LD_LIBRARY_PATH="/opt/llama/lib" \
+    STORYIDE_LLAMA_SERVER="/opt/llama/bin/llama-server"
+RUN test -x /opt/llama/bin/llama-server && /opt/llama/bin/llama-server --version >/dev/null
 
 # Copy only installed packages (no pip cache, no build artifacts)
 COPY --from=builder /install /usr/local

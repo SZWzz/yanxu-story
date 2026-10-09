@@ -26,6 +26,7 @@ class AppRuntime:
         self.plugin_manager: Any | None = None
         self.agent_service: Any | None = None
         self.agent_service_root: str = ""
+        self.local_rag_model_manager: Any | None = None
         self.note_index_task: Any | None = None
         self.plugin_routes_registered = False
         self.started = False

@@ -52,6 +52,30 @@ export interface RerankerSettings {
   secretStorage: string;
 }
 
+export type LocalRagModelKind = 'embedding' | 'reranker';
+
+export interface LocalRagModelStatus {
+  kind: LocalRagModelKind;
+  label: string;
+  model: string;
+  format: string;
+  filename: string;
+  sizeBytes: number;
+  downloadedBytes: number;
+  progress: number;
+  status: 'not_downloaded' | 'partial' | 'downloading' | 'downloaded' | 'failed' | 'invalid';
+  downloaded: boolean;
+  running: boolean;
+  error: string;
+  runtimeError: string;
+  serviceBaseUrl: string;
+}
+
+export interface LocalRagModelsStatus {
+  engine: { available: boolean; message: string };
+  models: Record<LocalRagModelKind, LocalRagModelStatus>;
+}
+
 export interface AgenticRagSettings {
   scope: string;
   role: string;
@@ -360,6 +384,64 @@ export const fetchRerankerSettings = (projectId: string) =>
 
 export const saveRerankerSettings = (projectId: string, patch: ProviderPatch) =>
   writeSettings(projectId, `${BASE}/reranker-settings`, providerBody(patch), rerankerOf);
+
+function localRagModelsOf(payload: unknown): LocalRagModelsStatus | null {
+  const body = payload as Record<string, unknown> | null;
+  const engine = body?.engine as Record<string, unknown> | undefined;
+  const models = body?.models as Record<string, unknown> | undefined;
+  if (!engine || !models || typeof engine.available !== 'boolean') return null;
+  const readModel = (kind: LocalRagModelKind): LocalRagModelStatus | null => {
+    const value = models[kind] as Record<string, unknown> | undefined;
+    if (!value || typeof value.kind !== 'string') return null;
+    const statuses = ['not_downloaded', 'partial', 'downloading', 'downloaded', 'failed', 'invalid'] as const;
+    const status = statuses.includes(value.status as (typeof statuses)[number])
+      ? value.status as LocalRagModelStatus['status']
+      : 'not_downloaded';
+    return {
+      kind,
+      label: stringOr(value.label, kind),
+      model: stringOr(value.model),
+      format: stringOr(value.format),
+      filename: stringOr(value.filename),
+      sizeBytes: numberOr(value.size_bytes, 0),
+      downloadedBytes: numberOr(value.downloaded_bytes, 0),
+      progress: Math.max(0, Math.min(1, numberOr(value.progress, 0))),
+      status,
+      downloaded: value.downloaded === true,
+      running: value.running === true,
+      error: stringOr(value.error),
+      runtimeError: stringOr(value.runtime_error),
+      serviceBaseUrl: stringOr(value.service_base_url),
+    };
+  };
+  const embedding = readModel('embedding');
+  const reranker = readModel('reranker');
+  if (!embedding || !reranker) return null;
+  return {
+    engine: { available: engine.available, message: stringOr(engine.message) },
+    models: { embedding, reranker },
+  };
+}
+
+export async function fetchLocalRagModels(): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const result = await send('GET', `${BASE}/local-rag-models`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
+export async function startLocalRagModelDownload(kind: LocalRagModelKind): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const result = await send('POST', `${BASE}/local-rag-models/${kind}/download`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
 
 export const fetchAgenticRagSettings = (projectId: string) =>
   readSettings(projectId, `${BASE}/agentic-rag-settings`, agenticOf);

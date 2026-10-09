@@ -3584,3 +3584,13 @@ Agent 流式适配器现在支持 Responses 与 Anthropic Messages 的请求体�
 CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216，而发出的值为 935,068。配置已知上下文窗口为 1,000,000，设置预算也已算出默认输出额度 8,192；但 Agent 的 `Model` 只收到服务商明确声明的 `max_output_tokens`（此模型未提供），Provider 因而把剩余上下文当成输出额度。普通回合与上下文压缩请求现在都将 `context_budget_details` 的有效输出额度传给 Provider；若模型声明了更低的输出上限则取两者较小值，配置快照和上下文窗口不变。
 
 静态验证：`.venv/bin/python -m compileall -q backend`、`git diff --check` 通过。未运行测试，也未重发真实 Provider 请求。修复提交 `7738b8e` 已推送到 `origin/main`；重启本地 `backend.main:app` 后，`/health/live` 返回 HTTP 200，`/` 正常提供工作区，监听进程 cwd 为当前 StoryIDE 主工作目录。
+
+## 2026-10-09：Qwen3 INT4 模型手动下载与本机运行时
+
+两个本地高级模型固定为 Qwen3 Embedding/Reranker 0.6B 的 GGUF Q4_K_M 文件。设置页各有独立下载按钮；文件下载到 vault 的 `.storyide/models/qwen3-q4_k_m/`，固定 Hugging Face revision，支持续传，完整 SHA-256 校验通过后才原子安装。不会在安装、启动或切换设置时自动下载权重。Embedding 索引身份包含量化 revision，切换后需显式刷新。保留原有 builtin-local 与远程服务。
+
+正式 Docker 镜像从固定 llama.cpp commit 构建并附 MIT 许可；模型服务绑定 loopback，首次使用时按需启动，应用关闭时停止。源码运行需自行提供 `llama-server`，设置状态会明确区分运行时和权重。模型元数据、revision、文件大小与 SHA-256 记录在 `docs/implementation/local-rag-models.md`。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m compileall -q backend`、`git diff --check`、`docker compose config --quiet` 通过。重启主工作区 `backend.main:app` 后，`/health/live` 返回 `{"alive":true}`，模型状态接口列出两个“未下载”模型及当前开发环境缺少 `llama-server`，首页提供 `index-JThpudbl.js` 和 `index-BRFtFq8L.css`。未运行测试、未下载权重、未调用真实模型。
+
+Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the docker API at unix://<HOME>/.docker/run/docker.sock`（daemon 未运行）。

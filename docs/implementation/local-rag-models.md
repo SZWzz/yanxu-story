@@ -1,49 +1,39 @@
 # 本地高级检索模型
 
-StoryIDE 保留现有的标准库实现，并增加可选的本地 Qwen3 推理服务：
+StoryIDE 保留标准库实现的内置向量与重排，并额外提供两种可选的 Qwen3 INT4 模型。权重不会随安装包发送，也不会在首次启动时自动下载；作者在“设置 → 向量 / 重排 → 本地高级”中分别点击“下载模型”后，StoryIDE 才会下载对应文件。
 
-| 检索阶段 | 内置选项 | 本地高级选项 | 默认本机地址 |
+| 检索阶段 | 内置选项 | 本地高级选项 | 下载大小 |
+| --- | --- | --- | ---: |
+| 向量 | `storyide-local-hash-384`（384 维特征哈希） | Qwen3 Embedding 0.6B，GGUF Q4_K_M | 394,704,832 字节（约 377 MiB） |
+| 重排 | `storyide-local-reranker-v1`（词项重叠规则） | Qwen3 Reranker 0.6B，GGUF Q4_K_M | 394,705,248 字节（约 377 MiB） |
+
+## 固定模型文件
+
+StoryIDE 从社区转换仓库下载 GGUF Q4_K_M 文件。文件按 Hugging Face 仓库 revision 固定，并在安装前验证 SHA-256；下载使用 HTTPS、保存于当前 vault 的 `.storyide/models/qwen3-q4_k_m/`，中断后可以续传。服务启动前还会验证一次文件哈希。
+
+| 模型 | 仓库与固定 revision | 文件 | SHA-256 |
 | --- | --- | --- | --- |
-| 向量 | `storyide-local-hash-384`（384 维特征哈希） | `Qwen/Qwen3-Embedding-0.6B`（1024 维） | `http://127.0.0.1:8080/v1` |
-| 重排 | `storyide-local-reranker-v1`（词项重叠规则） | `Qwen/Qwen3-Reranker-0.6B` | `http://127.0.0.1:8000` |
+| Embedding | [`Mungert/Qwen3-Embedding-0.6B-GGUF`](https://huggingface.co/Mungert/Qwen3-Embedding-0.6B-GGUF/tree/48ccc6bc9fd9edd966b973ea8b588f59c1f1904a) · `48ccc6bc9fd9edd966b973ea8b588f59c1f1904a` | `Qwen3-Embedding-0.6B-q4_k_m.gguf` | `c608745221a03d45ee7328aab5ae180ef5db54c9a47eda43ef05f73156ba824b` |
+| Reranker | [`Mungert/Qwen3-Reranker-0.6B-GGUF`](https://huggingface.co/Mungert/Qwen3-Reranker-0.6B-GGUF/tree/041387f8ed7ead711b9496b153b682c5b2f5d158) · `041387f8ed7ead711b9496b153b682c5b2f5d158` | `Qwen3-Reranker-0.6B-q4_k_m.gguf` | `66867f47323e058f9dbfe24a13268859a84d9e9a8bb89ad0789c7c52131267e2` |
 
-高级选项只接入模型服务，不把模型权重或推理框架打进 StoryIDE。首次启动服务时需要下载权重；模型和服务的许可、硬件及依赖由服务端项目管理。Qwen3 两个 0.6B 模型卡标注 Apache-2.0；Embedding 模型为 1024 维、支持 100 多种语言。[Embedding 模型卡](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Reranker 模型卡](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)
+Qwen 原始模型卡：[Embedding 0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Reranker 0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)。两个上游模型均为 Apache-2.0；量化文件的仓库元数据也标注 Apache-2.0。StoryIDE 分发 llama.cpp 时附带其 MIT 许可证文本。
 
-## 向量服务
+## 随正式 Docker 镜像提供的运行时
 
-StoryIDE 调用 OpenAI-compatible `POST /v1/embeddings`，请求带有固定模型名和 `input` 文本数组。设置页默认填 `http://127.0.0.1:8080/v1`，服务应返回 `data[].embedding`。
+正式 Docker 镜像从 [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) 构建 CPU 推理服务，固定在 commit `3d65c90d04d337e88f2b1f7f0061f40a5324e662`。模型服务器只监听回环地址，不开放给局域网或浏览器直接访问：
 
-Apple Silicon 可用 Text Embeddings Inference（TEI）的 Metal 本地服务：
+- Embedding：`127.0.0.1:8080`，OpenAI-compatible `/v1/embeddings`，1024 维。
+- Reranker：`127.0.0.1:8000`，llama.cpp `/rerank`。
+- 只有对应权重已下载且选择了“本地高级”来源后，StoryIDE 才会在首次使用时启动该模型服务。服务跟随 StoryIDE 生命周期关闭。
 
-```bash
-brew install text-embeddings-inference
-text-embeddings-router --model-id Qwen/Qwen3-Embedding-0.6B --hostname 127.0.0.1 --port 8080
-```
+Docker Compose 把 vault 挂载到 `/data`，模型文件因此保存在命名卷内；重建或更新镜像不会重新下载或覆盖这些文件。切回内置/远程来源也不会删掉作者已下载的模型。
 
-TEI 官方文档列出了 Qwen3 Embedding 支持和 Apple Silicon/Metal 启动方式；其 OpenAI-compatible Embedding 路由为 `/v1/embeddings`。[TEI 项目与本地安装说明](https://github.com/huggingface/text-embeddings-inference) · [TEI OpenAI-compatible Embedding API](https://huggingface.github.io/text-embeddings-inference/#/Text%20Embeddings%20Inference/openai_embed)
+在仓库源码模式运行时，需在 `PATH` 中安装 `llama-server`，或设置 `STORYIDE_LLAMA_SERVER` 为其可执行文件路径。缺少运行时仍可下载权重，但设置页会说明本地服务不可用；不会显示成模型已可推理。
 
-## 重排服务
+## 设置页行为
 
-StoryIDE 调用 `POST /rerank`，请求中的 `documents` 是文本数组；响应需要包含 `results[].index` 与 `results[].relevance_score`（或 `score`）。设置页默认地址是 `http://127.0.0.1:8000`。
-
-vLLM 官方示例支持 Qwen3 Reranker。原始模型需要 sequence-classification 覆写和 Qwen3 专用 chat template；在安装好的 vLLM 源码目录中启动：
-
-```bash
-vllm serve Qwen/Qwen3-Reranker-0.6B \
-  --runner pooling \
-  --host 127.0.0.1 \
-  --port 8000 \
-  --hf_overrides '{"architectures":["Qwen3ForSequenceClassification"],"classifier_from_token":["no","yes"],"is_original_qwen3_reranker":true}' \
-  --chat-template examples/pooling/score/template/qwen3_reranker.jinja
-```
-
-模型和 template 参数必须与所安装的 vLLM 版本兼容；vLLM 官方示例给出了上述 Qwen3 覆写、`/rerank` 请求格式及专用模板。[Qwen3 Reranker 在线示例](https://docs.vllm.ai/en/stable/examples/pooling/score/) · [vLLM 本地服务参数](https://docs.vllm.ai/en/stable/configuration/serve_args/)
-
-## StoryIDE 中的行为
-
-- “内置”不需要模型服务，不联网，也不需要 API Key；这是原有实现，仍可随时切回。
-- “本地高级”固定选择对应的 Qwen3 模型，只填写本机服务地址和超时。地址只允许 `localhost` 或回环 IP；本地请求不附加远程 API Key，也不跟随重定向。
-- “远程”继续使用已有 OpenAI-compatible 配置和 API Key。远程与本地配置的请求适配彼此独立。
-- 本地服务地址保存后状态仍为“已配置，未验证”；只有实际检索/索引请求才能确认服务可用。服务不可用时保留失败状态；重排按现有策略显式退回融合顺序。
-- 改变向量模型或地址会改变索引指纹，让向量索引变为待刷新。到“检索”设置中手动刷新索引后才会使用新模型生成的向量；切换内置/高级模型不会删除笔记或旧索引记录。
-- 向量与重排可独立选择。只开启向量或只开启重排也有效；不需要同时启动两个服务。
+- “内置”继续使用原有本地算法，不需要下载、联网或 API Key。
+- “本地高级”中的两个模型分别下载；选中后按需在本机启动，文本与向量不会发送到远程模型服务。
+- “远程”继续使用原有 OpenAI-compatible 配置和 API Key。
+- 下载中的文件保留在 `.part` 文件中；再次点击可从已有字节续传。完整下载需通过固定 SHA-256 校验后才会原子安装。
+- 切换向量模型或服务端点会影响索引指纹；使用新向量前，仍需在“检索”设置中手动刷新索引。

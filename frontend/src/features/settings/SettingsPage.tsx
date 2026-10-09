@@ -14,6 +14,7 @@ import {
   fetchEmbeddingSettings,
   fetchIndexJob,
   fetchIndexStatus,
+  fetchLocalRagModels,
   fetchRerankerSettings,
   fetchRetrievalSettings,
   fetchStoryProject,
@@ -24,11 +25,14 @@ import {
   saveRerankerSettings,
   saveRetrievalSettings,
   saveStoryProject,
+  startLocalRagModelDownload,
   type AgenticRagSettings,
   type EmbeddingSettings,
   type IndexJob,
   type IndexPhase,
   type IndexStatus,
+  type LocalRagModelKind,
+  type LocalRagModelsStatus,
   type RerankerSettings,
   type RetrievalSettings,
   type StoryProject,
@@ -471,6 +475,36 @@ function ProviderGroup({
     loader,
   );
   const [apiKey, setApiKey] = useState('');
+  const [localModels, setLocalModels] = useState<LocalRagModelsStatus | null>(null);
+  const [localModelNotice, setLocalModelNotice] = useState<string | null>(null);
+  const [startingDownload, setStartingDownload] = useState(false);
+  const showLocalModelControls = state.kind === 'ready' && state.value.provider === 'local-qwen3';
+  const refreshLocalModels = useCallback(async () => {
+    const result = await fetchLocalRagModels();
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `读取下载状态失败：${result.detail}`);
+    }
+  }, []);
+  useEffect(() => {
+    if (!showLocalModelControls) return;
+    void refreshLocalModels();
+    const timer = window.setInterval(() => void refreshLocalModels(), 1200);
+    return () => window.clearInterval(timer);
+  }, [refreshLocalModels, showLocalModelControls]);
+  const downloadModel = async (modelKind: LocalRagModelKind) => {
+    setStartingDownload(true);
+    const result = await startLocalRagModelDownload(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${result.detail}`);
+    }
+    setStartingDownload(false);
+  };
   // 输入框里打了字但还没保存出去，就是「有未保存的改动」——它决定切项目时会不会被拦。
   const typedKey = apiKey.trim() !== '';
   useEffect(() => {
@@ -530,24 +564,77 @@ function ProviderGroup({
         </>
       ) : isLocalAdvanced ? (
         <>
-          <Row
-            label="本机服务地址"
-            hint={kind === 'embedding'
-              ? '仅接受 localhost 或回环 IP。默认接入本机 TEI 的 OpenAI-compatible /v1/embeddings。'
-              : '仅接受 localhost 或回环 IP。默认接入本机 vLLM 的 /rerank。'}
-          >
+          <Row label="模型">
             <input
-              aria-label={`${kind} local service url`}
+              aria-label={`${kind} model`}
               className={inputClass}
-              defaultValue={value.baseUrl}
-              onBlur={(event) => {
-                if (event.target.value !== value.baseUrl) save({ baseUrl: event.target.value });
-              }}
+              value={`${value.model} · GGUF Q4_K_M (INT4)`}
+              readOnly
             />
           </Row>
-          <Row label="模型">
-            <input aria-label={`${kind} model`} className={inputClass} value={value.model} readOnly />
-          </Row>
+          <section
+            aria-label={kind === 'embedding' ? '向量模型下载' : '重排模型下载'}
+            className="rounded-card bg-inset p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
+                <p className="mt-1 text-meta text-ink-3">约 377 MiB · 仅在点击下载后保存到本机</p>
+              </div>
+              {(() => {
+                const model = localModels?.models[kind];
+                const downloading = model?.status === 'downloading';
+                return (
+                  <Button
+                    size="sm"
+                    variant={model?.downloaded ? 'secondary' : 'primary'}
+                    disabled={startingDownload || downloading || model?.downloaded === true}
+                    onClick={() => void downloadModel(kind)}
+                  >
+                    {model?.downloaded ? '已下载' : downloading ? '正在下载…' : model?.status === 'partial' || model?.status === 'failed' || model?.status === 'invalid' ? '继续 / 重试' : '下载模型'}
+                  </Button>
+                );
+              })()}
+            </div>
+            {(() => {
+              const model = localModels?.models[kind];
+              if (!model) return <p role="status" className="mt-2 text-meta text-ink-3">正在读取模型状态…</p>;
+              const received = `${(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / ${(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB`;
+              return (
+                <div className="mt-2 space-y-1">
+                  {model.status === 'downloading' ? (
+                    <>
+                      <progress
+                        aria-label="模型下载进度"
+                        className="h-1.5 w-full accent-accent"
+                        max={1}
+                        value={model.progress}
+                      />
+                      <p role="status" className="text-meta text-ink-3">下载中：{received}</p>
+                    </>
+                  ) : model.downloaded ? (
+                    <p role="status" className="text-meta text-ink-3">
+                      {model.running
+                        ? '已下载并校验；本机推理服务正在运行。'
+                        : '文件已下载；首次使用时会校验完整性并启动本机推理服务。'}
+                    </p>
+                  ) : model.status === 'partial' ? (
+                    <p role="status" className="text-meta text-ink-3">上次下载中断，可继续：{received}</p>
+                  ) : model.status === 'invalid' ? (
+                    <p role="alert" className="text-meta text-red">已有模型文件与清单不符；重新下载会替换这个不完整文件。</p>
+                  ) : model.error ? (
+                    <p role="alert" className="text-meta text-red">{model.error}</p>
+                  ) : null}
+                </div>
+              );
+            })()}
+            {localModels?.models[kind].runtimeError ? (
+              <p role="alert" className="mt-2 text-meta text-red">推理服务启动失败：{localModels.models[kind].runtimeError}</p>
+            ) : null}
+            {localModels && !localModels.engine.available ? (
+              <p className="mt-2 text-meta text-ink-3">{localModels.engine.message}</p>
+            ) : null}
+          </section>
           <Row label="超时（秒）" hint="范围 1–120。首次加载模型可能需要更长时间。">
             <input
               aria-label={`${kind} timeout`}
@@ -563,10 +650,9 @@ function ProviderGroup({
             />
           </Row>
           <p className="text-meta text-ink-3">
-            权重和推理服务需单独安装、启动；本地服务不需要 API Key。
-            {value.status === 'configured_unverified' ? '地址已保存，服务尚未验证可用性。' : '先填写本机服务地址。'}
+            本机推理不需要 API Key，也不会把文本发到远程服务。下载完成后，选用此来源时会按需启动模型。
           </p>
-          <p className="text-meta text-ink-3">运行说明见 docs/implementation/local-rag-models.md。</p>
+          {localModelNotice ? <p role="alert" className="text-meta text-red">{localModelNotice}</p> : null}
         </>
       ) : (
         <>

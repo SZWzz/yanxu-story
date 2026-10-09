@@ -53,6 +53,13 @@ def create_lifespan(runtime: AppRuntime, hooks: LifecycleHooks):
             yield
         finally:
             try:
+                model_manager = runtime.local_rag_model_manager
+                shutdown_models = getattr(model_manager, "shutdown", None)
+                if callable(shutdown_models):
+                    await asyncio.to_thread(shutdown_models)
+            except Exception as exc:
+                logger.warning("Local RAG model shutdown failed: %s", type(exc).__name__)
+            try:
                 service = runtime.agent_service
                 shutdown = getattr(service, "shutdown", None)
                 if callable(shutdown):

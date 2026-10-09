@@ -16,6 +16,7 @@ from ...project_context import (
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
+from ...local_rag_models import MODEL_KINDS, manager_for_runtime
 from ...story_jobs import JobError
 from ...story_rag import (
     embedding_spec,
@@ -96,7 +97,8 @@ async def search_story_rag(
                 "index": {"status": "skipped", "chunk_count": 0},
                 "trace": {"mode": settings["retrieval_mode"], "status": "disabled"},
             }
-        return retrieve_story_context(
+        return await asyncio.to_thread(
+            retrieve_story_context,
             notes_dir,
             context.story_store,
             q,
@@ -226,6 +228,27 @@ async def update_story_embedding_settings(data: dict, project_id: str | None = N
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/local-rag-models", tags=["Search", "Story"])
+async def get_local_rag_models(project_id: str | None = None):
+    """Read the app-wide download and local inference runtime status."""
+
+    return manager_for_runtime().status()
+
+
+@api_router.post("/story/local-rag-models/{kind}/download", tags=["Search", "Story"])
+async def download_local_rag_model(kind: str, project_id: str | None = None):
+    """Queue one fixed, checksum-pinned GGUF model download."""
+
+    if kind not in MODEL_KINDS:
+        raise HTTPException(status_code=404, detail="未知的本地检索模型。")
+    try:
+        manager = manager_for_runtime()
+        manager.start_download(kind)
+        return manager.status()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 class RagIndexBudgetRoute(StoryRecordBudgetRoute):
