@@ -3672,3 +3672,9 @@ Agentic 检索配置现在返回并保存所选模型的推理选项。GLM-4.7-F
 GLM Agentic 检索使用 GLM-4.7-Flash 时，在模型调用处使用进程级锁串行执行，跨项目的并行检索也共用同一把锁；同服务的其它模型不受影响。每轮请求结束即释放锁，不改变 Agentic 多轮上限和确定性检索结果。
 
 验证先 RED：新增并发回归测试在旧实现中观察到两次重叠请求。实现后 `PYTHONPATH=tests .venv/bin/python -m pytest -q tests/test_ai_jobs_rag.py tests/test_story_api.py` **87 passed**，含一条既有 Starlette/anyio 弃用警告；`.venv/bin/python -m py_compile backend/story_rag.py` 与 `git diff --check` 通过。未向真实智谱 API 发送请求。并发锁按当前单进程应用配置生效，多 Uvicorn worker 部署不共享进程内锁。
+
+## 2026-10-09：修复 Agent 多次审批恢复失败
+
+恢复检查点时，先验证旧工具清单与原检查点的身份，再将清单绑定到当前续跑的 `run_id`。这样续跑再次挂起时，新检查点和清单保持同一身份，仍保留原有严格校验。修复了当前失败会话最近一条检查点中沿用了前一尝试 `run_id` 的单字段错位；其项目、会话、回合与尝试身份均在修复前逐项核对。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py`、`git diff --check` 通过。修复后的检查点身份只读核验通过；重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，`/` 返回 HTTP 200。未运行测试、未自动重试会话、未调用真实 Provider。

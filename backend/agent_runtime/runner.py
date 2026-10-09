@@ -241,6 +241,13 @@ class CoreHarness:
                 or exposure.run_id != checkpoint.run_id
             ):
                 raise AgentConflict("checkpoint tool exposure manifest identity mismatch")
+            # The stored manifest is bound to the run that created this checkpoint.
+            # Once validated, a resume is a new durable run, so carry the same
+            # exposure forward under its run ID; otherwise a second pause would
+            # pair the new checkpoint ID with this stale manifest ID.
+            if not str(context.run_id or ""):
+                raise AgentConflict("core 续跑缺少当前 run_id")
+            exposure = replace(exposure, run_id=context.run_id)
             candidate_tools = core_tools_for(self.registry, context, enabled=self.enabled_extensions)
             candidate_names = {tool.name for tool in candidate_tools}
             selected_names = set(exposure.selected_tool_names)
