@@ -550,6 +550,13 @@ export function SettingsPanel({
                 ? `${TEST_LABEL.connected}：${test.provider}/${test.model}`
                 : TEST_LABEL[test.kind]}
         </span>
+        <span data-testid="connection-test-note" className="basis-full text-meta text-ink-3">
+          {draft.provider === 'fake'
+            ? '模拟模式不会访问服务商或消耗 token。'
+            : draft.provider === 'offline'
+              ? '离线模式不会发起网络请求。'
+              : '只查询模型清单，不生成文本；部分服务商的清单接口不校验 API Key 的推理权限。'}
+        </span>
       </div>
     </section>
   );

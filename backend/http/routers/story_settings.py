@@ -163,8 +163,8 @@ async def list_story_model_settings_models(data: dict, project_id: str | None = 
 async def test_story_provider(data: dict, project_id: str | None = None):
     try:
         request = ModelRequest(
-            task=data.get("task", ""),
-            prompt=data.get("prompt", ""),
+            task=data.get("task", "provider_connection_check"),
+            prompt=data.get("prompt", "检查服务商模型清单"),
             output_mode=data.get("output_mode", "text"),
             model=data.get("model", ""),
             project_id=project_id or _runtime_project_id(),

@@ -8,7 +8,6 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
@@ -1226,28 +1225,54 @@ def test_provider(
     fake_response: str | None = None,
     settings_override: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run a provider connection/contract check with a redacted response.
+    """Probe a provider's model catalog without generating billable text.
 
-    ``simulated`` is part of the contract, not decoration: a caller that supplied its own
-    ``fake_response`` proved only that the plumbing runs. Without it the settings surface
-    could show "connected" for a reply that never left the machine.
+    Catalog-capable adapters send the configured API key with a GET /models request and
+    confirm that the selected model is listed and supports this adapter's chat endpoint.
+    Catalog APIs do not universally enforce inference permissions, so this is not proof
+    that a later generation request will be accepted. Local fake/offline adapters retain
+    their existing behavior.
     """
 
     simulated = fake_response is not None
-    # A connection check only needs a short reply. Do not let an unknown
-    # output limit turn the model's full context window into a huge max_tokens
-    # request (for example, nearly 1M for a 1M-context model).
-    test_request = replace(
-        request,
-        max_tokens=min(request.max_tokens or 64, 64),
-        metadata={**request.metadata, "_connection_test": True},
-    )
     try:
-        result = provider_for(
+        provider_instance = provider_for(
             store,
             fake_response=fake_response,
             settings_override=settings_override,
-        ).generate(test_request)
+        )
+        if isinstance(provider_instance, OpenAICompatibleProvider):
+            selected_model = str(request.model or provider_instance.model).strip()
+            models = provider_instance.list_model_details(project_id=request.project_id)
+            model_detail = next(
+                (row for row in models if row.get("id") == selected_model),
+                None,
+            )
+            if model_detail is None:
+                return {
+                    "status": "failed",
+                    "code": "model_not_listed",
+                    "message": f"模型 {selected_model} 不在服务商返回的模型清单中。",
+                    "simulated": False,
+                }
+            supported_endpoints = model_detail.get("supported_endpoints")
+            if supported_endpoints and not _supports_chat_completions(supported_endpoints):
+                return {
+                    "status": "failed",
+                    "code": "model_endpoint_unsupported",
+                    "message": "服务商清单未声明此模型支持 /chat/completions。",
+                    "simulated": False,
+                }
+            return {
+                "status": "succeeded",
+                "provider": provider_instance.name,
+                "model": selected_model,
+                "verification": "catalog",
+                "simulated": False,
+            }
+
+        simulated = isinstance(provider_instance, FakeProvider)
+        result = provider_instance.generate(request)
     except ProviderError as exc:
         return {"status": "failed", "code": exc.code, "message": str(exc), "simulated": simulated}
     return {

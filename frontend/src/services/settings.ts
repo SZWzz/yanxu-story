@@ -180,7 +180,8 @@ export async function saveModelSettings(
 }
 
 /**
- * Ask the server whether the configured provider answers. The UI never sends
+ * Ask the server to inspect the configured provider's model catalog. This check does not
+ * send a prompt to the provider or generate billable text. The UI never sends
  * `fake_response`: a simulated reply is a test fixture, and the panel must not be able
  * to produce one by accident.
  */
@@ -188,11 +189,7 @@ export async function testConnection(
   projectId: string,
   options?: ProviderTestOptions,
 ): Promise<ConnectionResult> {
-  const body: Record<string, unknown> = {
-    task: 'chapter_direction',
-    prompt: '连接测试',
-    output_mode: 'text',
-  };
+  const body: Record<string, unknown> = {};
   if (options) {
     body.provider = options.provider;
     body.base_url = options.baseUrl;

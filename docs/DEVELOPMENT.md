@@ -209,6 +209,26 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 下一步：由作者在设置页重试一次；成功即确认超大输出预算导致拒绝，若仍失败则按新显示的具体错误继续修正。
 
+### DEV-20261009-008 — 连接测试改为非生成模型目录探测
+
+日期 / 实施者：2026-10-09 / Codex。
+
+依据 / 决策：作者指出连接测试不应模拟真实发送、消耗模型 token；DEV-20261009-007 的 64-token 生成探测方案由本记录取代。
+
+改动范围与原因：OpenAI-compatible Provider 的连接测试改为向其 `/models` 发 GET，并带上已配置的 API Key；检查选定模型是否出现在服务商返回的清单中，若清单提供 `supported_endpoints`，同时确认其中有 `/chat/completions`。真实 Provider 路径不提交 prompt、不调用模型生成。设置页状态文案改成“模型目录可用”，并注明清单探测的验证边界。前端不再向 StoryIDE 后端发送虚假的连接测试 prompt；API 路由为旧调用保留服务端默认值。模拟/离线 Provider 保留本地行为，不访问网络。
+
+验证边界：CommandCode 官方文档列出 `GET /provider/v1/models`，但其清单请求示例不带 Authorization 头。因此 StoryIDE 会附带 API Key；若服务商清单端点要求鉴权，错误会明确显示。若该端点公开访问，成功只能证明服务和模型目录可用，不能证明该 API Key 具有推理调用权限；完成此级别验证需要服务商提供专门的鉴权端点或授权真实推理测试。[CommandCode Provider API](https://commandcode.ai/docs/provider)
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 均 exit 0（沿用主 bundle >500 kB 提示，JS 2,004.92 kB）；`.venv/bin/python -m py_compile backend/model_settings.py backend/provider_openai.py backend/http/routers/story_settings.py`、`git diff --check` 均 exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）。Uvicorn 从 PID 66629 重启到 PID 67583，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。没有运行测试套件或真实 Provider 请求。
+
+未做 / 风险 / 阻塞：没有文档化的 tokenless API Key 权限验证接口；本功能不再声称验证真实推理授权，也不以生成请求校验 Key。测试套件与真实 Provider canary 不运行。
+
+退出条件逐项结论：真实 Provider 连接测试不调用 `generate()`，而是检查模型目录和所声明的 chat endpoint；前端明确显示目录检查及其限制。类型检查、构建、静态检查通过，服务已重启。
+
+提交或未提交状态：本轮代码和记录将单独提交、推送；保留工作树其他改动。
+
+下一步：作者可在设置页点“测试连接”；目录请求若受服务商鉴权会给出 401，若清单公开且成功则显示模型目录可用，并保留 API Key 推理权限未验证的提示。
+
 ### DEV-20261008-004 — beautiful-ui Agent 作者交互模式
 
 日期 / 实施者：2026-10-08 / Codex。工作区：`<HOME>/.codex/worktrees/story-graph-canvas/StoryIDE`，分支 `codex/agent-interaction-patterns`；源 checkout 的既有未提交改动保留。

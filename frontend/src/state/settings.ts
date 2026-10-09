@@ -13,8 +13,8 @@ import {
  *
  * Two promises live here. The api key is write-only: this store holds `hasApiKey`, never a
  * key, so a re-render or a reload cannot echo a secret back into the DOM. And a connection
- * test is reported by the *kind* the server earned it: a simulated answer never becomes the
- * word 连接成功 (main plan: 不把测试模型结果当作真实证据).
+ * test only checks the provider catalog; it does not generate text. A catalog hit does not
+ * prove inference access when a provider exposes its model list publicly.
  */
 
 export type TestState =
@@ -29,7 +29,7 @@ export type TestState =
 export const TEST_LABEL: Record<TestState['kind'], string> = {
   idle: '还没有测试过',
   testing: '测试中',
-  connected: '连接成功',
+  connected: '模型目录可用',
   simulated: '这是模拟答复，不算真实连接',
   unreachable: '连不上',
   failed: '测试没有送达',
