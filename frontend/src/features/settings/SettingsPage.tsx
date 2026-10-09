@@ -1000,7 +1000,6 @@ function AgenticGroup({
     }
     save(patch);
   };
-  const credentialRows = Object.entries(value.providerCredentials);
   return (
     <GroupFrame
       title="Agentic 检索"
@@ -1175,23 +1174,6 @@ function AgenticGroup({
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入字符</dt><dd>{value.effectiveInputChars === null ? '未报' : `${value.effectiveInputChars} 字`}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">来源</dt><dd>{modelMetadataSourceLabel(value.contextWindowSource)}</dd></div>
         </dl>
-        <p className="mt-2 text-meta text-ink-3">
-          默认值优先来自服务商模型清单；已知的智谱官方规格优先于 models.dev 模型目录。有效预算仍由服务端计算，设置页、排队回合快照和模型工厂读取同一份结果。
-        </p>
-      </fieldset>
-
-      <fieldset className="rounded-control border border-line p-3">
-        <legend className="px-1 text-ui text-ink-2">只读事实</legend>
-        <p className="text-ui text-ink-2">状态：{value.status}（provider = offline 时不需要密钥）</p>
-        <p className="mt-1 text-ui text-ink-2">
-          每个 provider 的密钥：
-          {credentialRows.length === 0
-            ? '未报'
-            : credentialRows
-              .map(([name, row]) => `${name} ${row.hasApiKey ? '已配置' : '不需要或未配置'}`)
-              .join(' · ')}
-        </p>
-        <p className="mt-1 text-ui text-ink-2">最多检索轮数：{value.maxRounds}（服务端写死，不可改）</p>
       </fieldset>
       {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>

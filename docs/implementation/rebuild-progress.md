@@ -3660,3 +3660,9 @@ Agentic 检索设置现在调用独立的 Agentic 模型清单路由，复用服
 Agentic 检索配置现在返回并保存所选模型的推理选项。GLM-4.7-Flash 会显示独立的“关闭思考 / 开启思考”控件；开启时，Agentic 查询规划请求传递 `reasoning_effort=enabled`，由兼容 Provider 转成 `thinking.type=enabled`。新配置默认关闭；切换到不支持当前选项的模型时会回退到该模型支持的默认值。旧数据库会在线补上字段并保留原配置。
 
 验证先 RED：服务层因不接受 `reasoning_effort` 参数失败，API 响应缺少选项，设置页找不到思考模式控件。随后 `.venv/bin/python -m pytest -q tests/test_ai_jobs_rag.py tests/test_story_api.py` **86 passed**；`npm --prefix frontend test -- src/features/settings/SettingsPage.test.tsx` **12 passed**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过。构建仍有既有的大 JS chunk 体积提示。重启 8765 工作区后 `/health/live` 返回 HTTP 200，首页加载 `index-CfnGs1Fk.js`；设置 API 返回关闭默认值和“开启思考”选项。未发起真实 Provider 推理请求。
+
+## 2026-10-09：精简 Agentic 检索设置中的诊断信息
+
+按作者反馈，移除上下文预算底部的来源规则说明，以及包含服务状态、各 Provider 密钥配置和固定最大检索轮数的“只读事实”区块。模型上下文窗口、来源、输出上限与服务端计算的有效预算仍保留；后端配置和预算计算不变。
+
+验证先 RED：设置页回归测试因仍显示“有效预算仍由服务端计算”说明而失败。实现后 `npm --prefix frontend test -- --run src/features/settings/SettingsPage.test.tsx` **12 passed**，`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过，`git diff --check` 通过。构建保留既有的大 JS chunk 体积提示。

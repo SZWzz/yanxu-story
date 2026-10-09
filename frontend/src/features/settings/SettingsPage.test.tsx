@@ -313,7 +313,7 @@ describe('settings page', () => {
     await waitFor(() => expect(vi.mocked(saveEmbeddingSettings)).toHaveBeenCalledWith('alpha', { provider: 'openai-compatible' }));
   });
 
-  it('shows the agentic context budget as read-only facts the server computed', async () => {
+  it('shows the agentic context budget without internal diagnostics', async () => {
     mount();
     await openGroup('Agentic 检索');
     const budget = await screen.findByTestId('context-budget');
@@ -321,8 +321,10 @@ describe('settings page', () => {
     expect((screen.getByLabelText('agentic context window override') as HTMLInputElement).value).toBe('32768');
     expect(budget.textContent).toContain('24576 tokens');
     expect(budget.textContent).toContain('73728 字');
-    expect(screen.getByText(/openai-compatible 已配置/)).toBeTruthy();
-    expect(screen.getByText(/最多检索轮数：2/)).toBeTruthy();
+    expect(budget.textContent).not.toContain('有效预算仍由服务端计算');
+    expect(screen.queryByText('只读事实')).toBeNull();
+    expect(screen.queryByText(/openai-compatible 已配置/)).toBeNull();
+    expect(screen.queryByText(/最多检索轮数：2/)).toBeNull();
   });
 
   it('labels Zhipu model limits from official documentation', async () => {
