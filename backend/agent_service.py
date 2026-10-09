@@ -48,9 +48,12 @@ from .agent_runtime.history import (
     migrate_sessions,
 )
 from .agent_runtime.provider import OpenAICompatStreamFn
+from .agent_runtime.decision_model_router import DecisionModelSemanticRouter
 from .provider_openai import reasoning_effort_options
 from .agent_runtime.runner import CoreHarness
 from .agent_runtime.selection import decide_engine
+from .model_settings import resolve_provider_api_key
+from .semantic_routing_settings import get_semantic_routing_settings
 from .agent_store import (
     AGENT_CORE_ENGINE,
     LEGACY_ENGINE,
@@ -418,6 +421,7 @@ class AgentService:
         tool_routing_mode: str | None = None,
         tool_routing_strategy: str | None = None,
         tool_semantic_router: Any = None,
+        semantic_settings_store_provider: Callable[[], Any] | None = None,
     ) -> None:
         self.store_provider = store_provider
         self.notes_root_provider = notes_root_provider
@@ -430,6 +434,9 @@ class AgentService:
         if configured_routing_mode not in {"off", "shadow", "routed"}:
             raise ValueError("STORYIDE_AGENT_TOOL_ROUTING_MODE must be off, shadow, or routed")
         self.tool_routing_mode = configured_routing_mode
+        self.tool_routing_mode_explicit = (
+            tool_routing_mode is not None or "STORYIDE_AGENT_TOOL_ROUTING_MODE" in os.environ
+        )
         configured_routing_strategy = str(
             tool_routing_strategy or os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_STRATEGY", "rules")
         ).strip().lower()
@@ -437,6 +444,7 @@ class AgentService:
             raise ValueError("STORYIDE_AGENT_TOOL_ROUTING_STRATEGY must be rules or hybrid")
         self.tool_routing_strategy = configured_routing_strategy
         self.tool_semantic_router = tool_semantic_router
+        self.semantic_settings_store_provider = semantic_settings_store_provider
         # Apply reuses the conditional-write service rather than writing files itself:
         # `document_operations` is the one idempotency boundary in this repo, and a
         # second write path would be a second journal nobody reconciles.
@@ -454,6 +462,47 @@ class AgentService:
         self._turn_order = AgentTurnOrder()
         self._event_fanout = AgentEventFanout()
         self.worker_id = f"agent_worker_{uuid.uuid4().hex}"
+
+    def _semantic_router_for_run(self) -> tuple[Any, str, str, str]:
+        """Resolve optional global semantic settings without exposing a provider key."""
+
+        router = self.tool_semantic_router
+        strategy = self.tool_routing_strategy
+        priority = "rules_first"
+        routing_mode = self.tool_routing_mode
+        if self.semantic_settings_store_provider is None:
+            return router, strategy, priority, routing_mode
+        try:
+            settings_store = self.semantic_settings_store_provider()
+            settings = get_semantic_routing_settings(settings_store)
+            priority = str(settings.get("strategy") or "rules_first")
+            # An explicit semantic provider configuration opts the Agent into
+            # the existing capability router when its default is shadow mode.
+            # Explicit off/shadow/routed settings remain authoritative.
+            if routing_mode == "off" or (
+                routing_mode == "shadow" and self.tool_routing_mode_explicit
+            ):
+                return router, strategy, priority, routing_mode
+            api_key = resolve_provider_api_key(settings_store, str(settings.get("provider") or ""))
+            if not api_key:
+                return router, strategy, priority, routing_mode
+            router = DecisionModelSemanticRouter(
+                provider=str(settings["provider"]),
+                model=str(settings["model"]),
+                api_key=api_key,
+                timeout_seconds=float(settings["timeout_seconds"]),
+            )
+            if routing_mode == "shadow" and not self.tool_routing_mode_explicit:
+                routing_mode = "routed"
+            return router, "hybrid", priority, routing_mode
+        except Exception as exc:
+            # Credential-store and settings failures must not prevent the Agent
+            # turn; deterministic routing remains available as the fallback.
+            logger.warning(
+                "Agent semantic routing settings unavailable exception_type=%s",
+                type(exc).__name__,
+            )
+            return self.tool_semantic_router, self.tool_routing_strategy, "rules_first", self.tool_routing_mode
 
     @property
     def _tasks(self) -> dict[str, asyncio.Task[Any]]:
@@ -4714,6 +4763,7 @@ class AgentService:
             context,
             available_tool_names=visible_tool_names,
         )
+        semantic_router, routing_strategy, semantic_priority, routing_mode = self._semantic_router_for_run()
         harness: Any = CoreHarness(
             registry,
             stream_fn=self._core_stream_fn(
@@ -4737,9 +4787,10 @@ class AgentService:
             # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
             # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
             max_turns=DEFAULT_REQUEST_LIMIT,
-            routing_mode=self.tool_routing_mode,
-            routing_strategy=self.tool_routing_strategy,
-            semantic_router=self.tool_semantic_router,
+            routing_mode=routing_mode,
+            routing_strategy=routing_strategy,
+            semantic_router=semantic_router,
+            semantic_priority=semantic_priority,
         )
         return session, attempt, history, context, registry, harness, resume_prompt, compression_restore_history
 

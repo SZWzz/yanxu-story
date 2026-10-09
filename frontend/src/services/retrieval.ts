@@ -100,6 +100,25 @@ export interface AgenticRagSettings {
   maxRounds: number;
 }
 
+export interface SemanticRoutingSettings {
+  scope: string;
+  strategy: 'rules_first' | 'decision_first';
+  provider: 'typesafe' | 'command-code';
+  providerLabel: string;
+  baseUrl: string;
+  model: string;
+  contextWindowTokens: number | null;
+  contextWindowSource: string;
+  timeoutSeconds: number;
+  hasApiKey: boolean;
+  status: string;
+  secretStorage: string;
+  configuredToolRoutingMode: string;
+  toolRoutingModeExplicit: boolean;
+  toolRoutingMode: string;
+  providerCredentials: Record<string, { hasApiKey: boolean; secretStorage: string }>;
+}
+
 export interface ModelCatalog {
   status: string;
   provider: string;
@@ -315,6 +334,35 @@ function agenticOf(payload: unknown): AgenticRagSettings | null {
   };
 }
 
+function semanticRoutingOf(payload: unknown): SemanticRoutingSettings | null {
+  const body = payload as Record<string, unknown> | null;
+  if (!body || (body.provider !== 'typesafe' && body.provider !== 'command-code')) return null;
+  const credentials = (body.provider_credentials ?? {}) as Record<string, Record<string, unknown>>;
+  return {
+    scope: stringOr(body.scope, 'global'),
+    strategy: body.strategy === 'decision_first' ? 'decision_first' : 'rules_first',
+    provider: body.provider,
+    providerLabel: stringOr(body.provider_label, body.provider === 'command-code' ? 'CommandCode' : 'TypeSafe'),
+    baseUrl: stringOr(body.base_url),
+    model: stringOr(body.model),
+    contextWindowTokens: nullableNumber(body.context_window_tokens),
+    contextWindowSource: stringOr(body.context_window_source, 'unknown'),
+    timeoutSeconds: numberOr(body.timeout_seconds, 5),
+    hasApiKey: body.has_api_key === true,
+    status: stringOr(body.status, 'missing_api_key'),
+    secretStorage: stringOr(body.secret_storage, 'none'),
+    configuredToolRoutingMode: stringOr(body.configured_tool_routing_mode, 'shadow'),
+    toolRoutingModeExplicit: body.tool_routing_mode_explicit === true,
+    toolRoutingMode: stringOr(body.tool_routing_mode, 'shadow'),
+    providerCredentials: Object.fromEntries(
+      Object.entries(credentials).map(([name, row]) => [
+        name,
+        { hasApiKey: row?.has_api_key === true, secretStorage: stringOr(row?.secret_storage, 'none') },
+      ]),
+    ),
+  };
+}
+
 async function readSettings<T>(
   projectId: string,
   path: string,
@@ -505,6 +553,31 @@ export function saveAgenticRagSettings(
   if (patch.contextWindowSource !== undefined) body.context_window_source = patch.contextWindowSource;
   if (patch.clearContextWindowOverride) body.clear_context_window_override = true;
   return writeSettings(projectId, `${BASE}/agentic-rag-settings`, body, agenticOf);
+}
+
+export const fetchSemanticRoutingSettings = (projectId: string) =>
+  readSettings(projectId, `${BASE}/semantic-routing-settings`, semanticRoutingOf);
+
+export function saveSemanticRoutingSettings(
+  projectId: string,
+  patch: {
+    strategy: SemanticRoutingSettings['strategy'];
+    provider: SemanticRoutingSettings['provider'];
+    model: string;
+    timeoutSeconds: number;
+    apiKey?: string;
+    clearApiKey?: boolean;
+  },
+) {
+  const body: Record<string, unknown> = {
+    strategy: patch.strategy,
+    provider: patch.provider,
+    model: patch.model,
+    timeout_seconds: patch.timeoutSeconds,
+  };
+  if (patch.apiKey) body.api_key = patch.apiKey;
+  if (patch.clearApiKey) body.clear_api_key = true;
+  return writeSettings(projectId, `${BASE}/semantic-routing-settings`, body, semanticRoutingOf);
 }
 
 /**

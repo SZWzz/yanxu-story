@@ -20,6 +20,7 @@ def get_story_agent_service() -> AgentService:
         runtime.agent_service = AgentService(
             lambda project_id: story_store_for_runtime(runtime, project_id),
             lambda project_id: context_for_runtime(runtime, project_id).notes_root,
+            semantic_settings_store_provider=lambda: context_for_runtime(runtime).story_store,
         )
         runtime.agent_service_root = root
     return runtime.agent_service

@@ -116,6 +116,7 @@ class CoreHarness:
         routing_mode: str = "off",
         routing_strategy: str = "rules",
         semantic_router: ToolSemanticRouter | None = None,
+        semantic_priority: str = "rules_first",
     ) -> None:
         self.registry = registry
         # core 只把 `config.model` 原样递给 StreamFn；窗口与输出上限这一格必须由宿主填，
@@ -129,6 +130,7 @@ class CoreHarness:
         self.routing_mode = routing_mode if routing_mode in {"off", "shadow", "routed"} else "off"
         self.routing_strategy = routing_strategy if routing_strategy in {"rules", "hybrid"} else "rules"
         self.semantic_router = semantic_router
+        self.semantic_priority = semantic_priority if semantic_priority in {"rules_first", "decision_first"} else "rules_first"
 
     # -- 新回合 -------------------------------------------------------------------
 
@@ -576,28 +578,51 @@ class CoreHarness:
                 semantic_revision = ""
                 semantic_fallback = "semantic_backend_not_configured"
                 if self.semantic_router is not None:
-                    semantic_fallback = ""
-                    try:
-                        outcome = await self.semantic_router.route(
-                            bound_author_intent_text(prompt),
-                            author_phase=decision.phase,
-                            cancellation_token=cancellation_token,
+                    priority_aware = bool(getattr(self.semantic_router, "respects_semantic_priority", False))
+                    semantic_phase_allowed = decision.phase == "read"
+                    should_route = (
+                        not priority_aware
+                        or (
+                            semantic_phase_allowed
+                            and (self.semantic_priority == "decision_first" or not decision.profile_ids)
                         )
-                        semantic_status = str(outcome.status or "failed")
-                        semantic_profile_ids = tuple(outcome.profile_ids)
-                        semantic_revision = str(outcome.backend_revision or "")
-                        semantic_fallback = str(outcome.fallback_reason or "")
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        semantic_status = "failed"
-                        semantic_fallback = "semantic_backend_failed"
+                    )
+                    if should_route:
+                        semantic_fallback = ""
+                        try:
+                            outcome = await self.semantic_router.route(
+                                bound_author_intent_text(prompt),
+                                author_phase=decision.phase,
+                                cancellation_token=cancellation_token,
+                            )
+                            semantic_status = str(outcome.status or "failed")
+                            semantic_profile_ids = tuple(outcome.profile_ids)
+                            semantic_revision = str(outcome.backend_revision or "")
+                            semantic_fallback = str(outcome.fallback_reason or "")
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            semantic_status = "failed"
+                            semantic_fallback = "semantic_backend_failed"
+                    else:
+                        semantic_status = "skipped"
+                        semantic_fallback = (
+                            "semantic_rules_matched"
+                            if self.semantic_priority == "rules_first" and decision.profile_ids
+                            else "semantic_phase_forbidden"
+                        )
                 decision = route_agent_tools(
                     prompt,
                     candidate_definitions,
                     authorization_mode=context.authorization_mode,
                     mode="off" if self.routing_mode == "off" else "routed",
                     semantic_profile_ids=semantic_profile_ids,
+                    semantic_priority=(
+                        "decision_first"
+                        if self.semantic_priority == "decision_first"
+                        and bool(getattr(self.semantic_router, "respects_semantic_priority", False))
+                        else "supplement"
+                    ),
                     semantic_status=semantic_status,
                     semantic_backend_revision=semantic_revision,
                     semantic_fallback_reason=semantic_fallback,

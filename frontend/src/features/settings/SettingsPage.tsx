@@ -18,6 +18,7 @@ import {
   fetchLocalRagModels,
   fetchRerankerSettings,
   fetchRetrievalSettings,
+  fetchSemanticRoutingSettings,
   fetchStoryProject,
   requestIndexRefresh,
   runIndexJob,
@@ -25,6 +26,7 @@ import {
   saveEmbeddingSettings,
   saveRerankerSettings,
   saveRetrievalSettings,
+  saveSemanticRoutingSettings,
   saveStoryProject,
   startLocalRagModelDownload,
   startLocalRagModelService,
@@ -39,6 +41,7 @@ import {
   type ModelMetadata,
   type RerankerSettings,
   type RetrievalSettings,
+  type SemanticRoutingSettings,
   type StoryProject,
 } from '../../services/retrieval';
 
@@ -58,6 +61,7 @@ export type SettingsGroup =
   | 'embedding'
   | 'reranker'
   | 'agentic'
+  | 'semantic'
   | 'project'
   | 'appearance';
 
@@ -67,6 +71,7 @@ const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'embedding', label: '向量', hint: '默认 / 本地 / API' },
   { id: 'reranker', label: '重排', hint: '默认 / 本地 / API' },
   { id: 'agentic', label: 'Agentic 检索', hint: '独立模型配置' },
+  { id: 'semantic', label: '语义路由', hint: '规则优先 / Jev' },
   { id: 'project', label: '项目', hint: '名字与简介' },
   { id: 'appearance', label: '外观', hint: '主题与布局' },
 ];
@@ -1180,6 +1185,227 @@ function AgenticGroup({
   );
 }
 
+const SEMANTIC_PROVIDER_DEFAULTS: Record<SemanticRoutingSettings['provider'], { label: string; model: string }> = {
+  typesafe: { label: 'TypeSafe', model: 'jev-latest' },
+  'command-code': { label: 'CommandCode', model: 'typesafe/jev' },
+};
+
+function SemanticRoutingGroup({
+  projectId,
+  onDirtyChange,
+  discardToken,
+  onOpenConnection,
+}: {
+  projectId: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+  onOpenConnection: () => void;
+}) {
+  const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<SemanticRoutingSettings>(
+    projectId,
+    fetchSemanticRoutingSettings,
+  );
+  const [strategy, setStrategy] = useState<SemanticRoutingSettings['strategy']>('rules_first');
+  const [provider, setProvider] = useState<SemanticRoutingSettings['provider']>('typesafe');
+  const [model, setModel] = useState(SEMANTIC_PROVIDER_DEFAULTS.typesafe.model);
+  const [timeoutSeconds, setTimeoutSeconds] = useState('5');
+  const [apiKey, setApiKey] = useState('');
+  const [clearApiKey, setClearApiKey] = useState(false);
+
+  useEffect(() => {
+    if (state.kind !== 'ready') return;
+    setStrategy(state.value.strategy);
+    setProvider(state.value.provider);
+    setModel(state.value.model);
+    setTimeoutSeconds(String(state.value.timeoutSeconds));
+    setApiKey('');
+    setClearApiKey(false);
+  }, [state]);
+
+  const value = state.kind === 'ready' ? state.value : null;
+  const contextWindowTokens = value?.model === model
+    ? value.contextWindowTokens
+    : model.toLowerCase().includes('jev') ? 32_768 : null;
+  const contextWindowLabel = contextWindowTokens === null
+    ? '当前模型上下文规格未知。'
+    : `Jev 上下文窗口 ${contextWindowTokens === 32_768 ? '32K（32,768 tokens）' : `${contextWindowTokens.toLocaleString()} tokens`}。`;
+  const storedCredential = value?.providerCredentials[provider];
+  const providerHasKey = storedCredential?.hasApiKey === true
+    || (value?.provider === provider && value?.hasApiKey === true);
+  const effectiveRoutingMode = value?.configuredToolRoutingMode === 'off'
+    || (value?.toolRoutingModeExplicit && value.configuredToolRoutingMode === 'shadow')
+    ? value.configuredToolRoutingMode
+    : providerHasKey || apiKey.trim() !== ''
+      ? 'routed'
+      : value?.configuredToolRoutingMode ?? 'shadow';
+  const parsedTimeout = Number(timeoutSeconds);
+  const validTimeout = Number.isFinite(parsedTimeout) && parsedTimeout >= 1 && parsedTimeout <= 30;
+  const dirty = value !== null && (
+    strategy !== value.strategy
+    || provider !== value.provider
+    || model.trim() !== value.model
+    || parsedTimeout !== value.timeoutSeconds
+    || apiKey.trim() !== ''
+    || clearApiKey
+  );
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined || !value) return;
+    setStrategy(value.strategy);
+    setProvider(value.provider);
+    setModel(value.model);
+    setTimeoutSeconds(String(value.timeoutSeconds));
+    setApiKey('');
+    setClearApiKey(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
+
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取语义路由设置中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">语义路由设置读不到：{state.message}</p>;
+  const save = () => {
+    if (!validTimeout || !model.trim()) return;
+    setSaving(true);
+    void saveSemanticRoutingSettings(projectId, {
+      strategy,
+      provider,
+      model: model.trim(),
+      timeoutSeconds: parsedTimeout,
+      ...(provider === 'typesafe' && apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      ...(provider === 'typesafe' && clearApiKey ? { clearApiKey: true } : {}),
+    }).then((outcome) => {
+      setSaving(false);
+      settleSave(outcome, setState, setNotice, '已保存；下一回合生效。');
+      if (outcome.kind === 'ok') {
+        setApiKey('');
+        setClearApiKey(false);
+      }
+    });
+  };
+  const changeProvider = (next: SemanticRoutingSettings['provider']) => {
+    setProvider(next);
+    setModel(SEMANTIC_PROVIDER_DEFAULTS[next].model);
+    setApiKey('');
+    setClearApiKey(false);
+  };
+
+  return (
+    <GroupFrame
+      title="语义路由"
+      description="规则先判断任务；需要时再由 Jev 从安全的读取路由中选择。模型只选路，不获得资料写入、提案采纳、审批或命令执行权限。"
+      notice={notice}
+    >
+      <Row label="路由优先级" hint="规则优先：规则已识别任务时不调用语义模型；决策模型优先：对安全的读取路由先询问 Jev，低置信度时回退到规则。">
+        <SegmentedControl
+          ariaLabel="语义路由优先级"
+          options={['规则优先', '决策模型优先']}
+          value={strategy === 'decision_first' ? '决策模型优先' : '规则优先'}
+          onChange={(choice) => setStrategy(choice === '决策模型优先' ? 'decision_first' : 'rules_first')}
+        />
+      </Row>
+      <Row label="语义模型提供商">
+        <select
+          aria-label="语义模型提供商"
+          className={inputClass}
+          value={provider}
+          disabled={saving}
+          onChange={(event) => changeProvider(event.target.value as SemanticRoutingSettings['provider'])}
+        >
+          <option value="typesafe">TypeSafe</option>
+          <option value="command-code">CommandCode</option>
+        </select>
+      </Row>
+      <Row label="模型" hint={`TypeSafe 默认 jev-latest；CommandCode 默认 typesafe/jev。${contextWindowLabel}`}>
+        <input
+          aria-label="语义路由模型"
+          className={inputClass}
+          value={model}
+          disabled={saving}
+          onChange={(event) => setModel(event.target.value)}
+        />
+      </Row>
+      {provider === 'typesafe' ? (
+        <div className="flex flex-col gap-1">
+          <label htmlFor="semantic-typesafe-api-key" className="text-meta text-ink-3">
+            TypeSafe API Key（{providerHasKey ? '已配置' : '未配置'}；写入后不再回显）
+          </label>
+          <input
+            id="semantic-typesafe-api-key"
+            type="password"
+            autoComplete="off"
+            aria-label="TypeSafe API Key"
+            className={inputClass}
+            value={apiKey}
+            disabled={saving}
+            placeholder={providerHasKey ? '已配置；输入新密钥以替换' : '请输入 TypeSafe API Key'}
+            onChange={(event) => {
+              setApiKey(event.target.value);
+              setClearApiKey(false);
+            }}
+          />
+          {providerHasKey ? (
+            <button
+              type="button"
+              className="w-fit text-meta text-ink-3 underline underline-offset-2 hover:text-ink"
+              disabled={saving}
+              onClick={() => {
+                setApiKey('');
+                setClearApiKey((current) => !current);
+              }}
+            >
+              {clearApiKey ? '撤销清除密钥' : '清除已保存的 TypeSafe 密钥'}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="space-y-1 rounded-control bg-page-v2 p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-ui text-ink-2">CommandCode API Key</span>
+            <span role="status" className="text-meta text-ink-3">
+              {providerHasKey ? '已配置，将复用模型与连接中的密钥。' : '未配置；请先在模型与连接中保存密钥。'}
+            </span>
+            <Button size="sm" variant="quiet" onClick={onOpenConnection}>打开模型与连接</Button>
+          </div>
+          <p className="text-meta text-ink-3">这里不收集或另存 CommandCode 密钥；Agent 运行时直接读取现有凭据。</p>
+        </div>
+      )}
+      <Row label="决策超时（秒）" hint="1–30 秒；超时或回答不确定时继续使用规则结果。">
+        <input
+          aria-label="语义路由超时"
+          type="number"
+          min={1}
+          max={30}
+          step={1}
+          className={inputClass}
+          value={timeoutSeconds}
+          aria-invalid={!validTimeout}
+          disabled={saving}
+          onChange={(event) => setTimeoutSeconds(event.target.value)}
+        />
+      </Row>
+      <div className="rounded-control border border-line p-3 text-meta text-ink-3">
+        <p>
+          {effectiveRoutingMode === 'routed'
+            ? '当前 Agent 已使用工具路由。'
+            : effectiveRoutingMode === 'off'
+              ? '当前 Agent 工具路由已关闭，语义模型不会被调用。'
+              : value?.toolRoutingModeExplicit
+                ? '当前 Agent 明确设置为影子路由；语义模型不会改变工具暴露，也不会发起远程请求。'
+                : '保存可用的语义模型密钥后，会启用安全工具路由；没有密钥时不会发起远程请求。'}
+        </p>
+        <p className="mt-1">请求只发送当前消息（去掉引用和代码后的有界文本），不发送小说上下文或对话历史；规则优先命中规则时不消耗模型请求。</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={!dirty || saving || !model.trim() || !validTimeout} onClick={save}>
+          {saving ? '正在保存…' : '保存语义路由设置'}
+        </Button>
+        {!validTimeout ? <span role="alert" className="text-meta text-orange">超时需在 1–30 秒之间。</span> : null}
+      </div>
+    </GroupFrame>
+  );
+}
+
 /** `project` 与其它几组的 `settings` 只差一个字段名；在这里拉平，不让调用处各写一遍。 */
 const loadProject = (projectId: string) =>
   fetchStoryProject(projectId).then((result) =>
@@ -1368,6 +1594,13 @@ export function SettingsPage({
       projectId={projectId}
       onDirtyChange={(dirty) => reportDirty('agentic', dirty)}
       discardToken={discardToken}
+    />
+  ) : group === 'semantic' ? (
+    <SemanticRoutingGroup
+      projectId={projectId}
+      onDirtyChange={(dirty) => reportDirty('semantic', dirty)}
+      discardToken={discardToken}
+      onOpenConnection={() => setGroup('connection')}
     />
   ) : group === 'project' ? (
     <ProjectGroup

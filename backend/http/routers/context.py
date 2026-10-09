@@ -32,6 +32,10 @@ from ...story_rag import (
     update_rag_settings,
     update_reranker_settings,
 )
+from ...semantic_routing_settings import (
+    get_semantic_routing_settings,
+    update_semantic_routing_settings,
+)
 from ...story_rag_index_contracts import config_id, notes_root_key
 from ...story_rag_index_jobs import (
     MAX_REFRESH_REQUEST_BYTES,
@@ -186,6 +190,30 @@ async def update_story_agentic_rag_settings(data: dict, project_id: str | None =
             context_window_source=data.get("context_window_source"),
             context_window_override=data.get("context_window_override"),
             clear_context_window_override=bool(data.get("clear_context_window_override", False)),
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/semantic-routing-settings", tags=["Agent", "Story"])
+async def get_story_semantic_routing_settings(project_id: str | None = None):
+    try:
+        return get_semantic_routing_settings(get_global_story_store())
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/semantic-routing-settings", tags=["Agent", "Story"])
+async def update_story_semantic_routing_settings(data: dict, project_id: str | None = None):
+    try:
+        return update_semantic_routing_settings(
+            get_global_story_store(),
+            strategy=data.get("strategy"),
+            provider=data.get("provider"),
+            model=data.get("model"),
+            timeout_seconds=data.get("timeout_seconds"),
+            api_key=data.get("api_key"),
+            clear_api_key=bool(data.get("clear_api_key", False)),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc

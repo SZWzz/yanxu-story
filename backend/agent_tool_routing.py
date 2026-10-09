@@ -803,6 +803,7 @@ def route_agent_tools(
     authorization_mode: str = "ask",
     mode: str = "routed",
     semantic_profile_ids: Iterable[str] = (),
+    semantic_priority: str = "supplement",
     semantic_status: str = "not_configured",
     semantic_backend_revision: str = "",
     semantic_fallback_reason: str = "",
@@ -819,6 +820,8 @@ def route_agent_tools(
 
     if mode not in {"off", "shadow", "routed"}:
         raise ValueError("routing mode must be off, shadow, or routed")
+    if semantic_priority not in {"supplement", "decision_first"}:
+        raise ValueError("semantic priority must be supplement or decision_first")
     definition_rows = tuple(definitions)
     authorization = str(authorization_mode or "ask").strip().lower()
     text = _author_intent_text(prompt)
@@ -909,7 +912,10 @@ def route_agent_tools(
         if len(accepted_semantic_profiles) >= MAX_SEMANTIC_PROFILE_CANDIDATES:
             break
         candidate = profile_by_id[candidate_id]
-        if candidate_id in rule_profile_ids or candidate.phase == "apply":
+        if (
+            candidate.phase == "apply"
+            or (candidate_id in rule_profile_ids and semantic_priority != "decision_first")
+        ):
             continue
         if not set(candidate.object_domains) & set(object_domains):
             continue
@@ -917,8 +923,18 @@ def route_agent_tools(
             continue
         if candidate.phase not in {"read", "generate"}:
             continue
-        profile_ids = (*profile_ids, candidate_id)
         accepted_semantic_profiles.append(candidate_id)
+
+    if accepted_semantic_profiles and semantic_priority == "decision_first":
+        # The decision model can replace only the deterministic read selection.
+        # Non-read phases stay rule-owned so model output cannot create proposals,
+        # writes, approvals, or command execution.
+        profile_ids = tuple(item for item in profile_ids if profile_by_id[item].phase != "read")
+        matched_rules = tuple(
+            rule for rule in matched_rules
+            if profile_by_id[rule.profile_id].phase != "read"
+        )
+    profile_ids = (*profile_ids, *accepted_semantic_profiles)
 
     required: set[str] = set()
     optional: set[str] = set()
