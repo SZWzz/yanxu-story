@@ -1,22 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { Button } from '../../components/ui/Button';
 import { fetchProviderModels, type ModelCatalog } from '../../services/retrieval';
 import type { ModelSettings } from '../../services/settings';
+import {
+  MODEL_CATALOG_CACHE_TTL_MS,
+  readModelCatalogCache,
+  writeModelCatalogCache,
+} from './modelCatalogCache';
 
 type ReasoningOption = { value: string; label?: string };
 type CatalogState =
   | { kind: 'loading' }
-  | { kind: 'ready'; catalog: ModelCatalog; warning: string }
+  | {
+      kind: 'ready';
+      catalog: ModelCatalog;
+      warning: string;
+      refreshError: string;
+      savedAt: number;
+      refreshing: boolean;
+    }
   | { kind: 'failed'; message: string };
 
 interface ModelPickerDialogProps {
   projectId: string;
   settings: ModelSettings;
   saving: boolean;
+  anchor: HTMLButtonElement | null;
   onClose: () => void;
   onApply: (model: string, reasoningEffort?: string) => Promise<{ ok: true } | { ok: false; message: string }>;
 }
+
+const EDGE = 8;
+const MAX_WIDTH = 560;
 
 function defaultEffort(options: ReasoningOption[], preferred: string): string {
   if (options.some((option) => option.value === preferred)) return preferred;
@@ -29,10 +46,53 @@ function requestErrorMessage(result: Exclude<Awaited<ReturnType<typeof fetchProv
   return result.detail;
 }
 
-export function ModelPickerDialog({ projectId, settings, saving, onClose, onApply }: ModelPickerDialogProps) {
+function catalogWarning(catalog: ModelCatalog): string {
+  return catalog.status === 'failed'
+    ? catalog.message || '服务商暂时没有返回模型清单，以下为服务端已知模型。'
+    : '';
+}
+
+function savedTimeLabel(savedAt: number): string {
+  const date = new Date(savedAt);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : `已保存 · ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
+function readyState(
+  catalog: ModelCatalog,
+  savedAt: number,
+  refreshing: boolean,
+  refreshError = '',
+): CatalogState {
+  return {
+    kind: 'ready',
+    catalog,
+    warning: catalogWarning(catalog),
+    refreshError,
+    savedAt,
+    refreshing,
+  };
+}
+
+export function ModelPickerDialog({
+  projectId,
+  settings,
+  saving,
+  anchor,
+  onClose,
+  onApply,
+}: ModelPickerDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(saving);
-  const [catalogState, setCatalogState] = useState<CatalogState>({ kind: 'loading' });
+  const titleId = useId();
+  const descriptionId = useId();
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [position, setPosition] = useState({ left: EDGE, top: EDGE, width: MAX_WIDTH, maxHeight: 480 });
+  const [catalogState, setCatalogState] = useState<CatalogState>(() => {
+    const cached = readModelCatalogCache(projectId, settings.provider);
+    return cached ? readyState(cached.catalog, cached.savedAt, false) : { kind: 'loading' };
+  });
   const [selectedModel, setSelectedModel] = useState(settings.model);
   const [selectedEffort, setSelectedEffort] = useState(
     settings.reasoningEffort || settings.effectiveReasoningEffort || 'none',
@@ -44,64 +104,88 @@ export function ModelPickerDialog({ projectId, settings, saving, onClose, onAppl
 
   useEffect(() => {
     let live = true;
-    setCatalogState({ kind: 'loading' });
-    // No provider, URL, or secret is submitted. The server reads the saved connection.
+    const cached = readModelCatalogCache(projectId, settings.provider);
+    if (cached) setCatalogState(readyState(cached.catalog, cached.savedAt, false));
+    else setCatalogState({ kind: 'loading' });
+
+    const cacheIsFresh = cached !== null
+      && cached.catalog.status !== 'failed'
+      && Date.now() - cached.savedAt < MODEL_CATALOG_CACHE_TTL_MS;
+    if (cacheIsFresh && refreshVersion === 0) return () => { live = false; };
+
+    if (cached) setCatalogState(readyState(cached.catalog, cached.savedAt, true));
+    // The server uses its saved provider connection. No provider URL or credential is sent here.
     void fetchProviderModels(projectId).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
-        setCatalogState({ kind: 'failed', message: requestErrorMessage(result) });
+        if (cached) {
+          setCatalogState(readyState(
+            cached.catalog,
+            cached.savedAt,
+            false,
+            `刷新失败，继续使用已保存的清单（${requestErrorMessage(result)}）`,
+          ));
+        } else {
+          setCatalogState({ kind: 'failed', message: requestErrorMessage(result) });
+        }
         return;
       }
-      const warning = result.catalog.status === 'failed'
-        ? result.catalog.message || '服务商暂时没有返回模型清单，以下为服务端已知模型。'
-        : '';
-      setCatalogState({ kind: 'ready', catalog: result.catalog, warning });
+      writeModelCatalogCache(projectId, settings.provider, result.catalog);
+      setCatalogState(readyState(result.catalog, Date.now(), false));
     }).catch(() => {
-      if (live) setCatalogState({ kind: 'failed', message: '模型清单读取失败，请稍后重试。' });
+      if (!live) return;
+      if (cached) {
+        setCatalogState(readyState(cached.catalog, cached.savedAt, false, '刷新失败，继续使用已保存的清单。'));
+      } else {
+        setCatalogState({ kind: 'failed', message: '模型清单读取失败，请稍后重试。' });
+      }
     });
     return () => {
       live = false;
     };
-  }, [projectId]);
+  }, [projectId, settings.provider, refreshVersion]);
 
-  useEffect(() => {
-    const previouslyFocused = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    dialogRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busyRef.current) {
-        event.preventDefault();
+  useLayoutEffect(() => {
+    if (!anchor) return;
+    const updatePosition = () => {
+      const triggerRect = anchor.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const width = Math.max(0, Math.min(MAX_WIDTH, viewportWidth - EDGE * 2));
+      const maxHeight = Math.max(0, viewportHeight - EDGE * 2);
+      const height = Math.min(dialogRef.current?.scrollHeight || 400, maxHeight);
+      const spaceAbove = triggerRect.top - EDGE;
+      const spaceBelow = viewportHeight - triggerRect.bottom - EDGE;
+      const openAbove = spaceAbove >= height || spaceAbove >= spaceBelow;
+      const proposedTop = openAbove ? triggerRect.top - height - EDGE : triggerRect.bottom + EDGE;
+      const proposedLeft = triggerRect.right - width;
+      setPosition({
+        left: Math.max(EDGE, Math.min(proposedLeft, viewportWidth - width - EDGE)),
+        top: Math.max(EDGE, Math.min(proposedTop, viewportHeight - height - EDGE)),
+        width,
+        maxHeight,
+      });
+    };
+    updatePosition();
+
+    const outside = (event: PointerEvent) => {
+      if (!anchor.contains(event.target as Node) && !dialogRef.current?.contains(event.target as Node) && !busyRef.current) {
         onClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusable = [...dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-      )];
-      if (!focusable.length) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', outside);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
     return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      previouslyFocused?.focus();
+      document.removeEventListener('pointerdown', outside);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [onClose]);
+  }, [anchor, onClose, catalogState, selectedModel, applyError]);
+
+  useLayoutEffect(() => {
+    dialogRef.current?.querySelector<HTMLButtonElement>('[data-model-option][aria-pressed="true"]')?.focus();
+  }, [anchor]);
 
   const catalog = catalogState.kind === 'ready' ? catalogState.catalog : null;
   const models = useMemo(() => {
@@ -118,6 +202,13 @@ export function ModelPickerDialog({ projectId, settings, saving, onClose, onAppl
   const currentEffort = settings.reasoningEffort || settings.effectiveReasoningEffort || 'none';
   const hasChanges = selectedModel !== settings.model
     || (selectedOptions.length > 0 && selectedEffort !== currentEffort);
+  const refreshing = catalogState.kind === 'loading'
+    || (catalogState.kind === 'ready' && catalogState.refreshing);
+
+  function close(returnFocus: boolean) {
+    onClose();
+    if (returnFocus) anchor?.focus();
+  }
 
   function selectModel(model: string) {
     const listedOptions = catalog?.reasoningEffortOptionsByModel?.[model];
@@ -141,130 +232,167 @@ export function ModelPickerDialog({ projectId, settings, saving, onClose, onAppl
       outcome = { ok: false, message: '模型设置没有保存，当前配置仍然有效。' };
     }
     setApplying(false);
-    if (outcome.ok) onClose();
+    if (outcome.ok) close(true);
     else setApplyError(outcome.message);
   }
 
-  return (
+  if (!anchor || typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-canvas/80 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
+      ref={dialogRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      style={{ position: 'fixed', left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px`, maxHeight: `${position.maxHeight}px` }}
+      className="z-50 flex flex-col overflow-hidden rounded-card border border-line bg-surface p-2 text-ink shadow-card outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      data-testid="model-picker-dialog"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !busyRef.current) {
+          event.preventDefault();
+          close(true);
+        }
       }}
     >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="model-picker-title"
-        aria-describedby="model-picker-description"
-        className="flex max-h-[88vh] w-[min(54rem,100%)] flex-col overflow-hidden rounded-window border border-line bg-surface shadow-overlay outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        data-testid="model-picker-dialog"
-      >
-        <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
-          <div className="min-w-0">
-            <h2 id="model-picker-title" className="text-title font-semibold text-ink">选择模型</h2>
-            <p id="model-picker-description" className="mt-1 text-ui text-ink-3">
-              {settings.provider} 支持的模型。选择后可以查看该模型的思考设置。
-            </p>
-          </div>
-          <Button size="xs" variant="quiet" aria-label="关闭模型选择" disabled={busy} onClick={onClose}>
-            关闭
-          </Button>
-        </header>
-
-        <div className="grid min-h-0 gap-3 overflow-y-auto p-4 md:grid-cols-[minmax(0,1.15fr)_minmax(16rem,0.85fr)]">
-          <section aria-label="服务商模型" className="min-h-0">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h3 className="text-ui font-medium text-ink-2">模型</h3>
-              {catalogState.kind === 'loading' ? <span role="status" className="text-meta text-ink-3">正在读取…</span> : null}
-            </div>
-            {catalogState.kind === 'failed' ? (
-              <p role="alert" className="mb-2 rounded-control bg-inset px-3 py-2 text-ui text-red">
-                {catalogState.message}
-              </p>
-            ) : null}
-            {catalogState.kind === 'ready' && catalogState.warning ? (
-              <p role="status" className="mb-2 rounded-control bg-inset px-3 py-2 text-ui text-orange">
-                {catalogState.warning}
-              </p>
-            ) : null}
-            <ul className="max-h-[48vh] space-y-1 overflow-y-auto rounded-control border border-line p-1">
-              {models.map((model) => {
-                const isCurrent = model === settings.model;
-                const isSelected = model === selectedModel;
-                return (
-                  <li key={model}>
-                    <button
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => selectModel(model)}
-                      className={`flex min-h-10 w-full items-center justify-between gap-3 rounded-control px-3 py-2 text-left text-ui transition-colors ${isSelected ? 'bg-hover text-ink' : 'text-ink-2 hover:bg-hover'}`}
-                    >
-                      <span className="min-w-0 break-all">{model}</span>
-                      {isCurrent ? <span className="shrink-0 text-meta text-ink-3">当前</span> : null}
-                    </button>
-                  </li>
-                );
-              })}
-              {catalogState.kind === 'ready' && models.length === 0 ? (
-                <li className="px-3 py-4 text-ui text-ink-3">服务商没有返回模型清单。</li>
-              ) : null}
-            </ul>
-          </section>
-
-          <section aria-label="所选模型设置" className="rounded-control border border-line bg-inset p-3">
-            <p className="text-meta text-ink-3">所选模型</p>
-            <h3 className="mt-1 break-all text-ui font-medium text-ink">{selectedModel || '尚未选择'}</h3>
-            <div className="mt-4 border-t border-line pt-3">
-              <label htmlFor="model-picker-reasoning" className="text-ui font-medium text-ink-2">
-                {binaryThinkingMode ? '思考模式' : '推理强度'}
-              </label>
-              {selectedOptions.length > 1 ? (
-                <select
-                  id="model-picker-reasoning"
-                  value={effectiveSelectedEffort}
-                  onChange={(event) => {
-                    setSelectedEffort(event.target.value);
-                    setApplyError('');
-                  }}
-                  className="mt-2 h-9 w-full rounded-control bg-field px-3 text-ui text-ink"
-                >
-                  {selectedOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label || option.value}</option>
-                  ))}
-                </select>
-              ) : selectedOptions.length === 1 ? (
-                <p className="mt-2 rounded-control bg-field px-3 py-2 text-ui text-ink">
-                  {selectedOptions[0].label || selectedOptions[0].value}
-                </p>
-              ) : (
-                <p className="mt-2 text-ui text-ink-3">服务端没有提供该模型的思考选项。</p>
-              )}
-            </div>
-            <p className="mt-4 text-meta leading-relaxed text-ink-3">
-              模型设置对所有项目生效。查询模型清单不会生成文本。
-            </p>
-          </section>
-        </div>
-
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3">
-          <p
-            role={applyError ? 'alert' : 'status'}
-            aria-live="polite"
-            className={`min-w-0 text-ui ${applyError ? 'text-red' : 'text-ink-3'}`}
-          >
-            {applyError}
+      <header className="flex min-h-8 items-start justify-between gap-3 px-2">
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-ui font-medium">选择模型</h2>
+          <p id={descriptionId} className="mt-0.5 text-meta text-ink-3">
+            {settings.provider} 支持的模型，选中后可设置思考模式或推理强度。
           </p>
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            <Button size="sm" variant="quiet" disabled={busy} onClick={onClose}>取消</Button>
-            <Button size="sm" variant="accent" disabled={!hasChanges || busy} onClick={() => void applySelection()}>
-              {busy ? '保存中…' : '应用模型'}
+        </div>
+        <Button size="xs" variant="quiet" aria-label="关闭模型选择" disabled={busy} onClick={() => close(true)}>
+          关闭
+        </Button>
+      </header>
+
+      <div className="grid min-h-0 gap-2 overflow-y-auto px-2 pb-1 pt-2 md:grid-cols-[minmax(0,1.1fr)_minmax(14rem,0.9fr)]">
+        <section aria-label="服务商模型" className="min-w-0">
+          <div className="mb-1 flex min-h-8 items-center justify-between gap-2">
+            <h3 className="text-ui font-medium text-ink-2">模型</h3>
+            <span role="status" className="ml-auto min-w-0 truncate text-meta text-ink-3">
+              {catalogState.kind === 'loading'
+                ? '正在读取…'
+                : catalogState.kind === 'ready'
+                  ? catalogState.refreshing ? '正在刷新…' : savedTimeLabel(catalogState.savedAt)
+                  : null}
+            </span>
+            <Button
+              size="xs"
+              variant="quiet"
+              disabled={refreshing}
+              aria-label="刷新模型清单"
+              onClick={() => setRefreshVersion((value) => value + 1)}
+            >
+              {refreshing ? '刷新中…' : '刷新'}
             </Button>
           </div>
-        </footer>
+
+          {catalogState.kind === 'failed' ? (
+            <p role="alert" className="mb-2 rounded-control bg-inset px-3 py-2 text-ui text-red">
+              {catalogState.message}
+            </p>
+          ) : null}
+          {catalogState.kind === 'ready' && catalogState.refreshError ? (
+            <p role="status" className="mb-2 rounded-control bg-inset px-3 py-2 text-ui text-orange">
+              {catalogState.refreshError}
+            </p>
+          ) : null}
+          {catalogState.kind === 'ready' && catalogState.warning ? (
+            <p role="status" className="mb-2 rounded-control bg-inset px-3 py-2 text-ui text-orange">
+              {catalogState.warning}
+            </p>
+          ) : null}
+
+          <ul className="max-h-[38vh] space-y-0.5 overflow-y-auto">
+            {models.map((model) => {
+              const isCurrent = model === settings.model;
+              const isSelected = model === selectedModel;
+              return (
+                <li key={model}>
+                  <button
+                    type="button"
+                    data-model-option
+                    aria-pressed={isSelected}
+                    onClick={() => selectModel(model)}
+                    className={`flex min-h-[42px] w-full items-center justify-between gap-3 rounded-control px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isSelected ? 'bg-hover text-ink' : 'text-ink-2 hover:bg-hover'}`}
+                  >
+                    <span className="min-w-0 break-all">{model}</span>
+                    <span className="flex shrink-0 items-center gap-2 text-meta text-ink-3">
+                      {isCurrent ? '当前' : null}
+                      {isSelected ? <span aria-hidden className="size-1.5 rounded-full bg-accent" /> : null}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {catalogState.kind === 'loading' ? (
+              <li role="status" aria-label="正在读取模型清单" className="space-y-1.5 py-1">
+                <span className="sr-only">正在读取模型清单</span>
+                {[0, 1, 2].map((row) => (
+                  <span key={row} className="block h-10 rounded-control bg-inset" />
+                ))}
+              </li>
+            ) : null}
+            {catalogState.kind === 'ready' && models.length === 0 ? (
+              <li className="px-2 py-3 text-ui text-ink-3">服务商没有返回模型清单。</li>
+            ) : null}
+          </ul>
+        </section>
+
+        <section aria-label="所选模型设置" className="min-w-0 rounded-control bg-inset p-3">
+          <p className="text-meta text-ink-3">所选模型</p>
+          <h3 className="mt-1 break-all text-ui font-medium text-ink">{selectedModel || '尚未选择'}</h3>
+          <div className="mt-3 border-t border-line pt-2.5">
+            <label htmlFor="model-picker-reasoning" className="text-ui font-medium text-ink-2">
+              {binaryThinkingMode ? '思考模式' : '推理强度'}
+            </label>
+            {selectedOptions.length > 1 ? (
+              <select
+                id="model-picker-reasoning"
+                value={effectiveSelectedEffort}
+                onChange={(event) => {
+                  setSelectedEffort(event.target.value);
+                  setApplyError('');
+                }}
+                className="mt-2 h-9 w-full rounded-control bg-field px-3 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {selectedOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label || option.value}</option>
+                ))}
+              </select>
+            ) : selectedOptions.length === 1 ? (
+              <p className="mt-2 rounded-control bg-field px-3 py-2 text-ui text-ink">
+                {selectedOptions[0].label || selectedOptions[0].value}
+              </p>
+            ) : (
+              <p className="mt-2 text-ui text-ink-3">服务端没有提供该模型的思考选项。</p>
+            )}
+          </div>
+          <p className="mt-3 text-meta leading-relaxed text-ink-3">
+            模型设置对所有项目生效。清单缓存 6 小时，可随时手动刷新。
+          </p>
+        </section>
       </div>
-    </div>
+
+      <footer className="mt-1 flex flex-wrap items-center justify-between gap-3 border-t border-line px-2 pt-2">
+        <p
+          role={applyError ? 'alert' : 'status'}
+          aria-live="polite"
+          className={`min-w-0 text-ui ${applyError ? 'text-red' : 'text-ink-3'}`}
+        >
+          {applyError}
+        </p>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Button size="sm" variant="quiet" disabled={busy} onClick={() => close(true)}>取消</Button>
+          <Button size="sm" variant="accent" disabled={!hasChanges || busy} onClick={() => void applySelection()}>
+            {busy ? '保存中…' : '应用模型'}
+          </Button>
+        </div>
+      </footer>
+    </div>,
+    document.body,
   );
 }

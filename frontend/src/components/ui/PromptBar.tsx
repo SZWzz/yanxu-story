@@ -65,7 +65,8 @@ export interface PromptBarProps {
   modelSummary: ModelSummary;
   onOpenSettings: () => void;
   /** 打开模型目录；只有 Composer 已读取到当前模型时才启用。 */
-  onOpenModelPicker?: () => void;
+  onOpenModelPicker?: (trigger: HTMLButtonElement) => void;
+  modelPickerOpen?: boolean;
   /** 文稿侧预填（B13）：>0 时把光标移进输入框；递增的 token，所以可重复聚焦。 */
   focusToken?: number;
   /** `null` with `disabledReason` renders the "模型未配置" guidance, not a fake send. */
@@ -99,6 +100,7 @@ export function PromptBar({
   modelSummary,
   onOpenSettings,
   onOpenModelPicker,
+  modelPickerOpen = false,
   disabled = false,
   disabledReason = null,
   submitting = false,
@@ -327,8 +329,12 @@ export function PromptBar({
         <Button
           variant="quiet"
           size="xs"
-          onClick={onOpenModelPicker ?? onOpenSettings}
+          onClick={(event) => {
+            if (onOpenModelPicker) onOpenModelPicker(event.currentTarget);
+            else onOpenSettings();
+          }}
           aria-haspopup={onOpenModelPicker ? 'dialog' : undefined}
+          aria-expanded={onOpenModelPicker ? modelPickerOpen : undefined}
           aria-label={onOpenModelPicker ? `选择模型，当前模型 ${modelSummary.label}` : '打开模型设置'}
         >
           <span

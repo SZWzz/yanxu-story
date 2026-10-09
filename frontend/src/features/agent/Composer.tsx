@@ -172,19 +172,20 @@ export function Composer({
   const saveModelSettingsPatch = useSettingsStore((state) => state.save);
   const modelSettingsSaving = useSettingsStore((state) => state.saving);
   const chapterModelSummary = useMemo(() => modelSummaryOf(settingsStatus, settings), [settingsStatus, settings]);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelPickerAnchor, setModelPickerAnchor] = useState<HTMLButtonElement | null>(null);
+  const modelPickerOpen = modelPickerAnchor !== null;
   const modelPickerAvailable = settingsStatus === 'ready'
     && settings !== null
     && settings.status !== 'offline'
     && settings.model.trim() !== '';
-  const openModelPicker = useCallback(() => {
+  const openModelPicker = useCallback((trigger: HTMLButtonElement) => {
     if (!modelPickerAvailable) {
       onOpenSettings();
       return;
     }
-    setModelPickerOpen(true);
+    setModelPickerAnchor(trigger);
   }, [modelPickerAvailable, onOpenSettings]);
-  const closeModelPicker = useCallback(() => setModelPickerOpen(false), []);
+  const closeModelPicker = useCallback(() => setModelPickerAnchor(null), []);
   const applyModelSelection = useCallback(async (model: string, reasoningEffort?: string) => {
     const outcome = await saveModelSettingsPatch({
       model,
@@ -1933,6 +1934,7 @@ export function Composer({
         modelSummary={modelSummaryOf(settingsStatus, settings)}
         onOpenSettings={onOpenSettings}
         onOpenModelPicker={modelPickerAvailable ? openModelPicker : undefined}
+        modelPickerOpen={modelPickerOpen}
         disabled={blocked !== null}
         disabledReason={blocked}
         submitting={submitting}
@@ -1947,6 +1949,7 @@ export function Composer({
           projectId={projectId}
           settings={settings}
           saving={modelSettingsSaving}
+          anchor={modelPickerAnchor}
           onClose={closeModelPicker}
           onApply={applyModelSelection}
         />
