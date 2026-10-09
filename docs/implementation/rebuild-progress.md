@@ -3577,6 +3577,8 @@ Agent 流式适配器现在支持 Responses 与 Anthropic Messages 的请求体�
 
 验证：`.venv/bin/python -m py_compile` 涉及模块通过；后端聚焦组合 **262 passed, 1 warning**（Story API、启动门、Provider/Agent 路由与凭据套件），`git diff --check` 通过。未触发真实 Provider 请求或 canary。该改动解决模型接口形状选错导致的 400；不会绕过先前 Cloudflare 浏览器签名 403，也未声称已验证实时连接。
 
+交付：实现提交 `822541f` 已推送到 `origin/main`。随后从 `<REPO>` 重启 `backend.main:app`，保留 `./data` 配置；新进程 cwd 为主工作目录，`/health/live` 返回 `{"alive":true}`，GET `/` 返回 HTTP 200。用户已有的四张截图改动与 `.figwright/` 未暂存或推送。
+
 ## 2026-10-09：Agent 请求输出预算修正
 
 CommandCode 拒绝 Agent 请求，返回该端点 `max_tokens` 上限为 393,216，而发出的值为 935,068。配置已知上下文窗口为 1,000,000，设置预算也已算出默认输出额度 8,192；但 Agent 的 `Model` 只收到服务商明确声明的 `max_output_tokens`（此模型未提供），Provider 因而把剩余上下文当成输出额度。普通回合与上下文压缩请求现在都将 `context_budget_details` 的有效输出额度传给 Provider；若模型声明了更低的输出上限则取两者较小值，配置快照和上下文窗口不变。
