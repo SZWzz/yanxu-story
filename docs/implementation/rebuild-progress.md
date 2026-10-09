@@ -3720,3 +3720,9 @@ Composer 模型按钮左侧增加了空心圆环：按服务端报告的单次�
 同日补齐新建实体路径：Agent 可按 kind 查询人物、世界、地点等内置档案字段，再把 `builtin:<field>` 字段和简介一起放入新实体提案。作者在当前对话批准并采用后，协调器在同一事务内创建实体、保存结构化档案并同步故事资料 Markdown；既有实体仍使用资料候选更新流程。提案预检和最终写入都会重新验证字段类型与限制。
 
 静态验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py backend/agent_tool_story_reads.py backend/agent_tool_registry.py backend/agent_tool_proposals.py backend/story_review.py backend/story_write_coordinator.py backend/agent_tool_routing.py` 与 `git diff --check` 通过。测试未运行。
+
+## 2026-10-09：扩展属性靠近结构化资料设定
+
+人物设定等专用档案旁新增作者自定义扩展属性区：扩展属性紧跟内置档案，便于作为补充设定一起编辑；没有专用档案的资料仍在通用明细区显示。继续保留扩展属性默认折叠、展开后才读取的行为，也不改变作者可见范围。
+
+验证：`npm --prefix frontend run build`（含 TypeScript 类型检查）与 `git diff --check` 通过。测试未运行；构建提示现有主 JS chunk 超过 500 kB。

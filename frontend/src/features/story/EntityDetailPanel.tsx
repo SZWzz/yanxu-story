@@ -1461,6 +1461,18 @@ export function EntityDetailPanel({
     : relationships.kind === 'ok' && facts.kind === 'ok'
       ? `${relationships.hasMore || facts.hasMore || relationships.offset > 0 || facts.offset > 0 ? '已读 ' : ''}${evidenceRows.length} 条证据`
       : relationships.kind === 'loading' || facts.kind === 'loading' ? '证据读取中' : '证据未读取';
+  const hasDedicatedProfileEditor = presentation.profileEditor !== 'none'
+    && presentation.profileEditor !== 'specialized_compatibility';
+  const materialFieldsSection = !presentation.readOnlyCompatibility && activeRelationshipPhaseId === null ? (
+    <MaterialFieldsSection
+      projectId={projectId}
+      entity={entity}
+      onEntityReloaded={onEntityReloaded}
+      materialTypeKey={materialTypeId ?? undefined}
+      // 面板刷新与“候选建议建了字段”的本地刷新令牌都要传下去。
+      refreshToken={refreshToken + materialFieldsRefresh}
+    />
+  ) : null;
 
   return (
     <aside
@@ -1667,6 +1679,8 @@ export function EntityDetailPanel({
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
+        {/* 自定义扩展字段是作者设定的补充，紧跟内置档案；无专用档案的资料仍留在通用明细区。 */}
+        {hasDedicatedProfileEditor ? materialFieldsSection : null}
         {presentation.profileEditor === 'specialized_compatibility' ? (
           <section aria-label="专用资料兼容提示" className="rounded-chip border border-line bg-inset px-3 py-2.5">
             <h3 className="text-ui font-medium text-ink">旧版{presentation.legacyEntry}记录</h3>
@@ -1877,16 +1891,7 @@ export function EntityDetailPanel({
             onFieldsChanged={() => setMaterialFieldsRefresh((token) => token + 1)}
           />
         ) : null}
-        {!presentation.readOnlyCompatibility && activeRelationshipPhaseId === null ? (
-          <MaterialFieldsSection
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-            materialTypeKey={materialTypeId ?? undefined}
-            // 面板自己的刷新令牌（改名/停用模板/重读目录）与“候选建议建了字段”的本地令牌，两条都要传下去。
-            refreshToken={refreshToken + materialFieldsRefresh}
-          />
-        ) : null}
+        {!hasDedicatedProfileEditor ? materialFieldsSection : null}
         {presentation.sections.scope ? (
           <section aria-label="信息范围" className="border-t border-line pt-3">
             <h3 className="text-ui font-medium text-ink">信息范围</h3>
