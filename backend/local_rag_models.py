@@ -100,6 +100,7 @@ class LocalRagModelManager:
         discovered = llama_server or configured or shutil.which("llama-server")
         self.llama_server = str(Path(discovered).expanduser().resolve()) if discovered else None
         self._lock = threading.RLock()
+        self._lifecycle_locks = {kind: threading.Lock() for kind in MANIFESTS}
         self._downloads: dict[str, dict[str, Any]] = {}
         self._processes: dict[str, subprocess.Popen[Any]] = {}
         self._log_handles: dict[str, Any] = {}
@@ -200,6 +201,11 @@ class LocalRagModelManager:
 
     def ensure_server(self, kind: str) -> str:
         manifest = self._manifest(kind)
+        with self._lifecycle_locks[kind]:
+            return self._ensure_server_locked(manifest)
+
+    def _ensure_server_locked(self, manifest: ModelManifest) -> str:
+        kind = manifest.kind
         self._require_storage_path_safe()
         target = self._model_path(manifest)
         if not target.is_file() or target.is_symlink() or target.stat().st_size != manifest.size_bytes:
@@ -236,26 +242,55 @@ class LocalRagModelManager:
         except Exception as exc:
             with self._lock:
                 self._runtime_errors[kind] = str(exc)[:500]
+            self._stop_process_locked(kind, expected=process)
             raise
         with self._lock:
             self._runtime_errors.pop(kind, None)
         return manifest.service_base_url
 
-    def shutdown(self) -> None:
+    def stop_server(self, kind: str) -> dict[str, Any]:
+        self._manifest(kind)
+        with self._lifecycle_locks[kind]:
+            with self._lock:
+                self._runtime_errors.pop(kind, None)
+            self._stop_process_locked(kind)
+        return self.status()
+
+    def _stop_process_locked(
+        self,
+        kind: str,
+        *,
+        expected: subprocess.Popen[Any] | None = None,
+    ) -> None:
         with self._lock:
-            processes = list(self._processes.items())
-            self._processes.clear()
-        for kind, process in processes:
+            process = self._processes.get(kind)
+            if expected is not None and process is not expected:
+                return
+        if process is not None:
             if process.poll() is None:
-                process.terminate()
                 try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
                     process.kill()
-                    process.wait(timeout=5)
-            handle = self._log_handles.pop(kind, None)
-            if handle is not None:
-                handle.close()
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+        with self._lock:
+            if self._processes.get(kind) is process:
+                self._processes.pop(kind, None)
+            log_handle = self._log_handles.pop(kind, None)
+        if log_handle is not None:
+            log_handle.close()
+
+    def shutdown(self) -> None:
+        for kind in MANIFESTS:
+            with self._lifecycle_locks[kind]:
+                self._stop_process_locked(kind)
 
     def _download(self, manifest: ModelManifest) -> None:
         target = self._model_path(manifest)

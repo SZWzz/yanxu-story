@@ -443,6 +443,26 @@ export async function startLocalRagModelDownload(kind: LocalRagModelKind): Promi
   return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
 }
 
+export async function startLocalRagModelService(kind: LocalRagModelKind): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const result = await send('POST', `${BASE}/local-rag-models/${kind}/start`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
+export async function stopLocalRagModelService(kind: LocalRagModelKind): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const result = await send('POST', `${BASE}/local-rag-models/${kind}/stop`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
 export const fetchAgenticRagSettings = (projectId: string) =>
   readSettings(projectId, `${BASE}/agentic-rag-settings`, agenticOf);
 

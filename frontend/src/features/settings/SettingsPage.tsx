@@ -26,6 +26,8 @@ import {
   saveRetrievalSettings,
   saveStoryProject,
   startLocalRagModelDownload,
+  startLocalRagModelService,
+  stopLocalRagModelService,
   type AgenticRagSettings,
   type EmbeddingSettings,
   type IndexJob,
@@ -478,6 +480,8 @@ function ProviderGroup({
   const [localModels, setLocalModels] = useState<LocalRagModelsStatus | null>(null);
   const [localModelNotice, setLocalModelNotice] = useState<string | null>(null);
   const [startingDownload, setStartingDownload] = useState(false);
+  const [startingModel, setStartingModel] = useState(false);
+  const [stoppingModel, setStoppingModel] = useState(false);
   const showLocalModelControls = state.kind === 'ready' && state.value.provider === 'local-qwen3';
   const refreshLocalModels = useCallback(async () => {
     const result = await fetchLocalRagModels();
@@ -504,6 +508,28 @@ function ProviderGroup({
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${result.detail}`);
     }
     setStartingDownload(false);
+  };
+  const startModel = async (modelKind: LocalRagModelKind) => {
+    setStartingModel(true);
+    const result = await startLocalRagModelService(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法启动本机模型：${result.detail}`);
+    }
+    setStartingModel(false);
+  };
+  const stopModel = async (modelKind: LocalRagModelKind) => {
+    setStoppingModel(true);
+    const result = await stopLocalRagModelService(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${result.detail}`);
+    }
+    setStoppingModel(false);
   };
   // 输入框里打了字但还没保存出去，就是「有未保存的改动」——它决定切项目时会不会被拦。
   const typedKey = apiKey.trim() !== '';
@@ -588,14 +614,49 @@ function ProviderGroup({
                 const model = localModels?.models[kind];
                 const downloading = model?.status === 'downloading';
                 return (
-                  <Button
-                    size="sm"
-                    variant={model?.downloaded ? 'secondary' : 'primary'}
-                    disabled={startingDownload || downloading || model?.downloaded === true}
-                    onClick={() => void downloadModel(kind)}
-                  >
-                    {model?.downloaded ? '已下载' : downloading ? '正在下载…' : model?.status === 'partial' || model?.status === 'failed' || model?.status === 'invalid' ? '继续 / 重试' : '下载模型'}
-                  </Button>
+                  <div className="flex shrink-0 gap-2">
+                    <Button
+                      size="sm"
+                      variant={model?.downloaded ? 'secondary' : 'primary'}
+                      disabled={startingDownload || downloading || model?.downloaded === true}
+                      onClick={() => void downloadModel(kind)}
+                    >
+                      {model?.downloaded ? '已下载' : downloading ? '正在下载…' : model?.status === 'partial' || model?.status === 'failed' || model?.status === 'invalid' ? '继续 / 重试' : '下载模型'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={model?.running ? 'secondary' : 'primary'}
+                      disabled={
+                        startingModel
+                        || startingDownload
+                        || downloading
+                        || model?.downloaded !== true
+                        || !localModels?.engine.available
+                        || model?.running === true
+                      }
+                      onClick={() => void startModel(kind)}
+                    >
+                      {model?.running
+                        ? '已启动'
+                        : startingModel
+                          ? '正在启动…'
+                          : localModels && !localModels.engine.available
+                            ? '缺少运行时'
+                            : model?.downloaded !== true
+                              ? '先下载'
+                              : model?.runtimeError
+                                ? '重试启动'
+                        : '启动模型'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!model?.running || startingModel || stoppingModel}
+                      onClick={() => void stopModel(kind)}
+                    >
+                      {stoppingModel ? '正在停止…' : '停止'}
+                    </Button>
+                  </div>
                 );
               })()}
             </div>
@@ -618,8 +679,8 @@ function ProviderGroup({
                   ) : model.downloaded ? (
                     <p role="status" className="text-meta text-ink-3">
                       {model.running
-                        ? '已下载并校验；本机推理服务正在运行。'
-                        : '文件已下载；首次使用时会校验完整性并启动本机推理服务。'}
+                        ? '已下载并校验；本机推理服务正在运行。点击“停止”后，下次实际使用时会自动重新启动。'
+                        : '文件已下载；可手动启动，也会在首次使用时按需启动本机推理服务。'}
                     </p>
                   ) : model.status === 'partial' ? (
                     <p role="status" className="text-meta text-ink-3">上次下载中断，可继续：{received}</p>

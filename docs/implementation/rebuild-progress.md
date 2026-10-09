@@ -3606,3 +3606,15 @@ Docker 镜像构建未验证：本机 Docker CLI 报 `failed to connect to the d
 向量与重排各自保留三态来源选择器，将界面标签改为“默认 / 本地 / API”，便于看出两组独立选择可组合为九种情况。没有改变用户当前保存的来源配置。
 
 验证：`npm --prefix frontend run build`（含 typecheck）及 `git diff --check` 通过。重启 `backend.main:app` 后健康接口返回 `{"alive":true}`，首页加载 `index-BBQ59QKP.js` 与 `index-BRFtFq8L.css`。未运行测试。
+
+## 2026-10-09：本地向量与重排增加独立启动按钮
+
+为 Embedding 与 Reranker 分别增加启动 API 和设置页按钮。启动复用各自的模型文件哈希校验与 loopback 服务就绪检查，在后台线程等待，不阻塞 API 事件循环；未下载或缺少 llama-server 时按钮禁用并显示对应状态。首次实际使用仍会按需启动。
+
+验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`docker compose config --quiet`、`git diff --check` 通过。服务重启后 `/health/live` 返回 `{"alive":true}`，OpenAPI 中存在按 kind 区分的 `/start` 路由，首页加载 `index-DXb22YgG.js` 和 `index-BRFtFq8L.css`。当前开发环境没有 `llama-server`，两个权重也未下载，因此没有实际启动模型；未运行测试或下载权重。
+
+## 2026-10-09：本地向量与重排增加独立启动、停止按钮
+
+Embedding 与 Reranker 各自提供模型下载、启动和停止操作，并保持进程相互独立。启动复用权重 SHA-256 校验及 loopback 就绪检查；停止仅结束指定模型的 llama-server，终止超时后升级为 kill，退出确认后释放对应日志句柄。设置页轮询运行状态，停止后下次真实检索仍按需重启。启动失败会清理未就绪进程，避免遗留后台服务。
+
+验证：`npm --prefix frontend run build`（含 typecheck）、`.venv/bin/python -m compileall -q backend`、`docker compose config --quiet`、`git diff --check` 均通过。重启本地 `backend.main:app` 后，`/health/live` 与 `/` 均返回 HTTP 200；OpenAPI 包含按 kind 区分的 `/start`、`/stop` 路由，首页加载 `index-DJpuvCg4.js` 和 `index-BRFtFq8L.css`。开发环境未安装 `llama-server` 且未下载权重，因此未实际启动模型；未运行测试或下载模型。

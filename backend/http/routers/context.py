@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 
 from fastapi import APIRouter, HTTPException
 
@@ -248,6 +249,33 @@ async def download_local_rag_model(kind: str, project_id: str | None = None):
         manager.start_download(kind)
         return manager.status()
     except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@api_router.post("/story/local-rag-models/{kind}/start", tags=["Search", "Story"])
+async def start_local_rag_model(kind: str, project_id: str | None = None):
+    """Start one downloaded local model and wait for its loopback API to be ready."""
+
+    if kind not in MODEL_KINDS:
+        raise HTTPException(status_code=404, detail="未知的本地检索模型。")
+    manager = manager_for_runtime()
+    try:
+        await asyncio.to_thread(manager.ensure_server, kind)
+        return manager.status()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@api_router.post("/story/local-rag-models/{kind}/stop", tags=["Search", "Story"])
+async def stop_local_rag_model(kind: str, project_id: str | None = None):
+    """Stop one local model without affecting the other local retrieval model."""
+
+    if kind not in MODEL_KINDS:
+        raise HTTPException(status_code=404, detail="未知的本地检索模型。")
+    manager = manager_for_runtime()
+    try:
+        return await asyncio.to_thread(manager.stop_server, kind)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
