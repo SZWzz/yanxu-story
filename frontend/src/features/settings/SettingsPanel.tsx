@@ -33,10 +33,6 @@ function contextWindowSourceLabel(source: string): string {
   return '当前配置值';
 }
 
-function formatContextWindow(value: number): string {
-  return value.toLocaleString('zh-CN');
-}
-
 function reasoningEffortOptionsForModel(
   provider: string,
   model: string,
@@ -247,18 +243,21 @@ export function SettingsPanel({
   const contextWindowSource = selectedModelMetadata?.contextWindowSource
     || (isSavedModel ? settings?.contextWindowSource ?? '' : '');
   const parsedContextWindowOverride = Number(contextWindowOverride);
+  const hasProviderContextWindow = providerContextWindow !== null;
   const hasValidContextWindowOverride = contextWindowOverride.trim() !== ''
     && Number.isSafeInteger(parsedContextWindowOverride)
     && parsedContextWindowOverride > 0;
   const invalidContextWindowOverride = contextWindowOverride.trim() !== '' && !hasValidContextWindowOverride;
   const contextWindowSummary = hasValidContextWindowOverride
-    ? `${formatContextWindow(parsedContextWindowOverride)} tokens · ${contextWindowSourceLabel('manual')}`
-    : providerContextWindow
-      ? `${formatContextWindow(providerContextWindow)} tokens · ${contextWindowSourceLabel(contextWindowSource)}`
+    ? contextWindowSourceLabel('manual')
+    : hasProviderContextWindow
+      ? contextWindowSourceLabel(contextWindowSource)
       : '服务商尚未提供此模型的上下文长度';
-  const contextWindowPlaceholder = providerContextWindow
-    ? `留空使用默认值 ${formatContextWindow(providerContextWindow)}`
-    : '留空使用服务商默认值';
+  const contextWindowInputValue = contextWindowOverride !== ''
+    ? contextWindowOverride
+    : hasProviderContextWindow
+      ? String(providerContextWindow)
+      : '';
 
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
@@ -442,8 +441,8 @@ export function SettingsPanel({
               step="1"
               inputMode="numeric"
               className="h-9 w-full min-w-0 rounded-control bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent sm:max-w-sm"
-              value={contextWindowOverride}
-              placeholder={contextWindowPlaceholder}
+              value={contextWindowInputValue}
+              placeholder={hasProviderContextWindow ? undefined : '服务商未提供默认值'}
               aria-invalid={invalidContextWindowOverride}
               onChange={(event) => setContextWindowOverride(event.target.value)}
             />
@@ -462,7 +461,9 @@ export function SettingsPanel({
           <span className={invalidContextWindowOverride ? 'text-meta text-orange' : 'text-meta text-ink-3'}>
             {invalidContextWindowOverride
               ? '请输入正整数令牌数。'
-              : '默认值按当前模型的服务商清单读取；留空使用默认值，填写后作为手动覆盖。'}
+              : hasProviderContextWindow
+                ? '已填入当前模型的默认值；修改后保存为手动覆盖。'
+                : '服务商未提供默认值，可手动填写覆盖。'}
           </span>
         </div>
         <label className="flex min-w-0 flex-col gap-2 text-meta text-ink-3 sm:col-span-2">
