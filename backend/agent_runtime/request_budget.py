@@ -4,14 +4,122 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
+import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Mapping
 
 from ..agent_core.types import AssistantMessage, StopReason
+from ..agent_context_policy import ContextPolicy, resolve_context_policy
 from ..context_builder import estimate_context_tokens
 
 __all__ = ["BudgetRejectedStream", "RequestBudgetAssessment", "RequestBudgetExceeded", "assess_request_budget", "inspect_request_budget", "request_budget_error_message"]
+
+
+_MESSAGE_WEIGHT_CACHE_LIMIT = 4096
+_MESSAGE_WEIGHT_CACHE: OrderedDict[tuple[int, bytes], int] = OrderedDict()
+_MESSAGE_WEIGHT_CACHE_LOCK = RLock()
+_MESSAGE_WEIGHT_CACHE_HITS = 0
+_MESSAGE_WEIGHT_CACHE_MISSES = 0
+
+
+def _weight_quarters(text: str) -> int:
+    """Return the existing local counter's unrounded weight in quarter-tokens."""
+    return sum(
+        4 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+        for char in text
+    )
+
+
+def _message_weight_quarters(serialized: str) -> int:
+    """Cache one immutable wire-message measurement by its canonical content hash."""
+    global _MESSAGE_WEIGHT_CACHE_HITS, _MESSAGE_WEIGHT_CACHE_MISSES
+    encoded = serialized.encode("utf-8")
+    key = (len(encoded), hashlib.sha256(encoded).digest())
+    with _MESSAGE_WEIGHT_CACHE_LOCK:
+        cached = _MESSAGE_WEIGHT_CACHE.get(key)
+        if cached is not None:
+            _MESSAGE_WEIGHT_CACHE.move_to_end(key)
+            _MESSAGE_WEIGHT_CACHE_HITS += 1
+            return cached
+        _MESSAGE_WEIGHT_CACHE_MISSES += 1
+
+    weight = _weight_quarters(serialized)
+    with _MESSAGE_WEIGHT_CACHE_LOCK:
+        _MESSAGE_WEIGHT_CACHE[key] = weight
+        _MESSAGE_WEIGHT_CACHE.move_to_end(key)
+        while len(_MESSAGE_WEIGHT_CACHE) > _MESSAGE_WEIGHT_CACHE_LIMIT:
+            _MESSAGE_WEIGHT_CACHE.popitem(last=False)
+    return weight
+
+
+def _clear_message_weight_cache() -> None:
+    global _MESSAGE_WEIGHT_CACHE_HITS, _MESSAGE_WEIGHT_CACHE_MISSES
+    with _MESSAGE_WEIGHT_CACHE_LOCK:
+        _MESSAGE_WEIGHT_CACHE.clear()
+        _MESSAGE_WEIGHT_CACHE_HITS = 0
+        _MESSAGE_WEIGHT_CACHE_MISSES = 0
+
+
+def _message_weight_cache_info() -> dict[str, int]:
+    with _MESSAGE_WEIGHT_CACHE_LOCK:
+        return {
+            "hits": _MESSAGE_WEIGHT_CACHE_HITS,
+            "misses": _MESSAGE_WEIGHT_CACHE_MISSES,
+            "size": len(_MESSAGE_WEIGHT_CACHE),
+        }
+
+
+def _estimate_payload_tokens(payload: Mapping[str, Any]) -> tuple[int, str]:
+    """Count the exact canonical envelope while reusing immutable message weights."""
+    # The actual provider payload uses string keys. Preserve the old serializer
+    # behavior for any nonstandard mapping that cannot be assembled this way.
+    if any(not isinstance(key, str) for key in payload):
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return estimate_context_tokens(serialized), hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    dump = lambda value: json.dumps(  # noqa: E731 - keeps serializer options identical below
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    total_quarters = 0
+    fingerprint = hashlib.sha256()
+
+    def add(serialized: str, *, cached: bool = False) -> None:
+        nonlocal total_quarters
+        encoded = serialized.encode("utf-8")
+        fingerprint.update(encoded)
+        total_quarters += _message_weight_quarters(serialized) if cached else _weight_quarters(serialized)
+
+    add("{")
+    for field_index, key in enumerate(sorted(payload)):
+        if field_index:
+            add(",")
+        add(dump(key))
+        add(":")
+        value = payload[key]
+        if key in {"messages", "input"} and isinstance(value, list):
+            add("[")
+            for message_index, message in enumerate(value):
+                if message_index:
+                    add(",")
+                add(dump(message), cached=True)
+            add("]")
+        else:
+            add(dump(value))
+    add("}")
+    return (total_quarters + 3) // 4, fingerprint.hexdigest()
+
 
 @dataclass(frozen=True)
 class RequestBudgetAssessment:
@@ -34,7 +142,7 @@ def assess_request_budget(
     *,
     context_window: int | None,
     output_reserve_tokens: int,
-    safety_margin_tokens: int = 256,
+    safety_margin_tokens: int = 512,
 ) -> RequestBudgetAssessment:
     """Estimate all messages and tool declarations before provider dispatch.
 
@@ -107,7 +215,12 @@ class RequestBudgetExceeded(ValueError):
         super().__init__(request_budget_error_message(self.report))
 
 
-def inspect_request_budget(payload: Mapping[str, Any], *, context_window: int | None) -> dict[str, Any]:
+def inspect_request_budget(
+    payload: Mapping[str, Any],
+    *,
+    context_window: int | None,
+    context_policy: ContextPolicy | None = None,
+) -> dict[str, Any]:
     """Estimate the complete input payload, output reserve, and protocol margin.
 
     `max_tokens` is read from the payload actually being dispatched. The
@@ -118,14 +231,29 @@ def inspect_request_budget(payload: Mapping[str, Any], *, context_window: int | 
     window = int(context_window or 0)
     output_fields = ("max_tokens", "max_completion_tokens", "max_output_tokens")
     input_payload = {key: value for key, value in payload.items() if key not in output_fields}
-    serialized = json.dumps(
-        input_payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    input_tokens = estimate_context_tokens(serialized)
+    input_tokens, fingerprint = _estimate_payload_tokens(input_payload)
+    raw_messages = input_payload.get("messages")
+    if not isinstance(raw_messages, list):
+        raw_messages = input_payload.get("input")
+    messages = raw_messages if isinstance(raw_messages, list) else []
+    message_count = len(messages) if isinstance(raw_messages, list) else int(isinstance(raw_messages, str) and bool(raw_messages))
+    role_counts: dict[str, int] = {}
+    for message in messages:
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role")
+        if isinstance(role, str) and role in {
+            "system", "developer", "user", "assistant", "tool", "toolResult", "tool_result"
+        }:
+            normalized_role = "tool_result" if role in {"tool", "toolResult", "tool_result"} else role
+        else:
+            item_type = message.get("type")
+            if not isinstance(item_type, str) or item_type not in {"function_call_output", "tool_result"}:
+                continue
+            normalized_role = "tool_result"
+        role_counts[normalized_role] = role_counts.get(normalized_role, 0) + 1
+    raw_tools = input_payload.get("tools")
+    tool_count = len(raw_tools) if isinstance(raw_tools, list) else 0
     raw_output = next(
         (
             payload.get(name)
@@ -141,14 +269,25 @@ def inspect_request_budget(payload: Mapping[str, Any], *, context_window: int | 
         if isinstance(raw_output, int) and not isinstance(raw_output, bool) and raw_output > 0
         else 0
     )
-    safety_reserve = max(512, math.ceil(window * 0.05)) if window > 0 else 0
+    policy = context_policy or resolve_context_policy(
+        window if window > 0 else None,
+        output_tokens=output_reserve or None,
+    )
+    output_reserve = policy.reserve_tokens
+    safety_reserve = policy.safety_tokens if window > 0 else 0
     estimated_total = input_tokens + output_reserve + safety_reserve
-    fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     return {
         "fit": estimated_total <= window if window > 0 else None,
         "estimated": True,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
         "context_window": window or None,
         "estimated_input_tokens": input_tokens,
+        # Shape-only diagnostics make it possible to tell whether prior turns
+        # survived history bounding without persisting prompt/tool contents.
+        "input_message_count": message_count,
+        "input_message_role_counts": role_counts,
+        "tool_definition_count": tool_count,
         "output_reserve": output_reserve,
         "safety_reserve": safety_reserve,
         "estimated_total": estimated_total,

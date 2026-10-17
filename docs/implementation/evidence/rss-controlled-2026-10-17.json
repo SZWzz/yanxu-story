@@ -1,0 +1,164 @@
+{
+ "protocol": {
+  "sampling": "ru_maxrss (KiB) after import backend.main, and after TestClient startup",
+  "interleaved": true,
+  "runs_requested_per_tree": 3,
+  "invalid_marked_not_deleted": true,
+  "load1_contention_threshold": 3.0,
+  "load1_is_recorded_per_run": true,
+  "rss_budget_kib": 99942.4,
+  "vault": "每棵树每次一个一次性临时 vault，跑完删除；未触碰 data/.storyide/"
+ },
+ "python": "<REPO>/.venv/bin/python",
+ "trees": {
+  "baseline": "/private/tmp/baseline-3ee8f4f",
+  "candidate": "<REPO>"
+ },
+ "attempts": {
+  "baseline": 3,
+  "candidate": 3
+ },
+ "valid_runs": {
+  "baseline": 3,
+  "candidate": 3
+ },
+ "rss_after_startup_kib": {
+  "baseline": {
+   "n": 3,
+   "min": 108528,
+   "median": 108544,
+   "max": 108592,
+   "range": 64
+  },
+  "candidate": {
+   "n": 3,
+   "min": 101360,
+   "median": 101504,
+   "max": 101584,
+   "range": 224
+  }
+ },
+ "rss_after_import_kib": {
+  "baseline": {
+   "n": 3,
+   "min": 99200,
+   "median": 99200,
+   "max": 99280,
+   "range": 80
+  },
+  "candidate": {
+   "n": 3,
+   "min": 92160,
+   "median": 92192,
+   "max": 92288,
+   "range": 128
+  }
+ },
+ "delta": {
+  "median_kib": -7040,
+  "max_vs_max_kib": -7008
+ },
+ "records": [
+  {
+   "tree": "baseline",
+   "root": "/private/tmp/baseline-3ee8f4f",
+   "run": 1,
+   "load1_before": 1.63,
+   "load1_after": 1.66,
+   "wall_ms": 977.8,
+   "import_main_ms": 839.03,
+   "startup_lifespan_ms": 45.1,
+   "rss_after_import_kib": 99200,
+   "rss_after_startup_kib": 108528,
+   "health_status": 200,
+   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "valid": true
+  },
+  {
+   "tree": "candidate",
+   "root": "<REPO>",
+   "run": 1,
+   "load1_before": 1.66,
+   "load1_after": 1.66,
+   "wall_ms": 747.7,
+   "import_main_ms": 595.99,
+   "startup_lifespan_ms": 43.97,
+   "rss_after_import_kib": 92192,
+   "rss_after_startup_kib": 101504,
+   "health_status": 200,
+   "main_file": "<REPO>/backend/main.py",
+   "valid": true
+  },
+  {
+   "tree": "candidate",
+   "root": "<REPO>",
+   "run": 2,
+   "load1_before": 1.66,
+   "load1_after": 1.66,
+   "wall_ms": 729.4,
+   "import_main_ms": 589.7,
+   "startup_lifespan_ms": 43.4,
+   "rss_after_import_kib": 92288,
+   "rss_after_startup_kib": 101584,
+   "health_status": 200,
+   "main_file": "<REPO>/backend/main.py",
+   "valid": true
+  },
+  {
+   "tree": "baseline",
+   "root": "/private/tmp/baseline-3ee8f4f",
+   "run": 2,
+   "load1_before": 1.66,
+   "load1_after": 1.66,
+   "wall_ms": 989.8,
+   "import_main_ms": 854.36,
+   "startup_lifespan_ms": 41.99,
+   "rss_after_import_kib": 99200,
+   "rss_after_startup_kib": 108544,
+   "health_status": 200,
+   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "valid": true
+  },
+  {
+   "tree": "baseline",
+   "root": "/private/tmp/baseline-3ee8f4f",
+   "run": 3,
+   "load1_before": 1.66,
+   "load1_after": 1.66,
+   "wall_ms": 976.0,
+   "import_main_ms": 839.43,
+   "startup_lifespan_ms": 41.78,
+   "rss_after_import_kib": 99280,
+   "rss_after_startup_kib": 108592,
+   "health_status": 200,
+   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "valid": true
+  },
+  {
+   "tree": "candidate",
+   "root": "<REPO>",
+   "run": 3,
+   "load1_before": 1.66,
+   "load1_after": 1.66,
+   "wall_ms": 746.6,
+   "import_main_ms": 599.11,
+   "startup_lifespan_ms": 44.0,
+   "rss_after_import_kib": 92160,
+   "rss_after_startup_kib": 101360,
+   "health_status": 200,
+   "main_file": "<REPO>/backend/main.py",
+   "valid": true
+  }
+ ],
+ "verdict": {
+  "status": "candidate_lower",
+  "median_delta_kib": -7040,
+  "budget_kib": 99942.4,
+  "candidate_median_over_budget_kib": 1561.6,
+  "baseline_median_over_budget_kib": 8601.6,
+  "spreads": {
+   "baseline": 64,
+   "candidate": 224
+  }
+ }
+}

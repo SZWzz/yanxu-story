@@ -11,7 +11,11 @@ import json
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from .story_material_scope import material_model_decision
+from .story_material_scope import (
+    BINDINGS_TABLE,
+    is_model_excluded_entity,
+    material_model_decision,
+)
 from .story_state_base import (
     CHAPTER_STATUSES,
     COGNITION_BEARING_RECORD_TYPES,
@@ -289,6 +293,103 @@ def record_scope(store: Any, *, record_type: str, record_id: str, viewer_entity_
         )
         answer["reason"] = "; ".join(reasons)
         return answer
+
+
+def author_visible_records(store: Any, records: Iterable[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+    """Batch the author-view allowed bit used by bounded impact frontiers.
+
+    Author visibility has only the material-model and record-visibility gates. This
+    applies those same gates in batches; POV reads continue through ``record_scope``.
+    """
+
+    requested = {
+        (str(record_type or "").strip().lower(), str(record_id or "").strip())
+        for record_type, record_id in records
+        if str(record_id or "").strip()
+    }
+    visible = {
+        key: True
+        for key in requested
+        if key[0] not in SCOPE_RECORD_TYPES and key[0] != "field_history"
+    }
+    if not requested:
+        return visible
+
+    grouped: dict[str, set[str]] = {}
+    for record_type, record_id in requested:
+        if record_type in SCOPE_RECORD_TYPES or record_type == "field_history":
+            grouped.setdefault(record_type, set()).add(record_id)
+
+    field_history_owners: dict[str, str] = {}
+    entity_ids = set(grouped.get("entity", set()))
+    with store._connect() as connection:
+        history_ids = grouped.get("field_history", set())
+        if history_ids:
+            placeholders = ", ".join("?" for _ in history_ids)
+            rows = connection.execute(
+                "SELECT id, entity_id FROM story_state_changes "
+                f"WHERE project_id = ? AND id IN ({placeholders})",
+                (store.project_id, *sorted(history_ids)),
+            ).fetchall()
+            field_history_owners = {
+                str(row["id"]): str(row["entity_id"] or "") for row in rows
+            }
+            entity_ids.update(owner for owner in field_history_owners.values() if owner)
+
+        entity_allowed: dict[str, bool] = {}
+        if entity_ids:
+            placeholders = ", ".join("?" for _ in entity_ids)
+            bindings_exist = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (BINDINGS_TABLE,),
+            ).fetchone() is not None
+            if bindings_exist:
+                entity_rows = connection.execute(
+                    "SELECT e.id, e.kind, b.entity_id AS bound_id FROM entities e "
+                    f"LEFT JOIN {BINDINGS_TABLE} b ON b.project_id = e.project_id AND b.entity_id = e.id "
+                    f"WHERE e.project_id = ? AND e.id IN ({placeholders})",
+                    (store.project_id, *sorted(entity_ids)),
+                ).fetchall()
+            else:
+                entity_rows = connection.execute(
+                    "SELECT id, kind, NULL AS bound_id FROM entities "
+                    f"WHERE project_id = ? AND id IN ({placeholders})",
+                    (store.project_id, *sorted(entity_ids)),
+                ).fetchall()
+            entity_allowed = {
+                str(row["id"]): not is_model_excluded_entity(
+                    row["kind"], has_binding=row["bound_id"] is not None
+                )
+                for row in entity_rows
+            }
+
+        for record_type, record_ids in grouped.items():
+            if record_type in {"entity", "field_history"}:
+                continue
+            table = SCOPE_RECORD_TYPES[record_type]
+            visibility_table = VISIBILITY_CARRIER_TABLES.get(record_type)
+            select_columns = "id, visibility" if visibility_table else "id"
+            source_table = visibility_table or table
+            placeholders = ", ".join("?" for _ in record_ids)
+            rows = connection.execute(
+                f"SELECT {select_columns} FROM {source_table} "
+                f"WHERE project_id = ? AND id IN ({placeholders})",
+                (store.project_id, *sorted(record_ids)),
+            ).fetchall()
+            for row in rows:
+                key = (record_type, str(row["id"]))
+                visibility = str(row["visibility"] or "") if visibility_table else None
+                visible[key] = not store._visibility_gate_reason(visibility)
+
+    for entity_id in grouped.get("entity", set()):
+        visible[("entity", entity_id)] = entity_allowed.get(entity_id, False)
+    for history_id in grouped.get("field_history", set()):
+        owner_id = field_history_owners.get(history_id, "")
+        visible[("field_history", history_id)] = bool(owner_id) and entity_allowed.get(owner_id, False)
+    for record_type, record_ids in grouped.items():
+        for record_id in record_ids:
+            visible.setdefault((record_type, record_id), False)
+    return visible
 
 
 def filter_records_for_scope(store: Any, records: Iterable[tuple[str, str]], *, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:

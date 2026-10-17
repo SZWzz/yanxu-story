@@ -59,6 +59,7 @@ from . import story_place_profile_repository
 from . import story_term_profile_repository
 from . import story_object_profile_repository
 from . import story_position_repository
+from . import story_time_repository
 from . import story_thread_node_repository
 from . import story_cognition_repository
 from . import story_scope_repository
@@ -716,6 +717,55 @@ class StoryStateStore:
                     FOREIGN KEY(chapter_id) REFERENCES chapters(id) ON DELETE SET NULL
                 );
 
+                /* 项目级虚构时间约定。位置标签仍由作者自由表达；这里声明历法、纪元和单位，
+                   不把标签解析成可比较的故事顺序。 */
+                CREATE TABLE IF NOT EXISTS story_time_settings (
+                    project_id TEXT PRIMARY KEY,
+                    calendar_name TEXT NOT NULL DEFAULT '',
+                    era_name TEXT NOT NULL DEFAULT '',
+                    smallest_unit TEXT NOT NULL DEFAULT '',
+                    conventions_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+
+                /* 资料维护工作流是可恢复的操作账本，不属于故事正典或 Story Commit。
+                   manifest 保存启动时冻结的检查批次，revision 用于多窗口 CAS 更新。 */
+                CREATE TABLE IF NOT EXISTS story_material_workflow_runs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('full_audit', 'chapter_sync')),
+                    status TEXT NOT NULL DEFAULT 'active',
+                    title TEXT NOT NULL,
+                    scope_json TEXT NOT NULL DEFAULT '{}',
+                    manifest_json TEXT NOT NULL DEFAULT '[]',
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_story_material_workflows_project_updated
+                    ON story_material_workflow_runs(project_id, updated_at DESC, id);
+
+                /* 对人物/设定字段的故事内状态变化单独留账；旧资料没有时点时不伪造历史。 */
+                CREATE TABLE IF NOT EXISTS story_state_changes (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    field_kind TEXT NOT NULL CHECK (field_kind IN ('core', 'profile', 'extension')),
+                    field_id TEXT NOT NULL,
+                    effective_position_id TEXT NOT NULL,
+                    before_json TEXT NOT NULL,
+                    after_json TEXT NOT NULL,
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'author',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+                    FOREIGN KEY(effective_position_id) REFERENCES story_positions(id) ON DELETE CASCADE
+                );
+
                 /* 先后边与因果边**分开存**，同一张表用 kind 分栏：
                    "A 早于 B"不等于"A 导致 B"。两类边各自拒绝成环。 */
                 CREATE TABLE IF NOT EXISTS story_position_edges (
@@ -898,6 +948,8 @@ class StoryStateStore:
                     ON story_catalog_members(project_id, catalog_id, position, id);
                 CREATE INDEX IF NOT EXISTS idx_story_positions_project_ordinal
                     ON story_positions(project_id, ordinal, id);
+                CREATE INDEX IF NOT EXISTS idx_story_state_changes_project_entity_field
+                    ON story_state_changes(project_id, entity_id, field_kind, field_id, effective_position_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_story_position_edges_project_kind
                     ON story_position_edges(project_id, kind, from_position_id, to_position_id);
                 CREATE INDEX IF NOT EXISTS idx_relationship_episodes_project_relationship
@@ -1469,6 +1521,18 @@ class StoryStateStore:
 
     def list_chapter_revisions(self, chapter_id: str) -> list[dict[str, Any]]:
         return story_chapter_repository.list_chapter_revisions(self, chapter_id=chapter_id)
+
+    def chapter_activity(
+        self,
+        *,
+        days: int = 371,
+        timezone_offset_minutes: int = 0,
+    ) -> dict[str, Any]:
+        return story_chapter_repository.chapter_activity(
+            self,
+            days=days,
+            timezone_offset_minutes=timezone_offset_minutes,
+        )
 
     def update_chapter_note_path(self, chapter_id: str, new_note_path: str) -> dict[str, Any] | None:
         return story_chapter_repository.update_chapter_note_path(self, chapter_id=chapter_id, new_note_path=new_note_path)
@@ -2533,6 +2597,36 @@ class StoryStateStore:
     def list_positions(self, *, limit: int | None=None, offset: int=0) -> list[dict[str, Any]]:
         return story_position_repository.list_positions(self, limit=limit, offset=offset)
 
+    def get_story_time_model(self) -> dict[str, Any]:
+        return story_time_repository.get_time_model(self)
+
+    def get_story_time_settings(self) -> dict[str, Any]:
+        return story_time_repository.get_time_settings(self)
+
+    def update_story_time_model(
+        self, *, calendar_name: str = "", era_name: str = "", smallest_unit: str = "",
+        conventions: Mapping[str, Any] | None = None, expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        return story_time_repository.write_time_model(
+            self, calendar_name=calendar_name, era_name=era_name, smallest_unit=smallest_unit,
+            conventions=conventions, expected_revision_id=expected_revision_id,
+        )
+
+    def record_story_state_changes(
+        self, *, entity_id: str, effective_position_id: str,
+        changes: list[Mapping[str, Any]], source: str = "author",
+    ) -> list[dict[str, Any]]:
+        return story_time_repository.record_state_changes(
+            self, entity_id=entity_id, effective_position_id=effective_position_id,
+            changes=changes, source=source,
+        )
+
+    def list_story_state_changes(self, entity_id: str | None = None) -> list[dict[str, Any]]:
+        return story_time_repository.list_state_changes(self, entity_id)
+
+    def story_state_at_position(self, entity_id: str, position_id: str) -> dict[str, Any]:
+        return story_time_repository.state_at_position(self, entity_id, position_id)
+
     def _connected(
         self, connection: sqlite3.Connection, *, kind: str, start: str, direction: str
     ) -> set[str]:
@@ -3168,14 +3262,35 @@ class StoryStateStore:
     def create_proposal(self, *, kind: str, payload: Mapping[str, Any], source_revision: str | None=None, before: Mapping[str, Any] | None=None, after: Mapping[str, Any] | None=None, affected: Mapping[str, Any] | None=None, conflicts: Iterable[Mapping[str, Any]] | None=None, risks: Iterable[Mapping[str, Any]] | None=None, source_fingerprint: str='', idempotency_key: str='', commit_message: str='', actor: str='author', operation_id: str | None=None) -> dict[str, Any]:
         return story_commit_repository.create_proposal(self, kind=kind, payload=payload, source_revision=source_revision, before=before, after=after, affected=affected, conflicts=conflicts, risks=risks, source_fingerprint=source_fingerprint, idempotency_key=idempotency_key, commit_message=commit_message, actor=actor, operation_id=operation_id)
 
-    def list_proposals(self, *, status: str | None=None) -> list[dict[str, Any]]:
-        return story_commit_repository.list_proposals(self, status=status)
+    def list_proposals(
+        self,
+        *,
+        status: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        return story_commit_repository.list_proposals(
+            self, status=status, limit=limit, offset=offset
+        )
 
     def get_proposal(self, proposal_id: str) -> dict[str, Any] | None:
         return story_commit_repository.get_proposal(self, proposal_id=proposal_id)
 
-    def set_proposal_status(self, proposal_id: str, status: str) -> dict[str, Any]:
-        return story_commit_repository.set_proposal_status(self, proposal_id=proposal_id, status=status)
+    def set_proposal_status(
+        self,
+        proposal_id: str,
+        status: str,
+        *,
+        expected_status: str | None = None,
+        expected_payload_hash: str | None = None,
+    ) -> dict[str, Any]:
+        return story_commit_repository.set_proposal_status(
+            self,
+            proposal_id=proposal_id,
+            status=status,
+            expected_status=expected_status,
+            expected_payload_hash=expected_payload_hash,
+        )
 
     @staticmethod
     def _commit(row: sqlite3.Row, *, include_snapshot: bool = False) -> dict[str, Any]:

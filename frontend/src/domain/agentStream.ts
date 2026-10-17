@@ -1,3 +1,5 @@
+export type AgentAnswerFeedbackRating = 'up' | 'down' | null;
+
 /**
  * The Agent session projection (T14). A stream is a sequence of durable rows, so
  * the client treats `sequence` as the only ordering truth: replayed frames are
@@ -65,6 +67,24 @@ export type TurnOutcome =
   | 'expired'
   | 'unknown';
 
+export interface AgentChildRunView {
+  child_run_id: string;
+  status: string;
+  profile: string;
+  instruction: string;
+  tools: string[];
+  material_refs: string[];
+  budget_unit: string;
+  budget_reserved: number;
+  budget_used: number;
+  result?: { findings: string; sources: string[]; truncated: boolean } | null;
+  result_source?: Record<string, unknown> | null;
+  result_version?: Record<string, string> | null;
+  error_code?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface TurnView {
   turnId: string;
   outcome: TurnOutcome;
@@ -83,6 +103,7 @@ export interface TurnView {
   errorMessage: string | null;
   waiting: Record<string, unknown> | null;
   attemptCount: number;
+  childRuns?: AgentChildRunView[];
   attempts: AgentAttemptView[];
   usage: AgentUsageSummary | null;
 }
@@ -148,6 +169,7 @@ function turnOf(state: StreamProjection, turnId: string): TurnView {
     errorMessage: null,
     waiting: null,
     attemptCount: 0,
+    childRuns: [],
     attempts: [],
     usage: null,
   };
@@ -469,6 +491,9 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
         outcome === 'waiting' && interaction && typeof interaction === 'object'
           ? (interaction as Record<string, unknown>)
           : known.waiting,
+      childRuns: Array.isArray(turn.child_runs)
+        ? (turn.child_runs as AgentChildRunView[]).slice(0, 8)
+        : known.childRuns,
       attemptCount: Number(turn.attempt_count ?? known.attemptCount ?? 0),
       attempts: Array.isArray(turn.attempts) ? (turn.attempts as AgentAttemptView[]) : known.attempts,
       usage:

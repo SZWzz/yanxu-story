@@ -305,7 +305,7 @@ class LocalRagModelManager:
                 offset = 0
             headers = {
                 "Accept": "application/octet-stream",
-                "User-Agent": "StoryIDE/0.4 local-model-downloader",
+                "User-Agent": "Yanxu/0.6.0 local-model-downloader",
             }
             if offset:
                 headers["Range"] = f"bytes={offset}-"
@@ -415,7 +415,7 @@ class LocalRagModelManager:
                 raise RuntimeError(
                     f"{manifest.label} 推理服务启动失败。{detail}".strip()
                 )
-            request = urllib_request.Request(health_url, headers={"User-Agent": "StoryIDE/0.4"})
+            request = urllib_request.Request(health_url, headers={"User-Agent": "Yanxu/0.6.0"})
             try:
                 with opener.open(request, timeout=1) as response:
                     if response.status == 200:

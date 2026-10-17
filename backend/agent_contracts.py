@@ -12,6 +12,11 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_limits import bounded_value
+from .agent_capability_status import (
+    CAPABILITY_STATUS_CONTEXT_KEY,
+    MAX_CAPABILITY_STATUS_RECORDS,
+    normalize_status_record,
+)
 
 
 class AgentRequestModel(BaseModel):
@@ -22,7 +27,7 @@ class AgentSessionRequest(AgentRequestModel):
     chapter_id: str | None = Field(default=None, max_length=200)
     context: dict[str, Any] = Field(default_factory=dict)
     title: str = Field(default="", max_length=160)
-    authorization_mode: Literal["ask", "auto", "full"] = "ask"
+    authorization_mode: Literal["ask", "auto", "full"] = "auto"
 
 
 class AgentSessionUpdateRequest(AgentRequestModel):
@@ -54,6 +59,25 @@ class AgentSkillSelectionRequest(AgentRequestModel):
     fingerprint: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
 
 
+class AgentSkillArchiveAttachmentRequest(AgentRequestModel):
+    """A server-issued handle for one Skill ZIP uploaded to this session."""
+
+    archive_id: str = Field(min_length=32, max_length=32, pattern=r"^[0-9a-f]{32}$")
+    filename: str = Field(min_length=5, max_length=240)
+    sha256: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_filename(self) -> "AgentSkillArchiveAttachmentRequest":
+        if (
+            not self.filename.lower().endswith(".zip")
+            or "/" in self.filename
+            or "\\" in self.filename
+            or any(ord(character) < 32 or ord(character) == 127 for character in self.filename)
+        ):
+            raise ValueError("invalid Skill archive filename")
+        return self
+
+
 class AgentTargetSelectionRequest(AgentRequestModel):
     kind: Literal["chapter", "document"]
     id: str = Field(min_length=1, max_length=200)
@@ -65,13 +89,13 @@ class AgentMessageRequest(AgentRequestModel):
     chapter_id: str | None = Field(default=None, max_length=200)
     target_selection: AgentTargetSelectionRequest | None = None
     context: dict[str, Any] = Field(default_factory=dict)
-    # The three delivered novel tasks (main plan §「三类真实任务」). It is a first-class
-    # field rather than a free-form context key because it decides what the resulting
-    # artifact may write where, and an unknown name is refused instead of quietly
-    # degrading to "just answer".
-    workflow: Literal["", "continue_chapter", "rewrite_selection", "continuity_check"] = ""
+    # Workflow is a first-class field rather than a free-form context key. Some workflows
+    # shape a reviewable artifact; others constrain a proposal-only task. Unknown names
+    # are refused instead of quietly degrading to "just answer".
+    workflow: Literal["", "continue_chapter", "rewrite_selection", "continuity_check", "canon_completion"] = ""
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     skills: list[AgentSkillSelectionRequest] = Field(default_factory=list, max_length=8)
+    skill_archives: list[AgentSkillArchiveAttachmentRequest] = Field(default_factory=list, max_length=1)
     task_id: str | None = Field(default=None, max_length=160)
     batch_id: str | None = Field(default=None, max_length=160)
     item_id: str | None = Field(default=None, max_length=160)
@@ -86,6 +110,9 @@ class AgentMessageRequest(AgentRequestModel):
         skill_names = [skill.name for skill in self.skills]
         if len(skill_names) != len(set(skill_names)):
             raise ValueError("skills must not contain duplicate names")
+        archive_ids = [archive.archive_id for archive in self.skill_archives]
+        if len(archive_ids) != len(set(archive_ids)):
+            raise ValueError("skill_archives must not contain duplicate archives")
         return self
 
 
@@ -97,6 +124,7 @@ class AgentSkillCatalogRequest(AgentRequestModel):
 
 class AgentContextCompressionCreateRequest(AgentRequestModel):
     operation_id: str = Field(min_length=1, max_length=160)
+    retry_of_operation_id: str | None = Field(default=None, min_length=1, max_length=160)
     context: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -190,6 +218,12 @@ class AgentInteractionRequest(AgentRequestModel):
     reason: str = Field(default="", max_length=1_000)
 
 
+class AgentAnswerFeedbackRequest(AgentRequestModel):
+    """An author's optional rating for one exact, completed answer attempt."""
+
+    rating: Literal["up", "down"] | None
+
+
 class AgentOperationReconcileRequest(AgentRequestModel):
     decision: Literal["applied", "not_applied"]
 
@@ -248,6 +282,12 @@ class AgentMemoryRevisionRequest(AgentRequestModel):
     expected_revision: int = Field(ge=1, le=1_000_000)
 
 
+# Match the bounded durable batch size in AgentStore. A smaller public cap can
+# silently drop the tail of a valid approval batch and leave its turn waiting.
+MAX_PUBLIC_PENDING_CHARS = 64_000
+MAX_PUBLIC_TURN_CHARS = 160_000
+
+
 def public_pending(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
@@ -264,9 +304,32 @@ def public_pending(value: Any) -> dict[str, Any] | None:
             for key in ("interaction_id", "tool_call_id", "tool_name", "kind", "status", "args", "preview", "metadata", "version", "expires_at")
             if key in item
         }
+        if item.get("revalidation_code") == "approval_revalidation_required":
+            projected["revalidation_code"] = "approval_revalidation_required"
         items.append(bounded_value(projected, 12_000))
     result["items"] = items
-    return bounded_value(result, 24_000)
+    return bounded_value(result, MAX_PUBLIC_PENDING_CHARS)
+
+
+_PRIVATE_ROUTING_FIELDS = frozenset({
+    "_agent_tool_exposure_manifest",
+    "_agent_tool_routing_trace_history",
+    CAPABILITY_STATUS_CONTEXT_KEY,
+    "exposure_manifest",
+    "routing_trace",
+})
+
+
+def _without_private_routing(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _without_private_routing(item)
+            for key, item in value.items()
+            if key not in _PRIVATE_ROUTING_FIELDS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_private_routing(item) for item in value]
+    return value
 
 
 def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -279,25 +342,81 @@ def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return bounded_value({key: value[key] for key in allowed if key in value}, 32_000)
 
 
+#: 只读子任务给作者看的字段。刻意**不含** spawn 身份、父/子 run id、模型动作与 provider 细节：
+#: 作者需要的是「它在做什么、做到哪一步、结果是什么、花了多少」，不是内部身份。
+CHILD_RUN_PUBLIC_FIELDS = (
+    "child_run_id", "status", "profile", "instruction", "tools", "material_refs",
+    "budget_unit", "budget_reserved", "budget_used", "result", "result_source",
+    "result_version", "error_code", "created_at", "updated_at",
+)
+CHILD_RUN_MAX_TEXT_CHARS = 4_000
+
+
+def public_child_run(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """一次只读子任务的作者侧投影：状态、结果、来源版本与用量，别的都不出去。"""
+
+    if not value:
+        return None
+    projected = {key: value[key] for key in CHILD_RUN_PUBLIC_FIELDS if key in value}
+    findings = ""
+    result = value.get("result")
+    if isinstance(result, Mapping):
+        findings = str(result.get("findings") or "")
+        projected["result"] = {
+            "findings": findings[:CHILD_RUN_MAX_TEXT_CHARS],
+            "sources": [str(item) for item in (result.get("sources") or ())][:64],
+            "truncated": len(findings) > CHILD_RUN_MAX_TEXT_CHARS,
+        }
+    instruction = str(value.get("instruction") or "")
+    projected["instruction"] = instruction[:CHILD_RUN_MAX_TEXT_CHARS]
+    projected.setdefault("status", "")
+    return projected
+
+
 def public_turn(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if value is None:
         return None
     allowed = (
-        "id", "session_id", "project_id", "request_id", "prompt", "chapter_id", "context",
-        "status", "assistant_text", "pending_interaction", "error_code", "error_message",
+        # Keep the actionable batch ahead of larger transcript/context fields so
+        # an outer turn budget cannot hide the approvals that unblock the turn.
+        "id", "session_id", "project_id", "status", "pending_interaction",
+        "request_id", "prompt", "chapter_id", "context", "assistant_text", "error_code", "error_message",
         "attempt_count", "created_at", "updated_at", "version",
     )
     projected = {key: value[key] for key in allowed if key in value}
+    children = value.get("child_runs")
+    if isinstance(children, (list, tuple)) and children:
+        projected_children = [
+            item
+            for item in (public_child_run(child) for child in children[:8] if isinstance(child, Mapping))
+            if item is not None
+        ]
+        if projected_children:
+            projected["child_runs"] = projected_children
     context = projected.get("context")
     if isinstance(context, Mapping):
-        public_context = dict(context)
+        records = context.get(CAPABILITY_STATUS_CONTEXT_KEY)
+        if isinstance(records, list):
+            statuses = []
+            for item in records[:MAX_CAPABILITY_STATUS_RECORDS]:
+                row = normalize_status_record(
+                    item,
+                    project_id=value.get("project_id"),
+                    session_id=value.get("session_id"),
+                    turn_id=value.get("id"),
+                )
+                if row is not None:
+                    statuses.append(row)
+            if statuses:
+                projected["capability_statuses"] = statuses
+        public_context = _without_private_routing(context)
         public_context.pop("recovery_source_snapshot", None)
         public_context.pop("recovery_artifact_spec", None)
         public_context.pop("recovery_continuation", None)
         projected["context"] = public_context
     if "pending_interaction" in projected:
         projected["pending_interaction"] = public_pending(projected["pending_interaction"])
-    return bounded_value(projected, 64_000)
+    return bounded_value(projected, MAX_PUBLIC_TURN_CHARS)
 
 
 def public_attempt(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -378,7 +497,19 @@ def public_event(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     allowed = ("id", "session_id", "project_id", "turn_id", "sequence", "type", "status", "payload", "created_at")
     projected = {key: value[key] for key in allowed if key in value}
     if "payload" in projected:
-        projected["payload"] = bounded_value(projected["payload"], 12_000)
+        payload = _without_private_routing(projected["payload"])
+        if projected.get("type") == "assistant_thinking_delta" and isinstance(payload, Mapping):
+            # This event is the author's bounded view of the model's thinking text,
+            # not a raw provider frame. Keep only the product fields; signatures and
+            # vendor-specific keys must never cross the DTO boundary.
+            payload = {
+                key: payload[key]
+                for key in ("activity", "thinking_delta")
+                if key in payload
+                and (key != "thinking_delta" or isinstance(payload[key], str))
+                and (key != "activity" or payload[key] == "thinking")
+            }
+        projected["payload"] = bounded_value(payload, 12_000)
     return bounded_value(projected, 16_000)
 
 

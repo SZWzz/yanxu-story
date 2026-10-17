@@ -2,6 +2,7 @@ fastapi>=0.115.0
 uvicorn[standard]==0.24.0
 python-multipart==0.0.6
 markdown==3.5.1
+pypdf==6.20.0
 pyyaml==6.0.1
 aiofiles==23.2.1
 cryptography==41.0.7
@@ -14,3 +15,9 @@ pydantic==2.12.5
 # （`httpx2` 曾在这份清单里，因为它被旧模型循环直接 import；P10 移除旧循环后代码不再用它，
 # 于是它也跟着退出声明 —— 反向守卫见 test_removed_model_engine_is_not_a_declared_dependency。）
 starlette>=0.46.0
+# 独立 Agent Harness（本地工作名 yanxu-harness）：核心循环、消息、流、队列和取消都来自这个包，
+# 旧路径 backend/agent_core 只是同名模块对象的别名。版本**钉死**，发行物随仓库提供在
+# `vendor/harness/`（digest 在 `scripts/harness_artifact_pins.py`）：本地/CI/容器一律先用
+# `scripts/build_harness_wheel.py` 把那一份放进 wheelhouse，再从这里安装。不依赖 PyPI 上的同名包，
+# 也不再从项目内 `packages/agent-harness` 现场打包。
+yanxu-harness==0.2.0a1

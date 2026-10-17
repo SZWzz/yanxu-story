@@ -1,0 +1,805 @@
+{
+ "protocol": "4 procs x 20 turns, STUB_DELAY=0, short; per-request marks submit/claim/core_enter/core_exit/settled + client turn_ms",
+ "turns": [
+  {
+   "turn": "agent_turn_d0e3c73e3e43429087a43f3fcf4e725b",
+   "submit_to_claim_ms": 9.25,
+   "claim_to_core_enter_ms": 42.28,
+   "core_ms": 49.6,
+   "core_exit_to_settled_ms": 5.53,
+   "server_total_ms": 106.65,
+   "client_turn_ms": 141.81,
+   "post_settle_tail_ms": 35.16
+  },
+  {
+   "turn": "agent_turn_a274b268e523448187ef2701e081c2f7",
+   "submit_to_claim_ms": 9.46,
+   "claim_to_core_enter_ms": 15.67,
+   "core_ms": 31.61,
+   "core_exit_to_settled_ms": 2.48,
+   "server_total_ms": 59.22,
+   "client_turn_ms": 88.42,
+   "post_settle_tail_ms": 29.2
+  },
+  {
+   "turn": "agent_turn_27f1f06397484a0aa484bc35e042d12b",
+   "submit_to_claim_ms": 8.65,
+   "claim_to_core_enter_ms": 13.84,
+   "core_ms": 29.09,
+   "core_exit_to_settled_ms": 2.3,
+   "server_total_ms": 53.88,
+   "client_turn_ms": 80.27,
+   "post_settle_tail_ms": 26.4
+  },
+  {
+   "turn": "agent_turn_d7b899089d7c479f92f195453aab0d74",
+   "submit_to_claim_ms": 9.32,
+   "claim_to_core_enter_ms": 16.15,
+   "core_ms": 32.41,
+   "core_exit_to_settled_ms": 2.51,
+   "server_total_ms": 60.39,
+   "client_turn_ms": 87.91,
+   "post_settle_tail_ms": 27.52
+  },
+  {
+   "turn": "agent_turn_702c8084988a46f497fb13f64d4e013a",
+   "submit_to_claim_ms": 8.13,
+   "claim_to_core_enter_ms": 14.29,
+   "core_ms": 28.83,
+   "core_exit_to_settled_ms": 2.34,
+   "server_total_ms": 53.6,
+   "client_turn_ms": 81.5,
+   "post_settle_tail_ms": 27.91
+  },
+  {
+   "turn": "agent_turn_f71e5c5b5a354650855a7633d9b3190b",
+   "submit_to_claim_ms": 8.7,
+   "claim_to_core_enter_ms": 14.34,
+   "core_ms": 28.72,
+   "core_exit_to_settled_ms": 2.37,
+   "server_total_ms": 54.13,
+   "client_turn_ms": 80.94,
+   "post_settle_tail_ms": 26.81
+  },
+  {
+   "turn": "agent_turn_687b2ef904d6496fbf0fc1e066a503f4",
+   "submit_to_claim_ms": 8.66,
+   "claim_to_core_enter_ms": 14.21,
+   "core_ms": 28.58,
+   "core_exit_to_settled_ms": 2.81,
+   "server_total_ms": 54.26,
+   "client_turn_ms": 81.32,
+   "post_settle_tail_ms": 27.06
+  },
+  {
+   "turn": "agent_turn_6373da23e0bf460e9ec75eb998929477",
+   "submit_to_claim_ms": 8.43,
+   "claim_to_core_enter_ms": 14.76,
+   "core_ms": 28.93,
+   "core_exit_to_settled_ms": 2.63,
+   "server_total_ms": 54.74,
+   "client_turn_ms": 82.8,
+   "post_settle_tail_ms": 28.05
+  },
+  {
+   "turn": "agent_turn_abb89b15899c4fd09df5a88ab4c11559",
+   "submit_to_claim_ms": 8.01,
+   "claim_to_core_enter_ms": 13.84,
+   "core_ms": 28.77,
+   "core_exit_to_settled_ms": 2.51,
+   "server_total_ms": 53.13,
+   "client_turn_ms": 80.24,
+   "post_settle_tail_ms": 27.11
+  },
+  {
+   "turn": "agent_turn_517c2f897cb94d13bf383a3cda79fb74",
+   "submit_to_claim_ms": 8.76,
+   "claim_to_core_enter_ms": 14.33,
+   "core_ms": 28.68,
+   "core_exit_to_settled_ms": 2.55,
+   "server_total_ms": 54.32,
+   "client_turn_ms": 80.74,
+   "post_settle_tail_ms": 26.42
+  },
+  {
+   "turn": "agent_turn_fcd6ea0a11924964929e0bd7a2214681",
+   "submit_to_claim_ms": 8.44,
+   "claim_to_core_enter_ms": 14.54,
+   "core_ms": 28.55,
+   "core_exit_to_settled_ms": 2.47,
+   "server_total_ms": 54.0,
+   "client_turn_ms": 80.73,
+   "post_settle_tail_ms": 26.73
+  },
+  {
+   "turn": "agent_turn_6569c7055a734c90a2e766566c208308",
+   "submit_to_claim_ms": 8.46,
+   "claim_to_core_enter_ms": 13.3,
+   "core_ms": 28.84,
+   "core_exit_to_settled_ms": 2.52,
+   "server_total_ms": 53.12,
+   "client_turn_ms": 80.83,
+   "post_settle_tail_ms": 27.7
+  },
+  {
+   "turn": "agent_turn_c08d04a5fa764ae8ad228ac28a6218b2",
+   "submit_to_claim_ms": 8.51,
+   "claim_to_core_enter_ms": 13.98,
+   "core_ms": 29.2,
+   "core_exit_to_settled_ms": 2.65,
+   "server_total_ms": 54.34,
+   "client_turn_ms": 81.52,
+   "post_settle_tail_ms": 27.18
+  },
+  {
+   "turn": "agent_turn_a8cd16ffc3b94d3cab19d1ed5e1e5401",
+   "submit_to_claim_ms": 7.99,
+   "claim_to_core_enter_ms": 13.13,
+   "core_ms": 28.19,
+   "core_exit_to_settled_ms": 2.55,
+   "server_total_ms": 51.87,
+   "client_turn_ms": 77.81,
+   "post_settle_tail_ms": 25.94
+  },
+  {
+   "turn": "agent_turn_51d3e24371304e9f8ec889d9ff69ec86",
+   "submit_to_claim_ms": 8.19,
+   "claim_to_core_enter_ms": 13.22,
+   "core_ms": 28.83,
+   "core_exit_to_settled_ms": 2.73,
+   "server_total_ms": 52.96,
+   "client_turn_ms": 78.48,
+   "post_settle_tail_ms": 25.52
+  },
+  {
+   "turn": "agent_turn_108673af131a415983e7faab56bb5e83",
+   "submit_to_claim_ms": 8.97,
+   "claim_to_core_enter_ms": 14.59,
+   "core_ms": 29.36,
+   "core_exit_to_settled_ms": 2.62,
+   "server_total_ms": 55.55,
+   "client_turn_ms": 81.13,
+   "post_settle_tail_ms": 25.58
+  },
+  {
+   "turn": "agent_turn_bc01f6f4549d474090c0a06fae975c08",
+   "submit_to_claim_ms": 8.48,
+   "claim_to_core_enter_ms": 14.26,
+   "core_ms": 29.81,
+   "core_exit_to_settled_ms": 2.54,
+   "server_total_ms": 55.08,
+   "client_turn_ms": 81.69,
+   "post_settle_tail_ms": 26.61
+  },
+  {
+   "turn": "agent_turn_97b1556339b243eabf6d5c75962b7114",
+   "submit_to_claim_ms": 8.44,
+   "claim_to_core_enter_ms": 14.05,
+   "core_ms": 30.09,
+   "core_exit_to_settled_ms": 2.61,
+   "server_total_ms": 55.19,
+   "client_turn_ms": 81.69,
+   "post_settle_tail_ms": 26.49
+  },
+  {
+   "turn": "agent_turn_d99a40594e27451c95b6378d9106c0af",
+   "submit_to_claim_ms": 8.35,
+   "claim_to_core_enter_ms": 13.09,
+   "core_ms": 27.49,
+   "core_exit_to_settled_ms": 2.37,
+   "server_total_ms": 51.3,
+   "client_turn_ms": 76.38,
+   "post_settle_tail_ms": 25.07
+  },
+  {
+   "turn": "agent_turn_d12e84c6fe08455db1cdf6e4e78c070f",
+   "submit_to_claim_ms": 7.81,
+   "claim_to_core_enter_ms": 12.75,
+   "core_ms": 26.9,
+   "core_exit_to_settled_ms": 2.53,
+   "server_total_ms": 49.99,
+   "client_turn_ms": 74.15,
+   "post_settle_tail_ms": 24.16
+  },
+  {
+   "turn": "agent_turn_bedad680aac04c5b98775d23b45393ef",
+   "submit_to_claim_ms": 8.39,
+   "claim_to_core_enter_ms": 16.75,
+   "core_ms": 63.53,
+   "core_exit_to_settled_ms": 4.33,
+   "server_total_ms": 93.01,
+   "client_turn_ms": 119.81,
+   "post_settle_tail_ms": 26.8
+  },
+  {
+   "turn": "agent_turn_14f89f623ae8448ba5d502ba11f1cb7b",
+   "submit_to_claim_ms": 8.26,
+   "claim_to_core_enter_ms": 13.07,
+   "core_ms": 26.98,
+   "core_exit_to_settled_ms": 2.34,
+   "server_total_ms": 50.65,
+   "client_turn_ms": 75.25,
+   "post_settle_tail_ms": 24.6
+  },
+  {
+   "turn": "agent_turn_1359a3384119481aa3977fb2b467789c",
+   "submit_to_claim_ms": 8.26,
+   "claim_to_core_enter_ms": 12.86,
+   "core_ms": 26.93,
+   "core_exit_to_settled_ms": 2.37,
+   "server_total_ms": 50.42,
+   "client_turn_ms": 74.62,
+   "post_settle_tail_ms": 24.2
+  },
+  {
+   "turn": "agent_turn_17eb19b9022743fa93c50b77559d27b2",
+   "submit_to_claim_ms": 8.07,
+   "claim_to_core_enter_ms": 13.22,
+   "core_ms": 27.31,
+   "core_exit_to_settled_ms": 2.84,
+   "server_total_ms": 51.43,
+   "client_turn_ms": 75.28,
+   "post_settle_tail_ms": 23.85
+  },
+  {
+   "turn": "agent_turn_bc74578d89734c43be504ead54c3c21f",
+   "submit_to_claim_ms": 7.87,
+   "claim_to_core_enter_ms": 13.57,
+   "core_ms": 26.71,
+   "core_exit_to_settled_ms": 2.2,
+   "server_total_ms": 50.35,
+   "client_turn_ms": 74.09,
+   "post_settle_tail_ms": 23.74
+  },
+  {
+   "turn": "agent_turn_6f89ab2f462d41bb925c835de5a752d7",
+   "submit_to_claim_ms": 7.42,
+   "claim_to_core_enter_ms": 12.71,
+   "core_ms": 27.08,
+   "core_exit_to_settled_ms": 2.3,
+   "server_total_ms": 49.51,
+   "client_turn_ms": 72.76,
+   "post_settle_tail_ms": 23.25
+  },
+  {
+   "turn": "agent_turn_a581db754ae5443288d2e7e6d5dd871a",
+   "submit_to_claim_ms": 7.54,
+   "claim_to_core_enter_ms": 12.67,
+   "core_ms": 27.71,
+   "core_exit_to_settled_ms": 2.26,
+   "server_total_ms": 50.18,
+   "client_turn_ms": 73.52,
+   "post_settle_tail_ms": 23.33
+  },
+  {
+   "turn": "agent_turn_9d12374d21314ce197e75a95b470c132",
+   "submit_to_claim_ms": 7.59,
+   "claim_to_core_enter_ms": 12.36,
+   "core_ms": 27.17,
+   "core_exit_to_settled_ms": 2.48,
+   "server_total_ms": 49.61,
+   "client_turn_ms": 73.64,
+   "post_settle_tail_ms": 24.04
+  },
+  {
+   "turn": "agent_turn_2490fe6b523a47429fafb96db795e113",
+   "submit_to_claim_ms": 7.78,
+   "claim_to_core_enter_ms": 12.75,
+   "core_ms": 28.16,
+   "core_exit_to_settled_ms": 2.54,
+   "server_total_ms": 51.22,
+   "client_turn_ms": 75.23,
+   "post_settle_tail_ms": 24.01
+  },
+  {
+   "turn": "agent_turn_c06d1bffd7fa4d81bf3c5cb6d0d20bc2",
+   "submit_to_claim_ms": 7.85,
+   "claim_to_core_enter_ms": 12.47,
+   "core_ms": 27.57,
+   "core_exit_to_settled_ms": 2.47,
+   "server_total_ms": 50.36,
+   "client_turn_ms": 74.68,
+   "post_settle_tail_ms": 24.32
+  },
+  {
+   "turn": "agent_turn_134dfd69e9314a78a1fc5e855feaa74e",
+   "submit_to_claim_ms": 7.7,
+   "claim_to_core_enter_ms": 12.62,
+   "core_ms": 27.43,
+   "core_exit_to_settled_ms": 2.47,
+   "server_total_ms": 50.22,
+   "client_turn_ms": 74.47,
+   "post_settle_tail_ms": 24.25
+  },
+  {
+   "turn": "agent_turn_be2f6357d82e4905908920a479e4507a",
+   "submit_to_claim_ms": 7.85,
+   "claim_to_core_enter_ms": 12.27,
+   "core_ms": 27.32,
+   "core_exit_to_settled_ms": 2.45,
+   "server_total_ms": 49.9,
+   "client_turn_ms": 74.02,
+   "post_settle_tail_ms": 24.12
+  },
+  {
+   "turn": "agent_turn_895a8634626e45e597fe737c55ffa5b7",
+   "submit_to_claim_ms": 7.72,
+   "claim_to_core_enter_ms": 13.0,
+   "core_ms": 27.16,
+   "core_exit_to_settled_ms": 2.3,
+   "server_total_ms": 50.17,
+   "client_turn_ms": 74.64,
+   "post_settle_tail_ms": 24.46
+  },
+  {
+   "turn": "agent_turn_894696fbe2c8471bb83e3cbb3f53dd34",
+   "submit_to_claim_ms": 7.86,
+   "claim_to_core_enter_ms": 12.82,
+   "core_ms": 27.02,
+   "core_exit_to_settled_ms": 2.41,
+   "server_total_ms": 50.11,
+   "client_turn_ms": 74.88,
+   "post_settle_tail_ms": 24.77
+  },
+  {
+   "turn": "agent_turn_d34424ba8e2a4fd4965326b12dc89e3f",
+   "submit_to_claim_ms": 7.76,
+   "claim_to_core_enter_ms": 13.54,
+   "core_ms": 27.46,
+   "core_exit_to_settled_ms": 2.34,
+   "server_total_ms": 51.1,
+   "client_turn_ms": 75.92,
+   "post_settle_tail_ms": 24.83
+  },
+  {
+   "turn": "agent_turn_1a957c0800bc4accabd833240b32f884",
+   "submit_to_claim_ms": 7.64,
+   "claim_to_core_enter_ms": 13.29,
+   "core_ms": 27.13,
+   "core_exit_to_settled_ms": 2.36,
+   "server_total_ms": 50.43,
+   "client_turn_ms": 74.86,
+   "post_settle_tail_ms": 24.43
+  },
+  {
+   "turn": "agent_turn_029177c634934ffa8a9073762438c9fe",
+   "submit_to_claim_ms": 7.79,
+   "claim_to_core_enter_ms": 13.09,
+   "core_ms": 26.97,
+   "core_exit_to_settled_ms": 2.21,
+   "server_total_ms": 50.06,
+   "client_turn_ms": 74.74,
+   "post_settle_tail_ms": 24.68
+  },
+  {
+   "turn": "agent_turn_8750a5cd78aa43a386f68ec7d71252b6",
+   "submit_to_claim_ms": 8.78,
+   "claim_to_core_enter_ms": 13.22,
+   "core_ms": 27.2,
+   "core_exit_to_settled_ms": 2.23,
+   "server_total_ms": 51.43,
+   "client_turn_ms": 77.36,
+   "post_settle_tail_ms": 25.94
+  },
+  {
+   "turn": "agent_turn_daa9a565b45a4b2a829d628aa82b3d98",
+   "submit_to_claim_ms": 8.27,
+   "claim_to_core_enter_ms": 13.26,
+   "core_ms": 26.76,
+   "core_exit_to_settled_ms": 2.45,
+   "server_total_ms": 50.74,
+   "client_turn_ms": 76.29,
+   "post_settle_tail_ms": 25.55
+  },
+  {
+   "turn": "agent_turn_da147368c1f44307874ae48aa64a438a",
+   "submit_to_claim_ms": 7.91,
+   "claim_to_core_enter_ms": 13.3,
+   "core_ms": 27.16,
+   "core_exit_to_settled_ms": 2.37,
+   "server_total_ms": 50.75,
+   "client_turn_ms": 75.49,
+   "post_settle_tail_ms": 24.74
+  },
+  {
+   "turn": "agent_turn_bf603926edbe4fa681a3074484bdb167",
+   "submit_to_claim_ms": 8.95,
+   "claim_to_core_enter_ms": 16.66,
+   "core_ms": 61.69,
+   "core_exit_to_settled_ms": 4.59,
+   "server_total_ms": 91.89,
+   "client_turn_ms": 119.88,
+   "post_settle_tail_ms": 27.99
+  },
+  {
+   "turn": "agent_turn_a5e9b97f7e7e415b88e56e97d78a3ffb",
+   "submit_to_claim_ms": 8.35,
+   "claim_to_core_enter_ms": 13.07,
+   "core_ms": 27.11,
+   "core_exit_to_settled_ms": 2.52,
+   "server_total_ms": 51.06,
+   "client_turn_ms": 76.66,
+   "post_settle_tail_ms": 25.6
+  },
+  {
+   "turn": "agent_turn_eccb562132494996ab21f2a7a17de7b0",
+   "submit_to_claim_ms": 8.1,
+   "claim_to_core_enter_ms": 13.13,
+   "core_ms": 27.23,
+   "core_exit_to_settled_ms": 2.41,
+   "server_total_ms": 50.87,
+   "client_turn_ms": 76.27,
+   "post_settle_tail_ms": 25.4
+  },
+  {
+   "turn": "agent_turn_ceb1681670fc49b6a37153460ce574a9",
+   "submit_to_claim_ms": 8.15,
+   "claim_to_core_enter_ms": 12.94,
+   "core_ms": 26.13,
+   "core_exit_to_settled_ms": 2.48,
+   "server_total_ms": 49.71,
+   "client_turn_ms": 74.95,
+   "post_settle_tail_ms": 25.24
+  },
+  {
+   "turn": "agent_turn_471d757eb1414b77a8e80ce6bbdfee62",
+   "submit_to_claim_ms": 7.96,
+   "claim_to_core_enter_ms": 12.85,
+   "core_ms": 26.59,
+   "core_exit_to_settled_ms": 2.38,
+   "server_total_ms": 49.77,
+   "client_turn_ms": 74.84,
+   "post_settle_tail_ms": 25.07
+  },
+  {
+   "turn": "agent_turn_7a50ee5d2b9343e1bb0ef8e4421ce5e0",
+   "submit_to_claim_ms": 8.15,
+   "claim_to_core_enter_ms": 12.63,
+   "core_ms": 26.49,
+   "core_exit_to_settled_ms": 2.38,
+   "server_total_ms": 49.64,
+   "client_turn_ms": 75.49,
+   "post_settle_tail_ms": 25.85
+  },
+  {
+   "turn": "agent_turn_695d36f3bd154859a66ebf2bcb05287f",
+   "submit_to_claim_ms": 8.16,
+   "claim_to_core_enter_ms": 12.67,
+   "core_ms": 26.87,
+   "core_exit_to_settled_ms": 2.38,
+   "server_total_ms": 50.08,
+   "client_turn_ms": 75.7,
+   "post_settle_tail_ms": 25.62
+  },
+  {
+   "turn": "agent_turn_e59920c68fe64832b015d806b8f2d191",
+   "submit_to_claim_ms": 8.31,
+   "claim_to_core_enter_ms": 13.0,
+   "core_ms": 27.6,
+   "core_exit_to_settled_ms": 2.56,
+   "server_total_ms": 51.47,
+   "client_turn_ms": 76.27,
+   "post_settle_tail_ms": 24.8
+  },
+  {
+   "turn": "agent_turn_098942e9b88b4f889af3bcda22a4203f",
+   "submit_to_claim_ms": 8.44,
+   "claim_to_core_enter_ms": 13.34,
+   "core_ms": 27.25,
+   "core_exit_to_settled_ms": 2.49,
+   "server_total_ms": 51.52,
+   "client_turn_ms": 76.55,
+   "post_settle_tail_ms": 25.03
+  },
+  {
+   "turn": "agent_turn_199d0d730255455ca317191915cf7de3",
+   "submit_to_claim_ms": 8.26,
+   "claim_to_core_enter_ms": 13.23,
+   "core_ms": 26.36,
+   "core_exit_to_settled_ms": 2.24,
+   "server_total_ms": 50.09,
+   "client_turn_ms": 75.61,
+   "post_settle_tail_ms": 25.53
+  },
+  {
+   "turn": "agent_turn_d7a16e3e43c94b77943b14aa430dfeae",
+   "submit_to_claim_ms": 8.42,
+   "claim_to_core_enter_ms": 13.45,
+   "core_ms": 27.98,
+   "core_exit_to_settled_ms": 2.67,
+   "server_total_ms": 52.51,
+   "client_turn_ms": 77.9,
+   "post_settle_tail_ms": 25.38
+  },
+  {
+   "turn": "agent_turn_45a9a40ed13c4d83ad84a72b48a3c062",
+   "submit_to_claim_ms": 8.33,
+   "claim_to_core_enter_ms": 13.07,
+   "core_ms": 27.25,
+   "core_exit_to_settled_ms": 2.36,
+   "server_total_ms": 51.01,
+   "client_turn_ms": 76.6,
+   "post_settle_tail_ms": 25.59
+  },
+  {
+   "turn": "agent_turn_b2773d69cdbb48f8936ac922fa5e3b9c",
+   "submit_to_claim_ms": 8.41,
+   "claim_to_core_enter_ms": 13.01,
+   "core_ms": 27.12,
+   "core_exit_to_settled_ms": 2.28,
+   "server_total_ms": 50.82,
+   "client_turn_ms": 75.98,
+   "post_settle_tail_ms": 25.16
+  },
+  {
+   "turn": "agent_turn_efd94710fc19460babf6140b5286bf11",
+   "submit_to_claim_ms": 8.27,
+   "claim_to_core_enter_ms": 13.33,
+   "core_ms": 27.24,
+   "core_exit_to_settled_ms": 2.55,
+   "server_total_ms": 51.39,
+   "client_turn_ms": 76.08,
+   "post_settle_tail_ms": 24.68
+  },
+  {
+   "turn": "agent_turn_426ced0df0b24f139080fcbc73c93fdb",
+   "submit_to_claim_ms": 8.73,
+   "claim_to_core_enter_ms": 13.4,
+   "core_ms": 26.62,
+   "core_exit_to_settled_ms": 2.53,
+   "server_total_ms": 51.28,
+   "client_turn_ms": 76.2,
+   "post_settle_tail_ms": 24.92
+  },
+  {
+   "turn": "agent_turn_5ff431f2b88643d1a6b8dbc49423ea0c",
+   "submit_to_claim_ms": 8.27,
+   "claim_to_core_enter_ms": 13.0,
+   "core_ms": 26.95,
+   "core_exit_to_settled_ms": 2.48,
+   "server_total_ms": 50.7,
+   "client_turn_ms": 75.37,
+   "post_settle_tail_ms": 24.66
+  },
+  {
+   "turn": "agent_turn_3917513e30274849a37fc735a138a6ca",
+   "submit_to_claim_ms": 8.42,
+   "claim_to_core_enter_ms": 13.56,
+   "core_ms": 27.7,
+   "core_exit_to_settled_ms": 2.4,
+   "server_total_ms": 52.08,
+   "client_turn_ms": 76.81,
+   "post_settle_tail_ms": 24.72
+  },
+  {
+   "turn": "agent_turn_282484a98c5b4926aedaae4ee024ff35",
+   "submit_to_claim_ms": 8.1,
+   "claim_to_core_enter_ms": 13.32,
+   "core_ms": 27.14,
+   "core_exit_to_settled_ms": 2.37,
+   "server_total_ms": 50.93,
+   "client_turn_ms": 76.23,
+   "post_settle_tail_ms": 25.3
+  },
+  {
+   "turn": "agent_turn_41e9833e760a4262b81eb9fc7bde847b",
+   "submit_to_claim_ms": 8.01,
+   "claim_to_core_enter_ms": 13.2,
+   "core_ms": 27.66,
+   "core_exit_to_settled_ms": 2.47,
+   "server_total_ms": 51.33,
+   "client_turn_ms": 76.56,
+   "post_settle_tail_ms": 25.23
+  },
+  {
+   "turn": "agent_turn_f45fc017fa654bb7aed61069201bf60a",
+   "submit_to_claim_ms": 8.08,
+   "claim_to_core_enter_ms": 12.99,
+   "core_ms": 27.0,
+   "core_exit_to_settled_ms": 2.49,
+   "server_total_ms": 50.56,
+   "client_turn_ms": 76.09,
+   "post_settle_tail_ms": 25.53
+  },
+  {
+   "turn": "agent_turn_d8915f59ef9d4c3584d53ba2ab87e5cc",
+   "submit_to_claim_ms": 8.31,
+   "claim_to_core_enter_ms": 16.63,
+   "core_ms": 64.22,
+   "core_exit_to_settled_ms": 4.71,
+   "server_total_ms": 93.87,
+   "client_turn_ms": 121.64,
+   "post_settle_tail_ms": 27.78
+  },
+  {
+   "turn": "agent_turn_0b6ddaf6cf4644e3865d80bed352f436",
+   "submit_to_claim_ms": 8.71,
+   "claim_to_core_enter_ms": 13.21,
+   "core_ms": 27.27,
+   "core_exit_to_settled_ms": 2.65,
+   "server_total_ms": 51.83,
+   "client_turn_ms": 78.72,
+   "post_settle_tail_ms": 26.89
+  },
+  {
+   "turn": "agent_turn_8f3be88600664919a67f32d431ac876a",
+   "submit_to_claim_ms": 8.42,
+   "claim_to_core_enter_ms": 13.18,
+   "core_ms": 27.32,
+   "core_exit_to_settled_ms": 2.43,
+   "server_total_ms": 51.35,
+   "client_turn_ms": 78.19,
+   "post_settle_tail_ms": 26.84
+  },
+  {
+   "turn": "agent_turn_6fc62a9724d04b10811a2f33f8fdccb3",
+   "submit_to_claim_ms": 8.4,
+   "claim_to_core_enter_ms": 13.03,
+   "core_ms": 26.81,
+   "core_exit_to_settled_ms": 2.63,
+   "server_total_ms": 50.87,
+   "client_turn_ms": 77.54,
+   "post_settle_tail_ms": 26.67
+  },
+  {
+   "turn": "agent_turn_78db311105db4efbb6a030f4d4417261",
+   "submit_to_claim_ms": 8.21,
+   "claim_to_core_enter_ms": 12.9,
+   "core_ms": 27.22,
+   "core_exit_to_settled_ms": 2.62,
+   "server_total_ms": 50.96,
+   "client_turn_ms": 77.48,
+   "post_settle_tail_ms": 26.52
+  },
+  {
+   "turn": "agent_turn_f26b4ca9a97e43cf86d92345ddcbedbe",
+   "submit_to_claim_ms": 8.25,
+   "claim_to_core_enter_ms": 12.77,
+   "core_ms": 26.71,
+   "core_exit_to_settled_ms": 2.48,
+   "server_total_ms": 50.22,
+   "client_turn_ms": 76.53,
+   "post_settle_tail_ms": 26.31
+  },
+  {
+   "turn": "agent_turn_c06c3d84d3964a3e9d0aba700b1be30e",
+   "submit_to_claim_ms": 8.63,
+   "claim_to_core_enter_ms": 12.86,
+   "core_ms": 27.15,
+   "core_exit_to_settled_ms": 2.53,
+   "server_total_ms": 51.17,
+   "client_turn_ms": 77.43,
+   "post_settle_tail_ms": 26.26
+  },
+  {
+   "turn": "agent_turn_4327db5d4e4f481496d873140aaf39af",
+   "submit_to_claim_ms": 8.67,
+   "claim_to_core_enter_ms": 13.01,
+   "core_ms": 26.74,
+   "core_exit_to_settled_ms": 2.56,
+   "server_total_ms": 50.98,
+   "client_turn_ms": 76.86,
+   "post_settle_tail_ms": 25.87
+  },
+  {
+   "turn": "agent_turn_e8c036caa49a4527a4eb4294a3ae9a94",
+   "submit_to_claim_ms": 8.58,
+   "claim_to_core_enter_ms": 12.98,
+   "core_ms": 27.0,
+   "core_exit_to_settled_ms": 2.46,
+   "server_total_ms": 51.02,
+   "client_turn_ms": 77.06,
+   "post_settle_tail_ms": 26.04
+  },
+  {
+   "turn": "agent_turn_983f41e42dda4341b2c56226696c7834",
+   "submit_to_claim_ms": 8.42,
+   "claim_to_core_enter_ms": 13.08,
+   "core_ms": 27.2,
+   "core_exit_to_settled_ms": 2.52,
+   "server_total_ms": 51.22,
+   "client_turn_ms": 76.93,
+   "post_settle_tail_ms": 25.72
+  },
+  {
+   "turn": "agent_turn_25efe01f5f9940c6a9e0696871ba32a5",
+   "submit_to_claim_ms": 8.46,
+   "claim_to_core_enter_ms": 13.02,
+   "core_ms": 26.91,
+   "core_exit_to_settled_ms": 2.68,
+   "server_total_ms": 51.07,
+   "client_turn_ms": 76.71,
+   "post_settle_tail_ms": 25.64
+  },
+  {
+   "turn": "agent_turn_f09b6a0dd46d4eae83832b1eea43bdb6",
+   "submit_to_claim_ms": 8.06,
+   "claim_to_core_enter_ms": 13.09,
+   "core_ms": 26.91,
+   "core_exit_to_settled_ms": 2.41,
+   "server_total_ms": 50.48,
+   "client_turn_ms": 75.45,
+   "post_settle_tail_ms": 24.97
+  },
+  {
+   "turn": "agent_turn_b0337fc5ae5b431096c62db904a22e1b",
+   "submit_to_claim_ms": 8.27,
+   "claim_to_core_enter_ms": 13.47,
+   "core_ms": 27.07,
+   "core_exit_to_settled_ms": 2.38,
+   "server_total_ms": 51.19,
+   "client_turn_ms": 76.32,
+   "post_settle_tail_ms": 25.14
+  },
+  {
+   "turn": "agent_turn_8c5919fc35774270829701a8092da392",
+   "submit_to_claim_ms": 8.54,
+   "claim_to_core_enter_ms": 13.03,
+   "core_ms": 27.45,
+   "core_exit_to_settled_ms": 2.45,
+   "server_total_ms": 51.47,
+   "client_turn_ms": 76.29,
+   "post_settle_tail_ms": 24.82
+  },
+  {
+   "turn": "agent_turn_b64391de23d045109418c8d2c6fade10",
+   "submit_to_claim_ms": 8.62,
+   "claim_to_core_enter_ms": 13.0,
+   "core_ms": 26.93,
+   "core_exit_to_settled_ms": 2.57,
+   "server_total_ms": 51.13,
+   "client_turn_ms": 77.07,
+   "post_settle_tail_ms": 25.94
+  },
+  {
+   "turn": "agent_turn_5f6b3bedd4184a4d8a66705ec757f7db",
+   "submit_to_claim_ms": 8.29,
+   "claim_to_core_enter_ms": 13.51,
+   "core_ms": 27.29,
+   "core_exit_to_settled_ms": 2.49,
+   "server_total_ms": 51.58,
+   "client_turn_ms": 77.07,
+   "post_settle_tail_ms": 25.49
+  },
+  {
+   "turn": "agent_turn_cbba25a8e2574b59a80086326ab8bfe0",
+   "submit_to_claim_ms": 8.25,
+   "claim_to_core_enter_ms": 13.44,
+   "core_ms": 27.38,
+   "core_exit_to_settled_ms": 2.63,
+   "server_total_ms": 51.7,
+   "client_turn_ms": 77.24,
+   "post_settle_tail_ms": 25.54
+  },
+  {
+   "turn": "agent_turn_d6030e56787b4fd498489f97b9a8c5c8",
+   "submit_to_claim_ms": 8.42,
+   "claim_to_core_enter_ms": 13.75,
+   "core_ms": 27.65,
+   "core_exit_to_settled_ms": 2.58,
+   "server_total_ms": 52.4,
+   "client_turn_ms": 77.96,
+   "post_settle_tail_ms": 25.56
+  },
+  {
+   "turn": "agent_turn_18983a0462c144f28358c5051942e628",
+   "submit_to_claim_ms": 8.4,
+   "claim_to_core_enter_ms": 13.53,
+   "core_ms": 27.58,
+   "core_exit_to_settled_ms": 2.89,
+   "server_total_ms": 52.4,
+   "client_turn_ms": 77.73,
+   "post_settle_tail_ms": 25.33
+  },
+  {
+   "turn": "agent_turn_8acfa3e2141442bb8e37182327db7eb6",
+   "submit_to_claim_ms": 8.98,
+   "claim_to_core_enter_ms": 13.77,
+   "core_ms": 28.42,
+   "core_exit_to_settled_ms": 2.7,
+   "server_total_ms": 53.88,
+   "client_turn_ms": 83.33,
+   "post_settle_tail_ms": 29.46
+  }
+ ]
+}

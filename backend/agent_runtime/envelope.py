@@ -131,6 +131,9 @@ class RunCheckpoint:
     exposure_manifest: Mapping[str, Any] | None = None
     policy_fingerprint: str = ""
     secret: SecretReference | None = None
+    #: 这次运行的**绝对**期限（epoch 秒，None = 没有期限）。跨进程恢复必须沿用它：
+    #: 重启/批准之后重新起算一份完整期限，等于把「跑不完就停」悄悄变成「可以一直跑」。
+    deadline_at: float | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version < 1:
@@ -143,6 +146,10 @@ class RunCheckpoint:
             raise TypeError("凭据只能以 SecretReference 形式进 checkpoint")
         if self.exposure_manifest is not None and not isinstance(self.exposure_manifest, Mapping):
             raise TypeError("exposure_manifest must be a neutral mapping")
+        if self.deadline_at is not None and (
+            not isinstance(self.deadline_at, (int, float)) or isinstance(self.deadline_at, bool)
+        ):
+            raise TypeError("checkpoint 的 deadline_at 只能是 epoch 秒或 None")
 
     @property
     def resumable(self) -> bool:

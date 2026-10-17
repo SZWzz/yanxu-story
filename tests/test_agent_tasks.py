@@ -23,13 +23,28 @@ def _drop_post_v8_agent_schema(connection) -> None:
 
     connection.execute("DROP TABLE IF EXISTS agent_v2_event_snapshots")
     connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_context_compression_revisions")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_submissions")
     connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
     connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
     connection.execute("DROP TABLE IF EXISTS agent_v2_context_preparations")
+    # v13/v14 tables must be dropped too: a current fixture rewound to an older
+    # version number would otherwise look "partially upgraded" to the preflight
+    # guard and the migration chain under test would never run.
+    connection.execute("DROP TABLE IF EXISTS agent_v2_answer_feedback")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_author_confirmations")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_chunks")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_snapshots")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_entries")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_chapter_draft_segments")
+    connection.execute("DROP TABLE IF EXISTS agent_v2_chapter_drafts")
     connection.execute("DROP TABLE IF EXISTS agent_v2_history_search_fts")
     connection.execute("DROP TABLE IF EXISTS agent_v2_history_terms")
     connection.execute("DROP TABLE IF EXISTS agent_v2_history_messages")
     connection.execute("DROP TABLE IF EXISTS agent_v2_history_index_state")
+    # v23 才有的表：回退版本号的夹具也要把它拿掉，否则 preflight 看到的是
+    # 「版本说 2/15/20、却带着 v23 的表」这种自相矛盾的输入，被测的迁移链根本跑不到。
+    connection.execute("DROP TABLE IF EXISTS agent_v2_child_runs")
     connection.execute("DROP TABLE IF EXISTS agent_v2_session_summaries")
     connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
 
@@ -1279,9 +1294,7 @@ def test_unknown_agent_schema_is_rejected_before_any_schema_write(tmp_path):
     )
     database = story_store.agent_db_path
     with sqlite3.connect(database) as connection:
-        connection.execute(
-            "UPDATE agent_v2_schema_meta SET schema_version = 99 WHERE id = 1"
-        )
+        connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 99 WHERE id = 1")
         tables_before = tuple(
             row[0]
             for row in connection.execute(
@@ -1599,7 +1612,7 @@ def test_agent_schema_v7_upgrade_adds_attempt_lineage_and_backfills_latest_usage
     assert AgentStore.get_agent_schema_version(story_store) == AGENT_SCHEMA_VERSION
     attempt = upgraded.get_attempt(claimed["id"])
     assert attempt["usage"] == {
-        "requests": 1, "tool_calls": 0, "input_tokens": 13, "output_tokens": 5,
+        "requests": 1, "tool_calls": 0, "input_tokens": 13, "max_input_tokens": None, "output_tokens": 5,
         "total_tokens": 18, "duration_ms": 31, "cost": None, "price_version": None,
     }
     assert attempt["retry_of_attempt_id"] is None

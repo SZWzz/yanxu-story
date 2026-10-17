@@ -114,7 +114,13 @@ def create_proposal(store: Any, *, kind: str, payload: Mapping[str, Any], source
         return store._proposal(row)
 
 
-def list_proposals(store: Any, *, status: str | None=None) -> list[dict[str, Any]]:
+def list_proposals(
+    store: Any,
+    *,
+    status: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [store.project_id]
         if status:
@@ -122,9 +128,22 @@ def list_proposals(store: Any, *, status: str | None=None) -> list[dict[str, Any
                 raise StoryStateError(f"unsupported proposal status: {status}")
             clauses.append("status = ?")
             params.append(status)
+        if limit is not None and (
+            not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200
+        ):
+            raise StoryStateError("limit must be between 1 and 200")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise StoryStateError("offset must be a non-negative integer")
+        window = ""
+        if limit is not None:
+            window = " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        elif offset:
+            window = " LIMIT -1 OFFSET ?"
+            params.append(offset)
         with store._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM proposals WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC",
+                f"SELECT * FROM proposals WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC{window}",
                 params,
             ).fetchall()
         return [store._proposal(row) for row in rows]
@@ -139,16 +158,28 @@ def get_proposal(store: Any, proposal_id: str) -> dict[str, Any] | None:
         return store._proposal(row) if row else None
 
 
-def set_proposal_status(store: Any, proposal_id: str, status: str) -> dict[str, Any]:
+def set_proposal_status(
+    store: Any,
+    proposal_id: str,
+    status: str,
+    *,
+    expected_status: str | None = None,
+    expected_payload_hash: str | None = None,
+) -> dict[str, Any]:
         if status not in PROPOSAL_STATUSES:
             raise StoryStateError(f"unsupported proposal status: {status}")
+        where = "id = ? AND project_id = ?"
+        params: list[Any] = [status, _now(), proposal_id, store.project_id]
+        if expected_status is not None:
+            where += " AND status = ?"
+            params.append(expected_status)
+        if expected_payload_hash is not None:
+            where += " AND payload_hash = ?"
+            params.append(expected_payload_hash)
         with store._connect() as connection:
-            connection.execute(
-                """
-                UPDATE proposals SET status = ?, updated_at = ?
-                WHERE id = ? AND project_id = ?
-                """,
-                (status, _now(), proposal_id, store.project_id),
+            cursor = connection.execute(
+                f"UPDATE proposals SET status = ?, updated_at = ? WHERE {where}",
+                params,
             )
             row = connection.execute(
                 "SELECT * FROM proposals WHERE id = ? AND project_id = ?",
@@ -156,6 +187,8 @@ def set_proposal_status(store: Any, proposal_id: str, status: str) -> dict[str, 
             ).fetchone()
         if row is None:
             raise StoryStateError("proposal not found")
+        if cursor.rowcount == 0:
+            raise StoryStateError("proposal_changed: proposal status or content changed before the update")
         return store._proposal(row)
 
 

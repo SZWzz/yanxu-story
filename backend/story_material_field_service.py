@@ -143,6 +143,23 @@ class MaterialFieldService:
             )
         return [_project_field(row) for row in rows]
 
+    def list_options(self, field_id: str) -> list[dict[str, Any]]:
+        """Read a field's options even when the shared field is not bound yet."""
+
+        clean_id = self._store._required_text(field_id, "field_id")
+        with self._store._connect() as connection:
+            row = get_field(connection, self._store, clean_id)
+            if row is None:
+                raise MaterialError("not_found", f"unknown material field: {clean_id}", status=404)
+            return [
+                {
+                    "id": str(option["id"]),
+                    "label": str(option["label"]),
+                    "active": bool(option["active"]),
+                }
+                for option in list_options(connection, self._store, clean_id)
+            ]
+
     def create_field(
         self,
         type_key: str,
@@ -507,6 +524,71 @@ class MaterialFieldService:
 
         self._apply_values(clean_id, values, expected_revision_id=entity["revision_id"])
         return self.read_values(clean_id)
+
+    def validate_values(self, entity_id: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate a proposed partial value update without changing project state.
+
+        Agent candidates use this to bind stable field-definition revisions to a
+        proposal before the author reviews or adopts the values. The actual write
+        still repeats every check inside ``_apply_values``.
+        """
+
+        store = self._store
+        clean_id = store._required_text(entity_id, "entity_id")
+        if not isinstance(values, Mapping):
+            raise MaterialError("invalid", "values must be an object", status=400)
+        ensure_within_write_budget({"project_id": store.project_id, "entity_id": clean_id, "values": dict(values)})
+        entity = store.get_entity(clean_id)
+        if entity is None:
+            raise MaterialError("not_found", f"material entity not found: {clean_id}", status=404)
+
+        normalized_values: dict[str, Any] = {}
+        definitions: dict[str, dict[str, Any]] = {}
+        with store._connect() as connection:
+            existing = set(bound_field_ids(connection, store, clean_id))
+            planned_bindings = set(existing)
+            for field_id, raw in values.items():
+                clean_field_id = store._required_text(field_id, "field_id")
+                row = get_field(connection, store, clean_field_id)
+                if row is None:
+                    raise MaterialError(
+                        "not_found", f"unknown material field: {clean_field_id}", status=404
+                    )
+                if not int(row["active"]):
+                    raise MaterialError(
+                        "field_inactive", f"material field is inactive: {row['label']}", status=409
+                    )
+                if not self._entity_matches_type_key(entity, str(row["type_key"])):
+                    raise MaterialError(
+                        "invalid",
+                        f"material field does not apply to this entry: {row['label']}",
+                        status=400,
+                    )
+                if row["owner_entity_id"] is not None and str(row["owner_entity_id"]) != clean_id:
+                    raise MaterialError(
+                        "invalid", "a private field only binds to its own entry", status=400
+                    )
+                normalized = self._normalize_for_field(connection, store, row, raw)
+                if normalized is not None:
+                    planned_bindings.add(clean_field_id)
+                normalized_values[clean_field_id] = normalized
+                definitions[clean_field_id] = _project_field(row)
+
+            if len(planned_bindings) > MATERIAL_FIELD_BINDING_MAX_PER_ENTITY:
+                raise MaterialError(
+                    "invalid",
+                    f"an entry can bind at most {MATERIAL_FIELD_BINDING_MAX_PER_ENTITY} fields",
+                    status=400,
+                )
+
+        type_key = str(self._type_row_for(entity)["id"])
+        return {
+            "entity_id": clean_id,
+            "revision_id": str(entity["revision_id"]),
+            "type_key": type_key,
+            "values": normalized_values,
+            "definitions": definitions,
+        }
 
     def _write_values_through_document(
         self, entity_id: str, values: Mapping[str, Any], *, expected_revision_id: str

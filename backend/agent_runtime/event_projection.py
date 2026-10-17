@@ -33,7 +33,7 @@ from ..agent_core.events import (
     TurnEnd,
     TurnStart,
 )
-from ..agent_core.types import AssistantMessage, StopReason, Usage
+from ..agent_core.types import AssistantMessage, StopReason, ThinkingContent, Usage
 from ..agent_harness import HarnessEvent
 from ..agent_limits import bounded_value
 from .tools import SUSPEND_KEY
@@ -42,6 +42,8 @@ __all__ = ["EventProjector", "PUBLIC_VALUE_CHARS"]
 
 # 与 `agent_harness._public_value` 同一个上限：投影不开了第二把尺子。
 PUBLIC_VALUE_CHARS = 4_000
+THINKING_DELTA_EVENT_CHARS = 512
+MAX_THINKING_CHARS = 80_000
 _NON_RETRYABLE_CODES = frozenset({"invalid_model_output"})
 _HANDLED_EVENT_TYPES = frozenset(
     event_type.__name__ for event_type in (
@@ -100,6 +102,144 @@ def _public_result(result: Any, text: str) -> Any:
     return _public(result)
 
 
+def _business_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or len(candidate) > 240 or any(ord(char) < 32 or ord(char) == 127 for char in candidate):
+        return None
+    return candidate
+
+
+def _unknown_story_apply_result(applied: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "kind": "story_proposal_apply",
+        "state": "unknown",
+        "requested_count": None,
+        "committed_count": None,
+        "already_committed_count": None,
+        "failed_count": None,
+        "not_attempted_count": None,
+        "complete": False,
+        "applied": applied or [],
+        "failed": [],
+        "not_attempted_proposal_ids": [],
+    }
+
+
+def _project_story_apply_business_result(result: Any) -> dict[str, Any]:
+    """Project only verifiable apply facts; tool success alone is not business success."""
+    if not isinstance(result, Mapping):
+        return _unknown_story_apply_result()
+
+    raw_applied = result.get("applied")
+    raw_not_attempted = result.get("not_attempted_proposal_ids")
+    applied: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    not_attempted: list[str] = []
+    malformed = not isinstance(raw_applied, (list, tuple)) or len(raw_applied) > 64
+    malformed = malformed or not isinstance(raw_not_attempted, (list, tuple)) or len(raw_not_attempted) > 64
+
+    if isinstance(raw_applied, (list, tuple)):
+        for item in raw_applied[:64]:
+            if not isinstance(item, Mapping):
+                malformed = True
+                continue
+            proposal_id = _business_id(item.get("proposal_id"))
+            status = item.get("status")
+            if proposal_id is None or status not in {"committed", "already_committed"}:
+                malformed = True
+                continue
+            row: dict[str, Any] = {"proposal_id": proposal_id, "status": status, "commit_id": None}
+            if status == "committed":
+                commit_id = _business_id(item.get("commit_id"))
+                if commit_id is None:
+                    malformed = True
+                    continue
+                row["commit_id"] = commit_id
+            applied.append(row)
+
+    raw_failed = result.get("failed")
+    if raw_failed is not None:
+        if not isinstance(raw_failed, Mapping):
+            malformed = True
+        else:
+            proposal_id = _business_id(raw_failed.get("proposal_id"))
+            code = raw_failed.get("code")
+            if (
+                proposal_id is None
+                or not isinstance(code, str)
+                or not 1 <= len(code) <= 100
+                or not all(char.isalnum() or char in "_.-" for char in code)
+            ):
+                malformed = True
+            else:
+                failed.append({"proposal_id": proposal_id, "code": code})
+
+    if isinstance(raw_not_attempted, (list, tuple)):
+        for value in raw_not_attempted[:64]:
+            proposal_id = _business_id(value)
+            if proposal_id is None:
+                malformed = True
+                continue
+            not_attempted.append(proposal_id)
+
+    identities = [row["proposal_id"] for row in applied]
+    identities.extend(row["proposal_id"] for row in failed)
+    identities.extend(not_attempted)
+    if len(identities) != len(set(identities)):
+        malformed = True
+
+    counts = [
+        result.get("requested_count"),
+        result.get("committed_count"),
+        result.get("already_committed_count"),
+        result.get("failed_count"),
+    ]
+    if any(not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > 64 for value in counts):
+        malformed = True
+        requested_count = committed_count = already_committed_count = failed_count = None
+    else:
+        requested_count, committed_count, already_committed_count, failed_count = counts
+
+    complete_flag = result.get("complete")
+    if not isinstance(complete_flag, bool):
+        malformed = True
+    if not malformed:
+        assert requested_count is not None and committed_count is not None
+        assert already_committed_count is not None and failed_count is not None
+        counts_match = (
+            committed_count == sum(row["status"] == "committed" for row in applied)
+            and already_committed_count == sum(row["status"] == "already_committed" for row in applied)
+            and failed_count == len(failed)
+            and requested_count == len(applied) + len(failed) + len(not_attempted)
+        )
+        expected_complete = counts_match and failed_count == 0 and not not_attempted
+        if not counts_match or complete_flag != expected_complete:
+            malformed = True
+
+    if malformed:
+        return _unknown_story_apply_result(applied)
+
+    assert requested_count is not None and committed_count is not None
+    assert already_committed_count is not None and failed_count is not None
+    return {
+        "schema_version": 1,
+        "kind": "story_proposal_apply",
+        "state": "complete" if complete_flag else "partial",
+        "requested_count": requested_count,
+        "committed_count": committed_count,
+        "already_committed_count": already_committed_count,
+        "failed_count": failed_count,
+        "not_attempted_count": len(not_attempted),
+        "complete": complete_flag,
+        "applied": applied,
+        "failed": failed,
+        "not_attempted_proposal_ids": not_attempted,
+    }
+
+
 class EventProjector:
     """一次运行的事件投影。有状态是必要的：usage/请求数/工具数要累计到 `agent_end` 才说得清。"""
 
@@ -112,6 +252,8 @@ class EventProjector:
         self._output_tokens = 0
         self._total_tokens = 0
         self._cost_total = 0.0
+        self._thinking_chars = 0
+        self._message_thinking_text = ""
         # 「哪一项有任何一次没报」——报不出来的项就是未知，不是 0。
         self._unknown: set[str] = set()
 
@@ -176,20 +318,66 @@ class EventProjector:
         if isinstance(event, ToolExecutionEnd):
             return self._tool_finished(event)
 
+        if isinstance(event, MessageStart):
+            self._message_thinking_text = ""
+            return []
+
         if isinstance(event, MessageUpdate):
             frame = event.assistant_message_event
             frame_type = frame.get("type") if isinstance(frame, Mapping) else getattr(frame, "type", None)
-            if frame_type != "text_delta":
-                return []  # thinking/工具增量今天都没有对应产品事件；不外发，也不自造一种
-            delta = str(frame.get("text_delta") or "") if isinstance(frame, Mapping) else ""
-            if not delta:
-                return []
-            return [HarnessEvent("assistant_message_delta", "running", {"text_delta": delta})]
+            if frame_type == "text_delta":
+                delta = str(frame.get("text_delta") or "") if isinstance(frame, Mapping) else ""
+                if not delta:
+                    return []
+                return [HarnessEvent("assistant_message_delta", "running", {"text_delta": delta})]
+            if frame_type == "thinking_delta":
+                raw_delta = frame.get("thinking_delta") if isinstance(frame, Mapping) else None
+                delta = raw_delta if isinstance(raw_delta, str) else ""
+                return self._queue_thinking(delta)
+            return []  # 原始 provider 帧与工具增量不投影
+
+        if isinstance(event, MessageEnd):
+            return self._sync_message_thinking(event.message)
 
         if isinstance(event, AgentEnd):
-            return self._agent_end(event)
+            synced: list[HarnessEvent] = []
+            if event.messages:
+                synced = self._sync_message_thinking(event.messages[-1])
+            return [*synced, *self._agent_end(event)]
 
         return []  # message_start / message_end / turn_* / agent_start：宿主服务与 finalize 负责
+
+    def _sync_message_thinking(self, message: Any) -> list[HarnessEvent]:
+        blocks = getattr(message, "content", None) or []
+        complete = "".join(
+            block.thinking
+            for block in blocks
+            if isinstance(block, ThinkingContent)
+            and block.redacted is not True
+            and isinstance(block.thinking, str)
+        )
+        if complete.startswith(self._message_thinking_text):
+            return self._queue_thinking(complete[len(self._message_thinking_text):])
+        return []
+
+    def _queue_thinking(self, delta: str) -> list[HarnessEvent]:
+        remaining = MAX_THINKING_CHARS - self._thinking_chars
+        accepted = delta[:max(0, remaining)]
+        if not accepted:
+            return []
+        self._thinking_chars += len(accepted)
+        self._message_thinking_text += accepted
+        return [
+            HarnessEvent(
+                "assistant_thinking_delta",
+                "running",
+                {
+                    "activity": "thinking",
+                    "thinking_delta": accepted[index:index + THINKING_DELTA_EVENT_CHARS],
+                },
+            )
+            for index in range(0, len(accepted), THINKING_DELTA_EVENT_CHARS)
+        ]
 
     def _tool_finished(self, event: ToolExecutionEnd) -> list[HarnessEvent]:
         details = event.result.get("details") if isinstance(event.result, Mapping) else None
@@ -198,11 +386,18 @@ class EventProjector:
 
         text = _text_of_result(event.result)
         failed = bool(event.is_error)
+        public_result = _public_result(event.result, text)
+        if event.tool_name == "apply_story_proposals":
+            business_result = _project_story_apply_business_result(public_result)
+            if isinstance(public_result, Mapping):
+                public_result = {**public_result, "business_result": business_result}
+            else:
+                public_result = {"business_result": business_result}
         payload = {
             "tool_name": event.tool_name,
             "tool_call_id": event.tool_call_id,
             "outcome": "failed" if failed else "success",
-            "result": _public_result(event.result, text),
+            "result": _public(public_result),
             "error": _public(text) if failed else None,
         }
         events = [HarnessEvent("tool_finished", "failed" if failed else "succeeded", payload)]

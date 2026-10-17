@@ -46,6 +46,12 @@ def _table_exists(connection: Any, table: str) -> bool:
     ).fetchone() is not None
 
 
+def is_model_excluded_entity(kind: Any, *, has_binding: bool) -> bool:
+    """Return the shared author-only model gate for a material entity."""
+
+    return str(kind or "").strip().lower() == "generic" or has_binding
+
+
 def material_model_decision(store: Any, record_type: str, record_id: str) -> dict[str, Any] | None:
     """只处理 `generic` 条目与自定义绑定；其余返回 `None`，交给既有范围规则。
 
@@ -66,7 +72,7 @@ def material_model_decision(store: Any, record_type: str, record_id: str) -> dic
         if row is None:
             return None
         kind = str(row["kind"] or "").strip().lower()
-        if kind == "generic":
+        if is_model_excluded_entity(kind, has_binding=False):
             # 缺绑定也拒绝：默认安全的一支不能靠“有绑定行”才成立。
             return {"allowed": False, "reason": MATERIAL_MODEL_EXCLUSION_REASON}
         if not _table_exists(connection, BINDINGS_TABLE):
@@ -76,13 +82,13 @@ def material_model_decision(store: Any, record_type: str, record_id: str) -> dic
             " WHERE project_id = ? AND entity_id = ?",
             (store.project_id, clean_id),
         ).fetchone()
-        if binding is None:
-            return None
-        policy = str(binding["model_policy"] or "").strip().lower()
-        if policy != "author_only":
-            # 首版只有 author_only 一种绑定策略；出现别的值也不默认放行。
+        if is_model_excluded_entity(kind, has_binding=binding is not None):
+            policy = str(binding["model_policy"] or "").strip().lower()
+            if policy != "author_only":
+                # 首版只有 author_only 一种绑定策略；出现别的值也不默认放行。
+                return {"allowed": False, "reason": MATERIAL_MODEL_EXCLUSION_REASON}
             return {"allowed": False, "reason": MATERIAL_MODEL_EXCLUSION_REASON}
-        return {"allowed": False, "reason": MATERIAL_MODEL_EXCLUSION_REASON}
+        return None
 
 
 MATERIAL_DOCUMENT_MODEL_EXCLUSION_REASON = (

@@ -78,7 +78,7 @@ def _run_server() -> None:
 
     host, port = resolve_bind()
     display_host = "localhost" if host in {"127.0.0.1", "::1"} else host
-    print(f"📝 StoryIDE → http://{display_host}:{port}  (Ctrl+C to stop)", flush=True)
+    print(f"📝 砚叙故事台 · Yanxu → http://{display_host}:{port}  (Ctrl+C to stop)", flush=True)
     for line in _missing_asset_warnings():
         print(f"WARNING: {line}", flush=True)
 
@@ -90,7 +90,7 @@ def _run_server() -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="storyide", description="StoryIDE local-first writing workspace")
+    parser = argparse.ArgumentParser(prog="storyide", description="Yanxu（砚叙故事台）local-first writing workspace")
     commands = parser.add_subparsers(dest="command")
 
     diagnose = commands.add_parser("diagnose", help="read schema metadata without opening a Store")
@@ -108,7 +108,7 @@ def _parser() -> argparse.ArgumentParser:
     upgrade.add_argument("--backup", required=True, help="new pre-upgrade .sqlite3 backup outside the source vault")
 
     restore = commands.add_parser("restore", help="restore a project ZIP backup into a new vault directory")
-    restore.add_argument("backup", help="StoryIDE project backup .zip")
+    restore.add_argument("backup", help="Yanxu project backup .zip")
     restore.add_argument("--target", required=True, help="new or empty target directory")
     restore.add_argument("--project-id")
     return parser

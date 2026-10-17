@@ -18,6 +18,9 @@ from typing import Any, Mapping
 from backend.story_state import StoryStateError, StoryStateStore
 
 
+STORY_ENGINE_BATCH_KIND = "story_engine_document_batch"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -425,6 +428,200 @@ class DocumentStore:
         finally:
             connection.close()
         return self._public_operation(row) if row else None
+
+    def begin_story_engine_batch(
+        self,
+        operation_id: str,
+        *,
+        args_hash: str,
+        manifest: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Persist one aggregate document intent in the existing operation journal.
+
+        A running row proves only that the intent was recorded. The aggregate DB
+        commit and the transition to ``db_committed`` share one SQLite transaction;
+        file writes are forbidden until that transition is durable.
+        """
+
+        payload = json.dumps(
+            dict(manifest), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        clean_id = str(operation_id or "").strip()
+        clean_hash = str(args_hash or "").strip()
+        if not clean_id or not clean_hash:
+            raise StoryStateError("story engine batch operation id and args hash are required")
+        with self.store.transaction(immediate=True) as connection:
+            existing = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
+                (self.store.project_id, clean_id),
+            ).fetchone()
+            timestamp = _now()
+            if existing is not None:
+                if (
+                    existing["kind"] != STORY_ENGINE_BATCH_KIND
+                    or existing["args_hash"] != clean_hash
+                ):
+                    raise StoryStateError("operation_id_conflict: story engine batch arguments changed")
+                if existing["status"] == "failed":
+                    # ``failed`` is written only when the database callback rolled
+                    # back. No file write can precede db_committed, so this exact
+                    # operation is safe to claim again after revalidation.
+                    connection.execute(
+                        "UPDATE document_operations SET status = 'running', result_json = ?, "
+                        "error_code = '', updated_at = ? WHERE project_id = ? AND operation_id = ? "
+                        "AND kind = ? AND status = 'failed' AND args_hash = ?",
+                        (
+                            payload,
+                            timestamp,
+                            self.store.project_id,
+                            clean_id,
+                            STORY_ENGINE_BATCH_KIND,
+                            clean_hash,
+                        ),
+                    )
+                    existing = connection.execute(
+                        "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
+                        (self.store.project_id, clean_id),
+                    ).fetchone()
+                return self._story_engine_batch_public(existing)
+            connection.execute(
+                "INSERT INTO document_operations "
+                "(operation_id, project_id, document_id, path, kind, status, args_hash, result_json, "
+                "error_code, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, 'running', ?, ?, '', ?, ?)",
+                (
+                    clean_id,
+                    self.store.project_id,
+                    "__story_engine_document_batch__",
+                    STORY_ENGINE_BATCH_KIND,
+                    clean_hash,
+                    payload,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
+                (self.store.project_id, clean_id),
+            ).fetchone()
+        return self._story_engine_batch_public(row)
+
+    def get_story_engine_batch(self, operation_id: str) -> dict[str, Any] | None:
+        connection = self._connect()
+        try:
+            row = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ? "
+                "AND kind = ?",
+                (self.store.project_id, str(operation_id), STORY_ENGINE_BATCH_KIND),
+            ).fetchone()
+        finally:
+            connection.close()
+        return self._story_engine_batch_public(row) if row else None
+
+    def list_story_engine_batches(self, *, active_only: bool = False) -> list[dict[str, Any]]:
+        statuses = ("running", "db_committed", "outcome_unknown") if active_only else None
+        clause = " AND status IN (?, ?, ?)" if statuses else ""
+        parameters: tuple[Any, ...] = (self.store.project_id, STORY_ENGINE_BATCH_KIND)
+        if statuses:
+            parameters += statuses
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND kind = ?"
+                + clause
+                + " ORDER BY created_at, operation_id",
+                parameters,
+            ).fetchall()
+        finally:
+            connection.close()
+        return [self._story_engine_batch_public(row) for row in rows]
+
+    def update_story_engine_batch(
+        self,
+        operation_id: str,
+        *,
+        args_hash: str,
+        expected_statuses: tuple[str, ...],
+        status: str,
+        manifest: Mapping[str, Any],
+        error_code: str = "",
+        connection: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """CAS an aggregate journal transition, optionally in its DB commit txn."""
+
+        if not expected_statuses:
+            raise StoryStateError("story engine batch expected statuses are required")
+        payload = json.dumps(
+            dict(manifest), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        placeholders = ", ".join("?" for _ in expected_statuses)
+        values = (
+            status,
+            payload,
+            error_code,
+            _now(),
+            self.store.project_id,
+            str(operation_id),
+            STORY_ENGINE_BATCH_KIND,
+            str(args_hash),
+            *expected_statuses,
+        )
+
+        def update(target: Any) -> dict[str, Any] | None:
+            cursor = target.execute(
+                "UPDATE document_operations SET status = ?, result_json = ?, error_code = ?, "
+                "updated_at = ? WHERE project_id = ? AND operation_id = ? AND kind = ? "
+                f"AND args_hash = ? AND status IN ({placeholders})",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = target.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ? "
+                "AND kind = ?",
+                (self.store.project_id, str(operation_id), STORY_ENGINE_BATCH_KIND),
+            ).fetchone()
+            return self._story_engine_batch_public(row) if row else None
+
+        if connection is not None:
+            return update(connection)
+        with self.store.transaction(immediate=True) as transaction:
+            return update(transaction)
+
+    def has_pending_story_engine_batch(
+        self, *, path: str | None = None, record_key: str | None = None
+    ) -> bool:
+        """Fail closed when a read overlaps a durable, unfinished document batch."""
+
+        for batch in self.list_story_engine_batches(active_only=True):
+            manifest = batch.get("manifest")
+            if not isinstance(manifest, Mapping):
+                return True
+            files = manifest.get("files")
+            files = files if isinstance(files, list) else []
+            if path is not None:
+                if any(str(item.get("path") or "") == path for item in files if isinstance(item, Mapping)):
+                    return True
+                continue
+            if record_key is not None:
+                affected = manifest.get("affected_records")
+                if not isinstance(affected, list) or not affected:
+                    return True
+                if record_key in {str(item) for item in affected}:
+                    return True
+                continue
+            return True
+        return False
+
+    @staticmethod
+    def _story_engine_batch_public(row: sqlite3.Row) -> dict[str, Any]:
+        public = DocumentStore._public_operation(row)
+        try:
+            manifest = json.loads(row["result_json"] or "{}")
+        except (TypeError, ValueError) as exc:
+            raise StoryStateError("outcome_unknown: story engine document journal is unreadable") from exc
+        if not isinstance(manifest, Mapping):
+            raise StoryStateError("outcome_unknown: story engine document journal is malformed")
+        return {**public, "manifest": dict(manifest)}
 
     # ── receipt journal: conditional terminal states (Plan B §1.3 rule 7) ───
     # `finish_operation` above is unconditional on purpose: it is how a *known*

@@ -30,8 +30,13 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx
+      - run: python -m pip install --upgrade pip setuptools wheel
+      # `requirements.txt` pins a not-yet-published harness: this step verifies the wheel
+      # the repository carries (`vendor/harness/`, digest pinned in
+      # `scripts/harness_artifact_pins.py`) and stages it, then pip resolves it from that
+      # wheelhouse (plan §6).
+      - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx
       # 套件里有两扇门量的是**构建产物**：`tests/test_032_branding.py` 要 `frontend/dist/index.html`
       # 里带着品牌契约，`tests/test_static_cache_gates.py` 要 `/` 真能给出 200 + no-cache + ETag。
       # 不构建就是这两扇门在 CI 里一格都没跑（2026-09-24 实测：一个 FileNotFoundError、一个 503≠200）。
@@ -56,6 +61,13 @@ jobs:
           done
           python scripts/docs_anchor_check.py
           python scripts/p02_mutation_proof.py --check-anchors
+      # 源码树外安装证明 + **运行时门**：这个 job 上一步刚把 pin 的那份 wheel 装进当前解释器，
+      # 这里再在一个全新的离线环境里走一遍「仓库外导入」——并且调用**宿主自己的**
+      # `backend.agent_runtime.harness_runtime.verify_harness_runtime`（版本 + 宿主依赖的
+      # 12 个模块 + 14 个符号）。不在这份脚本里另写一份逻辑：两份逻辑会各自漂。
+      # 为什么值得一节 CI：HA01 的 pin 门全在构建期/测试期，跑起来之后「import 到的那个发行物
+      # 是不是被验收过的那一个」此前没有门（AC15「回退不误读新格式」的第三项）。
+      - run: python scripts/ha01_harness_install_proof.py
 
   # 可选 native 检索引擎：基础 job 不装 extra，这一支装上 `retrieval-native` 后**必须真的跑**
   # 真 native 用例（`STORYIDE_REQUIRE_NATIVE=1` 把缺包/跳过当失败）。之所以单独一支而不是
@@ -70,8 +82,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx sqlite-vec==0.1.9
+      - run: python -m pip install --upgrade pip setuptools wheel
+      - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx sqlite-vec==0.1.9
       - name: native distance and fallback gates (no skip counts as pass)
         env:
           STORYIDE_REQUIRE_NATIVE: "1"
@@ -98,8 +111,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx
+      - run: python -m pip install --upgrade pip setuptools wheel
+      # `requirements.txt` pins a not-yet-published harness: this step verifies the wheel
+      # the repository carries (`vendor/harness/`, digest pinned in
+      # `scripts/harness_artifact_pins.py`) and stages it, then pip resolves it from that
+      # wheelhouse (plan §6).
+      - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx
       - run: python -m pytest -q
 
   frontend:
@@ -114,7 +132,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install --upgrade setuptools wheel
+      - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
       - run: npm ci --prefix frontend --no-audit --no-fund
       - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend test

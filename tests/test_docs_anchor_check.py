@@ -41,8 +41,24 @@ def _worktree_settings_line(symbol: str) -> int:
     return hits[0]
 
 
+def _worktree_frontend_line(relative: str, symbol: str) -> int:
+    """本地前端文件的当前定义行。
+
+    以前这一格里写的是死行号，实现一改就整条用例假红（`emptyProjection` 从 145 挪到 192 时就是
+    这么红的，而且一红就进"既有失败"，没人再看它到底想证什么）。要证的是「这个路径解析到本工程
+    而不是上游」，那就别把行号钉死。
+    """
+
+    pattern = CHECKER._definition_pattern(symbol)
+    lines = (REPO / relative).read_text(encoding="utf-8").splitlines()
+    hits = [index + 1 for index, line in enumerate(lines) if pattern.search(line)]
+    assert len(hits) == 1, (symbol, hits)
+    return hits[0]
+
+
 UPDATE_MODEL_LINE = _worktree_settings_line("update_model_settings")
 RESOLVE_AGENT_LINE = _worktree_settings_line("resolve_agent_endpoint")
+EMPTY_PROJECTION_LINE = _worktree_frontend_line("frontend/src/domain/agentStream.ts", "emptyProjection")
 
 
 def _scan(tmp_path: Path, body: str):
@@ -244,8 +260,8 @@ def test_a_local_vendored_path_is_checked_locally_before_the_reference_tree(tmp_
 
 
 def test_a_bare_local_frontend_file_is_not_routed_to_the_reference_tree(tmp_path):
-    """`agentStream.ts:122` 是本工程 `frontend/src/domain/` 那个文件，不是上游的。"""
-    body = "见 `agentStream.ts:122` 的 `emptyProjection`。\n"
+    """`agentStream.ts` 是本工程 `frontend/src/domain/` 那个文件，不是上游的。"""
+    body = f"见 `agentStream.ts:{EMPTY_PROJECTION_LINE}` 的 `emptyProjection`。\n"
     status, note = _scan(tmp_path, body)[0][:2]
     assert status == "OK", f"{status} / {note}"
     assert "frontend" in note and "上游" not in note, note

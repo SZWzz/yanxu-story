@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 55
+    assert len(routes) == 64
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
@@ -19,8 +20,15 @@ def test_agent_routes_live_in_a_main_independent_router():
     assert "/agent/sessions/{session_id}/context-compressions" in paths
     assert "/agent/sessions/{session_id}/context-compressions/latest" in paths
     assert "/agent/sessions/{session_id}/context-compressions/{operation_id}/confirm" in paths
+    assert "/agent/sessions/{session_id}/submissions/{request_id}" in paths
+    assert "/agent/sessions/{session_id}/submissions/{request_id}/cancel" in paths
+    assert "/agent/sessions/{session_id}/submissions/{request_id}/retry" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile" in paths
     assert "/agent/sessions/{session_id}/artifacts/{artifact_id}/continue" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/regenerate" in paths
+    # HA05：作者取消这一回合的只读子任务（界面 Timeline 的取消入口）。
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/cancel" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/attempts/{attempt_id}/feedback" in paths
     assert all(route.path.startswith("/agent/") for route in routes)
     registrations = [
         (route.path, method)
@@ -28,11 +36,77 @@ def test_agent_routes_live_in_a_main_independent_router():
         for method in (route.methods or [])
     ]
     assert len(registrations) == len(set(registrations))
+    assert ("/agent/sessions/{session_id}/turns/{turn_id}/regenerate", "POST") in registrations
+    assert (
+        "/agent/sessions/{session_id}/turns/{turn_id}/attempts/{attempt_id}/feedback",
+        "PUT",
+    ) in registrations
 
     source_path = Path(__file__).resolve().parents[1] / "backend/http/routers/agent.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
     assert all("backend.main" not in module for module in imports)
+
+
+def test_message_submission_returns_queryable_202_and_cancel_fences_background_work(monkeypatch, tmp_path):
+    from backend import main
+    from backend.agent_service import AgentService
+    from backend.http.routers import agent
+    from backend.project_context import ProjectContextRegistry
+    from backend.story_state import StoryStateStore
+    from fastapi.testclient import TestClient
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    story = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(lambda _project_id: story, lambda _project_id: notes)
+    monkeypatch.setattr(agent, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(notes))
+    monkeypatch.setattr(main, "_project_contexts", ProjectContextRegistry(default_project_id="alpha"))
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    original_submit = service.submit_message
+
+    async def blocked_submit(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.to_thread(release.wait, 5)
+            return await original_submit(*args, **kwargs)
+        finally:
+            finished.set()
+
+    service.submit_message = blocked_submit
+    with TestClient(main.app) as client:
+        created = client.post("/api/agent/sessions?project_id=alpha", json={})
+        assert created.status_code == 200, created.text
+        session_id = created.json()["id"]
+
+        accepted = client.post(
+            f"/api/agent/sessions/{session_id}/messages?project_id=alpha",
+            json={"request_id": "async-http", "content": "长时间准备的提交", "context": {"context_version": 2}},
+        )
+        assert accepted.status_code == 202, accepted.text
+        assert accepted.json()["turn"] is None
+        assert accepted.json()["submission"]["status"] == "preparing"
+        assert started.wait(2)
+
+        queried = client.get(
+            f"/api/agent/sessions/{session_id}/submissions/async-http?project_id=alpha"
+        )
+        assert queried.status_code == 200, queried.text
+        assert queried.json()["status"] == "preparing"
+        assert queried.json()["turn"] is None
+
+        canceled = client.post(
+            f"/api/agent/sessions/{session_id}/submissions/async-http/cancel?project_id=alpha"
+        )
+        assert canceled.status_code == 200, canceled.text
+        assert canceled.json()["submission"]["status"] == "canceled"
+        assert finished.wait(2)
+        release.set()
+
+    assert service._store("alpha").find_turn_by_request(session_id, "async-http") is None
 
 
 def test_context_compression_http_preview_cancel_and_confirm(monkeypatch, tmp_path):
@@ -134,6 +208,44 @@ def _agent_test_runtime(tmp_path):
         options={},
     )
     return AppRuntime(snapshot)
+
+
+def test_agent_event_route_refuses_cross_project_session_ids(monkeypatch, tmp_path):
+    from backend.agent_service import AgentService
+    from backend.http.routers import agent
+    from backend.story_state import StoryStateStore
+    from fastapi import HTTPException
+
+    vault = tmp_path / "vault"
+    stores = {
+        project_id: StoryStateStore(vault, project_id=project_id)
+        for project_id in ("alpha", "beta")
+    }
+    service = AgentService(lambda project_id: stores[project_id], lambda _project_id: vault)
+    monkeypatch.setattr(agent, "get_story_agent_service", lambda: service)
+
+    session = service.create_session("alpha")
+    session_id = session["id"]
+    alpha_store = service._store("alpha")
+    turn = alpha_store.create_turn(session_id, request_id="event-scope", prompt="隔离测试")
+    attempt = alpha_store.get_attempt(turn["current_attempt_id"])
+    assert attempt is not None
+    event = alpha_store.append_event(
+        session_id,
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="capability_status_changed",
+        status="running",
+        payload={"request_id": "request-alpha", "declaration_state": "queued"},
+    )
+
+    alpha = asyncio.run(agent.list_agent_events(session_id, project_id="alpha"))
+    with pytest.raises(HTTPException) as beta:
+        asyncio.run(agent.list_agent_events(session_id, project_id="beta"))
+
+    assert event["id"] in {row["id"] for row in alpha["events"]}
+    assert beta.value.status_code == 404
 
 
 def test_context_suggestions_are_bounded_project_local_and_include_blueprint_alignment(monkeypatch, tmp_path):

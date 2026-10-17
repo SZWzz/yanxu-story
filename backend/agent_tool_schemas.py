@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .agent_limits import serialized_size
+from .story_state_base import THREAD_STATUSES
+from .agent_skill_routing import normalize_category_id
 
 
 class StrictToolArgs(BaseModel):
@@ -55,6 +60,37 @@ class SearchFilesArgs(StrictToolArgs):
     case_sensitive: bool = Field(default=False, description="Whether matching is case-sensitive")
 
 
+class WebSearchArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=500, description="Public web search query")
+    max_results: int = Field(default=5, ge=1, le=6, description="Maximum search results")
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("search query cannot be empty")
+        return normalized
+
+
+class WebFetchArgs(StrictToolArgs):
+    url: str = Field(
+        min_length=1,
+        max_length=2_048,
+        description="Public HTTPS webpage URL from search results or the author's message",
+    )
+    max_chars: int = Field(default=8_000, ge=500, le=12_000, description="Maximum extracted text characters")
+
+
+class CalculateArgs(StrictToolArgs):
+    expression: str = Field(min_length=1, max_length=512, description="Arithmetic expression using numbers, parentheses, +, -, *, /, and integer powers")
+
+
+class ReadDocumentArgs(StrictToolArgs):
+    path: str = Field(min_length=1, max_length=400, description="Relative supported document path inside the current project workspace")
+    max_chars: int = Field(default=10_000, ge=500, le=20_000, description="Maximum extracted document characters")
+
+
 class WriteFileArgs(StrictToolArgs):
     path: str = Field(min_length=1, max_length=400, description="File path inside the project workspace")
     content: str = Field(max_length=200_000, description="UTF-8 text to write")
@@ -89,7 +125,66 @@ class RunBashArgs(StrictToolArgs):
 
 class ListSkillsArgs(StrictToolArgs):
     query: str = Field(default="", max_length=200, description="Optional name or description filter")
+    category: str | None = Field(default=None, max_length=48, description="Optional Skill routing category filter")
     limit: int = Field(default=50, ge=1, le=200, description="Maximum skills to return")
+
+    @field_validator("category")
+    @classmethod
+    def validate_category(cls, value: str | None) -> str | None:
+        return normalize_category_id(value, allow_unclassified=True) if value is not None else None
+
+
+class InstallAttachedSkillArchiveArgs(StrictToolArgs):
+    category: str = Field(
+        min_length=1,
+        max_length=48,
+        description=(
+            "先检查附件中的 SKILL.md，并查看现有 Skill 分类；优先复用语义最贴合的分类。内置分类定义固定："
+            "story-planning=章节蓝图、剧情结构、目标与推进计划；story-writing=中文正文起草、改写、叙事表达与场景写作；"
+            "story-review=连贯性、事实一致性、逻辑、校对与文稿质量审阅；research=外部资料检索、事实核查与来源整理；"
+            "workspace=项目文件、代码、文档与本地工作区操作；general=确实跨领域且不适合以上分类的通用流程。"
+            "只有没有合适的内置或已有自定义分类时才创建分类：使用简短的小写 kebab-case ID，并为新分类写清 category_description。"
+        )
+    )
+    category_description: str | None = Field(
+        default=None,
+        max_length=240,
+        description=(
+            "仅新建自定义分类时必填；复用已有自定义分类时省略或逐字复用其定义。"
+            "定义要说明该分类涵盖的任务边界，最多 240 字；不可与同名已有分类定义冲突。"
+        ),
+    )
+    when_to_use: list[str] = Field(
+        min_length=1,
+        max_length=6,
+        description="写 1–6 条具体、可区分的任务触发条件，供渐进式 Skill 路由使用；不要重复分类定义。",
+    )
+    avoid_when: list[str] = Field(
+        default_factory=list,
+        max_length=6,
+        description="可写最多 6 条容易误加载的相邻任务，说明何时不应加载此 Skill。",
+    )
+
+    @field_validator("when_to_use", "avoid_when")
+    @classmethod
+    def validate_skill_routing_cues(cls, value: list[str]) -> list[str]:
+        normalized = [" ".join(item.split()) for item in value]
+        if any(not item or len(item) > 240 for item in normalized):
+            raise ValueError("Skill routing cues must be 1 to 240 characters")
+        return list(dict.fromkeys(normalized))
+
+    @field_validator("category")
+    @classmethod
+    def validate_category(cls, value: str) -> str:
+        return normalize_category_id(value)
+
+    @field_validator("category_description")
+    @classmethod
+    def normalize_category_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = " ".join(value.split())
+        return normalized or None
 
 
 class ViewSkillArgs(StrictToolArgs):
@@ -144,6 +239,44 @@ class ListRelationshipsArgs(StrictToolArgs):
     limit: int = Field(default=50, ge=1, le=200, description="Maximum number of relationships")
 
 
+class CreateStoryRelationTypeArgs(StrictToolArgs):
+    """Project-scoped custom relationship type definition."""
+
+    label: str = Field(min_length=1, max_length=80, description="Author-facing relationship type name")
+    aliases: list[str] = Field(default_factory=list, max_length=20, description="Optional alternate names")
+    direction: Literal["directed", "symmetric"] = Field(
+        description="Use directed for one-way relations such as parent-to-child; symmetric for mutual relations"
+    )
+    source_kinds: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Allowed source entity kinds; empty means unrestricted",
+    )
+    target_kinds: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Allowed target entity kinds; empty means unrestricted",
+    )
+
+    @field_validator("label")
+    @classmethod
+    def validate_relation_type_label(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("relation type label is required")
+        return normalized
+
+    @field_validator("aliases", "source_kinds", "target_kinds")
+    @classmethod
+    def validate_relation_type_lists(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value]
+        if any(not item for item in normalized):
+            raise ValueError("relation type list values must be non-empty")
+        if any(len(item) > 80 for item in normalized):
+            raise ValueError("relation type list value exceeds 80 characters")
+        return normalized
+
+
 class ListFactsArgs(StrictToolArgs):
     entity_id: str | None = Field(default=None, max_length=200, description="Match either fact endpoint entity")
     predicate: str | None = Field(default=None, max_length=200, description="Optional fact predicate")
@@ -165,7 +298,30 @@ class ApplyStoryProposalsArgs(StrictToolArgs):
     proposal_ids: list[str] = Field(
         min_length=1,
         max_length=12,
-        description="Exact pending story-material proposal IDs explicitly approved by the author in this conversation",
+        description=(
+            "Exact story-material proposal IDs from this conversation that the author explicitly approves in the current message. "
+            "Committed IDs may be repeated when the current message explicitly retries adoption; they return already_committed without writing again."
+        ),
+    )
+
+    @field_validator("proposal_ids")
+    @classmethod
+    def validate_proposal_ids(cls, value: list[str]) -> list[str]:
+        normalized = [item.strip() for item in value]
+        if any(not item or len(item) > 200 for item in normalized):
+            raise ValueError("proposal IDs must be non-empty and at most 200 characters")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("proposal IDs must not contain duplicates")
+        return normalized
+
+
+class RejectStoryProposalsArgs(StrictToolArgs):
+    proposal_ids: list[str] = Field(
+        min_length=1,
+        max_length=12,
+        description=(
+            "Exact pending story-material proposal IDs visible in the current project's proposal list that the author explicitly asks to reject or discard."
+        ),
     )
 
     @field_validator("proposal_ids")
@@ -204,11 +360,36 @@ class ReadChapterArgs(StrictToolArgs):
     chapter_id: str | None = Field(default=None, max_length=200, description="Chapter id; defaults to the current chapter")
 
 
+MAX_CHAPTER_DRAFT_SEGMENT_CHARS = 5_000
+MAX_CHAPTER_DRAFT_SEGMENTS = 40
+MAX_CHAPTER_DRAFT_CHARS = 200_000
+
+
+class StageChapterDraftSegmentArgs(StrictToolArgs):
+    draft_id: str = Field(min_length=8, max_length=120, description="Stable id shared by all segments of one chapter draft")
+    chapter_id: str = Field(min_length=1, max_length=200, description="Canonical chapter receiving the draft")
+    segment_index: int = Field(ge=1, le=MAX_CHAPTER_DRAFT_SEGMENTS, description="One-based segment order")
+    content: str = Field(min_length=1, max_length=MAX_CHAPTER_DRAFT_SEGMENT_CHARS, description="One complete Markdown segment; keep each call around 3,500–5,000 characters")
+    expected_revision_id: str | None = Field(default=None, max_length=200, description="Optional chapter revision read before drafting; the server binds the first segment to the live revision")
+
+
+class FinalizeChapterDraftArgs(StrictToolArgs):
+    draft_id: str = Field(min_length=8, max_length=120, description="Draft id used for every staged segment")
+    expected_segment_count: int = Field(ge=1, le=MAX_CHAPTER_DRAFT_SEGMENTS, description="Total number of consecutive segments in the completed draft")
+
+
 class WriteChapterArgs(StrictToolArgs):
     chapter_id: str = Field(min_length=1, max_length=200, description="Chapter id to update")
-    content: str = Field(min_length=1, max_length=200_000, description="Complete Markdown content for the chapter")
+    content: str | None = Field(default=None, min_length=1, max_length=MAX_CHAPTER_DRAFT_SEGMENT_CHARS, description="Complete Markdown content for a short chapter; for longer chapters, pass draft_id after staging and finalizing segments")
+    draft_id: str | None = Field(default=None, min_length=8, max_length=120, description="A finalized session-scoped chapter draft; server assembles the verified segments for the normal author approval preview")
     expected_revision_id: str | None = Field(default=None, max_length=200, description="Optional chapter revision observed by the Agent; the server binds the approved preview revision")
     author_message: str = Field(default="", max_length=240, description="Optional Story Commit message")
+
+    @model_validator(mode="after")
+    def validate_content_source(self) -> "WriteChapterArgs":
+        if (self.content is None) == (self.draft_id is None):
+            raise ValueError("provide exactly one of content or draft_id")
+        return self
 
 
 class StageStoryChangeArgs(StrictToolArgs):
@@ -238,13 +419,17 @@ class AskUserQuestionArgs(StrictToolArgs):
 
 
 ToolCapabilityId = Literal[
+    "agent.delegation",
     "story.context",
     "story.context.preview",
     "chapter.read",
+    "chapter.draft",
     "chapter.edit",
     "story.direction",
     "materials.read",
     "materials.propose",
+    "materials.proposal.reject",
+    "materials.write",
     "materials.apply",
     "story.semantics",
     "story.semantics.apply",
@@ -263,12 +448,16 @@ ToolCapabilityId = Literal[
     "workspace.git",
     "workspace.runtime",
     "workspace.command",
+    # C4：读回被截断工具结果的原文（按项目/会话隔离，只读本会话已经给出过的内容）。
+    "context.artifact",
     "memory.read",
     "memory.write",
     "memory.forget",
     "skills.read",
     "skills.write",
     "conversation",
+    "math.calculate",
+    "web.search",
     "routing.discovery",
 ]
 
@@ -277,7 +466,7 @@ class RequestToolCapabilitiesArgs(StrictToolArgs):
     groups: list[ToolCapabilityId] = Field(
         min_length=1,
         max_length=3,
-        description="One to three capability group IDs from the StoryIDE tool directory",
+        description="One to three capability group IDs from the Yanxu tool directory",
     )
 
     @field_validator("groups")
@@ -410,6 +599,47 @@ class MaterialSchemaArgs(StrictToolArgs):
         return self
 
 
+class MaterialExtensionPropertiesArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200, description="Model-visible material entity ID")
+    field_ids: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=32,
+        description="Optional stable extension field IDs to read; omit to read all applicable properties",
+    )
+    offset: int = Field(default=0, ge=0, le=2_000, description="Zero-based property offset for paged reads")
+    limit: int = Field(default=16, ge=1, le=32, description="Maximum number of extension properties to return")
+
+
+class CreateMaterialExtensionFieldArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200, description="Model-visible material entity ID")
+    label: str = Field(min_length=1, max_length=80, description="Author-facing extension property name")
+    value_type: Literal["text", "long_text", "number", "choice", "reference"] = Field(
+        default="text",
+        description="Stored type: text, long_text, number, choice, or reference to another project entity",
+    )
+    scope: Literal["type", "entity"] = Field(
+        default="type",
+        description="type creates a reusable field for this material type; entity creates a private field for this entry",
+    )
+    unit: str | None = Field(default=None, max_length=20, description="Optional unit for a numeric property")
+    options: list[str] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Choice labels; required for choice fields and forbidden for other types",
+    )
+
+    @model_validator(mode="after")
+    def validate_definition(self) -> "CreateMaterialExtensionFieldArgs":
+        if self.unit is not None and self.value_type != "number":
+            raise ValueError("unit is only supported for number extension fields")
+        if self.value_type == "choice" and not self.options:
+            raise ValueError("choice extension fields require at least one option")
+        if self.value_type != "choice" and self.options:
+            raise ValueError("options are only supported for choice extension fields")
+        return self
+
+
 class ChapterSemanticArgs(StrictToolArgs):
     chapter_id: str | None = Field(default=None, max_length=200)
 
@@ -469,7 +699,10 @@ class StageEntityChangeArgs(StrictToolArgs):
     summary: str | None = Field(
         default=None,
         max_length=12_000,
-        description="Short overview only. For a new entity use profile for structured archive fields; for an existing entity use stage_material_change.",
+        description=(
+            "Short overview only. For a new entity use profile for structured archive fields; for an existing entity, "
+            "use write_material_change for a direct author-requested edit or stage_material_change for a reviewable proposal."
+        ),
     )
     aliases: list[str] | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=40)
@@ -572,6 +805,13 @@ class StageThreadChangeArgs(StrictToolArgs):
     metadata: dict[str, Any] | None = None
     expected_revision_id: str | None = Field(default=None, max_length=200)
     commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("status")
+    @classmethod
+    def validate_thread_status(cls, value: str | None) -> str | None:
+        if value is not None and value not in THREAD_STATUSES:
+            raise ValueError("thread status must be one of: open, resolved, dormant, archived")
+        return value
 
     @field_validator("metadata")
     @classmethod
@@ -735,14 +975,53 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     expected_book_revision_id: str | None = Field(default=None, max_length=200)
 
 
+class DelegateReadonlyAnalysisArgs(StrictToolArgs):
+    """模型侧委派一次只读分析（HA05 首版）。
+
+    服务端从**当前任务**推导权限：工具取父任务可见只读工具的交集、资料范围取父任务的可见范围，
+    孩子不能写正典、不能改权限、不能执行命令，也不能再委派（只允许一层）。
+    """
+
+    instruction: str = Field(
+        min_length=1,
+        max_length=2_000,
+        description="One read-only analysis task, stated in a single sentence or two.",
+    )
+    material_refs: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Material or document ids the child may read; anything outside the current task scope is refused.",
+    )
+    tools: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Optional subset of read-only tools; the server intersects this with what this task may read.",
+    )
+    budget: float = Field(
+        default=4.0,
+        ge=0.5,
+        le=32.0,
+        description="Model requests reserved for the child out of this task's own allowance.",
+    )
+
+
 class StageMaterialChangeArgs(StrictToolArgs):
     """资料候选的模型侧输入：只有目标、来源版本、候选内容与理由。
 
-    项目、Provider、模型由服务端决定；通用档案字段用稳定 builtin:<field> 身份，新增扩展属性必须走候选。
-    候选只暂存，名称/简介/预设档案和新属性（字段定义及初始值）最终都由作者选择是否采用。
+    项目、Provider、模型由服务端决定；通用档案字段用稳定 builtin:<field> 身份。
+    候选只暂存，名称/简介/预设档案、已有扩展属性值和新属性（字段定义及初始值）最终都由作者选择是否采用。
     """
 
     entity_id: str = Field(max_length=200, description="Target material entity id")
+    effective_position_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "Optional explicit story position where the changed field values take effect. "
+            "Use only after reading the project's positions; never infer from chapter number or calendar label. "
+            "When absent, the write updates the current projection without asserting a historical point."
+        ),
+    )
     source_revision: str | None = Field(
         default=None,
         max_length=200,
@@ -752,7 +1031,8 @@ class StageMaterialChangeArgs(StrictToolArgs):
         default_factory=dict,
         description=(
             "Bounded change: name, summary, profile keyed by builtin:<field> IDs returned by get_material_schema, "
-            "or new_attribute_suggestions. Use profile for structured character, world, place, and other dossier fields; "
+            "extension_values keyed by field IDs returned by get_material_extension_properties, or new_attribute_suggestions. "
+            "Use profile for built-in dossier fields; extension_values to update existing custom fields; "
             "summary is only the short overview. If a needed fact is not one of those built-in profile fields, "
             "propose a custom field as {name, kind, value, note}; kind is text, long_text, or number, and value is "
             "the proposed initial value (for example, {name: '修为', kind: 'text', value: '筑基期'}). The field "
@@ -760,3 +1040,152 @@ class StageMaterialChangeArgs(StrictToolArgs):
         ),
     )
     reason: str = Field(default="", max_length=500, description="Why the candidate is proposed")
+
+
+class WriteMaterialChangeArgs(StageMaterialChangeArgs):
+    """Direct author-requested updates to built-in and existing extension fields."""
+
+    reason: str = Field(default="", max_length=500, description="Why this author-requested change is needed")
+    changes: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Directly update name, summary, built-in profile fields keyed by builtin:<field> IDs from get_material_schema, "
+            "and existing extension_values keyed by field IDs from get_material_extension_properties. Use null to clear an "
+            "extension value. Adding an extension field definition uses create_material_extension_field and its separate "
+            "high-risk approval."
+        ),
+    )
+
+    @field_validator("changes")
+    @classmethod
+    def reject_custom_field_suggestions(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if "new_attribute_suggestions" in value:
+            raise ValueError("custom field definitions require stage_material_change for author review")
+        return value
+
+
+class ReadMaterialStateAtPositionArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200)
+    position_id: str = Field(min_length=1, max_length=200)
+
+
+class QueryStoryStateArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200)
+    position_id: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=50, ge=1, le=100)
+    cursor: str | None = Field(default=None, max_length=4_096)
+
+
+class TraceStoryEvidenceArgs(StrictToolArgs):
+    reference: dict[str, Any]
+
+    @field_validator("reference")
+    @classmethod
+    def validate_reference(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _validate_nested_payload(value)
+        if serialized_size(value) > 16_000:
+            raise ValueError("evidence reference exceeds the tool argument limit")
+        return value
+
+
+class AnalyzeStoryChangeArgs(StrictToolArgs):
+    record_type: str = Field(min_length=1, max_length=80)
+    record_id: str = Field(min_length=1, max_length=200)
+    depth: int = Field(default=1, ge=1, le=2)
+    node_limit: int = Field(default=100, ge=1, le=100)
+    edge_limit: int = Field(default=200, ge=1, le=200)
+
+
+class StageStoryChangesetArgs(StrictToolArgs):
+    actions: list[dict[str, Any]] = Field(min_length=1, max_length=16)
+    workflow_run_id: str | None = Field(default=None, min_length=1, max_length=200)
+    workflow_batch_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("actions")
+    @classmethod
+    def validate_actions(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        _validate_nested_payload(value)
+        return value
+
+    @model_validator(mode="after")
+    def validate_request_budget(self) -> "StageStoryChangesetArgs":
+        if (self.workflow_run_id is None) != (self.workflow_batch_id is None):
+            raise ValueError("workflow_run_id and workflow_batch_id must be supplied together")
+        request = {"schema_version": "story-engine.v1", "actions": self.actions}
+        try:
+            encoded = json.dumps(
+                request, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError) as exc:
+            raise ValueError("story changeset actions must contain JSON values only") from exc
+        if len(encoded) > 65_536:
+            raise ValueError("story changeset request exceeds 65,536 UTF-8 bytes")
+        return self
+
+
+class ValidateStoryChangesetArgs(StrictToolArgs):
+    proposal_id: str = Field(min_length=1, max_length=200)
+
+
+class WriteStoryTimeModelArgs(StrictToolArgs):
+    calendar_name: str = Field(default="", max_length=160)
+    era_name: str = Field(default="", max_length=160)
+    smallest_unit: str = Field(default="", max_length=160)
+    conventions: dict[str, Any] = Field(default_factory=dict)
+    expected_revision_id: str = Field(min_length=1, max_length=40)
+    commit_message: str = Field(default="更新故事时间约定", max_length=240)
+
+    @field_validator("conventions")
+    @classmethod
+    def validate_conventions(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _validate_nested_payload(value)
+        if serialized_size(value) > 20_000:
+            raise ValueError("story time conventions exceed the aggregate tool argument limit")
+        return value
+
+
+class CreateStoryPositionArgs(StrictToolArgs):
+    label: str = Field(min_length=1, max_length=300)
+    calendar_label: str = Field(default="", max_length=300)
+    chapter_id: str | None = Field(default=None, max_length=200)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    commit_message: str = Field(default="登记故事位置", max_length=240)
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_position_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _validate_nested_payload(value)
+        if serialized_size(value) > 20_000:
+            raise ValueError("story position metadata exceeds the aggregate tool argument limit")
+        return value
+
+
+class AddStoryPositionPrecedenceArgs(StrictToolArgs):
+    before_position_id: str = Field(min_length=1, max_length=200)
+    after_position_id: str = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=500)
+    commit_message: str = Field(default="登记故事位置先后", max_length=240)
+
+
+class WriteEntityChangeArgs(StageEntityChangeArgs):
+    """Immediate author-authorized entity write; deletes remain proposal-only."""
+
+    action: Literal["create", "update"]
+
+
+class WriteRelationshipChangeArgs(StageRelationshipChangeArgs):
+    """Immediate author-authorized relationship write; deletes remain proposal-only."""
+
+    action: Literal["create", "update"]
+
+
+class WriteFactChangeArgs(StageFactChangeArgs):
+    """Immediate author-authorized fact write; deletes remain proposal-only."""
+
+    action: Literal["create", "update"]
+
+
+class WriteThreadChangeArgs(StageThreadChangeArgs):
+    """Immediate author-authorized story-thread write; deletes remain proposal-only."""
+
+    action: Literal["create", "update"]

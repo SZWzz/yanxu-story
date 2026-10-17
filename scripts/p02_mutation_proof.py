@@ -52,17 +52,23 @@ for _stream in (sys.stdout, sys.stderr):
 REPO = Path(__file__).resolve().parents[1]
 TMP_CACHE = Path(tempfile.mkdtemp(prefix="p02-mutation-pycache-"))
 
-MESSAGES = REPO / "backend/agent_core/messages.py"
-STREAM = REPO / "backend/agent_core/stream.py"
+# 核心已迁到独立包：电池必须打**真正上线的源码**。旧路径 `backend/agent_core/*.py` 现在是
+# 模块别名（`sys.modules` 指向 `yanxu_harness.core.*`），对着别名打等于什么都没打：
+# 备份/恢复改不到实现文件，变异不会死。行号与迁移前逐字节相同（搬迁是逐文件复制）。
+HARNESS_CORE = REPO / "packages/agent-harness/src/yanxu_harness/core"
+MESSAGES = HARNESS_CORE / "messages.py"
+STREAM = HARNESS_CORE / "stream.py"
 PYPROJECT = REPO / "pyproject.toml"
-EVENTS = REPO / "backend/agent_core/events.py"
+EVENTS = HARNESS_CORE / "events.py"
 ENVELOPE = REPO / "backend/agent_runtime/envelope.py"
-QUEUES = REPO / "backend/agent_core/queues.py"
-CANCELLATION = REPO / "backend/agent_core/cancellation.py"
-TYPES = REPO / "backend/agent_core/types.py"
-LOOP = REPO / "backend/agent_core/agent_loop.py"
-TOOL_EXEC = REPO / "backend/agent_core/tool_execution.py"
-AGENT = REPO / "backend/agent_core/agent.py"
+# C1/C2 的目标代码在这里：journal applied ∪ checkpoint executed、以及重放那条 stored result。
+RESUME_MESSAGES = REPO / "backend/agent_runtime/resume_messages.py"
+QUEUES = HARNESS_CORE / "queues.py"
+CANCELLATION = HARNESS_CORE / "cancellation.py"
+TYPES = HARNESS_CORE / "types.py"
+LOOP = HARNESS_CORE / "agent_loop.py"
+TOOL_EXEC = HARNESS_CORE / "tool_execution.py"
+AGENT = HARNESS_CORE / "agent.py"
 PROVIDER = REPO / "backend/agent_runtime/provider.py"
 AGENT_TOOLS = REPO / "backend/agent_tools.py"
 AGENT_TOOL_COMMANDS = REPO / "backend/agent_tool_commands.py"
@@ -78,6 +84,8 @@ STORY_STATE = REPO / "backend/story_state.py"
 STORY_PROJECT_REPO = REPO / "backend/story_project_repository.py"
 CONTEXT_PREP = REPO / "backend/context_prep.py"  # K05 那个唯一的打包入口
 STORY_RAG = REPO / "backend/story_rag.py"  # 检索通道：摘要窗口与嵌块标记的交界处
+# MX139 的落点：本地 dense 臂的 token 守卫在这里（query_dense 的 SQL 绑定参数）。
+STORY_RAG_REPO = REPO / "backend/story_rag_index_repository.py"
 STORY_JOBS = REPO / "backend/story_jobs.py"  # durable job 的领取/结算那几处 guarded-UPDATE
 HISTORY_PANEL = REPO / "frontend/src/features/story/HistoryPanel.tsx"  # 历史面那张标签表
 PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
@@ -89,6 +97,10 @@ RUNTIME_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
 RUNTIME_HISTORY = REPO / "backend/agent_runtime/history.py"
 RUNTIME_SELECTION = REPO / "backend/agent_runtime/selection.py"
 RUNTIME_RUNNER = REPO / "backend/agent_runtime/runner.py"
+# 2026-10-17 接入轮新增的运行时文件（运行时门 / C4 读取侧 / HA04 dry-run）
+RUNTIME_HARNESS_RUNTIME = REPO / "backend/agent_runtime/harness_runtime.py"
+RUNTIME_ARTIFACT_READ = REPO / "backend/agent_runtime/artifact_read_tool.py"
+UPGRADE_MODULE = REPO / "backend/upgrade.py"
 AGENT_SERVICE = REPO / "backend/agent_service.py"
 AI = REPO / "backend/ai.py"  # provider 配置那把尺子的家
 MODEL_SETTINGS = REPO / "backend/model_settings.py"  # provider 配置那把尺子（ai.py 拆分后的家）
@@ -253,16 +265,16 @@ MUTATIONS = [
     (
         "L8 transform_context 的结果回写持久 transcript",
         LOOP,
-        "        messages = await _maybe(config.transform_context(list(context.messages), signal))",
-        "        messages = context.messages = list(await _maybe(config.transform_context(list(context.messages), signal)))",
+        "        if config.persist_transformed_context:",
+        "        if True:  # 无视开关：投影结果直接写回持久 transcript",
         "tests/agent_core/test_agent_loop.py::test_transform_context_on_a_continue_run_does_not_rewrite_the_shared_transcript",
     ),
     (
         "L9 去掉轮数上限（登记差异被删）",
         LOOP,
-        "            if config.max_turns is not None and turns >= config.max_turns:",
-        "            if False:",
-        "tests/agent_core/test_agent_loop.py::test_max_turns_cap_stops_a_runaway_loop",
+        '            if config.max_turns is not None and turns >= config.max_turns:\n                # The completed Nth request may settle its current tool batch, but\n                # queued steering/follow-ups belong to a request that cannot run.',
+        '            if False:  # L9：登记差异（第 N 轮结算但不发新请求）被删',
+        "tests/agent_core/test_agent_loop.py::test_max_turns_does_not_drain_messages_after_the_last_request",
     ),
     (
         "T1 参数准备入口被跳过",
@@ -386,15 +398,15 @@ MUTATIONS = [
     (
         "T16 after 的 override 丢掉 terminate 字段",
         TOOL_EXEC,
-        "    for key in (\"content\", \"details\", \"usage\", \"terminate\"):",
-        "    for key in (\"content\", \"details\", \"usage\"):",
+        "    for key in (\"content\", \"details\", \"usage\", \"terminate\", \"storyide_source_provenance\"):",
+        "    for key in (\"content\", \"details\", \"usage\", \"storyide_source_provenance\"):",
         "tests/agent_core/test_tool_execution.py::test_after_hook_can_mark_the_batch_terminating",
     ),
     (
         "T17 after 的 override 丢掉 usage 字段",
         TOOL_EXEC,
-        "    for key in (\"content\", \"details\", \"usage\", \"terminate\"):",
-        "    for key in (\"content\", \"details\", \"terminate\"):",
+        "    for key in (\"content\", \"details\", \"usage\", \"terminate\", \"storyide_source_provenance\"):",
+        "    for key in (\"content\", \"details\", \"terminate\", \"storyide_source_provenance\"):",
         "tests/agent_core/test_tool_execution.py::test_after_hook_patches_usage_the_same_way_it_patches_content",
     ),
     (
@@ -421,8 +433,8 @@ MUTATIONS = [
     (
         "T21 忽略宿主注入的 convert_to_llm（自定义消息再也进不了模型）",
         LOOP,
-        "    if config.convert_to_llm is not None:",
-        "    if False:",
+        '            messages = transformed\n\n    if config.convert_to_llm is not None:',
+        '            messages = transformed\n\n    if False:',
         "tests/agent_core/test_agent_loop.py::test_continue_from_a_registered_custom_tail_converts_instead_of_rejecting",
     ),
     (
@@ -757,8 +769,8 @@ MUTATIONS = [
     (
         "P2 请求不再声明 stream",
         PROVIDER,
-        "                                   \"stream\": True}",
-        "                                   \"stream\": False}",
+        '            payload = {"model": model_id, "messages": messages, "stream": True}',
+        '            payload = {"model": model_id, "messages": messages}',
         "tests/agent_runtime/test_provider_openai_compat.py::test_payload_carries_the_transcript_in_wire_shape",
     ),
     (
@@ -785,8 +797,8 @@ MUTATIONS = [
     (
         "P6 usage 缺失的字段被伪造成 0（计划 §100）",
         PROVIDER,
-        "        input=number(\"prompt_tokens\"),",
-        "        input=number(\"prompt_tokens\") or 0,",
+        '        input=number("prompt_tokens", "input_tokens"),',
+        '        input=number("prompt_tokens", "input_tokens") or 0,',
         "tests/agent_runtime/test_provider_openai_compat.py::test_usage_fields_are_reported_independently",
     ),
     (
@@ -799,16 +811,18 @@ MUTATIONS = [
     (
         "P8 拼不回 JSON 的工具参数照样发给执行器",
         PROVIDER,
-        "            broken = [index for index, slot in parser.calls.items()\n                      if slot[\"arguments\"].strip() and _parse_arguments(slot[\"arguments\"])[1]]",
-        "            broken: list[int] = []",
+        '        broken = [\n            index\n            for index, slot in parser.calls.items()\n            if slot["arguments"].strip() and _parse_arguments(slot["arguments"])[1]\n        ]',
+        '        broken: list[int] = []',
         "tests/agent_runtime/test_provider_openai_compat.py::test_unparseable_tool_call_arguments_fail_instead_of_reaching_the_executor",
     ),
     (
+        # 靶子换过：原靶子用的是 `wire_field` 那一档，`elif → else` 对它**语义等价**（改成 `else`
+        # 只影响「能力未知(none)」的品牌）。真正能看见它的是「新品牌不该收到任何 reasoning 字段」。
         "P9 能力未知的品牌也收到 reasoning 字段",
         PROVIDER,
         "            elif capability.reasoning_source == \"wire_field\":",
         "            else:",
-        "tests/agent_runtime/test_provider_openai_compat.py::test_a_provider_whose_capability_is_unknown_gets_no_reasoning_field",
+        "tests/agent_runtime/test_provider_openai_compat.py::test_an_unknown_capability_brand_gets_no_reasoning_field_even_when_an_effort_is_requested",
     ),
     (
         "P11 取消判据恒假：读侧一路把剩余帧读完（有界清理失效）",
@@ -983,16 +997,16 @@ MUTATIONS = [
     ),
     (
         "C1 恢复只信快照，不信 journal 的 applied（第二次恢复会重跑）",
-        RUNTIME_CHECKPOINT,
-        "    executed_ids = set(typed.executed_tool_call_ids) | set(applied)",
-        "    executed_ids = set(typed.executed_tool_call_ids)",
+        RESUME_MESSAGES,
+        '        if operation_status == "applied" or (\n            operation_status == "reconciled" and reconciled_as == "applied"\n        ):',
+        '        if False:  # C1 只信快照：journal 说 applied 也不算已完成',
         "tests/test_agent_p08_checkpoint.py::test_resuming_the_same_pause_twice_writes_once",
     ),
     (
         "C2 重放不用 journal 里那份结果（重造一个空的）",
-        RUNTIME_CHECKPOINT,
-        "    stored = (operation or {}).get(\"result\")",
-        "    stored = None",
+        RESUME_MESSAGES,
+        '            terminal_results[call_id] = _json_result(\n                call,\n                operation_result,\n                details={\n                    "replayed": True,',
+        '            terminal_results[call_id] = _json_result(\n                call,\n                {},\n                details={\n                    "replayed": True,',
         "tests/test_agent_p08_checkpoint.py::test_resume_replays_the_confirmed_result_instead_of_executing_again",
     ),
     (
@@ -1019,8 +1033,8 @@ MUTATIONS = [
     (
         "C6 checkpoint 不在暂停那个事务里落（半条暂停）",
         AGENT_STORE,
-        "            if checkpoint is not None:",
-        "            if False:",
+        '                        created_at=now,\n                    )\n                )\n            if checkpoint is not None:\n',
+        '                        created_at=now,\n                    )\n                )\n            if False:  # C6：checkpoint 不在暂停那个事务里落\n',
         "tests/test_agent_p08_checkpoint.py::test_checkpoint_round_trips_with_its_version_and_engine",
     ),
     (
@@ -1031,11 +1045,12 @@ MUTATIONS = [
         "tests/test_agent_p08_checkpoint.py::test_a_rejected_checkpoint_rolls_back_the_entire_pause",
     ),
     (
-        "C8 新表不登记进备份清单（恢复后静默丢 checkpoint）",
+        "C8 新表不登记进项目裁剪（备份里混进别的项目的 checkpoint）",
         STORY_BACKUP,
-        '    "agent_v2_checkpoints",',
-        "",
-        "tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion",
+        # 全库快照之后，能“忘了登记一张新表”的只剩“按 project_id 裁剪”这一步（`_scope_agent_snapshot`）。
+        '            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",\n                    (project_id,),\n                )\n            elif has_history_fts and table in fts_shadow_tables:\n',
+        '            if table == "agent_v2_checkpoints":  # C8：新表不进项目裁剪\n                continue\n            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",\n                    (project_id,),\n                )\n            elif has_history_fts and table in fts_shadow_tables:\n',
+        "tests/test_backup_restore_gates.py::test_a_project_backup_carries_no_checkpoint_from_another_project",
     ),
     (
         "C9 core 路径的处理器看不到 tool_call_id（P07 网关的漏项）",
@@ -1054,9 +1069,9 @@ MUTATIONS = [
     (
         "E2 provider 原生帧被当成文字增量外发（内部推理进浏览器）",
         RUNTIME_PROJECTION,
-        "            if frame_type != \"text_delta\":",
-        "            if False:",
-        "tests/agent_runtime/test_event_projection.py::test_provider_frames_and_thinking_never_reach_the_public_projection",
+        '            if frame_type == "text_delta":\n                delta = str(frame.get("text_delta") or "") if isinstance(frame, Mapping) else ""',
+        '            if True:  # E2\n                delta = str(frame)',
+        "tests/agent_runtime/test_event_projection.py::test_thinking_is_projected_as_bounded_author_text_without_provider_frames_or_signatures",
     ),
     (
         "E3 没报的 usage 被伪造成 0（预算与计费会当真）",
@@ -1117,8 +1132,8 @@ MUTATIONS = [
     (
         "E11 工具结果改回外发 core 的 ToolReturn 外壳（内部表示进浏览器 + 公开形状变了）",
         RUNTIME_PROJECTION,
-        "            \"result\": _public_result(event.result, text),",
-        "            \"result\": _public(event.result),",
+        '        public_result = _public_result(event.result, text)',
+        '        public_result = _public(event.result)  # E11',
         "tests/agent_runtime/test_core_provider_multiround.py::test_a_tool_result_reaches_the_author_as_the_handler_dict_not_the_internals",
     ),
     (
@@ -1164,9 +1179,12 @@ MUTATIONS = [
     # tool_call_id 上发两份结果（旧引擎一份），修完之后这条就是它的守卫。
     (
         "H10 结算过的挂起占位结果不再从续跑历史里去掉（同一笔调用发两份互相矛盾的结果）",
-        RUNTIME_RUNNER,
-        '        if deferred and getattr(message, "tool_call_id", None) in settled:\n            continue\n',
-        "        if deferred and False:\n            continue\n",
+        RESUME_MESSAGES,
+        # 这一格已从 runner 搬到 `assemble_resume_messages`：旧锚点是 `settled` 跳过循环，
+        # 现在是「把终结结果与挂起占位都从句内移除，再在批次后面各补一份」。把移除改回保留，
+        # 同一笔就同时拿到占位与真结果。
+        '            # Remove both settled results and deferred placeholders here. The\n            # unique replacement results are appended after the call batch.\n            continue\n        kept_transcript.append(message)\n',
+        '            # Remove both settled results and deferred placeholders here. The\n            # unique replacement results are appended after the call batch.\n            kept_transcript.append(message)  # H10：占位不再移除，同一笔发两份结果\n            continue\n        kept_transcript.append(message)\n',
         "tests/agent_runtime/test_core_service_flow.py::test_the_resumed_request_carries_exactly_one_result_per_approved_call",
     ),
     # H11/H12：旧数据那两格（专项进度 §21）。都是**量具实测**出来的，不是想出来的形状：
@@ -1400,9 +1418,10 @@ MUTATIONS = [
     (
         "K10 envelope 没登记进备份清单（恢复后少一张表没人报）",
         STORY_BACKUP,
-        '    "agent_v2_history_envelopes",\n',
-        "",
-        "tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion",
+        # 备份计数现在按表名前缀动态枚举；「忘登记」等价于让这一格漏掉 envelope。
+        '        for row in agent.execute(\n            "SELECT name FROM sqlite_master WHERE type = \'table\' ORDER BY name"\n        ).fetchall():\n            table = str(row[0])\n            if not table.startswith(("agent_", "agent_v2_")):\n                continue\n',
+        '        for row in agent.execute(\n            "SELECT name FROM sqlite_master WHERE type = \'table\' ORDER BY name"\n        ).fetchall():\n            table = str(row[0])\n            if table == "agent_v2_history_envelopes":  # K10：新表没登记进备份计数\n                continue\n',
+        "tests/test_agent_durability.py::test_agent_v2_rows_are_backed_up_and_removed_with_the_project",
     ),
     (
         "R1 没写过引擎也算绑过（新会话被当成旧会话，或反之）",
@@ -1580,24 +1599,30 @@ MUTATIONS = [
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_approval_round_trip_writes_once_and_resumes_on_the_same_engine",
     ),
     (
+        # 靶子换过：作者点「拒绝」在装配阶段就结算成终态，走不到这条 except；能看见它的是
+        # 「装配通过、执行时被网关拒绝」那一格（新用例，本轮实测变异 1 failed）。
         "Q4 续跑里被拒的那一笔把整回合炸掉，而不是回到模型",
         RUNTIME_CHECKPOINT,
         "        except (ToolArgsInvalid, ToolCancelled, ToolRejected) as settled:",
         "        except ZeroDivisionError as settled:",
-        "tests/agent_runtime/test_core_service_flow.py::test_a_declined_approval_does_not_ask_the_author_twice",
+        "tests/test_agent_p08_checkpoint.py::test_a_rejected_call_during_resume_becomes_an_error_result_for_the_model",
     ),
     (
         "Q5 被拒的一笔在 transcript 里成了成功结果（模型下一句就说写好了）",
-        RUNTIME_RUNNER,
-        "                details=result.get(\"details\"),\n                is_error=bool(result.get(\"is_error\")),",
-        "                details=result.get(\"details\"),\n                is_error=False,",
+        RESUME_MESSAGES,
+        # 被拒的一笔是在 `assemble_resume_messages` 里被定成错误终结结果的；
+        # runner 只是原样把那份 `ToolResultMessage` 交给模型，所以落锚点在这一层。
+        '                details={"kind": "approval_denied", "interaction_id": str(interaction.get("interaction_id") or "")},\n                is_error=True,\n            )\n',
+        '                details={"kind": "approval_denied", "interaction_id": str(interaction.get("interaction_id") or "")},\n                is_error=False,  # Q5：被拒的一笔在模型历史里成了成功\n            )\n',
         "tests/agent_runtime/test_core_service_flow.py::test_a_declined_approval_does_not_ask_the_author_twice",
     ),
     (
         "Q6 被拒的一笔在时间线上显示成成功（作者看到的与事实相反）",
         RUNTIME_RUNNER,
-        "                    result=result,\n                    is_error=bool(result.get(\"is_error\")),",
-        "                    result=result,\n                    is_error=False,",
+        # 被拒的一笔走的是 `resumed.replayed` 那一支的 ToolExecutionEnd（`message.tool_call_id`，
+        # 不是 `call.id`）；这里把 is_error 恒置 False，事件就报成成功。
+        '            await emit(\n                ToolExecutionEnd(\n                    tool_call_id=message.tool_call_id,\n                    tool_name=message.tool_name,\n                    result={"content": [{"type": "text", "text": text}], "details": dict(details)},\n                    is_error=bool(message.is_error),\n                )\n            )\n',
+        '            await emit(\n                ToolExecutionEnd(\n                    tool_call_id=message.tool_call_id,\n                    tool_name=message.tool_name,\n                    result={"content": [{"type": "text", "text": text}], "details": dict(details)},\n                    is_error=False,  # Q6：被拒的一笔在时间线上成了成功\n                )\n            )\n',
         "tests/agent_runtime/test_core_service_flow.py::test_a_declined_approval_does_not_ask_the_author_twice",
     ),
     (
@@ -1610,9 +1635,9 @@ MUTATIONS = [
     (
         "Q8 续跑执行的那几笔不上时间线（作者看不见落没落地）",
         RUNTIME_RUNNER,
-        "            await emit(\n                ToolExecutionEnd(\n                    tool_call_id=call.id,\n                    tool_name=call.name,\n                    result=result,\n                    is_error=bool(result.get(\"is_error\")),\n                )\n            )",
-        "            await on_event(HarnessEvent(\"noop_settled\", \"running\", {}))",
-        "tests/agent_runtime/test_core_service_flow.py::test_a_declined_approval_does_not_ask_the_author_twice",
+        '            await emit(\n                ToolExecutionEnd(\n                    tool_call_id=call.id,\n                    tool_name=call.name,\n                    result=result,\n                    is_error=bool(result.get("is_error")),\n                )\n            )\n        for message in resumed.replayed:',
+        '            await on_event(HarnessEvent("noop_settled", "running", {}))\n        for message in resumed.replayed:',
+        "tests/test_agent_stub_provider.py::test_approving_a_card_after_a_configuration_change_never_dials_the_retired_one",
     ),
     (
         "Q9 把计数搬回授权之前（没发生的写也算一次写，收尾被门拦下）",
@@ -1708,15 +1733,15 @@ MUTATIONS = [
     (
         "Y3 耗时锚点搬到工具投影之后（两引擎的 duration_ms 不再可比）",
         RUNTIME_RUNNER,
-        "        projector = self.projector_factory()\n        tools = self._tools(context)\n        history = _as_core_messages(message_history or ())\n        face = _RunFace(\n            projector=projector,",
-        "        tools = self._tools(context)\n        history = _as_core_messages(message_history or ())\n        face = _RunFace(\n            projector=self.projector_factory(),",
+        '        projector = self.projector_factory()\n        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_confirmation(\n            _routing_prompt_for_retry(author_prompt, message_history),\n            message_history,\n            author_prompt=author_prompt,\n        )\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,',
+        '        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_confirmation(\n            _routing_prompt_for_retry(author_prompt, message_history),\n            message_history,\n            author_prompt=author_prompt,\n        )\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,\n        projector = self.projector_factory()  # Y3：耗时锚点挪到工具投影之后',
         "tests/agent_runtime/test_core_runner.py::test_duration_ms_uses_the_same_anchor_as_the_old_harness",
     ),
     (
         "Y4 投影器不再把 text_delta 变成产品事件（浏览器只剩整段答案）",
         RUNTIME_PROJECTION,
-        "            if frame_type != \"text_delta\":",
-        "            if True:",
+        '            if frame_type == "text_delta":',
+        '            if False:  # Y4',
         "tests/agent_runtime/test_core_service_flow.py::test_a_plain_answer_turn_puts_the_expected_event_sequence_on_the_wire",
     ),
     (
@@ -1736,8 +1761,8 @@ MUTATIONS = [
     (
         "Z3 恢复判据不再排除提问：作者答过的问题会被重放再问一遍",
         AGENT_SERVICE,
-        "        if all(str(item.get(\"kind\") or \"\") == \"question\" for item in rows):\n            return False",
-        "        if False:\n            return False",
+        '        if any(str(item.get("kind") or "") not in {"question", "approval", "child_wait"} for item in rows):\n',
+        '        if any(str(item.get("kind") or "") not in {"approval", "child_wait"} for item in rows):\n',
         "tests/agent_runtime/test_core_service_flow.py::test_a_question_answered_by_the_author_reopens_the_run_without_reasking",
     ),
     (
@@ -1897,8 +1922,8 @@ MUTATIONS = [
     (
         "MX9 让 §1.8 的 chord 行与 §1.10 的镜像行给出不同判定（同一符号两个答案）",
         PORT_MATRIX,
-        '| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** |',
-        '| `JsonValue` | type | `@earendil-works/chord:10` | **延后** |',
+        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**不适用**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`packages/agent-harness/src/yanxu_harness/core/cancellation.py#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
+        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **延后** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**延后**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`packages/agent-harness/src/yanxu_harness/core/cancellation.py#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
         "tests/test_agent_core_boundaries.py::test_port_matrix_gives_every_row_a_final_disposition",
     ),
     (
@@ -1974,9 +1999,9 @@ MUTATIONS = [
     (
         "MX20 投影把 thinking/工具增量也当文字外发：隐藏推理与厂商私有帧进公开 DTO",
         EVENT_PROJECTION,
-        '            if frame_type != "text_delta":\n                return []  # thinking/工具增量今天都没有对应产品事件；不外发，也不自造一种',
-        '            if frame_type != "text_delta":\n                return [HarnessEvent("assistant_message_delta", "running", {"text_delta": str(frame)})]',
-        'tests/agent_runtime/test_public_dto_leak.py::test_a_successful_turn_exposes_no_raw_provider_content',
+        '                return self._queue_thinking(delta)',
+        '                return [HarnessEvent("assistant_message_delta", "running", {"text_delta": str(frame)})]  # MX20',
+        'tests/agent_runtime/test_public_dto_leak.py::test_a_successful_turn_exposes_author_thinking_but_no_raw_provider_content',
     ),
     (
         "MX21 终态失败消息把 api_key 拼进去：给作者读的错文成了凭据外漏口",
@@ -2016,8 +2041,8 @@ MUTATIONS = [
     (
         'MX26 类型格的重发豁免绕过 id 配对这道门：那一笔到底落没落地没人看',
         LEGACY_PROOF,
-        '    if removed and (not set(removed) <= {"tool_requested"} or not pairing_clean):',
-        '    if removed and not set(removed) <= {"tool_requested"}:  # MX26',
+        '        if not set(removed) <= allowed_removals or not pairing_clean:',
+        '        if not set(removed) <= allowed_removals:  # MX26',
         'tests/agent_runtime/test_legacy_vault_comparator.py::test_the_rerequest_allowance_only_covers_the_measured_shape',
     ),
     (
@@ -2150,8 +2175,8 @@ MUTATIONS = [
     (
         'MX45 作者点重试不再带当前配置：失败回合那份退休快照被原样重放，配置一改就再也重试不动',
         AGENT_SERVICE,
-        'retry_attempt = store.create_retry_attempt(turn_id, retry_config=self._provider_snapshot(project_id))',
-        'retry_attempt = store.create_retry_attempt(turn_id)  # MX45',
+        '        retry_attempt = store.create_retry_attempt(\n            turn_id,\n            trigger=retry_trigger,\n            retry_config=self._provider_snapshot(project_id),\n        )\n',
+        '        retry_attempt = store.create_retry_attempt(\n            turn_id,\n            trigger=retry_trigger,\n        )\n',
         'tests/test_agent_durability.py::test_retry_after_a_changed_provider_configuration_dials_the_current_one',
     ),
     (
@@ -2175,7 +2200,10 @@ MUTATIONS = [
         '        config = _json(previous_attempt["config_json"] if previous_attempt else "{}", {})',
         '        base_history = _json(previous_attempt["result_history_json"] if previous_attempt else "[]", [])\n'
         '        config = {}  # MX48：不再带这份快照，续跑于是按 live 设置发出去',
-        'tests/test_agent_stub_provider.py::test_approving_a_card_after_a_configuration_change_never_dials_the_retired_one',
+        # 这一条的靶子换过：`config = {}` 在样本用例（卡挂着时换了配置）里与未变异**语义等价**
+        # —— 两侧都会因指纹不匹配而拒绝恢复，所以那条用例看不出差别。真正能看见它的是
+        # 「配置没变的普通批准续跑」：丢掉冻结快照会让这次恢复被拒。
+        'tests/agent_runtime/test_core_service_flow.py::test_a_core_approval_round_trip_writes_once_and_resumes_on_the_same_engine',
     ),
     (
         'MX49 重试那格的允许规则变成无条件放行：旧树那一侧根本不是登记过的形状也照样被放行',
@@ -2472,8 +2500,8 @@ MUTATIONS = [
     (
         'MX92 报路径的那一步自己会抛：体检在「印坏消息」的路上崩掉，最坏是崩在快照之后、还原之前',
         SELF_BATTERY,
-        '    return str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path)\n\n\ndef check_anchors',
-        '    return str(path.relative_to(REPO))  # MX92：仓库外的路径直接抛\n\n\ndef check_anchors',
+        '    return str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path)\n\n\ndef _harness_import_source',
+        '    return str(path.relative_to(REPO))  # MX92：仓库外的路径直接抛\n\n\ndef _harness_import_source',
         'tests/test_p02_mutation_proof_guard.py::test_a_full_run_refuses_before_writing_a_single_file',
     ),
     (
@@ -2653,8 +2681,8 @@ MUTATIONS = [
         'MX114 把 CI 里那份「取全历史」撤掉：浅克隆下锚点门会把 221 格好引用读成「文件不存在」，'
         '下一次有人就会为了过门去把对的引用改坏（评审 astra 第 2 条）',
         QUALITY,
-        '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0',
-        '      - uses: actions/checkout@v4  # MX114：退回默认 depth 1',
+                '      # frontend / compose 确实不读历史（前端门比的是产物摘要，不是 commit）。\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n',
+                '      # frontend / compose 确实不读历史（前端门比的是产物摘要，不是 commit）。\n      - uses: actions/checkout@v4  # MX114：退回默认 depth 1\n',
         'tests/test_docs_anchor_check.py::'
         'test_every_ci_job_that_runs_the_python_suite_fetches_full_history',
     ),
@@ -2760,9 +2788,8 @@ MUTATIONS = [
         'MX125 让打包层重新按用途整段关闸：作者档的包里又能长出 `private` 那一行。这一格与 MX123/MX124 不同面 —— '
         '那两条量的是读工具，这一条量的是"包就是模型输入"（DEV-20260927-041 新量到的第五处）',
         CONTEXT_PREP,
-        '    if not enabled:\n        return rows, [], 0, 0, 0, 0\n',
-        '    if not enabled:\n        return rows, [], 0, 0, 0, 0\n'
-        '    if purpose != "pov_generation" or not viewer_entity_id:\n        return rows, [], 0, 0, 0, 0  # MX125\n',
+        '    if purpose == "pov_missing":\n',
+        '    if purpose != "pov_generation":\n        return rows, [], 0, 0, 0, 0  # MX125：作者档整段关闸，private 又进模型输入\n    if purpose == "pov_missing":\n',
         'tests/test_context_prep_service.py::test_a_private_record_stays_out_of_the_author_tier_package',
     ),
     (
@@ -2794,8 +2821,10 @@ MUTATIONS = [
         'MX129 让检索摘要的窗口重新可以切在嵌块标记中间：`!-- storyide:fact:x -->` 认不出来，'
         '紧跟其后的被挡正文就绕过打包层那道裁块判定进了模型输入（OPEN-031 量到的就是这一族）',
         STORY_RAG,
-        '    start = _outside_embedded_marker(content, max(0, position - width // 3))\n',
-        '    start = max(0, position - width // 3)  # MX129：不等标记边界了\n',
+        # 锚点已从“去掉 start 的边界修正”（与上面那个 `marker.start() <= position < block_end` 早返回冗余、杀不掉）
+        # 收到真正决定窗口起点的那个早返回：把它从“块开头”改成“命中点”，窗口就切在标记中间。
+        '            return content[marker.start():block_end], marker.start(), block_end\n',
+        '            return content[position:block_end], position, block_end  # MX129：窗口起点切在嵌块标记中间\n',
         'tests/test_context_prep_service.py::test_a_retrieval_snippet_never_splits_a_canon_marker',
     ),
     (
@@ -2810,8 +2839,8 @@ MUTATIONS = [
         'MX131 移除 Agent/Story Job 共用的全局运行槽检查：Agent 占槽期间 Story Job 仍被领取，'
         '违反 N05 的共享容量合同',
         STORY_JOBS,
-        '            if not has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n            ):\n',
-        '            if has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n            ):  # MX131：available slot 与 busy slot 的分支反转\n',
+        '            if not has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n                agent_connection=agent_connection,\n                story_connection=connection,\n            ):\n',
+        '            if has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n                agent_connection=agent_connection,\n                story_connection=connection,\n            ):\n',
         'tests/test_agent_admission.py::test_agent_and_story_job_claims_share_one_global_running_slot',
     ),
     (
@@ -2832,8 +2861,8 @@ MUTATIONS = [
         'MX134 retry 不再把"结果不明"单独挡住（换成一句通用拒答）：作者就分不清"不许重试"与"要人工核对"，'
         '而 §8 要的是 unknown 当一个状态、不当一个错误',
         STORY_JOBS,
-        'raise JobError("outcome_unknown_requires_manual_review")',
-        'raise JobError("job_not_retryable")',
+        '            if row["status"] == "outcome_unknown":\n                raise JobError("outcome_unknown_requires_manual_review")',
+        '            if row["status"] == "outcome_unknown":\n                raise JobError("job_not_retryable")',
         'tests/test_job_late_result.py::test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover',
     ),
     (
@@ -2867,12 +2896,89 @@ MUTATIONS = [
         'tests/test_story_rag_invalidation.py::test_a_dangling_reference_is_reported_even_with_no_seeds_at_all',
     ),
     (
-        'MX139 把本地 dense 臂的"零重合当无信号"拿掉：`(余弦+1)/2` 又给任何查询发一张 ~0.5 的入场券，'
+                'MX139 把本地 dense 臂的"零重合当无信号"拿掉：`(余弦+1)/2` 又给任何查询发一张 ~0.5 的入场券，'
         '毫不相关的稿子被当成"交给模型的参考资料"（DEC-012 裁的就是这一格）',
-        STORY_RAG,
-        '            if local_query_tokens is not None and not (local_query_tokens & cjk_tokens(str(row["text"] or ""))):\n                continue\n',
-        '            if local_query_tokens is None:\n                continue  # MX139：等于永远不裁，底分又回来了\n',
-        'tests/test_ai_jobs_rag.py::test_the_local_dense_arm_treats_zero_overlap_as_no_signal',
+        STORY_RAG_REPO,
+        '                    "use_token_guard": 0 if tokens is None else 1,\n',
+        '                    "use_token_guard": 0,  # MX139：本地 dense 臂不再把零重合当无信号\n',
+        "tests/test_ai_jobs_rag.py::test_the_local_dense_arm_treats_zero_overlap_as_no_signal",
+    ),
+    (
+        'MX141 child_wait 的「成功」分支被抹掉：孩子在跑完之后仍被读成「还没有可用结果」，父任务会卡在等待',
+        REPO / "backend/agent_runtime/resume_messages.py",
+        '    if status == "succeeded":\n        result = decision.get("result")',
+        '    if False:\n        result = decision.get("result")',
+        'tests/agent_runtime/test_resume_batch_contract.py::test_a_child_wait_resumes_only_with_the_childs_result',
+    ),
+    (
+        'MX142 草稿的「一个写作任务」归属检查被删：另一个任务能接管同一份草稿（两个任务各自推进同一份稿子）',
+        REPO / "backend/agent_chapter_drafts.py",
+        '            if bound_task and incoming_task and bound_task != incoming_task:',
+        '            if False and bound_task and incoming_task and bound_task != incoming_task:',
+        'tests/agent_runtime/test_chapter_draft_progress.py::test_a_second_writing_task_cannot_take_the_same_draft',
+    ),
+    (
+        'MX143 摘要等待不再受运行剩余期限约束：一次摘要可以拖过整跑的期限',
+        REPO / "backend/agent_service.py",
+        '            if remaining < allowed:\n',
+        '            if False:\n',
+        'tests/agent_runtime/test_summary_deadline_budget.py::test_a_longer_summary_budget_is_capped_by_the_remaining_run_time',
+    ),
+    (
+        'MX144 孤儿孩子不再归队：崩溃留下的 running 行永远没人领，父任务永远等不到结果',
+        REPO / "backend/agent_store.py",
+        '                if cursor.rowcount:\n                    requeued.append(self._child_run_row(row))',
+        '                if False:\n                    requeued.append(self._child_run_row(row))',
+        'tests/agent_runtime/test_child_run_driver.py::test_an_orphaned_running_child_is_requeued_after_the_grace_period',
+    ),
+    (
+        "MX201 运行时门对版本不符不再拦截（装错 wheel 照跑）",
+        RUNTIME_HARNESS_RUNTIME,
+        "    if found != HARNESS_REQUIRED_VERSION or missing_modules or missing_symbols:",
+        "    if False:",
+        "tests/agent_runtime/test_harness_runtime_guard.py::test_a_different_installed_version_is_refused_by_name",
+    ),
+    (
+        "MX202 运行时门不再核对符号（同名不同实现放行）",
+        RUNTIME_HARNESS_RUNTIME,
+        "    missing_symbols = _missing_symbols()",
+        "    missing_symbols = []",
+        "tests/agent_runtime/test_harness_runtime_guard.py::test_a_missing_symbol_is_caught_even_when_the_version_matches",
+    ),
+    (
+        "MX203 模型循环起跑前不再核对发行物（门只在测试里存在）",
+        RUNTIME_RUNNER,
+        "        verify_harness_runtime()\n",
+        "        pass  # 变异：不再核对发行物\n",
+        "tests/agent_runtime/test_harness_runtime_guard.py::test_the_model_loop_checks_the_guard_before_it_runs",
+    ),
+    (
+        "MX204 dry-run 只看迁移后的状态：解不开的旧历史不再阻塞（报告里消失）",
+        UPGRADE_MODULE,
+        '    elif before["legacy_undecodable_session_ids"] or after["legacy_undecodable_session_ids"]:',
+        '    elif after["legacy_undecodable_session_ids"]:',
+        "tests/test_agent_preflight_dry_run.py::test_an_undecodable_legacy_history_blocks_instead_of_passing_as_empty",
+    ),
+    (
+        "MX205 dry-run 把 Agent schema 版本读成「问不出来」（user_version 恒为 0 那个坑）",
+        UPGRADE_MODULE,
+        '        if "agent_v2_schema_meta" in tables:\n            row = connection.execute(\n',
+        "        if False:\n            row = connection.execute(\n",
+        "tests/test_agent_preflight_dry_run.py::test_the_dry_run_reports_what_would_change_and_writes_nothing",
+    ),
+    (
+        "MX206 artifact.read 不再把契约错误翻成模型看得见的参数错误（改成一炸到底）",
+        RUNTIME_ARTIFACT_READ,
+        "        except ContractError as refusal:",
+        "        except ZeroDivisionError as refusal:",
+        "tests/agent_runtime/test_artifact_read_tool.py::test_a_reference_from_another_store_is_an_error_result_not_a_crash",
+    ),
+    (
+        "MX207 artifact.read 去掉结果余量（读数会被宿主自己的闸门砍尾）",
+        RUNTIME_ARTIFACT_READ,
+        "        max_result_chars=int(max_chars) + ARTIFACT_READ_RESULT_HEADROOM,",
+        "        max_result_chars=int(max_chars),",
+        "tests/agent_runtime/test_artifact_read_tool.py::test_the_read_result_stays_inside_the_hosts_own_per_tool_limit",
     ),
 ]
 
@@ -2885,6 +2991,46 @@ def _shown(path: Path) -> str:
     所以这里不判错、只保证「报得出」：绝对路径原样印。
     """
     return str(path.relative_to(REPO)) if path.is_relative_to(REPO) else str(path)
+
+
+def _harness_import_source() -> Path | None:
+    """解释器实际导入的 `yanxu_harness` 在哪棵树；`None` = 装不成。"""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("yanxu_harness")
+    except (ImportError, ValueError):
+        return None
+    if spec is None:
+        return None
+    origin = getattr(spec, "origin", None)
+    if not origin:
+        locations = getattr(spec, "submodule_search_locations", None) or []
+        origin = locations[0] if locations else None
+    return Path(origin).resolve() if origin else None
+
+
+def frozen_harness_entries_are_in_scope() -> bool:
+    """冻结副本条目只在「被测代码就是这棵副本」时才有意义。
+
+    HA01 起运行时来自随仓库提供的发行物（`vendor/harness/`），项目内的
+    `packages/agent-harness/` 只是迁移期的冻结历史。此时改写那棵树里的 `agent_loop.py`
+    对被测代码**没有影响** —— 跑出来的不是「守卫无效」，而是「测量无效」，而后者冒充前者
+    比没有守卫更糟（会把人引向删掉正确的守卫）。所以这一类条目默认不计入，并**明面印出**
+    被排除的条数；想跑它们得让解释器真的导入这棵副本
+    （`PYTHONPATH=packages/agent-harness/src`），那时本条自动成立。
+    """
+    source = _harness_import_source()
+    if source is None:
+        return False
+    frozen = HARNESS_CORE.resolve()
+    return source == frozen or frozen in source.parents
+
+
+def _entry_in_scope(entry: tuple) -> bool:
+    if frozen_harness_entries_are_in_scope():
+        return True
+    return HARNESS_CORE.resolve() not in entry[1].resolve().parents
 
 
 def check_anchors(restrict: set[str] | None = None) -> int:
@@ -2900,6 +3046,14 @@ def check_anchors(restrict: set[str] | None = None) -> int:
     broken: list[str] = []
     repeated: list[str] = []
     entries = [e for e in MUTATIONS if restrict is None or e[0].split()[0] in restrict]
+    skipped = [e for e in entries if not _entry_in_scope(e)]
+    entries = [e for e in entries if _entry_in_scope(e)]
+    if skipped:
+        source = _harness_import_source()
+        print(
+            f"冻结副本条目 {len(skipped)} 条本次不计入：运行时来自 {source or '（未知）'}，"
+            "改写 packages/agent-harness 不影响被测代码（HA01 起它只是历史与对照）。"
+        )
     for name, path, old, new, target in entries:
         if not path.is_file():
             broken.append(f"{name}：目标文件不存在 {_shown(path)}")
@@ -2992,7 +3146,13 @@ def main() -> int:
     if broken:
         print(f"锚点/节点名已坏 {broken} 条 —— 这一趟一个字节都没写；先修锚点再重跑。", file=sys.stderr)
         return 2
-    original = snapshot({m[1] for m in MUTATIONS})
+    scheduled = [m for m in MUTATIONS if _entry_in_scope(m)]
+    if len(scheduled) != len(MUTATIONS):
+        print(
+            f"冻结副本条目 {len(MUTATIONS) - len(scheduled)} 条本次不计入：运行时是随仓库提供的发行物，"
+            "改写 packages/agent-harness 不会影响被测代码。这些条目在独立仓库用自己的套件证明。"
+        )
+    original = snapshot({m[1] for m in scheduled})
 
     def _restore_and_exit(*_args):
         # SIGTERM/SIGKILL 不会走 `finally`（TaskStop、`kill`、Ctrl-C 之外的信号都在这里），
@@ -3007,7 +3167,7 @@ def main() -> int:
     killed: list[str] = []
     survived: list[str] = []
     try:
-        for name, path, old, new, target in MUTATIONS:
+        for name, path, old, new, target in scheduled:
             tag = name.split()[0]
             if wanted and tag not in wanted:
                 continue

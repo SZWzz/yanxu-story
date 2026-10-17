@@ -21,6 +21,7 @@ from ...project_backup_service import (
 from ...story_job_worker import StoryJobWorker
 from ...story_jobs import DurableJobService, JobError
 from ...story_review import ReviewError, ReviewService
+from ...story_material_workflows import StoryMaterialWorkflowError, StoryMaterialWorkflowService
 from ...story_state import StoryStateError
 
 api_router = APIRouter()
@@ -48,6 +49,80 @@ def get_story_review(project_id: str | None = None) -> ReviewService:
 
 def get_story_jobs(project_id: str | None = None) -> DurableJobService:
     return DurableJobService(get_project_context(project_id).story_store)
+
+
+def get_story_material_workflows(project_id: str | None = None) -> StoryMaterialWorkflowService:
+    return StoryMaterialWorkflowService(
+        get_project_context(project_id).story_store,
+        notes_root=get_project_notes_dir(project_id, create=False),
+    )
+
+
+@api_router.get("/story/material-maintenance-workflows", tags=["Story"])
+async def list_story_material_workflows(limit: int = 20, project_id: str | None = None):
+    try:
+        return check_story_json_response({"workflows": get_story_material_workflows(project_id).list(limit=limit)})
+    except (StoryMaterialWorkflowError, StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/material-maintenance-workflows", tags=["Story"])
+async def create_story_material_workflow(data: dict, request: Request, project_id: str | None = None):
+    try:
+        await require_story_json_write_budget(request)
+        workflow = get_story_material_workflows(project_id).create(
+            str(data.get("kind") or ""),
+            chapter_id=str(data.get("chapter_id") or ""),
+            position_id=str(data.get("effective_position_id") or ""),
+        )
+        return check_story_json_write_response(workflow)
+    except (StoryMaterialWorkflowError, StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/material-maintenance-workflows/{run_id}", tags=["Story"])
+async def get_story_material_workflow(run_id: str, project_id: str | None = None):
+    try:
+        workflow = get_story_material_workflows(project_id).get(run_id)
+        if workflow is None:
+            raise HTTPException(status_code=404, detail="workflow_not_found")
+        return check_story_json_response(workflow)
+    except HTTPException:
+        raise
+    except (StoryMaterialWorkflowError, StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/material-maintenance-workflows/{run_id}/batches/{batch_id}", tags=["Story"])
+async def get_story_material_workflow_batch(run_id: str, batch_id: str, project_id: str | None = None):
+    try:
+        batch = get_story_material_workflows(project_id).get_batch(run_id, batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="workflow_batch_not_found")
+        return check_story_json_response(batch)
+    except HTTPException:
+        raise
+    except (StoryMaterialWorkflowError, StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.patch("/story/material-maintenance-workflows/{run_id}/batches/{batch_id}", tags=["Story"])
+async def update_story_material_workflow_batch(
+    run_id: str, batch_id: str, data: dict, request: Request, project_id: str | None = None,
+):
+    try:
+        await require_story_json_write_budget(request)
+        workflow = get_story_material_workflows(project_id).update_batch(
+            run_id,
+            batch_id,
+            expected_revision=data.get("expected_revision"),
+            status=str(data.get("status") or ""),
+            note=str(data.get("note") or ""),
+            author_confirmed_no_changes=data.get("author_confirmed_no_changes", False),
+        )
+        return check_story_json_write_response(workflow)
+    except (StoryMaterialWorkflowError, StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
 
 
 @api_router.post("/story/audits", tags=["Story"])

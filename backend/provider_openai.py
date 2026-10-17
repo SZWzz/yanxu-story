@@ -147,8 +147,8 @@ def reasoning_effort_options(
 # 客户端身份三件：一些 relay 按 X-Title / User-Agent 做限流与归因，缺了会被当成陌生客户端。
 CLIENT_IDENTITY_HEADERS: dict[str, str] = {
     "HTTP-Referer": "https://storyide.local",
-    "X-Title": "StoryIDE",
-    "User-Agent": "StoryIDE/0.3.2",
+    "X-Title": "Yanxu",
+    "User-Agent": "Yanxu/0.6.0",
 }
 
 
@@ -211,6 +211,45 @@ def _opencode_go_reasoning_fields(model: str, requested: str) -> tuple[dict[str,
         )
         return ({"reasoning_effort": mapped}, {}) if mapped else ({}, {})
     return {}, {}
+
+
+def agent_session_title_reasoning_effort(
+    provider: str,
+    model: str,
+    declared_efforts: Any = None,
+    endpoint_kind: str | None = None,
+) -> str:
+    """Choose the lightest reasoning mode the title request can reliably use.
+
+    Prefer a real wire-level thinking-off switch. A UI ``none`` option often
+    means only "omit the reasoning field", which can leave the provider's own
+    default thinking mode enabled. In that case choose the lowest known graded
+    effort for this provider/model.
+    """
+
+    provider_name = normalize_provider_name(provider)
+    normalized_endpoint = normalize_endpoint_kind(
+        endpoint_kind,
+        fallback=default_endpoint_kind(model),
+    )
+    if normalized_endpoint == OPENAI_CHAT_COMPLETIONS:
+        if supports_binary_thinking_mode(provider_name, model):
+            return "none"
+        if provider_name == "opencode-go":
+            _top_level, extra_body = _opencode_go_reasoning_fields(model, "none")
+            if extra_body.get("thinking", {}).get("type") == "disabled":
+                return "none"
+
+    options = reasoning_effort_options(provider_name, model, declared_efforts)
+    supported = {
+        str(option.get("value") or "").strip().lower()
+        for option in options
+        if isinstance(option, Mapping)
+    }
+    return next(
+        (effort for effort in _REASONING_EFFORT_LADDER if effort != "none" and effort in supported),
+        "none",
+    )
 
 
 def normalize_reasoning_effort(
@@ -626,7 +665,7 @@ class OpenAICompatibleProvider:
     ) -> list[dict[str, Any]]:
         models_base_url = api_base_url(self.base_url)
         endpoint = models_base_url if models_base_url.endswith("/models") else f"{models_base_url}/models"
-        # Use the same truthful StoryIDE client identity as generation requests.
+        # Use the same truthful Yanxu client identity as generation requests.
         # Without this urllib supplies `Python-urllib/...`, which can trip a
         # provider's Cloudflare Browser Integrity Check on the catalog route.
         headers = {"Accept": "application/json", **CLIENT_IDENTITY_HEADERS}
@@ -713,8 +752,8 @@ def _opencode_go_headers(request: ModelRequest) -> Mapping[str, str]:
         session_id = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
     return {
         "HTTP-Referer": "https://storyide.local",
-        "X-Title": "StoryIDE",
-        "User-Agent": "StoryIDE/0.3.2",
+        "X-Title": "Yanxu",
+        "User-Agent": "Yanxu/0.6.0",
         "x-opencode-session": session_id,
     }
 

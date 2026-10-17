@@ -1,4 +1,4 @@
-"""Resolve one isolated StoryIDE configuration snapshot.
+"""Resolve one isolated Yanxu configuration snapshot.
 
 The resolver performs no vault or plugin I/O. Callers receive a fresh mutable
 view from ``ConfigSnapshot.as_dict()`` so apps and tests cannot share nested
@@ -111,7 +111,7 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     ui.setdefault("default_theme", "light")
     ui.setdefault("autosave_delay_ms", 1000)
 
-    app.setdefault("name", "StoryIDE")
+    app.setdefault("name", "砚叙故事台 · Yanxu")
     app_name = str(app.get("name") or "").strip()
     if not app_name:
         raise ConfigError("app.name must be a non-empty string")

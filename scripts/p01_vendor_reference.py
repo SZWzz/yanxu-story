@@ -5,7 +5,17 @@
 
 用法：
     .venv/bin/python scripts/p01_vendor_reference.py            # 落盘 + 生成 MANIFEST
-    .venv/bin/python scripts/p01_vendor_reference.py --verify    # 只校验已落盘文件的 SHA
+    .venv/bin/python scripts/p01_vendor_reference.py --verify    # 离线校验（默认，不需要 pi checkout）
+    .venv/bin/python scripts/p01_vendor_reference.py --verify-upstream   # 历史溯源核对（需要 checkout）
+
+`--verify` 与 `--verify-upstream` 是**两件不同的事**，2026-07-15 起分开：
+
+* `--verify`（默认）是**发布门**：拿 `scripts/p01_reference_pins.py` 里冻结的 digest 表逐文件比对，
+  只读本地文件，不调用 git、不联网、不需要 pi checkout。pin 住在 `scripts/`，样本住在
+  `docs/reference/`，两份东西只能各改一次、各看一眼。
+* `--verify-upstream` 是**历史溯源核对**：回 pi checkout 按固定 commit 重取源码逐字节比对。
+  它证明「当年落盘的是那个 commit 的字节」，但它是可选的一次性审计，不是构建/发布的前置条件
+  —— 上游 checkout、网络和 Node 都不该出现在发布链上（作者 2026-10-14 维护政策）。
 
 安全边界：
 - 参考仓库严格只读（只用 `git show`，不 clone、不 fetch、不改 `<UPSTREAM>`）。
@@ -126,24 +136,82 @@ def vendor() -> int:
     return 0
 
 
-def verify() -> int:
-    bad = []
-    for rel in FILES:
-        path = DEST / rel
-        want = sha256(git_show(COMMIT, rel))
-        if not path.exists():
-            bad.append(f"{rel}: 缺失")
-        elif sha256(path.read_bytes()) != want:
-            bad.append(f"{rel}: SHA 不符")
-    lic = DEST.parent / "LICENSE"
-    if not lic.exists() or sha256(lic.read_bytes()) != sha256(git_show(COMMIT, LICENSE)):
-        bad.append("LICENSE: 缺失或 SHA 不符")
-    if bad:
-        print("校验失败:", *bad, sep="\n  ")
+def load_pins():
+    """按**本文件所在目录**载入冻结表，不依赖启动方式。
+
+    用 `p01_reference_pins.py` 的路径直载而不是普通 `import`：脚本被 `runpy`
+    或从别的 cwd 拉起时，它自己的目录不一定在 `sys.path` 上，而「怎么启动」不该改变
+    「校验用的是哪张表」。
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "p01_reference_pins.py"
+    spec = importlib.util.spec_from_file_location("p01_reference_pins", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"冻结 digest 表不可读：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def verify_offline() -> int:
+    """默认校验：本地冻结 digest，不需要 pi checkout、网络或 Node。"""
+    pins = load_pins()
+    PINNED_SHA256, UPSTREAM_COMMIT, check = (
+        pins.PINNED_SHA256,
+        pins.UPSTREAM_COMMIT,
+        pins.verify_offline,
+    )
+
+    problems = check(DEST.parent)
+    if problems:
+        print("离线校验失败:", *problems, sep="\n  ")
+        print(f"\n权威是本脚本同目录的 p01_reference_pins.py（冻结 commit {UPSTREAM_COMMIT[:8]}）。")
+        print("若确实要更新参考样本，改样本**同时**更新那张表，并重跑 tests/test_reference_integrity.py。")
         return 1
-    print(f"校验通过：{len(FILES) + 1} 文件与 commit {COMMIT[:8]} 逐字节一致")
+    print(f"离线校验通过：{len(PINNED_SHA256)} 文件与冻结 digest 逐字节一致（commit {UPSTREAM_COMMIT[:8]}）")
+    print("未访问 pi checkout、未联网、未调用 git。")
     return 0
 
 
+def verify_upstream(upstream: Path) -> int:
+    """历史溯源核对：回上游 checkout 按 commit 重取源码。可选的审计，不是发布门。"""
+    global PI_REPO
+    PI_REPO = upstream
+    if not (PI_REPO / ".git").exists():
+        print(f"上游 checkout 不可用：{PI_REPO}", file=sys.stderr)
+        print("这是可选的历史溯源核对；离线发布门请用 --verify。", file=sys.stderr)
+        return 2
+    bad = []
+    for rel in FILES:
+        path = DEST / rel
+        if not path.exists():
+            bad.append(f"{rel}: 缺失")
+        elif sha256(path.read_bytes()) != sha256(git_show(COMMIT, rel)):
+            bad.append(f"{rel}: 与上游 commit 逐字节不同")
+    lic = DEST.parent / "LICENSE"
+    if not lic.exists() or sha256(lic.read_bytes()) != sha256(git_show(COMMIT, LICENSE)):
+        bad.append("LICENSE: 缺失或与上游 commit 不同")
+    if bad:
+        print("上游溯源核对失败:", *bad, sep="\n  ")
+        return 1
+    print(f"上游溯源核对通过：{len(FILES) + 1} 文件与 commit {COMMIT[:8]} 逐字节一致（来源 {PI_REPO}）")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if "--verify-upstream" in argv:
+        upstream = PI_REPO
+        if "--upstream" in argv:
+            upstream = Path(argv[argv.index("--upstream") + 1])
+        elif not (PI_REPO / ".git").exists():
+            print(f"未找到上游 checkout {PI_REPO}；--verify-upstream 需要它，或用 --upstream 指定路径", file=sys.stderr)
+            return 2
+        return verify_upstream(upstream)
+    if "--verify" in argv:
+        return verify_offline()
+    return vendor()
+
+
 if __name__ == "__main__":
-    sys.exit(verify() if "--verify" in sys.argv else vendor())
+    sys.exit(main(sys.argv[1:]))

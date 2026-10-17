@@ -308,7 +308,9 @@ def test_approving_a_card_after_a_configuration_change_never_dials_the_retired_o
         store, service, _documents = _wired(tmp_path, stub.base_url)
 
         async def exercise():
-            session = service.create_session("alpha")
+            # 本用例量的是「卡挂着时换配置」：审批卡必须在，所以显式用 ask
+            # （新会话默认已改为 auto，普通记忆候选不再逐笔弹卡）。
+            session = service.create_session("alpha", authorization_mode="ask")
             await service.submit_message("alpha", session["id"], request_id="req-cfg-drift", content="记一下我的偏好")
             turn: dict = {}
             for _ in range(600):

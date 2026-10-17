@@ -134,6 +134,45 @@ def test_a_reconnect_resumes_after_the_last_seen_sequence(tmp_path):
     assert sequences == list(range(501, 501 + len(sequences)))
 
 
+def test_a_committed_capability_event_replays_after_its_fanout_wakeup_is_lost(tmp_path):
+    """A durable status commit survives a missed live wake-up and reconnects once."""
+    service, store = _service(tmp_path)
+    session = service.create_session("alpha")
+    turn = store.create_turn(session["id"], request_id="req-capability", prompt="读资料")
+    service._publish = lambda *_args: None  # simulate a process/client boundary losing the nudge
+    committed = service._append(
+        "alpha",
+        session["id"],
+        turn_id=turn["id"],
+        run_id="run-capability",
+        attempt_id="attempt-capability",
+        event_type="capability_status_changed",
+        status="active",
+        payload={
+            "request_id": "req-capability",
+            "capability": "materials.read",
+            "declaration_state": "active",
+            "reason_code": "declaration_effective",
+        },
+    )
+
+    async def exercise():
+        stream = service.events_stream("alpha", session["id"], after=0)
+        try:
+            delivered = await asyncio.wait_for(stream.__anext__(), timeout=2)
+            heartbeat = await asyncio.wait_for(stream.__anext__(), timeout=2)
+            return delivered, heartbeat
+        finally:
+            await stream.aclose()
+
+    delivered, heartbeat = _run(exercise())
+    assert delivered["sequence"] == committed["sequence"]
+    assert delivered["type"] == "capability_status_changed"
+    assert delivered["status"] == "active"
+    assert delivered["payload"]["request_id"] == "req-capability"
+    assert heartbeat["type"] == "heartbeat"
+
+
 def test_events_written_between_pages_are_still_delivered_in_order(tmp_path):
     """A page boundary must not lose or duplicate the row that crosses it."""
     service, store = _service(tmp_path)

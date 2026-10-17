@@ -788,10 +788,28 @@ class ReviewService:
             if proposal is None or proposal.get("status") not in {"pending", "accepted"}:
                 raise ReviewError(f"proposal_stale: {proposal_id}")
             source_revision = proposal.get("source_revision")
+            kind = str(proposal.get("kind") or "").strip().lower()
+            if kind == "story_changeset":
+                payload = proposal.get("payload")
+                expected_fingerprint = (
+                    str(payload.get("source_fingerprint") or "") if isinstance(payload, Mapping) else ""
+                )
+                if (
+                    not expected_fingerprint
+                    or str(source_revision or "") != expected_fingerprint
+                    or str(proposal.get("source_fingerprint") or "") != expected_fingerprint
+                ):
+                    raise ReviewError(f"proposal_stale: {proposal_id}")
             # Agent sessions without a bound chapter still produce valid
             # project-scoped proposals. The audit remains the author-facing
             # gate; ``agent-context`` is intentionally not a chapter revision.
-            if source_revision and source_revision not in {current_revision, "agent-context"}:
+            # Story ChangeSets carry their own read-set fingerprint and are
+            # re-simulated by _preflight_proposals at the transaction boundary.
+            if (
+                kind != "story_changeset"
+                and source_revision
+                and source_revision not in {current_revision, "agent-context"}
+            ):
                 raise ReviewError(f"proposal_stale: {proposal_id}")
             result.append(proposal)
         return result
@@ -946,7 +964,12 @@ class ReviewService:
                 if self.store.get_chapter(chapter_id) is None:
                     raise ReviewError(f"proposal validation failed: thread chapter not found: {chapter_id}")
 
-    def _preflight_proposals(self, proposals: Sequence[Mapping[str, Any]]) -> None:
+    def _preflight_proposals(
+        self,
+        proposals: Sequence[Mapping[str, Any]],
+        *,
+        allow_file_backed: bool = False,
+    ) -> None:
         """Validate every canonical proposal before the first one is applied.
 
         Proposal rows are intentionally staged as JSON, so validation has to be
@@ -965,6 +988,57 @@ class ReviewService:
         selected_relationships: set[tuple[str, str, str]] = set()
         for proposal in proposals:
             kind = str(proposal.get("kind") or "").strip().lower()
+            if kind == "story_changeset":
+                payload = proposal.get("payload")
+                if not isinstance(payload, Mapping):
+                    raise ReviewError("story changeset proposal payload must be an object")
+                from .story_engine_apply import validate_story_changeset_payload
+
+                try:
+                    validate_story_changeset_payload(
+                        self.store,
+                        payload,
+                        notes_root=self.notes_root,
+                        allow_file_backed=allow_file_backed,
+                    )
+                except StoryStateError as error:
+                    raise ReviewError(f"proposal validation failed: {error}") from error
+                continue
+            if kind == "story_time_model_update":
+                payload = proposal.get("payload")
+                if not isinstance(payload, Mapping):
+                    raise ReviewError("story time model proposal payload must be an object")
+                current = self.store.get_story_time_model()["settings"]
+                if str(payload.get("expected_revision_id") or "") != str(current.get("revision_id") or "0"):
+                    raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+                conventions = payload.get("conventions") or {}
+                if not isinstance(conventions, Mapping):
+                    raise ReviewError("story time conventions must be an object")
+                if any(len(str(payload.get(key) or "")) > 160 for key in ("calendar_name", "era_name", "smallest_unit")):
+                    raise ReviewError("story time setting exceeds the field limit")
+                continue
+            if kind == "story_position_create":
+                payload = proposal.get("payload")
+                if not isinstance(payload, Mapping) or not str(payload.get("label") or "").strip():
+                    raise ReviewError("story position requires a label")
+                chapter_id = str(payload.get("chapter_id") or "").strip()
+                if chapter_id and self.store.get_chapter(chapter_id) is None:
+                    raise ReviewError("story position chapter reference is not in this project")
+                continue
+            if kind == "story_position_precedence_create":
+                payload = proposal.get("payload")
+                if not isinstance(payload, Mapping):
+                    raise ReviewError("story position precedence payload must be an object")
+                before = str(payload.get("before_position_id") or "")
+                after = str(payload.get("after_position_id") or "")
+                if not before or not after or self.store.get_position(before) is None or self.store.get_position(after) is None:
+                    raise ReviewError("story position precedence endpoints must exist in this project")
+                with self.store.connection_scope() as connection:
+                    if before == after or before in self.store._connected(
+                        connection, kind="precedence", start=after, direction="out"
+                    ):
+                        raise ReviewError("story position precedence would create a cycle")
+                continue
             if kind in {"entity_create", "entity_update", "entity_delete"}:
                 self._preflight_entity_proposal(proposal)
                 continue
@@ -1152,9 +1226,12 @@ class ReviewService:
                             raise ReviewError("failed to snapshot linked Story document") from error
                 changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
                 suggestions = changes.get("new_attribute_suggestions")
-                if isinstance(suggestions, (list, tuple)) and any(
+                extension_values = changes.get("extension_values")
+                has_extension_value_suggestions = isinstance(suggestions, (list, tuple)) and any(
                     isinstance(item, Mapping) and "value" in item for item in suggestions
-                ):
+                )
+                has_extension_value_writes = isinstance(extension_values, Mapping) and bool(extension_values)
+                if has_extension_value_suggestions or has_extension_value_writes:
                     from .story_material_sync import material_document_path
 
                     root = Path(self.notes_root).expanduser().resolve()
@@ -1253,10 +1330,53 @@ class ReviewService:
         except StoryStateError as error:
             raise ReviewError(f"proposal validation failed: {error}") from error
 
-    def _apply_proposal(self, proposal: Mapping[str, Any]) -> dict[str, Any]:
+    def _apply_proposal(
+        self, proposal: Mapping[str, Any], *, allow_file_backed: bool = False
+    ) -> dict[str, Any]:
         kind = str(proposal.get("kind") or "").lower()
         payload = proposal.get("payload") or {}
-        if kind == "entity_create":
+        if kind == "story_changeset":
+            if not isinstance(payload, Mapping):
+                raise ReviewError("story changeset proposal payload must be an object")
+            from .story_engine_apply import apply_story_changeset
+
+            return apply_story_changeset(
+                self.store,
+                payload,
+                notes_root=self.notes_root,
+                allow_file_backed=allow_file_backed,
+            )
+        elif kind == "story_time_model_update":
+            if not isinstance(payload, Mapping):
+                raise ReviewError("story time model proposal payload must be an object")
+            settings = self.store.update_story_time_model(
+                calendar_name=payload.get("calendar_name", ""),
+                era_name=payload.get("era_name", ""),
+                smallest_unit=payload.get("smallest_unit", ""),
+                conventions=payload.get("conventions", {}),
+                expected_revision_id=str(payload.get("expected_revision_id") or ""),
+            )
+            return {"settings": settings}
+        elif kind == "story_position_create":
+            if not isinstance(payload, Mapping):
+                raise ReviewError("story position proposal payload must be an object")
+            position = self.store.create_position(
+                label=str(payload.get("label") or ""),
+                chapter_id=payload.get("chapter_id") or None,
+                calendar_label=str(payload.get("calendar_label") or ""),
+                metadata=payload.get("metadata") or {},
+            )
+            return {"position": position}
+        elif kind == "story_position_precedence_create":
+            if not isinstance(payload, Mapping):
+                raise ReviewError("story position precedence payload must be an object")
+            edge = self.store.add_position_precedence(
+                before_position_id=str(payload.get("before_position_id") or ""),
+                after_position_id=str(payload.get("after_position_id") or ""),
+                note=str(payload.get("note") or ""),
+            )
+            return {"position_edge": edge}
+        elif kind == "entity_create":
             return commit_record_change(
                 self.store, self.notes_root, proposal, operation_id=proposal.get("operation_id")
             )
@@ -1419,12 +1539,209 @@ class ReviewService:
         # Story state at the commit gate.
         return {}
 
+    def _commit_story_changeset_document_batch(
+        self,
+        proposal_id: str,
+        *,
+        message: str,
+        author: str,
+        review_idempotency: Mapping[str, str] | None = None,
+        agent_operation_id: str | None = None,
+        agent_operation_args_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """Adopt one aggregate proposal and recover its linked Markdown documents."""
+
+        if self.notes_root is None:
+            raise ReviewError("sync_pending: project document root is unavailable")
+        from .story_engine_apply import prepare_story_engine_documents
+        from .story_engine_recovery import StoryEngineDocumentCoordinator
+        from .story_material_operations import operation_hash
+
+        proposal = self.store.get_proposal(str(proposal_id))
+        if proposal is None or str(proposal.get("kind") or "").lower() != "story_changeset":
+            raise ReviewError(f"proposal_stale: {proposal_id}")
+        payload = proposal.get("payload")
+        if not isinstance(payload, Mapping):
+            raise ReviewError("story changeset proposal payload must be an object")
+        commit_message = str(message or proposal.get("commit_message") or "Agent 已确认的故事变更")
+        business_hash = operation_hash(
+            {
+                "proposal_id": str(proposal_id),
+                "payload": payload,
+                "message": commit_message,
+                "author": str(author),
+            }
+        )
+        batch_id = f"story_engine_documents:{proposal_id}"
+        coordinator = StoryEngineDocumentCoordinator(self.store, self.notes_root)
+        existing = coordinator.journal.get_story_engine_batch(batch_id)
+        if existing is not None:
+            manifest = existing.get("manifest")
+            recorded_business_hash = (
+                str(manifest.get("caller_args_hash") or "") if isinstance(manifest, Mapping) else ""
+            )
+            if recorded_business_hash and recorded_business_hash != business_hash:
+                raise ReviewError("operation_id_conflict")
+            if existing["status"] in {"db_committed", "applied", "outcome_unknown"}:
+                recovered = coordinator.reconcile(batch_id)
+                database_result = recovered.get("database_result")
+                if not isinstance(database_result, Mapping) or not database_result.get("commit"):
+                    raise ReviewError("outcome_unknown: document journal has no committed Story result")
+                return {
+                    **dict(database_result),
+                    "document_sync": {
+                        "operation_id": batch_id,
+                        "sync_status": recovered["sync_status"],
+                        "error_code": recovered.get("error_code", ""),
+                    },
+                    "replayed": True,
+                }
+            if existing["status"] == "running":
+                recovered = coordinator.reconcile(batch_id)
+                if recovered["sync_status"] != "not_committed":
+                    raise ReviewError("outcome_unknown: unfinished document batch requires reconciliation")
+                proposal = self.store.get_proposal(str(proposal_id)) or proposal
+                existing = coordinator.journal.get_story_engine_batch(batch_id) or existing
+            if existing["status"] == "failed" and proposal.get("status") == "committed":
+                changed = coordinator.journal.update_story_engine_batch(
+                    batch_id,
+                    args_hash=str(existing["args_hash"]),
+                    expected_statuses=("failed",),
+                    status="outcome_unknown",
+                    manifest=existing.get("manifest") or {},
+                    error_code="proposal_committed_without_document_receipt",
+                )
+                if changed is None:
+                    latest = coordinator.journal.get_story_engine_batch(batch_id)
+                    if latest is None or latest.get("status") != "outcome_unknown":
+                        raise ReviewError("outcome_unknown: proposal and document batch state disagree")
+                raise ReviewError("outcome_unknown: proposal committed without its document receipt")
+
+        document_sync_required = False
+
+        def apply_database() -> Mapping[str, Any]:
+            current = self.store.get_proposal(str(proposal_id))
+            if current is None:
+                raise ReviewError(f"proposal_stale: {proposal_id}")
+            operation_id, receipt = self._begin_story_changeset_receipt(
+                current, message=commit_message, author=author
+            )
+            if receipt.get("kind") == "replayed":
+                if current.get("status") != "committed":
+                    raise ReviewError("outcome_unknown: changeset receipt and proposal status disagree")
+                receipt_result = receipt.get("result") if isinstance(receipt.get("result"), Mapping) else {}
+                commit_id = str(receipt_result.get("commit_id") or "")
+                commit = self.store.get_commit(commit_id) if commit_id else None
+                if commit is None:
+                    raise ReviewError("outcome_unknown: changeset receipt commit is missing")
+                stored_applied = receipt_result.get("applied")
+                applied = dict(stored_applied) if isinstance(stored_applied, Mapping) else {}
+                return {
+                    "proposal": self.store.get_proposal(current["id"]) or current,
+                    "commit": commit,
+                    "applied": applied,
+                    "replayed": True,
+                }
+            if receipt.get("kind") == "in_flight":
+                raise ReviewError("outcome_unknown: changeset adoption receipt requires reconciliation")
+            if current.get("status") not in {"pending", "accepted"}:
+                raise ReviewError(f"proposal_stale: {proposal_id}")
+            self._preflight_proposals([current], allow_file_backed=True)
+            applied = self._apply_proposal(current, allow_file_backed=True)
+            self.store.set_proposal_status(current["id"], "committed")
+            commit = self.store.create_commit(message=commit_message, author=author)
+            self._finish_story_changeset_receipt(
+                operation_id=operation_id,
+                commit=commit,
+                proposal=current,
+                applied=applied,
+                agent_operation_id=agent_operation_id,
+                agent_operation_args_hash=agent_operation_args_hash,
+                document_sync_required=document_sync_required,
+            )
+            if review_idempotency is not None:
+                with self.store._connect() as connection:
+                    connection.execute(
+                        "INSERT INTO story_review_idempotency "
+                        "(project_id, idempotency_key, payload_sha256, commit_id, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            self.store.project_id,
+                            str(review_idempotency["idempotency_key"]),
+                            str(review_idempotency["payload_sha256"]),
+                            str(commit["id"]),
+                            _now(),
+                        ),
+                    )
+            return {
+                "proposal": self.store.get_proposal(current["id"]) or current,
+                "commit": commit,
+                "applied": applied,
+                "replayed": False,
+                "agent_operation_id": str(agent_operation_id or ""),
+                "agent_operation_args_hash": str(agent_operation_args_hash or ""),
+                "document_sync_required": document_sync_required,
+            }
+
+        if proposal.get("status") == "committed" and existing is None:
+            with self.store.transaction(immediate=True):
+                database_result = dict(apply_database())
+            return {
+                **database_result,
+                "document_sync": {
+                    "operation_id": None,
+                    "sync_status": "not_required",
+                    "error_code": "",
+                },
+            }
+
+        self._preflight_proposals([proposal], allow_file_backed=True)
+        prepared = prepare_story_engine_documents(
+            self.store, payload, notes_root=self.notes_root
+        )
+        if not prepared["files"]:
+            with self.store.transaction(immediate=True):
+                database_result = dict(apply_database())
+            return {
+                **database_result,
+                "document_sync": {
+                    "operation_id": None,
+                    "sync_status": "not_required",
+                    "error_code": "",
+                },
+            }
+
+        document_sync_required = True
+        coordinated = coordinator.commit(
+            batch_id,
+            args_hash=business_hash,
+            files=prepared["files"],
+            affected_records=prepared["affected_records"],
+            database_apply=apply_database,
+            agent_operation_id=agent_operation_id,
+            agent_operation_args_hash=agent_operation_args_hash,
+        )
+        database_result = coordinated.get("database_result")
+        if not isinstance(database_result, Mapping) or not database_result.get("commit"):
+            raise ReviewError("outcome_unknown: aggregate Story Commit result is missing")
+        return {
+            **dict(database_result),
+            "document_sync": {
+                "operation_id": batch_id,
+                "sync_status": coordinated["sync_status"],
+                "error_code": coordinated.get("error_code", ""),
+            },
+            "replayed": bool(database_result.get("replayed") or coordinated.get("replayed")),
+        }
+
     def commit_agent_proposal(
         self,
         *,
         proposal_id: str,
         message: str,
         author: str = "agent-authorized",
+        agent_operation_id: str | None = None,
+        agent_operation_args_hash: str | None = None,
     ) -> dict[str, Any]:
         """Apply one proposal after the Agent's author approval boundary.
 
@@ -1438,19 +1755,64 @@ class ReviewService:
         proposal: Mapping[str, Any] | None = None
         applied: dict[str, Any] = {}
         commit: dict[str, Any] | None = None
+        replayed = False
+        proposal_hint = self.store.get_proposal(str(proposal_id))
+        is_story_changeset = str((proposal_hint or {}).get("kind") or "").lower() == "story_changeset"
+        if is_story_changeset and self.notes_root is not None:
+            return self._commit_story_changeset_document_batch(
+                str(proposal_id),
+                message=message,
+                author=author,
+                agent_operation_id=agent_operation_id,
+                agent_operation_args_hash=agent_operation_args_hash,
+            )
         try:
-            with self.store.transaction():
+            with self.store.transaction(immediate=is_story_changeset):
                 proposal = self.store.get_proposal(str(proposal_id))
-                if proposal is None or proposal.get("status") not in {"pending", "accepted"}:
+                if proposal is None:
                     raise ReviewError(f"proposal_stale: {proposal_id}")
-                snapshots = self._chapter_note_snapshots([proposal])
-                self._preflight_proposals([proposal])
-                applied = self._apply_proposal(proposal)
-                self.store.set_proposal_status(proposal["id"], "committed")
-                commit = self.store.create_commit(
-                    message=str(message or proposal.get("commit_message") or "Agent 已确认的故事变更"),
-                    author=author,
-                )
+                receipt_operation_id: str | None = None
+                if is_story_changeset:
+                    commit_message = str(message or proposal.get("commit_message") or "Agent 已确认的故事变更")
+                    operation_id, receipt = self._begin_story_changeset_receipt(
+                        proposal, message=commit_message, author=author
+                    )
+                    receipt_operation_id = operation_id
+                    if receipt.get("kind") == "replayed":
+                        if proposal.get("status") != "committed":
+                            raise ReviewError("outcome_unknown: changeset receipt and proposal status disagree")
+                        receipt_result = receipt.get("result") if isinstance(receipt.get("result"), Mapping) else {}
+                        commit_id = str(receipt_result.get("commit_id") or "")
+                        commit = self.store.get_commit(commit_id) if commit_id else None
+                        if commit is None:
+                            raise ReviewError("outcome_unknown: changeset receipt commit is missing")
+                        stored_applied = receipt_result.get("applied")
+                        applied = dict(stored_applied) if isinstance(stored_applied, Mapping) else {}
+                        replayed = True
+                    elif receipt.get("kind") == "in_flight":
+                        raise ReviewError("outcome_unknown: changeset adoption receipt requires reconciliation")
+
+                if not replayed:
+                    if proposal.get("status") not in {"pending", "accepted"}:
+                        raise ReviewError(f"proposal_stale: {proposal_id}")
+                    snapshots = self._chapter_note_snapshots([proposal])
+                    self._preflight_proposals([proposal])
+                    applied = self._apply_proposal(proposal)
+                    self.store.set_proposal_status(proposal["id"], "committed")
+                    commit = self.store.create_commit(
+                        message=str(message or proposal.get("commit_message") or "Agent 已确认的故事变更"),
+                        author=author,
+                    )
+                    if receipt_operation_id is not None:
+                        self._finish_story_changeset_receipt(
+                            operation_id=receipt_operation_id,
+                            commit=commit,
+                            proposal=proposal,
+                            applied=applied,
+                            agent_operation_id=agent_operation_id,
+                            agent_operation_args_hash=agent_operation_args_hash,
+                            document_sync_required=False,
+                        )
         except BaseException:
             self._restore_chapter_notes(snapshots, applied)
             raise
@@ -1460,8 +1822,73 @@ class ReviewService:
             "proposal": self.store.get_proposal(proposal["id"]) or proposal,
             "commit": commit,
             "applied": applied,
-            "replayed": False,
+            "replayed": replayed,
         }
+
+    def _begin_story_changeset_receipt(
+        self,
+        proposal: Mapping[str, Any],
+        *,
+        message: str,
+        author: str,
+    ) -> tuple[str, dict[str, Any]]:
+        """Start the story-owned operation receipt inside the canon transaction."""
+        from .story_material_operations import begin_operation, operation_hash
+
+        proposal_id = str(proposal.get("id") or "")
+        operation_id = f"story_changeset:{proposal_id}"
+        payload_hash = operation_hash(
+            {
+                "proposal_id": proposal_id,
+                "payload": proposal.get("payload") or {},
+                "message": str(message),
+                "author": str(author),
+            }
+        )
+        try:
+            with self.store._connect() as connection:
+                receipt = begin_operation(
+                    self.store,
+                    connection,
+                    operation_id=operation_id,
+                    kind="story_changeset",
+                    payload_hash=payload_hash,
+                )
+        except StoryStateError as exc:
+            if "operation_conflict" in str(exc):
+                raise ReviewError("operation_id_conflict") from exc
+            raise
+        return operation_id, receipt
+
+    def _finish_story_changeset_receipt(
+        self,
+        *,
+        operation_id: str,
+        commit: Mapping[str, Any],
+        proposal: Mapping[str, Any],
+        applied: Mapping[str, Any],
+        agent_operation_id: str | None = None,
+        agent_operation_args_hash: str | None = None,
+        document_sync_required: bool = False,
+    ) -> None:
+        """Complete the business receipt in the same transaction as its commit."""
+        from .story_material_operations import finish_operation
+
+        with self.store._connect() as connection:
+            finish_operation(
+                self.store,
+                connection,
+                operation_id=operation_id,
+                status="completed",
+                result={
+                    "proposal_id": str(proposal.get("id") or ""),
+                    "commit_id": str(commit.get("id") or ""),
+                    "applied": dict(applied),
+                    "agent_operation_id": str(agent_operation_id or ""),
+                    "agent_operation_args_hash": str(agent_operation_args_hash or ""),
+                    "document_sync_required": bool(document_sync_required),
+                },
+            )
 
     def commit(
         self,
@@ -1490,6 +1917,18 @@ class ReviewService:
             commit = self.store.get_commit(previous["commit_id"])
             if commit is None:
                 raise ReviewError("commit_not_found")
+            selected = sorted(set(selected_proposal_ids))
+            if self.notes_root is not None and len(selected) == 1:
+                selected_proposal = self.store.get_proposal(selected[0])
+                if str((selected_proposal or {}).get("kind") or "").lower() == "story_changeset":
+                    recovered = self._commit_story_changeset_document_batch(
+                        selected[0], message=message, author=author
+                    )
+                    return {
+                        "commit": recovered["commit"],
+                        "replayed": True,
+                        "document_sync": recovered["document_sync"],
+                    }
             return {"commit": commit, "replayed": True}
 
         audit = self.get_audit(audit_id)
@@ -1517,17 +1956,56 @@ class ReviewService:
         if blocked:
             raise ReviewError(f"audit_blocked: {blocked[0]['id']}")
         proposals = self._proposal_rows(selected_proposal_ids, audit["chapter_revision_id"])
+        if (
+            self.notes_root is not None
+            and len(proposals) == 1
+            and str(proposals[0].get("kind") or "").lower() == "story_changeset"
+        ):
+            result = self._commit_story_changeset_document_batch(
+                str(proposals[0]["id"]),
+                message=message,
+                author=author,
+                review_idempotency={
+                    "idempotency_key": idempotency_key,
+                    "payload_sha256": payload_hash,
+                },
+            )
+            return {
+                "commit": result["commit"],
+                "replayed": bool(result.get("replayed")),
+                "document_sync": result["document_sync"],
+            }
         snapshots = self._chapter_note_snapshots(proposals)
         commit: dict[str, Any] | None = None
         applied_rows: list[dict[str, Any]] = []
+        changeset_receipts: dict[int, str] = {}
         try:
-            with self.store.transaction():
+            with self.store.transaction(immediate=any(
+                str(proposal.get("kind") or "").lower() == "story_changeset"
+                for proposal in proposals
+            )):
                 self._preflight_proposals(proposals)
+                for index, proposal in enumerate(proposals):
+                    if str(proposal.get("kind") or "").lower() != "story_changeset":
+                        continue
+                    operation_id, receipt = self._begin_story_changeset_receipt(
+                        proposal, message=message, author=author
+                    )
+                    if receipt.get("kind") != "started":
+                        raise ReviewError("outcome_unknown: changeset receipt requires reconciliation")
+                    changeset_receipts[index] = operation_id
                 for proposal in proposals:
                     applied_rows.append(self._apply_proposal(proposal))
                 for proposal in proposals:
                     self.store.set_proposal_status(proposal["id"], "committed")
                 commit = self.store.create_commit(message=message, author=author)
+                for index, operation_id in changeset_receipts.items():
+                    self._finish_story_changeset_receipt(
+                        operation_id=operation_id,
+                        commit=commit,
+                        proposal=proposals[index],
+                        applied=applied_rows[index],
+                    )
                 with self.store._connect() as connection:
                     connection.execute(
                         """

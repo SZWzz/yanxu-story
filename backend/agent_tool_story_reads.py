@@ -33,7 +33,7 @@ from .agent_tool_schemas import (
     StoryReferenceArgs,
     _NoArgs,
 )
-from .agent_limits import bounded_value as _bounded
+from .agent_limits import bounded_value as _bounded, serialized_size
 from .agent_tool_files import (
     hidden_project_text_paths as _hidden_project_text_paths,
     is_inside_hidden_path as _inside_hidden_path,
@@ -64,7 +64,7 @@ from .story_knowledge import read_story_rule_documents
 from .story_narrative import NarrativeStore
 from .story_review import ReviewService
 from .story_semantics import SemanticError, analyze_story_document, find_story_references
-from .story_state import RELATION_TYPE_ALIASES_BY_ID, RELATION_TYPES, StoryStateError
+from .story_state import StoryStateError
 from .utils import get_note_content
 
 
@@ -535,17 +535,8 @@ async def _list_story_relationships(
 
 
 async def _list_story_relation_types(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
-    """Return the canonical graph relation IDs before a model stages a link."""
-    relation_types = []
-    for relation_id, definition in RELATION_TYPES.items():
-        relation_types.append(
-            {
-                "id": relation_id,
-                **dict(definition),
-                "aliases": list(RELATION_TYPE_ALIASES_BY_ID.get(relation_id, ())),
-            }
-        )
-    return {"project_id": ctx.project_id, "relation_types": relation_types}
+    """Return built-in and project-custom relation types before a model creates a link."""
+    return {"project_id": ctx.project_id, "relation_types": ctx.store.list_relation_types()}
 
 
 async def _list_story_facts(ctx: AgentToolContext, args: ListFactsArgs) -> dict[str, Any]:
@@ -620,12 +611,37 @@ async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs
     kept, withheld = _scope_window(
         args.limit, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
     )
-    return {
+    result = {
         "project_id": ctx.project_id,
         "proposals": kept,
         "scope": active,
         "withheld": withheld,
     }
+    # Fit the whole envelope, including scope metadata. Duplicate before/after
+    # snapshots and operation receipts can make even 13 ordinary candidates
+    # exceed the gateway budget; reducing the requested count cannot help when
+    # both requests still select those same 13 rows.
+    if serialized_size(result) > 20_000:
+        result["proposals"] = [
+            {key: row[key] for key in (
+                "id", "kind", "status", "source_revision", "commit_message",
+                "payload", "affected", "conflicts", "risks",
+            ) if key in row}
+            for row in kept
+        ]
+        result["details_omitted"] = True
+        result["projection"] = "candidate"
+        if serialized_size(result) > 20_000:
+            result["proposals"] = [
+                {key: row[key] for key in ("id", "kind", "status") if key in row}
+                for row in kept
+            ]
+            result["projection"] = "identities"
+            result["next_step"] = (
+                "候选内容较大，清单仅返回准确 ID、类型和状态；完整内容保留在资料提案区供作者审阅。"
+                "不要重新创建这些候选，也不要把省略的内容当作已经核对。"
+            )
+    return _bounded(result, 20_000)
 
 
 def _narrative_store(ctx: AgentToolContext) -> Any:

@@ -12,6 +12,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel
 from fastapi.testclient import TestClient
 
@@ -28,6 +29,7 @@ from backend.agent_tools import (  # noqa: E402
     build_story_tool_registry,
 )
 from backend.agent_authorization import decide_tool_authorization  # noqa: E402
+from backend.agent_tool_outcomes import ToolDeferred  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from core_script import core_script  # noqa: E402
 
@@ -88,6 +90,147 @@ def test_authorization_modes_have_server_owned_tool_decisions():
     assert decide_tool_authorization(mutation, "auto").allowed is True
     assert decide_tool_authorization(command, "auto").requires_user_approval is True
     assert decide_tool_authorization(command, "full").allowed is True
+
+
+def test_author_action_never_derives_its_approval_from_the_route():
+    """TA01: adopting stored proposals is a canon write; the route only
+    decides that the tool is reachable. The gateway then requires either a
+    persisted author decision or the turn's server-recorded confirmation."""
+
+    action = ToolDefinition(
+        name="apply_story_proposals",
+        description="apply selected canonical proposals",
+        args_model=_MutationArgs,
+        category="story.material",
+        access="author_action",
+        requires_approval=True,
+        handler=lambda _ctx, _args: {"ok": True},
+    )
+
+    for mode in ("ask", "auto", "full"):
+        decision = decide_tool_authorization(action, mode)
+        assert decision.allowed is True
+        assert decision.requires_user_approval is True
+        assert decision.reason == "author_confirmation_required"
+
+
+def test_routing_profile_and_rule_ids_do_not_approve_material_staging(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+
+    class _Journal:
+        def find_applied_operation(self, **_kwargs):
+            return None
+
+        def get_operation(self, _operation_id):
+            return None
+
+        def create_operation(self, **_kwargs):
+            raise AssertionError("routing metadata bypassed the required approval")
+
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        store=story_store,
+        notes_root=tmp_path,
+        workspace_root=tmp_path,
+        authorization_mode="ask",
+        operation_journal=_Journal(),
+        defer_unapproved=True,
+        context_snapshot={
+            "tool_exposure_manifest": {
+                "project_id": "alpha",
+                "session_id": "session-1",
+                "turn_id": "turn-1",
+                "profile_ids": ["materials_propose", "materials_apply"],
+                "rule_ids": ["materials.apply.v1"],
+                "intent_phases": ["propose", "apply"],
+                "selected_tool_names": ["stage_material_change", "apply_story_proposals"],
+            }
+        },
+    )
+    stage = ToolDefinition(
+        name="stage_material_change",
+        description="stage a material proposal",
+        args_model=_MutationArgs,
+        category="story.material",
+        access="propose",
+        requires_approval=True,
+        handler=lambda _ctx, _args: {"ok": True},
+    )
+    registry = AgentToolRegistry([stage])
+
+    with pytest.raises(ToolDeferred):
+        _run(registry.invoke_tool_neutral("stage_material_change", context, "call-1", {}))
+
+
+@pytest.mark.parametrize("routing_mode", ["off", "shadow", "routed"])
+@pytest.mark.parametrize("strategy", ["off", "rules_only", "rules_first", "decision_first"])
+@pytest.mark.parametrize("authorization_mode", ["ask", "auto", "full"])
+def test_routing_metadata_does_not_override_session_authorization_for_mutations(
+    tmp_path, routing_mode, strategy, authorization_mode,
+):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(story_store)
+    session = journal.create_session(authorization_mode=authorization_mode)
+    turn = journal.create_turn(session["id"], request_id="routing-auth", prompt="执行变更")
+    attempt = journal.claim_attempt(turn["current_attempt_id"], worker_id="routing-worker")
+    assert attempt is not None
+    invoked = []
+
+    async def mutate(_context, _args):
+        invoked.append(True)
+        return {"ok": True}
+
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        store=story_store,
+        notes_root=tmp_path,
+        workspace_root=tmp_path,
+        authorization_mode=authorization_mode,
+        operation_journal=journal,
+        defer_unapproved=True,
+        context_snapshot={
+            "tool_exposure_manifest": {
+                "project_id": "alpha",
+                "session_id": session["id"],
+                "turn_id": turn["id"],
+                "routing_mode": routing_mode,
+                "routing_strategy": strategy,
+                "profile_ids": ["materials_propose"],
+                "rule_ids": ["materials.propose.v1"],
+                "intent_phases": ["propose"],
+                "selected_tool_names": ["mutate_story"],
+            }
+        },
+    )
+    mutation = ToolDefinition(
+        name="mutate_story",
+        description="Make one author-scoped mutation.",
+        args_model=_MutationArgs,
+        category="story.propose",
+        access="mutate",
+        requires_approval=True,
+        risk_level="medium",
+        handler=mutate,
+    )
+    registry = AgentToolRegistry([mutation])
+
+    if authorization_mode == "ask":
+        with pytest.raises(ToolDeferred):
+            _run(registry.invoke_tool_neutral("mutate_story", context, "call-1", {}))
+        assert invoked == []
+        assert journal.list_operations(turn["id"]) == []
+    else:
+        assert _run(registry.invoke_tool_neutral("mutate_story", context, "call-1", {})) == {"ok": True}
+        assert invoked == [True]
+        assert journal.list_operations(turn["id"])[0]["status"] == "applied"
 
 
 def test_full_mode_exposes_only_the_hardened_command_tool(tmp_path):

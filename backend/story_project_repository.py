@@ -229,6 +229,9 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             "story_thread_nodes",
             "story_events",
             "relationship_episodes",
+            "story_state_changes",
+            "story_time_settings",
+            "story_material_workflow_runs",
             "story_position_edges",
             "story_positions",
             # K02 的导航层级：成员引用先于目录本身，目录又先于被引用的权威记录。

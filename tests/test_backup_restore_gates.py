@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.agent_store import AgentStore
+from backend.agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from backend.ai import get_model_settings, update_model_settings
 from backend.provider_credentials import _CONFIG_FILE_ENV
 from backend.context_builder import build_context
@@ -100,6 +100,216 @@ def test_the_manifest_names_every_table_the_current_code_fills(tmp_path, monkeyp
     # The author's provider choice is project state too; a restore that lost it would
     # report a healthy backup and the settings panel would come back as `offline`.
     assert counts["story_model_settings"] == 1
+
+
+def test_story_engine_batch_manifest_survives_backup_restore_and_startup_recovery(tmp_path, monkeypatch):
+    from backend.document_store import DocumentStore
+    from backend.story_engine_recovery import (
+        StoryEngineDocumentCoordinator,
+        recover_story_engine_batches,
+    )
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    store = _project(tmp_path, "engine-batch-restore")
+    notes = tmp_path / "engine-notes"
+    notes.mkdir()
+    (notes / "entities.md").write_text("before\n", encoding="utf-8")
+    files = [{"path": "entities.md", "before": "before\n", "after": "after\n"}]
+    coordinator = StoryEngineDocumentCoordinator(store, notes)
+    manifest, bound_hash = coordinator._prepare_manifest(
+        args_hash="engine-batch-backup-args",
+        files=files,
+        affected_records=["entity:alpha-person"],
+    )
+    commit = store.create_commit(message="备份中的聚合提交", author="author:test")
+    manifest["database_committed"] = True
+    manifest["database_result"] = {"commit_id": commit["id"]}
+    journal = DocumentStore(store)
+    journal.begin_story_engine_batch(
+        "story-engine:backup-restore",
+        args_hash=bound_hash,
+        manifest=manifest,
+    )
+    journal.update_story_engine_batch(
+        "story-engine:backup-restore",
+        args_hash=bound_hash,
+        expected_statuses=("running",),
+        status="db_committed",
+        manifest=manifest,
+    )
+
+    archive = create_story_backup(store, notes, tmp_path / "engine-batch.zip")
+    counts = _manifest(archive)["counts"]
+    assert counts["document_operations"] == 1
+    restored_root = tmp_path / "engine-batch-restored"
+    restore_story_backup(archive, restored_root, project_id="engine-batch-restore")
+
+    restored_store = StoryStateStore(restored_root, project_id="engine-batch-restore")
+    restored_journal = DocumentStore(restored_store)
+    assert restored_journal.get_story_engine_batch("story-engine:backup-restore")["status"] == "db_committed"
+    outcomes = recover_story_engine_batches(restored_store, restored_root)
+
+    assert outcomes[0]["sync_status"] == "applied"
+    assert len(restored_store.list_commits()) == 1
+    assert restored_store.list_commits()[0]["id"] == commit["id"]
+    assert (restored_root / "entities.md").read_text(encoding="utf-8") == "after\n"
+
+
+def test_context_state_compression_revision_and_chunked_history_survive_backup_restore(tmp_path, monkeypatch):
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    store = _project(tmp_path, "context-backup")
+    agent = AgentStore(store)
+    session = agent.create_session(title="大上下文备份")
+    turn = agent.create_turn(session["id"], request_id="req-context-backup", prompt="写作")
+    attempt = agent.claim_attempt(turn["current_attempt_id"], worker_id="backup-test")
+    assert attempt is not None
+    agent.append_event(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="request_budget",
+        status="accepted",
+        payload={
+            "model_request_id": "model-request-backup",
+            "provider": "test-provider",
+            "model": "test-large-window",
+            "context_window": 1_000_000,
+            "estimated_input_tokens": 75_000,
+            "output_reserve": 16_000,
+            "safety_reserve": 2_000,
+            "measurement_source": "local_payload_counter",
+            "measurement_algorithm": "context_token_estimator_v1",
+        },
+    )
+
+    large_message = {"role": "tool", "content": "界" * 480_001, "tool_call_id": "call-backup"}
+    appended = agent.append_transcript_entries(
+        session["id"],
+        [{"entry_id": "entry-backup-large", "message": large_message}],
+        expected_head_revision=0,
+    )
+    snapshot = agent.create_transcript_snapshot(
+        session["id"], expected_head_revision=appended["head_revision"]
+    )
+    history_fingerprint = agent.session_history_fingerprint(session["id"])
+    agent.create_context_compression_operation(
+        session["id"],
+        operation_id="compression-backup",
+        request_hash="backup-request",
+        source_history_fingerprint=history_fingerprint,
+        covered_history_fingerprint=history_fingerprint,
+        scope_fingerprint="scope-backup",
+        covered_message_count=1,
+        expected_checkpoint_version=0,
+    )
+    agent.complete_context_compression("compression-backup", summary="恢复后仍可读的检查点")
+    agent.confirm_context_compression(
+        "compression-backup",
+        expected_checkpoint_version=0,
+        source_history_fingerprint=history_fingerprint,
+        scope_fingerprint="scope-backup",
+    )
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "context-backup.zip")
+    manifest = _manifest(artifact)
+    assert manifest["agent_schema_version"] == AgentStore.get_agent_schema_version(store)
+    assert manifest["counts"]["agent_v2_transcript_chunks"] > 0
+    with zipfile.ZipFile(artifact) as archive:
+        agent_bytes = archive.read("agent.sqlite3")
+    assert hashlib.sha256(agent_bytes).hexdigest() == manifest["files"]["agent.sqlite3"]["sha256"]
+
+    restored_root = tmp_path / "context-backup-restored"
+    restore_story_backup(artifact, restored_root, project_id="context-backup")
+    restored_store = StoryStateStore(restored_root, project_id="context-backup")
+    restored_agent = AgentStore(restored_store)
+    recovered = restored_agent.get_event_recovery_snapshot(session["id"])
+    entries = restored_agent.list_transcript_entries(
+        session["id"], limit=1, snapshot_id=snapshot["snapshot_id"]
+    )
+
+    assert recovered["timeline"]["context_state"]["model_request_id"] == "model-request-backup"
+    assert recovered["timeline"]["context_state"]["used_input_tokens"] == 75_000
+    assert restored_agent.get_transcript_snapshot(session["id"], snapshot["snapshot_id"]) == snapshot
+    assert entries["entries"][0]["message"] == large_message
+    assert entries["entries"][0]["payload_sha256"] == hashlib.sha256(
+        json.dumps(large_message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    assert restored_agent.get_context_checkpoint(session["id"])["version"] == 1
+    revisions = restored_agent.list_context_compression_revisions(session["id"])["items"]
+    assert [revision["summary"] for revision in revisions] == ["恢复后仍可读的检查点"]
+
+
+def test_pre_context_state_agent_backup_migrates_on_restore_and_reopen(tmp_path, monkeypatch):
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    store = _project(tmp_path, "legacy-agent-backup")
+    agent = AgentStore(store)
+    session = agent.create_session(title="旧版 Agent 备份")
+    artifact = create_story_backup(store, tmp_path, tmp_path / "current.zip")
+
+    with zipfile.ZipFile(artifact) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    agent_snapshot = tmp_path / "agent-v20.sqlite3"
+    agent_snapshot.write_bytes(members["agent.sqlite3"])
+    with sqlite3.connect(agent_snapshot) as connection:
+        connection.execute("DROP INDEX idx_agent_v2_context_compressions_retry_source")
+        connection.execute("ALTER TABLE agent_v2_context_compressions DROP COLUMN retry_of_operation_id")
+        connection.execute("ALTER TABLE agent_v2_event_state DROP COLUMN context_state_json")
+        # v23 才有的表也要跟着拿掉：一份 v20 的备份里不可能有它，留着会让
+        # 「版本说 20、形状却是 23」这种自相矛盾的库被当成合法输入（preflight 会拒绝它）。
+        connection.execute("DROP TABLE agent_v2_child_runs")
+        # v24 的溯源列也要拿掉：一份 v20 的备份里不可能有它们（理由同上面那张表）。
+        segment_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_draft_segments")'
+            ).fetchall()
+        }
+        for column in ("turn_id", "attempt_id", "operation_id"):
+            if column in segment_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_draft_segments DROP COLUMN {column}"
+                )
+        draft_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_drafts")'
+            ).fetchall()
+        }
+        # 先拆掉依赖这一列的索引，否则 SQLite 会拒绝 DROP COLUMN
+        # （error in index idx_agent_v2_chapter_drafts_task after drop column）。
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_chapter_drafts_task")
+        for column in ("writing_task_id", "draft_version"):
+            if column in draft_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_drafts DROP COLUMN {column}"
+                )
+        connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 20 WHERE id = 1")
+    members["agent.sqlite3"] = agent_snapshot.read_bytes()
+    manifest = json.loads(members["manifest.json"])
+    manifest["agent_schema_version"] = 20
+    manifest["files"]["agent.sqlite3"] = {
+        "sha256": hashlib.sha256(members["agent.sqlite3"]).hexdigest(),
+        "size": len(members["agent.sqlite3"]),
+    }
+    members["manifest.json"] = json.dumps(
+        manifest, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    legacy_archive = tmp_path / "legacy-v20.zip"
+    with zipfile.ZipFile(legacy_archive, "w") as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+
+    restored_root = tmp_path / "legacy-agent-restored"
+    restore_story_backup(legacy_archive, restored_root, project_id="legacy-agent-backup")
+    restored_store = StoryStateStore(restored_root, project_id="legacy-agent-backup")
+    migrated = AgentStore(restored_store)
+    assert AgentStore.get_agent_schema_version(restored_store) == AGENT_SCHEMA_VERSION
+    assert migrated.get_session(session["id"])["id"] == session["id"]
+
+    reopened = AgentStore(StoryStateStore(restored_root, project_id="legacy-agent-backup"))
+    assert AgentStore.get_agent_schema_version(reopened.story_store) == AGENT_SCHEMA_VERSION
+    assert reopened.get_session(session["id"])["id"] == session["id"]
 
 
 def test_the_author_provider_choice_comes_back_from_the_archive(tmp_path, monkeypatch):
@@ -441,7 +651,152 @@ def test_a_project_backup_carries_no_rows_from_another_project(tmp_path, monkeyp
     assert owners == {"alpha"}
     assert projects == {"alpha"}
     assert agent_sessions == 0
-    assert leaked == []
+
+
+def test_a_project_backup_carries_no_checkpoint_from_another_project(tmp_path, monkeypatch):
+    """新表也要按 `project_id` 裁剪：全库快照之后，能「忘了带上新表」的只剩
+    `_scope_agent_snapshot` 这一步。别的项目的暂停恢复事实不许混进这份备份档。
+    """
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    alpha, beta, notes = _two_projects(tmp_path)
+    beta_agent = AgentStore(beta)
+    session = beta_agent.create_session()
+    turn = beta_agent.create_turn(session["id"], request_id="req-cp", prompt="乙的暂停")
+    attempt = beta_agent.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert attempt is not None
+    beta_agent.save_checkpoint(
+        {
+            "engine_id": "storyide-agent-core",
+            "schema_version": 1,
+            "outcome_status": "suspended",
+            "payload": {
+                "run_id": attempt["run_id"],
+                "detail": "乙项目停在这里",
+                "side_effect_evidence": {},
+                "messages": [],
+                "tool_calls": [],
+                "executed_tool_call_ids": [],
+                "unexecuted_tool_call_ids": [],
+                "pending_interactions": [],
+                "config_fingerprint": "",
+                "tools_fingerprint": "",
+                "instructions_fingerprint": "",
+                "policy_fingerprint": "",
+            },
+        },
+        session_id=session["id"],
+        turn_id=turn["id"],
+        attempt_id=attempt["id"],
+        run_id=attempt["run_id"],
+    )
+    notes.mkdir(parents=True, exist_ok=True)
+
+    artifact = create_story_backup(alpha, notes, tmp_path / "alpha-cp.zip")
+
+    inner_agent = tmp_path / "inner-agent-cp.sqlite3"
+    with zipfile.ZipFile(artifact) as archive:
+        inner_agent.write_bytes(archive.read("agent.sqlite3"))
+    with sqlite3.connect(inner_agent) as connection:
+        leaked = connection.execute(
+            "SELECT project_id, turn_id FROM agent_v2_checkpoints"
+        ).fetchall()
+    assert leaked == [], f"别的项目的 checkpoint 进了这份备份：{leaked}"
+
+
+def _staged_pending_approval(store: StoryStateStore) -> tuple[AgentStore, dict, dict]:
+    """把一个「等作者批准」的回合按产品形状落库（interaction + 投影 + checkpoint 同事务）。"""
+
+    agent = AgentStore(store)
+    session = agent.create_session(authorization_mode="ask")
+    turn = agent.create_turn(session["id"], request_id="req-pending", prompt="请写入")
+    attempt = agent.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert attempt is not None
+    agent.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=attempt["id"],
+        pending={
+            "kind": "approval",
+            "items": [
+                {
+                    "kind": "approval",
+                    "tool_name": "write_file",
+                    "tool_call_id": "call-write",
+                    "args": {"path": "out.md", "content": "新的一版。"},
+                    "preview": {"operation_id": "op-pending"},
+                }
+            ],
+        },
+        result_history=[],
+        checkpoint={
+            "engine_id": "storyide-agent-core",
+            "schema_version": 1,
+            "outcome_status": "suspended",
+            "payload": {
+                "run_id": attempt["run_id"],
+                "detail": "等作者批准",
+                "side_effect_evidence": {},
+                "messages": [],
+                "tool_calls": [],
+                "executed_tool_call_ids": [],
+                "unexecuted_tool_call_ids": ["call-write"],
+                "pending_interactions": [],
+                "config_fingerprint": "",
+                "tools_fingerprint": "",
+                "instructions_fingerprint": "",
+                "policy_fingerprint": "",
+            },
+        },
+        worker_id="worker",
+        lease_token=attempt["lease_token"],
+    )
+    return agent, session, turn
+
+
+def test_a_pending_approval_survives_backup_and_restore(tmp_path, monkeypatch):
+    """待审不是“内存里的等待”：备份→恢复→重开之后，还得是一张真的待审卡。
+
+    这一格量的是 AC39 的「备份恢复不丢待审」：如果待审批的 interaction 或它对应的
+    checkpoint 只在内存/投影里，恢复后的库就会变成「作者看不到卡、也没法续跑」。
+    """
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    alpha, _beta, notes = _two_projects(tmp_path)
+    agent, _session, turn = _staged_pending_approval(alpha)
+    assert [item["tool_call_id"] for item in agent.list_interactions(turn["id"], include_resolved=False)] == [
+        "call-write"
+    ]
+    notes.mkdir(parents=True, exist_ok=True)
+
+    artifact = create_story_backup(alpha, notes, tmp_path / "pending.zip")
+    restored_root = tmp_path / "restored-pending"
+    restore_story_backup(artifact, restored_root, project_id="alpha")
+
+    reopened = AgentStore(StoryStateStore(restored_root, project_id="alpha"))
+    survived = reopened.list_interactions(turn["id"], include_resolved=False)
+    assert [item["tool_call_id"] for item in survived] == ["call-write"], survived
+    assert survived[0]["status"] == "pending", survived[0]
+    checkpoint = reopened.load_checkpoint_record(turn["id"])
+    assert checkpoint is not None, "恢复后没有可续跑的 checkpoint"
+    assert checkpoint["engine_id"] == "storyide-agent-core"
+
+
+def test_deleting_one_project_removes_only_its_pending_approval(tmp_path, monkeypatch):
+    """删项目要带走自己的待审，但不能碰别的项目的待审（AC39 的项目删除那一族）。"""
+
+    from backend.agent_database import delete_agent_project_rows
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    alpha, beta, _notes = _two_projects(tmp_path)
+    _alpha_agent, _session, alpha_turn = _staged_pending_approval(alpha)
+    beta_agent, _beta_session, beta_turn = _staged_pending_approval(beta)
+
+    delete_agent_project_rows(alpha.agent_db_path, "alpha")
+
+    assert AgentStore(alpha).list_interactions(alpha_turn["id"], include_resolved=False) == []
+    kept = beta_agent.list_interactions(beta_turn["id"], include_resolved=False)
+    assert [item["tool_call_id"] for item in kept] == ["call-write"], kept
+    assert kept[0]["status"] == "pending"
 
 
 def test_the_manifest_counts_describe_the_archive_not_the_live_vault(tmp_path, monkeypatch):

@@ -367,6 +367,10 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
         connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
         connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
         connection.execute("DROP TABLE IF EXISTS agent_v2_context_preparations")
+        # v13/v14 tables belong to the same rewind: leaving them behind makes the
+        # preflight guard read "partially upgraded" and skip the chain under test.
+        connection.execute("DROP TABLE IF EXISTS agent_v2_answer_feedback")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_author_confirmations")
         connection.execute("DROP TABLE IF EXISTS agent_v2_session_summaries")
         connection.execute("DROP TABLE IF EXISTS agent_v2_history_messages")
         connection.execute("DROP TABLE IF EXISTS agent_v2_history_terms")
@@ -380,6 +384,34 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
         connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN retry_of_attempt_id")
         connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN usage_json")
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 6 WHERE id = 1")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_child_runs")
+        # v24 的溯源列同样属于「那个版本不可能有」的东西：留着它，preflight 会正确地拒绝这份
+        # 自相矛盾的输入，被测的迁移链就跑不到。
+        segment_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_draft_segments")'
+            ).fetchall()
+        }
+        for column in ("turn_id", "attempt_id", "operation_id"):
+            if column in segment_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_draft_segments DROP COLUMN {column}"
+                )
+        draft_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_drafts")'
+            ).fetchall()
+        }
+        # 先拆掉依赖这一列的索引，否则 SQLite 会拒绝 DROP COLUMN
+        # （error in index idx_agent_v2_chapter_drafts_task after drop column）。
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_chapter_drafts_task")
+        for column in ("writing_task_id", "draft_version"):
+            if column in draft_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_drafts DROP COLUMN {column}"
+                )
 
     upgraded = AgentStore(story_store)
 

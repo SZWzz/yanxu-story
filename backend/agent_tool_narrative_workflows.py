@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable, Mapping
 
 from .agent_limits import bounded_value as _bounded
@@ -26,7 +27,9 @@ from .agent_tool_schemas import (
 from .agent_tool_scope import _chapter_verdict, tool_scope as _tool_scope
 from .agent_tool_story_reads import _narrative_store
 from .story_job_worker import StoryJobWorker
+from .story_jobs import DurableJobService, JobError
 from .story_narrative import NarrativeError, NarrativeStore
+from .story_state_base import StoryStateError
 from .story_review import ReviewError, ReviewService
 from .story_state import StoryStateError
 from .story_workflow_sources import (
@@ -82,6 +85,29 @@ def _agent_visible_job(job: Any) -> Any:
         )
         if key in job
     }
+
+
+def _attach_job_provenance(ctx: AgentToolContext, run: Any) -> None:
+    """把「这个 job 是哪一跑要求做的」记在 job 上（HA05 第 3 层，业务游标与 run 游标的一项对照）。
+
+    记不上不算失败：job 已经入队、作者要看到的是它；出处缺失会被 `progress()` 如实报成
+    `provenance_missing`，而不是让整个工具调用失败。记不上却撒谎（随便填一个 turn）才是更坏的结果。
+    """
+
+    job_id = str((run or {}).get("job_id") or "") if isinstance(run, Mapping) else ""
+    if not job_id:
+        return
+    try:
+        DurableJobService(ctx.store).attach_agent_provenance(
+            job_id, turn_id=ctx.turn_id, attempt_id=ctx.attempt_id
+        )
+    except (JobError, StoryStateError) as exc:  # noqa: BLE001 - 出处记不上不影响 job 本身
+        logger = logging.getLogger("storyide.agent")
+        logger.warning(
+            "agent job provenance unavailable job=%s exception_type=%s",
+            job_id,
+            type(exc).__name__,
+        )
 
 
 def _agent_visible_run(run: Any) -> Any:
@@ -186,6 +212,7 @@ async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrati
         max_tokens=args.max_tokens,
         workflow_source=_frozen_author_source(ctx, args.chapter_id),
     )
+    _attach_job_provenance(ctx, run)
     return {
         "project_id": ctx.project_id,
         "provider_execution": "queued_for_author_or_worker",

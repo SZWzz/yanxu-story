@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from ...agent_contracts import (
+    AgentAnswerFeedbackRequest,
     AgentArtifactApplyRequest,
     AgentArtifactReviseRequest,
     AgentAuthorizationRequest,
@@ -27,6 +30,7 @@ from ...agent_contracts import (
     AgentSessionRequest,
     AgentSessionDeleteRequest,
     AgentSessionUpdateRequest,
+    AgentSkillArchiveAttachmentRequest,
     AgentShortTermMemoryRequest,
     AgentTaskCreateRequest,
     AgentTaskActionRequest,
@@ -44,6 +48,7 @@ from ...agent_host import get_story_agent_service
 from ...agent_memory import AgentMemoryConflict, AgentMemoryStore
 from ...agent_task_service import AgentTaskService
 from ...agent_service import AgentContextPreviewConflict
+from ...agent_skills import MAX_SKILL_ARCHIVE_BYTES, skill_archive_upload_path
 from ...document_service import DocumentService
 from ...agent_store import (
     AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
@@ -1199,12 +1204,42 @@ async def send_agent_message(
     # by the service against the active project before the turn is queued.
     context.pop("target_selection", None)
     if request_model.workflow:
-        # The task the author picked travels with the turn: it shapes the artifact the run
-        # produces, and the timeline can still say which task a past turn was.
+        # Keep the selected workflow with the turn so the harness can enforce its task
+        # shape and the timeline can identify the choice later.
         context["workflow"] = request_model.workflow
+    skill_archives = [item.model_dump() for item in request_model.skill_archives]
+    service = None
+    resolved_project_id = ""
     try:
-        submission = await get_story_agent_service().submit_message(
-            _agent_project_id(project_id),
+        resolved_project_id = _agent_project_id(project_id)
+        service = get_story_agent_service()
+        is_idempotent_retry = bool(
+            skill_archives
+            and service.has_message_request(
+                resolved_project_id,
+                session_id,
+                request_model.request_id,
+            )
+        )
+        if skill_archives and not is_idempotent_retry:
+            workspace_root = context_for_runtime(current_runtime(), resolved_project_id).notes_root
+            for attachment in skill_archives:
+                archive_path = skill_archive_upload_path(
+                    workspace_root,
+                    session_id,
+                    attachment["archive_id"],
+                )
+                if not archive_path.is_file():
+                    raise AgentConflict("Skill 压缩包已失效，请重新添加")
+                with archive_path.open("rb") as handle:
+                    archive_bytes = handle.read(MAX_SKILL_ARCHIVE_BYTES + 1)
+                if (
+                    len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES
+                    or hashlib.sha256(archive_bytes).hexdigest() != attachment["sha256"]
+                ):
+                    raise AgentConflict("Skill 压缩包已变化，请重新添加")
+        submission = await service.start_message_submission(
+            resolved_project_id,
             session_id,
             request_id=request_model.request_id,
             content=request_model.content,
@@ -1213,13 +1248,98 @@ async def send_agent_message(
             context=context,
             reasoning_effort=request_model.reasoning_effort,
             skills=[skill.model_dump() for skill in request_model.skills],
+            skill_archives=skill_archives,
             task_id=request_model.task_id,
             batch_id=request_model.batch_id,
             item_id=request_model.item_id,
         )
+        preparation_status = str((submission.preparation or {}).get("status") or "")
+        is_preparing = preparation_status in {"waiting_predecessor", "preparing", "compacting"}
         return JSONResponse(
-            status_code=202 if submission.created else 200,
-            content={"created": submission.created, "session": submission.session, "turn": submission.turn},
+            status_code=202 if submission.created or is_preparing else 200,
+            content={
+                "created": submission.created,
+                "session": submission.session,
+                "turn": submission.turn,
+                "submission": submission.preparation,
+            },
+        )
+    except Exception as exc:
+        if service is not None and resolved_project_id:
+            service.fail_message_submission(
+                resolved_project_id, session_id, request_model.request_id, exc
+            )
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get(
+    "/agent/sessions/{session_id}/submissions/{request_id}", tags=["Agent"]
+)
+async def get_agent_message_submission(
+    session_id: str,
+    request_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_agent_service().get_message_submission(
+            _agent_project_id(project_id), session_id, request_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post(
+    "/agent/sessions/{session_id}/submissions/{request_id}/cancel", tags=["Agent"]
+)
+async def cancel_agent_message_submission(
+    session_id: str,
+    request_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return await get_story_agent_service().cancel_message_submission(
+            _agent_project_id(project_id), session_id, request_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post(
+    "/agent/sessions/{session_id}/submissions/{request_id}/retry", tags=["Agent"]
+)
+async def retry_agent_message_submission(
+    session_id: str,
+    request_id: str,
+    project_id: str | None = None,
+):
+    try:
+        submission = await get_story_agent_service().retry_message_submission(
+            _agent_project_id(project_id), session_id, request_id
+        )
+        preparation_status = str((submission.preparation or {}).get("status") or "")
+        is_preparing = preparation_status in {"waiting_predecessor", "preparing", "compacting"}
+        return JSONResponse(
+            status_code=202 if submission.created or is_preparing else 200,
+            content={
+                "created": submission.created,
+                "session": submission.session,
+                "turn": submission.turn,
+                "submission": submission.preparation,
+            },
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills", tags=["Agent"])
+async def list_project_agent_skills(data: dict, project_id: str | None = None, q: str = ""):
+    request_model = _agent_request_model(AgentSkillCatalogRequest, data)
+    try:
+        return get_story_agent_service().list_project_skills(
+            _agent_project_id(project_id),
+            None,
+            context=request_model.context,
+            query=q,
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc
@@ -1239,6 +1359,62 @@ async def list_agent_skills(session_id: str, data: dict, project_id: str | None 
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/sessions/{session_id}/skill-archives", tags=["Agent"])
+async def upload_agent_skill_archive(
+    session_id: str,
+    file: UploadFile = File(...),
+    project_id: str | None = None,
+):
+    """Keep one bounded Skill ZIP private to its project and conversation."""
+
+    filename = str(file.filename or "")
+    if (
+        len(filename) < 5
+        or len(filename) > 240
+        or not filename.lower().endswith(".zip")
+        or "/" in filename
+        or "\\" in filename
+        or any(ord(character) < 32 or ord(character) == 127 for character in filename)
+    ):
+        raise HTTPException(status_code=400, detail="请选择 ZIP 格式的 Skill 压缩包")
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        # Reuse the catalog's project/session check before creating a private upload.
+        get_story_agent_service().list_project_skills(resolved_project_id, session_id, context={})
+        archive_bytes = await file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
+        if not archive_bytes:
+            raise HTTPException(status_code=400, detail="Skill 压缩包是空的")
+        if len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES:
+            raise HTTPException(status_code=413, detail="Skill 压缩包不能超过 10 MB")
+
+        workspace_root = context_for_runtime(current_runtime(), resolved_project_id).notes_root
+        archive_id = uuid.uuid4().hex
+        archive_path = skill_archive_upload_path(workspace_root, session_id, archive_id)
+        archive_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Resolve again after mkdir to reject a replaced or redirected private folder.
+        archive_path = skill_archive_upload_path(workspace_root, session_id, archive_id)
+        with archive_path.open("xb") as handle:
+            handle.write(archive_bytes)
+            handle.flush()
+        attachment = AgentSkillArchiveAttachmentRequest(
+            archive_id=archive_id,
+            filename=filename,
+            sha256=hashlib.sha256(archive_bytes).hexdigest(),
+        )
+        return {
+            "project_id": resolved_project_id,
+            "session_id": session_id,
+            **attachment.model_dump(),
+            "size_bytes": len(archive_bytes),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+    finally:
+        await file.close()
+
+
 @api_router.post("/agent/sessions/{session_id}/context-compressions", tags=["Agent"])
 async def create_agent_context_compression(
     session_id: str, data: dict, project_id: str | None = None
@@ -1249,6 +1425,7 @@ async def create_agent_context_compression(
             _agent_project_id(project_id),
             session_id,
             operation_id=request_model.operation_id,
+            retry_of_operation_id=request_model.retry_of_operation_id,
             context=request_model.context,
         )
     except Exception as exc:
@@ -1513,6 +1690,22 @@ async def cancel_agent_turn(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/cancel", tags=["Agent"])
+async def cancel_agent_turn_child_runs(
+    session_id: str,
+    turn_id: str,
+    project_id: str | None = None,
+):
+    """作者取消这一回合的只读子任务：孩子停、预留还回去，父任务带着「已取消」继续。"""
+
+    try:
+        return await get_story_agent_service().cancel_child_runs(
+            _agent_project_id(project_id), session_id, turn_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/retry", tags=["Agent"])
 async def retry_agent_turn(
     session_id: str,
@@ -1524,6 +1717,46 @@ async def retry_agent_turn(
             _agent_project_id(project_id),
             session_id,
             turn_id,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/regenerate", tags=["Agent"])
+async def regenerate_agent_turn(
+    session_id: str,
+    turn_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return await get_story_agent_service().regenerate(
+            _agent_project_id(project_id),
+            session_id,
+            turn_id,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.put(
+    "/agent/sessions/{session_id}/turns/{turn_id}/attempts/{attempt_id}/feedback",
+    tags=["Agent"],
+)
+async def set_agent_answer_feedback(
+    session_id: str,
+    turn_id: str,
+    attempt_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentAnswerFeedbackRequest, data)
+    try:
+        return get_story_agent_service().set_answer_feedback(
+            _agent_project_id(project_id),
+            session_id,
+            turn_id,
+            attempt_id,
+            request_model.rating,
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc

@@ -429,6 +429,57 @@ def test_lifespan_preserves_note_index_warmup_before_agent_recovery(
     ]
 
 
+def test_startup_recovers_story_engine_documents_before_serving(main_module, tmp_path, monkeypatch):
+    from backend.document_service import DocumentService
+    from backend.story_engine_recovery import StoryEngineDocumentCoordinator
+
+    monkeypatch.setitem(main_module.config["storage"], "notes_dir", str(tmp_path / "vault"))
+    context = main_module.context_for_runtime(main_module._default_runtime)
+    store = context.story_store
+    store.get_project()
+    notes_root = context.notes_root
+    notes_root.mkdir(parents=True, exist_ok=True)
+    (notes_root / "entities.md").write_text("before\n", encoding="utf-8")
+    (notes_root / "extensions.md").write_text("before\n", encoding="utf-8")
+    files = [
+        {"path": "entities.md", "before": "before\n", "after": "after entity\n"},
+        {"path": "extensions.md", "before": "before\n", "after": "after extension\n"},
+    ]
+    original_save_path = DocumentService.save_path
+
+    class ProcessBoundary(BaseException):
+        pass
+
+    def save_then_crash(service, relative_path, content, **kwargs):
+        result = original_save_path(service, relative_path, content, **kwargs)
+        if relative_path == "entities.md":
+            raise ProcessBoundary()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DocumentService, "save_path", save_then_crash)
+        with pytest.raises(ProcessBoundary):
+            StoryEngineDocumentCoordinator(store, notes_root).commit(
+                "story-engine:startup-hook",
+                args_hash="startup-hook-args",
+                files=files,
+                database_apply=lambda: {
+                    "commit_id": store.create_commit(
+                        message="startup recovery", author="author:test"
+                    )["id"]
+                },
+            )
+
+    main_module._recover_story_jobs()
+
+    journal = DocumentService(store, notes_root).documents
+    batch = journal.get_story_engine_batch("story-engine:startup-hook")
+    assert batch["status"] == "applied"
+    assert len(store.list_commits()) == 1
+    assert (notes_root / "entities.md").read_text(encoding="utf-8") == "after entity\n"
+    assert (notes_root / "extensions.md").read_text(encoding="utf-8") == "after extension\n"
+
+
 def test_login_page_reports_ui_not_built(main_module, static_root, monkeypatch):
     """认证开启但构建产物缺失时，登录页必须明确不可用而不是 500。"""
     from backend.http.routers import pages

@@ -7,7 +7,8 @@
 * 载荷键集合按 harness 抄，不自创一套（键名变了浏览器与时间线就读不到）；
 * `ToolExecutionStart.args` / `ToolExecutionEnd.result` 在 core 里是**同一个对象**（P04 §5
   点名的引用问题），投影必须拷 —— 否则事件入队之后被改，公开时间线会说谎；
-* provider 原生帧（`MessageUpdate.assistant_message_event`）与 `thinking` 内容一律不外发；
+* provider 原生帧（`MessageUpdate.assistant_message_event`）和续传签名不外发；有界 `thinking` 文本
+  通过独立产品事件提供给作者查看；
 * usage 缺失记 `None`，不许伪造 0（计划 line 102）；
 * 终态不粉饰：core 把失败编码成 `stop_reason=error|aborted` 的消息，投影必须把它变成
   `run_failed`/`run_canceled`，不能跟着 `agent_end` 一起变成成功。
@@ -44,6 +45,7 @@ HARNESS_KEYS = {
     "tool_requested": {"tool_name", "tool_call_id", "args"},
     "tool_finished": {"tool_name", "tool_call_id", "outcome", "result", "error"},
     "assistant_message_delta": {"text_delta"},
+    "assistant_thinking_delta": {"activity", "thinking_delta"},
     "approval_required": {"approvals"},
     "user_question_required": {"calls"},
     "run_usage": {
@@ -137,10 +139,10 @@ def test_the_sanitizer_is_reused_not_reimplemented():
     assert event.payload["args"] == bounded_value({"blob": huge}, 4_000)
 
 
-def test_provider_frames_and_thinking_never_reach_the_public_projection():
+def test_thinking_is_projected_as_bounded_author_text_without_provider_frames_or_signatures():
     projector = EventProjector()
 
-    thinking = projector.project(
+    streamed = projector.project(
         MessageUpdate(
             message=AssistantMessage(content=[ThinkingContent(thinking="内部推理", thinking_signature="sig-1")]),
             assistant_message_event={
@@ -150,23 +152,43 @@ def test_provider_frames_and_thinking_never_reach_the_public_projection():
             },
         )
     )
-    completed = projector.project(
+    after_end = projector.project(
         MessageEnd(message=AssistantMessage(content=[ThinkingContent(thinking="内部推理"), TextContent(text="可见的话")]))
     )
 
     # 另一种形状：厂商帧同时带 thinking 与 text_delta 字段。判据必须是**帧类型**，
     # 不是「这个键恰好没值」—— 否则换一家厂商就漏。
-    echoed = projector.project(
+    echoed_projector = EventProjector()
+    echoed = echoed_projector.project(
         MessageUpdate(
             message=AssistantMessage(content=[]),
             assistant_message_event={"type": "thinking_delta", "thinking_delta": "内部推理", "text_delta": "内部推理"},
         )
     )
-    assert echoed == [], "非 text_delta 帧一律不外发，哪怕它带着 text_delta 字段"
-    assert thinking == [], "thinking 增量不是产品事件：现网那条路径也没有它"
-    assert completed == [], "assistant_message_completed 由 finalize_success 在同一个事务里发，不在这里"
-    blob = json.dumps([event.payload for event in thinking + completed], ensure_ascii=False)
-    assert "内部推理" not in blob and "sig-1" not in blob
+    echoed_after_end = echoed_projector.project(MessageEnd(message=AssistantMessage(content=[])))
+    assert [event.type for event in streamed] == ["assistant_thinking_delta"]
+    assert streamed[0].payload == {"activity": "thinking", "thinking_delta": "内部推理"}
+    assert after_end == [], "已经流出的 reasoning 不应在消息结束时重播"
+    assert [event.type for event in echoed] == ["assistant_thinking_delta"]
+    assert echoed[0].payload == {"activity": "thinking", "thinking_delta": "内部推理"}, "只外发专用思考增量，不把帧字段转发"
+    assert echoed_after_end == []
+    blob = json.dumps([event.payload for event in streamed + echoed], ensure_ascii=False)
+    assert "内部推理" in blob and "sig-1" not in blob and '"text_delta"' not in blob and '"signature"' not in blob
+
+
+def test_thinking_projection_splits_each_event_at_512_chars_and_caps_run_at_80000():
+    projector = EventProjector()
+    events = projector.project(
+        MessageUpdate(
+            message=AssistantMessage(content=[]),
+            assistant_message_event={"type": "thinking_delta", "thinking_delta": "x" * 80_500},
+        )
+    )
+
+    deltas = [str(event.payload["thinking_delta"]) for event in events]
+    assert len(events) == 157
+    assert all(len(delta) <= 512 for delta in deltas)
+    assert "".join(deltas) == "x" * 80_000
 
 
 def test_tool_partials_have_no_public_event_type_today():
@@ -359,3 +381,93 @@ def test_run_started_and_model_started_stay_service_events():
     projector = EventProjector()
 
     assert projector.project(TurnStart()) == []
+
+
+def test_apply_story_proposals_projects_partial_business_results_without_claiming_completion():
+    event = EventProjector().project(
+        ToolExecutionEnd(
+            tool_call_id="apply-1",
+            tool_name="apply_story_proposals",
+            result={
+                "project_id": "alpha",
+                "applied": [
+                    {"proposal_id": "proposal-a", "kind": "entity_update", "status": "committed", "commit_id": "commit-a"},
+                    {"proposal_id": "proposal-b", "kind": "entity_update", "status": "already_committed"},
+                ],
+                "failed": {"proposal_id": "proposal-c", "code": "proposal_conflict"},
+                "requested_count": 4,
+                "committed_count": 1,
+                "already_committed_count": 1,
+                "failed_count": 1,
+                "not_attempted_proposal_ids": ["proposal-d"],
+                "complete": False,
+            },
+            is_error=False,
+        )
+    )[0]
+
+    summary = event.payload["result"]["business_result"]
+    assert summary == {
+        "schema_version": 1,
+        "kind": "story_proposal_apply",
+        "state": "partial",
+        "requested_count": 4,
+        "committed_count": 1,
+        "already_committed_count": 1,
+        "failed_count": 1,
+        "not_attempted_count": 1,
+        "complete": False,
+        "applied": [
+            {"proposal_id": "proposal-a", "status": "committed", "commit_id": "commit-a"},
+            {"proposal_id": "proposal-b", "status": "already_committed", "commit_id": None},
+        ],
+        "failed": [{"proposal_id": "proposal-c", "code": "proposal_conflict"}],
+        "not_attempted_proposal_ids": ["proposal-d"],
+    }
+
+
+def test_apply_story_proposals_distinguishes_already_committed_from_new_writes():
+    result = {
+        "applied": [{"proposal_id": "proposal-a", "status": "already_committed"}],
+        "failed": None,
+        "requested_count": 1,
+        "committed_count": 0,
+        "already_committed_count": 1,
+        "failed_count": 0,
+        "not_attempted_proposal_ids": [],
+        "complete": True,
+    }
+
+    summary = EventProjector().project(
+        ToolExecutionEnd(tool_call_id="apply-2", tool_name="apply_story_proposals", result=result, is_error=False)
+    )[0].payload["result"]["business_result"]
+
+    assert summary["state"] == "complete"
+    assert summary["committed_count"] == 0
+    assert summary["already_committed_count"] == 1
+    assert summary["complete"] is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"applied": [{"proposal_id": "p1", "status": "committed", "commit_id": "c1"}], "complete": True},
+        {
+            "applied": [{"proposal_id": "p1", "status": "committed", "commit_id": ""}],
+            "failed": None,
+            "requested_count": 1,
+            "committed_count": 1,
+            "already_committed_count": 0,
+            "failed_count": 0,
+            "not_attempted_proposal_ids": [],
+            "complete": True,
+        },
+    ],
+)
+def test_apply_story_proposals_inconsistent_or_unproven_result_is_unknown(result):
+    summary = EventProjector().project(
+        ToolExecutionEnd(tool_call_id="apply-3", tool_name="apply_story_proposals", result=result, is_error=False)
+    )[0].payload["result"]["business_result"]
+
+    assert summary["state"] == "unknown"
+    assert summary["complete"] is False

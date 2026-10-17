@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping, Sequence
 
@@ -15,11 +16,69 @@ from ..agent_tools import ToolDefinition
 __all__ = [
     "ToolExposureManifest",
     "build_tool_exposure_manifest",
+    "declaration_budget_tokens",
+    "declaration_token_cost",
     "tool_exposure_fingerprints",
+    "MAX_DECLARATION_TOKENS",
+    "DISCOVERY_POLICY_VERSION",
 ]
 
 MANIFEST_SCHEMA_VERSION = 2
 MAX_MANIFEST_BYTES = 64_000
+MAX_ROUTING_TRACE_BYTES = 16_000
+# Declarations share the per-request input budget with the transcript. This
+# ceiling keeps capability discovery from silently starving the conversation;
+# it is a bounded resource check (TA02 `capacity_limit`), not a call quota, and
+# the pre-dispatch request-budget check stays the hard stop.
+MAX_DECLARATION_TOKENS = 24_000
+# TA04/§7: the deployment-policy discovery surface introduced by TA02. Manifests
+# written before this version decode as "profile-gated-v0" and keep that value,
+# so a resumed old turn is never silently widened into the new policy.
+DISCOVERY_POLICY_VERSION = "deployment-policy-v1"
+# With a known model window, declarations may claim at most this share of it, so
+# a small-window model still has room for the transcript and the answer. The
+# remainder is the delivery reserve; the pre-dispatch request-budget check stays
+# the hard stop.
+DECLARATION_WINDOW_SHARE = 0.30
+# Even a tiny window keeps this much declaration room for the always-on tools and
+# the core read groups; below it the request-budget gate reports the honest
+# capacity_limit instead of pretending the turn can run.
+MIN_DECLARATION_TOKENS = 1_500
+
+
+def declaration_budget_tokens(context_window: int | None) -> int:
+    """Declaration-token ceiling for one request on a model with this window."""
+
+    window = context_window if isinstance(context_window, int) and not isinstance(context_window, bool) else None
+    if window is None or window <= 0:
+        return MAX_DECLARATION_TOKENS
+    return max(MIN_DECLARATION_TOKENS, min(MAX_DECLARATION_TOKENS, int(window * DECLARATION_WINDOW_SHARE)))
+
+
+def declaration_token_cost(definition: ToolDefinition) -> int:
+    """Estimated declaration tokens for one tool (same estimator as the manifest)."""
+
+    return (len(_canonical(_tool_declaration_record_from_definition(definition))) + 3) // 4
+
+
+def _tool_declaration_record_from_definition(definition: ToolDefinition) -> dict[str, Any]:
+    """一条工具声明。`parameters` 走**全进程共用**的那份缓存（作者 2026-10-17 的性能决定）。
+
+    为什么能缓存：pydantic 的 `model_json_schema()` 只取决于 args 模型本身，同一个类的结果恒定；
+    而"这条声明属于哪个工具、这个工具这一轮在不在可见集里"是**动态**的，仍然每轮现算 —— 缓存的是
+    静态形状，不是资格判定。
+
+    为什么必须深拷贝：调用方会把它拼进 manifest 记录，一旦有人就地改（加字段、删 key），共享的那份
+    就脏了，后面每个回合都会读到脏形状。这里返回的是隔离副本，代价是深拷贝而不是重新生成 schema。
+    """
+
+    from .tools import args_schema_for_projection
+
+    return {
+        "name": definition.name,
+        "description": definition.description,
+        "parameters": args_schema_for_projection(definition.args_model),
+    }
 
 
 def _canonical(value: Any) -> bytes:
@@ -30,6 +89,310 @@ def _canonical(value: Any) -> bytes:
         separators=(",", ":"),
         default=str,
     ).encode("utf-8")
+
+
+def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
+    def mapping(item: Any, name: str, allowed: set[str]) -> Mapping[str, Any]:
+        if not isinstance(item, Mapping) or set(item) - allowed:
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        return item
+
+    def text(item: Any, name: str, limit: int = 240) -> str:
+        if not isinstance(item, str) or len(item) > limit:
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        return item
+
+    def strings(item: Any, name: str, *, maximum: int, item_limit: int = 160) -> list[str]:
+        if not isinstance(item, (list, tuple)) or len(item) > maximum:
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        result = [text(part, name, item_limit) for part in item]
+        if any(not part for part in result):
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        return result
+
+    def number(item: Any, name: str, minimum: float, maximum: float) -> float | None:
+        if item is None:
+            return None
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        result = float(item)
+        if not math.isfinite(result) or not minimum <= result <= maximum:
+            raise ValueError(f"invalid tool exposure field: routing_trace.{name}")
+        return result
+
+    trace = mapping(
+        value,
+        "",
+        {
+            "trace_version", "attempt_id", "routing_mode", "routing_strategy", "semantic_strategy",
+            "router_backend", "policy_version", "catalog_version", "rule_matches", "semantic_decision",
+            "history_evidence", "final", "duration_ms", "truncated", "rule_coverage",
+            "semantic_dispatch", "discovery", "authorization", "omitted_count",
+        },
+    )
+    version = trace.get("trace_version")
+    duration = trace.get("duration_ms")
+    if isinstance(version, bool) or version not in {1, 2}:
+        raise ValueError("invalid tool exposure field: routing_trace.trace_version")
+    if not isinstance(duration, int) or isinstance(duration, bool) or not 0 <= duration <= 60_000:
+        raise ValueError("invalid tool exposure field: routing_trace.duration_ms")
+    if not isinstance(trace.get("truncated"), bool):
+        raise ValueError("invalid tool exposure field: routing_trace.truncated")
+    omitted_count = trace.get("omitted_count", 0)
+    if not isinstance(omitted_count, int) or isinstance(omitted_count, bool) or not 0 <= omitted_count <= 10_000:
+        raise ValueError("invalid tool exposure field: routing_trace.omitted_count")
+    routing_mode = text(trace.get("routing_mode"), "routing_mode", 20)
+    routing_strategy = text(trace.get("routing_strategy"), "routing_strategy", 20)
+    semantic_strategy = text(trace.get("semantic_strategy"), "semantic_strategy", 20)
+    if routing_mode not in {"off", "shadow", "routed"}:
+        raise ValueError("invalid tool exposure field: routing_trace.routing_mode")
+    if routing_strategy not in {"rules", "hybrid"}:
+        raise ValueError("invalid tool exposure field: routing_trace.routing_strategy")
+    if semantic_strategy not in {"off", "rules_only", "rules_first", "decision_first"}:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_strategy")
+
+    rule_rows = trace.get("rule_matches")
+    if not isinstance(rule_rows, (list, tuple)) or len(rule_rows) > 128:
+        raise ValueError("invalid tool exposure field: routing_trace.rule_matches")
+    rules: list[dict[str, Any]] = []
+    rule_keys = {
+        "rule_id", "profile_id", "clause_index", "object_domain", "operation",
+        "evidence_level", "source", "rejected_reason",
+    }
+    for row in rule_rows:
+        item = mapping(row, "rule_matches", rule_keys)
+        clause_index = item.get("clause_index")
+        if not isinstance(clause_index, int) or isinstance(clause_index, bool) or not 0 <= clause_index <= 10_000:
+            raise ValueError("invalid tool exposure field: routing_trace.rule_matches")
+        evidence_level = text(item.get("evidence_level"), "rule_matches.evidence_level", 16)
+        if evidence_level not in {"explicit", "weak", "conflict"}:
+            raise ValueError("invalid tool exposure field: routing_trace.rule_matches")
+        rules.append({
+            "rule_id": text(item.get("rule_id"), "rule_matches.rule_id", 160),
+            "profile_id": text(item.get("profile_id"), "rule_matches.profile_id", 120),
+            "clause_index": clause_index,
+            "object_domain": text(item.get("object_domain"), "rule_matches.object_domain", 120),
+            "operation": text(item.get("operation"), "rule_matches.operation", 80),
+            "evidence_level": evidence_level,
+            "source": text(item.get("source"), "rule_matches.source", 40),
+            "rejected_reason": text(item.get("rejected_reason"), "rule_matches.rejected_reason", 120),
+        })
+
+    decision_keys = {
+        "author_phase", "status", "fallback_reason", "object_domains", "candidate_count",
+        "candidate_profile_ids", "candidates_truncated", "none_offered", "request_sent",
+        "request_status", "result_source", "choice", "confidence", "probabilities", "confidence_threshold",
+        "margin_threshold", "observed_margin", "filtered_profiles", "replaced_weak_profile_ids",
+        "retained_explicit_profile_ids", "accepted_profile_ids", "uncertain_profile_ids",
+        "candidate_assessments", "candidate_budget",
+    }
+    decision = mapping(trace.get("semantic_decision"), "semantic_decision", decision_keys)
+    candidate_count = decision.get("candidate_count")
+    if not isinstance(candidate_count, int) or isinstance(candidate_count, bool) or not 0 <= candidate_count <= 1000:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.candidate_count")
+    for flag in ("candidates_truncated", "none_offered", "request_sent"):
+        if not isinstance(decision.get(flag), bool):
+            raise ValueError(f"invalid tool exposure field: routing_trace.semantic_decision.{flag}")
+    request_status = text(decision.get("request_status"), "semantic_decision.request_status", 20)
+    if request_status not in {"not_sent", "sent", "unknown"}:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.request_status")
+    phase = text(decision.get("author_phase"), "semantic_decision.author_phase", 20)
+    if phase not in {"read", "propose", "generate", "apply"}:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.author_phase")
+    profile_ids = strings(decision.get("candidate_profile_ids"), "semantic_decision.candidate_profile_ids", maximum=32, item_limit=120)
+    accepted_profile_ids = strings(
+        decision.get("accepted_profile_ids", ()), "semantic_decision.accepted_profile_ids", maximum=8, item_limit=120,
+    )
+    uncertain_profile_ids = strings(
+        decision.get("uncertain_profile_ids", ()), "semantic_decision.uncertain_profile_ids", maximum=32, item_limit=120,
+    )
+    assessment_rows = decision.get("candidate_assessments", ())
+    if not isinstance(assessment_rows, (list, tuple)) or len(assessment_rows) > 32:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.candidate_assessments")
+    assessments: list[dict[str, str]] = []
+    for row in assessment_rows:
+        item = mapping(row, "semantic_decision.candidate_assessments", {"profile_id", "state", "reason"})
+        state = text(item.get("state"), "semantic_decision.candidate_assessments.state", 16)
+        if state not in {"accepted", "rejected", "uncertain"}:
+            raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.candidate_assessments")
+        assessments.append({
+            "profile_id": text(item.get("profile_id"), "semantic_decision.candidate_assessments.profile_id", 120),
+            "state": state,
+            "reason": text(item.get("reason"), "semantic_decision.candidate_assessments.reason", 80),
+        })
+    raw_budget = mapping(
+        decision.get("candidate_budget", {}),
+        "semantic_decision.candidate_budget",
+        {"question_count", "request_bytes", "request_characters", "estimated_input_tokens"},
+    )
+
+    def optional_count(item: Any, name: str, maximum: int = 65_536) -> int | None:
+        if item is None:
+            return None
+        if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= maximum:
+            raise ValueError(f"invalid tool exposure field: routing_trace.semantic_decision.candidate_budget.{name}")
+        return item
+
+    candidate_budget = {
+        key: optional_count(raw_budget.get(key), key)
+        for key in ("question_count", "request_bytes", "request_characters", "estimated_input_tokens")
+    }
+    probability_rows = decision.get("probabilities")
+    if not isinstance(probability_rows, (list, tuple)) or len(probability_rows) > 13:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.probabilities")
+    probabilities: list[list[Any]] = []
+    for row in probability_rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.probabilities")
+        probabilities.append([
+            text(row[0], "semantic_decision.probabilities.profile_id", 120),
+            number(row[1], "semantic_decision.probabilities.score", 0, 1),
+        ])
+    filtered = decision.get("filtered_profiles")
+    if not isinstance(filtered, (list, tuple)) or len(filtered) > 32:
+        raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.filtered_profiles")
+    filtered_profiles: list[list[str]] = []
+    for row in filtered:
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            raise ValueError("invalid tool exposure field: routing_trace.semantic_decision.filtered_profiles")
+        filtered_profiles.append([
+            text(row[0], "semantic_decision.filtered_profiles.profile_id", 120),
+            text(row[1], "semantic_decision.filtered_profiles.reason", 80),
+        ])
+
+    final = mapping(trace.get("final"), "final", {"profile_ids", "capability_ids", "tool_names"})
+    normalized = {
+        "trace_version": version,
+        "attempt_id": text(trace.get("attempt_id"), "attempt_id", 160),
+        "routing_mode": routing_mode,
+        "routing_strategy": routing_strategy,
+        "semantic_strategy": semantic_strategy,
+        "router_backend": text(trace.get("router_backend"), "router_backend", 240),
+        "policy_version": text(trace.get("policy_version"), "policy_version", 80),
+        "catalog_version": text(trace.get("catalog_version"), "catalog_version", 80),
+        "rule_matches": rules,
+        "history_evidence": strings(trace.get("history_evidence"), "history_evidence", maximum=8, item_limit=40),
+        "semantic_decision": {
+            "author_phase": phase,
+            "status": text(decision.get("status"), "semantic_decision.status", 80),
+            "fallback_reason": text(decision.get("fallback_reason"), "semantic_decision.fallback_reason", 240),
+            "object_domains": strings(decision.get("object_domains"), "semantic_decision.object_domains", maximum=32, item_limit=120),
+            "candidate_count": candidate_count,
+            "candidate_profile_ids": profile_ids,
+            "candidates_truncated": decision["candidates_truncated"],
+            "none_offered": decision["none_offered"],
+            "request_sent": decision["request_sent"],
+            "request_status": request_status,
+            "result_source": text(decision.get("result_source"), "semantic_decision.result_source", 40),
+            "choice": text(decision.get("choice"), "semantic_decision.choice", 120),
+            "confidence": number(decision.get("confidence"), "semantic_decision.confidence", 0, 1),
+            "probabilities": probabilities,
+            "confidence_threshold": number(decision.get("confidence_threshold"), "semantic_decision.confidence_threshold", 0, 1),
+            "margin_threshold": number(decision.get("margin_threshold"), "semantic_decision.margin_threshold", 0, 1),
+            "observed_margin": number(decision.get("observed_margin"), "semantic_decision.observed_margin", -1, 1),
+            "filtered_profiles": filtered_profiles,
+            "replaced_weak_profile_ids": strings(decision.get("replaced_weak_profile_ids"), "semantic_decision.replaced_weak_profile_ids", maximum=32, item_limit=120),
+            "retained_explicit_profile_ids": strings(decision.get("retained_explicit_profile_ids"), "semantic_decision.retained_explicit_profile_ids", maximum=32, item_limit=120),
+        },
+        "final": {
+            "profile_ids": strings(final.get("profile_ids"), "final.profile_ids", maximum=128, item_limit=120),
+            "capability_ids": strings(final.get("capability_ids"), "final.capability_ids", maximum=128, item_limit=120),
+            "tool_names": strings(final.get("tool_names"), "final.tool_names", maximum=128, item_limit=160),
+        },
+        "duration_ms": duration,
+        "truncated": trace["truncated"],
+    }
+    if version == 2:
+        normalized["semantic_decision"].update({
+            "accepted_profile_ids": accepted_profile_ids,
+            "uncertain_profile_ids": uncertain_profile_ids,
+            "candidate_assessments": assessments,
+            "candidate_budget": candidate_budget,
+        })
+        rule_coverage = mapping(
+            trace.get("rule_coverage", {}),
+            "rule_coverage",
+            {"matched_profile_ids", "explicit_profile_ids", "weak_profile_ids", "rejected_rule_count", "has_uncovered_action"},
+        )
+        rejected_rule_count = rule_coverage.get("rejected_rule_count", 0)
+        if not isinstance(rejected_rule_count, int) or isinstance(rejected_rule_count, bool) or not 0 <= rejected_rule_count <= 128:
+            raise ValueError("invalid tool exposure field: routing_trace.rule_coverage.rejected_rule_count")
+        if not isinstance(rule_coverage.get("has_uncovered_action", False), bool):
+            raise ValueError("invalid tool exposure field: routing_trace.rule_coverage.has_uncovered_action")
+        dispatch = mapping(trace.get("semantic_dispatch", {}), "semantic_dispatch", {"called", "reason"})
+        if not isinstance(dispatch.get("called", False), bool):
+            raise ValueError("invalid tool exposure field: routing_trace.semantic_dispatch.called")
+        discovery = mapping(trace.get("discovery", {}), "discovery", {"calls", "expansions", "pending_capability_requests"})
+        authorization = mapping(trace.get("authorization", {}), "authorization", {"mode", "requirements"})
+        authorization_mode = text(authorization.get("mode", "ask"), "authorization.mode", 16)
+        if authorization_mode not in {"ask", "auto", "full"}:
+            raise ValueError("invalid tool exposure field: routing_trace.authorization.mode")
+        requirements = authorization.get("requirements", ())
+        if not isinstance(requirements, (list, tuple)) or len(requirements) > 128:
+            raise ValueError("invalid tool exposure field: routing_trace.authorization.requirements")
+        normalized_requirements: list[dict[str, str]] = []
+        for row in requirements:
+            item = mapping(row, "authorization.requirements", {"tool_name", "decision", "source"})
+            requirement = text(item.get("decision"), "authorization.requirements.decision", 24)
+            source = text(item.get("source"), "authorization.requirements.source", 32)
+            if requirement not in {"approval_required", "session_grant", "read_only"}:
+                raise ValueError("invalid tool exposure field: routing_trace.authorization.requirements")
+            if source not in {
+                "author_action", "authorization_mode", "session_grant", "read_only",
+                "author_confirmation",
+            }:
+                raise ValueError("invalid tool exposure field: routing_trace.authorization.requirements")
+            normalized_requirements.append({
+                "tool_name": text(item.get("tool_name"), "authorization.requirements.tool_name", 160),
+                "decision": requirement,
+                "source": source,
+            })
+        normalized.update({
+            "rule_coverage": {
+                "matched_profile_ids": strings(rule_coverage.get("matched_profile_ids", ()), "rule_coverage.matched_profile_ids", maximum=32, item_limit=120),
+                "explicit_profile_ids": strings(rule_coverage.get("explicit_profile_ids", ()), "rule_coverage.explicit_profile_ids", maximum=32, item_limit=120),
+                "weak_profile_ids": strings(rule_coverage.get("weak_profile_ids", ()), "rule_coverage.weak_profile_ids", maximum=32, item_limit=120),
+                "rejected_rule_count": rejected_rule_count,
+                "has_uncovered_action": rule_coverage.get("has_uncovered_action", False),
+            },
+            "semantic_dispatch": {
+                "called": dispatch.get("called", False),
+                "reason": text(dispatch.get("reason", ""), "semantic_dispatch.reason", 80),
+            },
+            "discovery": {
+                "calls": optional_count(discovery.get("calls", 0), "discovery.calls", 3),
+                "expansions": optional_count(discovery.get("expansions", 0), "discovery.expansions", 2),
+                "pending_capability_requests": strings(
+                    discovery.get("pending_capability_requests", ()),
+                    "discovery.pending_capability_requests", maximum=128, item_limit=120,
+                ),
+            },
+            "authorization": {"mode": authorization_mode, "requirements": normalized_requirements},
+            "omitted_count": omitted_count,
+        })
+    if len(_canonical(normalized)) > MAX_ROUTING_TRACE_BYTES:
+        if not truncate:
+            raise ValueError("tool exposure routing_trace exceeds its bounded storage size")
+        normalized["truncated"] = True
+        while len(_canonical(normalized)) > MAX_ROUTING_TRACE_BYTES:
+            collections = (
+                normalized["rule_matches"],
+                normalized["semantic_decision"]["filtered_profiles"],
+                normalized["semantic_decision"]["probabilities"],
+                normalized["semantic_decision"].get("candidate_assessments", []),
+                normalized["semantic_decision"]["candidate_profile_ids"],
+                normalized["semantic_decision"].get("uncertain_profile_ids", []),
+                normalized["discovery"]["pending_capability_requests"] if version == 2 else [],
+            )
+            collection = next((items for items in collections if items), None)
+            if collection is None:
+                raise ValueError("tool exposure routing_trace exceeds its bounded storage size")
+            collection.pop()
+            if version == 2:
+                normalized["omitted_count"] += 1
+                if normalized["omitted_count"] > 10_000:
+                    raise ValueError("tool exposure routing_trace omitted count exceeds its bounded size")
+    return normalized
 
 
 def _tool_declaration_record(tool: ToolSpec) -> dict[str, Any]:
@@ -80,12 +443,24 @@ class ToolExposureManifest:
     request_sequence: int = 0
     discovery_calls: int = 0
     expansion_count: int = 0
+    author_constraints: tuple[str, ...] = ()
+    # TA04/§7: the discovery policy a manifest was created under. A resumed turn
+    # keeps its own version (and therefore its own declaration surface); only a
+    # new turn picks up the current policy. Records written before the field
+    # existed decode as the legacy profile-gated policy, and re-encoding keeps
+    # that value instead of silently migrating it upward.
+    discovery_policy_version: str = "profile-gated-v0"
+    routing_trace: dict[str, Any] | None = None
 
     def to_record(self) -> dict[str, Any]:
         record = asdict(self)
         for key, value in tuple(record.items()):
             if isinstance(value, tuple):
                 record[key] = [list(item) if isinstance(item, tuple) else item for item in value]
+        if self.routing_trace is None:
+            record.pop("routing_trace", None)
+        else:
+            record["routing_trace"] = _normalize_routing_trace(self.routing_trace, truncate=True)
         if len(_canonical(record)) > MAX_MANIFEST_BYTES:
             raise ValueError("tool exposure manifest exceeds its bounded storage size")
         return record
@@ -94,11 +469,12 @@ class ToolExposureManifest:
     def from_record(cls, value: Mapping[str, Any]) -> "ToolExposureManifest":
         if len(_canonical(value)) > MAX_MANIFEST_BYTES:
             raise ValueError("tool exposure manifest exceeds its bounded storage size")
-        if value.get("schema_version") == 1:
-            raise ValueError(
-                "tool exposure manifest version 1 predates object-scope and side-effect contracts; start a new turn"
-            )
-        if value.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+        record_schema_version = value.get("schema_version")
+        if (
+            not isinstance(record_schema_version, int)
+            or isinstance(record_schema_version, bool)
+            or record_schema_version not in {1, MANIFEST_SCHEMA_VERSION}
+        ):
             raise ValueError("unknown tool exposure manifest schema")
 
         def text(key: str, limit: int = 240) -> str:
@@ -120,8 +496,11 @@ class ToolExposureManifest:
         proposed = strings("proposed_tool_names")
         declaration_fingerprint = text("declarations_fingerprint", 64)
         contract_fingerprint = text("execution_contract_fingerprint", 64)
-        if any(len(item) != 64 or any(char not in "0123456789abcdef" for char in item)
-               for item in (declaration_fingerprint, contract_fingerprint)):
+        fingerprints = (declaration_fingerprint, contract_fingerprint)
+        if any(
+            item and (len(item) != 64 or any(char not in "0123456789abcdef" for char in item))
+            for item in fingerprints
+        ) or (record_schema_version == MANIFEST_SCHEMA_VERSION and not all(fingerprints)):
             raise ValueError("invalid tool exposure fingerprints")
 
         def count(key: str, maximum: int) -> int:
@@ -162,9 +541,14 @@ class ToolExposureManifest:
                 raise ValueError("invalid tool exposure field: capability_availability")
             availability.append((row[0], row[1], row[2]))
         object_evidence = records("object_evidence", 3)
+        raw_routing_trace = value.get("routing_trace")
+        routing_trace = (
+            None if raw_routing_trace is None
+            else _normalize_routing_trace(raw_routing_trace, truncate=False)
+        )
 
         return cls(
-            schema_version=MANIFEST_SCHEMA_VERSION,
+            schema_version=record_schema_version,
             policy_version=text("policy_version"),
             catalog_version=text("catalog_version"),
             exposure_version=count("exposure_version", 1_000_000),
@@ -196,8 +580,13 @@ class ToolExposureManifest:
             semantic_profile_ids=strings("semantic_profile_ids", item_limit=120),
             pending_capability_requests=strings("pending_capability_requests", item_limit=120),
             request_sequence=count("request_sequence", 1000),
-            discovery_calls=count("discovery_calls", 3),
-            expansion_count=count("expansion_count", 2),
+            discovery_calls=count("discovery_calls", 1000),
+            expansion_count=count("expansion_count", 1000),
+            author_constraints=strings("author_constraints", max_items=8, item_limit=40),
+            discovery_policy_version=(
+                text("discovery_policy_version", 60) or "profile-gated-v0"
+            ),
+            routing_trace=routing_trace,
         )
 
     def expanded(self, *, selected_tool_names: Sequence[str], pending_capability_requests: Sequence[str] = ()) -> "ToolExposureManifest":
@@ -227,6 +616,9 @@ def build_tool_exposure_manifest(
     request_sequence: int = 0,
     discovery_calls: int = 0,
     expansion_count: int = 0,
+    author_constraints: Sequence[str] = (),
+    discovery_policy_version: str = DISCOVERY_POLICY_VERSION,
+    routing_trace: Mapping[str, Any] | None = None,
 ) -> ToolExposureManifest:
     """Fingerprint the same declaration projection core stores in its transcript."""
     declaration_fingerprint, contract_fingerprint, schema_bytes, schema_tokens = tool_exposure_fingerprints(
@@ -253,7 +645,10 @@ def build_tool_exposure_manifest(
     )
     return ToolExposureManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
-        policy_version="hybrid-v1" if decision.semantic_backend_revision else "rules-v1",
+        policy_version=(
+            "agent-intent-v3" if routing_trace is not None
+            else ("hybrid-v1" if decision.semantic_backend_revision else "rules-v1")
+        ),
         catalog_version="capability-catalog-v2",
         exposure_version=exposure_version,
         routing_mode=routing_mode,
@@ -296,6 +691,9 @@ def build_tool_exposure_manifest(
         request_sequence=request_sequence,
         discovery_calls=discovery_calls,
         expansion_count=expansion_count,
+        author_constraints=tuple(sorted(set(author_constraints))),
+        discovery_policy_version=str(discovery_policy_version or DISCOVERY_POLICY_VERSION)[:60],
+        routing_trace=None if routing_trace is None else dict(routing_trace),
     )
 
 

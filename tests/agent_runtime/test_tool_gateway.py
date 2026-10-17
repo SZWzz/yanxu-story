@@ -280,6 +280,7 @@ def test_both_gateway_faces_refuse_an_unapproved_call_identically(tmp_path):
         run_id=claimed["run_id"],
         attempt_id=claimed["id"],
         operation_journal=journal,
+        authorization_mode="ask",
     )
     raw_args = {"path": "a.md", "content": "x"}
 
@@ -313,9 +314,19 @@ def test_a_non_neutral_handler_exception_is_settled_as_a_rejection(tmp_path):
 
 
 def test_the_neutral_types_are_the_hosts_own_vocabulary(tmp_path):
-    """四种中立结果是宿主自己的类型：既不是框架异常，也不许被网关压成同一种「拒绝」。"""
+    """四种中立结果是宿主自己的类型：既不是框架异常，也不许被网关压成同一种「拒绝」。
+
+    模块归属要指向**权威源码**：这四种类型已经随工具四层迁到独立包，旧路径
+    `backend.agent_tool_outcomes` 只是把同名模块对象注册回 `sys.modules` 的别名。对着别名断言
+    `__module__` 等于旧路径，等于要求实现留在一份已经搬走的位置。
+    """
     registry = _echo_registry(lambda _ctx, _args: {"ok": True})
     context = _context(tmp_path)
+
+    import backend.agent_tool_outcomes as legacy_module
+    import yanxu_harness.tools.outcomes as harness_module
+
+    assert legacy_module is harness_module, "旧路径必须与权威实现是同一个模块对象"
 
     for raised, expected in ((ToolRejected("nope"), ToolRejected), (ToolArgsInvalid("bad"), ToolArgsInvalid)):
 
@@ -326,7 +337,7 @@ def test_the_neutral_types_are_the_hosts_own_vocabulary(tmp_path):
         with pytest.raises(expected) as caught:
             run(reg.invoke_tool_neutral("echo", context, "call-1", {"value": "x"}))
         assert type(caught.value) is expected
-        assert type(caught.value).__module__ == "backend.agent_tool_outcomes"
+        assert type(caught.value).__module__ == "yanxu_harness.tools.outcomes"
         assert caught.value.kind == expected.kind
 
 
@@ -470,6 +481,7 @@ def test_an_unapproved_mutation_is_refused_without_touching_the_workspace(tmp_pa
         attempt_id=claimed["id"],
         store=story_store,
         operation_journal=journal,
+        authorization_mode="ask",
     )
     spec = core_tools(registry, context)[0]
 
@@ -697,6 +709,7 @@ def test_the_preview_hash_binding_is_revalidated_on_the_core_path(tmp_path):
         turn_id=turn["id"],
         run_id=claimed["run_id"],
         attempt_id=claimed["id"],
+        authorization_mode="ask",
     )
     raw_args = {"path": "draft.md", "content": "after"}
     preview = registry.preview_call("write_file", context, raw_args, operation_id="core-cas")

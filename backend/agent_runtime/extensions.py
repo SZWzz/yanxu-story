@@ -6,8 +6,8 @@ Python 注册（可信来源，无市场/远程安装），新增工具自动落
 `tests/agent_runtime/test_extensions.py` 的覆盖守卫保证「落不到任何扩展也没进基础集」的
 新工具直接把测试打红，而不是悄悄变成 always-on 的能力。
 
-关掉 `novel` 之后剩下的就是 StoryIDE 的基础 agent 聊天：工作区读写、Git 状态、运行环境
-与提问，一个小说领域工具都不露脸 —— 这是计划 §8 第 2 条的验收形状。
+关掉 `novel` 之后仍保留 StoryIDE 的基础 Agent 能力：工作区读写、Git 状态、运行环境、
+网页搜索与基础对话；小说领域工具不会因此露出。
 """
 
 from __future__ import annotations
@@ -38,10 +38,14 @@ class Extension:
 
 
 EXTENSIONS: tuple[Extension, ...] = (
-    Extension("workspace", "工作区与命令", ("workspace.", "runtime.read")),
+    Extension("workspace", "工作区与命令", ("workspace.", "runtime.read", "context.artifact")),
     Extension("memory", "会话记忆与历史", ("agent.memory", "agent.history")),
     Extension("skills", "技能", ("skills.",)),
     Extension("conversation", "对话控制", ("conversation.question",)),
+    # 只读子任务：它是基础能力（模型在当前任务范围内委派一次只读分析），不随小说创作开关起落。
+    Extension("delegation", "只读子任务", ("agent.delegation",), required=True),
+    Extension("math", "基础计算", ("math.",), required=True),
+    Extension("web", "网页搜索", ("web.search",), required=True),
     Extension("novel", "小说创作", ("story.", "blueprint.", "conversation.story_direction")),
 )
 
@@ -88,5 +92,5 @@ def core_tools_for(
 
 
 def base_only() -> frozenset[str]:
-    """关掉小说：只剩基础 agent 能力（计划 §8 第 2 条那条回路）。"""
+    """关掉小说：保留工作区、网页搜索与基础对话能力。"""
     return frozenset(name for name in _BY_NAME if name != "novel")

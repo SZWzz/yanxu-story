@@ -9,6 +9,8 @@
 
 import type {
   AgentAttemptView,
+  AgentAnswerFeedbackRating,
+  AgentChildRunView,
   AgentEventPayload,
   AgentUsageSummary,
   TimelineBody,
@@ -42,6 +44,7 @@ export interface AgentTurnRow {
   attempt_count?: number;
   attempts?: AgentAttemptView[];
   usage?: AgentUsageSummary | null;
+  child_runs?: AgentChildRunView[];
   pending_interaction?: Record<string, unknown> | null;
 }
 
@@ -1163,7 +1166,7 @@ export async function cancelAgentContextCompression(
 }
 
 async function turnAction(
-  method: 'cancel' | 'retry',
+  method: 'cancel' | 'retry' | 'regenerate',
   projectId: string,
   sessionId: string,
   turnId: string,
@@ -1174,7 +1177,7 @@ async function turnAction(
     // 作者的「取消」从来没有到达过端点。
     'POST',
     `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/${method}?${query(projectId)}`,
-    { body: method === 'retry' ? {} : undefined },
+    { body: method === 'cancel' ? undefined : {} },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (!result.response.ok) {
@@ -1870,4 +1873,104 @@ function emit(frame: string, onEvent: (event: AgentEventPayload) => void) {
   const event = parsed as AgentEventPayload;
   if (typeof event?.sequence !== 'number' || typeof event?.type !== 'string') return;
   onEvent(cursor ? { ...event, cursor } : event);
+}
+
+export async function cancelTurnChildRuns(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<{ cancelled: number } | { kind: 'failed'; detail: string }> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/child-runs/cancel?${query(projectId)}`,
+    { body: {} },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return { kind: 'failed', detail: 'unauthorized' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const cancelled = Number((result.body as { cancelled?: unknown } | null)?.cancelled ?? 0);
+  return { cancelled: Number.isFinite(cancelled) ? cancelled : 0 };
+}
+
+export async function uploadAgentSkillArchive(
+  projectId: string,
+  sessionId: string,
+  file: File,
+): Promise<AgentSkillArchiveUploadResult> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/skill-archives?${query(projectId)}`,
+      { method: 'POST', credentials: 'same-origin', body: form },
+    );
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) return { kind: 'failed', detail: codes(payload).detail };
+  if (
+    !payload || payload.project_id !== projectId || payload.session_id !== sessionId
+    || typeof payload.archive_id !== 'string' || !/^[0-9a-f]{32}$/.test(payload.archive_id)
+    || typeof payload.filename !== 'string' || payload.filename !== file.name
+    || typeof payload.size_bytes !== 'number' || payload.size_bytes !== file.size
+    || typeof payload.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(payload.sha256)
+  ) {
+    return { kind: 'failed', detail: 'Skill 压缩包上传响应无效' };
+  }
+  return {
+    kind: 'ok',
+    attachment: {
+      archiveId: payload.archive_id,
+      filename: payload.filename,
+      sizeBytes: payload.size_bytes,
+      sha256: payload.sha256,
+    },
+  };
+}
+
+export async function saveAnswerFeedback(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+  attemptId: string,
+  rating: AgentAnswerFeedbackRating,
+): Promise<AnswerFeedbackResult> {
+  const result = await send(
+    'PUT',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/attempts/${encodeURIComponent(attemptId)}/feedback?${query(projectId)}`,
+    { body: { rating } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const body = (result.body ?? {}) as { rating?: unknown };
+  if (body.rating !== null && body.rating !== 'up' && body.rating !== 'down') {
+    return { kind: 'failed', detail: 'malformed feedback response' };
+  }
+  return { kind: 'ok', rating: body.rating };
+}
+
+export interface AgentSkillArchiveAttachment {
+  archiveId: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export type AgentSkillArchiveUploadResult =
+  | { kind: 'ok'; attachment: AgentSkillArchiveAttachment }
+  | Unauthorized
+  | Failure;
+
+export type AnswerFeedbackResult =
+  | { kind: 'ok'; rating: AgentAnswerFeedbackRating }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
+export function regenerateTurn(projectId: string, sessionId: string, turnId: string) {
+  return turnAction('regenerate', projectId, sessionId, turnId);
 }

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Callable, Mapping
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
+from pydantic import ValidationError
 
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import story_http_error, workflow_http_error
@@ -212,6 +213,149 @@ async def get_story_entity_timeline(
         return project_entity_timeline(
             get_story_store(project_id), entity_id, position_id
         )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/engine-state", tags=["Story"])
+async def get_story_entity_engine_state(
+    entity_id: str,
+    position_id: str | None = None,
+    limit: int = 50,
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    """Author-facing entry to the shared, bounded Story Engine query service."""
+    from ...story_engine_queries import StoryEngineQueryError, StoryEngineQueryService
+
+    try:
+        return StoryEngineQueryService(get_story_store(project_id)).query_state(
+            entity_id, position_id=position_id, limit=limit, cursor=cursor
+        )
+    except StoryEngineQueryError as exc:
+        status_code = 404 if exc.code == "reference_not_found" else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/changesets", tags=["Story"])
+async def stage_story_changeset(
+    data: dict,
+    project_id: str | None = None,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    """Stage one strict Story ChangeSet candidate through the shared simulator."""
+    from ...agent_tool_schemas import StageStoryChangesetArgs
+    from ...story_engine_changes import SCHEMA_VERSION, StoryEngineChangeError, StoryEngineChangeService
+    from ...story_engine_queries import StoryQueryScope
+
+    clean_key = str(idempotency_key or "").strip()
+    if not clean_key or len(clean_key) > 180:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_request", "message": "Idempotency-Key is required and must be at most 180 characters"},
+        )
+    try:
+        args = StageStoryChangesetArgs.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_request", "message": str(exc)},
+        ) from exc
+    try:
+        store = get_story_store(project_id)
+        scope = StoryQueryScope(project_id=store.project_id, mode="author")
+        if args.workflow_run_id is not None and args.workflow_batch_id is not None:
+            from ...story_material_workflows import StoryMaterialWorkflowError, StoryMaterialWorkflowService
+
+            workflow_session = f"http:{clean_key}"
+            scoped = StoryQueryScope(
+                project_id=store.project_id,
+                session_id=workflow_session,
+                mode="author",
+            )
+            try:
+                staged = StoryMaterialWorkflowService(
+                    store, notes_root=get_project_notes_dir(project_id)
+                ).stage_changeset(
+                    args.workflow_run_id,
+                    args.workflow_batch_id,
+                    {"schema_version": SCHEMA_VERSION, "actions": args.actions},
+                    actor="author:http",
+                    session_id=workflow_session,
+                    scope=scoped,
+                )
+            except StoryMaterialWorkflowError as exc:
+                raise HTTPException(
+                    status_code=exc.status,
+                    detail={"code": exc.code, "message": exc.message},
+                ) from exc
+            return {
+                **staged,
+                "project_id": store.project_id,
+                "message": "已暂存为本章的变化候选；正典未修改，等待作者决定。",
+            }
+        staged = StoryEngineChangeService(
+            store, get_project_notes_dir(project_id)
+        ).stage(
+            {"schema_version": SCHEMA_VERSION, "actions": args.actions},
+            idempotency_key=f"author:http:{clean_key}",
+            operation_id=f"author:http:{clean_key}",
+            scope=scope,
+            intent_category="candidate",
+            actor="author:http",
+        )
+        return {
+            **staged,
+            "project_id": store.project_id,
+            "message": "已暂存为一份故事变更候选；正典未修改。作者采用后才会写入并记录一个 Story Commit。",
+        }
+    except StoryEngineChangeError as exc:
+        status_code = 409 if exc.code in {"validation_expired", "version_conflict", "operation_id_conflict"} else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/proposals/{proposal_id}/validate", tags=["Story"])
+async def validate_story_changeset(proposal_id: str, project_id: str | None = None):
+    """Recompute a pending ChangeSet under its frozen, server-owned scope."""
+    from ...story_engine_apply import StoryEngineApplyError, validate_story_changeset_payload
+    from ...story_engine_changes import SCHEMA_VERSION
+
+    try:
+        store = get_story_store(project_id)
+        proposal = store.get_proposal(proposal_id)
+        if proposal is None or proposal.get("kind") != "story_changeset":
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "proposal_not_found", "message": "story changeset proposal not found"},
+            )
+        if proposal.get("status") != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "proposal_stale", "message": "story changeset proposal is no longer pending"},
+            )
+        preview = validate_story_changeset_payload(
+            store,
+            proposal.get("payload") or {},
+            notes_root=get_project_notes_dir(project_id),
+            allow_file_backed=True,
+        )
+        return {**preview, "proposal_id": proposal_id}
+    except StoryEngineApplyError as exc:
+        status_code = 409 if exc.code in {"validation_expired", "scope_denied", "sync_pending"} else 400
+        raise HTTPException(
+            status_code=status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1062,6 +1206,35 @@ async def list_story_positions(
         raise story_http_error(exc) from exc
 
 
+@api_router.get("/story/time-model", tags=["Story"])
+async def get_story_time_model(project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_story_time_model()
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.put("/story/time-model", tags=["Story"])
+async def update_story_time_model(data: dict, project_id: str | None = None):
+    """作者显式保存全局故事时间约定；设置与提交快照处于同一事务。"""
+    try:
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            settings = store.update_story_time_model(
+                calendar_name=data.get("calendar_name", ""),
+                era_name=data.get("era_name", ""),
+                smallest_unit=data.get("smallest_unit", ""),
+                conventions=data.get("conventions", {}),
+                expected_revision_id=data.get("expected_revision_id"),
+            )
+            commit = store.create_commit(
+                message=str(data.get("commit_message") or "更新故事时间约定"), author="author"
+            )
+        return {"settings": settings, "commit": commit}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/positions", tags=["Story"])
 async def create_story_position(data: dict, project_id: str | None = None):
     try:
@@ -1873,6 +2046,20 @@ async def list_story_proposals(status: str | None = None, project_id: str | None
         raise story_http_error(exc) from exc
 
 
+@api_router.get("/story/proposals/{proposal_id}", tags=["Story"])
+async def get_story_proposal(proposal_id: str, project_id: str | None = None):
+    try:
+        proposal = get_story_store(project_id).get_proposal(proposal_id)
+        if proposal is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "proposal_not_found", "message": "story proposal not found"},
+            )
+        return proposal
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/proposals", tags=["Story"])
 async def create_story_proposal(data: dict, project_id: str | None = None):
     try:
@@ -1895,7 +2082,37 @@ async def update_story_proposal(
         store = get_story_store(project_id)
         status = str(data.get("status", "")).strip()
         proposal = store.get_proposal(proposal_id)
+        if proposal is not None and proposal.get("kind") == "story_changeset" and status == "rejected":
+            if proposal.get("status") == "rejected":
+                return proposal
+            if proposal.get("status") != "pending":
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "proposal_stale", "message": "only a pending story changeset can be rejected"},
+                )
+            if set(data) != {"status"}:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "invalid_request", "message": "story changeset rejection accepts only status"},
+                )
+            return store.set_proposal_status(
+                proposal_id,
+                "rejected",
+                expected_status="pending",
+                expected_payload_hash=str(proposal.get("payload_hash") or ""),
+            )
         if status == "accepted" and proposal is not None:
+            if proposal.get("kind") == "story_changeset":
+                if set(data) - {"status"}:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"code": "invalid_request", "message": "story changeset adoption accepts only status"},
+                    )
+                return get_story_review(project_id).commit_agent_proposal(
+                    proposal_id=proposal_id,
+                    message=proposal.get("commit_message") or "作者确认采用故事变更集",
+                    author="author via HTTP",
+                )
             direct_kinds = {
                 "entity_create", "entity_update", "entity_delete",
                 "relationship_create", "relationship_update", "relationship_delete",

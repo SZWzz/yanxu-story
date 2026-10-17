@@ -346,6 +346,75 @@ def test_steering_polled_at_turn_end_enters_the_next_request() -> None:
     assert any(isinstance(m, UserMessage) and "换个视角" in str(m.content) for m in new_messages)
 
 
+def test_persistent_context_transform_compacts_dispatch_but_keeps_raw_tool_result() -> None:
+    """运行中投影只改后续请求视图；原始本轮增量仍完整返回给宿主归档。"""
+    tool_result = "工具原文" * 300
+
+    async def execute(_id, _args, _signal=None, _on_update=None):
+        return {"content": [TextContent(text=tool_result)], "details": {"source": "raw"}}
+
+    stream = stepping(
+        assistant(tool_call("c1", "read_large"), stop=StopReason.TOOL_USE),
+        assistant(TextContent(text="已根据结果继续。")),
+    )
+    tools = [make_tool("read_large", execute)]
+    seen: list[list[Any]] = []
+
+    async def project(messages, _signal=None):
+        seen.append(list(messages))
+        if not any(isinstance(message, ToolResultMessage) for message in messages):
+            return messages
+        # 模拟把完整工具批次纳入摘要，同时保留追加到本轮末尾的作者消息。
+        return [SystemMessage(content="已读取大结果：结论是通过。"), messages[-1]]
+
+    sink = RecordingSink()
+    config = AgentLoopConfig(
+        stream_fn=stream,
+        tools=tools,
+        transform_context=project,
+        persist_transformed_context=True,
+    )
+    new_messages = run(run_agent_loop([user("开始")], context_with(tools=tools), config, None, sink))
+
+    second_request = stream.calls[1][1].messages
+    assert [message.content for message in second_request if isinstance(message, SystemMessage)] == [
+        "已读取大结果：结论是通过。"
+    ]
+    assert any(isinstance(message, ToolResultMessage) and tool_result in message.content[0].text for message in new_messages)
+    assert any(isinstance(message, AssistantMessage) and any(
+        getattr(block, "id", None) == "c1" for block in message.content
+    ) for message in new_messages)
+    assert len(seen) == 2
+
+
+def test_tool_batch_commit_hook_runs_before_next_turn_preparation() -> None:
+    order: list[str] = []
+    stream = stepping(
+        assistant(tool_call("c1", "read"), stop=StopReason.TOOL_USE),
+        assistant(TextContent(text="继续")),
+    )
+    tools = [make_tool("read", ok_result)]
+
+    async def persist(_message, results):
+        order.append("persist")
+        assert [result.tool_call_id for result in results] == ["c1"]
+        assert results[0].tool_name == "read"
+
+    async def prepare(_completed):
+        order.append("prepare")
+        return None
+
+    config = AgentLoopConfig(
+        stream_fn=stream,
+        tools=tools,
+        on_tool_batch_complete=persist,
+        prepare_next_turn=prepare,
+    )
+    run(run_agent_loop([user("开始")], context_with(tools=tools), config, None, RecordingSink()))
+
+    assert order == ["persist", "prepare"]
+
+
 def test_follow_up_restarts_the_inner_loop_when_the_agent_would_stop() -> None:
     """agent-loop.ts:266-272。"""
     stream = stepping(assistant(TextContent(text="第一段")), assistant(TextContent(text="第二段")))
@@ -589,14 +658,187 @@ def test_transform_context_affects_the_request_not_the_persisted_history() -> No
 
 def test_max_turns_cap_stops_a_runaway_loop() -> None:
     """登记差异：上游无轮数上限，计划 §115 要求有。"""
+    executions: list[str] = []
+
+    async def execute(call_id, _args, _signal=None, _on_update=None):
+        executions.append(call_id)
+        return {"content": [TextContent(text="执行")], "details": {}}
+
     stream = stepping(*[assistant(tool_call(f"c{i}", "t"), stop=StopReason.TOOL_USE) for i in range(10)])
-    tools = [make_tool("t", ok_result)]
+    tools = [make_tool("t", execute)]
     sink = RecordingSink()
     config = AgentLoopConfig(stream_fn=stream, tools=tools, max_turns=3)
     run(run_agent_loop([user("go")], context_with(tools=tools), config, None, sink))
 
+    assert len(stream.calls) == 3
+    assert executions == ["c0", "c1", "c2"]
     assert sink.count("turn_start") == 3
     assert sink.types[-1] == "agent_end"
+
+
+def test_max_turns_one_dispatches_the_final_answer_once() -> None:
+    stream = stepping(assistant(TextContent(text="完成")))
+    sink = RecordingSink()
+    config = AgentLoopConfig(stream_fn=stream, max_turns=1)
+
+    run(run_agent_loop([user("go")], context_with(), config, None, sink))
+
+    assert len(stream.calls) == 1
+    assert sink.count("turn_start") == 1
+    assert sink.types[-1] == "agent_end"
+
+
+def test_max_turns_counts_tool_requests_and_executes_the_last_authorized_batch() -> None:
+    executions: list[str] = []
+
+    async def execute(call_id, _args, _signal=None, _on_update=None):
+        executions.append(call_id)
+        return {"content": [TextContent(text="执行")], "details": {}}
+
+    stream = stepping(
+        assistant(tool_call("c1", "t"), stop=StopReason.TOOL_USE),
+        assistant(tool_call("c2", "t"), stop=StopReason.TOOL_USE),
+        assistant(TextContent(text="不会请求第三轮")),
+    )
+    tools = [make_tool("t", execute)]
+    sink = RecordingSink()
+
+    run(
+        run_agent_loop(
+            [user("go")], context_with(tools=tools),
+            AgentLoopConfig(stream_fn=stream, tools=tools, max_turns=2), None, sink,
+        )
+    )
+
+    assert len(stream.calls) == 2
+    assert executions == ["c1", "c2"]
+    assert sink.count("turn_start") == 2
+    assert sink.types[-1] == "agent_end"
+
+
+def test_max_turns_does_not_drain_messages_after_the_last_request() -> None:
+    steering = [user("待处理的 steering")]
+    follow_ups = [user("待处理的 follow-up")]
+    steering_polls = 0
+    follow_up_polls = 0
+
+    def get_steering():
+        nonlocal steering_polls
+        steering_polls += 1
+        if steering_polls == 1:
+            return []
+        return [steering.pop(0)] if steering else []
+
+    def get_follow_ups():
+        nonlocal follow_up_polls
+        follow_up_polls += 1
+        return [follow_ups.pop(0)] if follow_ups else []
+
+    stream = stepping(assistant(TextContent(text="完成")))
+    sink = RecordingSink()
+
+    run(
+        run_agent_loop(
+            [user("go")], context_with(),
+            AgentLoopConfig(
+                stream_fn=stream,
+                max_turns=1,
+                get_steering_messages=get_steering,
+                get_follow_ups=get_follow_ups,
+            ),
+            None,
+            sink,
+        )
+    )
+
+    assert len(stream.calls) == 1
+    assert steering_polls == 1
+    # 只比内容：`UserMessage.timestamp` 默认取当前墙钟（`now_ms`），拿整个对象和刚构造的
+    # 期望值比较会在跨毫秒时随机变红（实测 8 次里 4 次失败），而这条用例要证明的是「没被消费」。
+    assert [message.content for message in steering] == ["待处理的 steering"]
+    assert follow_up_polls == 0
+    assert [message.content for message in follow_ups] == ["待处理的 follow-up"]
+
+
+@pytest.mark.parametrize("queue_kind", ["steering", "follow-up"])
+def test_queued_steering_and_follow_up_use_only_the_remaining_turn_budget(queue_kind) -> None:
+    queued = [user(f"待处理的 {queue_kind}")]
+    polls = 0
+
+    def drain():
+        nonlocal polls
+        polls += 1
+        if queue_kind == "steering" and polls == 1:
+            return []
+        return [queued.pop(0)] if queued else []
+
+    stream = stepping(
+        assistant(TextContent(text="第一轮")),
+        assistant(TextContent(text="第二轮")),
+        assistant(TextContent(text="不能有第三轮")),
+    )
+    sink = RecordingSink()
+    queue_config = (
+        {"get_steering_messages": drain}
+        if queue_kind == "steering"
+        else {"get_follow_ups": drain}
+    )
+
+    run(
+        run_agent_loop(
+            [user("go")],
+            context_with(),
+            AgentLoopConfig(stream_fn=stream, max_turns=2, **queue_config),
+            None,
+            sink,
+        )
+    )
+
+    assert len(stream.calls) == 2
+    assert sink.count("turn_start") == 2
+    assert queued == []
+
+
+def test_none_max_turns_keeps_a_multi_request_invocation_unbounded() -> None:
+    follow_ups = [user(f"继续 {index}") for index in range(3)]
+    stream = stepping(*[assistant(TextContent(text=f"第 {index} 轮")) for index in range(4)])
+    sink = RecordingSink()
+
+    run(
+        run_agent_loop(
+            [user("go")],
+            context_with(),
+            AgentLoopConfig(
+                stream_fn=stream,
+                max_turns=None,
+                get_follow_ups=lambda: [follow_ups.pop(0)] if follow_ups else [],
+            ),
+            None,
+            sink,
+        )
+    )
+
+    assert len(stream.calls) == 4
+    assert sink.count("turn_start") == 4
+    assert follow_ups == []
+
+
+@pytest.mark.parametrize("entrypoint", [run_agent_loop, run_agent_loop_continue])
+@pytest.mark.parametrize("invalid", [0, -1, True, 1.5, "1", []])
+def test_invalid_max_turns_fails_before_events_or_provider_dispatch(entrypoint, invalid) -> None:
+    stream = stepping(assistant(TextContent(text="不应发送")))
+    sink = RecordingSink()
+    config = AgentLoopConfig(stream_fn=stream, max_turns=invalid)
+    context = context_with(user("已有消息"))
+
+    with pytest.raises(ValueError, match="max_turns"):
+        if entrypoint is run_agent_loop:
+            run(entrypoint([user("go")], context, config, None, sink))
+        else:
+            run(entrypoint(context, config, None, sink))
+
+    assert sink.events == []
+    assert stream.calls == []
 
 
 def test_tool_set_change_is_declared_as_a_system_message_before_the_request() -> None:
@@ -717,3 +959,36 @@ def test_continue_from_an_unregistered_custom_tail_fails_before_the_provider_cal
 
     assert stream.calls == [], "不能把一条宿主没登记过的消息凑成一次成功的请求"
     assert "agent_end" not in sink.types
+
+
+def test_max_turns_stops_before_preparing_another_turn() -> None:
+    """预算用尽后不许再 prepare 下一轮。
+
+    **诚实的范围**：这条用例断言的是行为本身，它**并不能**抓住 `_run_loop` 里「循环继续前」那处
+    上限强制点被移除（实测：把那处换成 `if False:`，本用例照样通过 —— 因为 max_turns=1 时
+    「本轮结束后」那处会先返回）。变异电池（L9）量出的那个覆盖缺口因此**仍然敞着**，
+    而被 `test_max_turns_does_not_drain_messages_after_the_last_request` 覆盖的是另一处。
+    下一步该决定的是：那处强制点是不是根本不可达（若是，就该连同注释一起删掉而不是补测试），
+    还是需要一个「预算在第 N 轮之前就用尽、且本轮无工具调用」的专门场景。
+    """
+    prepared: list[str] = []
+
+    async def prepare(_completed):
+        prepared.append("prepared")
+        return None
+
+    async def execute(_call_id, _args, _signal=None, _on_update=None):
+        return {"content": [TextContent(text="执行")], "details": {}}
+
+    stream = stepping(
+        assistant(tool_call("c0", "t"), stop=StopReason.TOOL_USE),
+        assistant(TextContent(text="不该走到这一轮")),
+    )
+    tools = [make_tool("t", execute)]
+    sink = RecordingSink()
+    config = AgentLoopConfig(stream_fn=stream, tools=tools, max_turns=1, prepare_next_turn=prepare)
+    run(run_agent_loop([user("go")], context_with(tools=tools), config, None, sink))
+
+    assert len(stream.calls) == 1, "第 1 轮用完预算后不该再问模型"
+    assert prepared == [], "预算用尽后不该再 prepare 下一轮"
+    assert sink.types[-1] == "agent_end"

@@ -73,5 +73,26 @@ def main() -> int:
     return 0
 
 
+
+
+# 历史采集仪器需要上游 checkout，而**发布链不需要**它（作者 2026-10-14 维护政策）。
+# 没有 checkout 时给出可诊断的阻塞信息，而不是一层 traceback —— 缺环境不是缺产品。
+def _require_checkout(path: Path | str, *, what: str) -> Path | None:
+    candidate = Path(path)
+    if (candidate / ".git").exists() or candidate.is_dir():
+        return candidate
+    print(
+        f"{what} 需要上游 pi checkout（{candidate}），当前不可用。\n"
+        "这是一次性历史采集仪器，不是构建/运行/发布门：\n"
+        "  - 离线发布门： .venv/bin/python scripts/p01_vendor_reference.py --verify\n"
+        "  - 历史溯源核对（需要 checkout）： scripts/p01_vendor_reference.py --verify-upstream\n"
+        "缺环境按环境阻塞记录，不用替身数据顶替。",
+        file=sys.stderr,
+    )
+    return None
+
+
 if __name__ == "__main__":
+    if _require_checkout(LOCAL, what="参考锁定清单") is None:
+        sys.exit(2)
     sys.exit(main())

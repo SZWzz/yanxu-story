@@ -104,6 +104,8 @@ class DocumentService:
         document = self.documents.get(document_id)
         if document is None:
             return None
+        if self.documents.has_pending_story_engine_batch(path=str(document["path"])):
+            raise StoryStateError("sync_pending: document is being reconciled")
         return self._read_text_or_none(self.target_for(document["path"]))
 
     def current_fingerprint(self, document_id: str) -> str | None:
@@ -115,6 +117,8 @@ class DocumentService:
         document = self.documents.get(document_id)
         if document is None:
             return None
+        if self.documents.has_pending_story_engine_batch(path=str(document["path"])):
+            raise StoryStateError("sync_pending: document is being reconciled")
         target = self.notes_root / document["path"]
         if target.is_symlink() or not target.is_file():
             return None

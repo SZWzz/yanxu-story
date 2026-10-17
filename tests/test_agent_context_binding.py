@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -302,6 +303,220 @@ def test_unprepared_message_submission_does_not_build_a_rag_context_bundle(tmp_p
 
     assert submission.created is True
     assert submission.turn["status"] == "queued"
+
+
+def test_message_submission_is_durable_before_background_preparation_finishes(tmp_path):
+    _story, service, session, _chapter, _fact = _fixture(tmp_path)
+
+    async def exercise():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocked_prepare(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+
+        service.submit_message = blocked_prepare
+        submission = await service.start_message_submission(
+            "alpha", session["id"], request_id="async-preparation",
+            content="需要较长上下文整理的输入。", context={"context_version": 2},
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert submission.created is True
+        assert submission.turn is None
+        assert submission.preparation["status"] == "preparing"
+        assert service._store("alpha").find_turn_by_request(session["id"], "async-preparation") is None
+        status = service.get_message_submission("alpha", session["id"], "async-preparation")
+        assert status["status"] == "preparing"
+        assert status["turn"] is None
+
+        task = service._submission_tasks[("alpha", session["id"], "async-preparation")]
+        release.set()
+        await task
+
+    asyncio.run(exercise())
+
+
+def test_second_submission_waits_and_binds_completed_predecessor_history(tmp_path):
+    _story, service, session, _chapter, _fact = _fixture(tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    store = service._store("alpha")
+    first_claim, _created = store.begin_submission(
+        session["id"], request_id="fifo-first",
+        request_hash=service._message_submission_hash({"prompt": "前一条输入"}),
+        worker_id="worker-first",
+    )
+    first_turn = store.create_turn(
+        session["id"], request_id="fifo-first", prompt="前一条输入",
+        submission_id=first_claim["submission_id"],
+        submission_lease_token=first_claim["lease_token"],
+    )
+    first_attempt = store.claim_attempt(first_turn["current_attempt_id"], worker_id="worker-first")
+    assert first_attempt is not None
+
+    async def exercise():
+        accepted = await service.start_message_submission(
+            "alpha", session["id"], request_id="fifo-second",
+            content="后一条输入", context={"context_version": 2},
+        )
+        assert accepted.created is True
+        assert accepted.turn is None
+        for _ in range(100):
+            current = store.get_submission(session["id"], "fifo-second")
+            if current and current["status"] == "waiting_predecessor":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("second submission did not enter waiting_predecessor")
+
+        second_task = service._submission_tasks[("alpha", session["id"], "fifo-second")]
+        assert not second_task.done()
+        assert store.find_turn_by_request(session["id"], "fifo-second") is None
+
+        first_history = [
+            {"role": "user", "content": "前一条输入"},
+            {"role": "assistant", "content": "前一条已完成"},
+        ]
+        store.finalize_success(
+            attempt_id=first_attempt["id"],
+            assistant_text="前一条已完成",
+            result_history=first_history,
+            worker_id="worker-first",
+            lease_token=first_attempt["lease_token"],
+            run_id=first_attempt["run_id"],
+            assistant_event_payload={"text": "前一条已完成"},
+        )
+        archived = store.list_transcript_entries(session["id"])["entries"]
+        first_turn_entries = [entry for entry in archived if entry["turn_id"] == first_turn["id"]]
+        assert [entry["message"] for entry in first_turn_entries] == [
+            {"role": "user", "content": "前一条输入"},
+            {"role": "assistant", "content": "前一条已完成"},
+        ]
+
+        for _ in range(100):
+            current = store.get_submission(session["id"], "fifo-second")
+            if current and current["status"] == "queued":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail(f"second submission did not enqueue after its predecessor completed: {current!r}")
+        await second_task
+
+        second_turn = store.find_turn_by_request(session["id"], "fifo-second")
+        with store._connect() as connection:  # noqa: SLF001 - inspect the immutable attempt base
+            row = connection.execute(
+                "SELECT base_history_json FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
+                (second_turn["current_attempt_id"], "alpha"),
+            ).fetchone()
+        assert json.loads(row["base_history_json"]) == first_history
+
+    asyncio.run(exercise())
+
+
+def test_canceling_submission_while_waiting_for_predecessor_never_creates_a_turn(tmp_path):
+    _story, service, session, _chapter, _fact = _fixture(tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    store = service._store("alpha")
+    first_claim, _created = store.begin_submission(
+        session["id"], request_id="cancel-first",
+        request_hash=service._message_submission_hash({"prompt": "前一条输入"}),
+        worker_id="worker-first",
+    )
+    first_turn = store.create_turn(
+        session["id"], request_id="cancel-first", prompt="前一条输入",
+        submission_id=first_claim["submission_id"],
+        submission_lease_token=first_claim["lease_token"],
+    )
+    first_attempt = store.claim_attempt(first_turn["current_attempt_id"], worker_id="worker-first")
+    assert first_attempt is not None
+
+    async def exercise():
+        accepted = await service.start_message_submission(
+            "alpha", session["id"], request_id="cancel-second",
+            content="后一条输入", context={"context_version": 2},
+        )
+        assert accepted.turn is None
+        for _ in range(100):
+            current = store.get_submission(session["id"], "cancel-second")
+            if current and current["status"] == "waiting_predecessor":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("second submission did not enter waiting_predecessor")
+
+        second_task = service._submission_tasks[("alpha", session["id"], "cancel-second")]
+        canceled = await service.cancel_message_submission("alpha", session["id"], "cancel-second")
+        assert canceled["submission"]["status"] == "canceled"
+        with pytest.raises(asyncio.CancelledError):
+            await second_task
+
+        store.finalize_terminal(
+            attempt_id=first_attempt["id"],
+            status="failed",
+            result_history=[],
+            worker_id="worker-first",
+            lease_token=first_attempt["lease_token"],
+        )
+        await asyncio.sleep(0.05)
+        assert store.find_turn_by_request(session["id"], "cancel-second") is None
+        assert store.get_submission(session["id"], "cancel-second")["status"] == "canceled"
+
+    asyncio.run(exercise())
+
+
+def test_direct_submission_marks_its_owned_preparation_failed_when_enqueue_raises(tmp_path, monkeypatch):
+    _story, service, session, _chapter, _fact = _fixture(tmp_path)
+    store = service._store("alpha")
+
+    def fail_enqueue(*_args, **_kwargs):
+        raise RuntimeError("injected enqueue failure")
+
+    monkeypatch.setattr(store, "create_turn", fail_enqueue)
+
+    async def exercise():
+        with pytest.raises(RuntimeError, match="injected enqueue failure"):
+            await service.submit_message(
+                "alpha", session["id"], request_id="direct-enqueue-failure", content="提交失败",
+            )
+
+    asyncio.run(exercise())
+
+    submission = store.get_submission(session["id"], "direct-enqueue-failure")
+    assert submission["status"] == "failed"
+    assert submission["turn_id"] is None
+
+
+def test_submission_request_id_is_bound_to_chapter_and_author_context(tmp_path):
+    story, service, session, chapter, _fact = _fixture(tmp_path)
+    (tmp_path / "notes" / "other.md").write_text("另一章节。", encoding="utf-8")
+    other_chapter = story.create_chapter(
+        note_path="other.md", title="另一章", status="drafting"
+    )
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    context = {"context_version": 2, "scene": "chapter_generation"}
+
+    first = asyncio.run(
+        service.submit_message(
+            "alpha", session["id"], request_id="bound-submission",
+            content="同一段输入", chapter_id=chapter["id"], context=context,
+        )
+    )
+    replay = asyncio.run(
+        service.submit_message(
+            "alpha", session["id"], request_id="bound-submission",
+            content="同一段输入", chapter_id=chapter["id"], context=context,
+        )
+    )
+
+    assert replay.created is False
+    assert replay.turn["id"] == first.turn["id"]
+    with pytest.raises(AgentConflict, match="different payload"):
+        asyncio.run(
+            service.submit_message(
+                "alpha", session["id"], request_id="bound-submission",
+                content="同一段输入", chapter_id=other_chapter["id"], context=context,
+            )
+        )
 
 
 def test_legacy_selected_context_waits_for_an_author_preview(tmp_path):

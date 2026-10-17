@@ -149,6 +149,19 @@ def test_turning_novel_off_leaves_only_basic_agent_tools():
     assert "write_chapter" not in {s.name for s in off}
 
 
+def test_calculate_is_a_required_basic_extension_and_survives_novel_off():
+    registry = build_story_tool_registry()
+    context = _plain_context()
+    definition = registry.get("calculate")
+    extension = extension_of(definition)
+
+    assert extension is not None
+    assert extension.name == "math"
+    assert extension.required is True
+    assert "calculate" in {tool.name for tool in core_tools_for(registry, context, enabled=base_only())}
+    assert "calculate" in {tool.name for tool in core_tools_for(registry, context, enabled=("workspace",))}
+
+
 def _plain_context() -> AgentToolContext:
     import tempfile
 

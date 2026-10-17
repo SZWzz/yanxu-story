@@ -1101,7 +1101,7 @@ def _remote_embeddings(store: StoryStateStore, texts: list[str]) -> list[tuple[f
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "User-Agent": "StoryIDE/0.4",
+        "User-Agent": "Yanxu/0.6.0",
     }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -1718,7 +1718,7 @@ def _remote_rerank(store: StoryStateStore, query: str, candidates: list[dict[str
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "User-Agent": "StoryIDE/0.4",
+        "User-Agent": "Yanxu/0.6.0",
     }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

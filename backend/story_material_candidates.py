@@ -1,8 +1,7 @@
 """Agent 资料变更候选（AM21）。
 
-作者资料库这一侧的铁律在 Agent 工具上同样成立：**候选只落 pending**，等作者预览/采用。
-本模块不碰 `entities`（除了作者采用那一步）、不碰字段表，也从不读扩展值；工具结果
-不带 `before`/`after`/全文，隐藏值只在作者预览路径里读。
+候选只落 pending，等作者预览/采用。模型暂存时只能使用模型可见资料和字段；
+扩展字段值采用时重新检查字段定义版本，避免把过期值写进正典。
 """
 
 from __future__ import annotations
@@ -28,8 +27,11 @@ MAX_SUGGESTION_TEXT = 200
 MAX_ALLOWED_SUGGESTION_KIND = 40
 MAX_PAYLOAD = 100_000
 NEW_ATTRIBUTE_PATH_PREFIX = "new_attribute:"
+EXTENSION_VALUE_PATH_PREFIX = "extension_value:"
 
-ALLOWED_CHANGE_KEYS: tuple[str, ...] = ("name", "summary", "profile", "new_attribute_suggestions")
+ALLOWED_CHANGE_KEYS: tuple[str, ...] = (
+    "name", "summary", "profile", "new_attribute_suggestions", "extension_values"
+)
 # 还能被作者采用的候选状态：`accepted` 只是“点过接受”，通用审批面板只改状态、不写资料。
 ADOPTABLE_STATUSES: frozenset[str] = frozenset({"pending", "accepted"})
 ALLOWED_SUGGESTION_KEYS: tuple[str, ...] = ("name", "kind", "note", "value")
@@ -107,7 +109,42 @@ def bounded_changes(changes: Any, *, entity_kind: str | None = None) -> dict[str
         bounded["new_attribute_suggestions"] = bounded_suggestions(
             changes["new_attribute_suggestions"], entity_kind=entity_kind
         )
+    if "extension_values" in changes:
+        raw_values = changes["extension_values"]
+        if not isinstance(raw_values, Mapping):
+            raise StoryStateError("extension_values must be an object keyed by field ID")
+        if not raw_values or len(raw_values) > 32:
+            raise StoryStateError("extension_values must contain between 1 and 32 fields")
+        clean_values: dict[str, Any] = {}
+        for raw_field_id, value in raw_values.items():
+            field_id = _text(raw_field_id)
+            if not field_id or len(field_id) > 200:
+                raise StoryStateError("extension_values contains an invalid field ID")
+            if isinstance(value, bool) or not (value is None or isinstance(value, (str, int, float))):
+                raise StoryStateError("extension field values must be scalar strings, numbers, or null")
+            clean_values[field_id] = value
+        if serialized_size(clean_values) > 20_000:
+            raise StoryStateError("extension_values exceeds the material change budget")
+        bounded["extension_values"] = clean_values
     return bounded
+
+
+def _validated_extension_values(
+    store: Any, entity_id: str, values: Mapping[str, Any]
+) -> dict[str, Any]:
+    if not values:
+        return {"values": {}, "definition_revisions": {}}
+    from .story_material_field_service import MaterialFieldService
+
+    validated = MaterialFieldService(store).validate_values(entity_id, values)
+    definitions = validated["definitions"]
+    return {
+        "values": dict(validated["values"]),
+        "definition_revisions": {
+            str(field_id): str(field["revision_id"])
+            for field_id, field in definitions.items()
+        },
+    }
 
 
 def bounded_suggestions(raw: Any, *, entity_kind: str | None = None) -> list[dict[str, Any]]:
@@ -177,6 +214,7 @@ def stage(
     reason: str = "",
     commit_message: str = "",
     actor: str = "agent",
+    effective_position_id: str | None = None,
     operation_id: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
@@ -193,12 +231,25 @@ def stage(
     bounded = bounded_changes(changes, entity_kind=str(entity.get("kind") or ""))
     if not bounded:
         raise StoryStateError("material_change_requires_a_change")
+    effective_position = _text(effective_position_id) or None
+    if effective_position is not None and store.get_position(effective_position) is None:
+        raise StoryStateError("story state change position not found in this project")
+    extension_baseline = _validated_extension_values(
+        store, str(entity["id"]), dict(bounded.get("extension_values") or {})
+    )
+    if "extension_values" in bounded:
+        latest_entity = store.get_entity(str(entity["id"]))
+        if latest_entity is None or str(latest_entity.get("revision_id") or "") != revision:
+            raise StoryStateError("material_source_revision_stale: the material changed while staging")
+        bounded["extension_values"] = extension_baseline["values"]
     payload = {
         "entity_id": str(entity["id"]),
         "changes": bounded,
+        "effective_position_id": effective_position,
         "reason": _text(reason),
         # 作者预览时按这一版做 CAS：候选看到的是哪一版，采用时就写哪一版。
         "expected_revision_id": revision,
+        "expected_extension_definition_revisions": extension_baseline["definition_revisions"],
     }
     if serialized_size(payload) > MAX_PAYLOAD:
         raise StoryStateError("payload_too_large: proposal exceeds the aggregate tool argument limit")
@@ -236,14 +287,30 @@ def validate_candidate(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any
         raise StoryStateError("material candidate changes must be an object")
     entity = load_apply_target(store, entity_id)
     bounded = bounded_changes(changes, entity_kind=str(entity.get("kind") or ""))
+    effective_position_id = _text(payload.get("effective_position_id")) or None
+    if effective_position_id is not None and store.get_position(effective_position_id) is None:
+        raise StoryStateError("material_candidate_position_stale: story position is unavailable")
     if not bounded:
         raise StoryStateError("material candidate requires a change")
+    extension_baseline = _validated_extension_values(
+        store, entity_id, dict(bounded.get("extension_values") or {})
+    )
+    expected_extensions = payload.get("expected_extension_definition_revisions")
+    if "extension_values" in bounded:
+        if not isinstance(expected_extensions, Mapping) or dict(expected_extensions) != extension_baseline["definition_revisions"]:
+            raise StoryStateError("proposal_stale: material extension field definition changed")
+        bounded["extension_values"] = extension_baseline["values"]
     expected = _text(payload.get("expected_revision_id")) or _text(
         (proposal.get("before") or {}).get("revision_id")
     )
     if not expected:
         raise StoryStateError("material candidate requires expected_revision_id")
-    return {"entity_id": entity_id, "changes": bounded, "expected_revision_id": expected}
+    return {
+        "entity_id": entity_id,
+        "changes": bounded,
+        "expected_revision_id": expected,
+        "effective_position_id": effective_position_id,
+    }
 
 
 def apply_candidate(
@@ -264,6 +331,7 @@ def apply_candidate(
     entity_id = str(validated["entity_id"])
     expected = str(validated["expected_revision_id"])
     write = {key: changes[key] for key in ("name", "summary") if key in changes}
+    extension_values = dict(changes.get("extension_values") or {})
     profile_changes = dict(changes.get("profile") or {})
     suggestions = list(changes.get("new_attribute_suggestions") or [])
     extension_suggestions = [item for item in suggestions if "value" in item]
@@ -280,6 +348,7 @@ def apply_candidate(
             changes=write,
             profile_changes=profile_changes,
             extension_suggestions=extension_suggestions,
+            extension_values=extension_values,
         )
         return {
             "entity": coordinated["entity"],
@@ -299,6 +368,7 @@ def apply_candidate(
                 "entity_id": entity_id,
                 "changes": changes,
                 "expected_revision_id": expected,
+                "effective_position_id": (proposal.get("payload") or {}).get("effective_position_id"),
             }
         ),
         action=action,
@@ -323,11 +393,17 @@ def _candidate_paths(changes: Mapping[str, Any], entity_kind: str) -> list[str]:
             for index, item in enumerate(suggestions)
             if isinstance(item, Mapping) and "value" in item
         )
+    extension_values = changes.get("extension_values")
+    if isinstance(extension_values, Mapping):
+        paths.extend(f"{EXTENSION_VALUE_PATH_PREFIX}{field_id}" for field_id in extension_values)
     return paths
 
 
 def _field_label(
-    path: str, entity_kind: str, changes: Mapping[str, Any] | None = None
+    path: str,
+    entity_kind: str,
+    changes: Mapping[str, Any] | None = None,
+    extension_labels: Mapping[str, str] | None = None,
 ) -> str:
     if path in FIELD_LABELS:
         return FIELD_LABELS[path]
@@ -344,6 +420,10 @@ def _field_label(
             item = suggestions[index]
             if isinstance(item, Mapping):
                 return f"新增属性：{_text(item.get('name'))}"
+    if path.startswith(EXTENSION_VALUE_PATH_PREFIX):
+        field_id = path[len(EXTENSION_VALUE_PATH_PREFIX):]
+        label = (extension_labels or {}).get(field_id)
+        return f"扩展属性：{label}" if label else f"扩展属性（{field_id}）"
     return path
 
 
@@ -446,6 +526,20 @@ def preview_candidate(
     selected = clean_selection(selected_paths, available)
     profile_changes = dict(changes.get("profile") or {})
     suggestions = list(changes.get("new_attribute_suggestions") or [])
+    extension_values = dict(changes.get("extension_values") or {})
+    from .story_material_field_service import MaterialFieldService
+
+    field_service = MaterialFieldService(store)
+    extension_snapshot = field_service.read_values(entity_id)
+    extension_fields = field_service.list_fields(
+        str(extension_snapshot["type_key"]), include_inactive=True
+    )
+    extension_labels = {
+        str(field["id"]): str(field["label"])
+        for field in extension_fields
+        if field.get("owner_entity_id") is None
+        or str(field.get("owner_entity_id") or "") == entity_id
+    }
     resolved: dict[str, Any] = {}
     for path in available:
         if path.startswith("builtin:"):
@@ -453,6 +547,9 @@ def preview_candidate(
         elif path.startswith(NEW_ATTRIBUTE_PATH_PREFIX):
             index = int(path[len(NEW_ATTRIBUTE_PATH_PREFIX):])
             resolved[path] = suggestions[index]["value"]
+        elif path.startswith(EXTENSION_VALUE_PATH_PREFIX):
+            field_id = path[len(EXTENSION_VALUE_PATH_PREFIX):]
+            resolved[path] = extension_values[field_id]
         else:
             resolved[path] = changes[path]
     profile_before = material_profile_values(store, entity_id, kind)
@@ -460,21 +557,33 @@ def preview_candidate(
     updated_at = _text(current.get("updated_at"))
     from .story_write_coordinator import preview_record_change
 
+    source_changes = {
+        key: value
+        for key, value in resolved.items()
+        if not key.startswith(EXTENSION_VALUE_PATH_PREFIX)
+    }
     source_preview = preview_record_change(
         store,
         notes_root,
         {
             "kind": "entity_update",
-            "payload": {"entity_id": entity_id, "changes": resolved},
+            "payload": {"entity_id": entity_id, "changes": source_changes},
         },
     )
     approval_baseline = dict(source_preview.get("approval_baseline") or {})
     source_fingerprint = str(approval_baseline.get("source_fingerprint") or "")
-    field_definition_revisions = {
-        path: _field_definition_revision(path, kind)
-        for path in available
-        if not path.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
-    }
+    extension_definition_revisions = dict(
+        (proposal.get("payload") or {}).get("expected_extension_definition_revisions") or {}
+    )
+    field_definition_revisions = {}
+    for path in available:
+        if path.startswith(NEW_ATTRIBUTE_PATH_PREFIX):
+            continue
+        if path.startswith(EXTENSION_VALUE_PATH_PREFIX):
+            field_id = path[len(EXTENSION_VALUE_PATH_PREFIX):]
+            field_definition_revisions[path] = str(extension_definition_revisions.get(field_id) or "")
+        else:
+            field_definition_revisions[path] = _field_definition_revision(path, kind)
     approval_baseline["field_definition_revisions"] = field_definition_revisions
     preview_hash = operation_hash(
         {
@@ -506,13 +615,21 @@ def preview_candidate(
         "fields": [
             {
                 "path": key,
-                "label": _field_label(key, kind, changes),
+                "label": _field_label(key, kind, changes, extension_labels),
                 "before": (
                     "（尚未创建）"
                     if key.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
-                    else profile_before.get(key) if key.startswith("builtin:") else current.get(key)
+                    else profile_before.get(key) if key.startswith("builtin:")
+                    else extension_snapshot.get("values", {}).get(key[len(EXTENSION_VALUE_PATH_PREFIX):])
+                    if key.startswith(EXTENSION_VALUE_PATH_PREFIX)
+                    else current.get(key)
                 ),
                 "after": resolved[key],
+                **(
+                    {"field_id": key[len(EXTENSION_VALUE_PATH_PREFIX):]}
+                    if key.startswith(EXTENSION_VALUE_PATH_PREFIX)
+                    else {}
+                ),
             }
             for key in available
         ],
@@ -580,7 +697,15 @@ def apply_selection(
             for key, value in selected_values.items()
             if not key.startswith("builtin:")
             and not key.startswith(NEW_ATTRIBUTE_PATH_PREFIX)
+            and not key.startswith(EXTENSION_VALUE_PATH_PREFIX)
         }
+        selected_extension_values = {
+            path[len(EXTENSION_VALUE_PATH_PREFIX):]: value
+            for path, value in selected_values.items()
+            if path.startswith(EXTENSION_VALUE_PATH_PREFIX)
+        }
+        if selected_extension_values:
+            changes["extension_values"] = selected_extension_values
         selected_suggestions = [
             item for index, item in enumerate(all_suggestions)
             if index in selected_attribute_indexes and isinstance(item, Mapping) and "value" in item
@@ -601,6 +726,7 @@ def apply_selection(
             payload={
                 "entity_id": preview["entity_id"],
                 "changes": changes,
+                "effective_position_id": (proposal.get("payload") or {}).get("effective_position_id"),
                 "reason": _text((proposal.get("payload") or {}).get("reason")),
                 "expected_revision_id": expected,
                 "expected_source_fingerprint": preview.get("source_fingerprint"),
@@ -610,7 +736,13 @@ def apply_selection(
                 "expected_field_definition_revisions": {
                     path: preview["field_definition_revisions"][path]
                     for path in selected
-                    if path in preview["field_definition_revisions"]
+                    if path.startswith("builtin:") and path in preview["field_definition_revisions"]
+                },
+                "expected_extension_definition_revisions": {
+                    path[len(EXTENSION_VALUE_PATH_PREFIX):]: preview["field_definition_revisions"][path]
+                    for path in selected
+                    if path.startswith(EXTENSION_VALUE_PATH_PREFIX)
+                    and path in preview["field_definition_revisions"]
                 },
             },
             source_revision=expected,
@@ -672,6 +804,29 @@ def candidate_preview(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any]
     changes = dict(validated["changes"])
     kind = str(current.get("kind") or "")
     profile_before = material_profile_values(store, validated["entity_id"], kind)
+    from .story_material_field_service import MaterialFieldService
+
+    field_service = MaterialFieldService(store)
+    extension_snapshot = field_service.read_values(validated["entity_id"])
+    extension_fields = field_service.list_fields(
+        str(extension_snapshot["type_key"]), include_inactive=True
+    )
+    extension_labels = {
+        str(field["id"]): str(field["label"])
+        for field in extension_fields
+        if field.get("owner_entity_id") is None
+        or str(field.get("owner_entity_id") or "") == validated["entity_id"]
+    }
+    extension_changes = dict(changes.get("extension_values") or {})
+    extension_preview = {
+        field_id: {
+            "field_id": field_id,
+            "label": extension_labels.get(field_id, field_id),
+            "before": extension_snapshot.get("values", {}).get(field_id),
+            "after": value,
+        }
+        for field_id, value in extension_changes.items()
+    }
     return {
         "proposal_id": str(proposal["id"]),
         "status": str(proposal.get("status") or ""),
@@ -681,7 +836,10 @@ def candidate_preview(store: Any, proposal: Mapping[str, Any]) -> dict[str, Any]
             key: changes[key]
             for key in ("name", "summary")
             if key in changes
-        } | {"profile": dict(changes.get("profile") or {})},
+        } | {
+            "profile": dict(changes.get("profile") or {}),
+            "extension_values": extension_preview,
+        },
         "new_attribute_suggestions": list(changes.get("new_attribute_suggestions") or []),
     }
 

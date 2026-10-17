@@ -97,14 +97,28 @@ def get_semantic_routing_settings(store: StoryStateStore) -> dict[str, Any]:
             os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_MODE") or "shadow"
         ).strip().lower()
         routing_mode_explicit = "STORYIDE_AGENT_TOOL_ROUTING_MODE" in os.environ
-        effective_routing_mode = (
-            "routed"
-            if configured_routing_mode == "shadow" and has_api_key and not routing_mode_explicit
-            else configured_routing_mode
+        strategy = str(values.get("strategy") or "rules_first")
+        if routing_mode_explicit:
+            effective_routing_mode = configured_routing_mode
+            routing_override_reason = "environment"
+        elif strategy == "off":
+            effective_routing_mode = "off"
+            routing_override_reason = "semantic_strategy"
+        elif configured_routing_mode == "shadow":
+            effective_routing_mode = "routed"
+            routing_override_reason = "semantic_strategy"
+        else:
+            effective_routing_mode = configured_routing_mode
+            routing_override_reason = "default"
+        routing_status = (
+            "routing_off" if strategy == "off"
+            else "rules_only" if strategy == "rules_only"
+            else "configured_unverified" if has_api_key
+            else "missing_api_key"
         )
         return {
             "scope": "global",
-            "strategy": str(values.get("strategy") or "rules_first"),
+            "strategy": strategy,
             "provider": provider,
             "provider_label": SEMANTIC_ROUTING_PROVIDERS[provider]["label"],
             "base_url": SEMANTIC_ROUTING_PROVIDERS[provider]["base_url"],
@@ -116,9 +130,11 @@ def get_semantic_routing_settings(store: StoryStateStore) -> dict[str, Any]:
             "secret_storage": secret_storage,
             "provider_credentials": credentials,
             "status": "configured_unverified" if has_api_key else "missing_api_key",
+            "routing_status": routing_status,
             "configured_tool_routing_mode": configured_routing_mode,
             "tool_routing_mode_explicit": routing_mode_explicit,
             "tool_routing_mode": effective_routing_mode,
+            "tool_routing_mode_override_reason": routing_override_reason,
         }
 
 
@@ -146,8 +162,8 @@ def update_semantic_routing_settings(
         provider_changed = next_provider != normalize_provider_name(values.get("provider") or "typesafe")
 
         next_strategy = str(strategy if strategy is not None else values.get("strategy") or "rules_first").strip().lower()
-        if next_strategy not in {"rules_only", "rules_first", "decision_first"}:
-            raise ValueError("semantic routing strategy must be rules_only, rules_first, or decision_first")
+        if next_strategy not in {"off", "rules_only", "rules_first", "decision_first"}:
+            raise ValueError("semantic routing strategy must be off, rules_only, rules_first, or decision_first")
 
         default_model = SEMANTIC_ROUTING_PROVIDERS[next_provider]["model"]
         next_model = str(model if model is not None else (default_model if provider_changed else values.get("model") or default_model)).strip()

@@ -29,7 +29,7 @@ from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryS
 from .scope_projection import belief_projection_text
 from .utils import EMBEDDED_MARKER_RE, get_note_content
 
-CONTEXT_POLICY_VERSION = "k05.2"
+CONTEXT_POLICY_VERSION = "k05.3"
 
 # 模型块之间的分隔；包内计数与最终拼接共用同一个常量，避免"算的是两份账"。
 BLOCK_SEPARATOR = "\n\n"
@@ -150,9 +150,10 @@ def _candidate(
     project_id: str = "",
     atomic: bool = False,
     document_span_text: str = "",
+    record_scoped_document_entry: bool = False,
 ) -> dict[str, Any]:
     body = str(text or "")
-    return {
+    row = {
         "source_id": source_id,
         "type": type_,
         "label": _text(label) or source_id,
@@ -182,6 +183,9 @@ def _candidate(
         "atomic": bool(atomic),
         "document_span_text": str(document_span_text or ""),
     }
+    if record_scoped_document_entry:
+        row["record_scoped_document_entry"] = True
+    return row
 
 
 def _resolve_target(
@@ -290,6 +294,7 @@ def _from_discovered(
         project_id=str(row.get("project_id") or ""),
         atomic=bool(row.get("context_window_atomic", False)),
         document_span_text=str(row.get("document_span_text") or ""),
+        record_scoped_document_entry=bool(row.get("record_scoped_document_entry")),
     )
 
 
@@ -472,6 +477,92 @@ def _constraint_candidates(
             )
         )
     return rows
+
+
+def _story_time_candidate(
+    store: StoryStateStore,
+    *,
+    story_position_id: str | None,
+    reader_position_id: str | None,
+    terms: list[str],
+) -> dict[str, Any] | None:
+    """Add the authored time rules and explicit positions to the task context.
+
+    Position labels are descriptive only. Chronology is read from explicit
+    precedence edges and never inferred from chapter numbering or ordinal.
+    """
+
+    settings_reader = getattr(store, "get_story_time_settings", None)
+    if callable(settings_reader):
+        settings = dict(settings_reader())
+    else:
+        # Keep lightweight context-store adapters usable; the production store
+        # provides the narrow settings read and the full-model fallback is for
+        # older adapters that only expose the original project API.
+        model_reader = getattr(store, "get_story_time_model", None)
+        model = model_reader() if callable(model_reader) else {}
+        settings = dict(model.get("settings") or {}) if isinstance(model, Mapping) else {}
+    has_settings = bool(
+        str(settings.get("calendar_name") or "").strip()
+        or str(settings.get("era_name") or "").strip()
+        or str(settings.get("smallest_unit") or "").strip()
+        or settings.get("conventions")
+    )
+    if not has_settings and not story_position_id and not reader_position_id:
+        return None
+
+    parts = [
+        "项目全局故事时间设定："
+        + json.dumps(
+            {
+                "calendar_name": settings.get("calendar_name", ""),
+                "era_name": settings.get("era_name", ""),
+                "smallest_unit": settings.get("smallest_unit", ""),
+                "conventions": settings.get("conventions") or {},
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    ]
+    for label, position_id in (
+        ("本轮叙事位置", story_position_id),
+        ("本轮读者认知位置", reader_position_id),
+    ):
+        if not position_id:
+            continue
+        position = store.get_position(position_id)
+        if position is not None:
+            display = str(position.get("calendar_label") or position.get("label") or position_id)
+            parts.append(f"{label}：{display}（position_id={position_id}）")
+            order_reader = getattr(store, "position_order", None)
+            order = order_reader(position_id) if callable(order_reader) else {}
+
+            def position_labels(rows: list[Mapping[str, Any]]) -> str:
+                labels = [
+                    str(row.get("calendar_label") or row.get("label") or row.get("id") or "")
+                    for row in rows[:16]
+                ]
+                remainder = len(rows) - len(labels)
+                if remainder > 0:
+                    labels.append(f"另有 {remainder} 个位置")
+                return "、".join(label for label in labels if label) or "未登记"
+
+            parts.append(f"明确早于此位置：{position_labels(order.get('before') or [])}")
+            parts.append(f"明确晚于此位置：{position_labels(order.get('after') or [])}")
+    parts.append("位置名称、章节号和序号不能单独证明先后；只有显式故事位置先后关系可用于推断时间顺序。")
+    text = "\n".join(parts)
+    return _candidate(
+        source_id=f"story-time-model:{store.project_id}",
+        type_="story_time_model",
+        revision_id=str(settings.get("revision_id") or "0"),
+        label="全局故事时间与本轮时点",
+        text=text,
+        bucket="constraints",
+        reason="项目全局时间规则与本轮明确时点",
+        proximity=0,
+        required=True,
+        relevance=_term_hits(text, terms),
+    )
 
 
 def _numeric_document_span(row: Mapping[str, Any]) -> tuple[int, int] | None:
@@ -855,7 +946,16 @@ def _apply_scope(
             omitted.append(entry)
             continue
         row_path = str(row.get("path") or "")
-        if row_path and inside_hidden_path(Path(notes_root) / row_path, hidden_project_text):
+        record_scoped_document_entry = (
+            bool(row.get("record_scoped_document_entry"))
+            and bool(record)
+            and str(record[0]) == "entity"
+        )
+        if (
+            row_path
+            and inside_hidden_path(Path(notes_root) / row_path, hidden_project_text)
+            and not record_scoped_document_entry
+        ):
             entry = _omitted(row, "scope")
             entry.update(
                 {
@@ -868,6 +968,9 @@ def _apply_scope(
             omitted.append(entry)
             project_text_rows += 1
             continue
+        if row.get("record_scoped_document_entry"):
+            row = dict(row)
+            row.pop("record_scoped_document_entry", None)
         kept.append(row)
     # 第二轮：note / 正文那一类没有 record 身份的行，把它们**嵌着**的别条记录也按同一判定裁掉
     clipped_rows, clip_omitted, clipped = _clip_embedded_records(
@@ -1341,6 +1444,14 @@ def prepare_task_context(
         author_request=_text(author_request),
         terms=terms,
     )
+    story_time = _story_time_candidate(
+        store,
+        story_position_id=clean_position,
+        reader_position_id=clean_reader_position,
+        terms=terms,
+    )
+    if story_time is not None:
+        constraints.append(story_time)
     discovered, rag_trace, pin_report = collect_context_candidates(
         str(notes_root),
         store,

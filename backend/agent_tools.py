@@ -12,6 +12,7 @@ import difflib
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import signal
@@ -25,7 +26,16 @@ from typing import Any, Callable, Mapping, Sequence
 
 from pydantic import BaseModel, ValidationError
 
+from .agent_chapter_drafts import (
+    finalize_chapter_draft as _finalize_chapter_draft_store,
+    get_ready_chapter_draft as _get_ready_chapter_draft,
+    mark_chapter_draft_applied as _mark_chapter_draft_applied,
+    mark_chapter_draft_stale as _mark_chapter_draft_stale,
+    stage_chapter_draft_segment as _stage_chapter_draft_segment_store,
+)
+
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
+from .agent_capability_status import stable_capability_request_id, status_fields
 from .agent_tool_registry import (
     MAX_CONTEXT_TOOL_RESULT_CHARS,
     MAX_STORY_RULES_TOOL_RESULT_CHARS,
@@ -75,11 +85,14 @@ from .agent_tool_schemas import (
     ListFactsArgs,
     ListThreadsArgs,
     ListProposalsArgs,
+    RejectStoryProposalsArgs,
     ListCardSetsArgs,
     ListNarrativeRunsArgs,
     ListDraftCandidatesArgs,
     ListDeliveriesArgs,
     ReadChapterArgs,
+    StageChapterDraftSegmentArgs,
+    FinalizeChapterDraftArgs,
     WriteChapterArgs,
     StageStoryChangeArgs,
     AskUserQuestionArgs,
@@ -123,6 +136,13 @@ from .agent_tool_schemas import (
     CreateAuditArgs,
     CreateDeliveryArgs,
     RequestToolCapabilitiesArgs,
+    CalculateArgs,
+    ReadDocumentArgs,
+    WebSearchArgs,
+    ReadMaterialStateAtPositionArgs,
+    WriteStoryTimeModelArgs,
+    CreateStoryPositionArgs,
+    AddStoryPositionPrecedenceArgs,
 )
 
 from .agent_tool_commands import (
@@ -223,6 +243,7 @@ from .agent_tool_files import (
     project_skill_material_hidden as _project_skill_material_hidden,
     reject_direct_chapter_write as _reject_direct_chapter_write,
     read_file as _read_file_impl,
+    read_document as _read_document_impl,
     read_utf8_file as _read_utf8_file,
     search_files as _search_files_impl,
     unique_withheld as _unique_withheld,
@@ -230,6 +251,7 @@ from .agent_tool_files import (
 )
 from .agent_tool_proposals import (
     _apply_story_proposals,
+    _reject_story_proposals,
     _chapter_change_values,
     _fact_values,
     _relationship_values,
@@ -238,6 +260,11 @@ from .agent_tool_proposals import (
     _stage_entity_change,
     _stage_fact_change,
     _stage_material_change,
+    _read_story_time_model,
+    _read_material_state_at_position,
+    _write_story_time_model,
+    _create_story_position,
+    _add_story_position_precedence,
     _stage_relationship_change,
     _stage_semantic_refactor,
     _stage_story_change,
@@ -245,16 +272,30 @@ from .agent_tool_proposals import (
     _stage_typed_proposal,
     _thread_change_values,
     _preview_apply_story_proposals,
+    _preview_reject_story_proposals,
+)
+from .agent_tool_story_engine import (
+    analyze_story_change as _analyze_story_change,
+    query_story_state as _query_story_state,
+    stage_story_changeset as _stage_story_changeset,
+    trace_story_evidence as _trace_story_evidence,
+    validate_story_changeset as _validate_story_changeset,
 )
 from .story_material_candidates import bounded_changes as bounded_material_changes
 from .story_write_coordinator import preview_record_change
 from .agent_tool_skills import (
+    inspect_attached_skill_archive as _inspect_attached_skill_archive,
+    install_attached_skill_archive as _install_attached_skill_archive,
     list_skills as _list_skills,
     manage_skill as _manage_skill,
+    preview_install_attached_skill_archive as _preview_install_attached_skill_archive,
     preview_manage_skill as _preview_manage_skill,
     skill_runtime as _skill_runtime,
     view_skill as _view_skill,
 )
+from .agent_tool_web_search import web_search as _web_search
+from .agent_tool_web_fetch import web_fetch as _web_fetch
+from .agent_tool_calculator import calculate as _calculate
 from .agent_tool_story_reads import (
     _analyze_chapter_semantics,
     _diff_story_commit,
@@ -290,6 +331,16 @@ from .agent_tool_story_reads import (
     _narrative_store,
     _preview_story_delivery,
     _read_chapter,
+)
+from .agent_tool_relation_types import (
+    create_story_relation_type as _create_story_relation_type,
+    preview_create_story_relation_type as _preview_create_story_relation_type,
+)
+from .agent_tool_material_fields import (
+    create_material_extension_field as _create_material_extension_field,
+    get_material_extension_properties as _get_material_extension_properties,
+    preview_create_material_extension_field as _preview_create_material_extension_field,
+    preview_material_extension_values as _preview_material_extension_values,
 )
 from .agent_tool_memory import (
     _forget_agent_memory,
@@ -371,6 +422,7 @@ from .story_state import (
 )
 from .utils import get_note_content
 MAX_TOOL_ARGS_CHARS = 240_000
+logger = logging.getLogger(__name__)
 
 
 async def _get_current_context(ctx: AgentToolContext, args: _NoArgs) -> dict[str, Any]:
@@ -584,35 +636,47 @@ class ToolLoopGuard:
             or str(result.get("status") or result.get("outcome") or "").casefold()
             in {"error", "failed", "failure"}
         )
+        outcome = ""
+        if isinstance(result, Mapping):
+            outcome = str(result.get("status") or result.get("outcome") or "").casefold()
+        outcome_unknown = outcome in {"unknown", "outcome_unknown"}
         # A successful mutation can legitimately return the same compact
         # status (for example ``{"applied": true}``) while changing a
         # different record. State-fingerprint convergence is therefore only
         # meaningful for read-only inspection results; exact duplicate calls
-        # remain guarded above for all tools.
-        if not _empty_tool_result(result) and read_only and not error_result:
-            state_fingerprint = _tool_args_hash(result)
-            if state_fingerprint == self._last_state_fingerprint:
-                self._identical_state_consecutive += 1
+        # remain guarded above for all tools. A successful non-read-only step
+        # also breaks the read-state sequence: staging a blueprint proposal,
+        # for example, intentionally leaves the adopted blueprint unchanged,
+        # so comparing reads from before and after that write is a false loop.
+        if not _empty_tool_result(result) and not error_result and not outcome_unknown:
+            if not read_only:
+                self._last_state_fingerprint = ""
+                self._identical_state_consecutive = 0
+                self._state_history.clear()
             else:
-                self._last_state_fingerprint = state_fingerprint
-                self._identical_state_consecutive = 1
-            self._state_history.append(state_fingerprint)
-            self._state_history = self._state_history[-6:]
-            if self._identical_state_consecutive >= max(2, int(self.max_identical_state_consecutive)):
-                raise AgentLoopCircuitOpen(
-                    "no_progress_state",
-                    "Agent 连续获得相同的非空状态，未产生可观测进展，已停止。",
-                )
-            if (
-                len(self._state_history) >= 4
-                and self._state_history[-1] == self._state_history[-3]
-                and self._state_history[-2] == self._state_history[-4]
-                and self._state_history[-1] != self._state_history[-2]
-            ):
-                raise AgentLoopCircuitOpen(
-                    "state_oscillation",
-                    "Agent 的工具状态在两个结果之间振荡，未产生可观测进展，已停止。",
-                )
+                state_fingerprint = _tool_args_hash(result)
+                if state_fingerprint == self._last_state_fingerprint:
+                    self._identical_state_consecutive += 1
+                else:
+                    self._last_state_fingerprint = state_fingerprint
+                    self._identical_state_consecutive = 1
+                self._state_history.append(state_fingerprint)
+                self._state_history = self._state_history[-6:]
+                if self._identical_state_consecutive >= max(2, int(self.max_identical_state_consecutive)):
+                    raise AgentLoopCircuitOpen(
+                        "no_progress_state",
+                        "Agent 连续获得相同的非空状态，未产生可观测进展，已停止。",
+                    )
+                if (
+                    len(self._state_history) >= 4
+                    and self._state_history[-1] == self._state_history[-3]
+                    and self._state_history[-2] == self._state_history[-4]
+                    and self._state_history[-1] != self._state_history[-2]
+                ):
+                    raise AgentLoopCircuitOpen(
+                        "state_oscillation",
+                        "Agent 的工具状态在两个结果之间振荡，未产生可观测进展，已停止。",
+                    )
         if error_result:
             self._error_consecutive += 1
         else:
@@ -622,6 +686,50 @@ class ToolLoopGuard:
                 "repeated_tool_error",
                 f"Agent 连续收到 {self._error_consecutive} 次工具错误，已停止以避免发散。",
             )
+
+
+def _offloaded_tool_result(
+    result: Any,
+    *,
+    tool_context: "AgentToolContext",
+    definition: "ToolDefinition",
+    tool_call_id: str,
+) -> dict[str, Any] | None:
+    """C4（作者定 B 表 + W1）：超限结果**先存原文**，再把模型看到的那一段换成有界视图。
+
+    返回 `None` 表示"这一次没能定形"（没有账本、存不进去、视图装不下这个工具的上限），调用方
+    退回宿主原来的 `payload_too_large` —— **绝不发一个读不回来的引用**。
+
+    只对**超过这个工具上限**的结果生效（包的 `bounded_tool_output` 自己也会拒绝"没超却来截"）。
+    """
+
+    journal = getattr(tool_context, "operation_journal", None)
+    if journal is None or not tool_context.session_id:
+        return None
+    from .agent_runtime.tool_output_store import bounded_view_for_result
+    content = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+    try:
+        view = bounded_view_for_result(
+            content,
+            journal=journal,
+            session_id=tool_context.session_id,
+            turn_id=tool_context.turn_id,
+            call_id=str(tool_call_id or definition.name),
+            tool_name=definition.name,
+            result_cap=definition.max_result_chars,
+        )
+    except Exception:  # noqa: BLE001 - "存不进去"是这条结果的失败，不是回合的失败
+        return None
+    payload = {
+        "content": [{"type": "text", "text": view.text}],
+        "details": {
+            "tool": definition.name,
+            "bounded_output": dict(view.as_dict()),
+        },
+    }
+    if serialized_size(payload) > definition.max_result_chars:
+        return None
+    return payload
 
 
 def _bounded(value: Any, max_chars: int) -> Any:
@@ -702,6 +810,78 @@ def _freeze_approval_baseline(preview: Mapping[str, Any], raw_args: Any) -> dict
     return frozen
 
 
+def _author_constraints(tool_context: AgentToolContext) -> frozenset[str]:
+    """Author-declared boundaries from the server-owned exposure manifest.
+
+    These come from the author's own message, never from model output, and they
+    are checks, not approvals: an already-discovered tool still cannot cross
+    them.
+    """
+
+    manifest = tool_context.context_snapshot.get("tool_exposure_manifest")
+    if not isinstance(manifest, Mapping):
+        return frozenset()
+    values = manifest.get("author_constraints")
+    if not isinstance(values, (list, tuple)):
+        return frozenset()
+    return frozenset(str(item) for item in values)
+
+
+def _author_constraint_rejection(definition: ToolDefinition, constraints: frozenset[str]) -> str:
+    if not constraints or definition.access == "read":
+        return ""
+    effects = set(definition.side_effects or ())
+    if "no_write" in constraints:
+        return "author_constraint_no_write: the author explicitly forbade writing in this turn"
+    if "canon_write" in effects and "candidate_only" in constraints:
+        return "author_constraint_candidate_only: the author asked for a reviewable candidate instead of a canon write"
+    if "candidate_write" in effects and "no_candidate" in constraints:
+        return "author_constraint_no_candidate: the author explicitly forbade staging a candidate this turn"
+    return ""
+
+
+def _confirmed_adoption_baseline(
+    tool_context: AgentToolContext,
+    definition: ToolDefinition,
+    journal: Any,
+) -> Mapping[str, Any] | None:
+    """Return the server-recorded author confirmation that covers this adoption.
+
+    The record is written only from the author's own message and only when its
+    adoption reference resolves to exactly one pending batch, so it counts as the
+    author's decision in every mode; without it `ask` falls back to the concrete
+    preview plus a persisted author decision.
+    """
+
+    if definition.access != "author_action":
+        return None
+    getter = getattr(journal, "get_author_confirmation", None)
+    if not callable(getter):
+        return None
+    record = getter(turn_id=tool_context.turn_id, action=definition.name)
+    if not isinstance(record, Mapping) or str(record.get("status") or "") != "active":
+        return None
+    if str(record.get("session_id") or "") != tool_context.session_id:
+        return None
+    scope = record.get("scope")
+    if not isinstance(scope, Mapping) or str(scope.get("action") or "") != definition.name:
+        return None
+    versions = scope.get("proposal_versions")
+    if not isinstance(versions, Mapping) or not versions:
+        return None
+    baseline: dict[str, Any] = {
+        "author_confirmation_id": str(record.get("id") or ""),
+        "proposal_versions": {str(key): str(value) for key, value in versions.items()},
+        "confirmation_source": "author_message",
+    }
+    fingerprints = scope.get("source_fingerprints")
+    if isinstance(fingerprints, Mapping):
+        baseline["source_fingerprints"] = {
+            str(key): str(value) for key, value in fingerprints.items()
+        }
+    return baseline
+
+
 _VERSION_BOUND_TOOLS = frozenset(
     {
         "stage_entity_change",
@@ -714,6 +894,11 @@ _VERSION_BOUND_TOOLS = frozenset(
         "refactor_story_semantics",
         "stage_semantic_refactor",
         "write_chapter",
+        "write_entity_change",
+        "write_relationship_change",
+        "write_fact_change",
+        "write_material_change",
+        "write_thread_change",
     }
 )
 
@@ -847,7 +1032,7 @@ def _commit_approved_story_proposal(ctx: AgentToolContext, result: Any) -> Any:
     }
 
 
-def _diff_preview(before: str, after: str, path: str) -> str:
+def _diff_preview(before: str, after: str, path: str, *, limit: int = 12_000) -> str:
     diff = "".join(
         difflib.unified_diff(
             before.splitlines(keepends=True),
@@ -857,7 +1042,7 @@ def _diff_preview(before: str, after: str, path: str) -> str:
             n=3,
         )
     )
-    return diff[:12_000] + ("\n…" if len(diff) > 12_000 else "")
+    return diff[:limit] + ("\n…" if len(diff) > limit else "")
 
 
 
@@ -1018,6 +1203,23 @@ class AgentToolRegistry:
             _definition,
             normalize_authorization_mode(tool_context.authorization_mode),
         )
+        constraint_rejection = _author_constraint_rejection(
+            _definition, _author_constraints(tool_context)
+        )
+        if constraint_rejection:
+            # An explicit author boundary is not a routing decision: it holds
+            # even after capability discovery made this tool available.
+            raise ToolRejected(constraint_rejection)
+        if _definition.access != "read":
+            # Plan §4: executing a tool that this turn never declared is a
+            # protocol inconsistency, not an approval question. The manifest is
+            # the server-owned record of what the model was allowed to see.
+            declared = tool_context.context_snapshot.get("tool_exposure_manifest")
+            selected = declared.get("selected_tool_names") if isinstance(declared, Mapping) else None
+            if isinstance(selected, (list, tuple)) and _definition.name not in selected:
+                raise ToolRejected(
+                    f"tool_not_declared: {_definition.name} is not part of this turn's declared batch"
+                )
         if _definition.access != "read" and tool_context.is_cancelled is not None and tool_context.is_cancelled():
             # 作者按了停止之后，**还没开始**的写不许开始。放在授权判定之后、`create_operation`
             # 之前，而且在 journal 分支之外：这条规则不该只在「要审批」的工具上成立，
@@ -1025,9 +1227,22 @@ class AgentToolRegistry:
             # 一笔没开始的写不留待对账的 operation 行（那会被恢复报成 unknown）。
             raise ToolCancelled("The Agent run was cancelled before this write started.")
         binding = tool_context.approved_interactions.get(tool_call_id)
+        checkpoint_resume = (
+            str(tool_context.context_snapshot.get("resume_recovery_mode") or "") == "checkpoint_resume"
+        )
+
+        def approval_metadata() -> dict[str, str]:
+            metadata = {"kind": "approval"}
+            if checkpoint_resume:
+                metadata["revalidation_code"] = "approval_revalidation_required"
+            return metadata
+
         operation_id = ""
         approval_preview: Mapping[str, Any] = {}
         journal = tool_context.operation_journal
+
+        if _definition.access == "author_action" and journal is None:
+            raise ToolRejected("durable author approval is unavailable for this action")
 
         def lease_kwargs() -> dict[str, Any]:
             if tool_context.worker_id and tool_context.lease_token:
@@ -1045,7 +1260,10 @@ class AgentToolRegistry:
             _definition.requires_approval or _definition.access == "author_action"
         ):
             expected_args_hash = _tool_args_hash(raw_args)
-            if authorization.requires_user_approval:
+            confirmation_baseline = _confirmed_adoption_baseline(
+                tool_context, _definition, journal
+            )
+            if authorization.requires_user_approval and confirmation_baseline is None:
                 if not binding or binding.get("status") != "resolved":
                     if tool_context.defer_unapproved:
                         # Python core 没有框架的 deferred-tool 机制：「等作者」必须由这座网关
@@ -1058,11 +1276,16 @@ class AgentToolRegistry:
                             )
                         raise ToolDeferred(
                             "approved interaction is missing or stale",
-                            metadata={"kind": "approval"},
+                            metadata=approval_metadata(),
                         )
                     raise ToolRejected("approved interaction is missing or stale")
                 approved_args_hash = str(binding.get("args_hash") or "")
                 if approved_args_hash != expected_args_hash:
+                    if checkpoint_resume:
+                        raise ToolDeferred(
+                            "saved approval cannot be verified against the original tool arguments",
+                            metadata=approval_metadata(),
+                        )
                     raise ToolRejected("approved tool arguments no longer match the preview")
                 approval_preview = binding.get("preview") if isinstance(binding.get("preview"), Mapping) else {}
                 operation_id = str(approval_preview.get("operation_id") or "")
@@ -1076,17 +1299,42 @@ class AgentToolRegistry:
                     tool_call_id=tool_call_id or _definition.name,
                     args=raw_args,
                 )
-                approval_preview = self.preview_call(
-                    _definition.name,
-                    tool_context,
-                    raw_args,
-                    operation_id=operation_id,
-                )
+                try:
+                    approval_preview = self.preview_call(
+                        _definition.name,
+                        tool_context,
+                        raw_args,
+                        operation_id=operation_id,
+                    )
+                except Exception as exc:
+                    # Preview validation is part of the tool gateway. Keep
+                    # project/target failures inside the same neutral outcome
+                    # boundary as loop-guard previews, before an operation is
+                    # journaled or a handler can mutate anything.
+                    raise ToolRejected(_tool_failure_message(exc)) from exc
+                if confirmation_baseline is not None:
+                    merged_baseline = dict(approval_preview.get("approval_baseline") or {})
+                    # The recorded confirmation's scope is the authoritative set:
+                    # a just-computed preview must not widen it.
+                    merged_baseline.pop("proposal_versions", None)
+                    merged_baseline.update(confirmation_baseline)
+                    approval_preview = _freeze_approval_baseline(
+                        {**dict(approval_preview), "approval_baseline": merged_baseline},
+                        raw_args,
+                    )
                 approval_preview = {
                     **dict(approval_preview),
                     "authorization_mode": authorization.mode,
-                    "authorization_reason": authorization.reason,
-                    "authorization_grant": "session",
+                    "authorization_reason": (
+                        "author_confirmation_recorded"
+                        if confirmation_baseline is not None
+                        else authorization.reason
+                    ),
+                    "authorization_grant": (
+                        "author_confirmation"
+                        if confirmation_baseline is not None
+                        else "session"
+                    ),
                 }
             if not operation_id:
                 operation_id = operation_identity(
@@ -1122,7 +1370,10 @@ class AgentToolRegistry:
                         read_only=False,
                     )
                 if serialized_size(result) > _definition.max_result_chars:
-                    return payload_too_large(_definition.max_result_chars)
+                    offloaded = _offloaded_tool_result(
+                        result, tool_context=tool_context, definition=_definition, tool_call_id=tool_call_id
+                    )
+                    return offloaded if offloaded is not None else payload_too_large(_definition.max_result_chars)
                 return _bounded(result, _definition.max_result_chars)
             prior_identity = journal.get_operation(operation_id)
             prior_result = (prior_identity or {}).get("result")
@@ -1264,7 +1515,10 @@ class AgentToolRegistry:
                     read_only=_definition.access == "read",
                 )
             if serialized_size(result) > _definition.max_result_chars:
-                return payload_too_large(_definition.max_result_chars)
+                offloaded = _offloaded_tool_result(
+                    result, tool_context=tool_context, definition=_definition, tool_call_id=tool_call_id
+                )
+                return offloaded if offloaded is not None else payload_too_large(_definition.max_result_chars)
             return _bounded(result, _definition.max_result_chars)
         except AgentLoopCircuitOpen:
             # This is a harness-level stop signal, not a recoverable
@@ -1273,7 +1527,7 @@ class AgentToolRegistry:
             raise
         except ToolOutcome as exc:
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
+                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "install_attached_skill_archive", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()
                     for marker in ("hash", "changed", "preview", "target was not found", "revision", "fingerprint", "approval_stale", "candidate_stale", "proposal_stale")
                 )
@@ -1312,7 +1566,7 @@ class AgentToolRegistry:
             raise
         except Exception as exc:
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
+                stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "install_attached_skill_archive", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()
                     for marker in ("hash", "changed", "preview", "target was not found", "revision", "fingerprint", "approval_stale", "candidate_stale", "proposal_stale")
                 )
@@ -1365,7 +1619,7 @@ class AgentToolRegistry:
         for definition in self._definitions.values():
             authorization = decide_tool_authorization(
                 definition,
-                normalize_authorization_mode(getattr(context, "authorization_mode", "ask")),
+                normalize_authorization_mode(getattr(context, "authorization_mode", "auto")),
             ) if context is not None else None
             command_enabled_by_full_access = (
                 definition.name == "run_bash"
@@ -1443,7 +1697,16 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
             elif isinstance(args, StageChapterChangeArgs):
                 normalized_after = _chapter_change_values(ctx, current or None, args)
             elif isinstance(args, StageMaterialChangeArgs):
-                normalized_after = bounded_material_changes(args.changes)
+                entity_kind = str(current.get("kind") or "").strip().lower() or None
+                normalized_after = bounded_material_changes(args.changes, entity_kind=entity_kind)
+                extension_values = normalized_after.pop("extension_values", None)
+                if extension_values:
+                    normalized_after = {
+                        **dict(normalized_after),
+                        "extension_properties": _preview_material_extension_values(
+                            ctx, str(resource_id), extension_values
+                        ),
+                    }
         if action == "create":
             before: Mapping[str, Any] = {}
             if isinstance(args, StageEntityChangeArgs):
@@ -1454,6 +1717,7 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
                     "aliases": list(args.aliases or []),
                     "status": args.status or "active",
                     "metadata": dict(args.metadata or {}),
+                    **({"profile": dict(args.profile)} if args.profile is not None else {}),
                 }
             elif normalized_after is not None:
                 after = normalized_after
@@ -1541,7 +1805,6 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
         if not staged_only:
             preview["after_hash"] = _tool_args_hash(after)
         return preview
-
     if isinstance(args, StageSemanticRefactorArgs):
         chapter = ctx.store.get_chapter(args.chapter_id)
         content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) if chapter else ""
@@ -1613,10 +1876,84 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
     }
 
 
+def _preview_direct_story_write(ctx: AgentToolContext, args: BaseModel) -> Mapping[str, Any]:
+    """Show the same version-bound diff while accurately describing a direct canon write."""
+
+    preview = dict(_preview_reviewed_action(ctx, args))
+    preview.update(
+        {
+            "summary": "授权后直接写入故事正典，并记录 Story Commit。",
+            "staged_only": False,
+            "canonical": True,
+            "story_commit": True,
+        }
+    )
+    # The handler first creates an internal proposal and commits it through ReviewService;
+    # its canonical after hash is produced by that transaction, not the proposal-stage preview.
+    preview.pop("after_hash", None)
+    return preview
+
+
 
 
 def _preview_write_file(ctx: AgentToolContext, args: WriteFileArgs) -> Mapping[str, Any]:
     return _preview_write_file_impl(ctx, args, sha256_text=_sha256_text, diff_preview=_diff_preview)
+
+
+def _chapter_draft_store(ctx: AgentToolContext) -> Any:
+    store = ctx.agent_store or getattr(ctx.store, "_agent_store_instance", None)
+    if store is None or str(getattr(store, "project_id", "")) != ctx.project_id:
+        raise StoryStateError("chapter draft storage is unavailable for this project")
+    return store
+
+
+def _chapter_write_content(
+    ctx: AgentToolContext,
+    args: WriteChapterArgs,
+    chapter: Mapping[str, Any],
+) -> tuple[str, Mapping[str, Any] | None]:
+    """Resolve either a bounded inline body or one immutable staged draft."""
+
+    if args.draft_id:
+        draft = _get_ready_chapter_draft(
+            _chapter_draft_store(ctx),
+            project_id=ctx.project_id,
+            session_id=ctx.session_id,
+            draft_id=args.draft_id,
+        )
+        if str(draft["chapter_id"]) != args.chapter_id:
+            raise StoryStateError("chapter draft is bound to a different chapter")
+        if args.expected_revision_id and args.expected_revision_id != draft["expected_revision_id"]:
+            raise StoryStateError("chapter draft revision differs from the requested revision")
+        current_revision_id = str(chapter.get("current_revision_id") or "")
+        current = str(chapter.get("content") or "")
+        if (
+            current_revision_id != str(draft["expected_revision_id"])
+            or content_fingerprint(current) != str(draft["base_content_fingerprint"])
+        ):
+            try:
+                _mark_chapter_draft_stale(
+                    _chapter_draft_store(ctx),
+                    project_id=ctx.project_id,
+                    session_id=ctx.session_id,
+                    draft_id=args.draft_id,
+                )
+            except Exception:
+                logger.warning("Failed to mark stale chapter draft", exc_info=True)
+            raise StoryStateError("chapter changed after the draft was finalized; stage a new draft")
+
+        baseline = ctx.approval_baseline
+        if ctx.operation_id and (
+            str(baseline.get("chapter_draft_id") or "") != args.draft_id
+            or str(baseline.get("chapter_draft_sha256") or "") != str(draft["content_sha256"])
+            or int(baseline.get("chapter_draft_segments") or 0) != int(draft["segment_count"])
+            or int(baseline.get("chapter_draft_chars") or 0) != int(draft["content_chars"])
+        ):
+            raise ToolRejected("approval_stale: finalized chapter draft differs from the approved preview")
+        return str(draft["content"]), draft
+    if args.content is None:
+        raise StoryStateError("write_chapter requires inline content or a finalized draft")
+    return args.content, None
 
 
 def _preview_write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> Mapping[str, Any]:
@@ -1627,31 +1964,60 @@ def _preview_write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> Map
     current_revision_id = str(chapter.get("current_revision_id") or "")
     if args.expected_revision_id and args.expected_revision_id != current_revision_id:
         raise StoryStateError("chapter revision changed since it was read")
+    content, draft = _chapter_write_content(ctx, args, chapter)
     current = str(chapter.get("content") or "")
     fingerprint = content_fingerprint(current)
+    current_status = str(chapter.get("status") or "planned")
+    next_status = current_status if current_status == "archived" else "completed"
+    title = str(chapter.get("title") or args.chapter_id)
+    summary = f"将完整内容写入正典章节「{title}」"
+    if draft is not None:
+        summary += (
+            f"（由 {draft['segment_count']} 段草稿汇总，共 {draft['content_chars']} 字；"
+            "确认绑定汇总后的完整正文，差异预览有长度上限）"
+        )
+    summary += "，并保持归档状态" if next_status == "archived" else "，并将章节状态标记为已完成"
+    summary += "、记录 Story Commit"
+    approval_baseline = {
+        "target_id": args.chapter_id,
+        "record_type": "chapter",
+        "record_revision": current_revision_id,
+        "chapter_revision_id": current_revision_id,
+        "record_updated_at": str(chapter.get("updated_at") or "") or None,
+        "file_fingerprint": fingerprint,
+        "source_fingerprint": fingerprint,
+        "note_path": str(chapter.get("note_path") or ""),
+    }
+    if draft is not None:
+        approval_baseline.update(
+            {
+                "chapter_draft_id": str(draft["draft_id"]),
+                "chapter_draft_sha256": str(draft["content_sha256"]),
+                "chapter_draft_segments": int(draft["segment_count"]),
+                "chapter_draft_chars": int(draft["content_chars"]),
+                "chapter_draft_base_fingerprint": str(draft["base_content_fingerprint"]),
+            }
+        )
     return {
         "operation": "write_chapter",
-        "summary": f"将完整内容写入正典章节「{chapter.get('title') or args.chapter_id}」，并记录 Story Commit",
+        "summary": summary,
         "target": str(chapter.get("note_path") or args.chapter_id),
         "chapter_id": args.chapter_id,
         "chapter_title": str(chapter.get("title") or ""),
+        "chapter_status": {"before": current_status, "after": next_status},
         "expected_revision_id": current_revision_id,
         "risk": "medium",
         "canonical": True,
         "story_commit": True,
         "before_hash": _sha256_text(current),
-        "after_hash": _sha256_text(args.content),
-        "diff": _diff_preview(current, args.content, str(chapter.get("note_path") or args.chapter_id)),
-        "approval_baseline": {
-            "target_id": args.chapter_id,
-            "record_type": "chapter",
-            "record_revision": current_revision_id,
-            "chapter_revision_id": current_revision_id,
-            "record_updated_at": str(chapter.get("updated_at") or "") or None,
-            "file_fingerprint": fingerprint,
-            "source_fingerprint": fingerprint,
-            "note_path": str(chapter.get("note_path") or ""),
-        },
+        "after_hash": _sha256_text(content),
+        "diff": _diff_preview(
+            current,
+            content,
+            str(chapter.get("note_path") or args.chapter_id),
+            limit=9_000 if draft is not None else 12_000,
+        ),
+        "approval_baseline": approval_baseline,
         "reversible": True,
     }
 
@@ -1701,6 +2067,10 @@ async def _read_file(ctx: AgentToolContext, args: ReadFileArgs) -> dict[str, Any
     return await _read_file_impl(ctx, args, chapter_verdict=_chapter_verdict)
 
 
+async def _read_document(ctx: AgentToolContext, args: ReadDocumentArgs) -> dict[str, Any]:
+    return await _read_document_impl(ctx, args, chapter_verdict=_chapter_verdict)
+
+
 async def _search_files(ctx: AgentToolContext, args: SearchFilesArgs) -> dict[str, Any]:
     return await _search_files_impl(ctx, args, chapter_verdict=_chapter_verdict)
 
@@ -1709,26 +2079,151 @@ async def _write_file(ctx: AgentToolContext, args: WriteFileArgs) -> dict[str, A
     return await _write_file_impl(ctx, args, sha256_text=_sha256_text, tool_args_hash=_tool_args_hash)
 
 
-async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[str, Any]:
-    adapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store)
-    chapter = adapter.get(args.chapter_id, include_content=False)
+async def _stage_chapter_draft_segment(
+    ctx: AgentToolContext,
+    args: StageChapterDraftSegmentArgs,
+) -> dict[str, Any]:
+    chapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store).get(
+        args.chapter_id,
+        include_content=True,
+    )
     if chapter is None:
         raise StoryStateError("chapter not found")
+    current = str(chapter.get("content") or "")
+    draft_store = _chapter_draft_store(ctx)
+    # 写作任务 = 这个回合绑定的通用任务（跨 run 稳定）。有它才允许跨会话续写；
+    # 普通新会话没有任务 → 不接管属于某个写作任务的草稿。
+    writing_task_id = ""
+    task_lookup = getattr(draft_store, "task_id_for_turn", None)
+    if callable(task_lookup):
+        try:
+            writing_task_id = str(task_lookup(ctx.turn_id) or "")
+        except Exception:  # noqa: BLE001 - 查不到任务就当没有（不猜）
+            writing_task_id = ""
+    staged = _stage_chapter_draft_segment_store(
+        draft_store,
+        project_id=ctx.project_id,
+        session_id=ctx.session_id,
+        draft_id=args.draft_id,
+        chapter_id=args.chapter_id,
+        segment_index=args.segment_index,
+        content=args.content,
+        current_revision_id=str(chapter.get("current_revision_id") or ""),
+        base_content_fingerprint=content_fingerprint(current),
+        expected_revision_id=args.expected_revision_id,
+        # 这一步的出处：业务游标（第几段）与 run 游标（哪一跑做的）是同一件事的两种视图。
+        turn_id=ctx.turn_id,
+        attempt_id=ctx.attempt_id,
+        operation_id=str(getattr(ctx, "operation_id", "") or ""),
+        writing_task_id=writing_task_id,
+        allow_cross_session=bool(writing_task_id),
+    )
+    return {
+        "project_id": ctx.project_id,
+        "status": staged["status"],
+        "draft_id": staged["draft_id"],
+        "chapter_id": staged["chapter_id"],
+        "segment_index": staged["segment_index"],
+        "segment_count": staged["segment_count"],
+        "content_chars": staged["content_chars"],
+        "idempotent_retry": staged["idempotent_retry"],
+        "message": "章节片段已暂存为会话草稿，未写入正典；全部分段后调用 finalize_chapter_draft。",
+    }
+
+
+async def _finalize_chapter_draft(
+    ctx: AgentToolContext,
+    args: FinalizeChapterDraftArgs,
+) -> dict[str, Any]:
+    draft = _finalize_chapter_draft_store(
+        _chapter_draft_store(ctx),
+        project_id=ctx.project_id,
+        session_id=ctx.session_id,
+        draft_id=args.draft_id,
+        expected_segment_count=args.expected_segment_count,
+    )
+    chapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store).get(
+        str(draft["chapter_id"]),
+        include_content=True,
+    )
+    if chapter is None:
+        _mark_chapter_draft_stale(
+            _chapter_draft_store(ctx),
+            project_id=ctx.project_id,
+            session_id=ctx.session_id,
+            draft_id=args.draft_id,
+        )
+        raise StoryStateError("chapter no longer exists; finalized draft was marked stale")
+    current = str(chapter.get("content") or "")
+    if (
+        str(chapter.get("current_revision_id") or "") != str(draft["expected_revision_id"])
+        or content_fingerprint(current) != str(draft["base_content_fingerprint"])
+    ):
+        _mark_chapter_draft_stale(
+            _chapter_draft_store(ctx),
+            project_id=ctx.project_id,
+            session_id=ctx.session_id,
+            draft_id=args.draft_id,
+        )
+        raise StoryStateError("chapter changed while the draft was being written; start a new draft")
+    content = str(draft["content"])
+    preview_excerpt = (
+        content
+        if len(content) <= 1_200
+        else content[:600] + "\n…中间内容收起…\n" + content[-600:]
+    )
+    return {
+        "project_id": ctx.project_id,
+        "status": "ready",
+        "draft_id": draft["draft_id"],
+        "chapter_id": draft["chapter_id"],
+        "chapter_title": str(chapter.get("title") or ""),
+        "segment_count": draft["segment_count"],
+        "content_chars": draft["content_chars"],
+        "content_sha256": draft["content_sha256"],
+        "preview_excerpt": preview_excerpt,
+        "message": (
+            "所有片段已按序校验并汇总为不可变章节草稿，正文仍未写入正典。"
+            "下一步调用 write_chapter，传入相同 chapter_id 与 draft_id；作者确认绑定汇总正文的版本差异预览后才会写入。"
+        ),
+    }
+
+
+async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[str, Any]:
+    adapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store)
+    chapter = adapter.get(args.chapter_id, include_content=True)
+    if chapter is None:
+        raise StoryStateError("chapter not found")
+    content, draft = _chapter_write_content(ctx, args, chapter)
     old_content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or ""))
     expected_content_fingerprint = str(ctx.approval_baseline.get("file_fingerprint") or "")
     if not expected_content_fingerprint:
         raise ToolRejected("approval_stale: approved preview has no file fingerprint; reapproval required")
+    if draft is not None and (
+        str(ctx.approval_baseline.get("chapter_draft_id") or "") != str(draft["draft_id"])
+        or str(ctx.approval_baseline.get("chapter_draft_sha256") or "") != str(draft["content_sha256"])
+        or str(ctx.approval_baseline.get("chapter_draft_base_fingerprint") or "")
+        != str(draft["base_content_fingerprint"])
+    ):
+        raise ToolRejected("approval_stale: finalized chapter draft differs from the approved preview")
+    if draft is None and ctx.approval_baseline.get("chapter_draft_id"):
+        raise ToolRejected("approval_stale: approved chapter draft reference is missing")
     operation_id = ctx.operation_id or f"agent-chapter-{uuid.uuid4().hex}"
     message = str(args.author_message or f"Agent 写入 {chapter.get('title') or '章节'}").strip()
     message = f"{message} [agent-operation:{operation_id}]"
+    expected_revision_id = (
+        str(args.expected_revision_id or ctx.approval_baseline.get("chapter_revision_id") or "") or None
+    )
     operation_args_hash = _tool_args_hash(
         {
             "tool": "write_chapter",
             "chapter_id": args.chapter_id,
-            "content": args.content,
-            "expected_revision_id": args.expected_revision_id,
+            "content": content,
+            "expected_revision_id": expected_revision_id,
             "expected_content_fingerprint": expected_content_fingerprint,
             "author_message": args.author_message,
+            "draft_id": str(draft["draft_id"]) if draft is not None else None,
+            "draft_content_sha256": str(draft["content_sha256"]) if draft is not None else None,
         }
     )
 
@@ -1737,13 +2232,15 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
 
     updated = adapter.update(
         args.chapter_id,
-        expected_revision_id=args.expected_revision_id,
+        expected_revision_id=expected_revision_id,
+        expected_updated_at=str(ctx.approval_baseline.get("record_updated_at") or "") or None,
         expected_content_fingerprint=expected_content_fingerprint,
-        content=args.content,
+        content=content,
         content_supplied=True,
         author="author via Agent",
         operation_id=operation_id,
         operation_args_hash=operation_args_hash,
+        status="completed" if str(chapter.get("status") or "planned") != "archived" else "archived",
         after_update=create_story_commit,
     )
     if updated is None:
@@ -1754,6 +2251,19 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
     commit = stored_result.get("callback_result")
     if not isinstance(commit, Mapping):
         raise StoryStateError("chapter operation did not record its Story Commit result")
+    if draft is not None:
+        try:
+            _mark_chapter_draft_applied(
+                _chapter_draft_store(ctx),
+                project_id=ctx.project_id,
+                session_id=ctx.session_id,
+                draft_id=str(draft["draft_id"]),
+                operation_id=operation_id,
+            )
+        except Exception:
+            # The canonical operation receipt/Story Commit is already durable.
+            # Do not report that committed prose failed because candidate cleanup lagged.
+            logger.warning("Chapter committed but its staged draft status did not settle", exc_info=True)
     if ctx.loop_guard is not None:
         # The document operation receipt and its Story Commit are durable
         # server-owned postflight evidence. A second model read would not add
@@ -1763,7 +2273,7 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         (
             revision
             for revision in ctx.store.list_chapter_revisions(args.chapter_id)
-            if revision["id"] == args.expected_revision_id
+            if revision["id"] == expected_revision_id
         ),
         None,
     )
@@ -1774,7 +2284,7 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         "commit": _bounded(commit, 24_000),
         "operation_id": operation_id,
         "before_hash": str((base_revision or {}).get("content_hash") or _sha256_text(old_content or "")),
-        "after_hash": str(stored_result.get("content_fingerprint") or _sha256_text(args.content)),
+        "after_hash": str(stored_result.get("content_fingerprint") or _sha256_text(content)),
         "message": "作者已确认，章节正文已写入正典并记录 Story Commit。",
     }
 
@@ -2006,38 +2516,324 @@ async def _request_tool_capabilities(
     ctx: AgentToolContext, args: RequestToolCapabilitiesArgs
 ) -> dict[str, Any]:
     """Queue bounded declarations for the post-batch router; never executes a capability."""
+    status_note = (
+        "Capability statuses describe only this turn's tool routing and declarations, not provider, model, or network health. "
+        "resolution distinguishes available, needs_clarification, needs_approval, deployment_hidden, and not_registered; "
+        "unavailable is not evidence that a service is down."
+    )
     state = ctx.context_snapshot.get("_tool_routing_runtime_state")
     capability_tools = ctx.context_snapshot.get("_tool_routing_capability_tools")
     candidate_names = set(ctx.context_snapshot.get("_tool_routing_candidate_names") or ())
+    registered_names_value = ctx.context_snapshot.get("_tool_routing_registered_names")
+    registered_names = set(registered_names_value or ())
     eligible_groups = set(ctx.context_snapshot.get("_tool_routing_eligible_groups") or ())
+    capability_policy = ctx.context_snapshot.get("_tool_routing_capability_policy")
+    has_resolution_metadata = (
+        isinstance(registered_names_value, (list, tuple, set, frozenset))
+        and isinstance(capability_policy, Mapping)
+    )
+
+    def resolution_for(group: str, names: list[str], status: str) -> str:
+        if not has_resolution_metadata:
+            return "needs_clarification"
+        if not names or not set(names) <= registered_names:
+            return "not_registered"
+        if not set(names) <= candidate_names:
+            return "deployment_hidden"
+        if group not in eligible_groups or status == "limit_reached":
+            return "needs_clarification"
+        policy = capability_policy.get(group)
+        if not isinstance(policy, Mapping):
+            return "needs_clarification"
+        approval_modes = set(policy.get("approval_modes") or ())
+        if normalize_authorization_mode(ctx.authorization_mode) in approval_modes:
+            return "needs_approval"
+        if status in {"already_available", "requested"}:
+            return "available"
+        return "needs_clarification"
+
+    pending_value = state.get("pending_capability_requests") if isinstance(state, dict) else None
+    has_pending_container = pending_value is None or isinstance(pending_value, dict)
+    tool_call_id = str(ctx.tool_call_id or "").strip()
+    has_identity = bool(tool_call_id and len(tool_call_id) <= 240)
+    has_status_metadata = (
+        isinstance(state, dict)
+        and isinstance(capability_tools, Mapping)
+        and has_resolution_metadata
+        and isinstance(ctx.context_snapshot.get("_tool_routing_candidate_names"), (list, tuple, set, frozenset))
+        and isinstance(ctx.context_snapshot.get("_tool_routing_eligible_groups"), (list, tuple, set, frozenset))
+        and has_pending_container
+    )
+    exposure_version = state.get("exposure_version") if isinstance(state, Mapping) else None
+    if exposure_version is None:
+        exposure_version = ctx.context_snapshot.get("_tool_routing_exposure_version")
+
+    def approval_requirement_for(group: str) -> str:
+        if not has_resolution_metadata:
+            return "unknown"
+        policy = capability_policy.get(group)
+        if not isinstance(policy, Mapping):
+            return "unknown"
+        approval_modes = set(policy.get("approval_modes") or ())
+        return (
+            "required_by_mode"
+            if normalize_authorization_mode(ctx.authorization_mode) in approval_modes
+            else "none_by_mode"
+        )
+
+    def group_result(
+        group: str,
+        status: str,
+        names: list[str],
+        *,
+        declaration_state: str | None = None,
+        reason_code: str | None = None,
+        next_action: str | None = None,
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "capability": group,
+            "status": status,
+            "resolution": resolution_for(group, names, status),
+        }
+        if reason_code is None:
+            reason_code = "routing_metadata_missing"
+        stable_id = (
+            stable_capability_request_id(
+                project_id=ctx.project_id,
+                session_id=ctx.session_id,
+                turn_id=ctx.turn_id,
+                tool_call_id=tool_call_id,
+                capability=group,
+            )
+            if has_identity and has_status_metadata
+            else None
+        )
+        row.update(
+            status_fields(
+                declaration_state=declaration_state or "unknown",
+                reason_code=reason_code,
+                approval_requirement=approval_requirement_for(group),
+                next_action=next_action,
+                request_id=stable_id,
+                source_tool_call_id=tool_call_id if stable_id else None,
+                exposure_version=exposure_version,
+            )
+        )
+        return row
+
     if not isinstance(state, dict) or not isinstance(capability_tools, Mapping):
-        return {"groups": [{"capability": group, "status": "unavailable"} for group in args.groups]}
+        return {
+            "groups": [
+                group_result(group, "unavailable", [], reason_code="routing_metadata_missing")
+                for group in args.groups
+            ],
+            "note": status_note,
+            "next_step": (
+                "Tool routing details are unavailable for this turn. Do not repeat capability discovery or infer a provider outage. "
+                "Answer from the existing conversation where possible; if no staging tool result returned a proposal ID, state that no proposal was created."
+            ),
+        }
     calls = int(state.get("discovery_calls") or 0)
-    expansions = int(state.get("expansion_count") or 0)
-    if calls >= 3:
-        return {"groups": [{"capability": group, "status": "limit_reached"} for group in args.groups]}
     state["discovery_calls"] = calls + 1
+    refusals = state.get("refusals")
+    refusals = refusals if isinstance(refusals, dict) else {}
+    state["refusals"] = refusals
+    capacity = ctx.context_snapshot.get("_tool_routing_capacity")
+    capacity = capacity if isinstance(capacity, Mapping) else {}
+    declaration_tokens = ctx.context_snapshot.get("_tool_routing_declaration_tokens")
+    declaration_tokens = declaration_tokens if isinstance(declaration_tokens, Mapping) else {}
     available_names = set(ctx.available_tool_names or ())
-    results: list[dict[str, str]] = []
+    budget_tokens = capacity.get("max_schema_estimated_tokens")
+    used_tokens = capacity.get("schema_estimated_tokens")
+    capacity_known = (
+        isinstance(budget_tokens, int)
+        and not isinstance(budget_tokens, bool)
+        and budget_tokens > 0
+        and isinstance(used_tokens, int)
+        and not isinstance(used_tokens, bool)
+        and used_tokens >= 0
+    )
+
+    def refused(group: str, names: list[str], row: dict[str, Any]) -> dict[str, Any]:
+        """Count one refusal; a repeated identical one gets a terminal action.
+
+        The catalog is finite, so this cannot loop forever - but a model that
+        keeps asking for the same unavailable group must be told to stop
+        instead of being handed a new state event every batch.
+        """
+
+        count = int(refusals.get(group) or 0) + 1
+        refusals[group] = count
+        if count >= 3:
+            return group_result(
+                group,
+                "unavailable",
+                names,
+                declaration_state="blocked",
+                reason_code="repeated_refusal",
+            )
+        return group_result(
+            group,
+            str(row.get("status") or "unavailable"),
+            names,
+            declaration_state="blocked",
+            reason_code=str(row.get("reason_code") or "dependency_unavailable"),
+        )
+
+    results: list[dict[str, Any]] = []
     requested: list[str] = []
+    queued_tokens = 0
     for group in args.groups:
         names = [str(name) for name in capability_tools.get(group, ()) if str(name)]
-        if not names or not set(names) <= candidate_names:
-            status = "unavailable"
+        if not has_status_metadata:
+            legacy_status = "requested" if names and set(names) <= candidate_names and group in eligible_groups else "unavailable"
+            results.append(
+                group_result(
+                    group,
+                    legacy_status,
+                    names,
+                    declaration_state="unknown",
+                    reason_code="routing_metadata_missing",
+                    next_action="inspect_status",
+                )
+            )
+        elif not names or not set(names) <= registered_names:
+            results.append(refused(group, names, {"status": "unavailable", "reason_code": "not_registered"}))
+        elif not set(names) <= candidate_names:
+            results.append(
+                refused(
+                    group,
+                    names,
+                    {"status": "unavailable", "reason_code": "not_exposed_by_configuration"},
+                )
+            )
         elif all(name in available_names for name in names):
             status = "already_available"
-        elif group not in eligible_groups:
-            status = "unavailable"
-        elif expansions >= 2:
-            status = "limit_reached"
+            results.append(
+                group_result(group, status, names, declaration_state="active", reason_code="already_declared")
+            )
+        elif capacity_known and used_tokens + queued_tokens + int(declaration_tokens.get(group) or 0) > budget_tokens:
+            # Capacity is a resource fact: never reported as an author refusal
+            # or a provider failure.
+            results.append(
+                refused(group, names, {"status": "unavailable", "reason_code": "capacity_limit"})
+            )
         else:
             status = "requested"
-            requested.append(group)
-        results.append({"capability": group, "status": status})
-    pending = state.setdefault("pending_capability_requests", {})
-    if isinstance(pending, dict) and ctx.tool_call_id and requested:
-        pending[str(ctx.tool_call_id)] = requested
-    return {"groups": results, "note": "requested means declarations queued for the next safe batch boundary"}
+            if has_identity:
+                requested.append(group)
+                queued_tokens += int(declaration_tokens.get(group) or 0)
+                results.append(
+                    group_result(
+                        group,
+                        status,
+                        names,
+                        declaration_state="queued",
+                        reason_code="awaiting_batch_boundary",
+                        next_action="wait_batch",
+                    )
+                )
+            else:
+                results.append(
+                    group_result(
+                        group,
+                        status,
+                        names,
+                        declaration_state="unknown",
+                        reason_code="routing_metadata_missing",
+                        next_action="inspect_status",
+                    )
+                )
+    pending = state.setdefault("pending_capability_requests", {}) if has_pending_container else None
+    if isinstance(pending, dict) and has_identity and requested:
+        pending[tool_call_id] = requested
+    result: dict[str, Any] = {
+        "groups": results,
+        "note": (
+            "Capability statuses and resolutions are independent: one unavailable group does not block another group. "
+            "requested means declarations are queued for the next safe batch boundary. "
+            + status_note
+        ),
+    }
+    apply_status = next(
+        (item["status"] for item in results if item["capability"] == "materials.apply"),
+        None,
+    )
+    write_status = next(
+        (item["status"] for item in results if item["capability"] == "materials.write"),
+        None,
+    )
+    capacity_row = next(
+        (item for item in results if item.get("reason_code") == "capacity_limit"),
+        None,
+    )
+    if capacity_row is not None:
+        result["next_step"] = (
+            "本回合的工具声明容量已到上限（capacity_limit）：这既不是作者不允许，也不是 Provider 或网络故障。"
+            "请用当前已声明的工具完成可完成的部分，如实说明哪一部分因声明容量未能完成；"
+            "需要更多工具时由作者缩小任务范围或改用更大上下文窗口的模型。"
+        )
+    elif apply_status == "already_available":
+        result["next_step"] = (
+            "采用工具已在当前回合可用。先用 list_pending_proposals 读取待处理提案的准确 ID，再将作者明确批准的 "
+            "ID 传给 apply_story_proposals。materials.propose 不可用只表示不能新建提案，不影响采用已有提案。"
+        )
+    elif apply_status == "requested":
+        result["next_step"] = (
+            "采用工具已排入下一安全批次边界。待工具可用后，先用 list_pending_proposals 读取待处理提案的准确 ID，"
+            "再将作者明确批准的 ID 传给 apply_story_proposals。materials.propose 不可用只表示不能新建提案，"
+            "不影响采用已有提案。"
+        )
+    elif write_status in {"already_available", "requested"}:
+        result["next_step"] = (
+            "故事资料直接写入工具已在当前回合可用，或已排入下一安全批次边界。作者明确要求新增、修改或完善时，"
+            "使用 write_entity_change、write_relationship_change、write_fact_change、write_material_change 或 "
+            "write_thread_change，按当前授权直接写入并报告 Story Commit。只有作者要求提案、候选或待审时才使用 stage_* 工具。"
+        )
+    else:
+        propose_status = next(
+            (item["status"] for item in results if item["capability"] == "materials.propose"),
+            None,
+        )
+        if propose_status in {"already_available", "requested"}:
+            readiness = (
+                "资料提案工具已在当前回合可用。"
+                if propose_status == "already_available"
+                else "资料提案工具已排入下一安全批次边界，工具声明更新后即可使用。"
+            )
+            result["next_step"] = (
+                readiness
+                + "按任务使用 stage_entity_change、stage_relationship_change、stage_material_change 或 "
+                "stage_thread_change 暂存待审候选。materials.apply 不可用不影响暂存；"
+                "暂存不等于写入正典，采用需作者明确批准，不应要求作者等工具恢复。"
+            )
+            if apply_status in {"unavailable", "limit_reached"}:
+                result["next_step"] += (
+                    "materials.apply 当前不可用或已达本轮上限：不要再次申请采用能力；完成提案暂存后，"
+                    "向作者报告待审状态并结束本轮。"
+                )
+        elif propose_status in {"unavailable", "limit_reached"}:
+            availability = (
+                "materials.propose 在本回合未进入可用工具路由；这只表示本回合没有开放提案声明，不能判断 Provider 或网络故障。"
+                if propose_status == "unavailable"
+                else "materials.propose 已达到本回合的能力发现上限；这不是 Provider 或网络故障。"
+            )
+            result["next_step"] = (
+                availability
+                + "不要再次申请该能力，不要告诉作者等待/重试就会恢复；根据现有对话完成纯文本答复，或明确说明本回合没有创建提案后结束。"
+                "只有实际暂存工具返回 proposal_id 才能说提案已创建。若作者后续提出清晰的新写入请求，再由新回合重新判断路由。"
+            )
+            if apply_status in {"unavailable", "limit_reached"}:
+                result["next_step"] += (
+                    "materials.apply 也未在本回合开放；不要尝试替代写入工具，也不要声称已采用。"
+                )
+        elif apply_status in {"unavailable", "limit_reached"}:
+            result["next_step"] = (
+                "materials.apply 当前不可用或已达本轮上限。不要重复申请，不要尝试其他写入工具，也不要声称已采用。"
+                "如果本轮之前的工具结果已返回 proposal_id 且 status=pending，准确报告该提案仍待审并结束本轮；"
+                "只有作者后续明确批准后才能进入采用流程。"
+            )
+    return result
 
 
 
@@ -2068,6 +2864,53 @@ async def _request_tool_capabilities(
 
 
 
+
+
+async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any) -> Any:
+    """把一次只读分析委派给子任务：登记 + 挂起父任务，结果回来之后再继续（HA05 首版）。
+
+    它不自己跑孩子：登记由这里做，执行由驱动在自己的执行槽里做（`AgentService.run_pending_child_runs`），
+    于是父任务在等待期间**释放掉自己的执行槽**。挂起的载荷里带着 `child_run_id`，父任务恢复时
+    据此把孩子的结果接回那一笔调用。
+    """
+
+    delegator = getattr(tool_context, "child_delegator", None)
+    if delegator is None:
+        raise ToolRejected("子任务委派在当前运行里不可用（这一跑没有配置只读子任务）。")
+    started = await delegator.start(
+        {
+            "instruction": str(getattr(args, "instruction", "") or ""),
+            "material_refs": tuple(str(item) for item in (getattr(args, "material_refs", None) or ())),
+            "tools": tuple(str(item) for item in (getattr(args, "tools", None) or ())),
+            "budget": float(getattr(args, "budget", 4.0) or 4.0),
+            # 这一笔调用的身份与它所在的模型动作批次：委派身份（spawn）要它们才分得开
+            # 「同一段文字出现在另一个动作里」。
+            "call_id": str(getattr(tool_context, "tool_call_id", "") or ""),
+            "model_action_id": str(getattr(tool_context, "model_action_id", "") or ""),
+        }
+    )
+    status = str(started.get("status") or "")
+    if status == "refused":
+        raise ToolRejected(str(started.get("reason") or "这次委派被服务端拒绝。"))
+    if status == "succeeded":
+        return {
+            "status": "ok",
+            "findings": str(started.get("findings") or ""),
+            "sources": list(started.get("sources") or []),
+            "source": dict(started.get("source") or {}),
+            "version": dict(started.get("version") or {}),
+        }
+    if status != "waiting":
+        raise ToolRejected(f"委派没有登记成功：{status or '未知状态'}")
+    raise ToolDeferred(
+        "只读子任务已经登记，等它回来之后继续。",
+        metadata={
+            "kind": "child_wait",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+        },
+    )
 
 
 def _story_tool_handlers() -> dict[str, ToolHandler]:
@@ -2075,15 +2918,21 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
 
     return dict((
         ('_analyze_chapter_semantics', _analyze_chapter_semantics),
+        ('_analyze_story_change', _analyze_story_change),
         ('_apply_story_proposals', _apply_story_proposals),
+        ('_reject_story_proposals', _reject_story_proposals),
         ('_apply_patch', _apply_patch),
         ('_ask_story_direction', _ask_story_direction),
         ('_ask_user_question', _ask_user_question),
+        ('_calculate', _calculate),
         ('_create_story_audit', _create_story_audit),
+        ('_delegate_readonly_analysis', _delegate_readonly_analysis),
         ('_create_story_card_set', _create_story_card_set),
         ('_create_story_delivery', _create_story_delivery),
         ('_create_story_narrative_run', _create_story_narrative_run),
         ('_create_story_setting_run', _create_story_setting_run),
+        ('_create_story_relation_type', _create_story_relation_type),
+        ('_create_material_extension_field', _create_material_extension_field),
         ('_diff_story_commit', _diff_story_commit),
         ('_discard_story_card_set', _discard_story_card_set),
         ('_find_story_semantic_references', _find_story_semantic_references),
@@ -2095,6 +2944,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_get_story_delivery', _get_story_delivery),
         ('_get_story_entity', _get_story_entity),
         ('_get_material_detail', _get_material_detail),
+        ('_get_material_extension_properties', _get_material_extension_properties),
         ('_get_material_schema', _get_material_schema),
         ('_get_story_fact', _get_story_fact),
         ('_get_story_graph', _get_story_graph),
@@ -2108,6 +2958,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_list_directory', _list_directory),
         ('_list_pending_proposals', _list_pending_proposals),
         ('_list_skills', _list_skills),
+        ('_inspect_attached_skill_archive', _inspect_attached_skill_archive),
         ('_list_story_audits', _list_story_audits),
         ('_list_story_card_sets', _list_story_card_sets),
         ('_list_story_chapters', _list_story_chapters),
@@ -2124,10 +2975,16 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_list_story_setting_candidates', _list_story_setting_candidates),
         ('_list_story_threads', _list_story_threads),
         ('_manage_skill', _manage_skill),
+        ('_install_attached_skill_archive', _install_attached_skill_archive),
         ('_preview_apply_patch', _preview_apply_patch),
         ('_preview_apply_story_proposals', _preview_apply_story_proposals),
+        ('_preview_create_story_relation_type', _preview_create_story_relation_type),
+        ('_preview_create_material_extension_field', _preview_create_material_extension_field),
+        ('_preview_reject_story_proposals', _preview_reject_story_proposals),
+        ('_preview_direct_story_write', _preview_direct_story_write),
         ('_preview_forget_agent_memory', _preview_forget_agent_memory),
         ('_preview_manage_skill', _preview_manage_skill),
+        ('_preview_install_attached_skill_archive', _preview_install_attached_skill_archive),
         ('_preview_propose_agent_memory', _preview_propose_agent_memory),
         ('_preview_reviewed_action', _preview_reviewed_action),
         ('_preview_run_bash', _preview_run_bash),
@@ -2141,8 +2998,15 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_open_agent_history', _open_agent_history),
         ('_open_story_knowledge', _open_story_knowledge),
         ('_read_blueprint', _read_blueprint),
+        ('_read_story_time_model', _read_story_time_model),
+        ('_read_material_state_at_position', _read_material_state_at_position),
+        ('_query_story_state', _query_story_state),
+        ('_stage_story_changeset', _stage_story_changeset),
+        ('_trace_story_evidence', _trace_story_evidence),
+        ('_validate_story_changeset', _validate_story_changeset),
         ('_read_chapter', _read_chapter),
         ('_read_file', _read_file),
+        ('_read_document', _read_document),
         ('_request_tool_capabilities', _request_tool_capabilities),
         ('_replace_story_card', _replace_story_card),
         ('_run_bash', _run_bash),
@@ -2155,9 +3019,14 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_select_story_card', _select_story_card),
         ('_stage_blueprint_proposal', _stage_blueprint_proposal),
         ('_stage_chapter_change', _stage_chapter_change),
+        ('_stage_chapter_draft_segment', _stage_chapter_draft_segment),
+        ('_finalize_chapter_draft', _finalize_chapter_draft),
         ('_stage_entity_change', _stage_entity_change),
         ('_stage_fact_change', _stage_fact_change),
         ('_stage_material_change', _stage_material_change),
+        ('_write_story_time_model', _write_story_time_model),
+        ('_create_story_position', _create_story_position),
+        ('_add_story_position_precedence', _add_story_position_precedence),
         ('_stage_relationship_change', _stage_relationship_change),
         ('_stage_semantic_refactor', _stage_semantic_refactor),
         ('_stage_story_change', _stage_story_change),
@@ -2166,6 +3035,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_stage_thread_change', _stage_thread_change),
         ('_update_story_card', _update_story_card),
         ('_view_skill', _view_skill),
+        ('_web_fetch', _web_fetch),
+        ('_web_search', _web_search),
         ('_write_chapter', _write_chapter),
         ('_write_file', _write_file),
     ))

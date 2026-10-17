@@ -9,6 +9,7 @@ Split plan: docs/superpowers/plans/2026-10-02-backend-monolith-extraction-plan.m
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import uuid
@@ -45,6 +46,60 @@ AGENT_SESSION_KNOWLEDGE_SCHEMA_VERSION = 11
 
 
 AGENT_CONTEXT_PREPARATION_SCHEMA_VERSION = 12
+
+
+AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION = 13
+
+
+# TA01: 作者对一批具体提案的采用确认必须是一条服务端记录，而不是路由 profile/规则。
+AGENT_AUTHOR_CONFIRMATION_SCHEMA_VERSION = 14
+
+
+# Long chapter output is assembled from independently validated, session-scoped
+# candidate segments; the final canonical write still goes through write_chapter.
+AGENT_CHAPTER_DRAFT_SCHEMA_VERSION = 15
+
+
+AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION = 16
+
+
+AGENT_CONTEXT_COMPRESSION_REVISION_SCHEMA_VERSION = 17
+
+
+AGENT_CONTEXT_COMPRESSION_RECEIPT_SCHEMA_VERSION = 18
+
+
+AGENT_SUBMISSION_SCHEMA_VERSION = 19
+
+
+AGENT_SUBMISSION_REQUEST_SCHEMA_VERSION = 20
+
+
+AGENT_CONTEXT_STATE_SCHEMA_VERSION = 21
+
+
+AGENT_CONTEXT_COMPRESSION_RETRY_SCHEMA_VERSION = 22
+
+
+# 只读子任务（subagent 首版）：父任务与孩子的关系必须是一条持久事实，重复委派靠
+# (parent_task_id, spawn_identity) 幂等，预算从父任务额度里预留。
+AGENT_CHILD_RUN_SCHEMA_VERSION = 23
+
+
+# 长任务业务映射（HA05 第 3 层）：章节草稿的每一步都要能指回产生它的那一跑，否则业务游标与
+# run 游标就是两个各自推进的东西。
+AGENT_DRAFT_PROVENANCE_SCHEMA_VERSION = 24
+
+
+# 写作任务归属（作者 2026-10-17 决定）：草稿绑定 project_id + writing_task_id，session_id 只保留
+# 创建/修改来源；同一草稿只有一个归属任务，跨会话续写靠作者显式指定任务，不按「最近」猜。
+AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION = 25
+
+
+# C4 工具输出截断（作者 2026-10-17 决定：B 新表 + W1 执行时定形）：超限工具结果的**原文**
+# 单独放一张内容寻址表 —— 原文不进作者成果列表；随会话删除级联、随项目前缀扫描删除、
+# 随 agent 库快照进备份。同一原件在同一会话里只存一份。
+AGENT_TOOL_OUTPUT_SCHEMA_VERSION = 26
 
 
 AGENT_SCHEMA_VERSION = CURRENT_AGENT_SCHEMA_VERSION
@@ -165,6 +220,52 @@ def create_task_decision_indexes(connection: sqlite3.Connection) -> None:
     )
 
 
+def create_child_run_tables(connection: sqlite3.Connection) -> None:
+    """Install the parent/child relation for read-only delegated analysis (one level)."""
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_child_runs (
+            child_run_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            parent_turn_id TEXT NOT NULL,
+            parent_attempt_id TEXT NOT NULL,
+            parent_run_id TEXT NOT NULL,
+            parent_task_id TEXT NOT NULL,
+            spawn_identity TEXT NOT NULL,
+            call_id TEXT NOT NULL,
+            model_action_id TEXT NOT NULL DEFAULT '',
+            profile TEXT NOT NULL,
+            depth INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'planned',
+            instruction TEXT NOT NULL,
+            material_refs_json TEXT NOT NULL DEFAULT '[]',
+            tools_json TEXT NOT NULL DEFAULT '[]',
+            dropped_tools_json TEXT NOT NULL DEFAULT '[]',
+            result_schema_json TEXT NOT NULL DEFAULT '{}',
+            budget_unit TEXT NOT NULL DEFAULT 'model_requests',
+            budget_reserved REAL NOT NULL DEFAULT 0,
+            budget_used REAL NOT NULL DEFAULT 0,
+            result_json TEXT,
+            result_source_json TEXT,
+            result_version_json TEXT,
+            error_code TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(project_id, child_run_id),
+            UNIQUE(project_id, parent_task_id, spawn_identity),
+            FOREIGN KEY(parent_turn_id) REFERENCES agent_v2_turns(id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_runs_parent "
+        "ON agent_v2_child_runs(project_id, parent_turn_id, created_at)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_runs_status "
+        "ON agent_v2_child_runs(project_id, status)"
+    )
+
+
 def create_task_batch_tables(connection: sqlite3.Connection) -> None:
     """Install project-scoped batch/item bindings to existing Agent attempts."""
 
@@ -270,6 +371,7 @@ def create_context_compression_tables(connection: sqlite3.Connection) -> None:
                 REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
         )"""
     )
+
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_controls_batch "
         "ON agent_v2_task_batch_controls(project_id, batch_id, created_at, control_id)"
@@ -300,6 +402,127 @@ def create_context_compression_tables(connection: sqlite3.Connection) -> None:
     )
 
 
+def create_context_compression_revision_tables(connection: sqlite3.Connection) -> None:
+    """Install the immutable revision ledger behind the active compression pointer."""
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_context_compression_revisions (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK(version >= 1),
+            operation_id TEXT NOT NULL,
+            parent_version INTEGER CHECK(parent_version IS NULL OR parent_version < version),
+            request_hash TEXT NOT NULL,
+            algorithm_version INTEGER NOT NULL CHECK(algorithm_version >= 0),
+            chunker_version INTEGER NOT NULL CHECK(chunker_version >= 0),
+            summary_text TEXT NOT NULL CHECK(length(summary_text) BETWEEN 1 AND 24000),
+            summary_sha256 TEXT NOT NULL CHECK(length(summary_sha256) = 64),
+            source_history_fingerprint TEXT NOT NULL,
+            covered_history_fingerprint TEXT NOT NULL,
+            covered_message_count INTEGER NOT NULL CHECK(covered_message_count >= 0),
+            scope_fingerprint TEXT NOT NULL,
+            summary_usage_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, session_id, version),
+            UNIQUE(project_id, operation_id),
+            FOREIGN KEY(project_id, session_id, operation_id)
+                REFERENCES agent_v2_context_compressions(project_id, session_id, operation_id)
+                ON DELETE CASCADE,
+            FOREIGN KEY(project_id, session_id, parent_version)
+                REFERENCES agent_v2_context_compression_revisions(project_id, session_id, version)
+                ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_context_compression_revisions_session "
+        "ON agent_v2_context_compression_revisions(project_id, session_id, version)"
+    )
+    connection.execute(
+        """CREATE TRIGGER IF NOT EXISTS agent_v2_context_compression_revisions_immutable
+        BEFORE UPDATE ON agent_v2_context_compression_revisions
+        BEGIN SELECT RAISE(ABORT, 'immutable compression revision'); END"""
+    )
+
+
+def create_agent_submission_tables(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_submissions (
+            submission_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_hash TEXT NOT NULL CHECK(length(request_hash) = 64),
+            status TEXT NOT NULL CHECK(status IN (
+                'waiting_predecessor', 'preparing', 'compacting', 'queued',
+                'failed', 'canceled', 'outcome_unknown'
+            )),
+            turn_id TEXT,
+            preparation_attempt INTEGER NOT NULL DEFAULT 1 CHECK(preparation_attempt >= 1),
+            worker_id TEXT NOT NULL DEFAULT '',
+            lease_token TEXT NOT NULL DEFAULT '',
+            lease_expires_at TEXT NOT NULL DEFAULT '',
+            error_code TEXT NOT NULL DEFAULT '',
+            error_message TEXT NOT NULL DEFAULT '',
+            request_payload_json TEXT NOT NULL DEFAULT '{}',
+            scope_snapshot_json TEXT NOT NULL DEFAULT '{}',
+            policy_snapshot_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(project_id, session_id, request_id),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_submissions_status_lease "
+        "ON agent_v2_submissions(project_id, status, lease_expires_at, created_at)"
+    )
+
+
+def backfill_context_compression_revisions(connection: sqlite3.Connection) -> None:
+    """Preserve each pre-v17 active checkpoint as a legacy immutable revision."""
+
+    legacy_usage = json.dumps(
+        {"measurement_source": "unreported", "legacy_unknown": True},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    connection.execute(
+        "UPDATE agent_v2_context_compressions SET summary_usage_json = ? "
+        "WHERE summary_usage_json IS NULL OR summary_usage_json = '{}'",
+        (legacy_usage,),
+    )
+    rows = connection.execute(
+        """SELECT checkpoint.project_id, checkpoint.session_id, checkpoint.version,
+                  checkpoint.summary_text, checkpoint.source_history_fingerprint,
+                  checkpoint.covered_history_fingerprint, checkpoint.covered_message_count,
+                  checkpoint.scope_fingerprint, checkpoint.operation_id,
+                  checkpoint.updated_at, operation.request_hash, operation.summary_usage_json
+           FROM agent_v2_context_checkpoints AS checkpoint
+           JOIN agent_v2_context_compressions AS operation
+             ON operation.project_id = checkpoint.project_id
+            AND operation.session_id = checkpoint.session_id
+            AND operation.operation_id = checkpoint.operation_id
+           ORDER BY checkpoint.project_id, checkpoint.session_id"""
+    ).fetchall()
+    for row in rows:
+        summary = str(row["summary_text"] or "")
+        connection.execute(
+            """INSERT OR IGNORE INTO agent_v2_context_compression_revisions(
+                project_id, session_id, version, operation_id, parent_version, request_hash,
+                algorithm_version, chunker_version, summary_text, summary_sha256,
+                source_history_fingerprint, covered_history_fingerprint,
+                covered_message_count, scope_fingerprint, summary_usage_json, created_at
+            ) VALUES (?, ?, ?, ?, NULL, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["project_id"], row["session_id"], int(row["version"]),
+                row["operation_id"], row["request_hash"], summary,
+                hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+                row["source_history_fingerprint"], row["covered_history_fingerprint"],
+                int(row["covered_message_count"]), row["scope_fingerprint"],
+                row["summary_usage_json"] or legacy_usage, row["updated_at"],
+            ),
+        )
 def create_session_knowledge_tables(connection: sqlite3.Connection) -> None:
     """Install per-session continuation summaries and rebuildable history search."""
 
@@ -415,6 +638,148 @@ def create_context_preparation_tables(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_agent_v2_context_preparations_expiry "
         "ON agent_v2_context_preparations(project_id, session_id, expires_at, created_at)"
     )
+
+
+def create_answer_feedback_tables(connection: sqlite3.Connection) -> None:
+    """Persist author ratings against the exact successful attempt they reviewed."""
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_answer_feedback (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            rating TEXT NOT NULL CHECK (rating IN ('up', 'down')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, attempt_id),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY(turn_id) REFERENCES agent_v2_turns(id) ON DELETE CASCADE,
+            FOREIGN KEY(attempt_id) REFERENCES agent_v2_attempts(id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_answer_feedback_session "
+        "ON agent_v2_answer_feedback(project_id, session_id, updated_at, attempt_id)"
+    )
+def create_author_confirmation_tables(connection: sqlite3.Connection) -> None:
+    """Persist a server-recorded author confirmation for one exact adoption scope.
+
+    The row is written from the author's own message (resolved against this
+    session's pending proposals), never from model output. The execution
+    gateway reads it instead of trusting a routing profile or rule id.
+    """
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_author_confirmations (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            scope_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            UNIQUE(project_id, turn_id, action),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE,
+            FOREIGN KEY(turn_id) REFERENCES agent_v2_turns(id) ON DELETE CASCADE,
+            FOREIGN KEY(attempt_id) REFERENCES agent_v2_attempts(id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_author_confirmations_turn "
+        "ON agent_v2_author_confirmations(project_id, turn_id, action, status)"
+    )
+
+
+#: `agent_v2_tool_outputs` 的完整列集（`preflight` 用它区分"迁移中途崩掉"与"完整但版本号被调低"）。
+_TOOL_OUTPUT_COLUMNS = frozenset({
+    "artifact_id", "project_id", "session_id", "turn_id", "content", "media_type",
+    "content_sha256", "byte_length", "char_length", "source_call_id", "source_tool_name", "created_at",
+})
+
+
+def create_tool_output_tables(connection: sqlite3.Connection) -> None:
+    """C4 原文表：内容寻址、按 (project, session) 隔离、随会话删除级联。
+
+    `PRIMARY KEY(project_id, session_id, artifact_id)` 是隔离的**结构**保证：读取时只可能命中
+    本会话那一行，跨项目/跨会话的 ref 在这台 store 里就是「没有这个 id」——不靠额外判断。
+    `turn_id` 只作来源与诊断，不参与主键（同一份原文可以被同一会话的多个回合引用）。
+    """
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_tool_outputs (
+            artifact_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL DEFAULT '',
+            content BLOB NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'text/plain',
+            content_sha256 TEXT NOT NULL,
+            byte_length INTEGER NOT NULL,
+            char_length INTEGER NOT NULL,
+            source_call_id TEXT NOT NULL DEFAULT '',
+            source_tool_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, session_id, artifact_id),
+            FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_tool_outputs_session "
+        "ON agent_v2_tool_outputs(project_id, session_id, created_at)"
+    )
+
+
+def create_chapter_draft_tables(connection: sqlite3.Connection) -> None:
+    """Install project/session-scoped candidate storage for segmented chapters."""
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_chapter_drafts (
+            draft_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            chapter_id TEXT NOT NULL,
+            expected_revision_id TEXT NOT NULL DEFAULT '',
+            base_content_fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'building'
+                CHECK(status IN ('building', 'ready', 'applied', 'stale')),
+            segment_count INTEGER NOT NULL DEFAULT 0
+                CHECK(segment_count BETWEEN 0 AND 40),
+            content_sha256 TEXT NOT NULL DEFAULT '',
+            content_chars INTEGER NOT NULL DEFAULT 0
+                CHECK(content_chars BETWEEN 0 AND 200000),
+            applied_operation_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, draft_id),
+            FOREIGN KEY(project_id, session_id)
+                REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_chapter_draft_segments (
+            project_id TEXT NOT NULL,
+            draft_id TEXT NOT NULL,
+            segment_index INTEGER NOT NULL CHECK(segment_index BETWEEN 1 AND 40),
+            content TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            content_chars INTEGER NOT NULL CHECK(content_chars BETWEEN 1 AND 5000),
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id, draft_id, segment_index),
+            FOREIGN KEY(project_id, draft_id)
+                REFERENCES agent_v2_chapter_drafts(project_id, draft_id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_chapter_drafts_session "
+        "ON agent_v2_chapter_drafts(project_id, session_id, status, updated_at)"
+    )
+
+
 def preflight_task_schema(connection: sqlite3.Connection) -> int:
     """Reject an unknown/partial task schema before Agent initialization writes."""
 
@@ -430,6 +795,8 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
     batch_control_table = "agent_v2_task_batch_controls"
     event_recovery_tables = {"agent_v2_event_state", "agent_v2_event_snapshots"}
     compression_tables = {"agent_v2_context_compressions", "agent_v2_context_checkpoints"}
+    compression_revision_table = "agent_v2_context_compression_revisions"
+    submission_table = "agent_v2_submissions"
     session_knowledge_tables = {
         "agent_v2_session_summaries",
         "agent_v2_history_messages",
@@ -437,10 +804,23 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
         "agent_v2_history_index_state",
     }
     context_preparation_tables = {"agent_v2_context_preparations"}
+    answer_feedback_tables = {"agent_v2_answer_feedback"}
+    author_confirmation_tables = {"agent_v2_author_confirmations"}
+    chapter_draft_tables = {
+        "agent_v2_chapter_drafts",
+        "agent_v2_chapter_draft_segments",
+    }
+    transcript_archive_tables = {
+        "agent_v2_transcript_entries",
+        "agent_v2_transcript_chunks",
+        "agent_v2_transcript_snapshots",
+    }
     if "agent_v2_schema_meta" not in tables:
         if (
             task_tables | event_recovery_tables | compression_tables
-            | session_knowledge_tables | context_preparation_tables
+            | session_knowledge_tables | context_preparation_tables | answer_feedback_tables
+                    | author_confirmation_tables | chapter_draft_tables
+                    | {compression_revision_table, submission_table}
         ) & tables:
             raise StoryStateError("Agent task schema marker is missing; refusing to modify this database")
         return 1  # The pre-N Agent v2 schema was unversioned and is treated as v1.
@@ -468,10 +848,91 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
         raise StoryStateError("Agent event recovery schema is partially upgraded; refusing to modify this database")
     if version < AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION and compression_tables & tables:
         raise StoryStateError("Agent context compression schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CONTEXT_COMPRESSION_REVISION_SCHEMA_VERSION and compression_revision_table in tables:
+        raise StoryStateError("Agent context compression revision schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_SUBMISSION_SCHEMA_VERSION and submission_table in tables:
+        raise StoryStateError("Agent submission schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_SUBMISSION_REQUEST_SCHEMA_VERSION and submission_table in tables:
+        submission_columns = {
+            str(row[1])
+            for row in connection.execute(f'PRAGMA table_info("{submission_table}")').fetchall()
+        }
+        submission_request_columns = {
+            "request_payload_json", "scope_snapshot_json", "policy_snapshot_json",
+        }
+        present_submission_request_columns = submission_request_columns & submission_columns
+        if present_submission_request_columns and present_submission_request_columns != submission_request_columns:
+            raise StoryStateError("Agent submission request schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CONTEXT_STATE_SCHEMA_VERSION and "agent_v2_event_state" in tables:
+        event_state_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_event_state")').fetchall()
+        }
+        if "context_state_json" in event_state_columns:
+            raise StoryStateError("Agent context state schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION and "agent_v2_chapter_drafts" in tables:
+        draft_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_chapter_drafts")').fetchall()
+        }
+        if {"writing_task_id", "draft_version"} & draft_columns:
+            raise StoryStateError(
+                "Agent chapter draft writing-task schema is partially upgraded; refusing to modify this database"
+            )
+    if version < AGENT_DRAFT_PROVENANCE_SCHEMA_VERSION and "agent_v2_chapter_draft_segments" in tables:
+        segment_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_draft_segments")'
+            ).fetchall()
+        }
+        if {"turn_id", "attempt_id", "operation_id"} & segment_columns:
+            raise StoryStateError(
+                "Agent chapter draft provenance schema is partially upgraded; refusing to modify this database"
+            )
+    if version < AGENT_CHILD_RUN_SCHEMA_VERSION and "agent_v2_child_runs" in tables:
+        raise StoryStateError("Agent child run schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CONTEXT_COMPRESSION_RETRY_SCHEMA_VERSION and "agent_v2_context_compressions" in tables:
+        compression_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_context_compressions")').fetchall()
+        }
+        if "retry_of_operation_id" in compression_columns:
+            raise StoryStateError("Agent context compression retry schema is partially upgraded; refusing to modify this database")
+    if version >= AGENT_CONTEXT_STATE_SCHEMA_VERSION:
+        event_state_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_event_state")').fetchall()
+        }
+        if "context_state_json" not in event_state_columns:
+            raise StoryStateError("Agent context state schema is incomplete")
     if version < AGENT_SESSION_KNOWLEDGE_SCHEMA_VERSION and session_knowledge_tables & tables:
         raise StoryStateError("Agent session knowledge schema is partially upgraded; refusing to modify this database")
     if version < AGENT_CONTEXT_PREPARATION_SCHEMA_VERSION and context_preparation_tables & tables:
         raise StoryStateError("Agent context preparation schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION and answer_feedback_tables & tables:
+        raise StoryStateError("Agent answer feedback schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CHAPTER_DRAFT_SCHEMA_VERSION and chapter_draft_tables & tables:
+        raise StoryStateError("Agent chapter draft schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_TOOL_OUTPUT_SCHEMA_VERSION and "agent_v2_tool_outputs" in tables:
+        # 表在、版本号却在下面：要么是"迁移跑到一半"，要么是"有人在完整的新库上把版本号调低"
+        # （降级夹具就是这么造场景的）。两者的区别可以量：列不全才是中途崩掉，列全了就是已经具备
+        # 这份 schema —— 后者不该被当成损坏拒掉，否则任何一个"先建新库再改版本号"的演练都跑不起来。
+        present = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_tool_outputs")').fetchall()
+        }
+        if not _TOOL_OUTPUT_COLUMNS <= present:
+            raise StoryStateError(
+                "Agent tool output schema is partially upgraded; refusing to modify this database"
+            )
+    present_transcript_tables = transcript_archive_tables & tables
+    if (
+        version < AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION
+        and present_transcript_tables
+        and present_transcript_tables != transcript_archive_tables
+    ):
+        raise StoryStateError("Agent transcript archive schema is partially upgraded; refusing to modify this database")
     if version == 1 and (task_tables | batch_tables | {batch_control_table}) & tables:
         raise StoryStateError("Agent task schema is partially upgraded; refusing to modify this database")
     if version >= 2:
@@ -540,6 +1001,30 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "request_hash", "action", "expected_control_version",
                 "result_control_version", "result_status", "created_at",
             }
+        if version >= AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION:
+            if "agent_v2_chapter_drafts" not in tables:
+                raise StoryStateError("Agent chapter draft schema is incomplete")
+            required_columns.setdefault("agent_v2_chapter_drafts", set()).update(
+                {"writing_task_id", "draft_version"}
+            )
+        if version >= AGENT_DRAFT_PROVENANCE_SCHEMA_VERSION:
+            if "agent_v2_chapter_draft_segments" not in tables:
+                raise StoryStateError("Agent chapter draft schema is incomplete")
+            required_columns.setdefault("agent_v2_chapter_draft_segments", set()).update(
+                {"turn_id", "attempt_id", "operation_id"}
+            )
+        if version >= AGENT_CHILD_RUN_SCHEMA_VERSION:
+            if "agent_v2_child_runs" not in tables:
+                raise StoryStateError("Agent child run schema is incomplete")
+            required_columns["agent_v2_child_runs"] = {
+                "child_run_id", "project_id", "parent_turn_id", "parent_attempt_id",
+                "parent_run_id", "parent_task_id", "spawn_identity", "call_id",
+                "model_action_id", "profile", "depth", "status", "instruction",
+                "material_refs_json", "tools_json", "dropped_tools_json",
+                "result_schema_json", "budget_unit", "budget_reserved", "budget_used",
+                "result_json", "result_source_json", "result_version_json",
+                "error_code", "created_at", "updated_at",
+            }
         if version >= AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION:
             required_columns.setdefault("agent_v2_artifacts", set()).add("parent_artifact_id")
         if version >= AGENT_ATTEMPT_USAGE_SCHEMA_VERSION:
@@ -582,6 +1067,33 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "source_history_fingerprint", "covered_message_count", "scope_fingerprint",
                 "covered_history_fingerprint", "operation_id", "updated_at",
             }
+        if version >= AGENT_CONTEXT_COMPRESSION_REVISION_SCHEMA_VERSION:
+            if compression_revision_table not in tables:
+                raise StoryStateError("Agent context compression revision schema is incomplete")
+            required_columns[compression_revision_table] = {
+                "project_id", "session_id", "version", "operation_id", "parent_version",
+                "request_hash", "algorithm_version", "chunker_version", "summary_text",
+                "summary_sha256", "source_history_fingerprint", "covered_history_fingerprint",
+                "covered_message_count", "scope_fingerprint", "summary_usage_json", "created_at",
+            }
+            required_columns["agent_v2_context_compressions"].add("summary_usage_json")
+        if version >= AGENT_CONTEXT_COMPRESSION_RECEIPT_SCHEMA_VERSION:
+            required_columns["agent_v2_context_compressions"].add("stable_receipts_json")
+            required_columns[compression_revision_table].add("stable_receipts_json")
+        if version >= AGENT_CONTEXT_COMPRESSION_RETRY_SCHEMA_VERSION:
+            required_columns["agent_v2_context_compressions"].add("retry_of_operation_id")
+        if version >= AGENT_SUBMISSION_SCHEMA_VERSION:
+            if submission_table not in tables:
+                raise StoryStateError("Agent submission schema is incomplete")
+            required_columns[submission_table] = {
+                "submission_id", "project_id", "session_id", "request_id", "request_hash",
+                "status", "turn_id", "preparation_attempt", "worker_id", "lease_token",
+                "lease_expires_at", "error_code", "error_message", "created_at", "updated_at",
+            }
+        if version >= AGENT_SUBMISSION_REQUEST_SCHEMA_VERSION:
+            required_columns[submission_table].update(
+                {"request_payload_json", "scope_snapshot_json", "policy_snapshot_json"}
+            )
         if version >= AGENT_SESSION_KNOWLEDGE_SCHEMA_VERSION:
             missing_session_knowledge = session_knowledge_tables - tables
             if missing_session_knowledge:
@@ -614,6 +1126,67 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "project_id", "session_id", "preparation_id", "fingerprint",
                 "input_fingerprint", "source_generation", "memory_revision",
                 "bundle_json", "dependencies_json", "expires_at", "created_at",
+            }
+        if version >= AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION:
+            missing_feedback = answer_feedback_tables - tables
+            if missing_feedback:
+                raise StoryStateError(
+                    "Agent answer feedback schema is incomplete: "
+                    + ", ".join(sorted(missing_feedback))
+                )
+            required_columns["agent_v2_answer_feedback"] = {
+                "project_id", "session_id", "turn_id", "attempt_id", "rating",
+                "created_at", "updated_at",
+            }
+        if version >= AGENT_AUTHOR_CONFIRMATION_SCHEMA_VERSION:
+            missing_author_confirmations = author_confirmation_tables - tables
+            if missing_author_confirmations:
+                raise StoryStateError(
+                    "Agent author confirmation schema is incomplete: "
+                    + ", ".join(sorted(missing_author_confirmations))
+                )
+            required_columns["agent_v2_author_confirmations"] = {
+                "id", "project_id", "session_id", "turn_id", "attempt_id",
+                "action", "scope_json", "status", "created_at",
+            }
+        if version >= AGENT_CHAPTER_DRAFT_SCHEMA_VERSION:
+            missing_chapter_drafts = chapter_draft_tables - tables
+            if missing_chapter_drafts:
+                raise StoryStateError(
+                    "Agent chapter draft schema is incomplete: "
+                    + ", ".join(sorted(missing_chapter_drafts))
+                )
+            required_columns["agent_v2_chapter_drafts"] = {
+                "draft_id", "project_id", "session_id", "chapter_id",
+                "expected_revision_id", "base_content_fingerprint", "status",
+                "segment_count", "content_sha256", "content_chars",
+                "applied_operation_id", "created_at", "updated_at",
+            }
+            required_columns["agent_v2_chapter_draft_segments"] = {
+                "project_id", "draft_id", "segment_index", "content",
+                "content_sha256", "content_chars", "created_at",
+            }
+        if version >= AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION:
+            missing_transcript_archive = transcript_archive_tables - tables
+            if missing_transcript_archive:
+                raise StoryStateError(
+                    "Agent transcript archive schema is incomplete: "
+                    + ", ".join(sorted(missing_transcript_archive))
+                )
+            required_columns["agent_v2_transcript_entries"] = {
+                "project_id", "session_id", "entry_id", "sequence", "source_locator",
+                "turn_id", "attempt_id", "role", "tool_call_id", "operation_id",
+                "visibility_json", "payload_json", "payload_bytes", "payload_sha256",
+                "chunk_count", "created_at",
+            }
+            required_columns["agent_v2_transcript_chunks"] = {
+                "project_id", "session_id", "entry_id", "chunk_index", "payload",
+                "payload_bytes", "payload_sha256",
+            }
+            required_columns["agent_v2_transcript_snapshots"] = {
+                "project_id", "session_id", "snapshot_id", "head_revision",
+                "committed_sequence", "head_sha256", "source_turn_id",
+                "source_attempt_id", "created_at",
             }
         incomplete = []
         for table, required in required_columns.items():
@@ -787,6 +1360,179 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
             preflight_task_schema(connection)
             connection.commit()
             return initialize_task_schema(connection)
+        if current_version == AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION:
+            compression_columns = {
+                str(row[1])
+                for row in connection.execute(
+                    'PRAGMA table_info("agent_v2_context_compressions")'
+                ).fetchall()
+            }
+            if "summary_usage_json" not in compression_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_context_compressions "
+                    "ADD COLUMN summary_usage_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            create_context_compression_revision_tables(connection)
+            backfill_context_compression_revisions(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CONTEXT_COMPRESSION_REVISION_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CONTEXT_COMPRESSION_REVISION_SCHEMA_VERSION:
+            additions = {
+                "agent_v2_context_compressions": {"stable_receipts_json": "TEXT NOT NULL DEFAULT '[]'"},
+                "agent_v2_context_compression_revisions": {"stable_receipts_json": "TEXT NOT NULL DEFAULT '[]'"},
+            }
+            for table, columns in additions.items():
+                present = {
+                    str(row[1])
+                    for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+                }
+                for name, declaration in columns.items():
+                    if name not in present:
+                        connection.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {declaration}')
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CONTEXT_COMPRESSION_RECEIPT_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CONTEXT_COMPRESSION_RECEIPT_SCHEMA_VERSION:
+            create_agent_submission_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_SUBMISSION_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_SUBMISSION_SCHEMA_VERSION:
+            submission_columns = {
+                str(row[1])
+                for row in connection.execute('PRAGMA table_info("agent_v2_submissions")').fetchall()
+            }
+            for name in ("request_payload_json", "scope_snapshot_json", "policy_snapshot_json"):
+                if name not in submission_columns:
+                    connection.execute(
+                        f"ALTER TABLE agent_v2_submissions ADD COLUMN {name} TEXT NOT NULL DEFAULT '{{}}'"
+                    )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_SUBMISSION_REQUEST_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_SUBMISSION_REQUEST_SCHEMA_VERSION:
+            event_state_columns = {
+                str(row[1])
+                for row in connection.execute('PRAGMA table_info("agent_v2_event_state")').fetchall()
+            }
+            if "context_state_json" not in event_state_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_event_state "
+                    "ADD COLUMN context_state_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CONTEXT_STATE_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CONTEXT_STATE_SCHEMA_VERSION:
+            compression_columns = {
+                str(row[1])
+                for row in connection.execute(
+                    'PRAGMA table_info("agent_v2_context_compressions")'
+                ).fetchall()
+            }
+            if "retry_of_operation_id" not in compression_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_context_compressions "
+                    "ADD COLUMN retry_of_operation_id TEXT"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_v2_context_compressions_retry_source "
+                "ON agent_v2_context_compressions(project_id, retry_of_operation_id) "
+                "WHERE retry_of_operation_id IS NOT NULL"
+            )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CONTEXT_COMPRESSION_RETRY_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CONTEXT_COMPRESSION_RETRY_SCHEMA_VERSION:
+            create_child_run_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_RUN_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_RUN_SCHEMA_VERSION:
+            segment_columns = {
+                str(row[1])
+                for row in connection.execute(
+                    'PRAGMA table_info("agent_v2_chapter_draft_segments")'
+                ).fetchall()
+            }
+            for column in ("turn_id", "attempt_id", "operation_id"):
+                if column not in segment_columns:
+                    connection.execute(
+                        f"ALTER TABLE agent_v2_chapter_draft_segments "
+                        f"ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                    )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_DRAFT_PROVENANCE_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_DRAFT_PROVENANCE_SCHEMA_VERSION:
+            draft_columns = {
+                str(row[1])
+                for row in connection.execute('PRAGMA table_info("agent_v2_chapter_drafts")').fetchall()
+            }
+            if "writing_task_id" not in draft_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_chapter_drafts "
+                    "ADD COLUMN writing_task_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "draft_version" not in draft_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_chapter_drafts "
+                    "ADD COLUMN draft_version INTEGER NOT NULL DEFAULT 0"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_v2_chapter_drafts_task "
+                "ON agent_v2_chapter_drafts(project_id, writing_task_id) "
+                "WHERE writing_task_id <> ''"
+            )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION:
+            create_tool_output_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_TOOL_OUTPUT_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
         if current_version == AGENT_EVENT_RECOVERY_SCHEMA_VERSION:
             create_context_compression_tables(connection)
             connection.execute(
@@ -824,7 +1570,34 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
             )
             preflight_task_schema(connection)
             connection.commit()
-            return
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CONTEXT_PREPARATION_SCHEMA_VERSION:
+            create_answer_feedback_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION:
+            create_author_confirmation_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_AUTHOR_CONFIRMATION_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_AUTHOR_CONFIRMATION_SCHEMA_VERSION:
+            create_chapter_draft_tables(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHAPTER_DRAFT_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
         if current_version == 2:
             duplicate_unscoped = connection.execute(
                 """SELECT 1 FROM agent_v2_task_sessions
@@ -867,6 +1640,14 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
                 "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
                 (AGENT_TASK_LINK_SCHEMA_VERSION, _now()),
             )
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHAPTER_DRAFT_SCHEMA_VERSION:
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
             connection.commit()
             return initialize_task_schema(connection)
         if current_version == 3:
@@ -1267,6 +2048,60 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
             CREATE INDEX IF NOT EXISTS idx_agent_v2_history_status
                 ON agent_v2_history_envelopes(project_id, status, updated_at);
 
+            CREATE TABLE IF NOT EXISTS agent_v2_transcript_entries (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                source_locator TEXT NOT NULL DEFAULT '',
+                turn_id TEXT,
+                attempt_id TEXT,
+                role TEXT NOT NULL DEFAULT '',
+                tool_call_id TEXT,
+                operation_id TEXT,
+                visibility_json TEXT NOT NULL DEFAULT '"model_history"',
+                payload_json TEXT NOT NULL DEFAULT '',
+                payload_bytes INTEGER NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(project_id, session_id, entry_id),
+                UNIQUE(project_id, session_id, sequence),
+                FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_v2_transcript_sequence
+                ON agent_v2_transcript_entries(project_id, session_id, sequence);
+
+            CREATE TABLE IF NOT EXISTS agent_v2_transcript_chunks (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                payload_bytes INTEGER NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                PRIMARY KEY(project_id, session_id, entry_id, chunk_index),
+                FOREIGN KEY(project_id, session_id, entry_id)
+                    REFERENCES agent_v2_transcript_entries(project_id, session_id, entry_id)
+                    ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_v2_transcript_snapshots (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                snapshot_id TEXT NOT NULL,
+                head_revision INTEGER NOT NULL,
+                committed_sequence INTEGER NOT NULL,
+                head_sha256 TEXT NOT NULL,
+                source_turn_id TEXT,
+                source_attempt_id TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(project_id, session_id, snapshot_id),
+                FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_v2_transcript_snapshots_session
+                ON agent_v2_transcript_snapshots(project_id, session_id, head_revision);
+
             CREATE TABLE IF NOT EXISTS agent_v2_artifacts (
                 artifact_id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL,
@@ -1318,6 +2153,11 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
             # 迁移期一个会话只跟一个引擎。空串 = 旧库里没人写过它，读出来按 `pydantic-ai`
             # 推导（`session_engine`），但**不顺手写回** —— 推导不是事实来源。
             ("engine", "TEXT NOT NULL DEFAULT ''"),
+            ("transcript_head_revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("transcript_committed_sequence", "INTEGER NOT NULL DEFAULT 0"),
+            ("transcript_head_sha256", "TEXT NOT NULL DEFAULT ''"),
+            ("transcript_legacy_incomplete", "INTEGER NOT NULL DEFAULT 0"),
+            ("transcript_legacy_migrated", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in columns:
                 connection.execute(f"ALTER TABLE agent_v2_sessions ADD COLUMN {name} {definition}")
@@ -1357,6 +2197,25 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
             connection.execute(
                 "ALTER TABLE agent_v2_attempts ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0"
             )
+        if "transcript_snapshot_id" not in attempt_columns:
+            connection.execute(
+                "ALTER TABLE agent_v2_attempts ADD COLUMN transcript_snapshot_id TEXT"
+            )
+        transcript_columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(agent_v2_transcript_entries)").fetchall()
+        }
+        if "source_locator" not in transcript_columns:
+            connection.execute(
+                "ALTER TABLE agent_v2_transcript_entries ADD COLUMN source_locator TEXT NOT NULL DEFAULT ''"
+            )
+        snapshot_columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(agent_v2_transcript_snapshots)").fetchall()
+        }
+        for name in ("source_turn_id", "source_attempt_id"):
+            if name not in snapshot_columns:
+                connection.execute(f"ALTER TABLE agent_v2_transcript_snapshots ADD COLUMN {name} TEXT")
         operation_columns = {
             str(row[1])
             for row in connection.execute("PRAGMA table_info(agent_v2_operations)").fetchall()

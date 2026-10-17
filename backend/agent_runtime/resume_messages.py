@@ -79,6 +79,43 @@ def _json_result(
     )
 
 
+def _child_wait_result(
+    call: ToolCall, interaction: Mapping[str, Any], decision: Mapping[str, Any]
+) -> ToolResultMessage | str:
+    """子任务等待的终态结果，或者一条「还不能继续」的理由。"""
+
+    status = str(decision.get("child_status") or "")
+    details = {
+        "kind": "child_result",
+        "interaction_id": str(interaction.get("interaction_id") or ""),
+    }
+    if status == "succeeded":
+        result = decision.get("result")
+        payload: dict[str, Any] = {
+            "status": "ok",
+            "findings": str((result or {}).get("findings") or "") if isinstance(result, Mapping) else "",
+            "sources": list((result or {}).get("sources") or []) if isinstance(result, Mapping) else [],
+            "source": dict(decision.get("source") or {}),
+            "version": dict(decision.get("version") or {}),
+        }
+        if not payload["findings"]:
+            return f"child run for tool call {call.id} returned without findings"
+        return _json_result(call, payload, details=details)
+    if status in {"failed", "cancelled", "refused", "outcome_unknown"}:
+        return _json_result(
+            call,
+            {
+                "error": {
+                    "code": str(decision.get("code") or f"child_{status}"),
+                    "message": str(decision.get("reason") or "只读子任务没有给出可用结果。"),
+                }
+            },
+            details={**details, "kind": f"child_{status}"},
+            is_error=True,
+        )
+    return f"child run for tool call {call.id} has not returned a usable result"
+
+
 def _interaction_index(interactions: Sequence[Mapping[str, Any]], call_ids: set[str]) -> tuple[dict[str, Mapping[str, Any]], list[str]]:
     found: dict[str, Mapping[str, Any]] = {}
     blocked: list[str] = []
@@ -245,6 +282,16 @@ def assemble_resume_messages(
             continue
         if kind == "approval" and decision.get("approved") is True:
             execute_calls.append(call)
+            continue
+        if kind == "child_wait":
+            # 只读子任务：父任务在委派那一刻挂起（释放自己的执行槽），结果是**子运行**回来之后由
+            # 服务端写进这条交互记录的。这里只读它，并把三种结局分成「带回结果的终态」与
+            # 「明确的失败」——没有结果的等待必须继续阻塞，不许当成「孩子说没事」。
+            child = _child_wait_result(call, interaction, decision)
+            if isinstance(child, str):
+                blocked.append(child)
+                continue
+            terminal_results[call_id] = child
             continue
         blocked.append(f"tool call {call_id} has an unsupported or incomplete interaction decision")
 

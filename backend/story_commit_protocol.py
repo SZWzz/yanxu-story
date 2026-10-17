@@ -128,6 +128,15 @@ def snapshot_material_preferences(store: Any) -> dict[str, Any]:
         }
 
 
+def snapshot_story_time(store: Any) -> dict[str, Any]:
+    """项目时间约定与字段时点变化随 Story Commit 一起恢复。"""
+
+    return {
+        "time_settings": store.get_story_time_model()["settings"],
+        "state_changes": store.list_story_state_changes(),
+    }
+
+
 def _table_rows(connection: sqlite3.Connection, store: Any, table: str) -> list[dict[str, Any]]:
     rows = connection.execute(
         f"SELECT * FROM {table} WHERE project_id = ?",  # noqa: S608 - 表名是本模块内部常量
@@ -179,6 +188,12 @@ SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
          "material_field_bindings", "material_values", "material_templates"),
         snapshot_material_preferences,
         _restore_plain("restore_material_preferences_rows"),
+    ),
+    SnapshotDomain(
+        "story_time",
+        ("time_settings", "state_changes"),
+        snapshot_story_time,
+        _restore_plain("restore_story_time_rows"),
     ),
 )
 
@@ -1277,5 +1292,91 @@ def _restore_material_template_rows(
                 store._required_text(row.get("revision_id"), "material_templates.revision_id"),
                 str(row.get("created_at") or _now()),
                 str(row.get("updated_at") or _now()),
+            ),
+        )
+
+
+def restore_story_time_rows(
+    store: Any, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+) -> None:
+    """Restore position-anchored field values after entities, positions and fields exist."""
+
+    settings = snapshot.get("time_settings")
+    state_changes = snapshot.get("state_changes")
+    if settings is None and state_changes is None:
+        return
+    if settings is not None:
+        row = dict(settings)
+        if row.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains cross-project story time settings")
+        connection.execute(
+            """
+            INSERT INTO story_time_settings (
+                project_id, calendar_name, era_name, smallest_unit,
+                conventions_json, revision_id, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+                calendar_name = excluded.calendar_name,
+                era_name = excluded.era_name,
+                smallest_unit = excluded.smallest_unit,
+                conventions_json = excluded.conventions_json,
+                revision_id = excluded.revision_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                store.project_id,
+                str(row.get("calendar_name") or ""),
+                str(row.get("era_name") or ""),
+                str(row.get("smallest_unit") or ""),
+                json.dumps(dict(row.get("conventions") or {}), ensure_ascii=False),
+                str(row.get("revision_id") or "0"),
+                str(row.get("updated_at") or _now()),
+            ),
+        )
+    if state_changes is None:
+        return
+    connection.execute(
+        "DELETE FROM story_state_changes WHERE project_id = ?", (store.project_id,)
+    )
+    for item in state_changes or []:
+        change = dict(item)
+        if change.get("project_id") != store.project_id:
+            raise StoryStateError("commit contains a cross-project entity state change")
+        entity_id = store._required_text(change.get("entity_id"), "state_change.entity_id")
+        position_id = store._required_text(
+            change.get("effective_position_id"), "state_change.effective_position_id"
+        )
+        if connection.execute(
+            "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (entity_id, store.project_id)
+        ).fetchone() is None:
+            raise StoryStateError("commit contains an entity state change for a missing entity")
+        if connection.execute(
+            "SELECT 1 FROM story_positions WHERE id = ? AND project_id = ?",
+            (position_id, store.project_id),
+        ).fetchone() is None:
+            raise StoryStateError("commit contains an entity state change for a missing position")
+        field_kind = str(change.get("field_kind") or "")
+        if field_kind not in {"core", "profile", "extension"}:
+            raise StoryStateError("commit contains an unsupported entity state field kind")
+        connection.execute(
+            """
+            INSERT INTO story_state_changes (
+                id, project_id, entity_id, field_kind, field_id,
+                effective_position_id, before_json, after_json, evidence_json,
+                source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store._required_text(change.get("id"), "state_change.id"),
+                store.project_id,
+                entity_id,
+                field_kind,
+                store._required_text(change.get("field_id"), "state_change.field_id"),
+                position_id,
+                json.dumps(change.get("before"), ensure_ascii=False),
+                json.dumps(change.get("after"), ensure_ascii=False),
+                json.dumps(list(change.get("evidence") or []), ensure_ascii=False),
+                str(change.get("source") or "author"),
+                str(change.get("created_at") or _now()),
             ),
         )

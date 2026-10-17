@@ -908,6 +908,12 @@ def story_rule_module_for_path(note_path: str) -> str | None:
     return None
 
 
+def story_rule_module_for_entity_kind(entity_kind: str) -> str | None:
+    """Return the canonical Markdown module that owns an entity kind."""
+
+    return _ENTITY_RULE_MODULES.get(str(entity_kind or "").strip().lower())
+
+
 def agent_visible_story_rule_content(note_path: str, content: str) -> str:
     """Hide HTML-commented scaffolding from Agent reads of canonical rule docs.
 
@@ -919,6 +925,109 @@ def agent_visible_story_rule_content(note_path: str, content: str) -> str:
     if story_rule_module_for_path(note_path) is None:
         return content
     return _strip_markdown_comments(content, keep_line_breaks=True)
+
+
+def extract_story_rule_entry_markdown(
+    notes_root: str | Path,
+    project_id: str,
+    module: str,
+    source_entry_key: str,
+) -> dict[str, str] | None:
+    """Read one exact, current Markdown entry without broadening to its document.
+
+    The source key is the parser's persisted identity, not a fuzzy name search.
+    A missing or ambiguous key fails closed. Character/world profile entries
+    are heading-delimited; world rules, places, and other records in 世界.md
+    are delimited by the next parsed top-level rule (including attached profile
+    fields).
+    """
+
+    key = str(source_entry_key or "").strip()
+    if module not in {"entities", "world_profiles", "world"} or not key:
+        return None
+    definition = STORY_ENTRY_DEFINITIONS.get(module)
+    if definition is None:
+        return None
+    root = Path(notes_root).expanduser().resolve()
+    path = str(definition["path"])
+    target = (root / path).resolve()
+    if not validate_path_security(str(root), target) or not target.is_file():
+        return None
+    try:
+        content = target.read_text(encoding="utf-8")
+        parsed = parse_story_rule_content(content, project_id, module, path)
+    except (OSError, UnicodeError, StoryStateError, ValueError):
+        return None
+
+    entries = parsed.get("entries") or []
+    matches = [
+        entry for entry in entries
+        if str(entry.get("source_entry_key") or "").strip() == key
+    ]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    source_line = entry.get("source_line")
+    marker_line = entry.get("marker_line")
+    if not isinstance(source_line, int) or isinstance(source_line, bool):
+        return None
+
+    visible = agent_visible_story_rule_content(path, content)
+    lines = visible.splitlines()
+    if not 0 <= source_line < len(lines):
+        return None
+    start_line = marker_line if isinstance(marker_line, int) and 0 <= marker_line <= source_line else source_line
+    end_line = len(lines)
+
+    if module == "world":
+        starts: list[int] = []
+        for candidate in entries:
+            candidate_source_line = candidate.get("source_line")
+            if not isinstance(candidate_source_line, int) or isinstance(candidate_source_line, bool):
+                continue
+            candidate_marker_line = candidate.get("marker_line")
+            candidate_start = (
+                candidate_marker_line
+                if isinstance(candidate_marker_line, int) and 0 <= candidate_marker_line <= candidate_source_line
+                else candidate_source_line
+            )
+            starts.append(candidate_start)
+        later_starts = [line for line in starts if line > start_line]
+        if later_starts:
+            end_line = min(later_starts)
+        # A sibling level-two section ends the world-rule list even when the
+        # last rule has no following entry.
+        for index in range(source_line + 1, end_line):
+            heading = HEADING_RE.match(lines[index])
+            if heading and len(heading.group("marks")) <= 2:
+                end_line = index
+                break
+        world_entity = _world_rule_entity(entry)
+        name = str(world_entity.get("name") or "").strip()
+        kind = str(world_entity.get("kind") or "").strip()
+    else:
+        heading_level = entry.get("heading_level")
+        if not isinstance(heading_level, int) or isinstance(heading_level, bool) or not 1 <= heading_level <= 6:
+            return None
+        for index in range(source_line + 1, len(lines)):
+            heading = HEADING_RE.match(lines[index])
+            if heading and len(heading.group("marks")) <= heading_level:
+                end_line = index
+                break
+        name = str(entry.get("name") or "").strip()
+        kind = str(entry.get("kind") or "").strip()
+
+    text = "\n".join(lines[start_line:end_line]).strip()
+    if not text:
+        return None
+    return {
+        "path": path,
+        "locator": f"{name} · L{source_line + 1}",
+        "revision_id": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        "text": text,
+        "name": name,
+        "kind": kind,
+    }
 
 
 def _write_story_document(

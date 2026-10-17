@@ -213,12 +213,18 @@ def test_every_mutating_tool_is_journaled(tmp_path):
     """写工具必须进入审批 operation journal，或有等价的持久、幂等候选账本。
 
     普通 canon mutation 和 typed proposal 走 `requires_approval` journal。`stage_material_change`
-    是 AW10 明确要求的例外：它只创建 pending 候选，不写正典、不需要第二次审批；proposal 自身以
-    operation/idempotency key 持久化，`test_retried_tool_call_returns_the_same_candidate` 验证重放只返回同一候选。
-    其他未审批写工具仍会在这里失败。
+    与 `stage_story_changeset` 只创建 pending 候选，不写正典、不需要第二次审批；proposal 自身以
+    operation/idempotency key 持久化，分别由候选重放测试验证重放返回同一 proposal。
+    章节分段草稿工具也只写入 session-scoped draft ledger；逐段写入与汇总都是精确重放幂等的，
+    不触碰正典，最终仍须走 `write_chapter` 的完整预览与审批。
     """
     registry = build_story_tool_registry()
-    durable_proposal_stagers = {"stage_material_change"}
+    durable_proposal_stagers = {
+        "stage_material_change",
+        "stage_story_changeset",
+        "stage_chapter_draft_segment",
+        "finalize_chapter_draft",
+    }
     unjournaled = [
         definition.name
         for definition in registry.definitions()
@@ -625,3 +631,39 @@ def test_resume_does_not_continue_from_an_assistant_tail(tmp_path):
     assert paired.messages[-1].role == "toolResult", "尾部必须是已配对的工具结果，恢复才从这儿续"
     assert not any(getattr(m, "role", None) == "assistant" and m.stop_reason is StopReason.TOOL_USE
                    and not plan.replayed_results for m in paired.messages)
+
+
+def test_a_rejected_call_during_resume_becomes_an_error_result_for_the_model(tmp_path):
+    """恢复时**在网关时刻**被拒的一笔：要作为错误结果回到模型，而不是把整个回合炸掉。
+
+    和「作者点拒绝」不同：那种拒绝在装配阶段（`assemble_resume_messages`）就结算成终态了。
+    这里走的是另一条：装配通过 → 真正执行时网关拒绝（例如批准之后预览过期、租约失效）。
+    `resume_suspended_turn` 里的 `except (ToolArgsInvalid, ToolCancelled, ToolRejected)` 就是为它兜底的。
+    """
+
+    world = _paused_turn(tmp_path, calls=[("first", "first.md"), ("second", "second.md")])
+    _pause_with(world)
+
+    async def reject(_ctx, _args):
+        raise ToolRejected("到期了：这一笔不能再写")
+
+    definition = world["registry"].get("write_note")
+    # `register` 拒绝重名，所以这里直接替换注册表里的那条定义（只在本用例里生效）。
+    world["registry"]._definitions["write_note"] = replace(definition, handler=reject)  # noqa: SLF001
+
+    context = _resumed_context(world, world["journal"])
+    outcome = _run(
+        resume_suspended_turn(
+            journal=world["journal"],
+            registry=world["registry"],
+            context=context,
+            turn_id=world["turn"]["id"],
+        )
+    )
+
+    assert outcome.complete is True, outcome.blocked_reasons
+    assert [call.id for call in outcome.executed] == ["second"]
+    assert len(outcome.results) == 1
+    assert outcome.results[0]["is_error"] is True
+    assert "到期了" in str(outcome.results[0]["content"])
+    assert not (tmp_path / "second.md").exists(), "被拒的那一笔不许落盘"

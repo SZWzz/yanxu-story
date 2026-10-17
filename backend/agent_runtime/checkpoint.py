@@ -96,8 +96,13 @@ def checkpoint_from_pause(
     instructions_fingerprint: str = "",
     exposure_manifest: Mapping[str, Any] | None = None,
     policy_fingerprint: str = "",
+    deadline_at: float | None = None,
 ) -> RunCheckpoint:
-    """把一次暂停打包成恢复够用的事实（§5.1#1：批次、已完成、未执行、工具/配置版本）。"""
+    """把一次暂停打包成恢复够用的事实（§5.1#1：批次、已完成、未执行、工具/配置版本）。
+
+    `deadline_at` 是这次运行的**绝对**期限：暂停/重启/批准之后必须沿用原时刻，否则「跑不完就停」
+    会被悄悄改成「可以一直跑」。旧记录没有这一格 = 没有期限，不替它编一个。
+    """
 
     executed = set(executed_tool_call_ids)
     by_id = {call.id: call for call in tool_calls}
@@ -142,6 +147,7 @@ def checkpoint_from_pause(
         instructions_fingerprint=instructions_fingerprint,
         exposure_manifest=dict(exposure_manifest) if exposure_manifest is not None else None,
         policy_fingerprint=policy_fingerprint,
+        deadline_at=deadline_at,
     )
 
 
@@ -244,6 +250,7 @@ def as_record(checkpoint: RunCheckpoint) -> dict[str, Any]:
             "tools_fingerprint": checkpoint.tools_fingerprint,
             "instructions_fingerprint": checkpoint.instructions_fingerprint,
             "policy_fingerprint": checkpoint.policy_fingerprint,
+            "deadline_at": checkpoint.deadline_at,
         },
     }
     if checkpoint.exposure_manifest is not None:
@@ -306,7 +313,16 @@ def from_record(record: Mapping[str, Any]) -> RunCheckpoint:
         instructions_fingerprint=str(payload.get("instructions_fingerprint") or ""),
         exposure_manifest=dict(exposure_manifest) if isinstance(exposure_manifest, Mapping) else None,
         policy_fingerprint=str(payload.get("policy_fingerprint") or ""),
+        deadline_at=_optional_epoch(payload.get("deadline_at")),
     )
+
+
+def _optional_epoch(value: Any) -> float | None:
+    """旧 checkpoint 没有这一格：缺省 = 没有期限（不能替它编一个「现在 + N 秒」）。"""
+
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
 
 
 def load_checkpoint(store: Any, turn_id: str) -> RunCheckpoint | None:

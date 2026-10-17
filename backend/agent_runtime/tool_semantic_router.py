@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
 from ..agent_tool_routing import ROUTING_PROFILES
@@ -64,6 +64,7 @@ class SemanticRouteOutcome:
     scores: tuple[tuple[str, float], ...] = ()
     backend_revision: str = ""
     fallback_reason: str = ""
+    trace: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _vector(value: Any, *, expected_dimension: int | None = None) -> tuple[float, ...]:

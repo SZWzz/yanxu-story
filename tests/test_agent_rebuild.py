@@ -39,7 +39,7 @@ from backend.agent_core.types import (  # noqa: E402
     ToolResultMessage,
     UserMessage,
 )
-from backend.agent_harness import HarnessEvent, instructions_for  # noqa: E402
+from backend.agent_harness import ExecutionPlan, HarnessEvent, instructions_for  # noqa: E402
 from backend.agent_runtime.checkpoint import load_checkpoint  # noqa: E402
 from backend.agent_runtime.provider import classify_http_failure  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness, CoreRunOutcome  # noqa: E402
@@ -172,7 +172,9 @@ def test_engine_hands_back_the_whole_transcript_when_a_run_suspends(tmp_path):
         ),
     ]
     events = _Events()
-    context = _context(tmp_path)
+    # 本用例量的是「交回的历史带着本回合那份指令」；授权模式显式钉在 ask 上，
+    # 不依赖 AgentToolContext 的默认值（新会话默认已改为 auto）。
+    context = _context(tmp_path, authorization_mode="ask")
 
     outcome = _run(
         CoreHarness(
@@ -294,9 +296,19 @@ def test_agent_prompt_identifies_configured_provider_and_model_without_credentia
 
 def test_harness_treats_story_direction_questions_as_optional_agent_questions(tmp_path):
     """`instructions_for` 是宿主侧唯一那份指令（0.6.0 起它是模块函数，没有 harness 实例）。"""
-    context = _context(tmp_path, snapshot={"chapter_id": "chapter-1"})
+    context = _context(
+        tmp_path,
+        snapshot={"chapter_id": "chapter-1"},
+        available_tool_names=frozenset({"ask_story_direction", "read_chapter"}),
+    )
 
-    instructions = instructions_for(context)
+    instructions = instructions_for(
+        context,
+        ExecutionPlan(
+            "plan_execute",
+            steps=("ask: read the chapter, then call ask_story_direction",),
+        ),
+    )
 
     assert "ask_story_direction" in instructions
     assert "chapter-specific options" in instructions
@@ -305,14 +317,69 @@ def test_harness_treats_story_direction_questions_as_optional_agent_questions(tm
 
 
 def test_harness_migrates_legacy_pending_chapter_proposals_to_the_canon_write_path(tmp_path):
-    context = _context(tmp_path, snapshot={"chapter_id": "chapter-1"})
+    context = _context(
+        tmp_path,
+        snapshot={"chapter_id": "chapter-1"},
+        available_tool_names=frozenset({"read_chapter", "write_chapter", "list_pending_proposals"}),
+    )
 
-    instructions = instructions_for(context)
+    instructions = instructions_for(
+        context,
+        ExecutionPlan("plan_execute", steps=("execute: write the requested chapter",)),
+    )
 
     assert "list_pending_proposals" in instructions
     assert "legacy pending chapter" in instructions
     assert "write_chapter" in instructions
     assert "do not route the author to a review" in instructions
+
+
+def test_direct_question_omits_unrelated_story_workflows_but_keeps_core_rules(tmp_path):
+    context = _context(tmp_path, available_tool_names=frozenset({"get_current_context"}))
+
+    instructions = instructions_for(context, ExecutionPlan("direct"))
+
+    assert "Never claim a story change was applied unless a tool returned success." in instructions
+    assert "Authorization mode: auto." in instructions
+    assert "ask_story_direction" not in instructions
+    assert "list_story_relation_types" not in instructions
+    assert "affected.entity_id" not in instructions
+    assert "Story-material approval protocol" not in instructions
+    assert "write_chapter with the complete Markdown content" not in instructions
+
+
+def test_selected_story_tools_get_only_their_specific_guidance(tmp_path):
+    context = _context(
+        tmp_path,
+        available_tool_names=frozenset({
+            "stage_relationship_change",
+            "write_entity_change",
+            "refactor_story_semantics",
+            "run_story_narrative",
+        }),
+    )
+
+    instructions = instructions_for(
+        context,
+        ExecutionPlan("plan_execute", steps=("execute: apply the requested story changes",)),
+    )
+
+    assert "list_story_relation_types" in instructions
+    assert "affected.entity_id" in instructions
+    assert "refactor_story_semantics" in instructions
+    assert "run_story_narrative" in instructions
+    assert "Story-material approval protocol" in instructions
+    assert "Use manage_chapter" not in instructions
+    assert "Story direction protocol" not in instructions
+
+
+def test_staged_entity_creation_keeps_the_returned_id_rule(tmp_path):
+    context = _context(tmp_path, available_tool_names=frozenset({"stage_entity_change"}))
+
+    instructions = instructions_for(context, ExecutionPlan("plan_execute"))
+
+    assert "affected.entity_id" in instructions
+    assert "never invent or derive an entity ID" in instructions
 
 
 def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_answer(tmp_path):

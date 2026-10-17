@@ -1729,12 +1729,26 @@ def test_delivery_preflight_orders_chapters_and_blocks_incomplete(tmp_path):
     adapter = ChapterDocumentAdapter(tmp_path, store)
     second = adapter.create(note_path="02.md", title="第二章", content="二", status="completed")
     first = adapter.create(note_path="01.md", title="第一章", content="一", status="completed")
+    store.create_proposal(
+        kind="world_rule",
+        payload={"name": "待审设定"},
+        source_revision="story-rev-1",
+    )
+    store.create_proposal(
+        kind="relationship_create",
+        payload={"name": "待审关系"},
+        source_revision="story-rev-1",
+    )
     narrative = NarrativeStore(store)
 
     preview = narrative.preview_delivery(format="markdown")
     assert preview["status"] == "ready"
     assert [item["id"] for item in preview["chapters"]] == [first["id"], second["id"]]
     assert preview["format"] == "markdown"
+    assert not any(item["code"] == "pending_proposals" for item in preview["issues"])
+    assert preview["preflight"]["warnings"] == [{"code": "pending_proposals", "count": 2}]
+    artifact = narrative.create_delivery(format="markdown")
+    assert artifact["status"] == "generated"
 
     draft = adapter.create(note_path="03.md", title="第三章", content="三", status="drafting")
     blocked = narrative.preview_delivery(format="html")
