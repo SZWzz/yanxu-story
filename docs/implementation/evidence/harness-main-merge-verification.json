@@ -1,0 +1,115 @@
+{
+  "date": "2026-10-17",
+  "baseline_main": "3ee8f4f138a9e3133eb68ad0eac600a571367692",
+  "adoption_head": "391dcaef2150b31f5fc706b2bdc371982a659c94",
+  "full_python": {
+    "passed": 4601,
+    "failed": 37,
+    "skipped": 20,
+    "exit_code": 1,
+    "known_failure_nodes": [
+      "tests/test_agent_artifacts.py::test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field",
+      "tests/test_agent_contracts.py::test_agent_http_forwards_one_shot_reasoning_effort",
+      "tests/test_agent_contracts.py::test_agent_http_rejects_a_context_preview_after_a_fact_revision",
+      "tests/test_agent_contracts.py::test_agent_submit_carries_one_shot_reasoning_to_provider_and_idempotency",
+      "tests/test_agent_contracts.py::test_opencode_go_requests_carry_a_stable_session_header_and_client_identity",
+      "tests/test_agent_planning.py::test_harness_emits_plan_before_model_events",
+      "tests/test_agent_rebuild.py::test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing",
+      "tests/test_agent_rebuild.py::test_write_tool_is_deferred_until_author_approval",
+      "tests/test_agent_release_hardening.py::test_request_id_is_idempotent_but_cannot_change_message_content",
+      "tests/test_agent_session_metadata.py::test_the_http_session_page_carries_attention_for_every_row",
+      "tests/test_agent_skills.py::test_message_submission_re_resolves_skill_fingerprint_and_visibility",
+      "tests/test_agent_task_policy.py::test_required_context_is_in_the_actual_core_instructions_and_records_consumption",
+      "tests/test_agent_task_policy.py::test_unselected_new_task_is_author_and_explicit_author_overrides_chapter_pov",
+      "tests/test_agent_tasks.py::test_task_batch_binding_enforces_scope_and_request_idempotency",
+      "tests/test_agent_tasks.py::test_task_batch_binds_selected_item_to_existing_turn_and_attempt",
+      "tests/test_agent_tool_contracts.py::test_agent_tool_contracts_are_shared_with_the_compatibility_facade",
+      "tests/test_agent_workflows.py::test_the_messages_route_carries_the_workflow_onto_the_turn",
+      "tests/test_ai_providers.py::test_list_provider_models_uses_draft_api_key_without_persisting_it",
+      "tests/test_ai_providers.py::test_opencode_go_sends_required_client_and_session_headers",
+      "tests/test_base_contract.py::test_story_state_exposes_schema_migration_and_safe_backup",
+      "tests/test_context_prep_fixture.py::test_added_unrelated_records_do_not_squeeze_out_the_named_source",
+      "tests/test_http_story_records_router.py::test_story_record_routes_live_in_a_main_independent_router",
+      "tests/test_http_story_settings_router.py::test_story_settings_routes_live_in_a_main_independent_router",
+      "tests/test_http_story_workflows_router.py::test_review_backup_and_durable_job_routes_live_in_main_independent_router",
+      "tests/test_run_turn_phases.py::test_run_turn_phases_keep_the_same_event_sequence_and_terminal",
+      "tests/test_story_commit_protocol_split.py::test_the_commit_restore_cycle_is_unchanged_by_the_protocol_lift",
+      "tests/test_story_material_association_projection.py::test_two_parents_do_not_fabricate_a_breadcrumb",
+      "tests/test_story_tombstone_lifecycle.py::test_the_snapshot_matrix_covers_every_table_a_record_delete_touches",
+      "tests/test_ta01_write_gateway_audit.py::test_durable_chapter_draft_stagers_are_accounted_for_without_a_gateway_journal",
+      "tests/test_tool_scope_inventory.py::test_a_private_record_never_enters_model_input_in_either_tier",
+      "tests/test_tool_scope_inventory.py::test_every_read_tool_is_bucketed"
+    ],
+    "new_failure_nodes_resolved_by_targeted_105_pass": [
+      "tests/test_agent_core_boundaries.py::test_the_old_core_path_is_an_alias_not_a_second_implementation",
+      "tests/test_agent_core_boundaries.py::test_the_runtime_doc_names_the_loop_that_actually_ships",
+      "tests/test_p10_provider_canary.py::test_an_authorized_run_drives_the_shipped_adapter_end_to_end",
+      "tests/test_p10_provider_canary.py::test_canary_allows_a_bounded_128_token_output_budget",
+      "tests/test_p10_provider_canary.py::test_canary_output_budget_clamps_a_large_saved_model_limit",
+      "tests/test_p10_provider_canary.py::test_each_outcome_lands_on_its_own_exit_code[outcome2-output_limited]"
+    ],
+    "baseline_failures_absent": [
+      "tests/test_agent_skills.py::test_builtin_prose_skill_is_discoverable_for_every_project",
+      "tests/test_docs_anchor_check.py::test_a_bare_local_frontend_file_is_not_routed_to_the_reference_tree",
+      "tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has"
+    ]
+  },
+  "logs": [
+    {
+      "name": "python_full",
+      "command": "PYTHONPATH=/tmp:tests .venv/bin/python -m pytest -q -p vaultguard -p storyide_merge_timeout (external 60s/test watchdog)",
+      "exit_code": 1,
+      "filename": "storyide-merge-full-python3.log",
+      "sha256": "77c01b1d87295f6085a941e6459417c490932d1d9b6d7799653a818297abc22c"
+    },
+    {
+      "name": "new_regressions",
+      "command": "PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_core_boundaries.py tests/test_p10_provider_canary.py tests/test_reference_integrity.py tests/test_agent_core_contract_map.py tests/test_harness_artifact_lock.py",
+      "exit_code": 0,
+      "filename": "storyide-merge-new-regressions.log",
+      "sha256": "daa8cfc3c91cc13844f80c60d7b0a218b4d313dd828976ad857b342f2f8a3831"
+    },
+    {
+      "name": "browser",
+      "command": "npm --prefix frontend run test:browser -- agent-runtime.spec.ts approval.spec.ts",
+      "exit_code": 0,
+      "filename": "storyide-merge-browser2.log",
+      "sha256": "7a49dc4b269cf65acf8416cc30568e0d6c9a546077dc0f8f40066ae6ebee79d8"
+    },
+    {
+      "name": "frontend_full",
+      "command": "npm --prefix frontend test -- --run",
+      "exit_code": 1,
+      "filename": "storyide-merge-vitest-final.log",
+      "sha256": "951fbb1b8f4987864baf1a670eda32cf34b8110f8a8e27ac4660d3ffc4b43e90"
+    },
+    {
+      "name": "frontend_main_baseline",
+      "command": "npm --prefix frontend test -- --run (origin/main export; same dependencies)",
+      "exit_code": 1,
+      "filename": "storyide-main-ui-baseline.log",
+      "sha256": "085fd54792f8cd3645fb2c7c36520645da2d779736a331c677221c54a3291b3e"
+    },
+    {
+      "name": "install",
+      "command": "PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py",
+      "exit_code": 0,
+      "filename": "storyide-merge-install-clean.log",
+      "sha256": "b9de026b5655a6c503ce52bf38acf5bb2a0c7fab216ec368d97b1edc66c7f1ae"
+    },
+    {
+      "name": "harness_install",
+      "command": ".venv/bin/python scripts/ha01_harness_install_proof.py",
+      "exit_code": 0,
+      "filename": "storyide-merge-harness-install.log",
+      "sha256": "4d4d9650dd443eeb8cda651b6b111fc4693c1cf6b49f73593da4f0a024246924"
+    },
+    {
+      "name": "offline_reference",
+      "command": ".venv/bin/python scripts/p01_vendor_reference.py --verify",
+      "exit_code": 0,
+      "filename": "storyide-merge-offline-reference.log",
+      "sha256": "df8463a2256e4f4732f7e1090770987d0079c11cb221cbd8b08b205303c8c4e9"
+    }
+  ]
+}

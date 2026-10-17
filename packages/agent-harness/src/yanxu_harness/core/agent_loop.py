@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from .events import (
     AgentEnd,
@@ -81,10 +81,16 @@ class AgentLoopConfig:
     get_api_key: Callable[[str], Any] | None = None
     convert_to_llm: Callable[[Sequence[Any]], Any] | None = None
     transform_context: Callable[..., Any] | None = None
+    # When enabled, the transformed request view also becomes the active context
+    # for later turns. `new_messages` remains the immutable-in-practice raw delta
+    # returned to the host for transcript archival.
+    persist_transformed_context: bool = False
+    project_context: Callable[..., Any] | None = None
     before_tool_call: Callable[..., Any] | None = None
     after_tool_call: Callable[..., Any] | None = None
     should_stop_after_turn: Callable[[TurnEndContext], Any] | None = None
     prepare_next_turn: Callable[[PrepareNextTurnContext], Any] | None = None
+    on_tool_batch_complete: Callable[[AssistantMessage, Sequence[ToolResultMessage]], Any] | None = None
     get_steering_messages: Callable[[], Any] | None = None
     get_follow_ups: Callable[[], Any] | None = None
     tool_execution: str = "parallel"
@@ -92,6 +98,12 @@ class AgentLoopConfig:
     max_turns: int | None = None
     reasoning: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def validate_max_turns(max_turns: int | None) -> None:
+    """Reject ambiguous request budgets before the loop emits events or dispatches."""
+    if max_turns is not None and (type(max_turns) is not int or max_turns <= 0):
+        raise ValueError("max_turns must be None or a positive integer")
 
 
 def _resolve_stream_fn(config: AgentLoopConfig) -> Callable[..., Any]:
@@ -148,6 +160,7 @@ def _with_tool_changes(message: SystemMessage, added: Sequence[Any], removed: Se
 
 async def _stream_assistant_response(
     context: AgentContext,
+    active_messages: Sequence[Any],
     config: AgentLoopConfig,
     signal: Any,
     emit: EventSink,
@@ -155,7 +168,12 @@ async def _stream_assistant_response(
 ) -> AssistantMessage:
     messages: Sequence[Any] = context.messages
     if config.transform_context is not None:
-        messages = await _maybe(config.transform_context(list(context.messages), signal))
+        transformed = list(await _maybe(config.transform_context(list(context.messages), signal)))
+        if config.persist_transformed_context:
+            context.messages[:] = transformed
+            messages = context.messages
+        else:
+            messages = transformed
 
     if config.convert_to_llm is not None:
         llm_messages = await _maybe(config.convert_to_llm(list(messages)))
@@ -171,6 +189,37 @@ async def _stream_assistant_response(
         resolved_key = await _maybe(config.get_api_key(getattr(config.model, "provider", ""))) or config.api_key
 
     options = {"api_key": resolved_key, "signal": signal, "reasoning": config.reasoning, **config.extra}
+    if config.project_context is not None:
+        async def project_for_budget(report: Mapping[str, Any]) -> Sequence[Any] | None:
+            projected = await _maybe(
+                config.project_context(
+                    list(context.messages), list(active_messages), config.model, report, signal
+                )
+            )
+            setattr(
+                project_for_budget,
+                "checkpoint_version",
+                getattr(config.project_context, "checkpoint_version", None),
+            )
+            if projected is None:
+                return None
+            context.messages[:] = list(projected)
+            if config.convert_to_llm is not None:
+                projected_llm = await _maybe(config.convert_to_llm(list(context.messages)))
+            else:
+                from .messages import to_llm_messages
+
+                projected_llm = to_llm_messages(context.messages)
+            return list(projected_llm)
+
+        setattr(
+            project_for_budget,
+            "checkpoint_version",
+            getattr(config.project_context, "checkpoint_version", None),
+        )
+        # Consumed by the host's final request-budget gate and removed before
+        # payload construction or Provider dispatch.
+        options["_project_context_for_budget"] = project_for_budget
     response = await _maybe(stream_fn(config.model, llm_context, options))
 
     partial: AssistantMessage | None = None
@@ -264,12 +313,11 @@ async def _run_loop(
     while True:
         has_more_tool_calls = True
         while has_more_tool_calls or pending:
-            if config.max_turns is not None and turns >= config.max_turns:
-                await emit(AgentEnd(messages=tuple(new_messages)))
-                return
-
             prepared: list[Any] = []
             if last_completed is not None:
+                if config.max_turns is not None and turns >= config.max_turns:
+                    await emit(AgentEnd(messages=tuple(new_messages)))
+                    return
                 snapshot = await _maybe(config.prepare_next_turn(last_completed)) if config.prepare_next_turn else None
                 if snapshot:
                     current_context = snapshot.get("context") or current_context
@@ -291,7 +339,9 @@ async def _run_loop(
                 new_messages.append(message)
             pending = []
 
-            message = await _stream_assistant_response(current_context, config, signal, emit, stream_fn)
+            message = await _stream_assistant_response(
+                current_context, new_messages, config, signal, emit, stream_fn
+            )
             new_messages.append(message)
 
             if message.stop_reason in (StopReason.ERROR, StopReason.ABORTED):
@@ -312,6 +362,8 @@ async def _run_loop(
                 for result in tool_results:
                     current_context.messages.append(result)
                     new_messages.append(result)
+                if config.on_tool_batch_complete is not None:
+                    await _maybe(config.on_tool_batch_complete(message, tuple(tool_results)))
 
             await emit(TurnEnd(message=message, tool_results=tuple(tool_results)))
             last_completed = PrepareNextTurnContext(
@@ -320,6 +372,11 @@ async def _run_loop(
             if config.should_stop_after_turn is not None and await _maybe(
                 config.should_stop_after_turn(last_completed)
             ):
+                await emit(AgentEnd(messages=tuple(new_messages)))
+                return
+            if config.max_turns is not None and turns >= config.max_turns:
+                # The completed Nth request may settle its current tool batch, but
+                # queued steering/follow-ups belong to a request that cannot run.
                 await emit(AgentEnd(messages=tuple(new_messages)))
                 return
             pending = await _poll(config.get_steering_messages)
@@ -341,6 +398,7 @@ async def run_agent_loop(
     emit: EventSink,
 ) -> list[Any]:
     """以新提示词开一轮。返回**本次新增**消息（含提示词）。"""
+    validate_max_turns(config.max_turns)
     stream_fn = _resolve_stream_fn(config)
     initial = _declare_tool_changes(context, list(prompts))
     new_messages: list[Any] = list(initial)
@@ -371,6 +429,7 @@ async def run_agent_loop_continue(
     拒绝条件是硬守卫（agent-loop.ts:76-82）：空历史或 assistant 尾部都没法续 ——
     「不重复追加原用户消息」这条也在这里，返回集合不含既有历史。
     """
+    validate_max_turns(config.max_turns)
     stream_fn = _resolve_stream_fn(config)
     if not context.messages:
         raise ValueError("Cannot continue: no messages in context")

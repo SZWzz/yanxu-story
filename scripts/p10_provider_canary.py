@@ -22,6 +22,7 @@ JSON，并且明确写清在什么条件下它拒绝发请求。`RTK.md:123` 要
         .venv/bin/python scripts/p10_provider_canary.py --provider openai \
         --base-url https://<provider>/v1 --model <model>
     STORYIDE_PROVIDER_CANARY=1 STORYIDE_CANARY_PROMPT="说一句话" .venv/bin/python scripts/p10_provider_canary.py
+    STORYIDE_PROVIDER_CANARY=1 .venv/bin/python scripts/p10_provider_canary.py --max-output-tokens 16
 """
 
 from __future__ import annotations
@@ -57,11 +58,14 @@ AUTHORIZATION_ENV = "STORYIDE_PROVIDER_CANARY"
 # 一份一次性仪器报告掉进去会让 `prepare_commit_fixtures --check` 无缘由地红
 # （2026-09-25 真跑 §8-4 时实测撞到）。它也不是夹具，是**这一次** canary 的读数。
 REPORT_PATH = REPO / "docs/implementation/canary/p10-provider-canary.json"
+DEFAULT_CANARY_MAX_OUTPUT_TOKENS = 32
+CANARY_MAX_OUTPUT_TOKENS_LIMIT = 128
 EXIT = {
     "ok": 0,                  # 打到真服务、拿到终态且正文非空、并且看见了 delta 帧
     "not_authorized": 2,      # 没给授权，或配置/凭据不全 —— 一次请求都没发
     "provider_failed": 3,     # 发出去了，但 provider 回了 error/aborted（代码原样报出来）
     "shape_mismatch": 4,      # 能通、但交付物依赖的形状不对（例如一条 delta 都没有）
+    "output_limited": 5,      # Provider 可达，但本次 canary 的输出 token 硬上限先耗尽
 }
 
 
@@ -86,6 +90,15 @@ def _read_config(vault: Path) -> dict[str, Any]:
         return {"error": "story_model_settings 是空表：这台机器没配置过 Agent 模型服务"}
     keys = ("provider", "base_url", "model", "timeout_seconds", "reasoning_effort", "context_window", "max_output_tokens")
     return dict(zip(keys, row))
+
+
+def _canary_output_cap(configured: Any, requested: int) -> int:
+    """Cap the one-shot request even when the saved model window is very large."""
+    try:
+        saved = int(configured)
+    except (TypeError, ValueError):
+        saved = 0
+    return min(saved, requested) if saved > 0 else requested
 
 
 async def _drive(adapter: OpenAICompatStreamFn, model: Model, prompt: str) -> dict[str, Any]:
@@ -184,18 +197,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider", default=None, help="覆盖 vault 里的 provider")
     parser.add_argument("--base-url", default=None, help="覆盖 vault 里的 base_url")
     parser.add_argument("--model", default=None, help="覆盖 vault 里的模型名")
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=DEFAULT_CANARY_MAX_OUTPUT_TOKENS,
+        help=f"本次 canary 的输出 token 硬上限（1–{CANARY_MAX_OUTPUT_TOKENS_LIMIT}，默认 {DEFAULT_CANARY_MAX_OUTPUT_TOKENS}）",
+    )
     parser.add_argument("--api-key-file", default=None,
                         help="临时凭据的**文件路径**（0600），不写进加密库、不进命令行、不进报告。"
                              "没有这个选项就从 app 的 provider 配置里取。")
     parser.add_argument("--api-key", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--project", default="canary", help="报告里带的标识，不进任何数据库")
     args = parser.parse_args(argv)
+    if not 1 <= args.max_output_tokens <= CANARY_MAX_OUTPUT_TOKENS_LIMIT:
+        parser.error(f"--max-output-tokens 必须在 1–{CANARY_MAX_OUTPUT_TOKENS_LIMIT} 之间")
 
     config = _read_config(Path(args.vault))
     provider = normalize_provider_name(args.provider or config.get("provider") or "offline")
     base_url = args.base_url or str(config.get("base_url") or "")
     model_name = args.model or str(config.get("model") or "")
     timeout = float(config.get("timeout_seconds") or 30.0)
+    output_cap = _canary_output_cap(config.get("max_output_tokens"), args.max_output_tokens)
     if args.api_key:
         # 命令行参数在 `ps`、shell history 和任何进程列表里都是明文 —— 临时凭据只收文件路径。
         _log("拒绝：--api-key 会把凭据暴露在进程列表里。改用 --api-key-file 指向一个 0600 的文件。")
@@ -225,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         "base_url": base_url,
         "model": model_name,
         "timeout_seconds": timeout,
+        "max_output_tokens": output_cap,
         "key_present": bool(api_key),
         "credential_source": credential_source,
         # 私有性是**按本机机制**证的（POSIX mode / NTFS DACL），报告里写下证的是哪一种，
@@ -261,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     model = Model(id=model_name, provider=provider,
                   context_window=config.get("context_window") or None,
-                  max_output_tokens=config.get("max_output_tokens") or None)
+                  max_output_tokens=output_cap)
     prompt = os.environ.get("STORYIDE_CANARY_PROMPT") or "只回一句话：你好。"
     started = time.perf_counter()
     try:
@@ -274,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
     if "exception_type" in outcome:
         report["verdict"] = f"适配器抛出异常（本该终态化而不是抛出）：{outcome['exception_type']}"
         report["exit_code"] = EXIT["provider_failed"]
+    elif outcome["stop_reason"] == StopReason.LENGTH.value:
+        report["verdict"] = f"Provider 可达，但输出达到本次 {output_cap} token 上限后被截断。"
+        report["exit_code"] = EXIT["output_limited"]
     elif outcome["stop_reason"] not in {StopReason.STOP.value, StopReason.TOOL_USE.value}:
         report["verdict"] = f"provider 回了终态 {outcome['stop_reason']}：{outcome['error_message'] or '（无原因）'}"
         report["exit_code"] = EXIT["provider_failed"]

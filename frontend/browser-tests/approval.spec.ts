@@ -84,8 +84,8 @@ async function candidateIds(): Promise<string[]> {
 test('审批卡：批准之前一笔都不落库，点下去之后那条记忆恰好出现一次', async ({ page }) => {
   test.setTimeout(180_000);
   const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
-    // 故意**不**写 authorization_mode：这一格要连「服务端默认就是 ask」一起验掉。
-    data: { title: TITLE },
+    // 审批用例显式使用 ask；普通新会话的默认模式是 auto。
+    data: { title: TITLE, authorization_mode: 'ask' },
   });
   expect(created.status()).toBe(200);
   const session = (await created.json()) as { id: string };
@@ -209,7 +209,7 @@ test.describe('作者按下拒绝之后', () => {
   test('拒绝之后那一笔既不执行也不再问，屏幕上也不留第二次批准的机会', async ({ page }) => {
     test.setTimeout(180_000);
     const created = await denyBackend.api.post(`/api/agent/sessions?project_id=${denyProject}`, {
-      data: { title: '拒绝这一格' },
+      data: { title: '拒绝这一格', authorization_mode: 'ask' },
     });
     expect(created.status()).toBe(200);
     const session = (await created.json()) as { id: string };

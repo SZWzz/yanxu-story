@@ -75,7 +75,7 @@ class TextContent:
 
 @dataclass(frozen=True)
 class ThinkingContent:
-    """原始推理内容。`thinking_signature` 是厂商专有的不透明串：可回传给厂商，但不得进公开 DTO。"""
+    """模型提供的思考文本可在有界产品事件中展示；厂商签名仍仅供内部续传。"""
 
     type: str = "thinking"
     thinking: str = ""

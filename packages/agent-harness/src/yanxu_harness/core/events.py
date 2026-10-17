@@ -64,7 +64,7 @@ class MessageStart:
 
 @dataclass(frozen=True)
 class MessageUpdate:
-    """`assistant_message_event` 是 provider 原生帧：core 内可见，**永不进公开投影**。"""
+    """`assistant_message_event` 保持 provider 私有；宿主只可单独投影允许展示的归一化字段。"""
 
     message: Any = None
     assistant_message_event: Any = None

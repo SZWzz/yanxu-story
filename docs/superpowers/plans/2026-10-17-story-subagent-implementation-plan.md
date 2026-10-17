@@ -6,6 +6,8 @@
 
 关联：[Harness 接入总计划](2026-10-16-yanxu-harness-release-adoption-plan.md)、[接入专项进度](../../implementation/standalone-harness-adoption-progress.md)、[契约差异表](../../implementation/standalone-harness-adoption-contracts.md)。本计划细化 HA05，不改写 HA02–HA04 的退出条件；HA06 继续按冻结夹具、独立验收和版本比较实施。
 
+作者后续授权（2026-10-17）：“合并到 main 吧”。本次按该新授权执行阶段合并；下文早期的“不合并 main”仅描述编制时权限，后续 SA 实现仍未启动。
+
 ## 1. 执行顺序与当前工作交接
 
 必须依次完成：

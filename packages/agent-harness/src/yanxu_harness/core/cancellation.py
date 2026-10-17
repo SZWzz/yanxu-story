@@ -87,4 +87,3 @@ class CancellationToken:
         if loop is not None:
             loop.create_task(propagate())
         return child
-
