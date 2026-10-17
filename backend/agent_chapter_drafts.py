@@ -649,4 +649,3 @@ def mark_chapter_draft_applied(
             "WHERE project_id = ? AND session_id = ? AND draft_id = ? AND status = 'ready'",
             (operation_id, _now(), project_id, session_id, draft_id),
         )
-

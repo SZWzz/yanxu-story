@@ -18,7 +18,7 @@
 - 子任务组件、Timeline、事件投影与客户端四文件：**127 passed**（含新增恢复渲染用例）。
 - 前端 typecheck、生产 build：通过。使用候选提交自身的 lockfile 执行 `npm --prefix frontend ci`，未借用原工作树前端源码。
 - 前端全量：**1537 passed / 5 failed / 5 unhandled errors**。同机同依赖从 `origin/main` 导出的前端基线为 **1530 passed / 5 failed / 5 unhandled errors**，失败用例逐项相同：numeric-guard 的尝试用量锚点、scale-guard 的既有半格间距、token-guard 的既有类名、settings 客户端测试、agent state 的 mock 缺失。子任务引入的圆角额外失败已修复；token-guard 的子任务违规也已移除，未改守卫放行规则。
-- 干净提交 `1705e32` 上，源码外安装 `PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py`：**26 成立 / 0 失败**；`scripts/ha01_harness_install_proof.py`：**11/11 PASS**。补充冻结溯源来源后还会执行最终提交的安装复核。
+- 干净提交 `1705e32` 上，源码外安装 `PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py`：**26 成立 / 0 失败**；`scripts/ha01_harness_install_proof.py`：**11/11 PASS**。补充冻结溯源来源后的干净提交 `61e7533` 再次复核：**26 成立 / 0 失败，exit 0**。
 
 - 浏览器 `npm --prefix frontend run test:browser -- agent-runtime.spec.ts approval.spec.ts`：**4 passed / exit 0**；覆盖连接恢复、编辑保护、批准恰好一次与拒绝后不能再次批准。审批夹具明确指定 `ask`，符合当前新会话默认 `auto` 的合同。
 - 离线历史来源 `scripts/p01_vendor_reference.py --verify`：**11 文件冻结 digest 一致 / exit 0**，无 pi checkout、无联网。补回合同测试需要的冻结 `packages/agent-harness` 来源/测试/许可证、采集脚本与 `pytest.ini`；运行时仍只有 `vendor/harness` 固定 wheel。
@@ -26,7 +26,7 @@
 - 与 DeepSeek `/tmp/ha-final22.log` 的 34 项失败逐项对比：**31 项属于同名既有失败**。新增六项均有明确原因：遗留九份旧核心实现尚未删除、RTK 在全量启动后才同步、canary 配套脚本遗漏。补齐原实施中的删除与有界 canary 仪器后，对边界/canary/来源/合同/制品锁定完整族复核：**105 passed / exit 0**，vaultguard clean。canary 用例只连接本地桩，不是真实 Provider canary。
 - 前述 37 项是完整执行的实际结果，不能把定向复核折算成一次新的“全量 31 failed”；本轮不重复整库。剩余既有失败精确 node ID、命令、退出码和日志摘要见 [验证清单](evidence/harness-main-merge-verification.json)。
 - 旧 `backend/agent_core` 现在只保留模块对象别名；删除九份旧实现，避免两份核心源码。冻结来源不会被主应用 suite 重复收集。
-- 文档锚点复核：**52 OK / 1 无从判断 / exit 0**；无从判断不算通过。
+- 文档锚点复核：**53 OK / 1 无从判断 / exit 0**；无从判断不算通过。
 
 ## 保留边界
 

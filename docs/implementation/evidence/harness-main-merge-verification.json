@@ -110,6 +110,14 @@
       "exit_code": 0,
       "filename": "storyide-merge-offline-reference.log",
       "sha256": "df8463a2256e4f4732f7e1090770987d0079c11cb221cbd8b08b205303c8c4e9"
+    },
+    {
+      "name": "final_install",
+      "command": "PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py",
+      "source_commit": "61e7533",
+      "exit_code": 0,
+      "filename": "storyide-merge-install-final.log",
+      "sha256": "a412b913621b245eefc39ccc46e6b671ef664bf2cf207604823a9d67e9bb2758"
     }
   ]
 }
