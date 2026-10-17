@@ -186,3 +186,20 @@ npm --prefix frontend run test:browser > /tmp/gate.log 2>&1
 3. **不要半接线**：模型侧委派工具那一版曾经因为 `_core_resume_ready` 不认 `child_wait` 而让模型读到
    挂起占位文本；先跑端到端用例，再宣布"已接入"。同理，C4 的三件事没拍定前不要先注册 `artifact.read`
    —— 没有 store 就没有引用，提前注册等于给模型一个永远读不到的工具。
+
+## 8. 提交与推送（2026-10-17 晚）
+
+作者要求"整理阶段交接、明确未验证项，再按既定顺序核验并推送"。已按**本目标是 scope**提交并推送，
+**没有**把工作树里别人的在建改动一起带走：
+
+| 项 | 值 |
+| --- | --- |
+| 提交 | `3fb5d31`（125 个文件，+42,657 / −3,617） |
+| 分支 | `codex/heroui-settings-trial` → **新建远端同名分支**（`origin/main` 未动，仍是 `3ee8f4f`） |
+| 推送方式 | 普通 `git push -u`（新分支，非 force、未打 tag、未改 `main`、未发布任何索引） |
+| 留在原状 | 工作树另有 **776 项**已暂存改动**不属于本目标**（`.figwright/` 截图、`.playwright-mcp/` 采集、前端其他在建页面等），按"保护现有未提交改动"的约束**原样保留、未提交** |
+| 范围自证 | 提交内容里 `.figwright/`、`.playwright-mcp/` 各 **0** 个文件；`frontend/` 只有 `ChildRuns.tsx` 与其用例（父子任务 Timeline） |
+
+**核验顺序（推送前后各一遍）**：整库 Python **32 failed / 4671 passed / 20 skipped**（32 项 = 接入前既有失败的严格子集，`comm` 双向为空）→ 文档锚点 **2257 OK / 0 缺陷** → 电池锚点体检 **301 条 0 坏** → `ha01_harness_install_proof.py` **11/11**、`p10_install_start_proof.py` **25 PASS / 1 FAIL**（唯一 FAIL 是"干净工作树"，作者机器上必红）→ 前端四门（typecheck/build 绿，unit 1632·21、browser 184·34·2 且**失败集合摘要与上次相同**）。
+
+**仍然未验证（不因推送而改变）**：真实 Provider 的写作质量（canary 未授权）、真实旧数据副本、Docker 镜像构建（守护进程不可用）、远程 CI（配置已含门，未实跑）、跨平台（Linux/Windows、Py3.10/3.11）、启动 RSS 的受控协议、3,120 字符整回合那 9.8% 的超额（已定位在 `CoreHarness.run` 之外）。**因此不宣布整个接入计划验收通过。**
