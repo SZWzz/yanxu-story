@@ -22,7 +22,7 @@ import importlib.util  # noqa: E402
 _spec = importlib.util.spec_from_file_location("p10_provider_canary", ROOT / "scripts/p10_provider_canary.py")
 canary = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(canary)
-from stub_openai_server import StubProvider
+from stub_openai_server import StubProvider, requests_seen
 
 SENTINEL = "sk-CANARY-NEVER-PRINT-ME"
 
@@ -95,8 +95,46 @@ def test_an_authorized_run_drives_the_shipped_adapter_end_to_end(monkeypatch, tm
     report = json.loads(canary.REPORT_PATH.read_text(encoding="utf-8"))
     assert report["request"]["delta_frames"] >= 1, "交付物依赖的流式形状在真适配器上不成立"
     assert report["request"]["stop_reason"] == "stop"
+    assert requests_seen()[-1]["body"]["max_tokens"] == 32, "真实 canary 默认输出预算必须保持很小"
+    assert report["max_output_tokens"] == 32
     assert SENTINEL not in canary.REPORT_PATH.read_text(encoding="utf-8"), "报告里出现凭据"
     assert "key_present" in canary.REPORT_PATH.read_text(encoding="utf-8")
+
+
+def test_canary_output_budget_clamps_a_large_saved_model_limit(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv(canary.AUTHORIZATION_ENV, "1")
+    monkeypatch.setattr(canary, "_read_config", lambda _vault: {
+        "provider": "openai",
+        "model": "canary-model",
+        "context_window": 1_000_000,
+        "max_output_tokens": 100_000,
+    })
+    with StubProvider(text="好", chunk_size=1) as stub:
+        code = canary.main(_args(tmp_path, base_url=stub.base_url) + ["--max-output-tokens", "16"])
+
+    printed = capsys.readouterr().out
+    assert code == canary.EXIT["ok"], printed
+    assert requests_seen()[-1]["body"]["max_tokens"] == 16
+    report = json.loads(canary.REPORT_PATH.read_text(encoding="utf-8"))
+    assert report["max_output_tokens"] == 16
+
+
+def test_canary_allows_a_bounded_128_token_output_budget(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv(canary.AUTHORIZATION_ENV, "1")
+    monkeypatch.setattr(canary, "_read_config", lambda _vault: {
+        "provider": "openai",
+        "model": "canary-model",
+        "context_window": 1_000_000,
+        "max_output_tokens": 100_000,
+    })
+    with StubProvider(text="好", chunk_size=1) as stub:
+        code = canary.main(_args(tmp_path, base_url=stub.base_url) + ["--max-output-tokens", "128"])
+
+    printed = capsys.readouterr().out
+    assert code == canary.EXIT["ok"], printed
+    assert requests_seen()[-1]["body"]["max_tokens"] == 128
+    report = json.loads(canary.REPORT_PATH.read_text(encoding="utf-8"))
+    assert report["max_output_tokens"] == 128
 
 
 @pytest.mark.parametrize(
@@ -108,6 +146,9 @@ def test_an_authorized_run_drives_the_shipped_adapter_end_to_end(monkeypatch, tm
         ({"stop_reason": "stop", "error_message": None, "text_chars": 12, "text_head": "一句话",
           "frame_kinds": ["done", "start"], "delta_frames": 0,
           "usage": {"input": 1, "output": 1, "total": 2}}, "shape_mismatch"),
+        ({"stop_reason": "length", "error_message": None, "text_chars": 1, "text_head": "好",
+          "frame_kinds": ["done", "start", "text_delta"], "delta_frames": 1,
+          "usage": {"input": 35, "output": 16, "total": 51}}, "output_limited"),
         ({"exception_type": "OSError", "exception": "connection reset"}, "provider_failed"),
     ],
 )

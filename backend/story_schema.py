@@ -476,6 +476,16 @@ def initialize_extension_schema(connection: Any) -> None:
         connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"
     )
 
+    # HA05 第 3 层：长任务的业务游标（job.attempt + 状态）要与「哪一跑要求做的」对上。
+    # 这两列只记出处，不参与 job 的 payload 指纹 —— 同一件工作从两个回合请求仍然是同一个 job
+    # （幂等键管这件事），出处记第一次的那一跑。
+    _add_column_if_missing(
+        connection, "story_jobs", "agent_turn_id", "TEXT NOT NULL DEFAULT ''"
+    )
+    _add_column_if_missing(
+        connection, "story_jobs", "agent_attempt_id", "TEXT NOT NULL DEFAULT ''"
+    )
+
     _add_column_if_missing(
         connection, "draft_candidates", "author_message", "TEXT NOT NULL DEFAULT ''"
     )

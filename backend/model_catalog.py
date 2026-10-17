@@ -21,9 +21,37 @@ MODELS_DEV_TTL_SECONDS = 4 * 60 * 60
 
 
 # Some providers document model limits outside their OpenAI-compatible /models
-# response. Keep only verified, provider-published limits here; API metadata
-# still takes precedence, followed by these official docs and then models.dev.
+# response. Keep source-backed limits here; API metadata still takes precedence,
+# followed by these provider specs and then models.dev.
 _PROVIDER_DOCUMENTED_MODEL_LIMITS: dict[str, dict[str, dict[str, int]]] = {
+    "deepseek": {
+        # DeepSeek API model catalog publishes these exact limits. The legacy
+        # V4 Flash IDs are currently routed to V4.1 Flash by DeepSeek.
+        "deepseek-flash": {
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+        },
+        "deepseek-v4-flash": {
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+        },
+        "deepseek-v4-flash-vision-exp": {
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+        },
+    },
+    "command-code": {
+        # CommandCode exposes DeepSeek as a namespaced model. Keep the alias
+        # here because its public /models response omits max-output metadata.
+        "deepseek/deepseek-v4.1-flash": {
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+        },
+        "deepseek-v4.1-flash": {
+            "context_window": 1_048_576,
+            "max_output_tokens": 393_216,
+        },
+    },
     "glm": {
         "glm-4.7-flash": {
             "context_window": 200_000,
@@ -31,6 +59,17 @@ _PROVIDER_DOCUMENTED_MODEL_LIMITS: dict[str, dict[str, dict[str, int]]] = {
         },
     },
 }
+
+_PROVIDER_DOCUMENTATION_SOURCES = {
+    "deepseek": "deepseek-docs",
+    "command-code": "command-code-model-spec",
+    "glm": "zhipu-docs",
+}
+
+
+def _provider_documentation_source(provider: str) -> str:
+    provider_id = str(provider or "").strip().lower()
+    return _PROVIDER_DOCUMENTATION_SOURCES.get(provider_id, "provider-docs")
 
 
 def _provider_documentation_metadata_for_model(provider: str, model: str) -> dict[str, int]:
@@ -134,7 +173,7 @@ def _models_dev_cache_path() -> Path:
 
 
 def _models_dev_normalize(payload: Any) -> dict[str, dict[str, dict[str, int]]]:
-    """Normalize models.dev's provider/model registry to the StoryIDE shape."""
+    """Normalize models.dev's provider/model registry to the Yanxu shape."""
 
     if not isinstance(payload, Mapping):
         return {}
@@ -220,7 +259,7 @@ def _load_models_dev_catalog(provider_id: str, *, timeout_seconds: float) -> dic
 
     headers = {
         "Accept": "application/json",
-        "User-Agent": "StoryIDE/0.3.2",
+        "User-Agent": "Yanxu/0.6.0",
     }
     if cached and cached.get("etag"):
         headers["If-None-Match"] = str(cached["etag"])

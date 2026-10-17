@@ -156,3 +156,40 @@ def test_knowledge_mount_search_is_bounded_and_carries_its_generation(tmp_path, 
     assert result["project_id"] == "alpha"
     assert result["source_generation"] is None
     assert result["results"] == [{"id": "note:a.md"}]
+
+
+def test_retrieval_worker_uses_its_own_sqlite_connection_and_project(tmp_path):
+    import asyncio
+
+    from backend.agent_tool_context import _search_story_context
+    from backend.agent_tool_contracts import AgentToolContext
+    from backend.agent_tool_schemas import SearchStoryContextArgs
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    alpha = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    beta = StoryStateStore(tmp_path / "vault", project_id="beta")
+    first = alpha.create_entity(kind="place", name="灯塔_ALPHA")
+    second = beta.create_entity(kind="place", name="灯塔_BETA")
+
+    def context(store):
+        return AgentToolContext(
+            project_id=store.project_id, session_id="session", turn_id="turn", run_id="run", attempt_id="attempt",
+            store=store, notes_root=notes, workspace_root=notes, context_snapshot={"scope": "author"},
+        )
+
+    async def scenario():
+        # The caller's SQLite connection is thread-bound. It must never be
+        # copied into the retrieval worker, even when two projects run together.
+        with alpha.connection_scope() as caller_connection:
+            results = await asyncio.gather(*[
+                _search_story_context(context(store), SearchStoryContextArgs(query="灯塔", limit=10))
+                for store in (alpha, beta)
+            ])
+            assert caller_connection.execute("SELECT 1").fetchone()[0] == 1
+        return results
+
+    results = asyncio.run(scenario())
+    for result, own, other in zip(results, (first, second), (second, first)):
+        assert own["id"] in str(result)
+        assert other["id"] not in str(result)

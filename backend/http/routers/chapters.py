@@ -72,9 +72,21 @@ async def get_story_chapter_workflow(
 async def list_story_chapters(
     status: str | None = None,
     project_id: str | None = None,
+    activity_days: int | None = None,
+    timezone_offset_minutes: int = 0,
 ):
     try:
-        return {"chapters": get_chapter_adapter(project_id).list(status=status)}
+        if activity_days is not None and not 1 <= activity_days <= 371:
+            raise HTTPException(status_code=422, detail="activity_days must be between 1 and 371")
+        if not -720 <= timezone_offset_minutes <= 840:
+            raise HTTPException(status_code=422, detail="timezone_offset_minutes is outside the supported range")
+        result = {"chapters": get_chapter_adapter(project_id).list(status=status)}
+        if activity_days is not None:
+            result["activity"] = get_project_context(project_id).story_store.chapter_activity(
+                days=activity_days,
+                timezone_offset_minutes=timezone_offset_minutes,
+            )
+        return result
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

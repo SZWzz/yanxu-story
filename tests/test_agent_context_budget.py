@@ -25,7 +25,12 @@ from backend.agent_tools import (
 from backend.agent_limits import serialized_size
 from backend.ai import ProviderUnavailable
 from backend.agent_service import AgentService
-from backend.ai import _MODEL_METADATA, list_provider_models, update_model_settings
+from backend.ai import (
+    _MODEL_METADATA,
+    get_model_settings,
+    list_provider_models,
+    update_model_settings,
+)
 from backend.story_state import StoryStateStore
 
 
@@ -72,6 +77,34 @@ def test_agent_provider_snapshot_carries_fetched_context_window_after_cache_rest
     assert snapshot["context_window_source"] == "provider"
 
 
+def test_context_policy_overrides_persist_in_settings_and_agent_snapshot(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    options = {
+        "global": {"reserve_tokens": 12_000},
+        "models": {
+            "command-code/deepseek-v4.1-flash": {"reserve_tokens": 24_576},
+        },
+    }
+
+    updated = update_model_settings(
+        store,
+        provider="command-code",
+        model="deepseek-v4.1-flash",
+        context_window_override=1_000_000,
+        context_policy_options=options,
+    )
+    public = get_model_settings(store)
+    snapshot = AgentService(lambda _project_id: store, lambda _project_id: tmp_path)._provider_snapshot("alpha")
+
+    assert updated["context_policy_options"] == options
+    assert public["context_policy_options"] == options
+    assert snapshot["context_policy_options"] == options
+    assert updated["effective_input_tokens"] == 974_912
+    assert updated["effective_reserve_tokens"] == 24_576
+    assert updated["safety_margin_tokens"] == 512
+    assert updated["compaction_trigger_tokens"] == 974_912
+
+
 def test_agent_usage_budget_expands_to_known_provider_window_without_unbounded_growth():
     input_budget, output_reserve = context_token_budget(131072)
 
@@ -93,7 +126,8 @@ def test_context_budget_reserves_runtime_and_tool_schema_overhead():
     input_budget, output_reserve = context_token_budget(16_384)
 
     assert input_budget + output_reserve < 16_384
-    assert 16_384 - input_budget - output_reserve >= 1_024
+    # One shared policy reserves the exact 512-token protocol margin.
+    assert 16_384 - input_budget - output_reserve == 512
 
 
 def test_context_budget_details_are_the_runtime_contract():
@@ -105,6 +139,9 @@ def test_context_budget_details_are_the_runtime_contract():
         "effective_input_tokens": input_budget,
         "effective_output_tokens": output_reserve,
         "effective_input_chars": max(8_000, min(480_000, input_budget * 3)),
+        "effective_reserve_tokens": 3_276,
+        "safety_margin_tokens": 512,
+        "compaction_trigger_tokens": input_budget,
     }
 
 
@@ -238,7 +275,7 @@ def test_queued_run_rejects_provider_context_metadata_drift(monkeypatch, tmp_pat
     assert resolved["model"] == "gpt-5-mini"
 
 
-def test_the_output_reserve_shrinks_with_the_input_inside_the_window(monkeypatch, tmp_path):
+def test_the_output_reserve_does_not_shrink_to_hide_input_overflow(monkeypatch, tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     settings = {
         "provider": "openai",
@@ -258,9 +295,9 @@ def test_the_output_reserve_shrinks_with_the_input_inside_the_window(monkeypatch
     payload = {"model": settings["model"], "messages": [{"role": "user", "content": "问"}], "stream": True}
 
     assert _max_tokens_for(model, payload) == 2_048
-    # 输入变长，输出预算就得跟着缩：窗口是整次请求的 envelope，不是每项独立
+    # 输入增长不能靠偷偷缩小既定输出上限来绕开压缩/溢出处理。
     crowded = _max_tokens_for(
         model,
         {"model": settings["model"], "messages": [{"role": "user", "content": "长" * 60_000}], "stream": True},
     )
-    assert 0 < crowded < 2_048, crowded
+    assert crowded == 2_048

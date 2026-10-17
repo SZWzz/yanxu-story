@@ -2671,89 +2671,15 @@ def update_story_entity_record(
         }
         return updated
 
-    source_module = str(source.get("module") or "").strip()
-    source_path = str(source.get("document_path") or "").strip()
-    definition = STORY_ENTRY_DEFINITIONS.get(source_module)
-    if definition is None or source_path != definition["path"]:
-        raise StoryRevisionError(
-            "story_document_source_conflict", "the linked entity document identity is invalid", status=409
-        )
-    if str(source.get("entry_key") or "") != f"entity:{entity_id}":
-        raise StoryRevisionError(
-            "story_document_source_conflict", "the entity does not own a generated marker block", status=409
-        )
-
     updated_record = {**current, **changes}
-    owner_world_name = None
-    character_profile = None
-    world_rule_profile = None
-    world_profile = None
-    organization_profile = None
-    faction_profile = None
-    place_profile = None
-    term_profile = None
-    object_profile = None
-    if str(updated_record.get("kind") or "").strip() == "world_rule":
-        owner = store.get_world_rule_owner(entity_id)
-        owner_world_name = (owner.get("owner_world") or {}).get("name")
-        world_rule_profile = store.get_world_rule_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() == "character":
-        character_profile = store.get_character_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() == "world":
-        world_profile = store.get_world_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() == "organization":
-        organization_profile = store.get_organization_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() == "faction":
-        faction_profile = store.get_faction_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() in {"place", "location"}:
-        place_profile = store.get_place_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() == "term":
-        term_profile = store.get_term_profile(entity_id).get("profile") or {}
-    elif str(updated_record.get("kind") or "").strip() in {"object", "item"}:
-        object_profile = store.get_object_profile(entity_id).get("profile") or {}
-    module, _section_title, marker, block = _story_entity_document_block(
-        updated_record,
-        owner_world_name=owner_world_name,
-        character_profile=character_profile,
-        world_rule_profile=world_rule_profile,
-        world_profile=world_profile,
-        organization_profile=organization_profile,
-        faction_profile=faction_profile,
-        place_profile=place_profile,
-        term_profile=term_profile,
-        object_profile=object_profile,
+    prepared = prepare_story_entity_document_update(
+        notes_root, store, current, updated_record
     )
-    if module != source_module:
-        raise StoryRevisionError(
-            "story_document_source_conflict", "changing this entity type would move its linked document", status=409
-        )
-
-    root = Path(notes_root).expanduser().resolve()
-    target = (root / source_path).resolve()
-    if not validate_path_security(str(root), target):
-        raise StoryStateError("invalid story rule document path")
-    if not target.is_file():
-        raise StoryRevisionError(
-            "story_document_source_conflict", "the linked entity document is missing", status=409
-        )
-    try:
-        content = target.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise StoryStateError("failed to read story rule document") from exc
-    new_content = _replace_story_entity_block(
-        content,
-        module,
-        marker,
-        block,
-        is_owned_field=(
-            is_organization_profile_field if updated_record.get("kind") == "organization"
-            else is_faction_profile_field if updated_record.get("kind") == "faction"
-            else is_place_profile_field if updated_record.get("kind") in {"place", "location"}
-            else is_term_profile_field if updated_record.get("kind") == "term"
-            else is_object_profile_field if updated_record.get("kind") in {"object", "item"}
-            else None
-        ),
-    )
+    if prepared is None:  # pragma: no cover - source was checked above
+        raise StoryStateError("linked entity document disappeared during preparation")
+    source_path = str(prepared["path"])
+    content = str(prepared["before"])
+    new_content = str(prepared["after"])
 
     if new_content == content:
         updated = store.update_entity(
@@ -2782,6 +2708,7 @@ def update_story_entity_record(
             )
         )
 
+    root = Path(notes_root).expanduser().resolve()
     operation = _write_story_document(
         store,
         root,
@@ -2797,6 +2724,107 @@ def update_story_entity_record(
         "chapter_revision_id": operation.get("chapter_revision_id"),
     }
     return updated_entity
+
+
+def prepare_story_entity_document_update(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    current: Mapping[str, Any],
+    updated_record: Mapping[str, Any],
+    *,
+    content_override: str | None = None,
+) -> dict[str, str] | None:
+    """Prepare a linked entity's marker block without writing the document or DB."""
+
+    entity_id = str(current.get("id") or "").strip()
+    source = (current.get("metadata") or {}).get("story_rule_source")
+    if not isinstance(source, Mapping) or not source:
+        return None
+    source_module = str(source.get("module") or "").strip()
+    source_path = str(source.get("document_path") or "").strip()
+    definition = STORY_ENTRY_DEFINITIONS.get(source_module)
+    if definition is None or source_path != definition["path"]:
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the linked entity document identity is invalid", status=409
+        )
+    if str(source.get("entry_key") or "") != f"entity:{entity_id}":
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the entity does not own a generated marker block", status=409
+        )
+
+    kind = str(updated_record.get("kind") or "").strip()
+    owner_world_name = None
+    character_profile = None
+    world_rule_profile = None
+    world_profile = None
+    organization_profile = None
+    faction_profile = None
+    place_profile = None
+    term_profile = None
+    object_profile = None
+    if kind == "world_rule":
+        owner = store.get_world_rule_owner(entity_id)
+        owner_world_name = (owner.get("owner_world") or {}).get("name")
+        world_rule_profile = store.get_world_rule_profile(entity_id).get("profile") or {}
+    elif kind == "character":
+        character_profile = store.get_character_profile(entity_id).get("profile") or {}
+    elif kind == "world":
+        world_profile = store.get_world_profile(entity_id).get("profile") or {}
+    elif kind == "organization":
+        organization_profile = store.get_organization_profile(entity_id).get("profile") or {}
+    elif kind == "faction":
+        faction_profile = store.get_faction_profile(entity_id).get("profile") or {}
+    elif kind in {"place", "location"}:
+        place_profile = store.get_place_profile(entity_id).get("profile") or {}
+    elif kind == "term":
+        term_profile = store.get_term_profile(entity_id).get("profile") or {}
+    elif kind in {"object", "item"}:
+        object_profile = store.get_object_profile(entity_id).get("profile") or {}
+    module, _section_title, marker, block = _story_entity_document_block(
+        updated_record,
+        owner_world_name=owner_world_name,
+        character_profile=character_profile,
+        world_rule_profile=world_rule_profile,
+        world_profile=world_profile,
+        organization_profile=organization_profile,
+        faction_profile=faction_profile,
+        place_profile=place_profile,
+        term_profile=term_profile,
+        object_profile=object_profile,
+    )
+    if module != source_module:
+        raise StoryRevisionError(
+            "story_document_source_conflict", "changing this entity type would move its linked document", status=409
+        )
+
+    root = Path(notes_root).expanduser().resolve()
+    target = (root / source_path).resolve()
+    if not validate_path_security(str(root), target):
+        raise StoryStateError("invalid story rule document path")
+    if not target.is_file():
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the linked entity document is missing", status=409
+        )
+    try:
+        disk_content = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise StoryStateError("failed to read story rule document") from exc
+    content = disk_content if content_override is None else content_override
+    new_content = _replace_story_entity_block(
+        content,
+        module,
+        marker,
+        block,
+        is_owned_field=(
+            is_organization_profile_field if kind == "organization"
+            else is_faction_profile_field if kind == "faction"
+            else is_place_profile_field if kind in {"place", "location"}
+            else is_term_profile_field if kind == "term"
+            else is_object_profile_field if kind in {"object", "item"}
+            else None
+        ),
+    )
+    return {"path": source_path, "before": disk_content, "after": new_content}
 
 
 def update_story_relationship_record(

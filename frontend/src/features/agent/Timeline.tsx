@@ -9,6 +9,7 @@ import { renderPreview } from '../../domain/preview';
 import { fetchTurnOperations, reconcileOperation } from '../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
+import { CHILD_WAIT_NOTE, ChildRuns } from './ChildRuns';
 import { ChapterReviewReport } from './ChapterReviewReport';
 import { Button } from '../../components/ui/Button';
 import { StatusPill } from '../../components/ui/StatusPill';
@@ -303,6 +304,13 @@ function TurnRow({
         <UnknownRecovery projectId={projectId} sessionId={sessionId} turn={turn} />
       ) : null}
 
+      <ChildRuns
+        projectId={projectId}
+        sessionId={sessionId}
+        turnId={turn.turnId}
+        children={turn.childRuns ?? []}
+        onChanged={() => void useAgentStore.getState().refreshSession(projectId, sessionId)}
+      />
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
   );
@@ -1321,6 +1329,14 @@ function InteractionDetail({
   const items = Array.isArray(waiting?.items) ? (waiting.items as Record<string, unknown>[]) : [];
   const expiresAt = typeof waiting?.expires_at === 'string' ? waiting.expires_at : null;
   const kind = String(waiting?.kind ?? 'approval');
+  if (kind === 'child_wait' || items.some((item) => item.kind === 'child_wait')) {
+    return (
+      <section data-testid="child-wait-detail" role="status" className="text-ui text-ink-3">
+        <p>等待只读子任务</p>
+        <p>{CHILD_WAIT_NOTE}</p>
+      </section>
+    );
+  }
   const hasQuestion = items.some(
     (item) => item.kind === 'question' || item.tool_name === 'ask_user_question' || item.tool_name === 'ask_story_direction',
   );

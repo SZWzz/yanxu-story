@@ -787,9 +787,9 @@ def test_each_workflow_tells_the_model_which_shape_to_produce(tmp_path):
         "": instructions_for(""),
     }
     markers = {
-        "接着已有正文写": "continue_chapter",
+        "write only a continuation after the existing ending": "continue_chapter",
         "只输出替换该段的新文字": "rewrite_selection",
-        "不要改写正文": "continuity_check",
+        "do not rewrite or apply changes": "continuity_check",
     }
     for marker, owner in markers.items():
         # 每句指令只出现在它自己那种任务里：不串台，也不在普通回答里凭空冒出来。
@@ -798,6 +798,15 @@ def test_each_workflow_tells_the_model_which_shape_to_produce(tmp_path):
     for name in ("continue_chapter", "rewrite_selection", "continuity_check"):
         assert "Do not call write_chapter" in shaped[name]
     assert "Do not call write_chapter" not in shaped[""]
+
+
+def test_default_agent_instructions_clarify_ambiguous_targets_and_bound_discovery():
+    from backend.agent_harness import DEFAULT_INSTRUCTIONS
+
+    assert "ask_user_question" in DEFAULT_INSTRUCTIONS
+    assert "never guess" in DEFAULT_INSTRUCTIONS
+    assert "not evidence of provider failure" in DEFAULT_INSTRUCTIONS
+    assert "clearly implies" in DEFAULT_INSTRUCTIONS
 
 
 @pytest.fixture

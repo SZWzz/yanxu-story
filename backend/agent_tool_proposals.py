@@ -6,8 +6,13 @@ from typing import Any, Mapping
 
 from .agent_limits import serialized_size
 from .agent_tool_contracts import AgentToolContext
+from .agent_tool_scope import _record_verdict, tool_scope as _tool_scope
 from .agent_tool_schemas import (
     ApplyStoryProposalsArgs,
+    AddStoryPositionPrecedenceArgs,
+    CreateStoryPositionArgs,
+    RejectStoryProposalsArgs,
+    ReadMaterialStateAtPositionArgs,
     StageChapterChangeArgs,
     StageEntityChangeArgs,
     StageFactChangeArgs,
@@ -16,6 +21,7 @@ from .agent_tool_schemas import (
     StageSemanticRefactorArgs,
     StageStoryChangeArgs,
     StageThreadChangeArgs,
+    WriteStoryTimeModelArgs,
     _validate_nested_payload,
 )
 from .agent_tool_workspace import workspace_path as _workspace_path
@@ -46,40 +52,113 @@ _DIRECT_STORY_PROPOSAL_KINDS = frozenset(
         "relationship_create", "relationship_update", "relationship_delete",
         "fact_create", "fact_update", "fact_delete",
         "thread_create", "thread_update", "thread_delete",
+        "story_time_model_update", "story_position_create", "story_position_precedence_create",
+        "story_changeset",
     }
 )
 
 
-def _author_material_apply_manifest(ctx: AgentToolContext) -> Mapping[str, Any]:
+APPLY_PROPOSALS_TOOL_NAME = "apply_story_proposals"
+REJECT_PROPOSALS_TOOL_NAME = "reject_story_proposals"
+
+
+def resolve_session_adoption_scope(store: Any, session_id: str) -> tuple[str, ...]:
+    """Resolve the author's adoption reference to exactly one pending batch.
+
+    Returns the ids only when this session holds exactly one pending batch (a
+    batch is the proposals staged by one earlier turn). Several batches or none
+    stay unresolved, so the author is asked once instead of the server guessing.
+    """
+
+    prefix = f"{session_id}:"
+    batches: dict[str, list[str]] = {}
+    for proposal in store.list_proposals(status="pending"):
+        operation_id = str(proposal.get("operation_id") or "")
+        if not operation_id.startswith(prefix):
+            continue
+        batch = operation_id[len(prefix):].split(":", 1)[0]
+        batches.setdefault(batch, []).append(str(proposal.get("id") or ""))
+    if len(batches) != 1:
+        return ()
+    return tuple(sorted(next(iter(batches.values()))))
+
+
+def _require_declared_apply_tool(ctx: AgentToolContext) -> Mapping[str, Any]:
+    """Protocol consistency only: the call belongs to this turn's declared batch.
+
+    This is not an approval. Route profile ids, rule ids and phases are
+    deliberately **not** consulted here (TA01).
+    """
+
     manifest = ctx.context_snapshot.get("tool_exposure_manifest")
-    if not isinstance(manifest, Mapping):
-        raise StoryStateError("author_approval_required: apply this proposal from an explicit approval message")
-    profiles = manifest.get("profile_ids")
-    rules = manifest.get("rule_ids")
-    phases = manifest.get("intent_phases")
-    selected = manifest.get("selected_tool_names")
+    selected = manifest.get("selected_tool_names") if isinstance(manifest, Mapping) else None
     if (
-        manifest.get("project_id") != ctx.project_id
+        not isinstance(manifest, Mapping)
+        or manifest.get("project_id") != ctx.project_id
         or manifest.get("session_id") != ctx.session_id
         or manifest.get("turn_id") != ctx.turn_id
-        or not isinstance(profiles, (list, tuple))
-        or "materials_apply" not in profiles
-        or not isinstance(rules, (list, tuple))
-        or "materials.apply.v1" not in rules
-        or not isinstance(phases, (list, tuple))
-        or "apply" not in phases
         or not isinstance(selected, (list, tuple))
-        or "apply_story_proposals" not in selected
+        or APPLY_PROPOSALS_TOOL_NAME not in selected
     ):
-        raise StoryStateError("author_approval_required: apply this proposal from an explicit approval message")
+        raise StoryStateError(
+            "author_approval_required: adoption must belong to the current turn's declared tools"
+        )
     return manifest
+
+
+def _author_material_apply_baseline(ctx: AgentToolContext) -> Mapping[str, Any]:
+    """The adoption authorization is the server-frozen confirmation of the scope.
+
+    It is produced either from the author's persisted approval of this exact
+    preview or from the turn's recorded author confirmation. A routing profile
+    or rule id is never sufficient.
+    """
+
+    baseline = ctx.approval_baseline if isinstance(ctx.approval_baseline, Mapping) else {}
+    versions = baseline.get("proposal_versions")
+    if not isinstance(versions, Mapping) or not versions:
+        raise StoryStateError(
+            "author_approval_required: adoption needs a server-recorded author confirmation "
+            "for these exact proposals"
+        )
+    return baseline
+
+
+def _verified_story_proposals(
+    ctx: AgentToolContext,
+    args: ApplyStoryProposalsArgs,
+    baseline: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], ...]:
+    proposals = _story_proposals_for_apply(ctx, args)
+    versions = baseline.get("proposal_versions")
+    confirmed = versions if isinstance(versions, Mapping) else {}
+    for proposal in proposals:
+        proposal_id = str(proposal.get("id") or "")
+        bound = str(confirmed.get(proposal_id) or "")
+        if not bound:
+            raise StoryStateError(
+                f"proposal_not_confirmed: {proposal_id} is not in the author's confirmed set"
+            )
+        if bound != str(proposal.get("payload_hash") or ""):
+            raise StoryStateError(
+                f"proposal_version_changed: {proposal_id} changed after the author confirmed it"
+            )
+    return proposals
 
 
 def _approved_story_proposals(
     ctx: AgentToolContext,
     args: ApplyStoryProposalsArgs,
 ) -> tuple[Mapping[str, Any], ...]:
-    _author_material_apply_manifest(ctx)
+    _require_declared_apply_tool(ctx)
+    baseline = _author_material_apply_baseline(ctx)
+    return _verified_story_proposals(ctx, args, baseline)
+
+
+def _story_proposals_for_apply(
+    ctx: AgentToolContext,
+    args: ApplyStoryProposalsArgs,
+) -> tuple[Mapping[str, Any], ...]:
     rows: list[Mapping[str, Any]] = []
     for proposal_id in args.proposal_ids:
         proposal = ctx.store.get_proposal(proposal_id)
@@ -93,6 +172,8 @@ def _approved_story_proposals(
         if proposal.get("status") not in {"pending", "accepted", "committed"}:
             raise StoryStateError("proposal_stale: proposal is no longer pending")
         rows.append(proposal)
+    if any(str(row.get("kind") or "") == "story_changeset" for row in rows) and len(rows) != 1:
+        raise StoryStateError("aggregate changesets must be adopted as one proposal per operation")
     return tuple(rows)
 
 
@@ -100,7 +181,7 @@ def _preview_apply_story_proposals(
     ctx: AgentToolContext,
     args: ApplyStoryProposalsArgs,
 ) -> Mapping[str, Any]:
-    proposals = _approved_story_proposals(ctx, args)
+    proposals = _story_proposals_for_apply(ctx, args)
     return {
         "summary": f"作者在当前对话中确认采用 {len(proposals)} 项故事资料",
         "target": "story.material.canon",
@@ -114,8 +195,190 @@ def _preview_apply_story_proposals(
             }
             for item in proposals
         ],
-        "risk": "将按提案校验并写入当前项目正典，逐项记录 Story Commit。",
+        "risk": "将按提案校验并写入当前项目正典；聚合故事变更集会以一个 Story Commit 整组记录。",
         "reversible": True,
+        # Freeze the exact confirmed versions so a later content change cannot
+        # be adopted under this approval (TA01).
+        "approval_baseline": {
+            "target_id": "story.material.canon",
+            "proposal_versions": {
+                str(item.get("id") or ""): str(item.get("payload_hash") or "")
+                for item in proposals
+            },
+        },
+    }
+
+
+def _require_declared_reject_tool(ctx: AgentToolContext) -> Mapping[str, Any]:
+    """Reject calls that were not included in this turn's server-owned tool manifest."""
+
+    manifest = ctx.context_snapshot.get("tool_exposure_manifest")
+    selected = manifest.get("selected_tool_names") if isinstance(manifest, Mapping) else None
+    if (
+        not isinstance(manifest, Mapping)
+        or manifest.get("project_id") != ctx.project_id
+        or manifest.get("session_id") != ctx.session_id
+        or manifest.get("turn_id") != ctx.turn_id
+        or not isinstance(selected, (list, tuple))
+        or REJECT_PROPOSALS_TOOL_NAME not in selected
+    ):
+        raise StoryStateError(
+            "proposal_rejection_not_declared: rejection must belong to the current turn's declared tools"
+        )
+    return manifest
+
+
+def _story_proposals_for_rejection(
+    ctx: AgentToolContext,
+    args: RejectStoryProposalsArgs,
+) -> tuple[Mapping[str, Any], ...]:
+    rows: list[Mapping[str, Any]] = []
+    for proposal_id in args.proposal_ids:
+        proposal = ctx.store.get_proposal(proposal_id)
+        if proposal is None:
+            raise StoryStateError(f"proposal_not_found: {proposal_id}")
+        if proposal.get("kind") not in _DIRECT_STORY_PROPOSAL_KINDS:
+            raise StoryStateError("proposal_kind_not_rejectable: only story-material proposals can be rejected here")
+        if proposal.get("status") not in {"pending", "rejected"}:
+            raise StoryStateError("proposal_stale: only pending story-material proposals can be rejected")
+        rows.append(proposal)
+    return tuple(rows)
+
+
+def _preview_reject_story_proposals(
+    ctx: AgentToolContext,
+    args: RejectStoryProposalsArgs,
+) -> Mapping[str, Any]:
+    proposals = _story_proposals_for_rejection(ctx, args)
+
+    def title_of(item: Mapping[str, Any]) -> str:
+        after = item.get("after")
+        after = after if isinstance(after, Mapping) else {}
+        payload = item.get("payload")
+        payload = payload if isinstance(payload, Mapping) else {}
+        changes = payload.get("changes")
+        changes = changes if isinstance(changes, Mapping) else {}
+        affected = item.get("affected")
+        affected = affected if isinstance(affected, Mapping) else {}
+        kind = str(item.get("kind") or "")
+        relationship_type = after.get("relation_type") or changes.get("relation_type")
+        if relationship_type:
+            source_id = after.get("source_entity_id") or changes.get("source_entity_id")
+            target_id = after.get("target_entity_id") or changes.get("target_entity_id")
+            return f"关系提案：{source_id or '未知实体'} → {target_id or '未知实体'}（{relationship_type}）"
+        predicate = after.get("predicate") or changes.get("predicate")
+        if predicate:
+            subject_id = after.get("subject_entity_id") or changes.get("subject_entity_id")
+            object_value = after.get("object_value") or changes.get("object_value")
+            object_id = after.get("object_entity_id") or changes.get("object_entity_id")
+            object_label = object_value or object_id or "未指定对象"
+            return f"事实提案：{subject_id or '未知实体'} · {predicate} · {object_label}"
+        return str(
+            after.get("title")
+            or changes.get("title")
+            or after.get("name")
+            or changes.get("name")
+            or affected.get("entity_name")
+            or item.get("commit_message")
+            or f"{kind or '故事资料'}提案"
+        )
+
+    return {
+        "summary": f"驳回 {sum(item.get('status') == 'pending' for item in proposals)} 条待审故事资料提案",
+        "target": "story.material.proposal_status",
+        "proposal_ids": [str(item.get("id") or "") for item in proposals],
+        "proposals": [
+            {
+                "id": str(item.get("id") or ""),
+                "kind": str(item.get("kind") or ""),
+                "status": str(item.get("status") or ""),
+                "title": title_of(item),
+                "affected": dict(item.get("affected") or {}),
+            }
+            for item in proposals
+        ],
+        "risk": "只将当前项目清单中精确指定的待审故事资料提案标记为已驳回；不写入正典，也不创建 Story Commit。",
+        "reversible": True,
+        "approval_baseline": {
+            "target_id": "story.material.proposal_status",
+            "proposal_versions": {
+                str(item.get("id") or ""): str(item.get("payload_hash") or "")
+                for item in proposals
+            },
+        },
+    }
+
+
+def _verified_story_proposals_for_rejection(
+    ctx: AgentToolContext,
+    args: RejectStoryProposalsArgs,
+) -> tuple[Mapping[str, Any], ...]:
+    _require_declared_reject_tool(ctx)
+    baseline = ctx.approval_baseline if isinstance(ctx.approval_baseline, Mapping) else {}
+    versions = baseline.get("proposal_versions")
+    confirmed = versions if isinstance(versions, Mapping) else {}
+    proposals = _story_proposals_for_rejection(ctx, args)
+    for proposal in proposals:
+        proposal_id = str(proposal.get("id") or "")
+        bound = str(confirmed.get(proposal_id) or "")
+        if not bound:
+            raise StoryStateError(f"proposal_not_confirmed: {proposal_id} is not in the approved rejection preview")
+        if bound != str(proposal.get("payload_hash") or ""):
+            raise StoryStateError(f"proposal_version_changed: {proposal_id} changed after preview")
+    return proposals
+
+
+async def _reject_story_proposals(
+    ctx: AgentToolContext,
+    args: RejectStoryProposalsArgs,
+) -> dict[str, Any]:
+    proposals = _verified_story_proposals_for_rejection(ctx, args)
+    results: list[dict[str, Any]] = []
+    for proposal in proposals:
+        proposal_id = str(proposal.get("id") or "")
+        if proposal.get("status") == "rejected":
+            results.append({"proposal_id": proposal_id, "kind": proposal.get("kind"), "status": "already_rejected"})
+            continue
+        try:
+            ctx.store.set_proposal_status(
+                proposal_id,
+                "rejected",
+                expected_status="pending",
+                expected_payload_hash=str(proposal.get("payload_hash") or ""),
+            )
+        except StoryStateError as exc:
+            # A simultaneous review may have settled the proposal after the
+            # preview. Treat an identical rejection as idempotent; never
+            # overwrite a newly accepted or changed proposal.
+            latest = ctx.store.get_proposal(proposal_id)
+            if (
+                latest is not None
+                and latest.get("status") == "rejected"
+                and str(latest.get("payload_hash") or "") == str(proposal.get("payload_hash") or "")
+            ):
+                results.append({"proposal_id": proposal_id, "kind": proposal.get("kind"), "status": "already_rejected"})
+            else:
+                code = str(getattr(exc, "code", "") or str(exc).split(":", 1)[0] or "proposal_rejection_failed")
+                results.append({"proposal_id": proposal_id, "kind": proposal.get("kind"), "status": "failed", "code": code})
+            continue
+        results.append({"proposal_id": proposal_id, "kind": proposal.get("kind"), "status": "rejected"})
+
+    rejected_count = sum(item.get("status") == "rejected" for item in results)
+    already_rejected_count = sum(item.get("status") == "already_rejected" for item in results)
+    failed = [item for item in results if item.get("status") == "failed"]
+    if failed:
+        message = f"驳回部分完成：已驳回 {rejected_count} 条，原已驳回 {already_rejected_count} 条，{len(failed)} 条状态已变化未处理。"
+    else:
+        message = f"驳回完成：已驳回 {rejected_count} 条，原已驳回 {already_rejected_count} 条；正典未变更。"
+    return {
+        "project_id": ctx.project_id,
+        "rejected": results,
+        "requested_count": len(proposals),
+        "rejected_count": rejected_count,
+        "already_rejected_count": already_rejected_count,
+        "failed_count": len(failed),
+        "complete": not failed and len(results) == len(proposals),
+        "message": message,
     }
 
 
@@ -127,21 +390,33 @@ async def _apply_story_proposals(
     review = ReviewService(ctx.store, notes_root=ctx.notes_root)
     results: list[dict[str, Any]] = []
     failure: dict[str, str] | None = None
-    for proposal in proposals:
+    failure_index: int | None = None
+    for index, proposal in enumerate(proposals):
         proposal_id = str(proposal.get("id") or "")
         if proposal.get("status") == "committed":
             results.append({"proposal_id": proposal_id, "kind": proposal.get("kind"), "status": "already_committed"})
             continue
         try:
+            review_kwargs: dict[str, Any] = {}
+            if proposal.get("kind") == "story_changeset" and ctx.operation_id:
+                operation_args_hash = str(ctx.approval_baseline.get("args_hash") or "")
+                if not operation_args_hash:
+                    raise ReviewError("outcome_unknown: Agent operation arguments are not bound")
+                review_kwargs = {
+                    "agent_operation_id": ctx.operation_id,
+                    "agent_operation_args_hash": operation_args_hash,
+                }
             committed = review.commit_agent_proposal(
                 proposal_id=proposal_id,
                 message=str(proposal.get("commit_message") or "作者在对话中确认的故事资料"),
+                **review_kwargs,
             )
         except (ReviewError, StoryStateError, ValueError) as exc:
             failure = {
                 "proposal_id": proposal_id,
                 "code": str(getattr(exc, "code", "") or "proposal_apply_failed"),
             }
+            failure_index = index
             break
         commit = committed.get("commit") if isinstance(committed, Mapping) else None
         results.append(
@@ -152,16 +427,36 @@ async def _apply_story_proposals(
                 "commit_id": str(commit.get("id") or "") if isinstance(commit, Mapping) else "",
             }
         )
+    committed_count = sum(item.get("status") == "committed" for item in results)
+    already_committed_count = sum(item.get("status") == "already_committed" for item in results)
+    not_attempted = (
+        [str(item.get("id") or "") for item in proposals[failure_index + 1 :]]
+        if failure_index is not None
+        else []
+    )
+    if failure is not None:
+        message = (
+            f"采用中断：新写入 {committed_count} 项，之前已采用 {already_committed_count} 项；"
+            f"另有 1 项失败，{len(not_attempted)} 项未尝试。"
+        )
+    elif already_committed_count:
+        message = (
+            f"采用核对完成：新写入 {committed_count} 项，之前已采用 {already_committed_count} 项；"
+            "所有提案均已核对。"
+        )
+    else:
+        message = f"采用完成：新写入 {committed_count} 项，并为每项记录 Story Commit。"
     return {
         "project_id": ctx.project_id,
         "applied": results,
         "failed": failure,
+        "requested_count": len(proposals),
+        "committed_count": committed_count,
+        "already_committed_count": already_committed_count,
+        "failed_count": 1 if failure is not None else 0,
+        "not_attempted_proposal_ids": not_attempted,
         "complete": failure is None and len(results) == len(proposals),
-        "message": (
-            "故事资料提案已逐项写入正典并记录 Story Commit。"
-            if failure is None
-            else "部分提案已写入；其余提案未能提交，请先核对失败项。"
-        ),
+        "message": message,
     }
 
 
@@ -416,6 +711,15 @@ async def _stage_material_change(
 ) -> dict[str, Any]:
     """资料候选：只暂存 pending，不改资料（采用走作者审批路径）。"""
 
+    extension_values = args.changes.get("extension_values")
+    if isinstance(extension_values, Mapping) and extension_values:
+        # Recheck reference targets at execution time, after any approval wait.
+        from .agent_tool_material_fields import preview_material_extension_values
+
+        preview_material_extension_values(ctx, args.entity_id, extension_values)
+    if args.effective_position_id and ctx.store.get_position(args.effective_position_id) is None:
+        raise StoryStateError("story state change position not found in this project")
+
     operation_id = f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or 'material_update'}"
     proposal = stage_material_candidate(
         ctx.store,
@@ -423,6 +727,7 @@ async def _stage_material_change(
         args.source_revision,
         args.changes,
         reason=args.reason,
+        effective_position_id=args.effective_position_id,
         operation_id=operation_id,
         # 同一个工具调用重放不会建出第二张候选；换了参数则按指纹冲突拒绝。
         idempotency_key=operation_id,
@@ -435,6 +740,138 @@ async def _stage_material_change(
         # verifies the intended stage action and lets the Agent report that it awaits the author.
         ctx.loop_guard.mark_server_verification()
     return material_candidate_result(proposal, project_id=ctx.project_id)
+
+
+async def _read_story_time_model(ctx: AgentToolContext, _args: Any) -> dict[str, Any]:
+    return ctx.store.get_story_time_model()
+
+
+async def _read_material_state_at_position(
+    ctx: AgentToolContext, args: ReadMaterialStateAtPositionArgs
+) -> dict[str, Any]:
+    entity = ctx.store.get_entity(args.entity_id)
+    if entity is None:
+        raise StoryStateError("entity not found")
+    scope = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, scope, "entity", str(entity["id"]))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "entity_id": str(entity["id"]),
+            "position_id": args.position_id,
+            "scope": scope,
+            "withheld": [blocked],
+            "fields": [],
+        }
+
+    result = ctx.store.story_state_at_position(args.entity_id, args.position_id)
+    from .story_material_field_service import MaterialFieldService
+
+    snapshot = MaterialFieldService(ctx.store).read_values(str(entity["id"]))
+    extension_types = {
+        str(field.get("id") or ""): str(field.get("value_type") or "")
+        for field in snapshot.get("definitions") or []
+    }
+
+    def hidden_reference(value: Any) -> bool:
+        target_id = str(
+            (value.get("target_entity_id") if isinstance(value, Mapping) else None)
+            or value
+            or ""
+        ).strip()
+        if not target_id:
+            return False
+        target = ctx.store.get_entity(target_id)
+        return target is None or _record_verdict(ctx, scope, "entity", target_id) is not None
+
+    fields: list[dict[str, Any]] = []
+    for original in result.get("fields") or []:
+        field = dict(original)
+        if field.get("field_kind") == "extension" and extension_types.get(str(field.get("field_id"))) == "reference":
+            values = [field.get("value"), field.get("current_value")]
+            values.extend(
+                value
+                for change in field.get("changes") or []
+                for value in (change.get("before"), change.get("after"))
+            )
+            if any(hidden_reference(value) for value in values):
+                field.update(
+                    status="withheld",
+                    value=None,
+                    current_value=None,
+                    changes=[],
+                )
+        fields.append(field)
+    return {**result, "fields": fields, "scope": scope, "withheld": []}
+
+
+async def _write_story_time_model(
+    ctx: AgentToolContext, args: WriteStoryTimeModelArgs
+) -> dict[str, Any]:
+    current = ctx.store.get_story_time_model()["settings"]
+    if str(current.get("revision_id") or "0") != args.expected_revision_id:
+        raise StoryStateError("story_time_model_revision_moved: reread the current time model")
+    after = {
+        "project_id": ctx.project_id,
+        "calendar_name": args.calendar_name.strip(),
+        "era_name": args.era_name.strip(),
+        "smallest_unit": args.smallest_unit.strip(),
+        "conventions": dict(args.conventions),
+        "expected_revision_id": args.expected_revision_id,
+    }
+    return _stage_typed_proposal(
+        ctx,
+        kind="story_time_model_update",
+        payload=after,
+        before=current,
+        after={key: value for key, value in after.items() if key != "expected_revision_id"},
+        affected={"project_id": ctx.project_id},
+        commit_message=args.commit_message,
+    )
+
+
+async def _create_story_position(
+    ctx: AgentToolContext, args: CreateStoryPositionArgs
+) -> dict[str, Any]:
+    if args.chapter_id and ctx.store.get_chapter(args.chapter_id) is None:
+        raise StoryStateError("story position chapter reference is not in this project")
+    position = {
+        "label": args.label.strip(),
+        "calendar_label": args.calendar_label.strip(),
+        "chapter_id": args.chapter_id,
+        "metadata": dict(args.metadata),
+    }
+    return _stage_typed_proposal(
+        ctx,
+        kind="story_position_create",
+        payload=position,
+        after=position,
+        affected={"position_label": position["label"], "chapter_id": args.chapter_id},
+        commit_message=args.commit_message,
+    )
+
+
+async def _add_story_position_precedence(
+    ctx: AgentToolContext, args: AddStoryPositionPrecedenceArgs
+) -> dict[str, Any]:
+    before = args.before_position_id
+    after = args.after_position_id
+    if ctx.store.get_position(before) is None or ctx.store.get_position(after) is None:
+        raise StoryStateError("story position precedence endpoints must exist in this project")
+    with ctx.store.connection_scope() as connection:
+        if before == after or before in ctx.store._connected(
+            connection, kind="precedence", start=after, direction="out"
+        ):
+            raise StoryStateError("story position precedence would create a cycle")
+    edge = {"before_position_id": before, "after_position_id": after, "note": args.note.strip()}
+    return _stage_typed_proposal(
+        ctx,
+        kind="story_position_precedence_create",
+        payload=edge,
+        after=edge,
+        affected={"before_position_id": before, "after_position_id": after},
+        commit_message=args.commit_message,
+    )
 
 
 async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -> dict[str, Any]:

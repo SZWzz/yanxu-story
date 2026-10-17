@@ -284,6 +284,8 @@ def test_committed_entity_change_returns_the_created_entity_id(tmp_path):
 
 def test_agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_queue(tmp_path):
     store, context, _alice, _bob, chapter = _story_context(tmp_path)
+    # 完整正文经过本次作者确认写入后，应同步完成章节生命周期状态。
+    chapter = store.update_chapter(chapter["id"], status="planned")
     registry = build_story_tool_registry()
     definitions = {definition.name: definition for definition in registry.definitions()}
     visible = {definition.name for definition in registry.visible_definitions()}
@@ -320,6 +322,8 @@ def test_agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_
     )
     assert preview["canonical"] is True
     assert preview["target"] == "chapter.md"
+    assert preview["chapter_status"] == {"before": "planned", "after": "completed"}
+    assert "标记为已完成" in preview["summary"]
     assert "灯塔" in preview["diff"]
 
     context = replace(
@@ -329,9 +333,13 @@ def test_agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_
     )
     result = _run(definitions["write_chapter"].handler(context, args))
     assert result["status"] == "committed"
+    assert result["chapter"]["status"] == "completed"
     assert result["commit"]["id"]
     assert result["chapter"]["current_revision_id"] != chapter["current_revision_id"]
     assert (tmp_path / "chapter.md").read_text(encoding="utf-8") == content
+    delivery = NarrativeStore(store).preview_delivery()
+    assert delivery["status"] == "ready"
+    assert not any(issue["code"] == "chapter_not_completed" for issue in delivery["issues"])
     assert NarrativeStore(store).list_candidates() == []
 
 

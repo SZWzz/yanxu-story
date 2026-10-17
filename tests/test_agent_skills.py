@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -22,7 +25,7 @@ from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness  # noqa: E402
 from backend.agent_service import AgentService  # noqa: E402
 from backend.agent_store import AgentConflict  # noqa: E402
-from backend.agent_skills import SkillError, SkillRuntime  # noqa: E402
+from backend.agent_skills import SkillError, SkillRuntime, skill_archive_upload_path  # noqa: E402
 from backend.agent_tools import (  # noqa: E402
     AgentToolContext,
     AgentToolRegistry,
@@ -75,7 +78,11 @@ def test_runtime_reads_standard_skill_metadata_without_loading_the_body(tmp_path
         ),
         body="# Private procedure\n\nDo not put this in the catalog.\n",
     )
-    runtime = SkillRuntime(tmp_path, available_tools={"read_file", "search_story_context"}, platform="linux")
+    # This test owns its catalog; application bundle growth is tested separately.
+    runtime = SkillRuntime(
+        tmp_path, available_tools={"read_file", "search_story_context"}, platform="linux",
+        builtin_roots=[tmp_path / "empty-builtins"],
+    )
 
     catalog = runtime.list_skills()
 
@@ -269,7 +276,10 @@ def test_runtime_discovers_project_skill_roots_with_canonical_precedence(tmp_pat
         ),
     )
 
-    catalog = SkillRuntime(tmp_path, available_tools={"read_file"}, platform="linux").list_skills()
+    catalog = SkillRuntime(
+        tmp_path, available_tools={"read_file"}, platform="linux",
+        builtin_roots=[tmp_path / "empty-builtins"],
+    ).list_skills()
 
     assert [item["name"] for item in catalog["skills"]] == ["shared-workflow"]
     assert catalog["skills"][0]["path"].startswith(".storyide/skills/")
@@ -361,6 +371,176 @@ def test_harness_injects_only_a_compact_skill_index(tmp_path):
     assert "Full private workflow" not in prompt
 
 
+def test_skill_index_groups_routing_metadata_without_loading_skill_body(tmp_path):
+    directory = _write_skill(
+        tmp_path,
+        "routed-review",
+        body="# Private procedure\n\nNever put this in the index.\n",
+    )
+    skill_file = directory / "SKILL.md"
+    (directory / ".storyide-routing.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "skill_fingerprint": hashlib.sha256(skill_file.read_bytes()).hexdigest(),
+                "category": "story-review",
+                "when_to_use": ["检查剧情连续性与时间线"],
+                "avoid_when": ["只需直接续写正文"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+    index = runtime.system_prompt_index()
+    descriptor = runtime.list_skills()["skills"][0]
+
+    assert "story-review" in index
+    assert "检查剧情连续性与时间线" in index
+    assert "只需直接续写正文" in index
+    assert "Never put this in the index" not in index
+    assert descriptor["category"] == "story-review"
+    assert descriptor["when_to_use"] == ["检查剧情连续性与时间线"]
+
+
+def test_skill_routing_metadata_is_ignored_after_skill_body_changes(tmp_path):
+    directory = _write_skill(tmp_path, "stale-route")
+    skill_file = directory / "SKILL.md"
+    (directory / ".storyide-routing.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "skill_fingerprint": hashlib.sha256(skill_file.read_bytes()).hexdigest(),
+                "category": "story-writing",
+                "when_to_use": ["续写章节"],
+                "avoid_when": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    skill_file.write_text(skill_file.read_text(encoding="utf-8") + "\nUpdated procedure.\n", encoding="utf-8")
+
+    descriptor = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"]).list_skills()["skills"][0]
+
+    assert descriptor["category"] == "unclassified"
+    assert descriptor["when_to_use"] == []
+
+
+def test_uploaded_skill_install_persists_agent_classification(tmp_path):
+    archive_id = "a" * 32
+    session_id = "session-1"
+    archive_path = skill_archive_upload_path(tmp_path, session_id, archive_id)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_buffer = io.BytesIO()
+    skill_text = (
+        "---\n"
+        "name: continuity-audit\n"
+        "description: Review a story for continuity issues.\n"
+        "---\n"
+        "# Procedure\n\nCheck names, chronology, and cause/effect.\n"
+    )
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", skill_text)
+    archive_bytes = archive_buffer.getvalue()
+    archive_path.write_bytes(archive_bytes)
+    archive_hash = hashlib.sha256(archive_bytes).hexdigest()
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+    route = {
+        "category": "story-review",
+        "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+        "when_to_use": ["检查正文与设定之间的矛盾", "核对人物关系和时间线"],
+        "avoid_when": ["只要求续写新正文"],
+    }
+
+    preview = runtime.preview_install_uploaded_archive(
+        archive_id=archive_id,
+        session_id=session_id,
+        expected_hash=archive_hash,
+        **route,
+    )
+    installed = runtime.install_uploaded_archive(
+        archive_id=archive_id,
+        session_id=session_id,
+        expected_hash=archive_hash,
+        **route,
+    )
+    descriptor = runtime.list_skills()["skills"][0]
+
+    assert preview["classification"] == route
+    assert installed["status"] == "installed"
+    assert descriptor["name"] == "continuity-audit"
+    assert descriptor["category"] == "story-review"
+    assert descriptor["when_to_use"] == route["when_to_use"]
+    assert descriptor["avoid_when"] == route["avoid_when"]
+    assert (tmp_path / ".storyide" / "skills" / "continuity-audit" / ".storyide-routing.json").is_file()
+
+
+def test_custom_skill_category_requires_a_definition_and_reuses_it(tmp_path):
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+
+    def upload(skill_name, archive_id):
+        archive_path = skill_archive_upload_path(tmp_path, "session-1", archive_id)
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_buffer = io.BytesIO()
+        skill_text = (
+            "---\n"
+            f"name: {skill_name}\n"
+            "description: Collect and organize external reference materials.\n"
+            "---\n"
+            "# Procedure\n\nCollect sources and preserve their provenance.\n"
+        )
+        with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("SKILL.md", skill_text)
+        archive_bytes = archive_buffer.getvalue()
+        archive_path.write_bytes(archive_bytes)
+        return hashlib.sha256(archive_bytes).hexdigest()
+
+    first_id = "b" * 32
+    first_hash = upload("source-synthesis", first_id)
+    first_route = {
+        "category": "source-synthesis",
+        "when_to_use": ["整理多来源资料并保留来源依据"],
+    }
+    with pytest.raises(SkillError, match="category needs a concise definition"):
+        runtime.preview_install_uploaded_archive(
+            archive_id=first_id,
+            session_id="session-1",
+            expected_hash=first_hash,
+            **first_route,
+        )
+
+    category_description = "跨来源汇总资料，并保留可追溯的来源和证据"
+    first_route["category_description"] = category_description
+    runtime.install_uploaded_archive(
+        archive_id=first_id,
+        session_id="session-1",
+        expected_hash=first_hash,
+        **first_route,
+    )
+
+    second_id = "c" * 32
+    second_hash = upload("reference-digest", second_id)
+    reused = runtime.preview_install_uploaded_archive(
+        archive_id=second_id,
+        session_id="session-1",
+        expected_hash=second_hash,
+        category="source-synthesis",
+        when_to_use=["整理多来源资料并保留来源依据"],
+    )
+    assert reused["classification"]["category_description"] == category_description
+
+    with pytest.raises(SkillError, match="reuse its existing definition"):
+        runtime.preview_install_uploaded_archive(
+            archive_id=second_id,
+            session_id="session-1",
+            expected_hash=second_hash,
+            category="source-synthesis",
+            category_description="A conflicting definition",
+            when_to_use=["整理多来源资料并保留来源依据"],
+        )
+
+
 def test_builtin_prose_skill_is_discoverable_for_every_project(tmp_path):
     runtime = SkillRuntime(tmp_path)
 
@@ -390,6 +570,25 @@ def test_harness_routes_prose_tasks_to_the_builtin_writing_skill(tmp_path):
     assert "正文生成或改写" in instructions
     assert "explicitly asks for 去 AI 味" in instructions
     assert "anti-ai-patterns-zh.md" in instructions
+
+
+@pytest.mark.parametrize(
+    ("workflow", "required_skills"),
+    [
+        ("continue_chapter", ("story-long-write", "humanized-chinese-prose")),
+        ("rewrite_selection", ("story-long-write", "humanized-chinese-prose")),
+        ("continuity_check", ("story-review",)),
+    ],
+)
+def test_harness_requires_matching_skills_for_selected_workflows(tmp_path, workflow, required_skills):
+    context = _context(tmp_path)
+    context.context_snapshot["workflow"] = workflow
+
+    instructions = instructions_for(context, base="base instructions")
+
+    assert "Workflow Skills for this task (must load before substantive work):" in instructions
+    assert "Call view_skill for each listed Skill" in instructions
+    assert all(name in instructions for name in required_skills)
 
 
 def test_skill_update_rejects_a_stale_author_preview(tmp_path):

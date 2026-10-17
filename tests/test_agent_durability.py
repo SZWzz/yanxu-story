@@ -27,6 +27,7 @@ from backend.agent_service import (  # noqa: E402
     _artifact_spec,
     _incomplete_artifact_spec,
 )
+from backend.agent_capability_status import stable_capability_request_id  # noqa: E402
 from backend.agent_store import AgentConflict, AgentExpired, AgentStore  # noqa: E402
 from backend.execution_admission import AdmissionError  # noqa: E402
 from backend.agent_tool_outcomes import ToolRejected  # noqa: E402
@@ -136,7 +137,17 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
         stream_fn_factory=lambda **_kw: core_script(call_tools=["mutate_story"], output_text="已完成"),
         registry_factory=factory,
     )
-    session = first.create_session("alpha")
+    session = first.create_session("alpha", authorization_mode="ask")
+    historic_message = {"role": "user", "content": "界" * 500_100}
+    store = first._store("alpha")
+    store.update_session_history(session["id"], [historic_message])
+    # Recreate a pre-transcript session: legacy history exists before the
+    # one-time archive migration, so the first submitted turn must archive it.
+    with store._connect() as connection:  # noqa: SLF001
+        connection.execute(
+            "UPDATE agent_v2_sessions SET transcript_legacy_migrated = 0 WHERE id = ? AND project_id = ?",
+            (session["id"], store.project_id),
+        )
 
     async def submit():
         submission = await first.submit_message(
@@ -160,6 +171,18 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
     )
     persisted = second.timeline("alpha", session["id"])["turns"][0]
     assert persisted["pending_interaction"]["items"][0]["tool_call_id"] == item["tool_call_id"]
+    restored_checkpoint = second._store("alpha").load_checkpoint_record(submission.turn["id"])
+    assert restored_checkpoint is not None
+    transcript_ref = restored_checkpoint["payload"]["transcript_ref"]
+    assert transcript_ref["snapshot_message_count"] > transcript_ref["message_count"]
+    assert len(transcript_ref["message_indexes"]) == len(restored_checkpoint["payload"]["messages"])
+    assert any(
+        message.get("role") == "user"
+        and message.get("content") == historic_message["content"]
+        for message in restored_checkpoint["payload"]["messages"]
+    )
+    interaction = second._store("alpha").get_interaction(item["interaction_id"])
+    assert restored_checkpoint["payload"]["pending_interactions"][0]["args_hash"] == interaction["args_hash"]
 
     async def resume():
         resumed = await second.resolve_interaction(
@@ -180,7 +203,7 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
     resumed, current = _run(resume())
     assert resumed["status"] == "queued"
     assert current["assistant_text"] == "已完成"
-    assert calls
+    assert calls == ["approved"], "跨重启批准只能执行一次写操作"
     attempts = second._store("alpha").list_attempts(submission.turn["id"])
     assert [attempt["trigger"] for attempt in attempts] == ["submit", "approval_resume"]
     assert attempts[-1]["deferred_results"]
@@ -415,6 +438,38 @@ def test_retry_uses_the_session_authorization_mode_for_the_new_attempt(tmp_path)
     assert retry["config"]["authorization_mode"] == "full"
 
 
+def test_regular_retry_discards_the_prior_attempt_exposure_manifest(tmp_path):
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    turn = store.create_turn(session["id"], request_id="retry-routing", prompt="read again")
+    attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert attempt is not None
+    store.finalize_terminal(
+        attempt_id=attempt["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="temporary",
+        worker_id="worker",
+        lease_token=attempt["lease_token"],
+    )
+    store.update_turn(
+        turn["id"],
+        context={
+            "visible_setting": "preserved",
+            "_agent_tool_exposure_manifest": {"routing_trace": {"attempt_id": attempt["id"]}},
+        },
+    )
+
+    _run(service.retry("alpha", session["id"], turn["id"]))
+
+    retried = store.get_turn(turn["id"])
+    assert retried["context"]["visible_setting"] == "preserved"
+    assert "_agent_tool_exposure_manifest" not in retried["context"]
+
+
 def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_events(tmp_path):
     store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
     session = store.create_session()
@@ -422,7 +477,7 @@ def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_event
     first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
     assert first is not None
     first_usage = {
-        "requests": 1, "tool_calls": 2, "input_tokens": 11, "output_tokens": 4,
+        "requests": 1, "tool_calls": 2, "input_tokens": 11, "max_input_tokens": None, "output_tokens": 4,
         "total_tokens": 15, "cost": None, "price_version": None, "duration_ms": 23,
     }
     store.finalize_terminal(
@@ -437,7 +492,7 @@ def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_event
     second = store.claim_attempt(retry["id"], worker_id="worker")
     assert second is not None
     second_usage = {
-        "requests": 1, "tool_calls": 0, "input_tokens": 7, "output_tokens": 3,
+        "requests": 1, "tool_calls": 0, "input_tokens": 7, "max_input_tokens": None, "output_tokens": 3,
         "total_tokens": 10, "cost": None, "price_version": None, "duration_ms": 19,
     }
     store.finalize_success(
@@ -896,6 +951,409 @@ def test_event_batch_rolls_back_atomically_and_assigns_consecutive_sequences(tmp
     assert [event["type"] for event in events] == ["run_started", "model_started"]
     assert [event["sequence"] for event in events] == [1, 2]
     assert [event["sequence"] for event in store.list_events(session["id"])] == [1, 2]
+
+
+def test_capability_status_and_tool_result_commit_atomically_and_project_a_snapshot(tmp_path, monkeypatch):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="capability-atomic", prompt="申请能力")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    request_id = stable_capability_request_id(
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        tool_call_id="call-1",
+        capability="materials.apply",
+    )
+    status = {
+        "status_schema_version": 1,
+        "request_id": request_id,
+        "source_tool_call_id": "call-1",
+        "capability": "materials.apply",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 2,
+    }
+    related_event = {
+        "event_type": "tool_finished",
+        "status": "succeeded",
+        "payload": {"tool_name": "request_tool_capabilities", "tool_call_id": "call-1", "outcome": "success", "result": {}},
+    }
+
+    original = store._append_event_connection
+    calls = 0
+
+    def fail_on_status_event(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("simulated crash between the tool result and queued receipt")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_append_event_connection", fail_on_status_event)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        store.persist_capability_statuses(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=claimed["run_id"],
+            attempt_id=claimed["id"],
+            statuses=[status],
+            related_event=related_event,
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+    assert store.get_turn(turn["id"])["context"].get("_agent_capability_status_v1") is None
+    assert store.list_events(session["id"]) == []
+
+    monkeypatch.setattr(store, "_append_event_connection", original)
+    persisted = store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        statuses=[status],
+        related_event=related_event,
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    row = store.get_turn(turn["id"])
+    public = store.public_turn(row)
+    events = store.list_events(session["id"], public=False)
+    assert [event["type"] for event in events] == ["tool_finished", "capability_status_changed"]
+    assert row["context"]["_agent_capability_status_v1"][0]["status_sequence"] == events[-1]["sequence"]
+    assert public["capability_statuses"][0]["request_id"] == request_id
+    assert public["capability_statuses"][0]["declaration_state"] == "queued"
+    assert "_agent_capability_status_v1" not in public["context"]
+    assert [event["sequence"] for event in persisted["events"]] == [1, 2]
+
+    duplicate = store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        statuses=[status],
+        related_event=related_event,
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    assert duplicate["changed"] == []
+    assert len([event for event in store.list_events(session["id"]) if event["type"] == "capability_status_changed"]) == 1
+
+
+def test_capability_event_append_crash_rolls_back_before_snapshot_and_reopen(tmp_path, monkeypatch):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    store = AgentStore(story_store)
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="capability-crash-window", prompt="申请能力")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    request_id = stable_capability_request_id(
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        tool_call_id="crash-window-call",
+        capability="materials.apply",
+    )
+    status = {
+        "status_schema_version": 1,
+        "request_id": request_id,
+        "source_tool_call_id": "crash-window-call",
+        "capability": "materials.apply",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    related_event = {
+        "event_type": "tool_finished",
+        "status": "succeeded",
+        "payload": {
+            "tool_name": "request_tool_capabilities",
+            "tool_call_id": "crash-window-call",
+            "outcome": "success",
+            "result": {},
+        },
+    }
+    original_append = store._append_event_connection
+    append_count = 0
+
+    def append_then_crash_after_capability_event(*args, **kwargs):
+        nonlocal append_count
+        appended = original_append(*args, **kwargs)
+        append_count += 1
+        if append_count == 2:
+            raise RuntimeError("simulated crash after capability event append")
+        return appended
+
+    monkeypatch.setattr(store, "_append_event_connection", append_then_crash_after_capability_event)
+    with pytest.raises(RuntimeError, match="after capability event append"):
+        store.persist_capability_statuses(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=claimed["run_id"],
+            attempt_id=claimed["id"],
+            statuses=[status],
+            related_event=related_event,
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    recovered_turn = reopened.get_turn(turn["id"])
+    assert recovered_turn["context"].get("_agent_capability_status_v1") is None
+    assert reopened.list_events(session["id"]) == []
+
+    monkeypatch.setattr(store, "_append_event_connection", original_append)
+    committed = store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        statuses=[status],
+        related_event=related_event,
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    reopened_after_commit = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    durable_turn = reopened_after_commit.get_turn(turn["id"])
+    durable_events = reopened_after_commit.list_events(session["id"])
+    assert [event["type"] for event in durable_events] == ["tool_finished", "capability_status_changed"]
+    assert [event["sequence"] for event in durable_events] == [1, 2]
+    assert durable_turn["context"]["_agent_capability_status_v1"][0]["status_sequence"] == 2
+    assert durable_turn["context"]["_agent_capability_status_v1"][0]["request_id"] == request_id
+    assert [event["sequence"] for event in committed["events"]] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("terminal_status", "expected_state", "expected_reason"),
+    [
+        ("succeeded", "closed", "run_ended_before_activation"),
+        ("failed", "closed", "run_ended_before_activation"),
+        ("canceled", "closed", "run_canceled"),
+        ("outcome_unknown", "unknown", "activation_unconfirmed"),
+    ],
+)
+def test_terminal_finalize_settles_pending_capability_status_atomically(
+    tmp_path, terminal_status, expected_state, expected_reason
+):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id=f"capability-{terminal_status}", prompt="申请能力")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    source_call_id = "call-terminal"
+    status = {
+        "status_schema_version": 1,
+        "request_id": stable_capability_request_id(
+            project_id="alpha",
+            session_id=session["id"],
+            turn_id=turn["id"],
+            tool_call_id=source_call_id,
+            capability="materials.apply",
+        ),
+        "source_tool_call_id": source_call_id,
+        "capability": "materials.apply",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        statuses=[status],
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+
+    if terminal_status == "succeeded":
+        store.finalize_success(
+            attempt_id=claimed["id"],
+            assistant_text="已结束",
+            result_history=[],
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+    else:
+        store.finalize_terminal(
+            attempt_id=claimed["id"],
+            status=terminal_status,
+            error_code=terminal_status,
+            error_message="结束",
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+
+    persisted = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]
+    assert persisted["declaration_state"] == expected_state
+    assert persisted["reason_code"] == expected_reason
+    status_events = [
+        event for event in store.list_events(session["id"], public=False)
+        if event["type"] == "capability_status_changed"
+    ]
+    assert [event["payload"]["declaration_state"] for event in status_events] == ["queued", expected_state]
+
+
+def test_expired_run_recovery_marks_queued_capability_unknown_in_the_same_transaction(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="capability-recovery", prompt="申请能力")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    source_call_id = "call-recovery"
+    status = {
+        "status_schema_version": 1,
+        "request_id": stable_capability_request_id(
+            project_id="alpha",
+            session_id=session["id"],
+            turn_id=turn["id"],
+            tool_call_id=source_call_id,
+            capability="materials.apply",
+        ),
+        "source_tool_call_id": source_call_id,
+        "capability": "materials.apply",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        statuses=[status],
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (claimed["id"],),
+        )
+
+    recovered = store.recover_incomplete_turns()
+
+    status = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]
+    assert recovered[0]["status"] == "outcome_unknown"
+    assert status["declaration_state"] == "unknown"
+    assert status["reason_code"] == "activation_unconfirmed"
+    events = store.list_events(session["id"], public=False)
+    capability_event = next(event for event in events if event["type"] == "capability_status_changed" and event["status"] == "unknown")
+    run_event = next(event for event in events if event["type"] == "run_unknown")
+    assert capability_event["sequence"] < run_event["sequence"]
+    with pytest.raises(AgentConflict):
+        store.persist_capability_statuses(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=claimed["run_id"],
+            attempt_id=claimed["id"],
+            statuses=[{**status, "declaration_state": "active", "reason_code": "declarations_activated", "next_action": "continue"}],
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+    assert store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]["declaration_state"] == "unknown"
+
+
+def test_retry_rebinds_recovered_capability_and_rejects_old_worker_late_status(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="capability-late-worker", prompt="申请能力")
+    old_claim = store.claim_attempt(turn["current_attempt_id"], worker_id="worker-old")
+    assert old_claim is not None
+    source_call_id = "call-late-worker"
+    queued = {
+        "status_schema_version": 1,
+        "request_id": stable_capability_request_id(
+            project_id="alpha",
+            session_id=session["id"],
+            turn_id=turn["id"],
+            tool_call_id=source_call_id,
+            capability="materials.apply",
+        ),
+        "source_tool_call_id": source_call_id,
+        "capability": "materials.apply",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=old_claim["run_id"],
+        attempt_id=old_claim["id"],
+        statuses=[queued],
+        worker_id="worker-old",
+        lease_token=old_claim["lease_token"],
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (old_claim["id"],),
+        )
+
+    recovered = store.recover_incomplete_turns()
+    assert recovered[0]["status"] == "outcome_unknown"
+    unknown = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]
+    assert unknown["declaration_state"] == "unknown"
+
+    retry = store.create_retry_attempt(turn["id"], trigger="retry")
+    assert retry["id"] != old_claim["id"]
+    assert retry["run_id"] != old_claim["run_id"]
+    new_claim = store.claim_attempt(retry["id"], worker_id="worker-new")
+    assert new_claim is not None
+    active = {
+        **queued,
+        "declaration_state": "active",
+        "reason_code": "declarations_activated",
+        "next_action": "continue",
+        "exposure_version": 1,
+    }
+    store.persist_capability_statuses(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=new_claim["run_id"],
+        attempt_id=new_claim["id"],
+        statuses=[active],
+        worker_id="worker-new",
+        lease_token=new_claim["lease_token"],
+    )
+
+    with pytest.raises(AgentConflict):
+        store.persist_capability_statuses(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=old_claim["run_id"],
+            attempt_id=old_claim["id"],
+            statuses=[active],
+            worker_id="worker-old",
+            lease_token=old_claim["lease_token"],
+        )
+
+    rows = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"]
+    assert len(rows) == 1
+    assert rows[0]["request_id"] == queued["request_id"]
+    assert rows[0]["declaration_state"] == "active"
+    assert rows[0]["accepted_run_id"] == old_claim["run_id"]
+    assert rows[0]["settled_run_id"] == new_claim["run_id"]
+    status_events = [
+        event
+        for event in store.list_events(session["id"], public=False)
+        if event["type"] == "capability_status_changed"
+        and event["payload"].get("request_id") == queued["request_id"]
+    ]
+    assert [event["status"] for event in status_events] == ["queued", "unknown", "active"]
+    assert status_events[-1]["run_id"] == new_claim["run_id"]
 
 
 def test_late_attempt_cannot_overwrite_outcome_unknown(tmp_path):
@@ -1481,8 +1939,15 @@ def test_unknown_mutating_operation_is_not_automatically_retried(tmp_path):
         args_hash="hash",
         status="outcome_unknown",
     )
+    attempts_before = store.list_attempts(turn["id"])
+    public_operations_before = service.list_operations("alpha", session["id"], turn["id"])
+    assert public_operations_before[0]["status"] == "outcome_unknown"
     with pytest.raises(AgentConflict):
         _run(service.retry("alpha", session["id"], turn["id"]))
+    assert store.get_turn(turn["id"])["status"] == "outcome_unknown"
+    assert store.list_operations(turn["id"])[0]["status"] == "outcome_unknown"
+    assert service.list_operations("alpha", session["id"], turn["id"]) == public_operations_before
+    assert store.list_attempts(turn["id"]) == attempts_before
 
 
 def test_failed_turn_with_unknown_mutating_operation_is_not_retried(tmp_path):
@@ -1832,6 +2297,7 @@ def test_approval_executes_only_the_exact_previewed_args_and_target(tmp_path):
         store=story_store,
         notes_root=root,
         workspace_root=root,
+        authorization_mode="ask",
     )
     registry = build_story_tool_registry()
     raw_args = {"path": "draft.md", "content": "after"}
@@ -1893,6 +2359,7 @@ def test_operation_after_hash_mismatch_remains_outcome_unknown(tmp_path):
         store=story_store,
         notes_root=root,
         workspace_root=root,
+        authorization_mode="ask",
     )
     registry = build_story_tool_registry()
     raw_args = {"path": "draft.md", "content": "after"}
@@ -2024,6 +2491,34 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
         payload={"messages": [{"role": "user", "content": "保留会话"}]},
     )
 
+    # 两张**不在** `deletion_priority` 里的新表（HA05/HA03 加的）：项目清扫必须靠「把没登记的表
+    # 也补进 ordered_tables」这一步才数得到它们 —— 少这一步，行会被外键级联带走，但删除报告里
+    # 一个字都看不到（K11 描述的正是这种「报告漏账」）。
+    agent_store.register_child_run(
+        child_run_id="child-deletion-proof",
+        parent_turn_id=turn["id"],
+        parent_attempt_id=claimed["id"],
+        parent_run_id=str(claimed["run_id"]),
+        parent_task_id=turn["id"],
+        spawn_identity="spawn-deletion-proof",
+        call_id="call-deletion-proof",
+        instruction="删除证明用的只读分析",
+        budget_reserved=1.0,
+    )
+    from backend.agent_chapter_drafts import stage_chapter_draft_segment as _stage_segment
+
+    _stage_segment(
+        agent_store,
+        project_id="alpha",
+        session_id=session["id"],
+        draft_id="draft-deletion-proof",
+        chapter_id="chapter-deletion-proof",
+        segment_index=1,
+        content="删除证明用的分段。",
+        current_revision_id="revision-deletion-proof",
+        base_content_fingerprint="fingerprint-deletion-proof",
+    )
+
     artifact = create_story_backup(project_store, tmp_path, tmp_path / "agent-backup.zip")
     with zipfile.ZipFile(artifact) as archive:
         manifest = json.loads(archive.read("manifest.json"))
@@ -2056,6 +2551,9 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
     assert deleted["deleted_rows"]["agent_v2_artifacts"] == 1
     # 独立 Agent 数据库逐表清理，历史信封的直接删除数也进入总账。
     assert deleted["deleted_rows"]["agent_v2_history_envelopes"] == 1
+    # 未登记进 `deletion_priority` 的表也要进总账（否则「删了多少」这份报告会静默漏账）。
+    assert deleted["deleted_rows"]["agent_v2_child_runs"] == 1
+    assert deleted["deleted_rows"]["agent_v2_chapter_draft_segments"] == 1
     with sqlite3.connect(project_store.agent_db_path) as connection:
         for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts", "agent_v2_artifacts", "agent_v2_history_envelopes"):
             assert connection.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = 'alpha'").fetchone()[0] == 0

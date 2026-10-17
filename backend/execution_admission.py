@@ -169,24 +169,102 @@ def ensure_queue_capacity(
     session_id: str | None = None,
     agent_connection: Any | None = None,
     story_connection: Any | None = None,
+    exclude_submission_id: str | None = None,
 ) -> None:
     """Reject before acceptance when global, project, or session queue rows are full."""
 
     agent_db = agent_connection if agent_connection is not None else connection
     story_db = story_connection if story_connection is not None else connection
-    global_queued = _queued_agent_count(agent_db) + _queued_story_job_count(story_db)
+    global_queued = (
+        _queued_agent_count(agent_db)
+        + _queued_story_job_count(story_db)
+        + _active_submission_count(agent_db, exclude_submission_id=exclude_submission_id)
+    )
     project_queued = (
         _queued_agent_count(agent_db, project_id=project_id)
         + _queued_story_job_count(story_db, project_id=project_id)
+        + _active_submission_count(
+            agent_db, project_id=project_id, exclude_submission_id=exclude_submission_id
+        )
     )
     session_queued = _queued_agent_count(
         agent_db, project_id=project_id, session_id=session_id
-    ) if session_id is not None else 0
+    ) + (
+        _active_submission_count(
+            agent_db, project_id=project_id, session_id=session_id,
+            exclude_submission_id=exclude_submission_id,
+        )
+        if session_id is not None else 0
+    )
     if global_queued >= MAX_QUEUED_RUNS_GLOBAL:
         scope, cap = "global", MAX_QUEUED_RUNS_GLOBAL
     elif project_queued >= MAX_QUEUED_RUNS_PER_PROJECT:
         scope, cap = "project", MAX_QUEUED_RUNS_PER_PROJECT
     elif session_id is not None and session_queued >= MAX_QUEUED_RUNS_PER_SESSION:
+        scope, cap = "session", MAX_QUEUED_RUNS_PER_SESSION
+    else:
+        return
+    raise AdmissionError(
+        "capacity_exceeded",
+        f"execution queue is full for {scope} scope ({cap} queued rows)",
+        status=429,
+    )
+
+
+def _active_submission_count(
+    connection: Any, *, project_id: str | None = None, session_id: str | None = None,
+    exclude_submission_id: str | None = None,
+) -> int:
+    if not _has_table(connection, "agent_v2_submissions"):
+        return 0
+    clauses = ["status IN ('waiting_predecessor', 'preparing', 'compacting')", "turn_id IS NULL"]
+    values: list[Any] = []
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        values.append(project_id)
+    if session_id is not None:
+        clauses.append("session_id = ?")
+        values.append(session_id)
+    if exclude_submission_id is not None:
+        clauses.append("submission_id != ?")
+        values.append(exclude_submission_id)
+    row = connection.execute(
+        f"SELECT COUNT(*) FROM agent_v2_submissions WHERE {' AND '.join(clauses)}",
+        values,
+    ).fetchone()
+    return int(row[0] if row else 0)
+
+
+def ensure_preparation_capacity(
+    agent_connection: Any,
+    story_connection: Any,
+    *,
+    project_id: str,
+    session_id: str,
+) -> None:
+    """Reserve one queue slot for a durable preparation without double-counting its turn."""
+
+    global_queued = (
+        _queued_agent_count(agent_connection)
+        + _queued_story_job_count(story_connection)
+        + _active_submission_count(agent_connection)
+    )
+    project_queued = (
+        _queued_agent_count(agent_connection, project_id=project_id)
+        + _queued_story_job_count(story_connection, project_id=project_id)
+        + _active_submission_count(agent_connection, project_id=project_id)
+    )
+    session_queued = (
+        _queued_agent_count(agent_connection, project_id=project_id, session_id=session_id)
+        + _active_submission_count(
+            agent_connection, project_id=project_id, session_id=session_id
+        )
+    )
+    if global_queued >= MAX_QUEUED_RUNS_GLOBAL:
+        scope, cap = "global", MAX_QUEUED_RUNS_GLOBAL
+    elif project_queued >= MAX_QUEUED_RUNS_PER_PROJECT:
+        scope, cap = "project", MAX_QUEUED_RUNS_PER_PROJECT
+    elif session_queued >= MAX_QUEUED_RUNS_PER_SESSION:
         scope, cap = "session", MAX_QUEUED_RUNS_PER_SESSION
     else:
         return

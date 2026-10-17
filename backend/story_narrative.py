@@ -2501,9 +2501,6 @@ class NarrativeStore:
         issues: list[dict[str, Any]] = []
         blocking_rows: list[Any] = []
         staged_candidate_ids: list[str] = []
-        pending = self.store.list_proposals(status="pending")
-        if pending:
-            issues.append({"code": "pending_proposals", "count": len(pending)})
         with self.store._connect() as connection:
             if self.store._table_exists(connection, "story_findings"):
                 finding_query = """
@@ -2571,6 +2568,12 @@ class NarrativeStore:
             raise NarrativeError(f"unsupported delivery format: {format}")
         chapters = self._ordered_delivery_chapters()
         issues: list[dict[str, Any]] = self._delivery_workflow_issues()
+        pending_proposals = self.store.list_proposals(status="pending")
+        warnings = (
+            [{"code": "pending_proposals", "count": len(pending_proposals)}]
+            if pending_proposals
+            else []
+        )
         for chapter in chapters:
             if chapter["status"] != "completed":
                 issues.append({"code": "chapter_not_completed", "chapter_id": chapter["id"], "status": chapter["status"]})
@@ -2584,7 +2587,7 @@ class NarrativeStore:
             "chapters": chapters,
             "issues": issues,
             "chapter_count": len(chapters),
-            "preflight": {"blocking": issues, "warnings": []},
+            "preflight": {"blocking": issues, "warnings": warnings},
             "chapter_order": [chapter["note_path"] for chapter in chapters],
             "manifest": {
                 "project_id": self.store.project_id,

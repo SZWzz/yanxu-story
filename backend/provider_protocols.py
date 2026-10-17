@@ -84,6 +84,29 @@ def endpoint_kind_for_model(model_id: str, supported_endpoints: Any) -> str | No
     return None
 
 
+def agent_endpoint_kind_for_model(
+    provider: str,
+    model_id: str,
+    configured_endpoint_kind: Any,
+) -> str:
+    """Choose the Agent wire that exposes incremental DeepSeek reasoning text.
+
+    DeepSeek's Chat Completions wire carries the dedicated ``reasoning_content``
+    channel in streamed deltas. Prefer that wire for Command Code DeepSeek Agent
+    turns so the Thinking panel can render the provider's incremental events.
+    """
+
+    selected = normalize_endpoint_kind(configured_endpoint_kind)
+    model = str(model_id or "").strip().lower()
+    if (
+        str(provider or "").strip().lower() == "command-code"
+        and model.startswith("deepseek/")
+        and selected == OPENAI_RESPONSES
+    ):
+        return OPENAI_CHAT_COMPLETIONS
+    return selected
+
+
 def endpoint_path_for_kind(endpoint_kind: Any) -> str:
     kind = normalize_endpoint_kind(endpoint_kind)
     return ENDPOINT_PATHS[kind]

@@ -7,6 +7,7 @@ server-owned source identity and routes callers through those protocols.
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 import re
@@ -273,6 +274,7 @@ def commit_material_candidate_change(
     changes: Mapping[str, Any],
     profile_changes: Mapping[str, Any],
     extension_suggestions: list[Mapping[str, Any]] | None = None,
+    extension_values: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Adopt selected material owners in one preflighted record operation.
 
@@ -302,6 +304,7 @@ def commit_material_candidate_change(
         expected_source = payload.get("expected_source_fingerprint")
         expected_profiles = payload.get("expected_profile_revisions")
         expected_definitions = payload.get("expected_field_definition_revisions")
+        expected_extension_definitions = payload.get("expected_extension_definition_revisions")
         current_preview = preview_record_change(
             store,
             notes_root,
@@ -329,16 +332,30 @@ def commit_material_candidate_change(
         if profile_changes and (reader is None or writer is None):
             raise StoryStateError("material_profile_not_supported_for_entity_kind")
         profile_record = reader(entity_id) if reader is not None else None
+        profile_before_values = dict((profile_record or {}).get("profile") or {})
         next_profile = (
             merge_profile_values(profile_record.get("profile") or {}, profile_changes)
             if profile_record is not None
             else None
         )
         custom_fields = list(extension_suggestions or [])
-        field_service = MaterialFieldService(store) if custom_fields else None
+        extension_writes = dict(extension_values or {})
+        field_service = MaterialFieldService(store) if custom_fields or extension_writes else None
+        extension_before_values: dict[str, Any] = {}
         extension_type_key = ""
         if field_service is not None:
-            extension_type_key = str(field_service.read_values(entity_id)["type_key"])
+            extension_snapshot = field_service.read_values(entity_id)
+            extension_type_key = str(extension_snapshot["type_key"])
+            extension_before_values = dict(extension_snapshot.get("values") or {})
+            if extension_writes:
+                checked_values = field_service.validate_values(entity_id, extension_writes)
+                current_extension_definitions = {
+                    field_id: str(field["revision_id"])
+                    for field_id, field in checked_values["definitions"].items()
+                }
+                if not isinstance(expected_extension_definitions, Mapping) or dict(expected_extension_definitions) != current_extension_definitions:
+                    raise StoryStateError("proposal_stale: material extension field definition changed")
+                extension_writes = dict(checked_values["values"])
             existing_names = {
                 str(field["label"]).casefold()
                 for field in field_service.list_fields(extension_type_key, include_inactive=True)
@@ -383,28 +400,71 @@ def commit_material_candidate_change(
                     **dict(changes),
                 )
             if field_service is not None:
-                extension_values: dict[str, Any] = {}
                 for suggestion in custom_fields:
                     field = field_service.create_field(
                         extension_type_key,
                         str(suggestion["name"]),
                         str(suggestion.get("kind") or "text"),
                     )
-                    extension_values[str(field["id"])] = suggestion["value"]
+                    extension_writes[str(field["id"])] = suggestion["value"]
                     applied_extension_fields.append(
                         {"field_id": str(field["id"]), "label": str(field["label"])}
                     )
-                current = store.get_entity(entity_id)
-                if current is None:
-                    raise StoryStateError("entity not found before writing extension values")
-                field_service.write_values(
-                    entity_id,
-                    extension_values,
-                    expected_revision_id=str(current.get("revision_id") or ""),
-                )
-                current = store.get_entity(entity_id)
-                if current is None:
-                    raise StoryStateError("entity not found after writing extension values")
+                if extension_writes:
+                    current = store.get_entity(entity_id)
+                    if current is None:
+                        raise StoryStateError("entity not found before writing extension values")
+                    field_service.write_values(
+                        entity_id,
+                        extension_writes,
+                        expected_revision_id=str(current.get("revision_id") or ""),
+                    )
+                    current = store.get_entity(entity_id)
+                    if current is None:
+                        raise StoryStateError("entity not found after writing extension values")
+            effective_position_id = str(payload.get("effective_position_id") or "").strip()
+            if effective_position_id:
+                temporal: list[dict[str, Any]] = []
+
+                def add_temporal(field_kind: str, field_id: str, before: Any, after: Any) -> None:
+                    before_json = json.dumps(before, ensure_ascii=False, sort_keys=True, default=str)
+                    after_json = json.dumps(after, ensure_ascii=False, sort_keys=True, default=str)
+                    if before_json == after_json:
+                        return
+                    temporal.append(
+                        {
+                            "field_kind": field_kind,
+                            "field_id": field_id,
+                            "before": before,
+                            "after": after,
+                            "evidence": ([{"kind": "author_note", "text": str(payload.get("reason") or "")}]
+                                         if str(payload.get("reason") or "").strip() else []),
+                        }
+                    )
+
+                for field_id in changes:
+                    if field_id in {"name", "summary"}:
+                        add_temporal("core", field_id, entity.get(field_id), changes[field_id])
+                if next_profile is not None:
+                    for path in profile_changes:
+                        field_name = str(path).removeprefix("builtin:")
+                        add_temporal(
+                            "profile",
+                            str(path),
+                            profile_before_values.get(field_name),
+                            next_profile.get(field_name),
+                        )
+                for field_id, value in extension_writes.items():
+                    add_temporal(
+                        "extension", str(field_id), extension_before_values.get(str(field_id)), value
+                    )
+                if temporal:
+                    store.record_story_state_changes(
+                        entity_id=entity_id,
+                        effective_position_id=effective_position_id,
+                        changes=temporal,
+                        source=str(proposal.get("actor") or "agent"),
+                    )
             return current
 
         source = (entity.get("metadata") or {}).get("story_rule_source")

@@ -8,6 +8,7 @@ import json
 import sqlite3
 from typing import Any, Mapping
 
+from .agent_runtime.tool_exposure import ToolExposureManifest
 from .execution_admission import execution_capacity_snapshot
 from .story_state import StoryStateStore
 
@@ -15,6 +16,7 @@ from .story_state import StoryStateStore
 MAX_DIAGNOSTIC_ATTEMPTS = 100
 MAX_DIAGNOSTIC_MILESTONES = 1200
 MAX_DIAGNOSTIC_OPERATIONS = 200
+MAX_DIAGNOSTIC_ROUTING_RULES = 24
 
 _MILESTONE_TYPES = (
     "run_queued",
@@ -127,6 +129,44 @@ def _usage_summary(raw: Any, *, status: str) -> dict[str, Any]:
     }
 
 
+def _routing_trace_for_turn(
+    context_value: Any,
+    *,
+    project_id: str,
+    session_id: str,
+    turn_id: str,
+) -> dict[str, Any] | None:
+    if isinstance(context_value, str):
+        if len(context_value) > 1_000_000:
+            return None
+        try:
+            context_value = json.loads(context_value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+    if not isinstance(context_value, Mapping):
+        return None
+    manifest_record = context_value.get("_agent_tool_exposure_manifest")
+    if not isinstance(manifest_record, Mapping):
+        return None
+    try:
+        manifest = ToolExposureManifest.from_record(manifest_record)
+    except (TypeError, ValueError):
+        return None
+    if (
+        manifest.project_id != project_id
+        or manifest.session_id != session_id
+        or manifest.turn_id != turn_id
+        or manifest.routing_trace is None
+    ):
+        return None
+    trace = manifest.routing_trace
+    return {
+        **trace,
+        "rule_matches": trace["rule_matches"][:MAX_DIAGNOSTIC_ROUTING_RULES],
+        "truncated": trace["truncated"] or len(trace["rule_matches"]) > MAX_DIAGNOSTIC_ROUTING_RULES,
+    }
+
+
 class AgentDiagnosticsService:
     """Project-bound projections over existing turns, attempts, events, and operations."""
 
@@ -222,6 +262,7 @@ class AgentDiagnosticsService:
 
             operation_rows: list[sqlite3.Row] = []
             operations_truncated = False
+            routing_traces: dict[str, dict[str, Any]] = {}
             if turn_ids and self._table_exists(connection, "agent_v2_operations"):
                 placeholders = ",".join("?" for _ in turn_ids)
                 operation_rows = connection.execute(
@@ -235,6 +276,25 @@ class AgentDiagnosticsService:
                     (self.project_id, *turn_ids, MAX_DIAGNOSTIC_OPERATIONS + 1),
                 ).fetchall()
                 operations_truncated = len(operation_rows) > MAX_DIAGNOSTIC_OPERATIONS
+
+            if turn_ids:
+                placeholders = ",".join("?" for _ in turn_ids)
+                turn_rows = connection.execute(
+                    f"""SELECT id, context_json FROM agent_v2_turns
+                    WHERE project_id = ? AND session_id = ? AND id IN ({placeholders})""",
+                    (self.project_id, session_id, *turn_ids),
+                ).fetchall()
+                for turn_row in turn_rows:
+                    turn_id = str(turn_row["id"])
+                    trace = _routing_trace_for_turn(
+                        turn_row["context_json"],
+                        project_id=self.project_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                    )
+                    trace_attempt_id = str((trace or {}).get("attempt_id") or "")
+                    if trace is not None and trace_attempt_id in attempt_ids:
+                        routing_traces[trace_attempt_id] = trace
 
             capacity = execution_capacity_snapshot(
                 connection,
@@ -336,6 +396,7 @@ class AgentDiagnosticsService:
                     "usage": _usage_summary(row["usage_json"], status=status),
                     "milestones": attempt_events,
                     "operations": operations_by_attempt.get(attempt_id, []),
+                    "routing_trace": routing_traces.get(attempt_id),
                 }
             )
 

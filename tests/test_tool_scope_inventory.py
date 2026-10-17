@@ -409,7 +409,11 @@ INCONCLUSIVE: dict[str, str] = {
     # 补测条件：让某一章的合同里带上规划文本，且那些文本同时出现在被挡材料标记里。
     "read_blueprint": "夹具没有带规划内容的章节，这一格量不到被挡材料",
 }
-CONTROL_FLOW: frozenset[str] = frozenset({"ask_story_direction", "request_tool_capabilities"})
+# 控制流工具：本身不读一条记录，产出的是「下一步」（提问、申请声明、把孩子带回来的结论）。
+# 委派工具落这一堆：它自己不读记录；孩子的读走孩子那套只读工具，各自在自己的桶里被判。
+CONTROL_FLOW: frozenset[str] = frozenset(
+    {"ask_story_direction", "delegate_readonly_analysis", "request_tool_capabilities"}
+)
 GIT = shutil.which("git")
 
 

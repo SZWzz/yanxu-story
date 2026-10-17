@@ -138,6 +138,47 @@ def test_author_record_scope_still_blocks_private_relationships_without_echoing_
     assert author_pov_limited_verdict["allowed"] is True
 
 
+def test_batched_author_scope_matches_the_single_record_gate(tmp_path):
+    from backend.story_scope_repository import author_visible_records
+
+    store = material_store(tmp_path)
+    first = store.create_entity(kind="character", name="示例人物")
+    second = store.create_entity(kind="character", name="示例人物丙")
+    generic = store.create_entity(kind="generic", name="谜底", summary=SENTINEL)
+    public = store.create_relationship(
+        source_entity_id=first["id"], target_entity_id=second["id"], relation_type="siblings"
+    )
+    private = store.create_relationship(
+        source_entity_id=first["id"], target_entity_id=second["id"],
+        relation_type="mentor", visibility="private",
+    )
+    pov_limited = store.create_relationship(
+        source_entity_id=first["id"], target_entity_id=second["id"],
+        relation_type="friend", visibility="pov-limited",
+    )
+    fact = store.create_fact(
+        subject_entity_id=first["id"], predicate="公开事实", object_value="成立"
+    )
+    records = [
+        ("entity", first["id"]),
+        ("entity", generic["id"]),
+        ("relationship", public["id"]),
+        ("relationship", private["id"]),
+        ("relationship", pov_limited["id"]),
+        ("fact", fact["id"]),
+    ]
+
+    batched = author_visible_records(store, records)
+    expected = {
+        (record_type, record_id): store.record_scope(
+            record_type=record_type, record_id=record_id
+        )["allowed"]
+        for record_type, record_id in records
+    }
+
+    assert batched == expected
+
+
 def test_the_catalog_covers_every_persisted_kind_and_generic_is_service_owned():
     definitions = {row["id"]: row for row in list_story_entity_type_definitions()}
 

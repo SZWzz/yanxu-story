@@ -20,6 +20,11 @@ from .scope_projection import visible_projection
 from .story_rag import retrieve_story_context
 from .story_state import StoryStateError, StoryStateStore, THREAD_NODE_STAGE_LABELS
 from .story_knowledge import STORY_ENTRY_DEFINITIONS, normalize_tag
+from .story_rule_documents import (
+    _canonical_rule_entity_kind,
+    extract_story_rule_entry_markdown,
+    story_rule_module_for_entity_kind,
+)
 from .utils import get_note_content, get_notes_by_tag, scan_notes_fast_walk
 
 
@@ -32,7 +37,7 @@ SCENES = {
 MAX_CONTEXT_CHARS = 50_000
 MIN_CONTEXT_TOKENS = 128
 MAX_CONTEXT_TOKENS = 200_000
-CONTEXT_BUILDER_VERSION = "0.4.2"
+CONTEXT_BUILDER_VERSION = "0.4.3"
 
 
 def _text(value: Any) -> str:
@@ -152,6 +157,71 @@ def _entity_source(store: StoryStateStore, entity_id: str, *, priority: int, rea
         project_id=store.project_id,
         status=entity.get("status", ""),
     )
+
+
+def _entity_markdown_entry_source(
+    store: StoryStateStore,
+    entity_id: str,
+    *,
+    notes_root: str | Path,
+    priority: int,
+    reason: str,
+) -> dict[str, Any] | None:
+    """Resolve one entity to its exact current canonical Markdown entry."""
+
+    entity = store.get_entity(entity_id)
+    if entity is None:
+        return None
+    module = story_rule_module_for_entity_kind(str(entity.get("kind") or ""))
+    if module is None:
+        return None
+
+    metadata = entity.get("metadata") if isinstance(entity.get("metadata"), Mapping) else {}
+    source = metadata.get("story_rule_source") if isinstance(metadata, Mapping) else {}
+    source = source if isinstance(source, Mapping) else {}
+    stored_module = _text(source.get("module"))
+    stored_path = _text(source.get("document_path"))
+    expected_path = str((STORY_ENTRY_DEFINITIONS.get(module) or {}).get("path") or "")
+    if (stored_module and stored_module != module) or (stored_path and stored_path != expected_path):
+        return None
+    source_entry_key = _text(source.get("entry_key")) or f"entity:{entity_id}"
+    entry = extract_story_rule_entry_markdown(
+        notes_root,
+        store.project_id,
+        module,
+        source_entry_key,
+    )
+    if entry is None:
+        return None
+    try:
+        stored_kind = _canonical_rule_entity_kind(entity.get("kind"))
+        entry_kind = _canonical_rule_entity_kind(entry.get("kind"))
+    except StoryStateError:
+        return None
+    if entry_kind != stored_kind or _text(entry.get("name")).casefold() != _text(entity.get("name")).casefold():
+        # The Markdown may have changed since its structured identity was last
+        # synchronized. Never attach a stale entity's scope verdict to a new
+        # or renamed entry.
+        return None
+
+    result = _source(
+        f"entity:{entity_id}",
+        "entity",
+        entity.get("name", entity_id),
+        entry["text"],
+        priority=priority,
+        reason=reason,
+        project_id=store.project_id,
+        path=entry["path"],
+        locator=entry["locator"],
+        status=entity.get("status", ""),
+        revision_id=entry["revision_id"],
+    )
+    # `_apply_scope` needs this proof to distinguish an identity-bound entry
+    # from an unjudgeable free-text rule document. It is stripped before the
+    # preview manifest is produced.
+    result["record_scoped_document_entry"] = True
+    return result
 
 
 def _event_context(store: StoryStateStore, event: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -752,12 +822,38 @@ def collect_context_candidates(
     requested_source_ids = {str(item).strip() for item in source_ids if str(item).strip()}
     pin_report: dict[str, list[Any]] = {"resolved": [], "refused": []}
     for source_id in sorted(requested_source_ids):
+        kind, _, identifier = source_id.partition(":")
+        selected_entity = store.get_entity(identifier) if kind == "entity" else None
+        selected_entity_module = (
+            story_rule_module_for_entity_kind(str(selected_entity.get("kind") or ""))
+            if selected_entity
+            else None
+        )
+        if kind == "entity" and selected_entity_module in {"entities", "world_profiles", "world"}:
+            # An explicit @/pin of a structured entity carries its one current
+            # canonical Markdown entry. Automatic discovery keeps the compact
+            # entity summary, so ordinary context retrieval does not balloon.
+            pinned = _entity_markdown_entry_source(
+                store,
+                identifier,
+                notes_root=notes_root,
+                priority=-1,
+                reason="作者固定的故事资料条目",
+            )
+            if pinned is None:
+                # Do not leave the auto-discovered summary under the same ID:
+                # that would look like the requested full entry had succeeded.
+                merged.pop(source_id, None)
+                pin_report["refused"].append({"source_id": source_id, "reason": "story_entry_missing_or_stale"})
+                continue
+            merged[source_id] = pinned
+            pin_report["resolved"].append(source_id)
+            continue
         if source_id in merged:
             merged[source_id]["priority"] = -1
             merged[source_id]["reason"] = "作者固定来源；" + merged[source_id].get("reason", "")
             pin_report["resolved"].append(source_id)
             continue
-        kind, _, identifier = source_id.partition(":")
         if kind == "note":
             path = identifier
             content = get_note_content(str(Path(notes_root).expanduser().resolve()), path)

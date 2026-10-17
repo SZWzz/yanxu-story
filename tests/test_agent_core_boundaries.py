@@ -21,12 +21,31 @@ import subprocess
 
 import pytest
 import sys
+import yanxu_harness
 from pathlib import Path
 from child_process import run_python_child
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# 旧路径现在只是兼容别名（`backend/agent_core/__init__.py` 把同名模块对象注册回旧路径）；
+# 权威实现已经是独立发行物（随仓库提供的 wheel，版本与 digest 见
+# `scripts/harness_artifact_pins.py`），所以守卫必须扫**真正上线的那棵树** —— 解释器实际导入的
+# `yanxu_harness/core/`，不能对着别名自证，也不能对着项目内的冻结副本自证。
 CORE_DIR = REPO_ROOT / "backend" / "agent_core"
+FROZEN_HARNESS_SOURCE = (REPO_ROOT / "packages" / "agent-harness" / "src").resolve()
+HARNESS_CORE_DIR = Path(yanxu_harness.__file__).resolve().parent / "core"
+assert HARNESS_CORE_DIR.is_dir(), f"已安装的发行物没有 core/：{HARNESS_CORE_DIR}"
+assert FROZEN_HARNESS_SOURCE not in HARNESS_CORE_DIR.parents, (
+    f"运行时解析到了项目内冻结副本：{HARNESS_CORE_DIR}"
+)
 RUNTIME_DIR = REPO_ROOT / "backend" / "agent_runtime"
+
+
+def _rel(path: Path) -> str:
+    """仓库内文件给相对路径；已安装发行物给绝对路径（扫的可能是 site-packages）。"""
+    try:
+        return path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
 
 # core 不允许触及：应用框架、存储、旧引擎、厂商 HTTP 客户端、宿主配置。
 FORBIDDEN_TOP_LEVEL = {
@@ -74,7 +93,16 @@ def py_files(directory: Path) -> list[Path]:
 
 def _package_of(path: Path) -> str:
     """文件所在包的点分名 —— 把 `from ..x import y` 还原成绝对名要用它。"""
-    parts = list(path.relative_to(REPO_ROOT).with_suffix("").parts)
+    stem = path.with_suffix("")
+    try:
+        rel = stem.relative_to(REPO_ROOT)
+    except ValueError:
+        # 已安装的发行物在 site-packages 下：包名从 `yanxu_harness` 那一段开始。
+        parts = list(stem.parts)
+        if "yanxu_harness" not in parts:
+            raise AssertionError(f"无法从安装路径推导包名：{path}")
+        rel = Path(*parts[parts.index("yanxu_harness"):])
+    parts = list(rel.parts)
     if parts and parts[-1] == "__init__":
         parts.pop()
     elif parts:
@@ -132,26 +160,116 @@ def test_agent_core_package_exists_and_imports() -> None:
 
 
 def test_core_imports_no_application_storage_or_engine_symbols() -> None:
-    """AST 层证明依赖方向；这条比「导入后看 sys.modules」能多抓住函数体内的延迟导入。"""
+    """AST 层证明依赖方向；这条比「导入后看 sys.modules」能多抓住函数体内的延迟导入。
+
+    两棵树都扫：`backend/agent_core` 是旧路径别名（只剩 `__init__.py`，不允许出现第二份实现），
+    以及解释器实际导入的 `yanxu_harness/core/`（真正上线的那棵树；项目内
+    `packages/agent-harness` 只是冻结历史，扫它等于对着旧副本自证）。对后者而言，任何 `backend*`
+    导入都是反向依赖。
+    """
     if not CORE_DIR.is_dir():
         import pytest
 
         pytest.fail("backend/agent_core/ 尚未创建")
+    if not HARNESS_CORE_DIR.is_dir():
+        import pytest
+
+        pytest.fail(f"已安装的发行物没有 core/：{HARNESS_CORE_DIR}")
     offenders: list[str] = []
-    for path in py_files(CORE_DIR):
-        rel = path.relative_to(REPO_ROOT)
-        for module, symbol in imported_names(
-                ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), _package_of(path)):
-            if not module:
-                continue
-            top = module.split(".", 1)[0]
-            outside_core = module.startswith("backend.") and module != "backend.agent_core" \
-                and not module.startswith("backend.agent_core.")
-            if top in FORBIDDEN_TOP_LEVEL:
-                offenders.append(f"{rel}: {module} ({symbol or 'module'})")
-            elif module in FORBIDDEN_STORYIDE_MODULES or outside_core:
-                offenders.append(f"{rel}: 越界引用 {module} ({symbol or 'module'})")
+    for directory, is_harness in ((CORE_DIR, False), (HARNESS_CORE_DIR, True)):
+        for path in py_files(directory):
+            rel = _rel(path)
+            for module, symbol in imported_names(
+                    ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), _package_of(path)):
+                if not module:
+                    continue
+                top = module.split(".", 1)[0]
+                outside_core = module.startswith("backend.") and module != "backend.agent_core" \
+                    and not module.startswith("backend.agent_core.")
+                if is_harness:
+                    outside_core = top == "backend"
+                if top in FORBIDDEN_TOP_LEVEL:
+                    offenders.append(f"{rel}: {module} ({symbol or 'module'})")
+                elif module in FORBIDDEN_STORYIDE_MODULES or outside_core:
+                    offenders.append(f"{rel}: 越界引用 {module} ({symbol or 'module'})")
     assert offenders == [], "core 的依赖方向被破坏：\n" + "\n".join(offenders)
+
+
+def test_the_old_core_path_is_an_alias_not_a_second_implementation() -> None:
+    """旧路径必须指向同一批对象，而且不能残留第二份实现文件。
+
+    「再导出一遍」的 shim 会让 `monkeypatch.setattr(backend.agent_core.<mod>, …)` 静默失效，
+    也会让以后有人在旧路径里改实现、造出第二套循环。这里两条都钉住：
+    模块对象身份相同，且旧目录里除了 `__init__.py` 没有别的 `.py`。
+    """
+    import importlib
+
+    core_modules = [
+        "agent",
+        "agent_loop",
+        "cancellation",
+        "events",
+        "messages",
+        "queues",
+        "stream",
+        "tool_execution",
+        "types",
+    ]
+    leftover = sorted(p.name for p in py_files(CORE_DIR) if p.name != "__init__.py")
+    assert leftover == [], (
+        f"backend/agent_core/ 里还留着实现文件 {leftover}；核心只有一份，旧路径只能是别名"
+    )
+    for name in core_modules:
+        legacy = importlib.import_module(f"backend.agent_core.{name}")
+        authoritative = importlib.import_module(f"yanxu_harness.core.{name}")
+        assert legacy is authoritative, f"backend.agent_core.{name} 不是同一个模块对象（shim 分裂）"
+    legacy_pkg = importlib.import_module("backend.agent_core")
+    authoritative_pkg = importlib.import_module("yanxu_harness.core")
+    assert legacy_pkg.AgentContext is authoritative_pkg.AgentContext
+    assert legacy_pkg.normalize_context is authoritative_pkg.normalize_context
+    # 循环的入口（含私有实现）也要是同一个对象。0.2.0a1 把私有 `_run_loop` 换成了
+    # 公开的 `run_agent_loop` / `run_agent_loop_result`（HA00 差异 D2），所以这里点名的是
+    # 现在真的在跑的那两个入口，不再钉一个已经不在的私有名。
+    for entry in ("run_agent_loop", "run_agent_loop_continue"):
+        assert getattr(legacy_pkg.agent_loop, entry) is getattr(authoritative_pkg.agent_loop, entry), (
+            f"backend.agent_core.agent_loop.{entry} 不是同一个对象（shim 分裂）"
+        )
+
+
+# 旧路径 -> 独立包权威模块。新增迁移时必须同时在这张表里登记。
+ALIASED_MODULES = {
+    "backend.agent_tool_outcomes": "yanxu_harness.tools.outcomes",
+}
+
+
+def test_the_old_module_aliases_are_not_second_implementations() -> None:
+    """单模块迁移的旧路径必须是同一个模块对象，而且旧文件不能残留实现。
+
+    `backend/agent_tool_outcomes.py` 现在只做 `sys.modules[__name__] = 实现`；如果哪天有人把它改回
+    「再导出一遍」，`monkeypatch.setattr(backend.agent_tool_outcomes, …)` 就会静默失效，而这条守卫
+    会先红。
+    """
+    import importlib
+
+    offenders: list[str] = []
+    for legacy_name, authoritative_name in ALIASED_MODULES.items():
+        legacy = importlib.import_module(legacy_name)
+        authoritative = importlib.import_module(authoritative_name)
+        if legacy is not authoritative:
+            offenders.append(f"{legacy_name} 不是同一个模块对象（{legacy!r}）")
+        assert authoritative.__all__, f"{authoritative_name} 没有声明 __all__"
+    assert offenders == [], "旧路径退回了「再导出一遍」：\n" + "\n".join(offenders)
+
+    legacy_file = REPO_ROOT / "backend" / "agent_tool_outcomes.py"
+    body = legacy_file.read_text(encoding="utf-8")
+    assert "sys.modules[__name__]" in body, (
+        "backend/agent_tool_outcomes.py 必须把自己换成实现模块，而不是再导出一遍"
+    )
+    # 实现类不得在旧文件里被重新定义。
+    for forbidden in ("^class Tool", "^def describe_outcome", "^def outcome_of"):
+        assert not re.search(forbidden, body, re.MULTILINE), (
+            f"{legacy_file.name} 里重新定义了实现（{forbidden}）——旧路径只能做别名"
+        )
 
 
 def test_core_is_importable_in_a_process_with_no_application_layer() -> None:
@@ -171,11 +289,11 @@ def test_core_is_importable_in_a_process_with_no_application_layer() -> None:
 def test_core_and_runtime_stay_on_declared_python_floor() -> None:
     """包声明 >=3.10，所以 3.11+ 独占 API 属于无声破坏发布矩阵（计划 §80）。"""
     offenders: list[str] = []
-    for directory in (CORE_DIR, RUNTIME_DIR):
+    for directory in (CORE_DIR, HARNESS_CORE_DIR, RUNTIME_DIR):
         if not directory.is_dir():
             continue
         for path in py_files(directory):
-            rel = path.relative_to(REPO_ROOT)
+            rel = _rel(path)
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -732,8 +850,17 @@ def test_the_runtime_doc_names_the_loop_that_actually_ships() -> None:
 
     for stale in ("harness 是生产模型循环", "P10 目标为", "描述切换前的现行运行时"):
         assert stale not in section, f"运行时说明又回到了切换前的写法：{stale!r}"
-    assert "backend/agent_core/agent_loop.py" in section, "没有点名唯一活动模型循环是哪个文件"
-    assert (REPO_ROOT / "backend" / "agent_core" / "agent_loop.py").is_file()
+    # 点名的必须是**运行时装的那一份**：发行物随仓库提供（vendor/harness），digest 在
+    # `scripts/harness_artifact_pins.py`；项目内的 packages/agent-harness 只是冻结历史。
+    assert "yanxu_harness/core/agent_loop.py" in section, "没有点名唯一活动模型循环是哪个文件"
+    assert "vendor/harness" in section, "没说清运行时循环来自随仓库提供的发行物"
+    assert "harness_artifact_pins.py" in section, "没说清发行物的 digest 钉在哪里"
+    assert "packages/agent-harness" not in section, (
+        "把项目内冻结副本写成了权威源；它只是迁移期的历史与对照"
+    )
+    loop_file = HARNESS_CORE_DIR / "agent_loop.py"
+    assert loop_file.is_file(), f"RTK.md 点名的循环在运行时里不存在：{loop_file}"
+    assert "backend/agent_core/" in section, "没说清旧路径现在只是兼容别名"
     assert "backend/agent_runtime/selection.py" in section, "没说清引擎由服务端判据决定"
     assert (REPO_ROOT / "backend" / "agent_runtime" / "selection.py").is_file()
 

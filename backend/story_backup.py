@@ -186,6 +186,9 @@ _OPTIONAL_COUNTED_TABLES = (
     # 也就是把作者写下的结盟→决裂→再结盟压平。
     "story_positions",
     "story_position_edges",
+    "story_time_settings",
+    "story_state_changes",
+    "story_material_workflow_runs",
     "relationship_episodes",
     "story_events",
     "story_thread_nodes",
@@ -794,6 +797,29 @@ def restore_story_backup(
                         shutil.copyfileobj(input_stream, output_stream)
                     if int(info.get("size", -1)) != output.stat().st_size or info.get("sha256") != _digest(output):
                         raise BackupError(f"backup checksum mismatch: {member}")
+            if has_agent_database:
+                agent_connection = sqlite3.connect(staging / "agent.sqlite3")
+                try:
+                    has_schema_marker = agent_connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_v2_schema_meta'"
+                    ).fetchone()
+                    if has_schema_marker is None:
+                        stored_agent_schema_version = 1
+                    else:
+                        schema_row = agent_connection.execute(
+                            "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+                        ).fetchone()
+                        if schema_row is None:
+                            raise BackupError("backup Agent schema metadata is incomplete")
+                        stored_agent_schema_version = int(schema_row[0])
+                except sqlite3.Error as exc:
+                    raise BackupError(f"backup Agent database is invalid: {exc}") from exc
+                except (TypeError, ValueError) as exc:
+                    raise BackupError("backup Agent schema metadata is invalid") from exc
+                finally:
+                    agent_connection.close()
+                if stored_agent_schema_version != backup_agent_schema_version:
+                    raise BackupError("backup Agent schema metadata does not match its database")
         except BackupError:
             raise
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
@@ -860,10 +886,9 @@ def restore_story_backup(
         DocumentStore(restored_store)
         if restored_store.get_project()["id"] != project_id:
             raise BackupError("restored project identity mismatch")
-        stored_agent_schema_version = AgentStore.get_agent_schema_version(restored_store)
-        if has_agent_database and stored_agent_schema_version != backup_agent_schema_version:
-            raise BackupError("backup Agent schema metadata does not match its database")
         AgentStore(restored_store)
+        if AgentStore.get_agent_schema_version(restored_store) != AGENT_SCHEMA_VERSION:
+            raise BackupError("restored Agent database did not reach the current schema")
         # Current backups restore their knowledge image; older single-database
         # backups migrate any legacy RAG rows from Story into a fresh Knowledge DB.
         RagIndexRepository(restored_store).ensure_schema()

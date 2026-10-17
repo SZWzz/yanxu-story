@@ -6,7 +6,7 @@ import { useAgentStore } from '../../state/agent';
 import { useArtifactsStore, type ArtifactsState } from '../../state/artifacts';
 import type { AgentArtifactRow, AgentOperationRow, ReconcileResult } from '../../services/agent';
 import { fetchTurnOperations, reconcileOperation, resolveInteraction, retryTurn } from '../../services/agent';
-import { emptyProjection, type AgentEventPayload } from '../../domain/agentStream';
+import { emptyProjection, reduceTimeline, type AgentEventPayload } from '../../domain/agentStream';
 import { fetchLatestNarrativeReviewReport } from '../../services/story';
 
 vi.mock('../../services/agent', () => ({
@@ -67,6 +67,32 @@ function seed(events: AgentEventPayload[]) {
   });
   for (const event of events) useAgentStore.getState().ingestEvent('s1', event);
 }
+
+it('restores a child task into the timeline without asking the author to approve its wait', () => {
+  seed([]);
+  const projection = reduceTimeline({
+    turns: [{
+      id: 't-child', status: 'waiting_user', prompt: '核对灯塔资料',
+      pending_interaction: { kind: 'child_wait', items: [{
+        kind: 'child_wait', tool_name: 'delegate_readonly_analysis', tool_call_id: 'delegate-1',
+      }] },
+      child_runs: [{
+        child_run_id: 'child-1', status: 'succeeded', profile: 'readonly-analysis',
+        instruction: '核对灯塔资料', tools: [], material_refs: [],
+        budget_unit: 'model_requests', budget_reserved: 2, budget_used: 1,
+        result: { findings: '灯塔资料来源已核对', sources: [], truncated: false },
+      }],
+    }],
+  });
+  useAgentStore.setState({ streams: { s1: {
+    sessionId: 's1', status: 'live', detail: null, projection,
+  } } });
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+  expect(screen.getByTestId('child-wait-detail').textContent).toContain('等待只读子任务');
+  expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /只读子任务.*展开/ }));
+  expect(screen.getByText('灯塔资料来源已核对')).toBeTruthy();
+});
 
 const artifact = (overrides: Partial<AgentArtifactRow> = {}): AgentArtifactRow => ({
   artifact_id: 'a1',

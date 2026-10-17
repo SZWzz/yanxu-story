@@ -1,5 +1,7 @@
 # StoryIDE 计划入口与状态
 
+2026-10-17：Harness 接入阶段的源码依赖与 main 合并验证见 [合并验收记录](../../implementation/harness-main-merge-verification.md)；后续 [SA00–SA09 子 Agent 计划](2026-10-17-story-subagent-implementation-plan.md) 保留，尚未自动启动。已落地的子任务能力在 SA00 复核后复用。
+
 更新：2026-10-09。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
 
 2026-10-08 Agent 会话库、记忆与故事知识库隔离：[实施方案](2026-10-08-agent-session-knowledge-mount-plan.md)定义独立 `agent.sqlite3`、可重建 `knowledge.sqlite3`、会话续接与经作者确认的项目记忆分域、历史按需搜索、按项目只读知识挂载、旧库/备份迁移与快速受理合同。S0–S5 已在当前工作树实施；全量 Python、clean vaultguard 与旧 vault 跨树恢复通过，浏览器及 clean-worktree 安装门的边界见[开发档案 DEV-20261009-001](../../DEVELOPMENT.md#dev-20261009-001)。未提交或推送。

@@ -180,6 +180,7 @@ def project_entity_timeline(
     events, untimed_events, event_truncation = _storyline_event_projection(
         store, entity_id, position_id
     )
+    entity_state = store.story_state_at_position(entity_id, position_id)
     truncation = {
         **relationship_truncation,
         "facts": facts_truncated,
@@ -200,12 +201,14 @@ def project_entity_timeline(
         # StoryPosition key. Keep their author evidence visible without
         # pretending a calendar date identifies a story position.
         "untimed_facts": facts,
+        "entity_state": entity_state,
         "coverage": {
             "relationship_count": len(relationships),
             "unplaced_relationship_count": len(unplaced_relationships),
             "event_count": len(events),
             "untimed_event_count": len(untimed_events),
             "fact_count": len(facts),
+            "state_field_count": len(entity_state.get("fields") or []),
             "truncated": truncation,
         },
     }

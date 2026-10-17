@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .story_state_base import (
@@ -217,6 +218,84 @@ def list_chapter_revisions(store: Any, chapter_id: str) -> list[dict[str, Any]]:
                 (chapter_id, store.project_id),
             ).fetchall()
         return [store._chapter_revision(row) for row in rows]
+
+
+def chapter_activity(
+    store: Any,
+    *,
+    days: int = 371,
+    timezone_offset_minutes: int = 0,
+) -> dict[str, Any]:
+        if not isinstance(days, int) or not 1 <= days <= 371:
+            raise StoryStateError("activity days must be between 1 and 371")
+        if not isinstance(timezone_offset_minutes, int) or not -720 <= timezone_offset_minutes <= 840:
+            raise StoryStateError("activity timezone offset is outside the supported range")
+
+        modifier = f"{timezone_offset_minutes:+d} minutes"
+        local_today = (datetime.now(timezone.utc) + timedelta(minutes=timezone_offset_minutes)).date()
+        since = (local_today - timedelta(days=days - 1)).isoformat()
+        has_body = "(content_length > 0 OR base_revision_id IS NOT NULL)"
+
+        with store._connect() as connection:
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*) AS revision_count, COUNT(DISTINCT chapter_id) AS chapter_count
+                FROM chapter_revisions
+                WHERE project_id = ? AND {has_body}
+                """,
+                (store.project_id,),
+            ).fetchone()
+            rows = connection.execute(
+                f"""
+                SELECT date(created_at, ?) AS activity_date,
+                       COUNT(*) AS revision_count,
+                       COUNT(DISTINCT chapter_id) AS chapter_count
+                FROM chapter_revisions
+                WHERE project_id = ?
+                  AND {has_body}
+                  AND date(created_at, ?) >= ?
+                GROUP BY activity_date
+                ORDER BY activity_date
+                """,
+                (modifier, store.project_id, modifier, since),
+            ).fetchall()
+            first_activity_rows = connection.execute(
+                f"""
+                SELECT first_activity_date AS activity_date, COUNT(*) AS chapter_count
+                FROM (
+                    SELECT chapter_id, MIN(date(created_at, ?)) AS first_activity_date
+                    FROM chapter_revisions
+                    WHERE project_id = ? AND {has_body}
+                    GROUP BY chapter_id
+                )
+                WHERE first_activity_date >= ? AND first_activity_date <= ?
+                GROUP BY first_activity_date
+                """,
+                (modifier, store.project_id, since, local_today.isoformat()),
+            ).fetchall()
+
+        first_activity_by_date = {
+            str(row["activity_date"]): int(row["chapter_count"])
+            for row in first_activity_rows
+            if row["activity_date"] is not None
+        }
+
+        return {
+            "days": [
+                {
+                    "date": str(row["activity_date"]),
+                    "revision_count": int(row["revision_count"]),
+                    "chapter_count": int(row["chapter_count"]),
+                    "first_activity_chapter_count": first_activity_by_date.get(str(row["activity_date"]), 0),
+                }
+                for row in rows
+                if row["activity_date"] is not None
+            ],
+            "total": {
+                "revision_count": int(total["revision_count"]),
+                "chapter_count": int(total["chapter_count"]),
+            },
+        }
 
 
 def update_chapter_note_path(store: Any, chapter_id: str, new_note_path: str) -> dict[str, Any] | None:

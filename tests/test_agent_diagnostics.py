@@ -9,7 +9,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
+from backend.agent_contracts import public_event, public_turn
+from backend.agent_core.types import ToolSpec
+from backend.agent_diagnostics import AgentDiagnosticsService
+from backend.agent_runtime.tool_exposure import build_tool_exposure_manifest
 from backend.agent_store import AgentStore
+from backend.agent_tool_routing import route_agent_tools
+from backend.agent_tools import build_story_tool_registry
 from backend.story_state import StoryStateStore
 
 
@@ -33,6 +39,107 @@ def _create_api_project(client, project_id: str) -> None:
         "/api/story/projects", json={"project_id": project_id, "name": project_id}
     )
     assert response.status_code == 200, response.text
+
+
+def test_public_agent_projections_do_not_expose_the_private_routing_manifest():
+    manifest = {
+        "routing_trace": {"attempt_id": "attempt-private", "semantic_decision": {"status": "ready"}},
+        "selected_tool_names": ["read_chapter"],
+    }
+    turn = public_turn({
+        "id": "turn-private",
+        "context": {"visible_setting": "kept", "_agent_tool_exposure_manifest": manifest},
+    })
+    event = public_event({
+        "id": "event-private",
+        "payload": {"summary": "kept", "details": {"exposure_manifest": manifest}},
+    })
+
+    assert turn["context"] == {"visible_setting": "kept"}
+    assert event["payload"] == {"summary": "kept", "details": {}}
+
+
+def test_session_diagnostics_projects_only_the_bounded_trace_for_its_attempt(tmp_path):
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    store = AgentStore(story)
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="routing-diagnostic", prompt="private author text")
+    registry = build_story_tool_registry()
+    definitions = registry.visible_definitions()
+    decision = route_agent_tools("读一下第三章", definitions, mode="routed")
+    selected_names = set(decision.tool_names)
+    selected_definitions = [item for item in definitions if item.name in selected_names]
+    tool_specs = [
+        ToolSpec(
+            name=item.name,
+            description=item.description,
+            parameters=item.args_model.model_json_schema(),
+            execute=lambda _args: None,
+        )
+        for item in selected_definitions
+    ]
+    attempt_id = str(turn["current_attempt_id"])
+    trace = {
+        "trace_version": 1,
+        "attempt_id": attempt_id,
+        "routing_mode": "routed",
+        "routing_strategy": "rules",
+        "semantic_strategy": "rules_only",
+        "router_backend": "",
+        "policy_version": "agent-intent-v2",
+        "catalog_version": "capability-catalog-v2",
+        "history_evidence": ["current_author"],
+        "rule_matches": [],
+        "semantic_decision": {
+            "author_phase": "read",
+            "status": "rules_only",
+            "fallback_reason": "semantic_rules_only",
+            "object_domains": ["story.chapter.canon"],
+            "candidate_count": 0,
+            "candidate_profile_ids": [],
+            "candidates_truncated": False,
+            "none_offered": False,
+            "request_sent": False,
+            "request_status": "not_sent",
+            "result_source": "not_called",
+            "choice": "",
+            "confidence": None,
+            "probabilities": [],
+            "confidence_threshold": None,
+            "margin_threshold": None,
+            "observed_margin": None,
+            "filtered_profiles": [],
+            "replaced_weak_profile_ids": [],
+            "retained_explicit_profile_ids": [],
+        },
+        "final": {
+            "profile_ids": list(decision.profile_ids),
+            "capability_ids": list(decision.capability_ids),
+            "tool_names": sorted(decision.tool_names),
+        },
+        "duration_ms": 2,
+        "truncated": False,
+    }
+    manifest = build_tool_exposure_manifest(
+        decision=decision,
+        definitions=selected_definitions,
+        tool_specs=tool_specs,
+        routing_mode="routed",
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        run_id="routing-run",
+        selected_tool_names=sorted(selected_names),
+        routing_trace=trace,
+    )
+    store.update_turn(turn["id"], context={"_agent_tool_exposure_manifest": manifest.to_record()})
+
+    report = AgentDiagnosticsService(story).session_report(session["id"])
+
+    assert report["attempts"][0]["routing_trace"]["attempt_id"] == attempt_id
+    assert report["attempts"][0]["routing_trace"]["semantic_decision"]["status"] == "rules_only"
+    assert "private author text" not in str(report)
+    assert "selected_tool_names" not in str(report)
 
 
 def test_running_cancel_request_is_persisted_once_without_the_author_reason(tmp_path):

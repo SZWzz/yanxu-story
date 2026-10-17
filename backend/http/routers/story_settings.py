@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from ...ai import (
     ModelRequest,
@@ -22,8 +22,14 @@ from ...project_context import (
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
+from ...provider_credentials import ProviderCredentialError
 from ...story_knowledge import ensure_story_entry, read_story_rule_documents
 from ...story_state import StoryStateError
+from ...web_search_settings import (
+    WebSearchSettingsError,
+    get_web_search_settings_payload,
+    update_web_search_settings,
+)
 
 api_router = APIRouter()
 
@@ -126,9 +132,32 @@ async def update_story_model_settings(data: dict, project_id: str | None = None)
             context_window_override=data.get("context_window_override"),
             clear_context_window_override=bool(data.get("clear_context_window_override", False)),
             reasoning_effort=data.get("reasoning_effort"),
+            context_policy_options=data.get("context_policy_options"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/web-search-settings", tags=["Story"])
+async def get_story_web_search_settings():
+    """Return global web search choices and credential presence, never key values."""
+
+    try:
+        return get_web_search_settings_payload()
+    except ProviderCredentialError as exc:
+        raise HTTPException(status_code=503, detail="网页搜索设置或密钥存储暂时不可用。") from exc
+
+
+@api_router.put("/story/web-search-settings", tags=["Story"])
+async def update_story_web_search_settings(data: dict):
+    """Save global web search settings and optional encrypted API key changes."""
+
+    try:
+        return update_web_search_settings(data)
+    except WebSearchSettingsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ProviderCredentialError as exc:
+        raise HTTPException(status_code=503, detail="网页搜索密钥存储暂时不可用。") from exc
 
 
 @api_router.get("/story/model-settings/providers", tags=["Story"])

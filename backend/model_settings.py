@@ -12,12 +12,18 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Mapping
 
+from .agent_context_policy import (
+    DEFAULT_RESERVE_TOKENS,
+    normalize_context_policy_options,
+    resolve_context_policy,
+)
 from .model_catalog import (
     _load_models_dev_catalog,
     _metadata_has_limits,
     _metadata_with_source,
     _models_dev_metadata_for_model,
     _provider_documentation_metadata_for_model,
+    _provider_documentation_source,
 )
 from .provider_contracts import (
     InvalidModelOutput,
@@ -35,6 +41,7 @@ from .provider_contracts import (
 )
 from .provider_protocols import (
     OPENAI_CHAT_COMPLETIONS,
+    agent_endpoint_kind_for_model,
     api_base_url,
     default_endpoint_kind,
     endpoint_kind_for_model,
@@ -149,6 +156,55 @@ MODELS_DEV_PROVIDER_IDS: dict[str, str] = {
 }
 
 
+# CommandCode's /models endpoint identifies upstream model families in model
+# IDs (for example ``deepseek/deepseek-v4-flash``), but currently publishes no
+# max-output field. Use models.dev only when that namespace maps to a known
+# upstream provider; unmatched aliases remain unknown instead of guessing.
+_COMMAND_CODE_MODELS_DEV_NAMESPACES: dict[str, str] = {
+    "deepseek": "deepseek",
+    "moonshotai": "moonshotai",
+    "qwen": "alibaba",
+    "z-ai": "zhipuai",
+    "zai-org": "zhipuai",
+    "google": "google",
+    "xai": "xai",
+    "stepfun": "stepfun",
+    "sakana": "sakana",
+    "nvidia": "nvidia",
+    "thinkingmachines": "thinkingmachines",
+    "poolside": "poolside",
+    "meta": "meta",
+    "mistral": "mistral",
+    "minimax": "minimax",
+}
+
+
+def _models_dev_provider_for_model(provider: str, model: str) -> str | None:
+    normalized_provider = normalize_provider_name(provider)
+    if normalized_provider != "command-code":
+        return MODELS_DEV_PROVIDER_IDS.get(normalized_provider)
+
+    model_id = str(model or "").strip().casefold()
+    if "/" in model_id:
+        namespace = model_id.split("/", 1)[0]
+        return _COMMAND_CODE_MODELS_DEV_NAMESPACES.get(namespace)
+    if model_id.startswith("claude-"):
+        return "anthropic"
+    if model_id.startswith("gpt-"):
+        return "openai"
+    return None
+
+
+def _models_dev_provider_ids(provider: str, model_details: list[Mapping[str, Any]], selected_model: str) -> set[str]:
+    model_ids = [str(row.get("id") or "") for row in model_details]
+    model_ids.append(selected_model)
+    return {
+        provider_id
+        for model_id in model_ids
+        if (provider_id := _models_dev_provider_for_model(provider, model_id))
+    }
+
+
 def _merge_missing_model_metadata(
     metadata: Mapping[str, Any],
     fallback_metadata: Mapping[str, Any],
@@ -184,6 +240,7 @@ def list_provider_models(
 ) -> dict[str, Any]:
     values = _settings_values(store)
     next_provider = normalize_provider_name(provider if provider is not None else values.get("provider") or "offline")
+    documentation_source = _provider_documentation_source(next_provider)
     if next_provider not in PROVIDERS:
         raise ValueError(f"unsupported provider: {next_provider}")
     fallback = list(PROVIDER_MODEL_OPTIONS.get(next_provider, ()))
@@ -231,6 +288,11 @@ def list_provider_models(
     except ProviderError as exc:
         endpoint_error = exc
         model_details = []
+    provider_listed_model_ids = {
+        str(row.get("id") or "").strip()
+        for row in model_details
+        if str(row.get("id") or "").strip()
+    }
 
     # CommandCode serves different model families on different API routes.
     # Resolve those routes from the provider's own catalog rather than showing
@@ -246,12 +308,13 @@ def list_provider_models(
                 routed_details.append({**row, "endpoint_kind": endpoint_kind})
         model_details = routed_details
 
-    models_dev_provider = MODELS_DEV_PROVIDER_IDS.get(next_provider)
-    needs_models_dev = bool(models_dev_provider) and (
+    models_dev_providers = _models_dev_provider_ids(next_provider, model_details, resolved_model)
+    needs_models_dev = bool(models_dev_providers) and (
         endpoint_error is not None
         or not model_details
         or any(
             not _positive_int((row.get("metadata") or {}).get("context_window"))
+            or not _positive_int((row.get("metadata") or {}).get("max_output_tokens"))
             for row in model_details
         )
         or not any(
@@ -259,19 +322,25 @@ def list_provider_models(
             for row in model_details
         )
     )
-    models_dev_catalog = (
-        _load_models_dev_catalog(
-            models_dev_provider,
+    models_dev_catalogs = {
+        provider_id: _load_models_dev_catalog(
+            provider_id,
             timeout_seconds=float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds") or 30),
         )
-        if needs_models_dev and models_dev_provider
-        else {}
-    )
+        for provider_id in sorted(models_dev_providers)
+    } if needs_models_dev else {}
 
-    if endpoint_error is not None and not models_dev_catalog:
+    def registry_metadata(model_id: str) -> dict[str, int]:
+        registry_provider = _models_dev_provider_for_model(next_provider, model_id)
+        if not registry_provider:
+            return {}
+        return _models_dev_metadata_for_model(models_dev_catalogs.get(registry_provider, {}), model_id)
+
+    direct_registry = models_dev_catalogs.get(MODELS_DEV_PROVIDER_IDS.get(next_provider, ""), {})
+    if endpoint_error is not None and not direct_registry:
         documented_metadata = _metadata_with_source(
             _provider_documentation_metadata_for_model(next_provider, resolved_model),
-            "zhipu-docs",
+            documentation_source,
         )
         return {
             "status": "failed",
@@ -295,48 +364,50 @@ def list_provider_models(
             provider_metadata = _metadata_with_source(row.get("metadata"), "provider")
             documented_metadata = _metadata_with_source(
                 _provider_documentation_metadata_for_model(next_provider, row["id"]),
-                "zhipu-docs",
+                documentation_source,
             )
             provider_metadata = _merge_missing_model_metadata(
                 provider_metadata,
                 documented_metadata,
-                fallback_source="zhipu-docs",
+                fallback_source=documentation_source,
             )
-            registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, row["id"])
+            row_registry_metadata = registry_metadata(row["id"])
             provider_metadata = _merge_missing_model_metadata(
                 provider_metadata,
-                _metadata_with_source(registry_metadata, "models.dev"),
+                _metadata_with_source(row_registry_metadata, "models.dev"),
                 fallback_source="models.dev",
             )
             enriched_details.append({**row, "metadata": provider_metadata})
         model_details = enriched_details
-    elif models_dev_catalog:
+    elif direct_registry:
         model_details = [
             {
                 "id": model_id,
                 "metadata": _merge_missing_model_metadata(
                     _metadata_with_source(
                         _provider_documentation_metadata_for_model(next_provider, model_id),
-                        "zhipu-docs",
+                        documentation_source,
                     ),
                     _metadata_with_source(metadata, "models.dev"),
                     fallback_source="models.dev",
                 ),
             }
-            for model_id, metadata in models_dev_catalog.items()
+            for model_id, metadata in direct_registry.items()
         ]
 
     # If the endpoint omitted the selected model, expose the registry's known
     # entry so changing to that model does not leave the settings UI unknown.
     model_ids = {str(row.get("id") or "").strip() for row in model_details}
-    if resolved_model and resolved_model not in model_ids:
-        registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, resolved_model)
+    if resolved_model and resolved_model not in model_ids and not (
+        next_provider == "command-code" and resolved_model in provider_listed_model_ids
+    ):
+        selected_registry_metadata = registry_metadata(resolved_model)
         model_metadata = _merge_missing_model_metadata(
             _metadata_with_source(
                 _provider_documentation_metadata_for_model(next_provider, resolved_model),
-                "zhipu-docs",
+                    documentation_source,
             ),
-            _metadata_with_source(registry_metadata, "models.dev"),
+            _metadata_with_source(selected_registry_metadata, "models.dev"),
             fallback_source="models.dev",
         )
         if model_metadata:
@@ -539,7 +610,7 @@ def _opencode_go_auth_key() -> str:
 
     Runtime provider resolution is file-backed for every provider.  This
     compatibility read lets an existing OpenCode installation be migrated into
-    StoryIDE's encrypted provider registry without copying the secret into
+    Yanxu's encrypted provider registry without copying the secret into
     project state, a response payload, or a backup.
     """
 
@@ -633,6 +704,7 @@ def _ensure_settings_table(store: Any) -> None:
                 context_window_source TEXT NOT NULL DEFAULT '',
                 context_window_updated_at TEXT NOT NULL DEFAULT '',
                 reasoning_effort TEXT NOT NULL DEFAULT 'none',
+                context_policy_options_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             )
             """
@@ -647,6 +719,7 @@ def _ensure_settings_table(store: Any) -> None:
             "context_window_source": "ALTER TABLE story_model_settings ADD COLUMN context_window_source TEXT NOT NULL DEFAULT ''",
             "context_window_updated_at": "ALTER TABLE story_model_settings ADD COLUMN context_window_updated_at TEXT NOT NULL DEFAULT ''",
             "reasoning_effort": "ALTER TABLE story_model_settings ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'none'",
+            "context_policy_options_json": "ALTER TABLE story_model_settings ADD COLUMN context_policy_options_json TEXT NOT NULL DEFAULT '{}'",
         }
         for column, statement in migrations.items():
             if column not in columns:
@@ -709,6 +782,7 @@ def _settings_values(store: Any) -> dict[str, Any]:
         "context_window_source": "",
         "context_window_updated_at": "",
         "reasoning_effort": "none",
+        "context_policy_options_json": "{}",
         "endpoint_kind": "",
         }
     # The provider registry is the authoritative per-provider profile.  The
@@ -737,6 +811,11 @@ def _settings_values(store: Any) -> dict[str, Any]:
         if provider == "command-code"
         else OPENAI_CHAT_COMPLETIONS,
     )
+    try:
+        stored_policy_options = json.loads(str(values.get("context_policy_options_json") or "{}"))
+    except json.JSONDecodeError as exc:
+        raise ValueError("stored context policy options are invalid JSON") from exc
+    values["context_policy_options"] = normalize_context_policy_options(stored_policy_options)
     return values
 
 
@@ -753,6 +832,12 @@ def _public_settings(
     effective_input_tokens = None
     effective_output_tokens = None
     effective_input_chars = None
+    effective_reserve_tokens = None
+    safety_margin_tokens = None
+    compaction_trigger_tokens = None
+    context_policy_options = normalize_context_policy_options(
+        values.get("context_policy_options")
+    )
     if context_window:
         # Keep the public settings DTO aligned with the Agent Harness without
         # importing it during module initialization (the harness depends on
@@ -762,10 +847,16 @@ def _public_settings(
         budget = context_budget_details(
             context_window,
             max_output_tokens=max_output_tokens,
+            provider=provider,
+            model=str(values.get("model") or ""),
+            context_policy_options=context_policy_options,
         )
         effective_input_tokens = budget["effective_input_tokens"]
         effective_output_tokens = budget["effective_output_tokens"]
         effective_input_chars = budget["effective_input_chars"]
+        effective_reserve_tokens = budget["effective_reserve_tokens"]
+        safety_margin_tokens = budget["safety_margin_tokens"]
+        compaction_trigger_tokens = budget["compaction_trigger_tokens"]
     requested_reasoning_effort = str(values.get("reasoning_effort") or "none").strip().lower()
     if (
         requested_reasoning_effort not in _REASONING_EFFORT_LADDER
@@ -844,6 +935,10 @@ def _public_settings(
         "effective_input_tokens": effective_input_tokens,
         "effective_output_tokens": effective_output_tokens,
         "effective_input_chars": effective_input_chars,
+        "effective_reserve_tokens": effective_reserve_tokens,
+        "safety_margin_tokens": safety_margin_tokens,
+        "compaction_trigger_tokens": compaction_trigger_tokens,
+        "context_policy_options": context_policy_options,
         "context_window_source": str(values.get("context_window_source") or ""),
         "context_window_updated_at": str(values.get("context_window_updated_at") or ""),
         "has_api_key": bool(has_api_key),
@@ -918,7 +1013,7 @@ def resolve_provider_api_key(store: Any, provider: str | None = None) -> str:
     """Resolve a provider secret for an in-process model adapter only.
 
     The value is intentionally not part of the public settings response or any
-    StoryIDE project state.  PydanticAI needs the same ephemeral credential
+    Yanxu project state.  PydanticAI needs the same ephemeral credential
     resolution as the existing provider test/generation boundary.
     """
 
@@ -944,6 +1039,7 @@ def _refuse_if_provider_config_drifted(store: Any, snapshot: Mapping[str, Any]) 
         "timeout_seconds",
         "context_window",
         "max_output_tokens",
+        "context_policy_options",
         "endpoint_kind",
         "secret_source",
     ):
@@ -1047,9 +1143,13 @@ def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None
         "api_key": api_key,
         "timeout_seconds": float(values.get("timeout_seconds") or 30.0),
         "reasoning_effort": str(values.get("reasoning_effort") or "none"),
-        "endpoint_kind": normalize_endpoint_kind(
-            values.get("endpoint_kind"),
-            fallback=default_endpoint_kind(model) if provider == "command-code" else OPENAI_CHAT_COMPLETIONS,
+        "endpoint_kind": agent_endpoint_kind_for_model(
+            provider,
+            model,
+            normalize_endpoint_kind(
+                values.get("endpoint_kind"),
+                fallback=default_endpoint_kind(model) if provider == "command-code" else OPENAI_CHAT_COMPLETIONS,
+            ),
         ),
     }
 
@@ -1066,6 +1166,7 @@ def update_model_settings(
     context_window_override: int | None = None,
     clear_context_window_override: bool = False,
     reasoning_effort: str | None = None,
+    context_policy_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     with _SETTINGS_LOCK:
         values = _settings_values(store)
@@ -1202,6 +1303,28 @@ def update_model_settings(
                 cached_metadata["context_window_source"] = str(
                     values.get("context_window_source") or "provider"
                 )
+        next_context_policy_options = normalize_context_policy_options(
+            context_policy_options
+            if context_policy_options is not None
+            else values.get("context_policy_options")
+        )
+        policy_window = _positive_int(cached_metadata.get("context_window"))
+        policy_output = (
+            min(DEFAULT_RESERVE_TOKENS, max(256, policy_window // 5))
+            if policy_window is not None
+            else DEFAULT_RESERVE_TOKENS
+        )
+        policy_output_limit = _positive_int(cached_metadata.get("max_output_tokens"))
+        if policy_output_limit is not None:
+            policy_output = min(policy_output, policy_output_limit)
+        resolve_context_policy(
+            policy_window,
+            output_tokens=policy_output,
+            provider=next_provider,
+            model=next_model,
+            global_overrides=next_context_policy_options["global"],
+            model_overrides=next_context_policy_options["models"],
+        )
         if clear_api_key:
             clear_provider_api_key(next_provider)
         elif api_key:
@@ -1225,8 +1348,9 @@ def update_model_settings(
                 INSERT INTO story_model_settings
                 (project_id, provider, base_url, model, timeout_seconds,
                 context_window, max_output_tokens, context_window_source,
-                 context_window_updated_at, reasoning_effort, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                 context_window_updated_at, reasoning_effort,
+                 context_policy_options_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(project_id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
@@ -1237,6 +1361,7 @@ def update_model_settings(
                     context_window_source = excluded.context_window_source,
                     context_window_updated_at = excluded.context_window_updated_at,
                     reasoning_effort = excluded.reasoning_effort,
+                    context_policy_options_json = excluded.context_policy_options_json,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1250,6 +1375,12 @@ def update_model_settings(
                     cached_metadata.get("context_window_source") if cached_metadata else "",
                     str(values.get("context_window_updated_at") or "") if same_model and cached_metadata else "",
                     next_reasoning_effort,
+                    json.dumps(
+                        next_context_policy_options,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
                 ),
             )
         values.update(
@@ -1261,6 +1392,13 @@ def update_model_settings(
             max_output_tokens=cached_metadata.get("max_output_tokens"),
             context_window_source=cached_metadata.get("context_window_source", "") if cached_metadata else "",
             reasoning_effort=next_reasoning_effort,
+            context_policy_options=next_context_policy_options,
+            context_policy_options_json=json.dumps(
+                next_context_policy_options,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
             endpoint_kind=next_endpoint_kind,
             _db_path=key[0],
         )
@@ -1439,7 +1577,7 @@ def test_provider(
     """Probe a provider's model catalog without generating billable text.
 
     Catalog-capable adapters send the configured API key with a GET /models request and
-    confirm that the selected model is listed and has a protocol StoryIDE can dispatch.
+    confirm that the selected model is listed and has a protocol Yanxu can dispatch.
     Catalog APIs do not universally enforce inference permissions, so this is not proof
     that a later generation request will be accepted. Local fake/offline adapters retain
     their existing behavior.
@@ -1479,7 +1617,7 @@ def test_provider(
                 return {
                     "status": "failed",
                     "code": "model_endpoint_unsupported",
-                    "message": "服务商清单未声明此模型支持 StoryIDE 可用的请求接口。",
+                    "message": "服务商清单未声明此模型支持 Yanxu 可用的请求接口。",
                     "simulated": False,
                 }
             return {

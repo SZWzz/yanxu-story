@@ -1468,10 +1468,11 @@ def _warmup_note_index(notes_dir: str | None = None) -> asyncio.Task[Any]:
     return asyncio.create_task(_build(), name="note-index-warmup")
 
 
-def _recover_story_jobs() -> None:
-    """Mark abandoned leases unknown before the first request after restart."""
+def _recover_story_jobs(runtime: AppRuntime | None = None) -> None:
+    """Recover durable Story jobs and document batches before the first request."""
+    runtime = runtime or current_runtime()
     try:
-        projects = get_story_store().list_projects(ensure_default=False)
+        projects = context_for_runtime(runtime).story_store.list_projects(ensure_default=False)
         for project in projects:
             try:
                 recovered = get_story_jobs(project["id"]).recover_expired()
@@ -1483,6 +1484,29 @@ def _recover_story_jobs() -> None:
                     )
             except Exception as exc:
                 logger.warning("Story job recovery failed for project %s: %s", project["id"], exc)
+            try:
+                from .story_engine_recovery import recover_story_engine_batches
+
+                context = context_for_runtime(runtime, project["id"])
+                outcomes = recover_story_engine_batches(context.story_store, str(context.notes_root))
+                for outcome in outcomes:
+                    if outcome.get("sync_status") in {
+                        "sync_pending",
+                        "outcome_unknown",
+                        "recovery_failed",
+                    }:
+                        logger.warning(
+                            "Story engine document recovery for project %s remains %s (%s)",
+                            project["id"],
+                            outcome.get("sync_status"),
+                            outcome.get("error_code") or "unknown",
+                        )
+            except Exception as exc:
+                logger.warning(
+                    "Story engine document recovery failed for project %s: %s",
+                    project["id"],
+                    exc,
+                )
     except Exception as exc:
         logger.warning("Story job recovery skipped: %s", exc)
 

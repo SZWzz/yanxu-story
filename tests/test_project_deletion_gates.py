@@ -194,6 +194,91 @@ def test_deleting_one_project_leaves_the_other_projects_and_global_settings(clie
     assert rows and str(rows[0][0]) == "glm"
 
 
+def test_project_deletion_removes_context_state_and_all_transcript_chunks_without_touching_other_projects(client):
+    vault_root = _vault_root(client)
+    _create_project(client, "context-gone")
+    _create_project(client, "context-stays")
+    seeded: dict[str, tuple[AgentStore, str, str]] = {}
+    for project_id in ("context-gone", "context-stays"):
+        agent = AgentStore(StoryStateStore(vault_root, project_id=project_id))
+        session = agent.create_session(title=f"{project_id} 上下文")
+        turn = agent.create_turn(
+            session["id"], request_id=f"req-{project_id}", prompt="保留上下文状态"
+        )
+        attempt = agent.claim_attempt(turn["current_attempt_id"], worker_id="delete-gate")
+        assert attempt is not None
+        agent.append_event(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=attempt["run_id"],
+            attempt_id=attempt["id"],
+            event_type="request_budget",
+            status="accepted",
+            payload={
+                "model_request_id": f"model-{project_id}",
+                "provider": "test-provider",
+                "model": "test-model",
+                "context_window": 1_000_000,
+                "estimated_input_tokens": 4_321,
+                "output_reserve": 1_024,
+                "safety_reserve": 128,
+                "measurement_source": "local_payload_counter",
+                "measurement_algorithm": "context_token_estimator_v1",
+            },
+        )
+        agent.finalize_success(
+            attempt_id=attempt["id"],
+            assistant_text="上下文验收完成。",
+            result_history=[],
+            worker_id="delete-gate",
+            lease_token=attempt["lease_token"],
+            artifact={"kind": "assistant_answer"},
+        )
+        appended = agent.append_transcript_entries(
+            session["id"],
+            [{
+                "entry_id": f"entry-{project_id}",
+                "message": {"role": "tool", "content": "界" * 300_000},
+            }],
+            expected_head_revision=0,
+        )
+        snapshot = agent.create_transcript_snapshot(
+            session["id"], expected_head_revision=appended["head_revision"]
+        )
+        seeded[project_id] = (agent, session["id"], snapshot["snapshot_id"])
+
+    deleted = client.request("DELETE", "/api/story/projects/context-gone", json={"confirm": True})
+
+    assert deleted.status_code == 200, deleted.text
+    deleted_rows = deleted.json()["deleted_rows"]
+    assert deleted_rows["agent_v2_event_state"] >= 1
+    assert deleted_rows["agent_v2_transcript_entries"] >= 1
+    assert deleted_rows["agent_v2_transcript_chunks"] >= 2
+    assert deleted_rows["agent_v2_transcript_snapshots"] >= 1
+
+    other_agent, other_session_id, other_snapshot_id = seeded["context-stays"]
+    other_timeline = other_agent.get_event_recovery_snapshot(other_session_id)["timeline"]
+    other_entries = other_agent.list_transcript_entries(
+        other_session_id, limit=1, snapshot_id=other_snapshot_id
+    )["entries"]
+    assert other_timeline["context_state"]["model_request_id"] == "model-context-stays"
+    assert other_entries[0]["message"]["content"] == "界" * 300_000
+
+    with other_agent._connect() as connection:  # noqa: SLF001 - verify project-owned rows directly
+        for table in (
+            "agent_v2_event_state",
+            "agent_v2_transcript_entries",
+            "agent_v2_transcript_chunks",
+            "agent_v2_transcript_snapshots",
+        ):
+            assert connection.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", ("context-gone",)
+            ).fetchone()[0] == 0
+            assert connection.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", ("context-stays",)
+            ).fetchone()[0] >= 1
+
+
 def test_project_id_that_could_escape_the_project_parent_is_refused(client, tmp_path):
     """`rmtree` 之前必须先把 id 关死，否则一个恶意 id 就是一次目录穿越。"""
 

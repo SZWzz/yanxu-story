@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 from typing import Any, Callable, Mapping
 
 from .agent_tool_contracts import AgentToolContext
@@ -343,12 +345,20 @@ async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextA
         scope_policy=active,
         read_capabilities={"search", "open"},
     )
-    result = mount.search(
-        args.query,
-        limit=args.limit,
-        include_story_data=args.include_story_data,
-        # 排除发生在语料层，隐藏资料不会占掉返回窗口里的名额。
-        exclude_paths=_hidden_project_text_paths(ctx),
+    # Retrieval can synchronously wait for embedding/reranker/query-planner
+    # providers. Keep the event loop free for lease renewal and cancellation.
+    # run_in_executor deliberately does not copy connection-scope ContextVars:
+    # a SQLite connection owned by the calling thread must not enter the worker.
+    result = await asyncio.get_running_loop().run_in_executor(
+        None,
+        partial(
+            mount.search,
+            args.query,
+            limit=args.limit,
+            include_story_data=args.include_story_data,
+            # 排除发生在语料层，隐藏资料不会占掉返回窗口里的名额。
+            exclude_paths=_hidden_project_text_paths(ctx),
+        ),
     )
 
     filtered, withheld = _scope_filter_tree(ctx, active, result)

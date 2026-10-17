@@ -80,14 +80,14 @@ export function ChildRuns({
   }
 
   return (
-    <section className="mt-2 rounded-lg border border-border/70 bg-surface/60" data-testid="child-runs">
+    <section className="mt-2 rounded-card border border-line bg-surface" data-testid="child-runs">
       <button
         type="button"
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-muted-foreground"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ui text-ink-3"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="font-medium text-foreground">只读子任务</span>
+        <span className="font-medium text-ink">只读子任务</span>
         <span>
           {children.length} 个
           {active.length > 0 ? ` · ${active.length} 个进行中` : ''}
@@ -95,38 +95,38 @@ export function ChildRuns({
         <span className="ml-auto">{open ? '收起' : '展开'}</span>
       </button>
       {open ? (
-        <ul className="space-y-2 border-t border-border/60 px-3 py-2">
+        <ul className="space-y-2 border-t border-line px-3 py-2">
           {children.map((child) => (
-            <li key={child.child_run_id} className="text-xs" data-testid="child-run">
+            <li key={child.child_run_id} className="text-ui" data-testid="child-run">
               <p className="flex items-center gap-2">
                 <span
                   className={cn(
-                    'rounded px-1.5 py-0.5',
-                    child.status === 'succeeded' && 'bg-emerald-500/10 text-emerald-700',
-                    childRunIsActive(child.status) && 'bg-amber-500/10 text-amber-700',
+                    'rounded-chip px-1.5 py-0.5',
+                    child.status === 'succeeded' && 'bg-green-tint text-green',
+                    childRunIsActive(child.status) && 'bg-orange-tint text-orange',
                     (child.status === 'failed' || child.status === 'outcome_unknown') &&
-                      'bg-rose-500/10 text-rose-700',
-                    child.status === 'cancelled' && 'bg-muted text-muted-foreground',
+                      'bg-red-tint text-red',
+                    child.status === 'cancelled' && 'bg-inset text-ink-3',
                   )}
                 >
                   {childRunStatusLabel(child.status)}
                 </span>
-                <span className="text-muted-foreground">
+                <span className="text-ink-3">
                   额度 {child.budget_used} / {child.budget_reserved} {child.budget_unit === 'model_requests' ? '次请求' : child.budget_unit}
                 </span>
               </p>
-              <p className="mt-1 whitespace-pre-wrap text-foreground">{child.instruction}</p>
+              <p className="mt-1 whitespace-pre-wrap text-ink">{child.instruction}</p>
               {child.result?.findings ? (
-                <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{child.result.findings}</p>
+                <p className="mt-1 whitespace-pre-wrap text-ink-3">{child.result.findings}</p>
               ) : null}
               {child.result?.truncated ? (
-                <p className="mt-1 text-muted-foreground">（结论较长，这里显示的是前一段。）</p>
+                <p className="mt-1 text-ink-3">（结论较长，这里显示的是前一段。）</p>
               ) : null}
               {child.result?.sources?.length ? (
-                <p className="mt-1 text-muted-foreground">来源：{child.result.sources.join('、')}</p>
+                <p className="mt-1 text-ink-3">来源：{child.result.sources.join('、')}</p>
               ) : null}
               {child.result_version && Object.keys(child.result_version).length > 0 ? (
-                <p className="mt-1 text-muted-foreground">
+                <p className="mt-1 text-ink-3">
                   版本：
                   {Object.entries(child.result_version)
                     .map(([ref, version]) => `${ref}@${version}`)
@@ -134,7 +134,7 @@ export function ChildRuns({
                 </p>
               ) : null}
               {child.error_code ? (
-                <p className="mt-1 text-rose-700">{child.error_code}</p>
+                <p className="mt-1 text-red">{child.error_code}</p>
               ) : null}
             </li>
           ))}
@@ -145,7 +145,7 @@ export function ChildRuns({
               </Button>
             </li>
           ) : null}
-          {failure ? <li className="text-rose-700">{failure}</li> : null}
+          {failure ? <li className="text-red">{failure}</li> : null}
         </ul>
       ) : null}
     </section>

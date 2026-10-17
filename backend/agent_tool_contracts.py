@@ -49,7 +49,7 @@ class AgentToolContext:
     declined_interactions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     operation_journal: Any | None = None
     available_tool_names: frozenset[str] | None = None
-    authorization_mode: str = "ask"
+    authorization_mode: str = "auto"
     # ToolLoopGuard stays an opaque host dependency to avoid importing the
     # handler module back into this shared contract module.
     loop_guard: Any | None = None
@@ -64,6 +64,14 @@ class AgentToolContext:
     # stay inside the provider adapter and are never part of tool context.
     model_provider: str = ""
     model_id: str = ""
+    agent_store: Any | None = None
+    # HA05 S3：只在**父任务**的上下文里存在。子任务的上下文里它是 None —— 这就是「只允许一层」
+    # 的执行面落点（孩子拿不到委派器，也就发不出第二次委派）。
+    child_delegator: Any | None = None
+    #: 发起这次调用的**模型动作批次**（core 的 batch reference）。包的 `accepts_batch_reference`
+    #: 会按签名把它交给 `execute`；委派身份（`derive_spawn_identity(parent, model_action, call_id)`）
+    #: 要它，否则「同一段文字出现在另一个动作里」就分不开了。没有批次的调用者为空串。
+    model_action_id: str = ""
 
 
 @dataclass(frozen=True)

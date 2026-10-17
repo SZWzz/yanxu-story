@@ -12,12 +12,14 @@ from .agent_tool_contracts import AgentToolContext
 from .agent_tool_schemas import (
     ApplyPatchArgs,
     ListDirectoryArgs,
+    ReadDocumentArgs,
     ReadFileArgs,
     SearchFilesArgs,
     WriteFileArgs,
 )
 from .agent_tool_scope import _unique_withheld as unique_withheld, tool_scope
 from .agent_tool_workspace import workspace_path, workspace_path_text, workspace_root
+from .agent_tool_documents import extract_document
 from .project_text import inside_hidden_path, project_free_text_paths
 from .story_rule_documents import agent_visible_story_rule_content
 from .story_state import StoryStateError
@@ -116,6 +118,23 @@ def is_inside_hidden_path(path: Path, hidden: Sequence[Path]) -> bool:
     return inside_hidden_path(path, hidden)
 
 
+def _visible_workspace_file(
+    ctx: AgentToolContext,
+    raw_path: str,
+    chapter_verdict: ChapterVerdict,
+) -> tuple[Path, str, dict[str, Any], dict[str, Any] | None]:
+    path, display = workspace_path(ctx, raw_path, must_exist=True, directory=False)
+    if is_inside_hidden_path(path, hidden_project_text_paths(ctx)):
+        raise StoryStateError(f"workspace path not found: {workspace_path_text(raw_path)}")
+    active = tool_scope(ctx)
+    blocked = None
+    if active["filtered"]:
+        chapter = chapter_for_note(ctx, path)
+        if chapter is not None:
+            blocked = chapter_verdict(ctx, active, str(chapter["id"]))
+    return path, display, active, blocked
+
+
 async def list_directory(
     ctx: AgentToolContext,
     args: ListDirectoryArgs,
@@ -189,25 +208,18 @@ async def read_file(
     *,
     chapter_verdict: ChapterVerdict,
 ) -> dict[str, Any]:
-    path, display = workspace_path(ctx, args.path, must_exist=True, directory=False)
-    if is_inside_hidden_path(path, hidden_project_text_paths(ctx)):
-        raise StoryStateError(f"workspace path not found: {workspace_path_text(args.path)}")
-    active = tool_scope(ctx)
-    if active["filtered"]:
-        chapter = chapter_for_note(ctx, path)
-        if chapter is not None:
-            blocked = chapter_verdict(ctx, active, str(chapter["id"]))
-            if blocked is not None:
-                return {
-                    "project_id": ctx.project_id,
-                    "path": display,
-                    "content": "",
-                    "line_start": 0,
-                    "line_end": 0,
-                    "truncated": False,
-                    "scope": active,
-                    "withheld": [blocked],
-                }
+    path, display, active, blocked = _visible_workspace_file(ctx, args.path, chapter_verdict)
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "path": display,
+            "content": "",
+            "line_start": 0,
+            "line_end": 0,
+            "truncated": False,
+            "scope": active,
+            "withheld": [blocked],
+        }
     text = agent_visible_story_rule_content(display, read_utf8_file(path))
     lines = text.splitlines()
     start = args.start_line or 1
@@ -226,6 +238,39 @@ async def read_file(
         "line_start": start,
         "line_end": min(end, len(lines)) if lines else 0,
         "truncated": truncated,
+        "scope": active,
+        "withheld": [],
+    }
+
+
+async def read_document(
+    ctx: AgentToolContext,
+    args: ReadDocumentArgs,
+    *,
+    chapter_verdict: ChapterVerdict,
+) -> dict[str, Any]:
+    path, display, active, blocked = _visible_workspace_file(ctx, args.path, chapter_verdict)
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "path": display,
+            "format": path.suffix.casefold().lstrip("."),
+            "content": "",
+            "truncated": False,
+            "trust": "untrusted_local_document",
+            "scope": active,
+            "withheld": [blocked],
+        }
+    extracted = extract_document(path, args)
+    content, content_truncated = bounded_text(
+        agent_visible_story_rule_content(display, str(extracted.get("content") or "")), args.max_chars
+    )
+    extracted["content"] = content
+    extracted["truncated"] = bool(extracted.get("truncated") or content_truncated)
+    return {
+        "project_id": ctx.project_id,
+        "path": display,
+        **extracted,
         "scope": active,
         "withheld": [],
     }

@@ -76,6 +76,25 @@ def test_repeated_non_empty_state_opens_the_circuit_before_the_hard_limit():
         guard.observe_result({"entities": [{"id": "ent-1"}]}, read_only=True)
 
 
+def test_successful_mutation_breaks_repeated_read_state_sequence():
+    guard = ToolLoopGuard(max_identical_state_consecutive=2)
+    current = {"scope_key": "chapter:ch-1", "content_hash": "same"}
+
+    guard.before_call("read_blueprint", {"scope_key": "chapter:ch-1"})
+    guard.observe_result(current, tool_name="read_blueprint", read_only=True)
+    guard.before_call("stage_blueprint_proposal", {"content": {"kind": "chapter"}})
+    guard.observe_result(
+        {"scope_key": "chapter:ch-1", "proposal": {"id": "draft-1", "status": "proposed"}},
+        tool_name="stage_blueprint_proposal",
+        read_only=False,
+    )
+
+    # Staging intentionally leaves the adopted blueprint unchanged. Its
+    # unchanged readback is not a repeated no-progress read across the write.
+    guard.before_call("read_blueprint", {"scope_key": "chapter:ch-1"})
+    guard.observe_result(current, tool_name="read_blueprint", read_only=True)
+
+
 def test_repeated_error_payloads_do_not_count_as_converged_read_state():
     guard = ToolLoopGuard(max_identical_state_consecutive=2)
     error_result = {"error": "payload_too_large", "limit": 20_000}
