@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yanxu_harness
 from pydantic import BaseModel
 
 from backend import ai
@@ -37,7 +38,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent_core"))
 from wire_fixture import WireFixture, delta, done_frame, requests_of, stream_plan  # noqa: E402
 
-LOOP_FILE = Path(__file__).resolve().parents[2] / "backend" / "agent_core" / "agent_loop.py"
+# 「不改 agent_loop」要 hash **真正上线的循环**：权威实现已经是独立发行物（随仓库提供的
+# wheel，版本与 digest 见 `scripts/harness_artifact_pins.py`），项目内的 `packages/agent-harness`
+# 只是迁移期冻结副本。这里取解释器实际导入的那一份；对着旧路径别名或冻结副本自证等于没证。
+LOOP_FILE = Path(yanxu_harness.__file__).resolve().parent / "core" / "agent_loop.py"
+assert LOOP_FILE.is_file(), f"运行时没有模型循环文件：{LOOP_FILE}"
+assert (
+    (Path(__file__).resolve().parents[2] / "packages" / "agent-harness" / "src").resolve()
+    not in LOOP_FILE.parents
+), f"哈希算到了项目内冻结副本上：{LOOP_FILE}"
 BRAND = "wiretest"
 
 
@@ -278,6 +287,12 @@ def test_a_new_provider_brand_is_admitted_by_registration_and_config_alone(tmp_p
     assert turn["assistant_text"] == "第一段。第二段。", turn
     assert after == before, "「不改 agent_loop」不成立：循环文件在这回合里变了"
     assert capability_for(BRAND).reasoning_source == "none", "新品牌没有能力行时必须按最保守形状走"
+    # 「最保守形状」也要落到线上：能力未知（`none`）的品牌不该收到任何 reasoning 字段 ——
+    # 只断言能力行的取值、不看真正发出去的 payload，是看不出这一点的（P9 那一格）。
+    for request in requests_of("chat/completions"):
+        payload = request.get("body") or {}
+        assert "reasoning_effort" not in payload, sorted(payload)
+        assert "thinking" not in payload, sorted(payload)
 
 
 def test_a_runtime_registered_tool_is_called_by_the_model_and_lands_in_the_transcript(tmp_path, clean_registry):

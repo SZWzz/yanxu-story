@@ -276,7 +276,11 @@ def _arguments(value: Any) -> dict[str, Any]:
     return dict(parsed) if isinstance(parsed, Mapping) else {}
 
 
-MAX_CORE_HISTORY_MESSAGES = 120
+# A normal Agent turn can add two transcript messages per tool call. 120 rows
+# therefore let a single tool-heavy turn evict the entire preceding session.
+# The serialized character budget remains the primary size guard; this higher
+# ceiling only protects against pathological runs made of tiny messages.
+MAX_CORE_HISTORY_MESSAGES = 1_000
 
 
 def core_history_json(messages: Sequence[Any]) -> list[dict[str, Any]]:

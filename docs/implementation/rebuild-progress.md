@@ -1,6 +1,310 @@
-# StoryIDE 重建实施进度
+# Yanxu（砚叙故事台）重建实施进度
 
-> 历史记录（2026-09-26 起）：后续开发记录、当前状态及更正统一维护在 [开发档案](../DEVELOPMENT.md)。本文件保留原始正文，不再追加阶段流水账；下文的“当前/下一步/待裁”是当时记述，不能作为最新开工或授权依据。
+## 2026-10-17：HA04 dry-run 报告补齐 + 发行物运行时门 + 测量层修正（接入目标续做）
+
+同一条独立 Harness 接入目标（`mvb6409z-39s334`）的后续交付，专项细节见
+[专项进度](standalone-harness-adoption-progress.md)与[验收记录](standalone-harness-adoption-acceptance.md)。
+
+- **HA04 dry-run 报告（此前如实登记为缺口）**：`preflight_upgrade` 的临时副本里此前**没有 Agent 库**
+  （只快照 `story.sqlite3`），旧会话迁移"会动什么、有没有解不开的旧历史"报不出来。现在把
+  `agent.sqlite3` 一起快照进副本、跑一遍旧 transcript 迁移并比对前后签名：报告待迁移会话（1→0）、
+  模拟迁移条数、`outcome_unknown` 直方图、变更表、Agent schema 版本（读 `agent_v2_schema_meta`，
+  `PRAGMA user_version` 恒为 0）与源库 sha256 前后一致；解不开的旧历史进 `manual_review`。
+  用例 `tests/test_agent_preflight_dry_run.py` **4 passed**，产物
+  `docs/implementation/evidence/ha04-dry-run-report.json`（`source_unchanged=true`），复跑
+  `scripts/ha04_dry_run_report.py`；`tests/test_upgrade_workflow.py` **12 passed**（story 侧行为未变）。
+- **HA04 运行时门**：新增 `backend/agent_runtime/harness_runtime.py`，在任何 run 起跑前核对
+  "现在 import 到的发行物"——版本、宿主依赖的 12 个模块、14 个符号，不一致即 `HarnessRuntimeMismatch`
+  （给出装到什么/要求什么/缺哪一项/怎么修）；`CoreHarness` 调用它，`tests/agent_runtime/test_harness_runtime_guard.py`
+  **9 passed**；`scripts/ha01_harness_install_proof.py` 在源码树外安装的解释器里跑同一函数（**11/11 PASS**），
+  并接进 `.github/workflows/quality.yml`。这一项把 AC15「回退不误读新格式」从"分析过"变成"拦得住"。
+- **HA03 C4 仍未切换**（等作者拍原文落点/接线形状/保留量），但读取侧适配器、store 契约判据、
+  尺寸预算（`head 16_000 + tail 1_500` 才装得下宿主默认上限；18_000 会把引用行砍掉）都已落地并有用例。
+- **测量层修正**：接入这一族的 8 份文档进锚点语料（3007 → 3069 锚点，exit 0），修掉一条常年假红的
+  死行号用例；电池存活 8 条（全部已归因，其中 5 条是 docs 工具自身守卫）。
+- **当次门**：整库 **32 failed / 4654 passed / 20 skipped**，失败集合是接入前 34 项的严格子集
+  （2 项已查清来源并修掉）；`tests/agent_runtime` 1086 passed / 1 skipped；`ha01` 11/11；
+  `p10_install_start_proof` 25 PASS / 1 FAIL（唯一 FAIL 是"干净工作树"，按设计在作者机器必红）。
+- **实际性能（P06 两扇窗口，接入后）：两条预算未达**。① 预算条件窗口（`STUB_DELAY=0`、两形状、
+  `4×27` 丢首、n=104/形状、安静门峰值 **1.93 合格**）：首事件 P95 **34.05 / 34.20** ✅（≤40）、
+  帧间隔 P95 **0.076 / 0.069** ✅（≤12）、**3,120 字符整回合 P95 111.58 / worst 128.35 ✗**（≤80；
+  切换前同旋钮 §3.14 = 57.52 / 67.79）。② 交付窗口三趟合格（峰值 1.733 / 1.939 / 1.313，n=416）：
+  进度事件交付 P95 **65.2 / 61.3 / 60.9 ✗**（≤50；切换前 38.3–39.2），同趟正文帧 12.6–13.7 ms 更快。
+  两条同因：两轮插桩（跑完均按 sha256 还原、`diff` 为空、聚焦回归 93 passed）量到
+  **`CoreHarness._prepare_exposure` 每回合 P50 33.74 / P95 49.68 / worst 66.09 ms 的同步准备挡住事件循环**
+  （`execution_plan` 在进入 `run` 后 0.88 ms 就交出；同段里 114 个工具的 `model_json_schema()` 占 16 ms）。
+  ③ 导入/RSS（两趟）：`backend.agent_harness` 冷载入 235.46 / 232.90 ms ≤ 388 ms ✅ 两趟都过；
+  `backend.main` 603 / 635 ms；**启动后 RSS 两趟都超 97.6 MiB（99.1 / 118.2 MiB）、两趟差 19 MiB
+  → 幅度不可判，需受控协议**。④ 回合内逐段拆解（第三轮插桩，已按 sha256 还原）：`_prepare_exposure`
+  P50 33.34 / P95 48.44 / worst 68.02 ms，占回合内 P95 68.86 ms 的 **70%**，其中工具 schema 重建 16 ms。
+  修法（缓存声明 / 定期让渡 / 移出循环）与是否调预算**待作者选**，未动生产行为。
+  证据 [evidence/p06-adoption-perf-2026-10-17.md](evidence/p06-adoption-perf-2026-10-17.md)。
+- **HA05 逐句覆盖对照 + 修掉一条测试顺序依赖**：目标第 7 条逐句对到 node ID（专项进度「HA05 逐句覆盖对照」，
+  当次 **52 passed / 0 failed**）；其中 `test_a_read_only_child_runs_with_its_own_context_and_returns_a_sourced_result`
+  原来写死 `child-run-1`，而子运行 id 由**模块级计数器** `_CHILD_IDS` 发 → "单独跑绿、成组跑红"；
+  已改成与本次返回的 `payload["source"]["child_run_id"]` 逐字对上。
+- **电池新增 7 条（点名 7/7 KILLED）**：把接入轮新增的三处运行时保证也钉进变异测试 —— 运行时门
+  （版本不符 / 缺符号 / `CoreHarness` 不再调用它）、dry-run 报告（解不开的旧历史不再阻塞、
+  Agent schema 版本读成 `PRAGMA user_version` 那个坑）、`artifact.read`（契约错误不再翻成参数错误、
+  去掉结果余量）；登记 294 → **301**、锚点体检 0 坏、还原自证 True。
+- **作者拍定后的落地（C4 + 性能缓存）**：① **C4 = B 新表 + W1 执行时定形**已落地 —— `agent_v2_tool_outputs`
+  （Agent schema 25→26，内容寻址、按 `(project, session)` 隔离、随会话级联删除、随项目前缀扫描与
+  `agent.sqlite3` 快照走备份）、`AgentToolOutputStore`、`_offloaded_tool_result`（执行那一刻先存原文再换
+  视图，存不下退回 `payload_too_large`）、`artifact.read` 进生产目录（store 由调用时会话现造）+ 路由能力行
+  `context.artifact`；库形金样本的更新**先断言再写入**，差异恰好是 +1 表 +1 索引 + 版本 +1（45 张既有表一列未变）。
+  ② **性能只缓存静态声明**（`tools.args_schema_for_projection` 全进程唯一入口、返回深拷贝；可见集/授权每轮现算）：
+  进度事件交付 P95 **65.2/61.3/60.9 → 37.35（≤50 ✅）**、首事件 P95 35.82/36.55（≤40 ✅）、
+  **3,120 字符整回合 111.58 → 87.88（仍超 9.8%，已定位到 `CoreHarness.run` 之外）**；按作者分支判断，
+  交付不再阻塞事件循环 ⇒ **不加入让渡**，未放宽门槛。
+  整库 **32 failed / 4671 passed / 20 skipped**，失败集合与接入前逐条相同。
+- **未验证（环境边界）**：真实模型写作质量（canary 未获授权）、真实旧数据副本（需作者提供）、
+  Docker 镜像构建（守护进程未运行）、远程 CI 实跑、跨平台 Linux/Windows 与 Py3.10/3.11；
+  性能：预算条件窗口仍缺 n=104 合格样本、导入/启动 RSS 未测。
+
+## 2026-10-17：子 Agent 后续实施计划与先推送顺序（仅规划）
+
+按作者要求编制 [SA00–SA09 子 Agent 实施计划](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)：先等待 DeepSeek 当前接入目标 `mvb6409z-39s334` 完成，核对交付与提交范围并推送 GitHub，再以远端一致的提交作为新实施基线。当前分支观察为 `codex/heroui-settings-trial`，远端 `SZWzz/StoryIDE`，未在 DeepSeek 写入期间提交或推送。
+
+计划复用已落地子策略/存储/执行器，重点补独立调度、父等待释放槽位、实际读授权/POV、原子根预算、持久唤醒、模型入口、Timeline 与真实进程故障恢复；明确 SA-AC01–16，后续草稿/受限写入/多层委派分阶段开放。HA06 复用已建协议，补齐缺失夹具和受控候选版本比较。本轮仅文档，不启动实现、不调用真实 Provider、不访问真实 vault。
+
+当次文档验证：`scripts/docs_anchor_check.py` 对新计划单独扫描为 **1 锚点、1 OK、0 无从判断**；新计划三个本地链接均存在，三个修改文档的尾部空白检查通过，限定文件 `git diff --check` 通过。连同索引与历史进度扫描共 102 锚点：62 OK、30 无从判断、10 上游未 vendored，后两类不计通过。该脚本不支持 `--help`（原样报 `用法错误：文档不存在 <REPO>/--help`），已改用显式文件参数完成检查。未因纯文档修改重跑产品测试。
+
+已为本聊天登记每 10 分钟自动跟进（`deepseek-storyide`）：只读等待同一 DeepSeek 目标完成，取得最终交接且共享树无相关并发写入后再核验/提交/普通 push；核对远端 SHA 后停用。状态未变保持安静，阻塞不冒充完成，不自动启动本计划实现。
+
+## 2026-10-17：独立 Harness 0.2.0a1 接入 HA00–HA06（按阶段交付；HA05 S3b/S4 与真实模型质量未完成）
+
+按作者要求以目标模式实施[后置接入规划](../superpowers/plans/2026-10-16-yanxu-harness-release-adoption-plan.md)。专项文档：
+[基线](standalone-harness-adoption-baseline.md)、[契约差异表](standalone-harness-adoption-contracts.md)、
+[专项进度与 AC 表](standalone-harness-adoption-progress.md)、[交接说明](standalone-harness-adoption-handoff.md)。
+
+- **G0 通过**（四方向验收 + PTR-R1/R2/R3 关闭 + 发行物在案；真实模型评测/跨平台如实登记为未执行）。
+- **HA00**：新增只读探针 `scripts/ha00_harness_contract_probe.py`；在 2100 个 node ID 上做 A（项目内 0.1.0a1）/B（0.2.0a1）双向对照，找出 **258 项以上**只在 B 失败，主因是 `AgentLoopConfig.project_context` 被移除（D1）与私有 `_run_loop` 被移除（D2）。
+- **HA01**：发行物随仓库提供（`vendor/harness/` + `scripts/harness_artifact_pins.py`），依赖钉死 `yanxu-harness==0.2.0a1`，`scripts/build_harness_wheel.py` 改为「校验 + 投放」，Docker/CI 同步，新增门 `tests/test_harness_artifact_lock.py`（6 passed）与仓库外安装证明 `scripts/ha01_harness_install_proof.py`（9/9 PASS）。D1/D2 已在宿主侧桥接（投影或入口改到 0.2.0a1 的真实接口）。
+- **HA02**：`HostToolGatewayBackend` 实现包的 `RecoverableLedger`（observe/admit），四个观察分区与四个准入判定逐项测过（`tests/agent_runtime/test_host_ledger_recovery.py` 19 passed）；调用身份改用宿主 `operation_identity`，与账本落库 id 同一字符串；取消在重派发之前生效。
+- **HA03/HA04**：上下文/事件/诊断/DTO 族 **186 passed**，授权/审批/交互/checkpoint 族 **139 passed**，备份/删除/隔离/schema/旧库比较 **73 passed**，合成旧库重开演练 **3 passed**；整库 **34 failed / 4518 passed / 19 skipped**（其中 18 项已用 A 侧对照验证为既有失败）。
+- **本轮继续补上**：`promote` 证据提升（写回宿主账本）、统一运行期限（派发前拦截 + 在途取消 + 跨进程沿用）、
+  HA06 评测协议（冻结夹具 + 独立验收器 + 版本比较，比较绑定夹具摘要/制品哈希/策略/脚本 Provider 版本）、
+  HA05 只读子任务 S1/S2/S3a（策略、存储 `agent_v2_child_runs`、执行器）。
+- **未完成**：HA05 S3b（模型侧 `delegate_readonly_analysis` 工具与服务接线）与 S4（Timeline 子任务入口）；
+  HA06 的真实模型写作质量；包内通用上下文机制仍未接入（宿主仍用自己的投影/摘要，桥接负责把投影器接回
+  超预算的那次派发）。AC01–AC20 逐项状态见专项进度。
+
+本轮未重启作者服务、未调用真实 Provider、未读真实 `data/.storyide/`（vaultguard 全程 clean）、未跑 mutation battery；Docker 只跑了 `docker compose config --quiet`，未构建镜像。
+
+## 2026-10-17：HA00 宿主基线与契约差异（独立 Harness 0.2.0a1 接入）
+
+按作者要求以目标模式实施[后置接入规划](../superpowers/plans/2026-10-16-yanxu-harness-release-adoption-plan.md)，先做 G0 核对与 HA00：
+
+- **G0 满足**：四方向验收文档与 PTR-R1/R2/R3 关闭记录齐备，发行物（wheel sha256 `e61c3019…ab61a`、来源提交 `20731b1…`）在案；方向三的真实模型评测、跨平台与 3.10/3.11 仍如实登记为未执行。
+- **契约差异实测**：新增只读探针 `scripts/ha00_harness_contract_probe.py`（宿主 import 名单 + 旧路径 shim 身份 + `AgentLoopConfig` 字段，不写文件、不碰 vault）。在 0.2.0a1 下缺两处：`AgentLoopConfig.project_context`（D1）与 `core.agent_loop._run_loop`（D2）；旧路径 9 个子模块、消息 codec、工具/审批端口与决策路由仍然同一对象。
+- **归因基线**：同一批 2100 个 node ID 在 A（项目内 0.1.0a1）/B（0.2.0a1）两侧各跑一次，**258 项以上只在 B 失败**（`tests/agent_runtime` 168、`tests/test_agent_*.py` 90+；A 侧第 5 块被告警中断，故为下界）。主因是 D1 —— 每个宿主回合都在 `backend/agent_runtime/runner.py:2281` 抛 `TypeError`。
+- 产物：[宿主基线](standalone-harness-adoption-baseline.md)、[契约差异表](standalone-harness-adoption-contracts.md)、[专项进度](standalone-harness-adoption-progress.md)（含 AC01–AC20 状态）。
+
+本轮未改宿主运行代码、依赖声明、Docker/CI 与数据；未重启作者服务、未调用真实 Provider、未读真实 vault（两组门 vaultguard clean）。HA01–HA06 待续。
+
+## 2026-10-17：独立 Harness 0.2.0a1 本地安装（后续接线交 DeepSeek）
+
+按作者要求，将已验收 wheel 安装到 StoryIDE `.venv`，替换旧 `0.1.0a1` editable 安装；新版实际从 site-packages 导入。发行物副本保存在 `build/harness-0.2.0a1/artifacts/`，已核对 SHA256 与来源提交。宿主 Core 别名、工具端口/网关、决策路由和 Runner 导入通过，旧/新消息模块身份一致，`pip check` 通过；实际安装后工具双路/宿主端口回归 **35 passed / 1.73s**，vaultguard clean。
+
+[安装记录与 DeepSeek 交接](standalone-harness-local-install.md)。本轮未修改宿主接线、依赖声明、Docker/CI 或数据，未重启服务、调用真实 Provider；未进行产品全量回归或旧会话迁移。HA00–HA06 及构建来源正式切换留后续实施，本次安装不等同于产品接入验收。
+
+## 2026-10-15：AC35 决策路由接线（宿主 Jev 路由 × 包内 `ModelDecisionRouter`）
+
+作者给出「预算按新作者回合计 / 保宿主主动超时取消 / 容量不收紧 / 缓存限作用域与有效期 / 解析与 reason 不变 / 政策归宿主」
+六项边界后，把 HS09 的最后一块——决策路由实际接线——做完：[差异表与证据](agent-harness-decision-wiring.md)、
+[专项进度](agent-harness-oss-progress.md) §2u、[AC35 验收](agent-harness-oss-acceptance.md)（现为**通过**）。
+
+- **先列差异表再动手**：D1–D18 每条写明宿主行为/包内行为/采用侧/边界/测试，结论是“需要作者决定的行为差异：无”。
+- **接线**：`backend/agent_runtime/decision_model_router.py` 内部改用包内 `ModelDecisionRouter`（预算/缓存/候选校验），
+  四模式/Jev wire 请求/严格解析/置信度阈值/逐条 `fallback_reason` 仍留宿主；`_request`/`_parse_batch`/`_parse_choice` 未动。
+  `agent_service` 持有进程内 `DecisionCache(ttl_seconds=900)` 并注入每个作者回合的 router；runner 的 `safe_sources` 加 `cache`。
+- **抓到 4 个真缺陷**：空 `DecisionCache` 因 `__len__` 为假被静默丢弃（`cache or …`）；包内取消检查排在缓存之后
+  （缓存命中可绕过取消）；runner `safe_sources` 不认 `cache`（缓存命中被误标 `injected_router`）。均已修并被用例钉住。
+- **验证**：接线用例 **35 passed**；既有 25 项 router + 7 项双路 + AC23 诊断全绿；相关宿主套件 **1050 passed**（vaultguard clean）；
+  整库 **32 failed / 4405 passed / 19 skipped**，失败 node ID 与 HS00 基线 `diff` 逐项相同；包内三版 **508/1**、发行 **500/9**、
+  导出快照 112 files/819936 bytes 自建自测通过。AC 表因此从 48/50 进到 **49/50**（只剩 AC43 跨平台切片“部分”）。
+- **边界**：缓存进程内 volatile + 900s TTL，不跨进程；未调用真实 Provider/Jev、未读真实 vault、未停作者服务。
+
+## 2026-10-15：Agent Harness 拆分 HS09/HS12 收口（AC01–AC50 逐项证据；AC35 接线后为 49/50 通过）
+
+续 HS04–HS11 之后，把 HS09（宿主回接）与 HS12（联合验收）能做的部分全部做完，并把 AC 表从“大量部分”推到 45/50 通过：[专项进度](agent-harness-oss-progress.md) §2l-decies–§2t、[AC01–AC50 验收](agent-harness-oss-acceptance.md)。
+
+- **AC41 变异电池收口**：只读体检从 26+9 → **0+0**（`scripts/p02_mutation_proof.py --check-anchors` 退出 0）。最后 8 条（Q5/Q6/Q8/MX125/MX129/C8/K10/H10）逐条重锚到**当前**承担该行为的那一行，并在 `/tmp/mutprobe2` 副本里具名跑到 **杀死 8 / 存活 0**。其中三条是“机制整个换了”而不是挪位置：C8/K10 的显式备份表清单已换成全库 sqlite 快照 + 按 `project_id` 裁剪，H10 的 `settled` 跳过循环已搬到 `resume_messages.assemble_resume_messages`。C8 同时补上一个真实覆盖缺口（`test_a_project_backup_carries_no_checkpoint_from_another_project`）。
+- **HS12 整库复跑与归因**：`32 failed / 4363 passed / 19 skipped / 364.77s`（**当时测量**；AC35 接线后为 `32 failed / 4403 passed`，
+  失败集合仍逐项相同，见本文件顶部新节），失败 node ID 与 HS00 基线 `diff` 逐项相同（新增 0），并把 32 项**逐项归因**（进度 §2q：文案/品牌 4、事件 golden 3、HTTP/DTO 契约 9、注册表未入册 9、provider 目录 2、文档/发布路径 2、在建 schema 迁移 1）——全部在本次拆分未触碰的文件里。
+- **AC23/24（CR05 接续）**：不为“提取前后”做一轮很快废弃的重构，改为给当前 helper 补直接守卫：`test_runner_routing_diagnostics.py`（4 passed，敌意 trace 去私密/白名单/键集稳定）、`test_service_helper_consistency.py`（3 passed，指纹确定性 + 投影不吞原始历史）；两条都对拍非空。
+- **AC38/39（旧库与待审三族）**：整族跑齐（100 passed）+ 新增 `test_a_pending_approval_survives_backup_and_restore`、`test_deleting_one_project_removes_only_its_pending_approval`；权限收缩/备份恢复/项目删除/老库 reopen 四族都有证据。
+- **AC35 决策双路对照（后续已接线）**：新增 `test_decision_dual_contract.py`（7 passed，对拍非空），六种语义下宿主 `DecisionModelSemanticRouter` 与包内 `ModelDecisionRouter` 判定一致、结果结构无授权字段；当时**未**把宿主路径改成调用包内预算/缓存（先对照），**2026-10-15 同日按作者边界完成接线**，见本文件顶部新节。
+- **AC13/20/22/25/26**：宿主联合门跑齐（授权/审批基线与交互 103 passed、双路执行合同 41 passed、Story Commit 联合门 41 passed、动态能力 + payload gate 66 passed）。
+- **AC29/50**：前端门在当前树复跑（typecheck 过、unit 1617/21、build 过、browser 182/33/2 did not run）；公开仓库材料补齐 `SUPPORT.md`/`CONTRIBUTING.md`/`SECURITY.md`/`CHANGELOG.md`（无虚构渠道），sdist 清单已实测包含四项；`ci_check.py --offline` **6 步全 ok**。
+- **实髪缺陷**：独立 CI 的 junk 检查真的拦下一处 —— `packages/agent-harness/` 下被丢了 5 个 `.DS_Store` 并被打进 wheel；已删除并加 `.gitignore`/`MANIFEST.in`/`exclude-package-data` 三重防复发。
+
+**仍未完成（如实）**：AC35 的决策路由实际接线（需作者决定是否改一个已测试且带品牌语义的既有路径）、AC37 的 HTTP/SSE/DTO 端到端全绿（被 32 项开工前既有失败挡住）、AC43 跨平台切片与 AC45 GitHub Actions（本机无 runner/Docker 守护进程）、AC48 消费切换与发布（需作者给目的地与授权，本任务禁提交/推送/发布）。未发布、未推送、未调用真实 Provider/Jev、未访问真实 vault、未跑完整 mutation battery（只跑只读体检 + 副本具名 8 条）。
+
+## 2026-10-15：Agent Harness 独立开源拆分 HS04–HS11（包侧完成；宿主回接未完）
+
+在 HS03 之后继续按方案完成包侧全部执行机制，并把“可运行”落成可复核证据：
+
+- **HS04 唯一工具网关**：`tools/gateway.py` 是包内唯一调用 handler 的地方，固定顺序 可见→校验→策略→批准→intent→执行→settle（顺序本身是合同：隐藏工具不能当 schema 探针、被拒调用不留台账、intent 先于 handler）。宿主中立工具结果词汇经模块别名迁入（`backend.agent_tool_outcomes is yanxu_harness.tools.outcomes`）。顺带修掉一处真实缺陷：批准绑定键原来包含 args hash 等值，导致“参数变了”变成一笔全新调用、只能报“还没有批准记录”；现在键为 namespace+call_id+tool，漂移逐项给出原因，旧决定入 history。
+- **HS05 durable 存储**：`SqlitePersistence`（CAS + fence + 状态与事件同事务 + 更高 schema 版本拒开）、`SqliteExecutionBackend`（intent/receipt 台账，未结算行不自行判定失败）、`SqliteApprovalStore`（重启后仍已批准，漂移 supersede 并保留历史）。`tests/fault_windows.py` 用 `os._exit` 在五个相位真死，父进程重开同一文件断言各自能看到什么。又修两个真实缺陷：释放租约用 `DELETE` 导致 fence 回退（迟到 worker 又能写）、事件序号两个参考实现起点不同。
+- **HS06 Provider/上下文**：标准库 OpenAI 兼容流式适配器（工具片段按 index 聚合、thinking 私有字段不外发、usage 缺字段保持 None、失败映射成机器可读 kind、凭据脱敏）+ 真 loopback HTTP/SSE fixture（25 项）+ **dispatch 前最终字节 payload gate** + 归档/投影分离（投影不改写归档、head 移动判 stale）。
+- **HS07 Skills**：`LocalSkillProvider` 只扫显式 roots、真 YAML 解析且缺 extra 点名报错、资源路径 realpath 限制、指纹覆盖正文+资源；技能元数据没有任何权限形状字段。
+- **HS08 决策**：`ModelDecisionRouter` 由宿主注入模型调用，包内管预算/缓存/校验/失败状态；输入超限整单拒绝；`route_many` 一次调用按 kind 分别校验，未知/重复/超限 id 各有原因。
+- **HS10 发行与例子**：4 个非业务依赖例子；`scripts/verify_release.py` 先建 build wheelhouse（唯一联网步骤），之后全程 `--no-index` 构建 wheel+sdist、在一次性 venv 安装、在**源码外**目录 import 并断言不在源树、把 tests/examples 拷出源码树后跑出 **473 passed / 7 skipped**（3.10/3.11 各 472/7；该数随用例增加而上升），并核对清单（归属文件必须在、`tests/` 必须不在）。独立 CI `.github/workflows/harness.yml` 已编写（未实跑）。
+- **HS11 导出候选**：白名单导出 + 逐文件敏感扫描（命中即拒；实测拦下脚本自身模式表与测试里的假密钥字面量，后者改为运行时拼接）+ `SNAPSHOT.json` 逐文件 sha256。导出 106 files / 789259 bytes，在导出目录里再跑一遍发行验证全过。
+
+门（全部 `.venv/bin/python` + vaultguard）：包内 **503 passed / 1 skipped**；宿主专项（core/runtime/loop-guard/边界四组）**1106 passed / 98.18s**；授权/恢复/上下文联合 **246 passed**；`docs_anchor_check.py` 全语料文件不存在 25 → **0**，定向扫描 88 OK / 0 无从判断；`git diff --check` 干净。
+
+**HS09 已完成一片**：`backend/agent_runtime/harness_ports.py` 的 `HostToolGatewayBackend` 实现方案 §5.4 的宿主委托模式（`ownership="host"`、不写第二笔 intent、只经宿主网关、需要批准时在调用宿主前挂起），；并落了**双路执行合同对照**（`tests/agent_runtime/test_dual_execution_contract.py`，6 passed）：宿主 `run_gateway_tool` 与「harness 网关 + 宿主委托后端」在 ask 挂起/已批准写入/未声明拒绝/参数不合法/不多记账/挂起不许报成完成 六个场景下判定与宿主足迹一致 —— 它当场抓出一个真缺陷：宿主的 `ToolArgsInvalid`（「改好了再来」）被委托后端抹成 `EffectState.FAILED`（「工具坏了」），已新增第一等状态 `EffectState.INVALID_ARGS` 对齐两端。另加宿主编账 → harness 词汇的**只读投影**（`approval_from_interaction`/`receipt_from_operation`/`HostLedgerReader`，`outcome_unknown` 不升级、不批准不读成批准、载荷不在本行时说明位置）；`tests/agent_runtime/test_host_harness_ports.py` **18 passed**。整库全量重跑（desel 已知挂起 node，跑两次）：**32 failed / 4312 passed / 19 skipped / 363.24s**（先跑的一次是 4306，加完双路对照后再跑），失败 node ID 集合与 HS00 基线**逐项相同**（新增 0、消失 0），+53 通过全是本会话新增用例；i.e. 整库仍未全绿，但没有本次新增退化。顺带抓到并修掉一个真缺陷：包的 `tests/core/` 拷贝件与宿主 `tests/agent_core/` 同名，害得不带路径的 `pytest`（文档里的整库命令）在 collection 阶段就 25 条 `import file mismatch` —— 改名（`core_loop_helpers.py`/`test_core_*.py`）+ 仓库根 `pytest.ini` 的 `norecursedirs`（含 pytest 默认值）一起修，验证：`--collect-only` 4358 项 0 错误、两套合跑 364 passed。
+
+AC43 的版本矩阵实跑：用 `python-build` 现编 CPython 3.10.14 与 3.11.14（本机只有一个解释器、Docker 守护进程未运行，故未用容器），两版各跑出**包内 478 passed / 1 skipped**、发行验证（wheel+sdist 源码外离线安装）**各 472 passed / 7 skipped**、四个例子 OK；3.12.13 同。并落静态下界门 `packages/agent-harness/tests/test_python_floor.py`（10 条：按 3.10 语法规则编译全部源文件、3.11+/3.12+ API 扫描、下界声明一致性、extras 不得用环境标记排除 3.10、CI 矩阵覆盖下界与多平台，**外加两条仪器自证**）。跨平台切片（Linux/Windows）仍只在 CI 里写着、从未真跑。
+
+**HS09 产品工具路径已接通**：新增 `backend/agent_runtime/harness_gateway.py`（`HarnessToolPath` + `harness_definition_for`），`run_gateway_tool` 改为经 harness 网关、再由 delegated 后端回宿主 Registry 网关 —— 授权/参数指纹/operation journal/interaction/Story Commit 全留在宿主那一层，harness 只提供固定顺序与显式状态。接线中修掉三个真问题：宿主 preview 被提前跑（`test_extensions_and_flows.py` 当场变红）、取消令牌不能凭空造、宿主控制流不能被吞成 unknown（`passthrough`）。验证：双路对照 **11 passed**（A 宿主直调 / B 手工委托链 / C 即将成为默认的 `HarnessToolPath`）、宿主专项 **1106 passed**、授权·恢复·章节草稿 **160 passed**、整库 **32 failed / 4352 passed**（失败 node ID 与基线逐项相同，无新增退化）。
+
+**未完成（如实）**：HS09 其余回接（`AgentStore` → Persistence/ApprovalStore 适配、`agent_runtime/*` 改薄适配器、`agent_service.py` 接线）按方案“不得与 Luna 同时修改共享目标”的边界未做，故 AC37–AC40、AC35 及 CR05 的 AC23/24/32/33 保持未验证；3.10/3.11 与 macOS/Windows 切片未实跑（只写成 CI 矩阵）；整库 32 项开工前既有失败未逐项归因且未重跑全量。未发布、未推送、未调用真实 Provider/Jev、未访问真实 vault、未跑完整 mutation battery（只跑只读体检）。
+
+## 2026-10-15：Agent Harness 独立开源拆分 HS00–HS03（唯一循环已搬进独立包）
+
+按作者要求开启目标模式实施 [HS00–HS12 方案](../superpowers/plans/2026-10-14-agent-harness-oss-deepseek-plan.md)。[专项进度](agent-harness-oss-progress.md)记录开工环境、基线与[AC01–AC50 验收](agent-harness-oss-acceptance.md)。
+
+HS00 基线（开工树未回滚任何用户改动，分支 `codex/heroui-settings-trial`、HEAD `3ee8f4f`）：专项 `tests/agent_core tests/agent_runtime tests/test_agent_loop_guard.py` **1051 passed / 95.24s**、vaultguard clean；全量首次完整跑完 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --deselect tests/test_agent_skills.py::test_message_submission_re_resolves_skill_fingerprint_and_visibility` 为 **32 failed / 4253 passed / 19 skipped / 360.36s**，32 个失败全部是开工前既有的在建漂移（路由条数、前端锚点行号、未跟踪 COPY 来源等），node ID 已归档；被 deselect 的 node 经 240s 看门狗单跑确认仍挂起（与 CR00/CR06 一致）。17 个目标文件 SHA-256 已记录，证明未覆盖作者改动。
+
+环境放开（可回退，见专项进度 §0.1）：沙箱原本既拒绝项目解释器（`$HOME` 路径）又拒绝 loopback 监听，导致专项门出现 70 个假失败；`.pi/sandbox.json` 增加只读工具链路径并 `network.disabled` 后，同一命令回到 1051 passed。放开只影响环境，不改仓库代码与数据。
+
+HS02 在 `packages/agent-harness/`（src-layout、`0.1.0a1`、基础依赖为空）落成方案 §5 的公开端口：errors/versioning/events、runtime 身份与生命周期、tools 四层（定义注册/部署可见/当轮发现/授权执行）、skills 三层、可选 decisions、context 预算与投影、storage 端口 + volatile 参考实现、providers 协议、testing 合同辅助，附双语 README、MIT LICENSE、`THIRD_PARTY_NOTICES.md`（pi-agent-core 0.86.1、MIT、commit `c7cdb46…`）与 `docs/contract.md`。
+
+HS03 把唯一模型循环搬进 `packages/agent-harness/src/yanxu_harness/core/`（9 个实现文件字节级复制，SHA-256 逐个相同）。旧路径不是 shim 文件而是**模块别名**：`backend/agent_core/` 只剩 `__init__.py`，把同名模块对象注册回 `sys.modules`，因此 `backend.agent_core.messages is yanxu_harness.core.messages`、`_run_loop`/`Usage`/`AgentContext` 身份相同，`monkeypatch.setattr`、`isinstance`、`except` 与 pickle 都不会分裂；先落的那一版“再导出” shim 会让 `test_tool_state_diff_normalizes_each_declaration_once` 静默失效，已弃用。守卫新增 `tests/test_agent_core_boundaries.py::test_the_old_core_path_is_an_alias_not_a_second_implementation`，边界门同时扫两棵树，`RTK.md` §5、provider 注册的 loop 哈希、变异电池的 9 个核心路径常量与 21 个文档的 73 处引用一并改指新路径（行号不变）。
+
+HS03 门：宿主专项（含边界门）**1070 passed / 96.34s**、包内 **336 passed**、授权/恢复 160 passed、上下文/恢复 86 passed，全部 vaultguard clean；docs 锚点“文件不存在” 25 → **0**。变异只读体检仍报 26 条锚点问题 + 9 条多处同文（含 3 条随搬家改指新路径的 L8/T16/T17，其锚点文字早在 CR01 就漂了；其余在 `agent_service.py`/`event_projection.py`/`story_jobs.py` 等本会话未触碰文件），本会话按方案不重锚、不跑完整电池，留 HS12/AC41。顺带修掉一条开工前就在的随机失败用例（`test_max_turns_does_not_drain_messages_after_the_last_request` 比整个 `UserMessage` 含墙钟时间戳，8 次红 4 次；改为只比 content，连跑 6 次全绿）。
+
+作者服务在线，未调用真实 Provider/Jev、未访问真实 vault、未跑完整 mutation battery、未提交/推送。
+
+## 2026-10-14：Agent Harness 独立开源方案（交接 DeepSeek，尚未实施）
+
+按作者要求制定[HS00–HS12 方案](../superpowers/plans/2026-10-14-agent-harness-oss-deepseek-plan.md)、[交接任务](agent-harness-oss-deepseek-handoff.md)与[findings](agent-harness-oss-findings.md)。50 项 AC 覆盖独立分包、唯一循环、Tools/Skills 分层、可选决策、审批/operation/SQLite 故障恢复、上下文/Provider、Yanxu 旧库与 API 回接、正式发行物、独立示例/CI、白名单公开候选和来源许可。原 CR01–CR04 先修/复用，未执行 CR05 提取纳入拆分；不与 Luna 同时改目标文件。
+
+关键边界：业务数据/Story Commit/POV 与中文规则留宿主；通过互斥执行后端和现有库适配避免双审批/双账本；旧路径只窄兼容，不复制双 Core。未发布包先本地 wheel 供产品/CI/容器安装；导出白名单保留来源许可，不携带真实数据/整仓历史。当前仅文档交付，未改运行代码、创建/发送实施会话、调用真实模型、访问真实 vault 或创建/推送公共仓库。检查结果见 findings。
+
+## 2026-10-14：Agent Core 三类问题修复计划与早期评估快照
+
+按作者要求制定[CR00–CR07 实施计划](../superpowers/plans/2026-10-14-agent-core-repair-luna-plan.md)、[发现记录](agent-core-repair-findings.md)和[可复制交接提示](agent-core-repair-luna-handoff.md)。先修 `max_turns=1` 零请求和 Jev 33 项目录超过本地 32 问容量，再收敛 schema/副作用/扩展/相邻回归，最后小范围提取纯诊断和历史 helper。作者补充后续不再依赖或跟随 pi 上游，计划扩为 34 项 AC：自己的行为规范、保留有效测试/历史来源、解除外部 checkout 校验前置条件及无上游环境验证；AGENTS/RTK 已同步维护政策。保留一次 Jev 合同及所有资源/作者批准边界，不移除来源/版权/许可证。
+
+评估快照实测核心/runtime/loop-guard：964 passed / 29 failed，96.93 秒，vaultguard clean；本次目录核查复现 chapter.draft schema 遗漏、时间三工具 effects 缺失和 calculate 扩展归属缺失。独立进程把本地问题上限临时设为 64 后，注入 request 的短/最长中文完整 JSON 为 23,570/48,131 bytes，未改生产文件或访问 Jev；外部服务容量仍待另验。该评估阶段当时只交付文档，后续 CR00–CR02 实施状态见本页后续记录。没有创建/发送另一 Luna 聊天、调用真实 Provider、访问真实 vault 或操作作者服务。文档检查结果见发现记录。
+
+# 2026-10-14：HeroUI v3 故事资料字段与选择控件迁移（HU04）
+
+完成 HU04：profile 与资料字段使用受控 HeroUI TextField/TextArea，关系、认知/记忆、事实、事件、线索节点、时点、规则绑定及知情披露使用稳定 ID Select；MaterialFieldsSection 的文本/严格数字字符串和 TimeModelPanel 的自定义历法/JSON 仍由原数据 owner 处理。补迁 EntityScopeSections 遗留的可见性名单与披露三个原生下拉。旧的未知人物/位置保持可见且不可误选，清空位置仍映射原 `null`。聚焦 Vitest 18 文件 154/154，故事 face 与时点浏览器 20/20，资料验收浏览器 6 项通过；typecheck、build、diff check 通过，最大应用 chunk 487.19 kB。浏览器用临时 vault；真实 vault、Provider 和 Agent 冻结区未触碰。详细 RED/GREEN、源控件扫描和命令见 [HeroUI 迁移进度](heroui-adoption-progress.md)与[迁移盘点](heroui-adoption-inventory.md)。
+
+# 2026-10-14：HeroUI v3 项目管理迁移（HU03）
+
+完成 HU03：项目切换器改用 HeroUI Modal/ListBox/Form/TextField/AlertDialog，保留项目 ID 格式、重名与未认领路径判断、删除名称确认、服务端拒绝/未知状态以及切换前设置脏状态拦截。ProjectShell 只在打开项目窗口时载入对应 JS/CSS，并在关闭后恢复打开按钮焦点；没有迁移 SidebarNav、ConversationActions 或 Agent 展示。聚焦 Vitest 47/47，项目管理与相关懒加载浏览器用例 31/31，TypeScript/build 与 diff check 通过；ProjectSwitcher JS 13.86 kB、CSS 26.80 kB，初始任务路径不会请求这两个资源。截图、完整命令和 RED/GREEN 记录见 [HeroUI 迁移进度](heroui-adoption-progress.md)、[控件盘点](heroui-adoption-inventory.md)。Playwright 使用临时 vault，未碰真实 vault 或真实 Provider。
+
+# 2026-10-14：HeroUI v3 设置字段迁移（HU02）
+
+完成 HU02：SettingsPanel、SettingsPage、WebSearchSettingsPanel 的适用字段接入 HeroUI TextField/Select/ComboBox/Switch/NumberField/Disclosure，新增 `ProjectNumberField`。范围数值在输入期间保留草稿，Enter/失焦时归一并立即调用原保存 action；上下文长度手动覆盖与语义路由超时继续以原始字符串和严格验证保留，避免部分输入写入配置。密钥仍只写不读，设置 CSS 继续随设置懒加载。验证：Settings 聚焦 Vitest **39/39**，typecheck 通过，生产 build 通过（入口 CSS gzip 15.78 kB，Settings CSS 12.91 kB，最大 JS chunk 487.19 kB）；设置懒加载/记忆浏览器门 **11/11**，后端使用临时 vault。NumberField 的空值映射和失焦归一行为见 [HeroUI 迁移进度](heroui-adoption-progress.md)，HU00 全量失败与总体性能门待 HU10 逐项复核。
+
+# 2026-10-14：HeroUI v3 基础适配（HU01）
+
+完成 HU01：新增 `ProjectTextField`、`ProjectSelect` 与局部样式入口；SettingsPage 项目名/简介改用受控 TextField，检索方式改用稳定 ID Select，继续由原 SettingsPage 保存/草稿 owner 处理。资料离开确认改用 HeroUI v3 AlertDialog/Button，保留四种协调器选择、Escape=取消、不可点空白关闭和保存初始焦点。适配器测试 9/9、StoryPanel 87/87、设置懒加载/暗色窄屏及故事资料浏览器门 26/26 通过；typecheck、diff check、生产构建通过。入口 CSS gzip 15.80 kB，设置样式仍按需加载；SettingsPage 留有 1 项开工基线失败（重复“密钥：不需要密钥。”匹配），HU10 仍需逐项复核。RED/GREEN 与逐项范围见 [迁移进度](heroui-adoption-progress.md) 和 [迁移盘点](heroui-adoption-inventory.md)。
+
+# 2026-10-14：HeroUI v3 组件复用开工基线（HU00）
+
+已启动 `docs/superpowers/plans/2026-10-14-heroui-adoption-luna-plan.md` 的分阶段实施。HU00 从当前脏工作树重新冻结：typecheck/build 通过，完整 Vitest 27 failed / 1,565 passed，生产浏览器门 45 failed / 163 passed / 2 did not run，三轮冷启动测量中 LCP 中位数 100 ms、任务可输入中位数 156 ms，完整与生产依赖审计均为 0 vulnerabilities。空任务、固定对话、运行中回合及 Agent 四类允许选择浮层截图使用临时隔离 vault 和本地 stub。范围、失败明细、哈希、性能和截图见 [HU00 基线](heroui-adoption-baseline.md)，逐项控件见 [迁移盘点](heroui-adoption-inventory.md)，阶段记录见 [HeroUI 迁移进度](heroui-adoption-progress.md)。当前尚未修改应用源码。
+
+## 2026-10-13：故事资料维护工作流
+
+在 Story 面板增加可恢复的“资料维护工作流”，首页资料盘点入口连接到工作流页。提供两种运行：启动时冻结全量结构化资料和已登记项目文稿（路径与内容指纹）并按类别拆批；章节完成后按“读取、识别变化、对齐时间、按授权整理写入、回读核验”保存五个阶段。清单纳入内建资料档案、扩展属性及值、关系/事实/故事线/事件、显式故事时点与变更、全局时间约定、章节、已采用蓝图、可见性、目录、图片槽位、待审提案和登记文稿，并对空类别生成确认批次。Agent 通过现有 `read_document` 回读文稿；未登记的磁盘文件不在本次快照范围。
+
+批次状态和作者备注存于新增的项目级 `story_material_workflow_runs` 表；schema 升至 9，备份与项目删除也纳入该表。修订号 CAS 防止多窗口覆盖。只有所有批次都回读核验并由作者确认后运行才标完成；跳过、受阻和待作者判断保留为待处理项。列表使用摘要、批次详情按需加载；快照有数量和字节上限，超限时拒绝而不截断。工作流不写正典，不创建 Story Commit，不绕过现有 Agent 授权、审批和版本绑定正文写入。后续新增资料需重新启动盘点；草稿候选、UI 偏好、会话内部日志与可重建索引不在正典盘点范围。
+
+验证：`.venv/bin/python -m py_compile backend/story_material_workflows.py backend/story_state.py backend/schema_versions.py backend/http/routers/story_workflows.py backend/story_backup.py backend/story_project_repository.py` 通过；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 提示主 bundle 超过 500 kB；`git diff --check` 通过。未新增或运行测试套件，未运行真实 Provider。前端生产构建已更新 `frontend/dist`；未重启后端服务。
+
+## 2026-10-12：首页增加章节活动热力图
+
+在首页起步工作流卡片下方增加与 Token 活动图相近的热力图，支持每天、每周和累计总量视图，三种视图都共用 53×7 小方格，卡片外框设相同的 230px 最小高度，并保持原有阅读宽度。数据来自当前项目的 `chapter_revisions`：只统计有正文的实际修订，排除空白章节初始记录与提案；每日按浏览器时区归档。每天按日汇总正文修订；每周仍按每天的数据给 7 个日格着色，悬停任一方格会描边高亮所在周的 7 格，并显示周起始日、当月周序号和该周修改总数；周视图与累计视图都不显示额外统计说明。累计视图也按天展示，每格表示截至当天累计发生正文改动的不同章节数。读取中、未登录与请求失败分别呈现，不把读取失败显示成零活动。
+
+验证：`npm --prefix frontend run build`（含 typecheck）通过，Vite 提示主 bundle 超过 500 kB；`.venv/bin/python -m py_compile backend/story_chapter_repository.py backend/story_state.py backend/http/routers/chapters.py` 通过；`git diff --check` 通过。浏览器检查确认周视图有 371 格，每格颜色保留单日数据，悬停一周后恰好高亮对应的 7 格，周图例说明已移除；在 859 px 视口下卡片保持居中原宽度 736 px，纵向高度缩至 230 px。未运行测试套件。
+
+## 2026-10-12：产品更名为砚叙故事台（Yanxu）
+
+统一默认展示名为“砚叙故事台 · Yanxu”，PWA 紧凑名称使用“砚叙”。更新了浏览器标题、登录页和 API 文档共用的应用名称配置，PWA manifest、图标可访问名称、启动命令输出、Agent 指令与授权说明，以及 README、产品说明和品牌规范。发行包名、`storyide` 命令、环境变量、主题 ID、缓存键、数据库标识、`.storyide` 数据目录及 GitHub 仓库地址保持不变，避免影响现有项目与部署。
+
+验证：`npm --prefix frontend run build` 通过（包含 TypeScript typecheck；Vite 提示主 bundle 超过 500 kB）；`.venv/bin/python -m py_compile run.py backend/bootstrap/config.py backend/cli.py backend/agent_harness.py backend/agent_runtime/runner.py backend/agent_tool_registry.py backend/agent_tool_schemas.py backend/model_settings.py backend/provider_openai.py backend/agent_tool_web_search.py backend/agent_tool_web_fetch.py backend/model_catalog.py backend/local_rag_models.py backend/story_rag.py` 通过；`git diff --check` 通过。未运行测试套件。已重建 `frontend/dist`；已运行的后端需重启后才会载入新默认名称。
+
+## 2026-10-12：新增确定性计算与本地文档读取工具
+
+新增所有 Agent 模式默认可用的 `calculate`，只支持有界的基本算术与整数次幂，使用 AST 白名单和 28 位有效数字的 Decimal 运算，不执行模型提供的代码。新增工作区只读能力 `read_document`，支持 TXT、Markdown、RST、CSV、TSV、JSON、JSONL、YAML、PDF 和 DOCX；继续经过工作区路径、隐藏资料、章节 POV 与可见性检查。文件不超过 20 MiB，输出有界；文档内容标记为不可信资料。PDF 使用 pypdf 读取可选择文字，不提供 OCR；DOCX 用标准库解析正文 XML。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_calculator.py backend/agent_tool_documents.py backend/agent_tool_schemas.py backend/agent_tool_files.py backend/agent_tool_registry.py backend/agent_tools.py backend/agent_tool_routing.py` 通过；`git diff --check` 通过；`.venv` 已安装 `pypdf==6.20.0`。未运行测试，也未对实际 PDF/DOCX 文件做抽取验证。
+
+## 2026-10-11：修复资料档案写入预览缺少实体类型
+
+资料提案与直接写入共用审批预览。预览已有目标实体，却未将实体 `kind` 传给结构化档案字段校验，导致 `changes.profile` 在进入处理器前失败。现在从已读取的目标实体推导并传入类型；缺少目标类型时仍由校验器明确拒绝。未运行测试。
+
+## 2026-10-11：将回合用量并入处理时间
+
+把输入与输出 token 合计接在“已处理时间”后，以“·”分隔；删除原来的独立用量折叠行。
+
+验证：`npm --prefix frontend run build`（含 typecheck）与 `git diff --check` 通过；Vite 提示主 bundle 超过 500 kB。未运行测试，未刷新浏览器。
+
+## 2026-10-11：简化知识范围视角选择
+
+移除弹窗内单独的“继承目标 POV”选项，将“作者”放入人物视角搜索区域，与人物视角并列选择；弹窗副标题改为动态“当前视角：…”。同步移除 `/` 菜单的手动继承项；延续/改写工作流现有的内部默认视角仍保留。
+
+验证：`npm --prefix frontend run build`（含 typecheck）与 `git diff --check` 通过；Vite 仍提示主 bundle 超过 500 kB。未运行测试，未刷新浏览器。
+
+## 2026-10-11：直接显示每轮输入与输出 token 合计
+
+将 Timeline 折叠的尝试用量行改为“用量：N token”，数值由回合汇总的输入与输出 token 相加，并使用千位分隔符；任一数值未知时显示“用量：未知”。展开后仍保留各次尝试及分项用量明细。
+
+验证：`npm --prefix frontend run build` 与 `git diff --check` 通过。未运行测试，未刷新浏览器。
+
+## 2026-10-11：为本次知识范围增加窄弹窗
+
+将 Composer 底栏的知识范围图标改为可点击入口，弹出与模型选择器一致的窄主题面板。面板支持切回作者范围、继承目标 POV，或搜索并选择人物视角；选择仍只影响当前 Composer，本次更新复用现有 POV 状态和人物建议接口。补充人物列表失败时的重试入口，并保留悬停说明、辅助标签和原有测试标识。
+
+验证：`npm --prefix frontend run build` 通过（含 typecheck；Vite 仍提示主 bundle 超过 500 kB）；`git diff --check` 通过。未运行测试，未刷新浏览器。
+
+## 2026-10-11：工具访问简化 TA00–TA05 实施（已收口）
+
+按[方案](../superpowers/plans/2026-10-11-agent-tool-access-simplification-plan.md)实施完毕，六个阶段的交付与证据分列在[专项记录](2026-10-11-tool-access-simplification-ta00.md)（括号内为对应 DEV 记录）：
+
+- **TA00** 接续盘点与合同冻结（DEV-20261011-002）：工具→执行检查覆盖表、预算常量、12 条首批基线与失败基线；AGENTS.md canon 措辞对齐。
+- **TA01** 执行授权解耦（DEV-20261011-003）：采用授权只认服务端作者确认记录 + 提案版本；`author_action` 恒需确认；作者显式约束进入执行层；写工具审计 36/35 covered + 1 exempt + 0 uncovered。
+- **TA02** 目录与统一发现（DEV-20261011-004）：发现改为部署政策，回合内提供紧凑目录，容量检查与重复拒绝取代 3/2 硬上限。
+- **TA03** 规则与 Jev 降为首批推荐（DEV-20261011-005）：删除相位/对象域互斥与回合资格重评；小窗口首批容量降级报 `capacity_limit`；正文正典写恢复作者确认。
+- **TA04** 续接、重启与兼容（DEV-20261011-006）：`discovery_policy_version`、旧 manifest 不就地扩权、权限收缩使确认失效、备份恢复含新表。
+- **TA05** 业务验收与收口（DEV-20261011-007）：第 9 节 13 项验收逐条成测（`tests/test_tool_access_acceptance.py` 19 passed），修掉声明批次检查、下一批工具闭包、疑问式重试、D2 四个真实缺陷。
+
+全量结果：`.venv/bin/python-local -m pytest -q -p no:randomly` **4 failed / 4059 passed / 19 skipped**；TA00 冻结的 73 项基线失败全部关闭且未新增；剩余 4 项均已归因于非本方案改动（3 项为并发写入者 20:03–20:12 修改的上下文打包区，1 项为 Dockerfile 复制工作树未跟踪文件）。真实 Jev / 主 Provider 验证未执行（需作者明确授权），未用假 Provider 替代。
+
+### 2026-10-11：工具访问简化替代方案（仅文档，待接续盘点）
+
+新增 [TA00–TA05 方案](../superpowers/plans/2026-10-11-agent-tool-access-simplification-plan.md)，旧 RR 标为后续设计被替代。规则/Jev 保留四种策略，仅决定首批推荐；统一发现依据注册/部署/容量和批次合同，不再使用阶段转换表、profile 资格重评或发现阶段 Jev。先完成执行授权、具体批准与通用工具旁路检查，再打开新发现政策；任务续接不继承旧权限。
+
+本次 CodeGraph 读取仍显示 eligible_discovery_capability_ids 的 profile/phase 限制和 _author_material_apply_manifest 的 rule/profile 校验；不能据此断言 DeepSeek 完整实施状态，也未发送暂停消息或停止其进程。文档包含旧工作保留/调整清单和接续前置。本轮不改运行代码、不运行测试或 mutation battery，避免与正在实施的工作竞争；未调用真实 Provider。仅执行本轮文档的相对文件链接、格式和 diff 检查，不把这些当作功能验收。
+
+## 2026-10-11：工具路由阻塞独立复核与实施方案（仅文档）
+
+文档收尾：索引/进度的 git diff --check 通过；全仓 docs_anchor_check 超过 90 秒无输出后主动终止，未取得结果，不计通过。
+
+新增 [RR00–RR05 方案](../superpowers/plans/2026-10-11-agent-routing-recovery-plan.md)。确认 routed 回合的初始 profile 限制后续发现资格；修正“始终确定性分类”“语义只能只读”“单句空路由证明重试失效”的过度概括。发现当前提案采用校验仍依赖 manifest profile/rule，故方案要求先建立独立具体操作授权，再放宽发现。普通资料直写已见 RTK 与 DEV-20261011-001，AGENTS/历史摘要/部分测试尚未统一；方案建议保留该产品方向，本轮不修改授权规范或运行行为。
+
+本轮 `.venv/bin/python --version` 为 3.12.13，无沙箱执行阻塞。路由矩阵聚焦 `-k 'test_routing_intent_matrix and not has_at_least' --tb=no`：**50 passed / 23 failed / 149 deselected**；`-k 'routing_intent_matrix or colloquial_character_requests' --tb=short`：**55 passed / 28 failed / 139 deselected**，均运行于 tests/agent_runtime/test_agent_tool_router.py。离线资格探针复现三组互斥，同时确认“你再试一次看看工具恢复了吗”被重试识别器识别且有历史时补回原请求。未运行全量/浏览器/真实 Provider，未启动服务或主动访问作者 vault。此次只新增方案和索引/进度记录，保留既有工作树修改；完整证据边界、命令和分阶段验收见方案。
+
+## 2026-10-11：Agent 能力状态修复实施（专项浏览器路径通过，整体验收未闭合）
+
+按[能力状态、批次生效回执与作者可见结果方案](../superpowers/plans/2026-10-11-agent-capability-status-repair-plan.md)实施状态契约、批次生效确认、原子持久事件/恢复、资料结果白名单投影及前端时间线。CS06 七条组合浏览器路径现已通过；CS07 文档收口已完成。AC01–AC25 仍按实际证据分级，部分验收项、全量回归及 real-vault guard 仍未闭合，不能写作整体验收完成。完整证据、失败门与未闭合项见[专项验收](agent-capability-status-acceptance.md)。
+
+验证：能力状态专项浏览器 `npm --prefix frontend run test:browser -- browser-tests/capability-status.spec.ts` **7 passed**；AC03 在同一 assistant 响应中提交 `story.history` 申请并尝试调用未安装的 `list_story_commits`，同批工具结果不是 success、无审批事件，安装后下一次 Provider wire 才携带该工具；AC01 混合申请确认 chapter.read 成功、materials.apply 因 not_eligible_for_turn 阻塞且无审批等待，Timeline 显示“阅读章节”；AC09 首条路径新增断言，唯一 approval_required 持久事件出现在能力激活及 list_story_commits 读取之后，声明/读取阶段没有审批卡，实际 write_material_change 才需作者批准；首条路径额外核对同一申请的 queued/active 回执、原因/动作、受理与生效 exposure version 递增，且 active 持久事件早于带新增工具的 Provider wire。版本号修复先用后端测试复现两个 RED（初始 runtime state 缺版本、批次扩展后未同步），改为在 manifest 接入与扩展完成时更新 runtime state 后，`.venv/bin/python -m pytest -q tests/agent_runtime/test_core_runner.py -k 'discovery_expansion_is_reflected_in_the_versioned_routing_trace or discovery_expansion_advances_the_runtime_exposure_version'` **2 passed**。AC25 初始注册能力缺失现有 Core 与服务层同链路证据：Core 聚焦 `.venv/bin/python -m pytest -q tests/agent_runtime/test_core_runner.py -k routed_task_reports_an_unregistered_required_capability_before_provider` **1 passed**；新增 service durable/public Timeline 用例 `.venv/bin/python -m pytest -q tests/agent_runtime/test_core_service_flow.py -k required_unregistered_capability_failure_is_visible_in_public_timeline` **1 passed**。移除 `read_chapter` 后在 Provider 前以 `task_capability_unavailable` 失败；manifest 和持久 `run_failed` 记录 `chapter.read/not_registered`，公开 Timeline 显示准确原因，且无 Provider 请求/discovery 事件。AC07 新增完整 service 回合幂等用例：双能力分批扩展后重放相同 `tool_call_id`，请求身份稳定，状态事件限于各组 queued/active，不重复落 `tool_finished`，持久状态每组仅一行；聚焦 1 passed。AC12 另有确定性流端到端用例：queued→active 后注入 `provider_timeout`，失败事件单独呈现且 `materials.read` active 事实保留；真实 Provider canary 仍未运行。AC25 现有端到端证据，但不影响其余 AC 与整套回归未闭合。能力发现契约 `.venv/bin/python -m pytest -q tests/agent_runtime/test_tool_discovery.py` **17 passed**，并修复 `materials.write` 未纳入 `ToolCapabilityId` 的枚举目录不同步；`npm --prefix frontend test -- src/features/agent/Timeline.test.tsx -t '结构化的正典写入预览|Agent 能力状态'` **6 passed**；`npm --prefix frontend test -- src/features/agent/useAgentStream.test.tsx` **12 passed**，含跨项目/会话切换后拒收旧流迟到能力状态；project/session fanout 隔离 `.venv/bin/python -m pytest -q tests/test_agent_event_stream.py` **2 passed**；项目切换清理聚焦 `npm --prefix frontend test -- src/state/agent.test.ts -t 'drops everything when the project changes so no row can cross over'` **1 passed**；`npm --prefix frontend run typecheck`、此前的 `npm --prefix frontend run build`、`git diff --check` 通过；`.venv/bin/python scripts/docs_anchor_check.py` **2987 anchors，exit 0**（OK 2154、无从判断 773、上游未 vendored 53、上游多处同名 7；“无从判断”不计通过）。Timeline 整文件此前定向实测为 **46 passed / 7 failed**，失败在用量、审批/回答控件和即时活动/计时断言；尚未逐项与开工快照对照。此前三文件后端回归子集为 **148 passed / 30 failed**（新增 AC07/AC12/AC25 service 聚焦用例之后未完整重跑）（`test_core_runner.py`、`test_tool_discovery.py`、`test_core_service_flow.py`）；能力发现单文件和本次版本号聚焦、AC07/AC12/AC25、receipt 单项通过，组合失败仍包括重试路由、审批恢复与写后校验，尚无逐项起点差分，故不据此判因果。七条浏览器路径核对了隔离 vault 的持久事件、故事业务状态和刷新回放。核心实现阶段的 Python 全量 **3812 passed / 19 skipped / 144 failed** 仍是旧记录；本次全量 Vitest 最新 **1535 passed / 17 failed**，7 个失败文件覆盖 App、设计守卫、agent service、Timeline 与 SettingsPage（未逐项做起点差分）；全量浏览器门本次正在复跑，结果随后收口。生产 build 是 Timeline 标签修改后的通过结果。后端 API/bootstrap 聚焦 **102 passed**，其他能力状态聚焦证据见专项验收。此前全量浏览器失败未被直接归因本方案。real-vault guard 因作者服务 PID `60483` 仍运行而未执行；未调用真实 Provider、未操作真实 vault，也未重启服务。
+
+2026-10-10 Agent Thinking 已从仅显示工具步骤改为适配 beautiful-ui 的 Steps、Reasoning、Search、Coding 四种轨迹；`ThinkingContent.thinking` 现经有界独立事件投影供作者查看，provider 原始帧与签名仍保留在服务端。已按 Command Code / DeepSeek Responses 文档补齐 `response.reasoning_text.delta/done` 解析，并修复重开会话时历史事件未回放的问题（最多恢复 5,000 条，超限显式提示）；旧解析器已经丢弃的回合文本无法从事件日志补回。当前约定、界面行为与验证记录见 [DEV-20261010-053](../DEVELOPMENT.md#dev-20261010-053)。
+
+最近一轮修正了全书/章节蓝图提案、Composer 选定提纲起草、一般提纲起草和指定候选审阅的表达路由；回归结果与剩余浏览器失败见 [DEV-20261010-051](../DEVELOPMENT.md#dev-20261010-051)。全量 Python **3941 passed / 19 skipped / 1 warning**、VaultGuard clean；路由聚焦 **222 passed**，Vitest **1544 passed**，typecheck/build 通过；Blueprint/来源浏览器子集 **4 passed**，浏览器全量 **166 passed / 5 failed**。五项失败限于文档树恢复、材料类型筛选/投影/重命名及 1024px 对齐，仍待处理。
+
+FR08 外部评测输入：按作者最新要求已自行从公开来源冻结样本。公开来源 v3 当前源码 profile precision/recall 为 66.7%/90%、必需工具覆盖 90%，StoryIDE 标签为实施者分配，见 [DEV-20261010-049](../DEVELOPMENT.md#dev-20261010-049)。新增 zh-function-calling-bench 40 条域外诊断精确集合命中 97.5%、profile FP 1、禁用副作用工具违规 0%；上游函数调用标签独立于 StoryIDE 路由实现，但 StoryIDE 无 profile/授权/结果映射由实施者完成，不能替代独立 StoryIDE 金标，见 [DEV-20261010-050](../DEVELOPMENT.md#dev-20261010-050)。ACEBench、CrossWOZ 及 HoWToBench 的边界和结果见 DEV-044 至 DEV-047。FR08 仍缺独立 StoryIDE 标签审阅、脱敏原会话样本和明确授权后的 Provider 验证；本轮全量 Python/Vitest/typecheck/build/浏览器门状态以 DEV-051 为准。
+
+> 历史记录（2026-09-26 起）：后续开发记录、当前状态及更正统一维护在 [开发档案](../DEVELOPMENT.md)。本文件保留原始正文；下文的“当前/下一步/待裁”是当时记述，不能作为最新开工或授权依据。IR00–IR04 状态见 DEV-20261010-024 至 -026；完整意图计划 FR00–FR08 当前状态与最新门结果见 DEV-20261010-051：FR00–FR07 已实施，FR08 本地机制门已执行；实施者合成集、公开提示词集与 ACEBench/CrossWOZ/HoWToBench/zh-function-calling-bench 外部诊断均非独立 StoryIDE 盲测，不能替代独立质量门。真实分类质量仍缺独立标签与原会话样本；FR08 计划未闭合。档案清单直入库现先暂存可审阅提案，见 DEV-20261010-038。
 
 ## 2026-09-26 K01 收口三轮：盘点修正、浏览器门后端隔离证明、合成上下文基线
 
@@ -55,7 +359,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 
 ## 2026-09-25 后续整体打磨交接（仅规划）
 
-按作者要求新增 [Qwen 打磨交接 M01–M07](../superpowers/plans/2026-09-25-storyide-polish-qwen-handoff-plan.md) 与[专项进度](storyide-polish-progress.md)，接在 F01–F07 → K01–K10 之后。F/K 原范围不移交延期；M01 先按实际基线去重，后续覆盖文稿关闭、历史表单、交付/连接恢复、整体验收和跨平台发布收尾。未启动实施，未修改产品代码或运行产品门禁；现有工作树改动保留。
+按作者要求新增 Qwen 打磨交接 M01–M07（原计划文件已不在当前工作树） 与[专项进度](storyide-polish-progress.md)，接在 F01–F07 → K01–K10 之后。F/K 原范围不移交延期；M01 先按实际基线去重，后续覆盖文稿关闭、历史表单、交付/连接恢复、整体验收和跨平台发布收尾。未启动实施，未修改产品代码或运行产品门禁；现有工作树改动保留。
 
 文档校验尝试使用 `.venv/Scripts/python.exe`，报 `error: uv trampoline failed to spawn Python child process` / `permission denied (os error 5)`；改用 PowerShell 原生只读校验本地链接、阶段和代码围栏。未改用 PATH 中裸 Python。
 
@@ -64,9 +368,9 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 - 移除面：`AgentHarness`/`HarnessResult`/`ModelFactory`/`build_usage_limits`/`_default_model_factory` 等模型循环件、服务里的旧引擎分支与它的历史/攒帧助手、`registry.model_tools()`（换成引擎无关的 `visible_definitions()`）、框架→中立的唯一翻译点全部删掉；`pydantic-ai-slim[openai]` 与 `httpx2` 从 `requirements.txt`/`pyproject` 摘掉，`starlette>=0.46.0` 保留（`main.py` 直接用）。守卫：`test_no_production_module_imports_the_removed_model_engine`、`test_removed_model_engine_is_not_a_declared_dependency`、`test_every_third_party_module_the_backend_imports_is_declared`，CI 另加 `python-floor` job 真跑 3.10/3.11 全量。派发只剩一条路：`selection.decide_engine` → run/migrate/blocked。
 - 真删才现形的六格退化（各带 Z 系列变异）：轮数上限凭空消失、provider 失败分类整块被删、散文冒充机器可读错误码、三格 provider 线约定（身份三件 / `x-opencode-session` / `thinking.disabled`）随工厂消失、作者设的窗口没进 `max_tokens`、宿主停止信号被折成「可以再试一次」。详见 0.6.0 进度文档 P10 §2。
 - **本轮 p06 复测量出两条测试体系没盖住的活缺陷**：① 真 Provider 路径**一条 SSE delta 都不发**（24/24 回合 `deltas=0`）—— 适配器只交 `{"type":"text_delta","partial":…}` 而投影器读的是帧里的增量文字，两侧单测各自绿；新增接缝用例 `test_adapter_frames_project_into_product_deltas_that_rebuild_the_answer`（RED→GREEN），顺带把 §3.8 登记的「第一段不以 delta 前进宿主」结掉（长回答 3 帧 → 4 帧）。② `agent_tools.py:1152` 残留 `ToolFailed`（P10 已无此名）→ `NameError` 被 core 执行器折成一次「失败的」工具调用，**作者审批不再挂起而直接记成功**；改成网关该说的 `ToolDeferred(metadata={"kind":"approval"})`。这条是上一次全量绿灯之后被一次变异电池的快照还原带回旧行的 —— 教训写死：**快照还原之后必须重跑全量**。
-- 性能与打包两份报告：§3.9 用同机同依赖的 A/B（pre-P10 是 `git worktree` 出去的 `fb2e21e` 树 + 同一份脚本与同一个桩）逐条判预算 —— 帧间隔 P95 7.74 → 0.114 ms、3,120 字符整回合 P95 63.11 → 61.27 ms、POST 处理程序 8.60 → 6.19 ms 都更好，**但首事件 P95 32.63 → 48.62 ms 未达 ≤40 ms 这一格**，差值全在「POST 返回 → 客户端收到首帧」（23.0 → 32.1 ms）。我一度把它归因成事件循环被回合前言饿住并加了让次，同负载对照证明一秒都没买到（38.72 vs 38.33），已连用例一起回退；残余未定位，另开任务。（**这一格后来翻案**：那次只加了 2 次 `asyncio.sleep(0)`，是**剂量不够**而不是假设错 —— 安静三臂对照 0 轮 31.29 / 2 轮 31.27 / 6 轮 2.50 ms，见下面 23:13 那条与 perf §3.11。）打包：仓库第一次产出 wheel（0.47 MiB，`backend/*.py` 54/54 无遗漏）并装进只含 `requirements.txt` 的干净 venv，`pip show pydantic-ai-slim` → not found，core 回合在那个环境里跑通；同时量到 `import backend.main` 在 wheel 里必崩（`main.py:160` 读仓库根的 `config.yaml`/`VERSION`，不进包；`git show fb2e21e` 同一行原样 → 切换前就有的缺口）与 wheel 仍叫 `storyide-0.4.0`，两条各开任务。
+- 性能与打包两份报告：§3.9 用同机同依赖的 A/B（pre-P10 是 `git worktree` 出去的 `fb2e21e` 树 + 同一份脚本与同一个桩）逐条判预算 —— 帧间隔 P95 7.74 → 0.114 ms、3,120 字符整回合 P95 63.11 → 61.27 ms、POST 处理程序 8.60 → 6.19 ms 都更好，**但首事件 P95 32.63 → 48.62 ms 未达 ≤40 ms 这一格**，差值全在「POST 返回 → 客户端收到首帧」（23.0 → 32.1 ms）。我一度把它归因成事件循环被回合前言饿住并加了让次，同负载对照证明一秒都没买到（38.72 vs 38.33），已连用例一起回退；残余未定位，另开任务。（**这一格后来翻案**：那次只加了 2 次 `asyncio.sleep(0)`，是**剂量不够**而不是假设错 —— 安静三臂对照 0 轮 31.29 / 2 轮 31.27 / 6 轮 2.50 ms，见下面 23:13 那条与 perf §3.11。）打包：仓库第一次产出 wheel（0.47 MiB，`backend/*.py` 54/54 无遗漏）并装进只含 `requirements.txt` 的干净 venv，`pip show pydantic-ai-slim` → not found，core 回合在那个环境里跑通；同时量到 `import backend.main` 在 wheel 里必崩（`fb2e21e:backend/main.py:160` 读仓库根的 `config.yaml`/`VERSION`，不进包；`git show fb2e21e` 同一行原样 → 切换前就有的缺口）与 wheel 仍叫 `storyide-0.4.0`，两条各开任务。
 - 真实 Provider 可用性（§8 第 4 条）**没有执行**，按 `RTK.md:124`「canary 只在存在有效、临时且明确授权的凭据时执行」：vault 里确实配着 `opencode-go` / `deepseek-v4.1-flash`（只读查了配置，凭据不在库里也不在本次读取范围内），但那是作者长期用的凭据。这条的状态是**未授权/环境阻塞**，不用 mock 顶替，浏览器门禁里那条 canary 继续 skipped。本轮把「怎么执行」做成了一条命令：新增 `scripts/p10_provider_canary.py` —— 默认只体检、一个包都不发（实测输出「未授权：设置 STORYIDE_PROVIDER_CANARY=1 才会真的发请求。配置看起来齐全。」，`data/.storyide/` 的 WAL mtime+size 前后未变），授权后打的是交付物本身（`OpenAICompatStreamFn` + `Model` 窗口/输出上限），四种结果各自一个退出码（可达=0 / 配置或授权缺=2 / provider 终态失败=3 / **能通但一条 delta 都没有=4**），报告落 `docs/implementation/fixtures/p01-perf/p10-provider-canary.json` 且只记 `key_present`；机制由 `tests/test_p10_provider_canary.py` 6 条钉住。作者补这条只需 `STORYIDE_PROVIDER_CANARY=1 .venv/bin/python scripts/p10_provider_canary.py`（会花额度，所以我没跑）。
-- **量具口径的更正（要紧程度高于那 9 ms）**：给 p06 加了「按 durable 行 `created_at` 逐事件算送达」、`P06_STUB_DELAY`（让桩憋着不回话）、`P06_READER=raw`（绕开 `http.client` 缓冲）三件东西之后，「首事件延迟」被证明 ≈ **整回合耗时 + 一个 ~30 ms 的送达常数** —— provider 秒回时两个引擎都在回合结束那一刻一次冲刷，所以 §3.8 那条「P95 ≤ 40 ms」从写下那天起就没在测它名字里那件事。受控对跑（桩憋 300 ms）：worker 领取 3.5 vs 2.9 ms（没变）、首个 delta 368 vs 365 ms（一致）、`model_started→execution_plan` 4.1 vs 10.6 ms —— 差值主要是 core 的 `execution_plan` 改由 [`CoreHarness._begin`](backend/agent_runtime/runner.py#CoreHarness._begin) 在整段前言之后才发（事件位置换了，不是多出来的 CPU）。剩下那个 ~30 ms 送达常数七个候选假设全部排除完毕、仍未解释，在任务 #21 上。（**这句后来两半都不成立**：七格里五格真被排除、两格是同一个原因的两种读法，而那个常数就是「worker 不交出循环」—— 见 perf §3.11 的三臂对照。）**预算的口径重写留给作者**（ perf 文档 §3.10 给了建议措辞），我不在 P10 验收里顺手把尺子换成好过的。
+- **量具口径的更正（要紧程度高于那 9 ms）**：给 p06 加了「按 durable 行 `created_at` 逐事件算送达」、`P06_STUB_DELAY`（让桩憋着不回话）、`P06_READER=raw`（绕开 `http.client` 缓冲）三件东西之后，「首事件延迟」被证明 ≈ **整回合耗时 + 一个 ~30 ms 的送达常数** —— provider 秒回时两个引擎都在回合结束那一刻一次冲刷，所以 §3.8 那条「P95 ≤ 40 ms」从写下那天起就没在测它名字里那件事。受控对跑（桩憋 300 ms）：worker 领取 3.5 vs 2.9 ms（没变）、首个 delta 368 vs 365 ms（一致）、`model_started→execution_plan` 4.1 vs 10.6 ms —— 差值主要是 core 的 `execution_plan` 改由 [`CoreHarness._begin`](../../backend/agent_runtime/runner.py) 在整段前言之后才发（事件位置换了，不是多出来的 CPU）。剩下那个 ~30 ms 送达常数七个候选假设全部排除完毕、仍未解释，在任务 #21 上。（**这句后来两半都不成立**：七格里五格真被排除、两格是同一个原因的两种读法，而那个常数就是「worker 不交出循环」—— 见 perf §3.11 的三臂对照。）**预算的口径重写留给作者**（ perf 文档 §3.10 给了建议措辞），我不在 P10 验收里顺手把尺子换成好过的。
 
 - **那 40 ms 找到了原因并修掉（收口之后同一晚）**：不是宿主 SSE 写路径的性质，而是回合 worker **不交出事件循环** —— `_publish` 只放一个唤醒，被叫醒的 SSE 发送任务要等 worker 那段同步工作（领取 → 两条 `_append` → 引擎绑定 → 历史 → 记忆检索 → 注册表 → harness → 适配器起步）跑完才有轮次；在 uvicorn 的 `RequestResponseCycle.send` 上打点看得最清楚：`yield 406.57 → send 进入 455.48`，而 `send` 自己只用 0.05 ms。修法是显式协作点 `AgentService._hand_over()`：`run_started`/`model_started` 落库之后、进前言之前让出 6 轮（轮数是量出来的：安静窗口三臂 0 轮 31.29 / 2 轮 31.27 / 6 轮 **2.50 ms**，见 perf §3.11；当天忙窗口那一对 41.99 / 3.59 与它同向）。同负载（4.57 vs 4.69）实测：落库→客户端 P50 42.0 → **3.59 ms**，首事件 P50/P95 52.3/68.5 → **12.9/15.6 ms**（**这条预算首次在机器明显更忙时达标**，且没有改口径），整回合与帧间隔不受影响。新增次序用例（把让渡改成空操作它就红；轮数单测管不住，因为进程内碰不到 socket 那一跳 —— 不假装它守着）。安静窗口复测当时仍欠（复测时负载涨到 5.9，那种数字不当记录用）——**23:13 已补，见下面「第六次重跑」**。门禁变 **1032 passed / 1 xfailed**。
 
@@ -74,7 +378,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 
 - **收口后的第三次重跑：把「可能已经烂掉」的东西量成事实（任务 #15 结掉）**。① `scripts/docs_anchor_check.py`（只读）把 0.6.0 七份专项文档 + rebuild-progress 里 **2044 条 `file.py:NNN` 锚点**分档：OK 27 / 无从判断 621 / 上游未 vendored 1233 / 行号已漂移 70 / 越界 85 / 文件不存在 8；163 条问题里 **157 条在 P01 那五份盘点**（它们记的是 P01 时代代码，`agent_harness.py` 后来从约 900 行缩到 420 行），刻意不改，改成在那两份文档开头写明；**本次新写的段落 0 条漂移**。② `§NNN` 指向计划物理行那一路：机制查实（计划 236 → 238 行，净 +2），按词重合度双门槛纠正 **19 条**，改后抽查 3 条全对，「指着对地方」的从 10/66 涨到 26/66；判不准的留给人工，不猜。一次自纠已写进记录：第一版脚本自报「纠正 19 条」其实一个字没写，是复测数字没变才露馅。③ 变异电池加了不写字的 `--check-anchors`：**229 条 / 26 文件 0 条坏**，且跑前跑后 26 个文件 sha256 全等；体检自己被反证过（改掉一个节点名立刻报 1 条 BROKEN）；抽样真跑 `L2` → KILLED，跑完 `agent_loop.py` 与跑前同哈希。全量 229 条重跑仍未做（须在全树无其他写者时进行）。④ **一次有界的只读交叉复核**（12 条断言逐条判 VERIFIED/WRONG）：11 条成立，1 条不成立 —— 我把体检的文档覆盖范围写成「五份 0.6.0 文档 + rebuild-progress」而实际是四份 + rebuild-progress；已把量具扩到七份并重测，数字按实测改。
 
-- **第四次重跑（同一天）：变异电池全量重跑 + RTK 运行时说明补上**。① **229 条变异重跑：杀死 229 / 存活 0**，脚本自证「全部文件已按快照还原: True」，另存一份我自己的 26 文件快照做独立复核 —— **0 字节漂移**；跑前先用新加的只读 `--check-anchors` 量过「229 条 / 26 文件锚点与目标节点 0 条坏」。这条把 P10 收口记录里「变异电池本轮未重跑」那格结掉了：它现在是**在旧循环删除之后**重跑过的。② 计划 line 191 要求「以 P09/P10 的切换证据更新运行时说明」，而 RTK.md 的 §5 一度还写着「PydanticAI harness 是生产模型循环 … P10 目标为…」—— 已按事实改三条（唯一活动循环点名 `backend/agent_core/agent_loop.py`、引擎由 `backend/agent_runtime/selection.py` 判据一次写死、DTO 剥离点是 `events.py` 的 `PRIVATE_FIELDS` + 投影器），并加守卫 `test_the_runtime_doc_names_the_loop_that_actually_ships`（反证：把那句话改回旧写法立刻红，RTK.md 之后按 sha256 还原一致）。plans/README 与 PROJECT_PLAN 的 0.6.0 状态行同步为「已实施、未提交、验收 4/5 待定」。③ 新写了一张 **§8 六条验收对照表**（专项进度 §11），四成立、验收 4 未授权、验收 5 剩两格等重裁与安静窗口；§11.1 记了一处实测出来的记法歧义（代码里的 `§221` 指上游 TS 行、`§94` 指计划物理行，且后者同样中了 +2），按代价判定**不批量改注释**，登记为已知债务。
+- **第四次重跑（同一天）：变异电池全量重跑 + RTK 运行时说明补上**。① **229 条变异重跑：杀死 229 / 存活 0**，脚本自证「全部文件已按快照还原: True」，另存一份我自己的 26 文件快照做独立复核 —— **0 字节漂移**；跑前先用新加的只读 `--check-anchors` 量过「229 条 / 26 文件锚点与目标节点 0 条坏」。这条把 P10 收口记录里「变异电池本轮未重跑」那格结掉了：它现在是**在旧循环删除之后**重跑过的。② 计划 line 191 要求「以 P09/P10 的切换证据更新运行时说明」，而 RTK.md 的 §5 一度还写着「PydanticAI harness 是生产模型循环 … P10 目标为…」—— 已按事实改三条（唯一活动循环点名 `packages/agent-harness/src/yanxu_harness/core/agent_loop.py`、引擎由 `backend/agent_runtime/selection.py` 判据一次写死、DTO 剥离点是 `events.py` 的 `PRIVATE_FIELDS` + 投影器），并加守卫 `test_the_runtime_doc_names_the_loop_that_actually_ships`（反证：把那句话改回旧写法立刻红，RTK.md 之后按 sha256 还原一致）。plans/README 与 PROJECT_PLAN 的 0.6.0 状态行同步为「已实施、未提交、验收 4/5 待定」。③ 新写了一张 **§8 六条验收对照表**（专项进度 §11），四成立、验收 4 未授权、验收 5 剩两格等重裁与安静窗口；§11.1 记了一处实测出来的记法歧义（代码里的 `§221` 指上游 TS 行、`§94` 指计划物理行，且后者同样中了 +2），按代价判定**不批量改注释**，登记为已知债务。
 
 - **第五次重跑：差分量具变成门禁，先造出一条假回归、又抓住一格真差异**。① 更正：§12 那条「带工具的回合答不出正文（`invalid_model_output`）」**是量具自己造的** —— 我给桩的工具计划尾部多塞了一个 `[]`，而桩的判断是 `if tool_calls is not None`，于是它走 `_complete(text=None)` 真发了一帧「stop 但零正文」的响应；新引擎对空正文报显式失败是对的，旧引擎把空响应报成 `assistant_message_completed + artifact_staged + 成功` 才是 0.6.0 明令禁止的伪造。计划改成「用完即止」后两棵树 4 个场景逐格相等。② 判据加严成比**值形状**之后立刻抓到真差异：`tool_finished.result` 新树发 core 的 ToolReturn 外壳（`content:[TextContent(…)],details,usage,terminate`），旧树发 handler 的 dict —— 既是公开形状变化也是内部表示外发。RED（断言直接打出外发的外壳）→ 修 `event_projection._public_result()` → GREEN，全量 **1040 passed / 1 xfailed**（新增 3 条真适配器接缝用例，故意不用脚本流）。③ 门禁两头都验：未修的树 vs 旧树 = 2 条 UNEXPECTED / 退出码 1；修好的树 vs 旧树 = 0 条 / 退出码 0。反证还顺带抓住判具自己的一个 bug —— 真差异发生时它不是报红而是 `TypeError: unhashable type: 'list'` 抛栈，「打印机显示 0 条」差点被我当成就通过。
 
@@ -100,7 +404,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 - **第九次重跑：把 §16 那条教训推广到「结构守卫」，验收 6 的依赖方向守卫当场露出三个洞**。
   §16 学到「扫源码文本的断言会被注释喂饱」；`tests/test_agent_core_boundaries.py` 那两条写的是 AST，
   本来以为免疫 —— 但它只看 `import` 关键字的**一种形状**。探针（四种越界各种进
-  `backend/agent_core/agent.py` 一次、跑整套 10 条、按 sha256 还原）实测：
+  `packages/agent-harness/src/yanxu_harness/core/agent.py` 一次、跑整套 10 条、按 sha256 还原）实测：
   绝对 `from backend.story_state import …` 被抓住；**`from ..story_state import …`（相对）10 条全绿**；
   **`importlib.import_module('backend.story_state')` 在模块期真的执行 10 条全绿**；
   **同一句藏在函数体里 10 条全绿**。冷进程那条守卫本该兜住第三种，但它只查 `sys.modules` 的顶层名，
@@ -121,7 +425,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 
 - **第十二次重跑：为验收 3 的「旧数据恢复」新造一把跨树量具，第一趟就量出一格真退化（专项进度 §20）**。① 为什么再造一把：P09 那批迁移用例吃的库快照与端到端续跑全部走**我改过的测试文件**，而这一格要的是不依赖它们的证据。`scripts/p10_legacy_vault_proof.py` 的分工是 **旧树亲自 `--seed` 造库 → 两棵树各自 `--read` 同一份库的副本（原库只读，绝不被迁移写脏）→ `--compare`**。库里造两个会话：一个正常跑完、一个挂在审批卡上（`propose_agent_memory` + ask 模式）。② 量具自己被踩过两次坑才可用：第一版读侧把桩重新指到新的 `base_url`，被「Provider 配置快照不许漂」那条守卫**按设计**拒掉 —— 那是量具坏了不是产品坏了，改成把桩开回库里记的那条端口；第一版比对又写成「路径命中点名表就放行」，把 `event_types`/`frame_events` 的**任何**差异都吞掉（8 条报成 6 条，缺的正是最关键的事件序列），修成「只有集合差恰好等于 `assistant_message_delta` 才放行」，用同一对报告当场验证：修前 6 条、修后 8 条。③ 测出来的事实：**读回那一半逐格相同**（会话数、事件种类、审批卡还在、审批载荷键集），坏在「批准之后续跑」这一格 —— 旧树 `tool_requested → tool_finished → artifact_staged → run_finished`，现树 `execution_plan → run_failed`，`tool_finished` 0 次，失败码是通用的 `agent_failed`。机制追到 `AgentService._core_resume_ready`：它只看 checkpoint，遗留库没有 → 不走恢复 → 作者点过的那次批准被作废。**§11 的验收 3 因此从「成立」翻成「不成立」**，头部状态行同步改为「四条达成、两条没有」。④ 这一格不当小补丁处理：换错误名只是给症状改名，真修要在「迁移时重建 pending 批次」与「判据把挂起批次算作不可切换」之间做产品裁定 → 任务 **#33**。
 
-- **第十三次重跑：给那把量具装上「会看日志」，一条通用失败被拆成两个真缺陷（专项进度 §21）**。① 上一轮只留下症状：`run_failed` 的公开文案是脱敏过的，我把服务端日志连同临时目录一起删了，只能猜。读侧现在**先停服务再收日志**（日志是子进程往同一个 fd 写的，趁它活着读会漏尾巴），异常行 + 最后一段 traceback 进报告，比对里点名跳过（带路径行号，跨树不可比）。跑前照例 `cmp` 三份共享量具逐字节一致。② 日志给的是链条而不是猜测：`agent_service.py::_run_turn` → `runner.py:run` → `_as_core_messages` → `agent_core/types.py:message_from_json` → `ValueError: 未知 message role None`。于是 §20 那句「因为没 checkpoint」只算对一半，露出两个独立缺陷：**`_core_history_payload` 只给会话列那一支做了形状校验**，`attempt.result_history`/`turn.message_history` 原样交给 core codec（旧库的挂起回合恰恰把 wire JSON 写在这两列）；而**历史修成可读之后更糟** —— 没有执行事实的批准批次被当正常重跑，回合 `succeeded`、正文照发、作者批准的那一笔没执行也没记账。第二条不需要旧库就成立（摘掉 checkpoint 行即复现），所以它不是「旧数据边角」而是一格通用的伪造成功。③ 两处都按先红后绿修完：新增 `_readable_history`（两支来源走同一把尺子，envelope 缺席时显式 `legacy_history_not_migrated` 而不是静默换空历史）+ `_require_approved_batch_is_resumable`（判据「批了、且台账里没有落地写、且没 checkpoint」→ `approved_batch_without_checkpoint`；已落地不欠执行，所以这条拒绝本身不可能造成二次写）。旧数据那一格重测数字仍是 26 格 / 8 条意外 / 退出码 1，变的是内容：新树失败码从通用 `agent_failed` 换成说得出原因的那一个 —— **诚实的失败，但验收 3 依旧不成立**。④ **重构反过来被只读体检抓了两条锚点**：`--check-anchors` 立刻报 `U2`/`Z4` 的锚点文字已不在 `agent_service.py` —— 正是我刚搬走的那两段（把守卫搬进辅助函数最典型的失效：锚点还在文件里，但已不是那个判断）。改指新位置后 `U2 Z4 E7 H11 H12` 五条定向重跑全部 KILLED；新增 `H11`（摘掉拦阻调用 → 伪成功回来）、`H12`（跳过形状校验 → 无名 ValueError 回来），电池升到 **239 条**。⑤ **一把会写生产文件的尺子没有拒绝不认识调用 —— 这次踩的是电池自己**：我看它 CLI 时敲了 `--help`，它把不认识的字当成「没点名的编号」开始全量改写 26 个生产文件；两分钟后我杀掉它，`finally` 的还原没执行，树里留下一处 `E7` 的 `if True:` 把 4 条挂起用例判成产品坏了（我先怀疑的是自己的改动）。两处都补上并反证：不认识/多余的参数一律 RC=2 打用法（`--check-anchors` 仍只读），`SIGTERM`/`SIGINT` 装还原 handler；反证后那两个生产文件 shasum 一字未动。
+- **第十三次重跑：给那把量具装上「会看日志」，一条通用失败被拆成两个真缺陷（专项进度 §21）**。① 上一轮只留下症状：`run_failed` 的公开文案是脱敏过的，我把服务端日志连同临时目录一起删了，只能猜。读侧现在**先停服务再收日志**（日志是子进程往同一个 fd 写的，趁它活着读会漏尾巴），异常行 + 最后一段 traceback 进报告，比对里点名跳过（带路径行号，跨树不可比）。跑前照例 `cmp` 三份共享量具逐字节一致。② 日志给的是链条而不是猜测：`agent_service.py::_run_turn` → `runner.py:run` → `_as_core_messages` → `packages/agent-harness/src/yanxu_harness/core/types.py:message_from_json` → `ValueError: 未知 message role None`。于是 §20 那句「因为没 checkpoint」只算对一半，露出两个独立缺陷：**`_core_history_payload` 只给会话列那一支做了形状校验**，`attempt.result_history`/`turn.message_history` 原样交给 core codec（旧库的挂起回合恰恰把 wire JSON 写在这两列）；而**历史修成可读之后更糟** —— 没有执行事实的批准批次被当正常重跑，回合 `succeeded`、正文照发、作者批准的那一笔没执行也没记账。第二条不需要旧库就成立（摘掉 checkpoint 行即复现），所以它不是「旧数据边角」而是一格通用的伪造成功。③ 两处都按先红后绿修完：新增 `_readable_history`（两支来源走同一把尺子，envelope 缺席时显式 `legacy_history_not_migrated` 而不是静默换空历史）+ `_require_approved_batch_is_resumable`（判据「批了、且台账里没有落地写、且没 checkpoint」→ `approved_batch_without_checkpoint`；已落地不欠执行，所以这条拒绝本身不可能造成二次写）。旧数据那一格重测数字仍是 26 格 / 8 条意外 / 退出码 1，变的是内容：新树失败码从通用 `agent_failed` 换成说得出原因的那一个 —— **诚实的失败，但验收 3 依旧不成立**。④ **重构反过来被只读体检抓了两条锚点**：`--check-anchors` 立刻报 `U2`/`Z4` 的锚点文字已不在 `agent_service.py` —— 正是我刚搬走的那两段（把守卫搬进辅助函数最典型的失效：锚点还在文件里，但已不是那个判断）。改指新位置后 `U2 Z4 E7 H11 H12` 五条定向重跑全部 KILLED；新增 `H11`（摘掉拦阻调用 → 伪成功回来）、`H12`（跳过形状校验 → 无名 ValueError 回来），电池升到 **239 条**。⑤ **一把会写生产文件的尺子没有拒绝不认识调用 —— 这次踩的是电池自己**：我看它 CLI 时敲了 `--help`，它把不认识的字当成「没点名的编号」开始全量改写 26 个生产文件；两分钟后我杀掉它，`finally` 的还原没执行，树里留下一处 `E7` 的 `if True:` 把 4 条挂起用例判成产品坏了（我先怀疑的是自己的改动）。两处都补上并反证：不认识/多余的参数一律 RC=2 打用法（`--check-anchors` 仍只读），`SIGTERM`/`SIGINT` 装还原 handler；反证后那两个生产文件 shasum 一字未动。
 
 - **第十四次重跑：把验收 3 最后一格「unknown 终态」从单测夹具升级成跨树实测（专项进度 §22）**。① 之前测不到的原因很具体：桩只有「响应之前等一下」和工具计划两个旋钮，没法让一条已经在发的 SSE 流半路死；而「响应之前失败」是显式失败不是 unknown —— unknown 的定义是「请求发出过、副作用可能已发生、结局没记账」。② 新旋钮 `tests/stub_openai_server.py::abort_after_bytes`：headers 里 `content-length` 按完整流报出，正文按**整帧**边界截断后关连接。先验量具自己再谈它测到什么 —— 直连一次 `stream=true` 拿到 `IncompleteRead(210 bytes read, 1962 more expected)`。③ 新场景 `unknown` 除事件序列/载荷键集/终态之外特意带两格判据：`claims_success`（有没有出现 `assistant_message_completed`/`artifact_staged`/`run_finished` 这类「完成」形状）与 `assistant_text_len`（残缺正文有没有被当完整回答留下）。④ 两棵树对同一份桩：序列、终态 `failed`、台账 0 条、`claims_success` 空、正文 0 长 —— **全部逐格相同**，唯一差别是新树把通用 `agent_failed` 换成 `provider_failed` 并带上 `partial_text/retryable/degraded`，方向是「更具体」。⑤ 允许规则这次直接按值写（同一个坑在 §19/§20 踩过两次）：只有 5 个点名格、且必须两侧都满足「终态 failed ∧ 没声称成功 ∧ 台账为空」才生效，码那一格还要求新侧不是 `agent_failed`、键集只许加不许减。反证：把新树报告改成 `succeeded` + `claims_success=["run_finished"]` → **5 条意外 / 退出码 1**，其中三条写着「安全前提没成立，不许按『报得更具体』放行」；原始两份未动、伪造样本用完即删。差分 **230 格 / 0 意外 / 退出码 0**（197 → 230 涨的都是这一格），桩与探针两份 `cmp` 逐字节一致；全量重跑 **1045 passed / 1 xfailed**（`StubProvider(` 有 10 处调用方分布在 13 个文件），`git diff --check` 干净。⑥ **#31 结清**：验收 3 剩的唯一不成立面收拢成一格 —— 切换之前挂起的审批，批准之后要真执行 → #33。
 
@@ -137,7 +441,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 
 - **收口前的独立复量（同日）**：上游参考 `p01_vendor_reference.py --verify` → **11 文件与 commit c7cdb460 逐字节一致**（另用 `git cat-file | shasum -a 256` 独立对回清单哈希）；`p10_install_start_proof.py` 在生产改动之后重跑 **16 条断言全绿 / 退出码 0**；#32 那格改用文件层面事实重述（专项进度 §26.1），并发现 `.gitattributes` 与 p01-history 的 6 份真库快照同样未跟踪 —— 提交时漏掉它们，参考保真与夹具哈希门禁会静默失效。
 
-- **第二十次重跑：§8 第 1 条的机器守卫被证明是假绿的，顺带抓出清单里一族判定与本程序自己的裁定矛盾（专项进度 §28）**。① 我没有再读一遍守卫的代码，而是去**测它的覆盖面**：它按「第一格是反引号 + 整行至少 6 个竖线」认数据行，于是所有四列符号表（§1.3 的 156、§1.4 的 56、§1.8 的 56、§1.9 的 158）、两张落地表与四张双向缺口表全部落在扫描之外 —— 声称守住「每行有判定」，在同一份文档上实测只选中 **369 / 915** 行，漏 **546** 行（四张符号表 426 + 两张落地表 51 + 四张缺口表 69）。改成按表头定位判定列 + 900 行覆盖下限 + 格数必须等于表头列数（代码段里的裸 `|` 会把一行打断成错位的两格，肉眼看是好的）之后，行 1 那句话才成立。② **内容侧更坏的一条**：§1.8 里 chord 那 11 行挂着我在 P10 收口时贴过去的同一段依据（说的是「编码助手的 shell 输出采集/截断工具」，对这 11 行是错的），而判定（宿主适配 9 / 移植 1）与本程序更早的书面裁定 **P02 契约范围 §2.1「chord 11 符号整体判不适用」** 相反，而代码早就按 §2.1 实现了（`cancellation.py:21` 显式令牌 + 禁 `contextvars`，`tests/agent_core/test_cancellation.py` 钉住）。逐符号判定的两处矛盾此前没有任何机器读得出来；现在 11 行落回不适用、`harness/utils/truncate.ts` 10 行按 §1.1 tools 行下线，**§4.1 四类分布重测 44/195/78/302 → 43/186/68/322**（脚本逐行读 §1.1–§1.8 的 462 行 + §1.9 去重 157 行，不是手工加减），并新增机器核对：每节「共 N 个符号；判定分布…」= 自家表格实测、§4.1 总数 = 逐符号实测、同一符号在两张表里不许有两个答案。③ 我差点做错的决定：以为「延后」不算终态要改 118 行 —— 计划 §1.1 末尾那句清点写的是「给每个导出标记：移植、宿主适配、延后、不适用」，延后是**授权终态**，改它才是越权；真问题是列名「临时判定」、7 行「同上」指向上方表头、§1.3/§1.4 的 30 行延后在整节散文里一个符号都没点名。④ 新增第二条守卫 `test_port_matrix_maps_every_upstream_test_case`：§2.0 的 84 文件 ↔ 四张逐例表(27/24/10/3) ↔ 80 个文件块的「N 例」与围栏用例行数 ↔ 矩阵声明的合计 **750**，四方对上；它第一跑就抓到 §5 转述的「反向缺口 13 条」实测是 **14 行**（已按实测更正），并新增 MX10 类检查把「改了行没改总数」变成红灯。⑤ 证明：矩阵变异 **MX1–MX10 全部杀死**，电池 245 → **255 条全量重跑：杀死 255 / 存活 0**，跑前 `--check-anchors` 255 条 0 坏，脚本自证还原 True 且我把**矩阵文档本体纳入外部快照**（还原后哈希一致）；还原后全量 **1053 passed / 1 xfailed**、vaultguard 同数、`git diff --check` 干净、`p01_vendor_reference.py --verify` 11 文件仍逐字节一致、锚点体检 2117 条里 **漂移 59 / 越界 85 与开跑前逐项相同**（多的 56 条全是我这次写的 `path:line` 依据，0 新漂移）。本轮没动前端，前端四件仍引用第十九次的数。
+- **第二十次重跑：§8 第 1 条的机器守卫被证明是假绿的，顺带抓出清单里一族判定与本程序自己的裁定矛盾（专项进度 §28）**。① 我没有再读一遍守卫的代码，而是去**测它的覆盖面**：它按「第一格是反引号 + 整行至少 6 个竖线」认数据行，于是所有四列符号表（§1.3 的 156、§1.4 的 56、§1.8 的 56、§1.9 的 158）、两张落地表与四张双向缺口表全部落在扫描之外 —— 声称守住「每行有判定」，在同一份文档上实测只选中 **369 / 915** 行，漏 **546** 行（四张符号表 426 + 两张落地表 51 + 四张缺口表 69）。改成按表头定位判定列 + 900 行覆盖下限 + 格数必须等于表头列数（代码段里的裸 `|` 会把一行打断成错位的两格，肉眼看是好的）之后，行 1 那句话才成立。② **内容侧更坏的一条**：§1.8 里 chord 那 11 行挂着我在 P10 收口时贴过去的同一段依据（说的是「编码助手的 shell 输出采集/截断工具」，对这 11 行是错的），而判定（宿主适配 9 / 移植 1）与本程序更早的书面裁定 **P02 契约范围 §2.1「chord 11 符号整体判不适用」** 相反，而代码早就按 §2.1 实现了（`packages/agent-harness/src/yanxu_harness/core/cancellation.py:21` 显式令牌 + 禁 `contextvars`，`tests/agent_core/test_cancellation.py` 钉住）。逐符号判定的两处矛盾此前没有任何机器读得出来；现在 11 行落回不适用、`harness/utils/truncate.ts` 10 行按 §1.1 tools 行下线，**§4.1 四类分布重测 44/195/78/302 → 43/186/68/322**（脚本逐行读 §1.1–§1.8 的 462 行 + §1.9 去重 157 行，不是手工加减），并新增机器核对：每节「共 N 个符号；判定分布…」= 自家表格实测、§4.1 总数 = 逐符号实测、同一符号在两张表里不许有两个答案。③ 我差点做错的决定：以为「延后」不算终态要改 118 行 —— 计划 §1.1 末尾那句清点写的是「给每个导出标记：移植、宿主适配、延后、不适用」，延后是**授权终态**，改它才是越权；真问题是列名「临时判定」、7 行「同上」指向上方表头、§1.3/§1.4 的 30 行延后在整节散文里一个符号都没点名。④ 新增第二条守卫 `test_port_matrix_maps_every_upstream_test_case`：§2.0 的 84 文件 ↔ 四张逐例表(27/24/10/3) ↔ 80 个文件块的「N 例」与围栏用例行数 ↔ 矩阵声明的合计 **750**，四方对上；它第一跑就抓到 §5 转述的「反向缺口 13 条」实测是 **14 行**（已按实测更正），并新增 MX10 类检查把「改了行没改总数」变成红灯。⑤ 证明：矩阵变异 **MX1–MX10 全部杀死**，电池 245 → **255 条全量重跑：杀死 255 / 存活 0**，跑前 `--check-anchors` 255 条 0 坏，脚本自证还原 True 且我把**矩阵文档本体纳入外部快照**（还原后哈希一致）；还原后全量 **1053 passed / 1 xfailed**、vaultguard 同数、`git diff --check` 干净、`p01_vendor_reference.py --verify` 11 文件仍逐字节一致、锚点体检 2117 条里 **漂移 59 / 越界 85 与开跑前逐项相同**（多的 56 条全是我这次写的 `path:line` 依据，0 新漂移）。本轮没动前端，前端四件仍引用第十九次的数。
 
 - **第二十一次重跑：§8 第 6 条那两半证据原来都是替身，补成真注册演示（专项进度 §29）**。① 复核方式与 §28 同一把尺子：不读守卫的文字，去跑它声称的那个动作。结果两条都不成立 —— 「运行时注册一个全新 ToolDefinition 并跑完回合」那条用例注册完是直接 `spec.execute(...)`，**模型从没在回合里调用过它**；Provider 那一半更空：`grep "stream_fn_factory=" tests/` 有 **30 处注入点，逐条看过去没有一处给的是真 Provider 实现**，全是脚本化替身，`CAPABILITY_MATRIX` 证的是已有品牌的能力形状。② 先 RED 后补：新用例文件跑出来是 `AttributeError: module 'backend.ai' has no attribute 'register_provider'`，然后才落 `backend/ai.py` 里的 `register_provider`（精确行号只在 RTK §5 那处写：体检按物理行取标识符，同一行里再提别的符号就会判成漂移。原子落三张表、拒绝同名、不给默认模型整笔不落 —— 半个品牌意味着设置页列得出它而一选就 KeyError）。五条用例：独立实现的第二份 Provider（自己 POST、自己逐帧解 SSE，故意不 import `agent_runtime.provider`）、新工具被模型在回合里调用且第二跑请求体带 `role=tool` 与工具算出的数字、**不给 `stream_fn_factory` 时出厂适配器仅凭登记 + 配置就发到桩上且 `body.model` 来自配置**，且每条都在回合前后比对 `agent_loop.py` 的 sha256 要求相等 —— 「不改 agent_loop」从此是量出来的不是承诺。③ 六条新变异逐格打红（MX11 缺模型也落表 / MX12 同名覆盖 / MX13 品牌不递给注册面 / MX14 端点只认两个写死品牌 / MX15 不回传配置模型名 / MX16 少落 `PROVIDERS`），电池 255 → 261 全量重跑杀死 261 / 存活 0，跑前体检 261 条 0 坏；还原后按变异串残留做了一次定向 grep（`hardcoded-model`、`少落一张表`、`if False:`、`provider=provider` 计数）—— **0 残留**。④ 还原后重跑的门禁见下条；两棵树契约差分是在 `fb2e21e` worktree 与本机之间**重新采集**的，不是沿用上一轮 JSON。⑤ 记一件我做错顺序的事：这条记录本来应该在跑差分之前写完 —— 我先把 `register_provider` 落进生产码再补文档，中间那段时间工作树是「代码已改、记录未记」的状态，靠 `git status` 才看得见自己欠的那笔。
 
@@ -169,7 +473,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 - **第六十二次重跑：§8-4 第一次真跑（作者给凭据 + 选定「只跑 canary，用完即删」）—— provider 可达，但抓到一格只有真实模型才露得出的交付缺陷（专项进度 §70）**。退出码 **4（形状不符）**不是「没跑」：终态 `stop`、9.9 s、正文 3 字到位，可 `frame_kinds` 只有 `start/thinking_delta/done`、`text_delta` **0 条** —— `backend/agent_runtime/provider.py` 一帧只有一个 `delta_kind` 槽，同一帧的 `reasoning_content` 会把刚贴上的 `text_delta` 覆盖掉，而发射端一帧只推一条；GLM 这类边想边说的模型每帧都同时带两个字段，于是**正文一个字都没进流式通道**（累加器仍收到全文，所以 `text_chars` 有值）。桩从不同时发两者，这一格在本地 1217 条与 CI 五 job 里都是绿的 —— **真实 provider 那一格的价值正在这里**。顺手修掉挡在前面的第二个真问题：`--api-key-file` 的私有性检查只看 `st_mode`，而 CPython 在 Windows 上对任何可写文件一律报 `0o666`（与 NTFS ACL 无关），这道门在 NTFS 上**永远拒**（实测收紧 ACL 后仍是 0o666；Git Bash `chmod 600` 不改 ACL）—— 改成按本机真机制判（POSIX mode / Windows DACL），读不出 ACL 也拒，报告加 `credential_check` 自证。夹具随之在 NTFS 上真用 `icacls` 收紧，收不动就直接失败。`H16` 锚点被重构挪走、体检当场报 BROKEN，重指后 KILLED；新增 4 条用例，`tests/test_p10_provider_canary.py` 13 passed、体检 364 条 0 坏、锚点门 2375 / 缺陷 0 / 退出码 0。凭据：临时文件跑完即删、报告与提交里都没有它，**但它出现在对话里等同暴露，建议轮换**；复跑 canary 要重新授权 + 新凭据。
 - **第六十一次重跑：作者两条裁定落成代码 —— perf 预算改「条件不符记 withheld」、a11y 先换条件再量（专项进度 §69）**。① `perf-budget.spec.ts` 把 `cores` / `minCoresForVerdict` / `budgetVerdict` 记进读数再决定判不判，读数一律照记；**withheld 不等于多少都算过**：那一支仍按 3000 / 1000 ms 的兜底上界硬判，而**对照臂（≤100 ms）留在 if/else 之外无条件判** —— 它证明量具真的在量。阈值取 4 核（CI `AMD EPYC ×2` → withheld，作者机 10 核 / 本机 32 核 → judged）。② 新门配守卫 `test_the_perf_budget_verdict_cannot_widen_itself_into_slack`（阈值必须落在 3..8、兜底上界 ≤ 10 倍预算、对照臂的**缩进位置**在测试体那一层），配 `MX119`/`MX120`/`MX121` 各钉一种自我放宽的写法，点名 3/3 KILLED；电池 361 → **364 条 / 体检 0 坏**。③ **本轮把电池自己写坏过两次**：一条描述串跨行（SyntaxError）、修 MX121 时描述串占了字段位（元组 6 个元素 → `--check-anchors` 直接 `ValueError: too many values to unpack`）—— 都是只读体检先抓住的，不是等全量。④ a11y：CI `frontend` job 装 `fonts-noto-cjk` 后重跑同一格，**断言一字未放宽**；装字体是换条件再量，绿=runner 缺字形的度量差、仍红=真响应式缺陷。⑤ 实测：typecheck 干净、整门浏览器 `68 passed / 1 failed`（唯一那条是已记名的 Windows 专属 `story-face.spec.ts:215`）、perf 本机 32 核走 judged 且 P95 198 ms ≤ 300、全量 **39 failed / 1170 passed / 13 skipped**（门禁行滚完之后复测那一趟；没滚之前是 40 / 1169 / 13，多的那一条正是这条台账的圆点守卫自己）、`vaultguard` 同数未碰真库、锚点门 锚点门本机这一趟 2375 格 / OK 337 / 无从判断 343 / 上游不可核对 1695 / 缺陷 0 / 退出码 0、`git diff --check` 干净。⑥ **CI 复验已到位（`edfd6b4` 那一趟）：五个 job 全绿**，`frontend` 的 `[perf]` 行里 `"cores":2`、`"budgetVerdict":"withheld"`、`openP95Ms 934`、对照臂 1.6 ms —— withheld 分支在 2 核 runner 上真走过；a11y 那格装上 `fonts-noto-cjk` 后转绿，整门 **69 passed**（断言一字未放宽），定性为 runner 缺字形的度量差。原记录：~~withheld 那一支还没被真正执行过（本机 32 核走的是 judged）—— 下一趟 CI 的 `[perf]` 行里出现 `budgetVerdict:"withheld"` 才算它跑过。~~（此句已被上面那半句作废）~~；仍记名的只有：§8-4 canary（#69）与电池整份重跑（最近一次整跑仍是 §64 的 349 杀 / 0 活）。
 - **第六十次重跑：按作者指令推送，`python` job 第一次真绿，同一趟露出四个「以前根本跑不到」的下一层（专项进度 §68）**。① 推送 `49b0f82..6791a3b`（快进、非 force，推后 `rev-parse origin/main` 与本地一致）之后 `gh run view --json jobs`：**`python` success**（`1205 passed / 13 skipped / 0 failed`（161 s）、vite built 6.43 s、锚点门 2367 / OK 337 / 缺陷 0 / 退出码 0、电池体检 0 坏）—— 上一轮那三族从此不再是"Windows 实测 + 推理等价"。② **`frontend` 的浏览器门整门死于解释器路径**：`playwright.config.ts` 与三份 spec 各自把 `.venv/bin/python` 写死（webServer 一处、每规格自己起后端三处），CI 那个 job 用 setup-python 装进自己前缀的 python，从来没有 `.venv` → `/bin/sh: .venv/bin/python: not found`、exit 127；以前 typecheck 先红，这层没人看见。**我第一次只修了 webServer 那一处，本地一跑才发现另外 10 条用例照旧 `ENOENT`** —— 改对一处不等于改对四处，所以现在只有一份字面量（`browser-tests/pythonCommand.ts` 的 `backendPython()`，`STORYIDE_PYTHON` 可覆盖），并由 `test_the_browser_gate_names_one_python_command` 数它出现在几份文件里；CI 里同时补 `playwright install --with-deps chromium`（`@playwright/test` 从不在 `npm ci` 时下载浏览器）。本机把门跑起来之后是 68 passed / 1 failed（那条与本层无关，见第 7 点）。③ **`python-floor` 两个 job 各 6 格锚点用例全体误红**：第五十八次那句「全仓只有 `test_release_paths.py` 调 git，所以只有 python job 需要 `fetch-depth: 0`」被证伪 —— `tests/test_docs_anchor_check.py` 自己就通过尺子调 `git show <rev>:<path>`。两个 job 都补全历史，守卫从「盯那一个 job」换成 `test_every_ci_job_that_runs_the_python_suite_fetches_full_history`（凡跑套件者皆要全历史，并自己核"认出了两个 job"，认少了就是空断言）；**被我替换掉的那条旧守卫自己也是个教训**：它靠「文中第一次出现 `docs_anchor_check.py`」往回找 job，我新加的注释把首次出现挪到 checkout 之前，它当场断在最后一行 —— 靠文本巧合定位的守卫，加一句注释就能弄瞎。变异跟手：`MX114` 重指、新增 `MX118` 专钉 floor 那一份（两份 checkout 刻意写成不同字面量，否则 `replace(…, 1)` 只打到第一处，而 `--check-anchors` 会先报「同文出现多处」—— 这次就是它报的）；点名 点名 2/2 KILLED、`--check-anchors` 361 条 0 坏、还原自证 True。④ **3.10 独有的两条**：`test_the_minimal_parser_agrees_with_tomllib_field_by_field` 自己写着裸 `import tomllib` → 第五十八次修的是**被测方**的回退链，守卫比它守的东西先坏，oracle 改成同一条链、两个都没有就点名 skip；`test_every_third_party_module_the_backend_imports_is_declared` 依赖 `importlib.metadata.packages_distributions()`，而 **3.10 那一版只认 `*.data/top_level.txt`** —— 实测 3.10 映射 24 项、3.11 与 3.12 都是 45 项，`fastapi`/`pydantic`/`starlette`/`uvicorn`/`aiofiles`/`slowapi` 全映射不到，于是它们在 3.10 上被报成六个**不存在**的未声明依赖。改成按 3.11+ 的做法自己算（`top_level.txt` + `RECORD` 首段目录名 + dist 名兜底），再加 `test_the_module_provider_map_is_not_the_3_10_one` 钉住"这六个模块必须映射得到提供者" —— 否则下一次有人去改代码，而缺的只是标准库那版的实现。⑤ **一条只有发布下界能撞到的真产品缺陷**：`backend/agent_tools.py` 两处 `except TimeoutError` 包着 `asyncio.wait_for`。3.10 里 `asyncio.TimeoutError` 与内置 `TimeoutError` **不是同一个类**（本机实测：3.10 下 `is` 为 False、mro 挂 `Exception`；3.11/3.12 为 True、挂 `OSError`），所以那两处等于没写 —— 取消路径漏出 asyncio 异常而不走 SIGKILL 兜底，轮询那处更糟：**每个 `run_bash` 第一次 0.1 秒未返回就把异常抛出去，工具在 3.10 上根本不能用**。改成 `WAIT_TIMEOUT_ERRORS = (TimeoutError, asyncio.TimeoutError)` 两处点名；守卫按**源码形状**判（`test_every_async_wait_for_catches_the_timeout_3_10_raises`，AST 找「最内层归属到该 try 的 `wait_for`，而 handler 只点名内置那个」，任何解释器同答案），它第一次跑就连报我自己三处判错（外层 try 替内层受过、`try/finally` 被当缺陷、带注解的模块常量没认出来）—— **尺子先修好才轮得到被测方**；反证是把两处改回旧写法，守卫当场只点名 `['TimeoutError']` 红回来。行为那一面本机跑不到：`_resolve_safe_executable` 刻意用确定性 PATH（不继承 shell），Windows 上 `sleep` 那格本就是环境阻塞，所以这条的行为证明只能来自下一次 CI 的 python-floor 3.10。⑥ 本轮实测：3.12 全量 / `vaultguard` / 3.10 全量三套各 **39 failed / 1169 passed / 13 skipped**（上一轮是 39/1166/13，+3 就是本轮新增的三条用例；失败集合在三套读法下**逐条相同**、3.10 没有任何独有失败 —— 上一轮 3.10 独有的 tomllib / 依赖声明那两族已消失）；锚点门 锚点门本机这一趟 2372 格 / OK 336（符号位 102 / 定义位 135 / 注册位 14 / 调用处 53 / 行内含名 32）/ 无从判断 342 / 上游不可核对 1694 / 缺陷 0 / 退出码 0 —— 这一串是 §68 第 8 点写完之后重测的那一趟；`--check-anchors` 361 条登记项 / 0 坏（另报「同文锚点 1 条」= MX9，故意的镜像行）；`git diff --check` 与暂存集干净；`docker compose config --quiet` 通过；typecheck 干净、vitest 569。⑦ **CI 复验已到位**（推送 `08f104f` 之后）：`python` + `python-floor (3.10)` + `python-floor (3.11)` + `compose` **四个 job 全绿** —— 第 ⑤ 点那条 3.10 的 `run_bash` 缺陷**在 3.10 runner 上被证明修好了**（本机跑不到的行为面，CI 给了答案）。`frontend` 现在真在跑产品断言：**67 passed / 2 failed**，两条都是条件相关的判据、不是编排 —— `perf-budget.spec.ts:97` 展开文稿 P95 **872 ms** 对 ≤ 300 ms，而同趟自带环境是 `AMD EPYC ×2` / 8 GB、1000 文件的树加载本身 1411 ms，对照臂 1.5 ms 与输入反馈臂 19.2 ms 都在预算内；`frontend/browser-tests/accessibility.spec.ts:36` 那一格 1600px 标签宽 **241.7**（判据 > 295）只在 Linux runner 红、Windows 与作者机都过。**两条都要「换条件再量」而不是换断言**，裁哪一条是作者的事（详见专项进度 §68 第 8 点）。本机那 1 条 `story-face.spec.ts:215` 与本次四处改动无关 —— 顺带记一条采集教训：**只跑单个 spec 文件不代表**（`playwright test story-face` 独立跑 8 failed，它依赖整门的先后顺序），别拿它当回归结论；§8-4 真实 canary（#69）、电池整份重跑（最近一次仍是 §64 的 349 杀 / 0 活）照旧沿用并标明。
-- **第五十七次重跑：作者五条限定逐条落成代码，其中三条是量具自己在骗人（专项进度 §65）**。① **#23 那格的名字改老实**：核实 `backend/agent_store.py#append_event` —— `now = _now()` 在 `BEGIN IMMEDIATE` **之前**，所以 `created_at` 是**生成时刻**，那段区间含着写锁等待 + INSERT + commit，不能叫"durable 行提交 → 客户端"。函数改名 `generation_to_delivery_ms` 并自带 `start_point`/`includes`；`WALL_MINUS_MONO` 那条**只在 import 时取一次**的换算常数整个删掉，改每回合现取 + 同形状首末差当漂移核（容差 5 ms，超了不作判定；单回合量不出漂移算"未知"不算"没漂"）；到达早于生成进 `clock_anomalies` 单独列，不静默丢；`TCP_NODELAY` 那句吹过头的话改成"只说明这一条 socket"。顺带修掉判据自己两处毛病：`_summarize` 里 `delivery_id_mismatches` 被写两次（后一次只数成功样本、把前一次覆盖掉），以及进度帧与正文帧并成一格的风险（现在两格各带 `n`，MX110 钉住）。② **#68 的可信证明换了地方**：作者指出"`_provenance` 里原件哈希和 generator 都对"不算证明 —— 那两个字段和被核的文件在同一棵树里，能一起改。新增**外部钉子** `tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256`（47 份清理版各自的字节哈希，钉在 `tests/` 里），`MANIFEST.json` 补 `cleaned_sha256`（原来只记原件哈希、清理版自己没有哈希），另加不需要原件的 `--verify-pinned`。反例是**跑出来的**：真树上把 `scenario-rejected-interaction.json` 的 `final_status` 改掉、`_provenance` 一字不动 → **5 条同时红**，还原并核回字节哈希后全绿；还有一条把上一轮的错法钉成边界 —— 同时改样本和它的 manifest，`verify_cleaned_tree` **放行**，这就是必须有外部钉子的理由。脱敏没削弱历史回归：两向各 51 passed。③ **清单在干净导出目录里跑了一遍，量出一个真缺陷**：`git archive HEAD` + 209 份候选拼出的"提交后会长什么样"那棵树里（工作树一字未动、没 commit），`test_history_codec.py`/`test_history_store.py` 的**默认**夹具目录指向未入册的原件 → **15 failed `FileNotFoundError`**，而本地是全绿的。默认翻成 `fixtures-for-commit/p01-history` 并加一条守卫钉住"默认必须指向会入库那一份"，翻完同一棵树 **93 passed / 1 skipped**（skip 是确定性变换校验，原件不在树里，理由写在用例里）、`--verify-pinned` 过、`--check` 明确拒绝。顺带量出清单自己的矛盾（44 份原件同时出现在"拟纳入"和"拟排除"），根因是清单直接来自 `git status` 没跑排除判断。④ **#32 那个标记保护的是什么 —— 它保护的东西是错的**：`test_dockerfile_only_copies_files_a_clean_checkout_has` 的 `xfail(strict=True)` 理由是假的，旧匹配器把目录 COPY 源 `frontend/` 拼成 `frontend//`，**连一棵全部已入库的树它也判红**；而目录级 COPY 只要库里有任何一个同名前缀文件就放行，0.6.0 那批未入库的 `backend/agent_core/*` 正好被这种瞎点放过。判据换成逐文件核「工作树里有、被 COPY 覆盖、却没进索引」，并用**临时 git 仓库**（只在 `/tmp` 那棵导出树里 `git init` + `add` + commit，本仓库一字不动）双向实测：带标记 = **XPASS 当场红**、摘标记 = **14 passed**。所以 sequencer 明确写成一句：**摘标记与提交这批文件必须同一笔**，否则交给 CI 的正是作者要避免的那个已知 strict-XPASS；本地这轮保持带标记（现在红得有名：`backend ← backend/agent_core/__init__.py` 等）。⑤ **item 5 的场景先分清再采**：`P06_STUB_DELAY` 是每帧之间睡的，长答 130 帧 → 注入 0.25 s 就是每回合 ≥32.5 秒，所以"整回合 ≤ 80 ms""帧间隔 P95 ≤ 12 ms"绝不能用注入过的窗口去裁（新旋钮 `P06_SHAPES` 的选用会落进 `conditions.shapes_run`，不靠我记得）。实际跑了四趟、**两趟合格**：窗口 A（`STUB_DELAY=0`，两形状，n=104/形状）窗口内峰值 `load1 = 2.016 ≥ 2.0` → 脚本自己 `verdict_withheld` 退出码 1；B2 复测峰值 3.809 同样不作判定；两趟照落盘留档（A 那趟长答整回合 worst 82.184 ms **不记成未达**）。合格的 B：进度帧交付 P50 25.245 / **P95 39.177** / worst 56.108（n=416 个配对），正文帧 P95 20.420（n=312），0 错配 0 时钟异常、漂移 0.04 ms；三趟合计 1,664 + 1,560 个配对仍 0 错配 0 异常。作者第二次裁定后采到**第二扇合格窗口 C**（等了 42 分钟到 `load1 < 1.9` 才开采，峰值 1.843、104 个独立回合；等不到就记环境阻塞、**不刷绿**）：进度帧 P95 38.349 对 B 的 39.177 差 −2.1%，可重复性成立；正文帧 +14.7% 但短答每回合只 3 帧，不足以下结论。**50 ms 仍只是候选预算**，三处理由按裁定更正：① 我原先"不写 60 是因为只剩 worst 语义"是错的，60 也是 P95，50/60 的差别是余量不是指标类型；② 原先拿 B2 的 40.496 当"负载敏感"的证据过头了，没过门的窗口只能证明门有效，不能做归因对照；③ 一扇合格窗口也不支持"环境限制、代码没问题"。正式预算要写清保护哪段体验与允许多少余量。⑥′ **作者第三次裁定：#23 正式采用 P95 ≤ 50 ms**（perf 新增 §3.16，并在 §3.2 预算列加一行），四条限定原样写进文档：保护对象是「进度事件生成后及时送达并被客户端解析」这一段本地存储与传输增加的等待，**不代表模型首字延迟、不代表浏览器完成绘制**；条件沿用两扇合格窗口的环境与四道检查、每窗口 ≥100 个独立回合 + ≥400 个进度事件；相对两窗口里较高的 P95 39.177 ms 余量约 10.8 ms，这是**作者接受的性能约束，不是两次测量证明的人类感知阈值**；不合格窗口继续记为不作判定。正文帧只留诊断用途、本轮不新增长答验收窗口；整回合 ≤ 80 ms 不变。另按 item 4 把「四趟 520 回合」的加总口径写清：那是**五个「窗口 × 形状」格**（A 一个人跑两形状 = 208 回合，B / B2 / C 各 104），每格都是 104 个独立回合，逐格表在 perf §3.15；「两扇合格结果接近」不扩成普遍可重复性保证。⑥ 电池 349 → **353 条 / 35 个目标文件**：新增 MX107（漂移核恒真）、MX108（异常只数成功样本）、MX109（单回合冒充零漂移）、MX110（两格并回一格），点名跑 **4/4 KILLED**、`--check-anchors` 0 坏；按裁定**没有**全量重跑电池与全量回归之外的东西。⑦ 本轮实测（最后一次改动之后 serially 重量）：摘标记之前全量 **1206 passed / 1 xfailed / 0 failed**（+17 = P06 那 7 条 + 清理版完整性那 10 条；那 1 格 xfail 正是 release-paths 的 strict 标记），**按作者 item 3/4 授权摘掉标记并暂存 214 份候选之后重测 = 1207 passed / 0 xfailed / 0 failed**（100 s）、`vaultguard` 同数且未碰 `data/.storyide/`、锚点门 **2360 / OK 1614 / 无从判断 691 / 缺陷 0 / 退出码 0**（可证的三点：总数 +3、OK +3、"无从判断"一格没动 —— 逐格归属本轮没做，见门禁行那一格的说法）、清理版 48 份 + 外部钉子 48 条双自检过；工作树 `git diff --check` 干净，但**暂存集** `git diff --cached --check` 另有 **3 处「EOF 空行」告警**（`backend/agent_core/cancellation.py`、`v0.6.0-p01-port-matrix.md`、`tests/test_agent_core_boundaries.py`）—— 都是更早轮次带进来的排版，不是行为差异；本轮**没有**为了让这一格好看去动 `backend/`（那会作废「运行时一行未动」那句），我自己这两份文档的 EOF 空行已收掉。⑧ **item 3 授权后落的第二条**：`.gitignore` 加 `/docs/implementation/fixtures/`（实测 `git check-ignore -v` 命中 `.gitignore:85`，而 `fixtures-for-commit/` 两条**不命中**）；原件**一份没删**，采集与 `--check` 还在原地读写它，只是 git 不再看它 —— 于是候选集从"205 未跟踪 − 47 原件"变成干净的 **159 未跟踪 + 55 已改动 = 214 份**。忽略之前先核了依赖：四件写样本的仪器自己 `mkdir(parents=True)`，不依赖原件；唯一需要原件的 `prepare_commit_fixtures.py --check` 现在把前置条件整段报出来再退出 2。⑨ **item 4 的最终候选验证**（`/tmp` 里 `git init` + `add -A` + commit，本仓库一字不动）：把 214 份候选纳进去**并同步摘掉 release-paths 的 strict-xfail**，那棵树里 561 份全部入库、未跟踪残留 0，`tests/test_release_paths.py` **14 passed**（摘了标记真的绿），夹具相关 **81 passed / 1 skipped**，`--verify-pinned` 过、`--check` 报出前置条件。那条 skip 的答案：它跳的是"从原件重跑变换"的确定性校验，原件按裁定不入册所以树上没有，**不影响交付验证** —— 该命题在生成侧由 `--check` 逐字节跑过，在干净检出里由 `--verify-pinned` + 外部钉子表接手。⑧′ **本笔已按作者 item 3 授权落地并推送**：`284c325`（214 份文件）。推送按作者 2026-09-24 后续指令执行：`fb2e21e..284c325 main -> main` 是**快进**（先 `git fetch` 核过 origin/main 就是本 commit 的父），非 force、未打 tag、未发布、VERSION 不动；推后 `git ls-remote` 与 `git rev-parse origin/main` 同为 `284c325`，本地 `main...origin/main` 已同步。**CI 结果仍未验证**：本机 `gh` 未认证（`gh auth login` / `GH_TOKEN` 都没有），所以 `quality.yml` 那三个 job 到底跑没跑、绿没绿，我这边查不到也不猜 —— 这一格照旧是剩余条件。暂存集与清单逐份比对**完全一致**（`diff` 空），索引里 `docs/implementation/fixtures/` 零命中，未暂存/未跟踪残留 0。摘标记 + 暂存之后重测全量 **1207 passed / 0 xfailed**；**再用真 clone 复验了一遍提交态**（`git clone` 出去、不设任何环境变量、不看工作树）：release-paths + 清理版完整性 + 两份历史回归 = **74 passed / 1 skipped**（skip 是确定性变换校验，原件不在库里，前置条件由 `--check` 自己报出），`--verify-pinned` 通过 —— 这一次「clone 里能不能跑」不是我推的，是跑出来的。⑩ **§8-4 被我漏在剩余条件之外，现补回**：未授权未验证不等于豁免，本轮仍没调用真实供应商，且这台机器连可用凭据都没有 —— 双重阻塞，仍算发布条件。⑪ **电池按实际执行范围说**：本轮是"登记项 353 条、只读体检 0 坏、新增 4 条全部杀死"，**不是**"353 条全杀"（最近一次整份重跑是 §64 那轮的 349 杀 / 0 活）。⑫ 未重跑沿用他轮：跨树差分与旧库量具、前端四件、`p01_vendor_reference --verify`（第五十四次），`p10_install_start_proof.py`（第五十五次）；本轮 `backend/` 与 `frontend/` **一行未动**（A 组仍是第五十六次那 30 份，未新增运行时文件），所以 §8-3 那两把跨树量具不需要重采 —— 这一句的依据是分组计数与改动清单，不是 `find -newermt`。
+- **第五十七次重跑：作者五条限定逐条落成代码，其中三条是量具自己在骗人（专项进度 §65）**。① **#23 那格的名字改老实**：核实 `backend/agent_store.py#append_event` —— `now = _now()` 在 `BEGIN IMMEDIATE` **之前**，所以 `created_at` 是**生成时刻**，那段区间含着写锁等待 + INSERT + commit，不能叫"durable 行提交 → 客户端"。函数改名 `generation_to_delivery_ms` 并自带 `start_point`/`includes`；`WALL_MINUS_MONO` 那条**只在 import 时取一次**的换算常数整个删掉，改每回合现取 + 同形状首末差当漂移核（容差 5 ms，超了不作判定；单回合量不出漂移算"未知"不算"没漂"）；到达早于生成进 `clock_anomalies` 单独列，不静默丢；`TCP_NODELAY` 那句吹过头的话改成"只说明这一条 socket"。顺带修掉判据自己两处毛病：`_summarize` 里 `delivery_id_mismatches` 被写两次（后一次只数成功样本、把前一次覆盖掉），以及进度帧与正文帧并成一格的风险（现在两格各带 `n`，MX110 钉住）。② **#68 的可信证明换了地方**：作者指出"`_provenance` 里原件哈希和 generator 都对"不算证明 —— 那两个字段和被核的文件在同一棵树里，能一起改。新增**外部钉子** `tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256`（47 份清理版各自的字节哈希，钉在 `tests/` 里），`MANIFEST.json` 补 `cleaned_sha256`（原来只记原件哈希、清理版自己没有哈希），另加不需要原件的 `--verify-pinned`。反例是**跑出来的**：真树上把 `scenario-rejected-interaction.json` 的 `final_status` 改掉、`_provenance` 一字不动 → **5 条同时红**，还原并核回字节哈希后全绿；还有一条把上一轮的错法钉成边界 —— 同时改样本和它的 manifest，`verify_cleaned_tree` **放行**，这就是必须有外部钉子的理由。脱敏没削弱历史回归：两向各 51 passed。③ **清单在干净导出目录里跑了一遍，量出一个真缺陷**：`git archive HEAD` + 209 份候选拼出的"提交后会长什么样"那棵树里（工作树一字未动、没 commit），`test_history_codec.py`/`test_history_store.py` 的**默认**夹具目录指向未入册的原件 → **15 failed `FileNotFoundError`**，而本地是全绿的。默认翻成 `fixtures-for-commit/p01-history` 并加一条守卫钉住"默认必须指向会入库那一份"，翻完同一棵树 **93 passed / 1 skipped**（skip 是确定性变换校验，原件不在树里，理由写在用例里）、`--verify-pinned` 过、`--check` 明确拒绝。顺带量出清单自己的矛盾（44 份原件同时出现在"拟纳入"和"拟排除"），根因是清单直接来自 `git status` 没跑排除判断。④ **#32 那个标记保护的是什么 —— 它保护的东西是错的**：`test_dockerfile_only_copies_files_a_clean_checkout_has` 的 `xfail(strict=True)` 理由是假的，旧匹配器把目录 COPY 源 `frontend/` 拼成 `frontend//`，**连一棵全部已入库的树它也判红**；而目录级 COPY 只要库里有任何一个同名前缀文件就放行，0.6.0 那批未入库的 `backend/agent_core/*` 正好被这种瞎点放过。判据换成逐文件核「工作树里有、被 COPY 覆盖、却没进索引」，并用**临时 git 仓库**（只在 `/tmp` 那棵导出树里 `git init` + `add` + commit，本仓库一字不动）双向实测：带标记 = **XPASS 当场红**、摘标记 = **14 passed**。所以 sequencer 明确写成一句：**摘标记与提交这批文件必须同一笔**，否则交给 CI 的正是作者要避免的那个已知 strict-XPASS；本地这轮保持带标记（现在红得有名：`backend ← packages/agent-harness/src/yanxu_harness/core/__init__.py` 等）。⑤ **item 5 的场景先分清再采**：`P06_STUB_DELAY` 是每帧之间睡的，长答 130 帧 → 注入 0.25 s 就是每回合 ≥32.5 秒，所以"整回合 ≤ 80 ms""帧间隔 P95 ≤ 12 ms"绝不能用注入过的窗口去裁（新旋钮 `P06_SHAPES` 的选用会落进 `conditions.shapes_run`，不靠我记得）。实际跑了四趟、**两趟合格**：窗口 A（`STUB_DELAY=0`，两形状，n=104/形状）窗口内峰值 `load1 = 2.016 ≥ 2.0` → 脚本自己 `verdict_withheld` 退出码 1；B2 复测峰值 3.809 同样不作判定；两趟照落盘留档（A 那趟长答整回合 worst 82.184 ms **不记成未达**）。合格的 B：进度帧交付 P50 25.245 / **P95 39.177** / worst 56.108（n=416 个配对），正文帧 P95 20.420（n=312），0 错配 0 时钟异常、漂移 0.04 ms；三趟合计 1,664 + 1,560 个配对仍 0 错配 0 异常。作者第二次裁定后采到**第二扇合格窗口 C**（等了 42 分钟到 `load1 < 1.9` 才开采，峰值 1.843、104 个独立回合；等不到就记环境阻塞、**不刷绿**）：进度帧 P95 38.349 对 B 的 39.177 差 −2.1%，可重复性成立；正文帧 +14.7% 但短答每回合只 3 帧，不足以下结论。**50 ms 仍只是候选预算**，三处理由按裁定更正：① 我原先"不写 60 是因为只剩 worst 语义"是错的，60 也是 P95，50/60 的差别是余量不是指标类型；② 原先拿 B2 的 40.496 当"负载敏感"的证据过头了，没过门的窗口只能证明门有效，不能做归因对照；③ 一扇合格窗口也不支持"环境限制、代码没问题"。正式预算要写清保护哪段体验与允许多少余量。⑥′ **作者第三次裁定：#23 正式采用 P95 ≤ 50 ms**（perf 新增 §3.16，并在 §3.2 预算列加一行），四条限定原样写进文档：保护对象是「进度事件生成后及时送达并被客户端解析」这一段本地存储与传输增加的等待，**不代表模型首字延迟、不代表浏览器完成绘制**；条件沿用两扇合格窗口的环境与四道检查、每窗口 ≥100 个独立回合 + ≥400 个进度事件；相对两窗口里较高的 P95 39.177 ms 余量约 10.8 ms，这是**作者接受的性能约束，不是两次测量证明的人类感知阈值**；不合格窗口继续记为不作判定。正文帧只留诊断用途、本轮不新增长答验收窗口；整回合 ≤ 80 ms 不变。另按 item 4 把「四趟 520 回合」的加总口径写清：那是**五个「窗口 × 形状」格**（A 一个人跑两形状 = 208 回合，B / B2 / C 各 104），每格都是 104 个独立回合，逐格表在 perf §3.15；「两扇合格结果接近」不扩成普遍可重复性保证。⑥ 电池 349 → **353 条 / 35 个目标文件**：新增 MX107（漂移核恒真）、MX108（异常只数成功样本）、MX109（单回合冒充零漂移）、MX110（两格并回一格），点名跑 **4/4 KILLED**、`--check-anchors` 0 坏；按裁定**没有**全量重跑电池与全量回归之外的东西。⑦ 本轮实测（最后一次改动之后 serially 重量）：摘标记之前全量 **1206 passed / 1 xfailed / 0 failed**（+17 = P06 那 7 条 + 清理版完整性那 10 条；那 1 格 xfail 正是 release-paths 的 strict 标记），**按作者 item 3/4 授权摘掉标记并暂存 214 份候选之后重测 = 1207 passed / 0 xfailed / 0 failed**（100 s）、`vaultguard` 同数且未碰 `data/.storyide/`、锚点门 **2360 / OK 1614 / 无从判断 691 / 缺陷 0 / 退出码 0**（可证的三点：总数 +3、OK +3、"无从判断"一格没动 —— 逐格归属本轮没做，见门禁行那一格的说法）、清理版 48 份 + 外部钉子 48 条双自检过；工作树 `git diff --check` 干净，但**暂存集** `git diff --cached --check` 另有 **3 处「EOF 空行」告警**（`packages/agent-harness/src/yanxu_harness/core/cancellation.py`、`v0.6.0-p01-port-matrix.md`、`tests/test_agent_core_boundaries.py`）—— 都是更早轮次带进来的排版，不是行为差异；本轮**没有**为了让这一格好看去动 `backend/`（那会作废「运行时一行未动」那句），我自己这两份文档的 EOF 空行已收掉。⑧ **item 3 授权后落的第二条**：`.gitignore` 加 `/docs/implementation/fixtures/`（实测 `git check-ignore -v` 命中 `.gitignore:85`，而 `fixtures-for-commit/` 两条**不命中**）；原件**一份没删**，采集与 `--check` 还在原地读写它，只是 git 不再看它 —— 于是候选集从"205 未跟踪 − 47 原件"变成干净的 **159 未跟踪 + 55 已改动 = 214 份**。忽略之前先核了依赖：四件写样本的仪器自己 `mkdir(parents=True)`，不依赖原件；唯一需要原件的 `prepare_commit_fixtures.py --check` 现在把前置条件整段报出来再退出 2。⑨ **item 4 的最终候选验证**（`/tmp` 里 `git init` + `add -A` + commit，本仓库一字不动）：把 214 份候选纳进去**并同步摘掉 release-paths 的 strict-xfail**，那棵树里 561 份全部入库、未跟踪残留 0，`tests/test_release_paths.py` **14 passed**（摘了标记真的绿），夹具相关 **81 passed / 1 skipped**，`--verify-pinned` 过、`--check` 报出前置条件。那条 skip 的答案：它跳的是"从原件重跑变换"的确定性校验，原件按裁定不入册所以树上没有，**不影响交付验证** —— 该命题在生成侧由 `--check` 逐字节跑过，在干净检出里由 `--verify-pinned` + 外部钉子表接手。⑧′ **本笔已按作者 item 3 授权落地并推送**：`284c325`（214 份文件）。推送按作者 2026-09-24 后续指令执行：`fb2e21e..284c325 main -> main` 是**快进**（先 `git fetch` 核过 origin/main 就是本 commit 的父），非 force、未打 tag、未发布、VERSION 不动；推后 `git ls-remote` 与 `git rev-parse origin/main` 同为 `284c325`，本地 `main...origin/main` 已同步。**CI 结果仍未验证**：本机 `gh` 未认证（`gh auth login` / `GH_TOKEN` 都没有），所以 `quality.yml` 那三个 job 到底跑没跑、绿没绿，我这边查不到也不猜 —— 这一格照旧是剩余条件。暂存集与清单逐份比对**完全一致**（`diff` 空），索引里 `docs/implementation/fixtures/` 零命中，未暂存/未跟踪残留 0。摘标记 + 暂存之后重测全量 **1207 passed / 0 xfailed**；**再用真 clone 复验了一遍提交态**（`git clone` 出去、不设任何环境变量、不看工作树）：release-paths + 清理版完整性 + 两份历史回归 = **74 passed / 1 skipped**（skip 是确定性变换校验，原件不在库里，前置条件由 `--check` 自己报出），`--verify-pinned` 通过 —— 这一次「clone 里能不能跑」不是我推的，是跑出来的。⑩ **§8-4 被我漏在剩余条件之外，现补回**：未授权未验证不等于豁免，本轮仍没调用真实供应商，且这台机器连可用凭据都没有 —— 双重阻塞，仍算发布条件。⑪ **电池按实际执行范围说**：本轮是"登记项 353 条、只读体检 0 坏、新增 4 条全部杀死"，**不是**"353 条全杀"（最近一次整份重跑是 §64 那轮的 349 杀 / 0 活）。⑫ 未重跑沿用他轮：跨树差分与旧库量具、前端四件、`p01_vendor_reference --verify`（第五十四次），`p10_install_start_proof.py`（第五十五次）；本轮 `backend/` 与 `frontend/` **一行未动**（A 组仍是第五十六次那 30 份，未新增运行时文件），所以 §8-3 那两把跨树量具不需要重采 —— 这一句的依据是分组计数与改动清单，不是 `find -newermt`。
 - **第五十六次重跑：#23 的口径落成代码（持久化事件交付延迟、按行 id 配对），#68 落成可核对的清理版夹具（专项进度 §64）**。① 新指标 `persistence_delivery_ms`：durable 行提交 → 客户端完整接收并解析该事件，用 SSE 帧的 `id:`（= 行的 `sequence`）配对，对不上就不统计并点名；旧 `first_event_ms` 退为诊断（§3.10 已证明它量的是回合跑完 + 送达常数），作者可见进度与正文帧间隔分两行。② 前提与预算分开：`delivery_budget_eligibility` 要 `P06_STUB_DELAY ≥ 200 ms`（旋钮单位是秒、每帧之间 —— 调用处的单位我在本轮才纠正，落盘字段同时给 `stub_delay_s` 与 `stub_delay_ms`）与安静窗口；小样本只证接线与配对成立（17 行、mismatch 0），不供预算数值，整回合 `≤ 80 ms` 原值不动。③ MX105 / MX106 各钉一半，电池 347 → **349 条**，全量重跑杀死 349 / 存活 0、还原 True、独占工作树。④ `scripts/prepare_commit_fixtures.py`：原件不动、清理版另放一棵树，`secret_source` 经查值是字面量 `environment`（存储后端标签，**不是秘密**，上一轮我按字段名+长度误报，本版不改并留判定记录），`lease_token` 用确定性映射保住跨行关联，机器路径换 `<HOME>`/`<TMPDIR>`，44 个文件里 9 个真改过值；每个清理版自带 `_provenance`（原件 sha256 + 生成者 + 变换次数）+ `MANIFEST.json` + `--check` 自检。消费者两向各 51 passed —— 中间真撞出哈希核对不认派生副本，改成"文件哈希不符则必须对得上 `_provenance.original_sha256`"，两个都不符才红。⑤ 本轮实测：suite **1189 passed / 1 xfailed / 0 failed**、`vaultguard` 同数、锚点门 **2357 / OK 1611 / 无从判断 691 / 缺陷 0 / 退出码 0**、`git diff --check` 干净。⑥ 未重跑的照旧标注：跨树差分与旧库量具=第五十四次、前端四件=第五十二次、性能窗口=§3.12/§3.14；本轮动了运行时代码 `backend/cli.py`（入口与起服务，不触碰 API/SSE/审批/CAS 路径），其覆盖面是新增 5 条行为用例 + 安装证明里两条 console-script 断言 —— 这是推理加局部证据，不是整套重测。⑦ **本条 ① 的名字与两处口径在第五十七次被作者追问后作废**：`created_at` 取在 `BEGIN IMMEDIATE` 之前，所以那段不是"durable 行提交 → 客户端"，函数已改名 `generation_to_delivery_ms` 并自带 `start_point`/`includes`；`WALL_MINUS_MONO` 也从 import 时一次改成每回合现取 + 漂移核。详见专项进度 §64 的更正块与 §65。
 
 - **第五十五次重跑：#24 落地 —— `storyide` 这条命令现在真能装、真能 load；MX101 重指 + 新增 MX104；并按作者裁定纠正证据表述（专项进度 §63）**。① RED：摘掉 `tests#test_declared_console_scripts_are_all_installable` 的 strict xfail，当场红在 `['storyide -> run:main']`。② 实施按裁定「修入口不删声明」：新增 `backend/cli.py#main`，入口改成 `backend.cli:main`（`packages` 已含 `backend`，不用 `py-modules`），`run.py` 原样留作开发入口，命令行能力不丢；发行态三处刻意不同：不替用户装依赖、安装态不请求 reload、不调不在 wheel 里的 `scripts/vendor_assets.py`（缺资源只报指引）。③ 真实安装面：`p10_install_start_proof.py` 新增两条断言并在仓库外中立目录跑通 —— 两条 console script 都 load 成可调用对象，`storyide` 落在安装件的 `backend.cli`；全部成立、退出码 0。④ 变异：MX101 从「钉 strict xfail 会不会永不 XPASS」重指到真实缺陷形状（退回 `run:main` 必须红），另加 MX104（`backend.cli:nonsense`：模块装得上、函数不存在），两支 **KILLED**；随后全量电池 **347 条：杀死 347 / 存活 0**、`--check-anchors` 0 坏、还原 True，且**独占工作树**跑完。⑤ 新暴露一条尺子教训：我在 pyproject 加了 5 行注释把 `packages` 从 81 行挪到 85 行，**锚点门一路绿**（±12 邻域里还有那个词），五处引用文档指着不相干的一行却报「定义位」；处理是把这五处改成 `pyproject.toml#packages` 换掉会烂的维度，而不是把数字改对 —— 门绿不等于引用真指着那件事。⑥ 本轮实测：suite **1186 passed / 1 xfailed / 0 failed**（95 s；+6 = cli 行为用例 5 条与摘标转正的守卫 1 条），`vaultguard` 同数且未碰真库；**仅剩那 1 格 xfailed 是 #32 未入库标记**（`tests/test_release_paths.py#test_dockerfile_only_copies_files_a_clean_checkout_has`），#24 的标记已按要求摘掉；锚点门 **2349 / OK 1603 / 无从判断 691 / 缺陷 0 / 退出码 0**；`git diff --check` 干净、compose 配置通过。⑦ **本轮未重跑因此不改口**：跨树差分、旧库量具、前端四件、性能窗口一律标为「引用此前轮次同一工作树实测」（采集在 #24 之前），其适用性来自"本轮未动运行时与前端"这条推理，不是本轮测量；要一条改动后重采的 §8-3 需要再一轮独占时间。⑧ #23 按裁定不动预算、不重跑采样：已在 §63/下面门禁行记为「§8-5 首事件子项口径未决」，整回合 `≤ 80 ms` 维持原值，两者不得互替。
@@ -354,7 +658,7 @@ MX48 恰好要打的就是第一处，但「恰好」不是守卫。`--check-anc
 
 ## 2026-09-22 0.6.0 P05 收口：Agent 状态层、队列与忙/闲（仍未切生产引擎）
 
-- 新增 `backend/agent_core/agent.py`（对照 `agent.ts` 607 行：transcript 持有、监听器、两个队列、busy/idle、取消、reset 基线）与 `tests/agent_core/test_agent.py` **43 条**；变异新增 A 系列 35 条，整套 **90/90 全杀**（连跑两次、按快照还原）。
+- 新增 `packages/agent-harness/src/yanxu_harness/core/agent.py`（对照 `agent.ts` 607 行：transcript 持有、监听器、两个队列、busy/idle、取消、reset 基线）与 `tests/agent_core/test_agent.py` **43 条**；变异新增 A 系列 35 条，整套 **90/90 全杀**（连跑两次、按快照还原）。
 - 计划 §6 P05 行七个验收项逐条有落点（忙时拒绝、异步监听器、队列 drain 顺序、批次后 steering、取消与 reset、状态清理、上游案例）；矩阵 §2.1 的 **27 行**新增 §2.1.1 逐行状态表，每行注明落点节点与能打红它的变异，7 行如实标「无专属变异」并写明原因（构造形状检查、或语义已在 loop/messages 层被别的编号钉住 —— 不把别人层的变异算成本层的）。
 - 三条端口径决定：**`stream_fn` 构造期就拒空**（上游有全局默认流）；**失败合成的 assistant 消息 `usage` 全 `None`**（上游 `EMPTY_USAGE` 全 0，会被宿主当成「真的没花钱」）；`continue()`→`continue_run()`、`AbortSignal`→显式 `CancellationToken`，且 `run_id` 逐次不同（P08 迟到回调 fencing 的键）。
 - 本轮的四条「哪道守卫才吃重」（全部是先假绿、改完才可杀）：① prompt/continue_run/reset 三道 busy 守卫抛的是**同一种异常不同原文**，只断「already processing」会被 `_run_with_lifecycle` 的第四道兜住 → A8/A9 第一版存活；② `pendingToolCalls` 的「换新建 Set」在 start/end 两个分支都有，只改一处是等价变异 → A15 必须两分支一起就地改；③ `wait_for_idle()` 在无 active run 时走立即返回捷径，所以「不结算 idle future」必须在 run 挂着的期间 await 才测得出 → 新增 gate 版用例；④ 事件**条数**抓不到**类型**：文本提示词不包成 user 消息时，失败路径合成的也是 8 个事件 → 必须直接断 transcript 里的对象角色。
@@ -374,7 +678,7 @@ MX48 恰好要打的就是第一处，但「恰好」不是守卫。`--check-anc
 
 ## 2026-09-22 0.6.0 P03 收口：低层模型循环与工具批次执行器（仍未切生产引擎）
 
-- 新增 `backend/agent_core/agent_loop.py` 与 `tool_execution.py`，逐段对照 P01 落盘的 `agent-loop.ts`（858 行）；测试 `tests/agent_core/test_agent_loop.py` 26 条。
+- 新增 `packages/agent-harness/src/yanxu_harness/core/agent_loop.py` 与 `tool_execution.py`，逐段对照 P01 落盘的 `agent-loop.ts`（858 行）；测试 `tests/agent_core/test_agent_loop.py` 26 条。
 - 计划 §6 P03 那一行的四条退出标准全部有测试并且**能被变异打破**：事件完整顺序、新消息集合、拒绝非法 continue（且在发任何事件之前拒）、长度截断整批不执行工具（`terminate=False`，让模型重发）。工具执行器按退出标准保持可注入。
 - 移植到位的关键语义：`declare_tool_changes` 的「待插入 system 消息表达意图，用已提交历史与可执行集之差替换」；`should_stop_after_turn` 位于 `turn_end` 之后、消费队列之前；`prepare_next_turn` 只在第二个回合前调一次；steering 的两处轮询（含「开头拿到东西就不再轮询」这条）；并行批次 start/preflight 源序、`tool_execution_end` 完成序、结果消息源序；批内有 `sequential` 即整批串行；terminate 需整批；落定后的 partial update 丢弃。
 - 新登记差异：`max_turns` 上限（上游没有）；core 继续拒绝全局默认流，缺 `stream_fn` 直接 `ValueError`。
@@ -3749,6 +4053,1220 @@ System One 使用 `POST /v1/systemone` 的互斥 `choice` 判断和置信度结�
 
 后续补充：增加独立“纯规则”模式，服务端会跳过已配置的远程或注入语义路由器，仅使用确定性工具规则。Python 语法检查、前端类型检查与生产构建、`git diff --check` 均通过；未运行测试。
 
+## 2026-10-09：短句重试恢复上一条作者任务的工具路由
+
+排查“工具应该可用了，你再试一次”后确认：新回合的工具路由只检查当前短句，而模型能看到的会话历史仍包含上一条作者任务。因此路由把重试判为无明确任务，隐藏了 `materials.propose` / `materials.apply`；模型随后尝试调用未暴露的关系工具。现在只有当前作者消息明确要求重试时，路由才会从历史中取最近一条作者消息作为路由证据；助手回答和工具结果不参与能力选择，当前发给模型的消息也不改写。提问、否定重试和普通原因追问都不会继承先前的写入路由，既有授权检查不变。
+
+验证：先新增两个会失败的重试路由回归用例，旧实现均因 `profile_ids` 为空而失败；随后补齐“补充这个人物的性格和目标”“完善世界档案”两条资料提案路由短语。修复后短句重试回归 **6 passed**，相关套件 `.venv/bin/python -m pytest -q tests/agent_runtime/test_core_runner.py tests/agent_runtime/test_agent_tool_router.py tests/agent_runtime/test_tool_discovery.py tests/test_agent_material_proposals.py` **96 passed**。`.venv/bin/python -m py_compile backend/agent_runtime/runner.py backend/agent_tool_routing.py` 和 `git diff --check` 通过。重启 `backend.main:app` 后 `/health/live` 返回 `{"alive":true}`，`/` 返回 HTTP 200。未调用真实 Provider 或修改正典资料。
+
 ## 2026-10-09：明确向量与重排来源自动保存
 
 向量与重排共用的来源选择器在每次选择时已立即写入对应的全局设置，并显示保存结果。本次将这点明确写进说明，并把来源选项“本地”更名为“高级”；两项的导航提示、标题说明、选项标签与组合示例同步使用“默认 / 高级 / API”。
+
+## 2026-10-09：让 Agent 继续处理已获批准的资料采用
+
+能力发现现在明确区分每组状态：`materials.propose` 不可用不会中断已可用或已排队的 `materials.apply`，并在采用组可用时明确指引模型读取准确提案 ID 后继续采用。工具说明补充空待处理清单和已知精确 ID 的处理边界；只有作者当前消息明确批准时才可写入，已提交 ID 可安全重试并返回 `already_committed`。采用回执现在分开统计新写入、先前已采用、失败和失败后未尝试的提案，避免把重试描述成重复写入或把部分结果报成全部成功。路由回归覆盖“再试一次采用这 7 条”，并验证当前回合授权清单可通过采用预览。
+
+先写的重试回执用例按预期以缺少 `requested_count` 失败，随后修复并通过。验证：`.venv/bin/python -m py_compile backend/agent_tool_proposals.py backend/agent_tool_schemas.py backend/agent_tool_registry.py backend/agent_tools.py`、`git diff --check` 通过；排除完整相关套件运行时观察到的两项失败后，89 个相关测试通过。那两项失败是路由目录中的两个 `materials_propose` 正例没有匹配路由，以及工具目录测试断言 85 个定义而实际为 86 个；本次未处理这两项。本次没有修改路由匹配实现或增加/删除工具定义，未用真实 Provider，也未改动真实用户资料库。
+
+## 2026-10-09：连续重试保留原作者任务路由
+
+补上短句重试连续发生时丢失原任务的问题。路由现在会从当前重试往前跳过连续的作者重试短句，恢复最近一条实质作者请求，并保留最多三个最近重试消息中的补充意图；仍只读作者消息，不把助手或工具结果当成授权依据，也不改发给模型的当前消息。并把作者原话“你来把关系挂上吧”映射到资料提案路由。这样连续重试关系暂存 / 采用提案时，资料提案工具不会因“挂关系”措辞未命中或最新消息仅说“再试一次”而变为 unavailable。
+
+验证：连续重试与“你来把关系挂上吧”的回归用例均先在旧逻辑下失败，再在修复后通过；短句重试回归 **6 passed**，相关套件 `.venv/bin/python -m pytest -q tests/agent_runtime/test_core_runner.py tests/agent_runtime/test_agent_tool_router.py tests/agent_runtime/test_tool_discovery.py tests/test_agent_material_proposals.py` **98 passed**。触及后端模块 `py_compile`、`git diff --check` 通过；重启 `backend.main:app` 后 `/health/live` 与 `/` 均返回 HTTP 200。未调用真实 Provider 或修改正典资料。
+## 2026-10-09：修复回答卡片后的指令指纹冲突
+
+真实会话在回答提问卡片后立即失败，提示 `agent_failed`、CommandCode 和 HTTP 409；只读事件核对显示答案已持久化，失败发生在新模型请求之前。将 SQLite 库备份到隔离临时 vault 后复现出 `checkpoint 的指令指纹为空或已变化，不能按旧快照恢复`。暂停检查点由服务层完整可见工具上下文计算指令指纹，恢复却先缩小到路由暴露工具集；这会隐藏依赖章节写入工具的 Skill 元数据索引，造成指令未实际修改也被判为冲突。
+
+恢复现在保留宿主原始可见工具集，仅用于重新计算指令指纹，与暂停保存侧一致；实际恢复工具、声明/schema/执行合同和批次配平继续受保存的暴露清单限制。没有跳过指纹校验或扩大工具执行权限，也没有迁移或修改真实会话检查点。新增服务层回归覆盖实际工具注册表、能力发现扩展、连续两次提问/回答，以及等待时 Skill 描述真正变化后必须在 Provider 调用前阻止恢复。
+
+验证：新回归先在旧实现下得到 **1 failed / 1 passed**，失败为同一指令指纹冲突；修复后连续两次卡片续跑完成，答案按原 tool call 唯一配对。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_core_service_flow.py tests/agent_runtime/test_core_runner.py tests/test_agent_p08_checkpoint.py tests/agent_runtime/test_resume_batch_contract.py tests/test_agent_skills.py tests/test_agent_retry_effects.py` **115 passed**。扩展 `tests/test_agent_rebuild.py tests/test_agent_author_workflow_diagnostics.py tests/test_agent_authorization.py tests/test_agent_durability.py` 得到 **106 passed / 1 failed**：`tests/test_agent_durability.py::test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_events` 的字典断言未包含既有 `max_input_tokens: None`。仅在内存加载撤去本轮修复的 runner 后，该单测仍以相同断言失败（未改写生产文件）；本次未处理该无关失败。上述测试均报告 vaultguard clean。一次内存基线命令遗漏 `PYTHONPATH=tests`，报 `ImportError: Error importing plugin "vaultguard": No module named 'vaultguard'`，补上环境后完成基线核对。
+
+原失败会话的隔离副本已通过修复后的全部恢复校验并走到被截获的 Provider 调用边界；未发真实网络请求或伪造模型成功。`.venv/bin/python -m py_compile backend/agent_runtime/runner.py tests/agent_runtime/test_core_service_flow.py` 与 `git diff --check` 通过。重启本地 `backend.main:app` 加载修复，`/health/live` 返回 `{"alive":true}`、`/` 返回 HTTP 200；真实会话保留原失败状态与已回答的 C 选项，等待作者重试。未调用真实 Provider。
+
+## 2026-10-10：制定读写意图与 Jev 路由修复方案
+
+按作者要求制定 [IR00–IR04 补充方案](../superpowers/plans/2026-10-10-agent-routing-intent-repair-plan.md)，并登记计划入口。先经 CodeGraph 探索，再核对当前工作树的规则匹配、Jev 候选/概率解析、rules_first 跳过与合并、历史确认/连续重试和 lease 保护的清单持久化。方案依次冻结复现集、修正对象/操作规则、只消解弱只读命中、补持久轨迹、完成回归验收；明确提案/正典写入的作者授权边界，以及单候选直达不等于真实模型置信度。原会话 11 条及既有 18 种表达的完整逐条夹具本轮未取得，待实施基线阶段补齐。保留当前未提交修改，所有实施阶段待执行。
+
+文档验证：`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-10-agent-routing-intent-repair-plan.md` 返回 **OK 8 / 8**；`git diff --check` 通过。无参数全库锚点检查输出重定向至 `/tmp/storyide-routing-plan-doc-anchors-20261010.log`，运行期间无输出，因本轮只交付方案而主动中止（exit 130），不声明全库门通过。探测 `--help` 返回 exit 2，错误为 `用法错误：文档不存在 <REPO>/--help`；该脚本接受文档路径，随后改用上述定向检查通过。本轮未运行产品测试，未改运行时代码，未调用真实 Provider、未读取或修改真实故事库。
+
+
+## 2026-10-10：路由设置澄清为四个互斥选项
+
+按作者“应该有四种选项”的澄清，修正本轮方案 §2.4，撤下刚拟定的独立 enabled 开关设计，统一为“关闭 / 纯规则 / 规则优先 / 决策模型优先”。关闭按既有 off 合同停止任务工具裁剪，沿用当前权限过滤后的可见工具集；纯规则仍按规则选择工具，两者均不发语义请求。保留模型和凭据配置、旧三策略兼容、原授权/项目隔离和 checkpoint 恢复合同，并明确环境覆盖与所选/有效模式显示。按 ui-ux-pro-max 的可见标签、保存反馈与渐进展示建议复用现有模式组件；只调整方案，未修改设置页或运行时。
+
+验证：`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-10-agent-routing-intent-repair-plan.md` **OK 9 / 9**，`git diff --check` 通过。未运行产品测试，未调用真实 Provider 或修改本机设置与故事数据。此前只读定位测试时引用了不存在的 `tests/test_semantic_routing_settings.py`，rg 报 `No such file or directory (os error 2)`；不把该猜测路径当作已存在验收文件，实施时重新定位后端设置测试。
+
+## 2026-10-10：当前工具路由评审
+
+按作者要求复核当前含 IR00–IR04 改动的工作树，新增 [评审报告](reviews/2026-10-10-tool-routing-review.md) 与可重复运行的边界复现脚本。现有专项回归 **397 passed**，独立缺陷断言 **16 failed**，全部 vaultguard clean；确认 8 类路由/诊断问题，本轮尚未实施修复。详细命令、优先级与未验证边界见报告及 `docs/DEVELOPMENT.md` 的 DEV-20261010-028。未修改产品代码、设置或真实故事库，未调用真实 Provider。
+
+## 2026-10-10：完整意图工具路由修复计划
+
+按作者要求核对纯规则、规则优先、决策模型优先三种策略，形成 [FR00–FR08 计划](../superpowers/plans/2026-10-10-agent-routing-full-intent-plan.md)，保留关闭模式。后续 FR00–FR07 已实施；FR08 的正式 16 条复现、全量 Python 与前端门已实跑。截图原句此前因 apply/propose 路由混淆仍失败，现先开放可审阅提案工具。除 40 条实施者合成集外，又整理并评分 40 条公开来源提示词；其 StoryIDE 标签仍由实施者标注，不能充当独立盲测。另追加 ACEBench 40 条中文跨域“无适用函数”与 CrossWOZ 40 条多轮中文旅行域负例，只评估无关请求是否误开 StoryIDE profile/写工具，不覆盖正向路由且 StoryIDE 标签未独立审阅，分别详见 DEV-20261010-044、DEV-20261010-045。另建立 120 条实施者编写开发集供规则迭代，当前开发集 profile precision/recall、工具覆盖等指标为 100%，只表示开发标签一致性，详见 DEV-20261010-042；公开集当前源码重评见 DEV-20261010-043。DEV-040 补充了目标不明先问询、当前缺工具不等于 Provider 故障的系统指令。原会话样本与真实 Provider 质量仍未验证，完整计划保持未闭合。旧 IR 的只读语义设计约束由新计划取代，历史实施记录保留。完整证据见 DEV-20261010-035 至 -045。
+
+## 2026-10-10：FR08 路由开发集与边界修正
+
+新增 [120 条开发集](agent-routing-evaluation/development-120-v1.json)及[评分报告](agent-routing-evaluation/development-120-report-2026-10-10.json)，覆盖对象/动作、否定、引号、历史、假设、多任务和指代。其 prompts 与标签由实施者编写且用于本轮调规则，明确不作为 holdout。基于这些开发误差修正章节生成/替换、材料候选工具区分、蓝图/语义/诊断多任务、历史/假设/元描述过滤；路由回归 **202 passed**、评估器 **6 passed**，本轮全量 Python **3911 passed / 19 skipped / 1 warning，287.65s**，VaultGuard clean。开发集当前 profile 精确集合命中、必需工具覆盖均 **100%**，错误写/禁止工具违规均 **0%**，仅代表开发一致性。确定性路由本机微基准 340 个样本 p50/p95 **0.2596/0.2988 ms**，schema token reduction p50 **90.09%**；不含 Provider 或语义调用。计划仍缺独立 40 条标签集、原会话去敏样本与授权后的真实 Provider 验证。
+
+## 2026-10-10：FR08 公开来源集当前源码重评
+
+为保留旧结果的历史可比性，新增 public-source 40 条 v2 快照，精确继承 v1 样本和标签、记录父数据 SHA，并绑定当前路由源码。当前确定性评分为 profile micro precision/recall **10%/5%**、精确集合和全部任务命中 **52.5%**、必需工具覆盖 **5%**、禁止工具违规 **5%**、误报写意图 **0%**。只查看汇总指标，未检查逐案错例或据此调规则；结果是实施者标签上的差表现，不是独立金标结论。评分报告新增 evaluator 源码 SHA-256 `78bae0f650c7492494892f7e5b71cf374a442d688eea8e79fe8f4f2014a92a90`；评测器回归 **8 passed**，全量 Python **3914 passed / 19 skipped / 1 warning，289.15s**，VaultGuard clean。原截图句子的 CoreHarness 审批闭环回归现驱动模拟提案工具调用，确认挂起审批且不落库，`test_core_runner.py` **124 passed**、VaultGuard clean。无 Provider 调用、无故事数据库访问。当前前端构建/typecheck 通过；全量浏览器门 171 项 **159 passed / 12 failed**，失败与 Blueprint、目录恢复、资料类型及 1024px 输入菜单有关，不属于路由/审批专项断言。原会话去敏样本、独立 StoryIDE 标签复核和授权后的 Provider 质量仍缺，计划未闭合。详见 [DEV-20261010-043](../DEVELOPMENT.md#dev-20261010-043)。
+
+## 2026-10-10：FR08 CrossWOZ 多轮负例
+
+为补充中文真实任务对话中的非 StoryIDE 意图，固定 CrossWOZ test 拆分 revision `df82c9fdff91b9b130f2d6b89110d3870ba6260e`，每个旅游域各选 8 条、来自 40 个不同对话的用户轮次，保留源 `dialog_act`、轮次索引及归属；数据集 SHA-256 `ac49ef3ebe2a27fec23999ac6afd6674b7996c54428ab32f4f2c09b91a1c39cb`，Apache-2.0 license 与第三方通知一并保存。当前源码只评分当前句，未传前文；聚合结果 profile FP **2/40**、精确 profile 集合命中 **95%**、禁止写工具违规/误报写意图均 **0%**，全负例的 recall 和必需工具覆盖无分母。上游旅游对话标签是来源标注，StoryIDE 空 profile、工具、结果及授权仍由实施者映射；没有正向意图、原 StoryIDE 会话或 Provider 结果，因此不满足 FR08 独立质量门。先加 provenance/域分层测试并观察夹具缺失的 RED；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_route_holdout_evaluator.py` → **11 passed，VaultGuard clean**。只查看评分汇总、没有检查逐案错例或据此修规则；`provider_called=false`、`story_project_database_opened=false`。详见 [DEV-20261010-045](../DEVELOPMENT.md#dev-20261010-045)。
+
+## 2026-10-10：Agent Thinking 状态行视觉对齐
+
+按作者澄清，参考 beautiful-ui 的 Thinking 折叠轨迹和渐变状态字：运行方块下方显示默认折叠的 Thinking 区，回答完成后保留；运行方块只在执行期间显示，最终耗时继续显示在回答左下方。Thinking 区接入模型返回的 reasoning 文本和公开工具步骤，采用适配器规范化后的有界文本，不将原始 provider 帧或签名透传到浏览器。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 通过；构建有既有主 bundle 超过 500 kB 的提示。未运行测试。
+
+## 2026-10-10：修复 Responses reasoning 文本未进入 Thinking
+
+作者反馈 Thinking 展开后为空。核对第一轮已完成会话时，没有非空 `assistant_thinking_delta`；模型设置为 `command-code` 的 OpenAI Responses 端点。适配器此前只识别 `response.reasoning.delta` 和 `response.reasoning_summary_text.delta`，没有识别 DeepSeek Responses 官方文档列出的 `response.reasoning_text.delta/done`；如果上游发送这些事件，旧适配器会漏掉。现在增量进入现有有界 thinking 通道；`response.reasoning_text.done` 的完整文本只补入尚未收到的后缀，避免重复展示。
+
+继续按作者建议查阅 [Command Code Provider API 文档](https://commandcode.ai/docs/provider)：它确认 `/v1/responses` 按 OpenAI Responses schema 工作且支持流式请求，但没有说明 reasoning 文本事件是否每轮都有；官方模型清单也要求按模型的 `supported_endpoints` 判定端点。DeepSeek Responses 文档列出了 `response.reasoning_text.delta/done`；截图对应的 14 秒回合只持久化了一个空格。由于旧适配器不会记录上述事件，不能据现有事件日志推断上游是否生成过思考文本。现已补上这两种事件的增量/末尾补齐解析。前端忽略纯空白聚合值，真实文本原样保留，并显示已有的空状态说明；未落入事件日志的旧回合内容无法回填。
+
+静态检查：`py_compile`、前端 typecheck/build 与 `git diff --check` 通过。未调用额外真实 Provider，也未运行测试；旧回合缺少可展示内容，修复不会伪造或补写思考文本。
+
+## 2026-10-10：让 Thinking 在回答生成期间出现
+
+作者反馈 Thinking 虽然有内容，但要等回答正文结束后才显示。原因是事件投影器把 reasoning 增量攒到 512 字符才发送；短内容一直留在缓冲区，直到 `MessageEnd`。现在每条 assistant 消息的首段 reasoning 立即发送；后续按 512 字符分批，并在新的 reasoning 增量到达且缓冲已等待至少 50ms 时冲刷余量；如果 reasoning 转入正文，则在第一个正文增量之前先冲刷，保持 Thinking 在时间线上先于回答。最终消息结束仍会冲刷剩余内容，回答完成后可以保留。
+
+Hermes Agent 对本项目的参考价值是流协议适配边界：provider reasoning 应先被适配成独立的 `assistant_thinking_delta`，与 assistant 正文 delta 分流，再由时间线以 Thinking 样式折叠呈现；“收到了 reasoning”与“是否展示”仍应是两层。本项目已具备该独立产品事件和 UI，Hermes 的经验主要用于增量协议映射，不需要引入 Hermes 的 agent loop 或其内部状态模型。当前流式体验仍受上游约束：如果 Provider 到正文开始前都不发送 reasoning 增量，前端无法提前显示尚未收到的内容；不应据正文反推或合成思考文本。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/event_projection.py` 与 `git diff --check` 通过。未运行测试或真实 Provider。
+
+## 2026-10-10：按 Hermes 模式扩展 reasoning 协议归一化
+
+参考 [Hermes API Server 文档](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/api-server.md) 和 [Agent Loop 文档](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/agent-loop.md)：模型 reasoning 与回答正文走独立通道，工具进度也保持独立。StoryIDE 继续统一成现有 `thinking_delta`/`assistant_thinking_delta` 契约，不新增一套 agent loop 或浏览器事件。
+
+本轮补全接收端映射：Chat Completions 接受 `reasoning_content`，并兼容 `reasoning` 字段；Responses 接受 reasoning/text/summary 增量、summary done/part done、reasoning output item 与完成响应中的 summary。完成快照只补缺失后缀或新的 reasoning burst，避免重播 delta；同一帧中 reasoning 在正文前投影。Anthropic Messages 原有 `thinking`/`thinking_delta` 归一化保持，签名/redacted block 不进入产品事件。各协议入口最终复用 bounded 的 `ThinkingContent` 与项目既有事件投影/持久化链路。
+
+本轮聚焦 provider 接收与投影契约；未改变各厂商请求侧 reasoning effort 配置，也未声称每个模型都必定暴露 reasoning。静态检查 `.venv/bin/python -m py_compile backend/agent_runtime/provider.py backend/agent_runtime/event_projection.py` 与 `git diff --check` 通过；未运行测试或真实 Provider。
+
+## 2026-10-10：补齐 Responses reasoning 内容块并提前投影
+
+作者反馈 Thinking 仍要等正文出现。复核发现 Provider 适配器已处理 `response.reasoning_text.delta`，但 Responses 完成项的读取只检查 `summary[].type=summary_text`，漏掉 `output_item.done` 中 `content[].type=reasoning_text`。Command Code 文档确认 `/v1/responses` 使用 OpenAI Responses schema 且支持 `stream: true`；DeepSeek Responses schema 明确 reasoning output item 使用 `reasoning_text` 内容部件，并以 reasoning 项先于 message 项的顺序输出。现在在 `response.output_item.done` 读出该内容，按已收到的增量去重后立即发入现有 thinking 通道；终态响应再做一次缺失后缀补齐，防止丢片段或重复。若上游在正文之前完全不发 reasoning 增量或已完成 reasoning item，前端仍无法提前展示未到达的数据。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/provider.py` 与 `git diff --check` 通过。按当前工作约束未运行测试，也未发起真实 Provider 请求。来源：[Command Code Provider API](https://commandcode.ai/docs/provider)、[DeepSeek Responses API](https://api-docs.deepseek.com/api/create-response/)。
+
+## 2026-10-10：定位 Thinking 流式修复未生效的本地服务原因
+
+作者反馈仍需等正文完成后才看到 Thinking。复核本地 `/` 服务发现：PID 98092 于 21:53 启动 `backend.main:app`，早于 `provider.py` 于 22:40 的修改，且未启用 Uvicorn reload；因此此前页面请求一直由旧进程处理。停止旧服务时，已有 SSE 长连接使其关闭监听后仍未退出；确认它已不是监听者后，结束该旧进程，并以同一仓库目录和启动参数重新启动，PID 6339。新进程启动后 `GET /` 返回 HTTP 200、`text/html`；前端 `dist/index.html` 的构建时间晚于 `Timeline.tsx` 源码修改时间，页面 bundle 无需重建。
+
+这解释了上轮代码修复为何没有进入正在运行的后端；尚未发起新的真实模型请求，因此不能据此声称已经观测到 reasoning 在正文前抵达。下一次由作者发起的模型回合可验证实时顺序。未读取会话正文，未调用真实 Provider，未运行测试。
+
+## 2026-10-10：移除 Thinking 增量投影缓冲
+
+作者在服务重启后的新回合仍观察到 Thinking 临近正文结束才整段出现，说明旧服务不是唯一原因。继续追到 `EventProjector._queue_thinking`：虽然设置了 50ms 最大等待，代码并没有定时 flush；只有后续 reasoning 增量到达，或正文/消息边界被投影时才检查缓冲。reasoning 间隔较长时，已收到的小片段可能一直留到正文边界。现在按每个已收到的归一化 reasoning 增量立即发出 `assistant_thinking_delta`；超过 512 字符的单帧仅拆成有界事件，不延迟；保留每次运行 80,000 字符上限及终态快照去重，不合成上游未发送的内容。相应更新现有投影回归断言为增量即时发出。
+
+协议核对：适配器已映射 Chat Completions 的 `reasoning_content` 与 Responses 的 `response.reasoning_text.delta`；DeepSeek 文档将后者定义为增量事件，Command Code 文档说明 Provider API 支持 `stream: true` 且模型清单按模型声明 `supported_endpoints`。但 Command Code 的公共 `/provider/v1/models` 查询本次返回 HTTP 403，因此没有核实当前选中模型的实时 endpoint 元数据；官方文档也不能代替这一次会话的帧到达时间。若更新后仍整段晚到，下一步需只记录协议事件类型、长度与相对时间（不记录 reasoning 内容），区分上游整段晚发和本地传输延迟。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/event_projection.py tests/agent_runtime/test_event_projection.py` 与 `git diff --check` 通过。未运行测试套件或发起真实 Provider 请求。来源：[Command Code Provider API](https://commandcode.ai/docs/provider)、[DeepSeek Responses API](https://api-docs.deepseek.com/guides/responses_api/)。
+
+## 2026-10-10：为 DeepSeek Thinking 选择增量 reasoning 协议
+
+作者在移除本地 reasoning 缓冲后仍观察到文本只在正文开始前一次性出现。读取当前公开模型设置（只输出 provider/model/endpoint，不读会话库或密钥）确认路由为 `command-code` + `deepseek/deepseek-v4.1-flash` + `openai-responses`。Responses 映射识别 reasoning 增量及完成项，但现有截图/事件日志没有帧到达时序，无法判断这段晚到文本是上游聚合还是传输时序；前端不能把尚未到达的数据变成真实流式增量。
+
+现在 Agent 端点解析对 Command Code 的 `deepseek/*` 模型优先使用 Chat Completions，以接收 `reasoning_content` 流式字段；模型 Responses 路由仍按原 catalog 规则选择，其他模型及其他已配置路由不变。适配器会把每个 Chat Completions reasoning delta 原样投影为 `assistant_thinking_delta`，没有添加逐字动画或合成片段。Command Code 文档确认开放模型支持 Chat Completions 与 `stream: true`；DeepSeek Chat Completions schema 确认 streaming delta 含 `reasoning_content`。
+
+静态验证：`.venv/bin/python -m py_compile backend/provider_protocols.py backend/model_settings.py` 与 `git diff --check` 通过。重启本地后端为 PID 9133，浏览器已显示“已连接”。未运行测试套件、未发起 Provider 请求；流式帧频与到达时序仍需下一次作者发起的 DeepSeek 回合实测。来源：[Command Code Provider API](https://commandcode.ai/docs/provider)、[DeepSeek Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/)。
+
+## 2026-10-10：Thinking 空态改为运行等待提示
+
+作者指出“当前回合没有收到可展示的思考文本或工具步骤”不适合作为空态。现在回合运行中、且尚无思考或工具事件时，展开区显示复用 `agent-activity-shimmer` 的 `Thinking` 动效；收到真实事件后由对应内容替换。回合结束仍无可展示内容时隐藏整个 Thinking 区，不再留下解释性空态或持续动画。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；Vite 仍提示主 bundle 超过 500 kB。未运行测试或真实 Provider 请求。
+
+## 2026-10-10：隐藏成功回合状态行
+
+作者指出回答下方的“已完成（succeeded）”重复且不需要展示。时间线现在省略成功回合的状态行，仍保留失败、取消、过期和未知结果等需要作者关注的状态。验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过，`git diff --check` 通过；Vite 有主 bundle 超过 500 kB 的既有提示。未运行测试套件。
+
+## 2026-10-10：为真实回答流接入 Streaming Text 光标
+
+参考 beautiful-ui `StreamingText`：其 55ms 定时逐词播放是画廊演示数据；StoryIDE 已通过 `assistant_message_delta` 即时累积真实正文。此次只适配随正文末尾移动的细光标，绑定回合运行状态，停止后消失；不延迟、补造或重播模型文本。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；Vite 有主 bundle 超过 500 kB 的提示。未运行测试套件或真实 Provider 请求。
+
+## 2026-10-10：为 Streaming Text 回答补充真实底栏
+
+按 beautiful-ui 的 Streaming Text 截图，为 StoryIDE 回答增加底部操作区：复制回答；仅当本回合确实完成了搜索且返回可解析来源时，显示可展开来源；成功回答显示两条快捷追问。追问只预填当前 Composer，并追加在已有草稿后，不会自动发送。参考图中的点赞评分没有 StoryIDE 反馈接口，因此没有做成无效按钮；也没有生成或伪造内联引用。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过，`git diff --check` 通过；Vite 提示主 bundle 超过 500 kB。按当前工作约束未运行测试套件，也未调用真实 Provider。
+
+## 2026-10-10：调整 Streaming Text 来源入口与用量摘要
+
+作者确认没有来源时应直接隐藏来源入口。来源仍只从已完成的搜索工具真实结果中提取；存在来源时以链接图标和数量打开来源列表，没有来源时不渲染占位项。来源行移除演示式彩色站点圆标，避免看起来像伪造站点身份。
+
+“尝试与用量”折叠摘要移除整块深色底，展开后将请求数、输入/输出/合计 token、费用和可用的价格版本拆成网格指标，减少长串数字挤在一起。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过，`git diff --check` 通过；Vite 仍提示主 bundle 超过 500 kB。按当前工作约束未运行测试套件。赞/踩尚无服务端反馈接口；后端重试仅允许失败、取消、过期或未知回合，成功回合不支持安全重放，因此没有添加无效按钮。
+
+## 2026-10-11：接入回答反馈与安全重生成
+
+按作者要求将 Streaming Text 底栏补齐为复制、重生成、赞、踩、真实来源和追问。新增项目隔离的 Agent schema v13 反馈表；反馈按 `attempt_id` 记录，切换赞/踩会更新同一条记录，再点当前选项会传 `null` 撤销。普通 timeline 与首屏事件恢复快照都投影已保存的选择；重新生成创建同一回合的新 attempt，旧 attempt 的反馈保留，新回答从未评价状态开始。此接口只保存本地项目反馈，不接入模型训练。
+
+重生成只开放给最新一条已成功的普通回答。只要该回合产生过工具请求、操作、作者交互、产物，带工作流/任务绑定，或已出现后续回合就关闭入口；服务端在写新 attempt 的同一事务中复核条件。新 attempt 读取原请求之前的历史快照，避免把上一版回答重复塞进模型上下文；重复到达的活跃重生成请求复用现有 attempt。前端从服务端资格字段显示入口，并在 `run_retry` 时清空旧正文，切到新 attempt 的流。
+
+迁移检查还发现原有 v11→12 分支直接返回，导致新建库和从 v11 升级的库不会继续执行后续 schema migration；现改为递归继续到当前版本。新建临时库读到 marker v13，包含反馈表。
+
+验证：`.venv/bin/python -m py_compile backend/agent_contracts.py backend/agent_service.py backend/agent_store.py backend/agent_store_schema.py backend/http/routers/agent.py backend/schema_versions.py` 通过；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 仍提示主 bundle 超过 500 kB；`git diff --check` 通过。`tests/agent_store_schema_shape.json` 已按新增 v13 表更新。按当前工作约束未运行测试套件或真实 Provider。
+
+## 2026-10-11：追问建议按本轮对话提炼
+
+移除回答底栏两条固定追问。现在从本轮回答的 Markdown 标题、加粗列表项、中文引号短语和代码术语中提取最多两个主题，并按与本轮用户提问的词项重合度排序；点击后预填围绕该主题、关联本轮问题的追问。回答没有可提取主题时直接隐藏追问区。没有额外模型调用，避免每次回答增加 Provider 延迟和费用；预填仍不会自动发送。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 仍提示主 bundle 超过 500 kB；未运行测试套件或真实 Provider。
+
+## 2026-10-11：将 Approval Card 改为逐项审批停靠区
+
+参考 beautiful-ui 的单卡片审批表达，将待批准操作和 Agent 提问从各自的时间线回合移至 Composer 上方的独立停靠区。一次只展示队列中最先未解决的一项，显示当前序号、总项数、问题/审批类型和过期时间；作者提交决定后立即切换到下一项。卡片沿用项目语义色与表单控件，不再给内层审批项套第二层卡片边框。停靠区限制高度并允许内部滚动，避免审批内容挤掉对话正文。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。Vite 仍提示主 bundle 超过 500 kB。按当前工作约束未运行测试套件或真实 Provider。
+
+## 2026-10-11：完成回答后同步底栏并跟随流式滚动
+
+`run_finished` 实时事件只带运行结果，重生成资格、attempt 与反馈仍来自持久时间线；完成时自动重读当前会话，使回答操作栏不用等手动刷新。阅读区在作者停留于底部时跟随新的流事件和回答增量；作者滚动查看历史后会暂停跟随，切换会话时重新启用。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。Vite 仍提示主 bundle 超过 500 kB。未运行测试套件或真实 Provider。
+
+## 2026-10-11：按 beautiful-ui 重做 Approval Card 外观
+
+作者指出之前仅借用了逐项队列，没有真正沿用参考组件的视觉结构。现将审批区改为紧凑单卡片和 `shadow-card` 表面，题目直接作为标题，选项采用轻量行式单选/多选，进度与过期信息放到底部分隔栏，拒绝使用 quiet pill、批准使用强调 pill。保留项目自己的风险说明、版本/路径/预览、审批与回答端点；不添加可跳过/关闭审批的操作，以免 Agent 留在无法继续的等待状态。当前卡片在队列推进时以短促上移动效进入。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；Vite 仍提示主 bundle 超过 500 kB；`git diff --check` 通过。未运行测试套件或真实 Provider。
+
+## 2026-10-11：按浏览器反馈修正 Approval Card 标题层级
+
+浏览器核对发现上一版源码仍把 `write_file` 等内部工具名放在主标题，和记录中的“题目直接作为标题”不符。现在审批标题显示具体动作及目标文件名（如“允许 Agent 写入文件「a.md」吗？”），原始工具名降为次要等宽标签；去掉重复的状态眉题，只保留一个“需要批准”状态标记。其余按 beautiful-ui 的紧凑单卡、底部分隔栏和拒绝/批准 pill 保留；路径、版本和完整预览仍可核对。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。服务端 HTML 指向新构建资源 `index-DRa5j3UU.js`，浏览器已重新加载；当前恢复的对话没有待审批卡片，需有新的待审批操作时才能在实际卡片状态下目视核对。未运行测试或真实 Provider。
+
+## 2026-10-11：新会话默认授权普通故事资料直接写入
+
+作者指出，已有 Agent 写作授权后，普通世界/地点设定还要先暂存再采用，形成重复确认；截图中的资料操作也因缺少服务器预览而触发 `agent_plan_phase_violation`。新会话默认切为 `auto`，前端创建请求、API/服务/store 默认、运行上下文和 UI 缺省值统一。原有会话保留已存模式。
+
+增加 `materials.write` 能力和实体、关系、事实、故事线及档案五类直接工具。当前消息明确要求创建/更新时，直接工具在服务端版本预览、CAS 和操作日志边界内写入，并记录 Story Commit；自动授权不再引入提案采用这一步。静态规则与 Agent 指令把直接修改、明确提案和当前提案采用分开。`stage_material_change` 现在也提供服务器预览；直接更新档案仅接收已有档案字段，删除和新自定义字段仍走单独审阅。既有提案明确采用通过当前回合作者路由 manifest 验证，不弹第二张批准卡。
+
+验证：`.venv/bin/python -m py_compile` 对 12 个修改的后端模块通过；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 显示主 bundle 2,076.52 kB 的大小警告；`git diff --check` 通过。未运行测试、浏览器自动化或真实 Provider，未访问或修改真实故事库。
+
+## 2026-10-11：将工具调用芯片放到 Thinking 下方
+
+按作者补充的位置要求，把工具调用列表移出 Thinking 上方的运行状态行，改放在 Thinking 展开区域之后。工具组采用 beautiful-ui Tool Chips 的可折叠标题、工具类型图标、动作标签、内嵌目标芯片和轻量悬停表面；组默认折叠，展开后默认显示最近四项，较早调用可继续展开，每一项也可单独折叠查看真实状态步骤及搜索来源。摘要与详情均来自真实调用事件，不生成示例 diff。工具调用结束后芯片仍保留在对应回合；运行状态行继续显示像素动画、耗时和取消操作，不重复展示工具名。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新本地页面后辅助树确认工具组默认处于折叠状态；`git diff --check` 通过。Vite 显示主 bundle 2,082.40 kB 的大小警告。未运行测试或真实 Provider。
+
+## 2026-10-11：稍微增加对话轮次间距
+
+作者指出用户消息气泡与上下相邻的对话结果距离偏近。任务记录列表的轮次间距从 8px 增至 12px；单个回合内用户消息与 Agent 内容的间距从 4px 增至 8px，让上下两侧都多出一点呼吸空间。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check -- frontend/src/features/agent/Timeline.tsx` 通过。Vite 显示主 bundle 2,082.40 kB 的大小警告。未运行测试。
+
+## 2026-10-11：放大 Composer 的上下文使用环
+
+作者指出底部模型选择旁的上下文环太小，当前无法辨认。Composer 指示环从 16px 放大到 24px，SVG 半径由 8 增至 10、描边加粗为 2.5px；比例计算、颜色阈值、无障碍百分比和悬停详情保持不变。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新浏览器并在上下文使用为 1%（7,311 / 1,000,000 tokens）的已加载会话中目视确认环更清晰；`git diff --check -- frontend/src/components/ui/PromptBar.tsx` 通过。Vite 显示主 bundle 2,082.41 kB 的大小警告。未运行测试。
+
+## 2026-10-11：加粗上下文使用进度弧
+
+作者进一步澄清，除了整体环尺寸，真正表示使用比例的彩色弧线面积也要加大。环仍保持 24px；半径改为 9，底轨描边为 3px，彩色进度弧加粗为 4px，并按新半径重算周长。比例、颜色阈值、无障碍百分比和悬停详情不变。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新后恢复到上下文用量为 1%（7,311 / 1,000,000 tokens）的会话，目视确认 24px 环上更粗的彩色短弧可辨；`git diff --check` 通过。Vite 显示主 bundle 2,082.40 kB 的大小警告。未运行测试。
+
+## 2026-10-11：再次加宽上下文进度弧
+
+按作者反馈，将彩色进度弧从 4px 加至 5px。24px 总尺寸和半径 9 保持不变，最外缘仍留在 SVG 视图框内；轨道宽度及进度比例算法不变。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新并恢复原会话后目视确认 5px 彩色弧线，1% 用量下仍显示可见的圆头进度标记；`git diff --check` 通过。Vite 显示主 bundle 2,082.40 kB 的大小警告。未运行测试。
+
+## 2026-10-11：加宽上下文进度弧至 7px
+
+作者反馈 5px 仍不够醒目。彩色弧加至 7px、底轨加至 4px，半径改为 8 并重算周长；外缘保留在 24px SVG 视图框内。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新并恢复原会话后，在 1% 用量下目视确认更粗的彩色进度弧清晰可见；`git diff --check` 通过。Vite 显示主 bundle 2,082.40 kB 的大小警告。未运行测试。
+
+## 2026-10-11：零上下文用量时隐藏进度环
+
+按作者补充，只有当前上下文用量大于 0 时才渲染环和提示；用量为零、未知或不可用时不显示空环，也不保留空白占位。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。条件渲染仅在有效用量比例大于 0 时保留环，未运行测试。
+
+## 2026-10-11：收窄模型选择弹层
+
+作者指出模型选择列表弹层横向占用过大。主模型列表的目标宽度从 336px 调整为 300px；搜索框仍随面板宽度自适应，超长模型名继续换行，窄屏仍受视口边距限制。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新本地页面并打开模型选择弹层，目视确认宽度收窄且模型名、搜索框和底部操作仍可读；`git diff --check` 通过。Vite 显示主 bundle 2,082.42 kB 的大小警告。未运行测试。
+
+## 2026-10-11：按标记尺寸进一步收窄模型弹层
+
+作者指出 300px 仍偏宽，并用浏览器标记了约 199px 的目标宽度；弹层宽度进一步改为 200px。模型名允许换行，窄视口仍按可用宽度收缩。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新并恢复原会话后打开模型弹层，目视确认宽度约 200px，搜索、模型换行及底部按钮均可见；`git diff --check` 通过。Vite 显示主 bundle 2,082.42 kB 的大小警告。未运行测试。
+
+## 2026-10-11：保证 DeepSeek 模型名完整显示
+
+作者指出 200px 虽贴近标记宽度，但会折行 DeepSeek 当前模型名。将弹层调至 272px，为完整模型名及当前项标记留出空间；仍小于最初 336px。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新并恢复原会话后打开模型弹层，目视确认 `deepseek/deepseek-v4.1-flash` 单行完整显示且当前标记、搜索框和底部按钮完整；`git diff --check` 通过。Vite 显示主 bundle 2,082.42 kB 的大小警告。未运行测试。
+
+## 2026-10-11：收窄模型思考设置面板
+
+作者指出模型选择器旁边的思考设置面板也需要缩窄。面板宽度从 264px 调整为 220px；模型标识允许换行，思考开关与推理强度选项继续完整显示。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新本地页面并打开当前 DeepSeek 的思考设置，目视确认面板从 264px 收窄到 220px，思考开关和五档推理强度均完整可见；`git diff --check` 通过。Vite 显示主 bundle 2,082.42 kB 的大小警告。未运行测试。
+
+## 2026-10-11：适配浅色主题的上下文进度环
+
+作者指出白色主题中的上下文环观感未适配。环轨道从次级文字色改为主题化的 `--line-strong` 边线色；浅色主题下轨道更轻，深色主题仍由对应的深色边线 token 提供对比。彩色进度弧、宽度及用量比例算法保持不变。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新白色主题会话后目视确认进度环轨道呈浅灰、蓝色进度弧清晰可辨；`git diff --check` 通过。Vite 显示主 bundle 2,082.41 kB 的大小警告。未运行测试。
+
+## 2026-10-11：将知识范围状态并入 Composer 控制行
+
+作者希望把输入框上方的知识范围文字移到输入框下方、批准模式图标右侧，并以图标呈现。现在改为书本图标加当前范围短标签；作者、继承 POV、人物视角都保留动态状态，完整说明仍可通过悬停和辅助名称读取。原有独立文字行已移除。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；白色主题浏览器确认知识范围图标/标签与批准模式相邻，并位于输入框控制行；`git diff --check` 通过。Vite 显示主 bundle 2,082.79 kB 的大小警告。未运行测试。
+
+## 2026-10-11：明确知识范围图标的悬停提示
+
+按作者补充，将知识范围图标的鼠标悬停提示改为“目前知识范围：{当前范围}”，动态说明作者、继承 POV 或当前人物视角。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。Vite 显示主 bundle 2,082.79 kB 的大小警告。未运行测试。
+
+## 2026-10-11：让创作要求输入区融入外层 Composer
+
+按作者反馈，创作要求 textarea 移除独立字段底色、边框和内阴影，使用透明背景显示外层 Composer 的主题表面；保留键盘导航时的全局焦点提示。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新白色主题页面确认输入区与外框同色且无独立边框；`git diff --check` 通过。Vite 显示主 bundle 2,082.80 kB 的大小警告。未运行测试。
+
+## 2026-10-11：收起空任务 Composer 的辅助文字
+
+按作者反馈，空任务时不再在输入区上方显示授权模式说明，也不再在输入区下方显示“先选择或新建一个任务，再提交。”；未选任务时发送按钮仍禁用，其他实际阻塞原因仍可见。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新空任务页面后检查辅助树，两条文案均不再出现且发送按钮仍禁用；`git diff --check` 通过。Vite 显示主 bundle 2,082.60 kB 的大小警告。未运行测试。
+
+## 2026-10-11：将明确的“再试一次”关联到刚确认的资料写入
+
+复查作者指出的回合后发现，助手询问“要现在再试一次入库吗”未匹配资料写入询问路由；而作者回复“再试一次吧”也没有被视为对该即时询问的肯定，因此这一轮没有暴露资料写入工具。现在识别“要现在”式写入询问，并且只在上一条已完成助手消息的最后一段包含资料写入询问、作者明确要求重试且没有新增资料修改要求时，将回复视为对同一批资料的确认。普通重试仍不会授予新写入权限。
+
+验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py` 与 `git diff --check`；未运行测试，按当前会话要求不新增或运行测试。此改动只修复工具暴露的确认路由，不代表资料已写入；实际落库仍须由工具调用成功并返回成功结果。运行时阻塞：8765 上的 Uvicorn 进程启动命令未启用 `--reload`，且进程早于此源码改动；当前浏览器表现来自仍驻留的旧代码，尚未完成重启后的运行验证。
+
+## 2026-10-11：合并设置分组并收起高级检索配置
+
+将设置导航整理为「模型与连接、知识检索、Agent 行为、项目、外观」五组。知识检索页把常用检索策略放在前面，向量、重排与 Agentic 检索配置默认收在高级区，首次展开时才挂载；收起时暂停相关模型目录刷新，并保留已编辑的草稿。语义路由归入 Agent 行为。移除了连接面板重复的主题控件，主题统一由外观页管理；原设置接口、保存键与持久化方式不变。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新本地浏览器后确认导航只有五组，知识检索页的高级区初始折叠；`git diff --check` 通过。未运行测试。Vite 显示主 bundle 2,082.47 kB 的大小警告。
+
+## 2026-10-11：统一开关开启态颜色
+
+作者指出知识检索开关的开启态仍是黑色。全局 Switch 组件现在使用主题 accent 蓝显示开启，关闭态继续使用中性边线色；不同主题通过同一 token 自动适配。普通次级按钮保持原有中性色。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新本地浏览器确认检索策略与故事资料两个开启开关均显示蓝色；`git diff --check` 通过。未运行测试。Vite 显示主 bundle 2,082.48 kB 的大小警告。
+
+## 2026-10-11：将 Agent 中止入口移到 Composer 发送位置
+
+Agent 回合处于 `running` 时，Composer 发送键切换为红色“中止”按钮，调用已有的按回合 ID 取消接口；请求成功后显示“中止中”，直到事件投影确认回合离开运行态。取消失败会恢复按钮并显示错误。等待作者审批、空闲或已完成时仍显示原发送行为。移除了运行状态行原有的“取消”按钮，避免重复入口。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；`git diff --check` 通过。未运行测试，也未触发真实模型回合。Vite 显示主 bundle 2,084.16 kB 的大小警告。
+
+## 2026-10-11：修复资料写入询问的跨段确认与重试路由
+
+复核“再试一次吧”仍未入库后，发现助手把待处理资料与入库询问分在相邻段落，确认器只看最后一段，漏掉提案对象；重试确认还未进入历史批准状态；内部路由提示使用了普通资料写入语句，可能选择 `materials.write` 而非应用既有提案的 `materials.apply`。现在仅把紧邻入库询问的上一段作为提案对象，允许明确的重试语句回答该写入询问，并在后续重试中只携带仍有效的那批明确批准内容。路由提示改用 `materials.apply` 的现有识别短语；“能不能 / 可不可以”式礼貌请求也不再被一概当作选择题。
+
+验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py` 与 `git diff --check` 通过；未运行测试，也未触发真实模型回合。已重启 Uvicorn（新 PID 60483），`/health/live` 返回 HTTP 200；旧进程已退出。
+
+## 2026-10-11：补齐 AC16 审批暂停后的能力结算证据
+
+原服务用例把“新增人物关系”直接写入意图与 `workspace.git` 放在同一请求里；后者对该工作流不具备发现资格，因此该用例不能证明审批恢复时的 queued 行为。将场景改成同时提出关系候选和检索 README，使 `materials.propose` 与 `workspace_research` 都由作者消息明确触发。service 流程随后真实经历同批 `stage_relationship_change` 审批暂停、批准/拒绝、原批次恢复及批次边界结算。两支均确认审批等待期间能力保持 queued、未提前 active；批准支只创建待审提案，拒绝支无提案且关系工具没有成功结果；批次结束后才激活独立的 Git 读取能力。
+
+另外将 `test_service_short_confirmation_keeps_the_durable_offer_and_operation_approval` 会话显式设为 `ask`，与其断言的真实作者审批模式一致；该聚焦用例通过，并作为 AC10 尚未闭合场景之外的路由/授权隔离证据。
+
+验证：AC16 单项 **2 passed**；与 AC07/AC12/AC25 service 路径、AC25 Core 早期失败及短确认审批路径合跑 **7 passed, 160 deselected**；`git diff --check` 通过；计划、验收、进度和索引文档锚点 **OK 49 / 49**。未触及真实 vault、未调用真实 Provider。计划其他 AC 与全量门仍未闭合。
+
+## 2026-10-11：核实提案明确采用不重复审批
+
+检查旧 service 回归失败后，确认测试提示“把这条提案写入正典”没有命中 `materials_apply` 的明确采用路由；改为路由配置列出的“全部采用刚才的人物资料提案”。service 测试现证明已有待审提案在作者明确采用后直接提交、无第二张 durable 审批卡、apply 工具成功且模型只被调用一次。AC10 仍为部分：短确认授权后路由受阻且不重复索要批准的组合路径尚未验证。
+
+验证：该 service 测试单项 **1 passed**；与能力状态聚焦服务/Core 场景合跑 **9 passed, 158 deselected**。能力相关三个后端文件最新回归为 **156 passed / 28 failed**（`test_core_runner.py`、`test_tool_discovery.py`、`test_core_service_flow.py`）；不具备逐项基线差分，不归因全部失败。`git diff --check` 通过；计划、验收、进度、索引文档定向锚点 **OK 49 / 49**。未触及真实 vault、未调用真实 Provider。
+
+## 2026-10-11：修正明确写入批准后的双阶段工具路由
+
+AC10 相关 Core 用例显示，作者同意助手明确提出的“直接写入正典”后，内部 routing prompt 只选择了 `materials_apply`，缺少本轮生成提案所需的 `materials_propose`。因此模型可见工具不完整，授权模式为 `ask` 时 stage 调用也没有进入预期的持久审批。调整仅限内部路由提示：保留此前已获作者批准内容的边界，同时明确表达“提出资料变更”和“采纳提案入库”，原始作者消息不变。这样 stage 和 apply 工具在同一获批工作流可用，stage 仍通过原网关持久审批；已存在提案采用仍通过明确作者操作直接提交。
+
+验证：修复前相关 6 个 Core 参数/路径用例失败；修复后路由与持久审批、失败后重试及既有提案 service 场景组合 **9 passed**；`tests/test_agent_planning.py` **14 passed**。能力相关三文件回归 **164 passed / 20 failed**。按 CS00 原命令复跑九文件回归 **257 passed / 26 failed / 1 warning**，相对记录基线 **223 passed / 38 failed** 净变化 +34/−12；缺少起点逐项清单，失败变化不作个案归因。定向文档锚点与 `git diff --check` 在本次文档收口后复核。
+
+## 2026-10-11：补齐 AC21 跨项目事件边界与 AC23 私有帧过滤证据
+
+AC21 新增临时双项目 store 的事件路由 handler 回归：alpha 的 session 返回真实持久事件，同一 session ID 在 beta 下映射为 404。用例改为直接调用路由 handler，不再构建 `TestClient(main.app)` 或启动 app lifespan；原有前端 `useAgentStream.test.tsx` 迟到事件过滤和 `test_agent_event_stream.py` fanout 项目/会话隔离证据仍保留。该路由用例单项 **1 passed**。
+
+AC23 原成功 service 回合泄漏用例曾因持久事件含 Provider reasoning 正文而失败。`EventProjector` 现在只持久 `assistant_thinking_delta` 的通用 `activity=thinking`，不持久 reasoning 正文或 Provider 帧；公共投影对历史事件也移除旧 `thinking_delta`。作者界面仍能在运行时显示通用 Thinking 活动，Timeline/SSE 不再接收私有思考正文。新增/调整投影与公开 DTO 断言后，`tests/agent_runtime/test_event_projection.py tests/agent_runtime/test_public_dto_leak.py` **25 passed**；合并 provider/stream/HTTP handler 聚焦回归（新增 AC22 投影测试后）**93 passed**。Timeline 即时活动用例的选择器改为唯一 `data-testid`，该用例单项 **1 passed**；Timeline 全文件 **46 passed / 7 failed**，余下失败是用量、过期审批夹具及回答/活动文案断言，未归因于本轮。
+
+安全边界说明：发现风险前曾试运行 `TestClient(main.app)` 版本的跨项目测试；该调用会启动应用 lifespan，可能访问真实 vault。该测试已替换为不启动 app 的隔离 handler 测试；PID 60483 仍运行，故没有运行 real-vault guard，无法核实先前调用是否造成真实 vault 持久影响，也没有检查或清理正在使用的数据。未调用真实 Provider。
+
+## 2026-10-11：补齐 AC22 未知枚举与旧 checkpoint 保守恢复证据
+
+旧能力回执可能包含当前版本不认识的状态、原因、审批或动作枚举；公开投影现在有专用回归证明这些值被收敛到 `unknown / legacy_status_unavailable / inspect_status`，不会被错误解读为 active，且内部原始状态键不会放入公开 context。与之组合验证旧 checkpoint 不含 exposure manifest 时仍可按 legacy shape 读取，以及更旧的“批准卡存在但 checkpoint 丢失”恢复场景被明确拒绝为失败，不伪造成成功。
+
+验证：新增未知枚举公开投影用例、旧 checkpoint shape 与遗留审批恢复拒绝 **3 passed**；`tests/agent_runtime/test_event_projection.py tests/agent_runtime/test_public_dto_leak.py` 更新后 **25 passed**。未触及真实 vault、未启动主 app、未调用真实 Provider。
+
+## 2026-10-11：补齐 AC19 过期 run 重试与旧 worker 回执隔离证据
+
+新增 store 耐久性回归：旧 run 持有的 queued 能力申请在 lease 过期后原子结算为 unknown；作者显式 retry 后创建新 run/attempt，新 worker 以同一 `request_id` 将该申请结算为 active；旧 worker 再用已过期 lease 写入时被拒绝，不能改写状态或追加状态事件。该证据覆盖新 run 的身份衔接及旧 worker 的持久层隔离，不声称有真实 Provider/browser worker 迟到组合。
+
+验证：`.venv/bin/python -m pytest -q tests/test_agent_durability.py -k 'expired_run_recovery_marks_queued_capability_unknown_in_the_same_transaction or retry_rebinds_recovered_capability_and_rejects_old_worker_late_status'` **2 passed**；`git diff --check` 通过。另完整执行隔离浏览器门：`npm --prefix frontend run test:browser` **159 passed / 17 failed / 2 did not run**（13 分钟）；失败涉及旧的授权/审批、Blueprint、取消、资料类型、窄屏、检索、主题和 shell 用例，详见 `docs/implementation/agent-capability-status-acceptance.md`。能力状态专项浏览器仍为 **7 passed**。未运行全量 Python或 real-vault guard（PID 60483 正在使用真实 vault），未调用真实 Provider。
+
+
+## 2026-10-11：补齐 AC24 同回合写入与能力阻塞联合路径
+
+新增隔离浏览器用例验证两个事实同回合并存：Provider 请求 `materials.apply`，但作者本轮只授权直接写入正文，因此应用能力以 `not_eligible_for_turn` 阻塞并由 Timeline 明确提示；`write_chapter` 仍进入真实审批，作者批准后章节正文更新且 Story Commit 数量增加。事件、正文、commit 和可见状态分别断言，不用模型最终答复推断成功。
+
+验证：`npm --prefix frontend run test:browser -- --grep '同回合正文写入完成时，未开放的资料采用申请仍单独显示'` **1 passed**；浏览器使用隔离 vault 与确定性 Provider，没有访问真实 vault 或调用真实 Provider。全量 Python、Vitest、浏览器门仍未重跑；real-vault guard 仍因真实服务 PID 60483 占用而未运行。
+
+## 2026-10-11：补齐 AC08/10/11/15/17 聚焦证据并修正预览错误边界
+
+AC08 新增 runner 与 service 两侧用例：Provider 返回 discovery 工具错误时不扩展、清除排队请求；持久状态为 `blocked / discovery_result_failed`，没有审批事件或 active/exposure version 假象。AC10 将短确认场景扩展到 durable resume：明确阶段审批完成后，若本回合未开放 `materials.apply`，服务保持路由阻塞、不再次请求审批、不调用 apply handler，正典与提案都不改变。
+
+AC11 新增跨项目验证：即使 alpha 的活动 manifest 包含 `materials_apply`，指向 beta 项目 proposal 的调用也必须在 preview 阶段拒绝。RED 时发现 `preview_call` 的域校验异常在正常授权写路径原样逃出了 `invoke_tool_neutral`；现将该异常转为 `ToolRejected`，并在创建 operation 日志/调用 handler 之前退出。回归确认 foreign proposal 保持 pending、没有 Story Commit，alpha 未留下 operation。参数 schema、过期 preview、篡改 proposal 和跨项目边界均有测试覆盖。授权矩阵还按现行 `auto` 默认和 author-action 显式意图语义修正旧测试夹具：普通写入在 `ask` 下等待批准，`auto/full` 走服务端会话授权；author-action 不要求重复批准，业务 handler 负责核对 server-owned manifest。
+
+AC15 强化 unknown operation 的 service 测试：公开 operations 列表始终显示 `outcome_unknown`；普通 retry 返回 `AgentConflict` 后 turn、operation 和 attempt 列表逐项不变。AC17 增加事件 append 已发生、snapshot 更新前崩溃的 fault injection；新 store reopen 读不到部分事件/状态，再提交成功后 sequence 连续且 snapshot 与状态一致。
+
+验证：`test_agent_authorization.py` **46 passed**；`tests/agent_runtime/test_tool_gateway.py` **28 passed**；`tests/test_agent_material_proposals.py` **12 passed**；AC08/10/17 聚焦组合 **4 passed**；AC15 **2 passed**。`git diff --check` 通过；定向文档锚点 **610 个：541 OK、37 无从判断、32 上游未 vendored，exit 0**。测试均使用临时项目目录；未访问真实 vault、未启动主 app，也未调用真实 Provider。更新后的全量 Python 门尚未重跑；real-vault guard 仍因作者服务 PID 60483 正在使用真实 vault 而未运行。
+
+## 2026-10-11：复核并关闭 CS02 阶段证据
+
+对照 CS02 原始退出条件后，确认批次/恢复所需证据已覆盖在 AC01/02/03/06/07/08/16：混合能力部分成功、申请前后 Provider wire 与版本一致、同批调用隔离、依赖缺失阻塞、重复申请幂等、失败 discovery 不扩展，以及审批暂停后按原批次恢复结算。专项验收表据此将 CS02 从“部分完成”更正为“完成”；这只关闭批次结算阶段，不改变 CS03 的持久恢复矩阵、AC19 浏览器恢复组合、全量回归、real-vault guard 和 Provider canary 的未闭合状态。
+
+验证依据：CS06 浏览器组合 **7 passed**；AC16 恢复分支 **2 passed**；AC07 幂等重放 **1 passed**；AC08 runner/service **2 passed**；AC02 exposure version 聚焦 **2 passed**。文档修改后待复跑 `docs_anchor_check.py` 与 `git diff --check`。
+
+## 2026-10-11：作者授权后执行低预算 Provider canary
+
+作者明确授权后，为 canary 增加默认 32 tokens、最高 128 tokens 的输出硬上限，避免把模型百万级上下文长度误当作生成预算。命令行 `--max-output-tokens` 可进一步收紧本次上限；报告记录实际 cap。测试先验证默认请求预算及大配置被请求 cap 限制，之后追加 128-token cap 用例，RED→GREEN 后 canary 脚本聚焦测试 **17 passed**。另把 Provider `length` 终态区分为 `output_limited`，不再误记成 API/连接失败。
+
+授权的真实目标为 `command-code / deepseek/deepseek-v4.1-flash`，提示仅要求回复“好”。前两次分别用 16、64-token 输出上限结束于 `length`，usage 为 35 输入/16 输出/51 合计、35 输入/64 输出/99 合计。第三次 cap 提至 128 tokens 后以正常 `stop` 结束，含 `thinking_delta`、`text_delta`，正文“好。”，usage 为 35 输入/24 输出/59 合计。三次实际 usage 合计 105 输入/104 输出/209 tokens；输出上限累计最多 208 tokens。当前忽略文件 `docs/implementation/canary/p10-provider-canary.json` 保留第三次脱敏报告，第二次副本在 `/tmp/p10-provider-canary-20261011-cap64.json`；第一条仅记录于此。一次额外 128-token 调用曾被 CLI 的旧 64-token 校验拒绝，未发出 Provider 请求；修正上限后只重发一次，至此停止。
+
+验证：`.venv/bin/python -m pytest -q tests/test_p10_provider_canary.py` **17 passed**；`git diff --check` 通过；`.venv/bin/python scripts/docs_anchor_check.py` exit 0（2,985 anchors：2,152 OK、773 无从判断、53 上游未 vendored、7 上游同名）。全量 Python 门和 real-vault guard 未运行，PID 60483 的作者服务仍在使用真实 vault；未读取或清理其数据。
+
+## 2026-10-11：关闭作者服务并恢复能力状态目标
+
+按作者要求停止本地 StoryIDE 服务 PID 60483，确认进程退出且 8765 端口不再监听；继续推进已重启的 Agent 能力状态修复目标。AC19 的隔离浏览器规格完整 8 条均通过，其中新增路径在旧 Provider 仍挂起时令旧 lease 过期，显式 retry 创建新 run，旧 attempt 保持 `outcome_unknown`，Timeline 显示新 Provider 正文。CS03 新增事件恢复用例：模拟能力状态事务已提交但 `_publish` fanout 唤醒丢失，从之前的 durable sequence 重连只投递该回执一次，然后恢复 idle heartbeat。
+
+验证：`npm --prefix frontend run test:browser -- browser-tests/capability-status.spec.ts` **8 passed**；`.venv/bin/python -m pytest -q tests/test_agent_stream_recovery.py` **9 passed**，包括丢失 fanout 后的 durable replay；新增 `test_process_interruption_after_manifest_commit_recovers_unknown_without_provider_dispatch` **1 passed**，模拟 manifest commit 后/Provider I/O 前进程终止，再以新 AgentStore lease 过期回收，确认 manifest 保留、attempt/turn 明确为 unknown、stub Provider 未被调用；Core tool contract 改变恢复拒绝 **3 passed**，checkpoint config/instructions/policy 和工具/engine/schema fingerprint mismatch **2 passed**。上述证据关闭 CS03 持久恢复矩阵。服务关闭前后均未触碰作者真实 vault；main service 当前保持关闭。之前在服务停止后运行的全量 Python + real-vault guard 为 **3,882 passed / 92 failed / 19 skipped / 1 warning**、guard clean；该总跑没有包含本次新增的 Python 测试。全量 Playwright **159 passed / 17 failed / 2 did not run** 早于 AC19 路径，不作为本次 8 条专项的结果。全量 Python、Vitest、Playwright 失败仍缺工作树逐项差分，整个目标尚未完成。
+
+## 2026-10-11：恢复目标后复核固定回归集
+
+重新执行 CS00 相同的九文件后端回归，当前 **267 passed / 25 failed / 1 warning**（28.18 秒）；开工快照记录 **223 passed / 38 failed**。当前比开工时多收集 31 项，汇总通过数 +44、失败数 −13。当前 25 个失败中，24 个按形状对应开工记录提到的路由/意图、mixed-intent、审批/预览及 HTTP route-count 类别；另一个 `test_the_author_output_reserve_reaches_the_model_request` 运行 `routing_mode="off"`，在 Provider 前以 request-budget 超限失败，开工记录未保留逐项失败名，不能做精确归因。
+
+重新执行隔离能力状态浏览器路径 **8 passed**（37.8 秒），临时后端使用独立 vault；主项目服务保持关闭。此轮不运行真实 Provider canary，避免重复消耗；不清理或访问 `data/.storyide`。固定回归结果和类别审计已同步专项验收、计划索引与本计划状态说明。全量 Python/Vitest/Playwright 的起点失败明细仍不足以作逐项差分，整个目标未完成。
+
+随后重跑全量 Python + real-vault guard：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` **3,884 passed / 92 failed / 19 skipped / 1 warning**（312.11 秒），包含新增 fanout replay 与进程中断恢复测试；guard 最终 `[vaultguard] clean`。失败个案类别与此前记录一致，但无逐项起点名单可比较；不归因给本方案。真实 Provider canary 未重复，主服务仍关闭。更新了验收文档、计划状态及计划索引中的最新计数。
+
+继续重跑完整前端门：`npm --prefix frontend run test:browser` **161 passed / 16 failed / 2 did not run**（12.4 分钟，179 项）；AC19 新增后能力状态专项 8 条全部通过，旧失败类别中 graph-face 已转通过，其余授权/审批、蓝图来源、取消、文稿树、资料类型、窄屏、检索、主题与 shell 类仍失败。`npm --prefix frontend test` **1,536 passed / 16 failed**（7 个文件：App 2、设计守卫 5、agent service 1、Timeline 7、SettingsPage 1）；相对先前 1,535/17 少一个失败。失败类别未见新增，但缺开工逐项测试名单，不能归因。两门结束后主服务仍未启动；该全量浏览器自身测试后端在 4173 端口使用临时 vault。
+
+## 2026-10-11：修正路由端点断言并重启目标服务
+
+复核固定九文件回归时发现 `tests/test_http_agent_router.py` 仍硬编码 56 条路由，和当前已注册的 regenerate / feedback 两个端点不符。更新为 58 并断言两个方法与路径；定向用例 **1 passed**。变更后固定九文件回归为 **268 passed / 24 failed / 1 warning**（29.33 秒）；全量 Python + VaultGuard 为 **3,885 passed / 91 failed / 19 skipped / 1 warning**（317.01 秒），VaultGuard clean。当前失败用例列表与命令已存入 `docs/implementation/agent-capability-status-current-failures.txt`。开工记录只保留总数和失败类别，没有逐项 node ID，因此不能把当前失败准确分成新增/既有；方案仍未完成。
+
+按作者要求启动主服务 `backend.main:app`：Uvicorn PID 90249，绑定 `127.0.0.1:8765`；`GET /health/live` 返回 `{"alive":true}`，`GET /` 返回 HTTP 200。此前 8765 / 4173 均无监听；启动使用现有工作树与 default 项目配置。真实 Provider canary 不重复运行（此前获授权的一轮已完成，报告累计 209 tokens）。
+
+补充收尾检查：`.venv/bin/python scripts/docs_anchor_check.py` exit 0，**2,985 anchors：2,152 OK / 773 无从判断 / 53 上游未 vendored / 7 上游多处同名**；`git diff --check` exit 0。锚点“无从判断”等分组不是通过，按脚本定义如实保留。
+
+## 2026-10-11：锁定能力状态 v1 兼容字段断言并复跑全量 Python
+
+固定九文件失败中，`test_semantic_proposal_selection_still_requires_durable_author_approval` 仍对整行做三字段相等比较，遗漏了本方案新增的 v1 契约。先以 5 failed 重现（含 4 个关系路由资格失败）；只调整语义提案测试，分别断言旧兼容字段和 v1 的 schema version、active/reason、模式要求、next action、exposure version、来源 call ID 与非空 request ID。定向回归 **1 passed**。关系提案路径仍确实回报 `not_eligible_for_turn`，属于既有路由资格；本计划不扩大路由关键词，因此保留原测试失败并记录，不把它伪装成通过。
+
+重跑固定九文件回归：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_tool_discovery.py tests/agent_runtime/test_core_runner.py tests/agent_runtime/test_core_service_flow.py tests/agent_runtime/test_event_projection.py tests/agent_runtime/test_public_dto_leak.py tests/agent_runtime/test_tool_exposure.py tests/test_agent_material_proposals.py tests/test_agent_durability.py tests/test_http_agent_router.py` → **269 passed / 23 failed / 1 warning**，27.98 秒，VaultGuard clean。全量门：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short` → **3,886 passed / 90 failed / 19 skipped / 1 warning**，314.20 秒，VaultGuard clean。最新失败 node ID 已写入 `docs/implementation/agent-capability-status-current-failures.txt`。开工固定回归没有 node ID，不能逐项证明剩余失败是新是旧；已知路由、schema 夹具、预览/审批、registry、docs anchor 与 release-path 类别仍待可靠归因，整体验收未闭合。
+
+两次受保护回归前都先优雅停止当时的本地服务 PID 90249，确认 8765 无监听；测试未触碰 `data/.storyide`。全量结束后重启 `backend.main:app` 为 PID 8272，`GET /health/live` 为 `{"alive":true}`，`GET /` 为 HTTP 200。未重复真实 Provider canary（此前受控验证共 209 tokens）。
+
+收尾检查：`.venv/bin/python scripts/docs_anchor_check.py` exit 0，2,985 anchors（OK 2,152；无从判断 773；上游未 vendored 53；上游多处同名 7）；`无从判断`不计作通过。完整记录更新后复跑 `git diff --check`，通过。
+
+## 2026-10-11：对齐审批测试夹具与授权模式
+
+全量回归里两项 exact-preview / operation-hash 测试直接构造已批准 interaction，却沿用 `AgentToolContext` 的默认 `auto` 模式；第三项 approval-resume service 测试亦假设默认会等待审批，而新会话默认同为 `auto`。这些用例实际验证的是显式审批路径，因此只在测试夹具中显式设 `authorization_mode="ask"`，不改授权运行逻辑。三项用例在调整前均有失败记录；调整后聚焦结果依次为 **2 passed**、**1 passed**。
+
+固定九文件回归在最后一项 fixture 修正后为 **272 passed / 20 failed / 1 warning**（24.69 秒，VaultGuard clean）。最近一次完整 Python + VaultGuard 为 **3,888 passed / 88 failed / 19 skipped / 1 warning**（310.91 秒，guard clean），发生在最后一项 fixture 修正之前；完整清单仍按真实运行记录存档，并标出随后通过的修正项。开工只记录汇总/类别，无法逐项归因。计划整体验收仍未闭合。
+
+按作者要求在回归前优雅停止 PID 26301，确认 8765 无监听；回归后重新启动主服务 `backend.main:app`，Uvicorn PID 26484。`GET /health/live` 为 `{"alive":true}`、`GET /` 为 HTTP 200。真实 Provider canary 未重复；本次只跑本地临时测试库。
+
+收口核对：`.venv/bin/python scripts/docs_anchor_check.py` 通过，扫描 2,985 条锚点（OK 2,152、无从判断 773、上游未 vendored 53、上游多处同名 7；不将“无从判断”表述为通过）；`git diff --check` 通过。服务仍运行于 `127.0.0.1:8765`，`/health` 报告 healthy，首页 HTTP 200。
+
+## 2026-10-11：能力状态修复全量回归与文档锚点跟进
+
+在三项审批模式测试夹具修正后重跑全量 Python + VaultGuard：**3,889 passed / 87 failed / 19 skipped / 1 warning**（310.73 秒），VaultGuard clean。失败 node 清单已同步专项验收与计划；开工快照没有逐项 node ID，不能可靠推断每条失败是本方案引入还是既有问题。全量运行中的 `test_a_bare_local_frontend_file_is_not_routed_to_the_reference_tree` 因引用已移动的 `emptyProjection` 行号 122 而失败；更新测试夹具与说明到当前行 145 后，定向用例 **1 passed**。release-path 用例仍报告本工作树新增 deliverables 未纳入 Git tracked 文件集；没有暂存或提交文件来绕过该检查。
+
+能力状态 UI 定向 Vitest：`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx src/domain/agentStream.test.ts -t 'Agent 能力状态|结构化资料采用结果|capability status|capability_status' --reporter=dot` → **2 files passed, 7 passed / 66 skipped**。收尾后重启 `backend.main:app`（Uvicorn PID 44590）；`GET /health` 为 healthy，`GET /` HTTP 200。真实 Provider canary 不重复，已授权的一次受控验证合计 209 tokens。
+
+## 2026-10-11：保留能力状态调试流并移除普通对话状态卡
+
+按作者最新 UI 决定，普通 Agent 对话不再展示独立能力状态卡。后端持久能力事件和 `public_turn` 状态快照继续保留，前端 reducer 仍将能力状态合并到流投影中，供调试与恢复诊断；这次改动只移除 Timeline 的卡片渲染，不删除状态流、事件或实际审批/业务结果 UI。先增加 Timeline 测试断言状态流仍在 store 中但卡片不显示，测试按预期失败后移除 `CapabilityStatusSummary` 渲染与对应展示文案/标签组件。
+
+验证：`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx -t 'Agent 能力状态'` **6 passed / 48 skipped**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过。Timeline 整文件 **47 passed / 7 failed**，仍有用量、审批/回答控件与即时活动/计时断言失败；目标用例未新增失败。构建产物中已无能力状态卡的标识/文案，`curl http://127.0.0.1:8765/` 返回该新构建入口，服务 PID 44590 保持运行。`git diff --check` 通过；全目标验收仍未闭合。
+
+后续按相同 UI 决定修改专项浏览器断言并重跑：`npm --prefix frontend run test:browser -- browser-tests/capability-status.spec.ts` **8 passed**。覆盖刷新后能力状态卡缺席，同时确认服务端 durable events 中的状态和业务结果未丢；使用隔离临时 vault。计划与专项验收表已同步此结果。
+
+## 2026-10-11：对齐 Approval Card 的选项交互样式
+
+按作者提供的 Beautiful UI 源码，将问题卡的回答选项区改为共享滑动高亮（鼠标悬停和键盘焦点均可触发），把自由补充回答收进选项列表并移除独立输入框边框；步骤序号增加可访问的中文说明和进入动效。成功提交后优先显示队列中的下一项，队列清空时保留最后一项的已提交回执。保留 StoryIDE 的显式“提交回答／批准／拒绝”交互，不引入参考 demo 的跳过或自动提交。
+
+先添加选项区结构与步骤无障碍名称的聚焦测试，旧实现按预期失败；实现后该测试及三个问答控件／提交回执用例合计 **4 passed**。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。构建仍报告既有主 JS chunk 超过 500 kB。当前作者浏览器对话没有待审批项，因此未做真实审批状态下的浏览器截图核验；没有在作者对话里创建测试审批。
+
+## 2026-10-11：恢复 Timeline 思考文本展示并同步 RTK 契约
+
+排查作者当前会话（游标 #202）时，durable events 181–193 有 13 条 `assistant_thinking_delta`，但 payload 只有 `activity=thinking`。原因是投影器主动丢弃正文、`public_event` 再删除 `thinking_delta`，Timeline 因此既没有思考正文也没有可显示的工具步骤，整行被隐藏。按 RTK 既有产品约定修复：思考增量按每条 512 字符、每回合最多 80,000 字符投影；公共 DTO 只放行 `activity` / `thinking_delta`，不转发续传签名或 Provider 帧。Timeline 显示可折叠的思考文本；旧 activity-only 事件保留耗时状态，但不显示空白详情或调试占位文案。RTK 增加前后端渲染与旧事件兼容约束。
+
+先写投影、DTO、Timeline 聚焦回归并确认 RED：四项后端断言在旧实现失败；activity-only Timeline 用例也在旧实现因缺少 `execution-log` 失败。实现后 `tests/agent_runtime/test_event_projection.py tests/agent_runtime/test_public_dto_leak.py` **26 passed**；思考与工具活动相关 Timeline 用例 **4 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过；构建仍报告既有主 JS chunk 超过 500 kB。完整 `Timeline.test.tsx` 为 **54 passed / 3 failed**，未通过的三个断言分别是用量文本、审批项数文案和运行中状态文案，不属于本次思考显示路径。已持久的旧事件只存有 activity 标记，历史思考正文无法从这些事件还原；新事件会按更新后的投影展示正文。未调用真实 Provider。
+
+## 2026-10-11：按 Beautiful UI 参考恢复 Thinking 阶段动效
+
+对照作者提供的源码后发现，当前 Thinking 虽有 shimmer 和点击展开，但缺少参考里的自动展开/收束节奏、完成标签淡入、内容错峰入场和随内容生长的连接线。先补真实事件回归并确认 RED：运行 800ms 后未自动展开。现改为只根据当前回合状态驱动动画：真实运行 800ms 后自动展开，回合结束 1,200ms 后自动收起；作者手动开合优先。实际思考段落按序 `fade-up`，轨迹连接线和容器高度平滑变化，完成标题淡入，运行标题保留现有 shimmer。所有文本和工具步骤仍来自事件，不复制参考 demo 的定时假数据。
+
+验证：Thought/Thinking、工具位置和 shimmer 相关 Timeline 用例 **5 passed**；动画关键帧守卫 **4 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。构建仍有既有主 JS chunk 超过 500 kB 的提示。服务当前没有运行中的真实回合，未发起 Provider 请求；按 RTK 同步了自动展开收束与不伪造轨迹的约束。
+## 2026-10-11：恢复 Thought 标题、工具芯片位置与流式动效
+
+作者指出 Thought 组件与旧版不一致且动效消失。补充回归用例先确认：当思考事件后面跟着工具事件时，时间线会把 Thought 标题替换成“Ran 1 tool”；修正后 Thought 标题继续显示耗时，真实工具 chips 独立置于其下并默认折叠。检查发现 Timeline 已引用 `fade-in` / `fade-up`，但全局样式没有对应关键帧；补回淡入和轻微上移动效，并沿用现有 `prefers-reduced-motion` 规则。活动态 shimmer 和展开过渡仍由原规则控制。
+
+`npm --prefix frontend test -- Timeline.test.tsx -t '工具调用显示在 Thought 下方|完成回合即使只收到思考活动标记|展开思考记录时显示专用 thinking_delta 文本'` **3 passed**；`npm --prefix frontend test -- src/design/agent-animation-guard.test.ts` **4 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。构建仍提示主 JS chunk 超过 500 kB。当前浏览器会话没有真实工具调用事件，因此页面中没有工具 chips；未为截图发起 Provider 请求。RTK 同步了 Thought 标题、工具位置、关键帧和减少动态效果约束。
+
+## 2026-10-11：将 Thought 状态标题本地化为中文
+
+按作者文案要求，将运行中的 `Thinking` 与展开区等待提示统一改为“思考”；完成标题由 `Thought for N seconds` 改为“思考完成耗时 N 秒”，时长不可知时显示“思考完成”。先把三条 Timeline 断言改成中文并确认旧实现 RED，随后更新标题函数和等待提示。RTK 同步了状态用语约束。
+
+验证：思考活动标记、阶段动效、内容展开和工具显示相关 Timeline 用例 **4 passed**；前端类型检查与构建通过；`git diff --check` 通过。构建保留既有主 JS chunk 超过 500 kB 提示。
+
+## 2026-10-11：最终回答开始时自动收起 Thought
+
+作者指出思考完毕后应该收起思考栏。原逻辑要等整轮运行结束并额外延迟 1,200ms；现在用当前尝试的首个非空 `assistant_message_delta`（无增量历史则看非空 `assistant_message_completed`）判定思考阶段结束，在流式回答尚未结束时就折叠 Thought。失败、取消等没有回答文本的回合仍在终态收起；作者手动展开优先。回答开始后停止 Thought shimmer，标题同步显示完成态。
+
+先加“Thought 展开后，首个回答增量到达时且 `run_finished` 尚未到达即收起”的回归断言，旧实现按预期失败；实现后该用例通过。思考流、耗时标题、手动活动区和工具位置相关 Timeline 用例 **5 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。完整 `Timeline.test.tsx` 为 **56 passed / 3 failed**，仍是既有的用量格式、审批项数和活动文案断言不匹配。构建保留既有主 JS chunk 超过 500 kB 提示；`GET http://127.0.0.1:8765/` 返回新构建的 JS/CSS 资源。
+
+## 2026-10-11：降低创作输入框的键盘焦点高亮
+
+作者指出输入框聚焦时的蓝色框过于显眼。确认该框来自全局 `:focus-visible` 强调色轮廓；textarea 现在覆盖为 1px 主题中性色焦点环、无偏移，同时保留 `focus-visible` 键盘定位，不影响鼠标态或输入框外层布局。先添加焦点样式回归并确认旧实现失败，再实施。
+
+验证：`PromptBar.test.tsx` **15 passed**；前端类型检查、构建和 `git diff --check` 通过。构建保留既有主 JS chunk 超过 500 kB 提示。
+
+## 2026-10-11：移除创作输入区外框并自动调整高度
+
+作者指出 textarea 外侧仍有一层圆角卡片框，并希望输入区不能手动拖动高度、应随换行自动增高。移除了 Composer 外层的卡片圆角、表面色和阴影，保留布局间距；textarea 禁用 resize，把高度自动调整到内容实际高度，最多 160px，超出后在输入区内滚动。同步 RTK 前端约束，保留低干扰的键盘焦点提示。
+
+测试先按预期 RED：外层卡片类名仍存在，textarea 有 `resize-y` 且高度不随内容改变。实现后 `PromptBar.test.tsx` **18 passed**，覆盖卡片外框移除、键入换行后自动增高和达到上限后的内部滚动；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 通过。构建仍提示既有主 JS chunk 超过 500 kB。
+
+## 2026-10-11：保留 Composer 外框并移除输入焦点选中框
+
+作者澄清，Composer 的包裹外框需要保留；需要移除的是光标进入 textarea 时出现的内部焦点框。恢复 Composer 外层圆角、表面色和阴影，textarea 继续使用透明背景、无独立边框，同时关闭其 focus-visible ring。保留自动增高、160px 上限和超出后内部滚动。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新浏览器并聚焦输入区核对 Composer 外框保留、textarea 无选中框；未运行测试套件。Vite 保留既有主 JS chunk 超过 500 kB 的提示。
+
+## 2026-10-11：细化 Composer 输入卡片
+
+按作者反馈微调底部输入卡片：沿用主题圆角、表面色和细描边阴影，把内边距从 8px 调至设计间距 10px；收紧输入区与工具栏间距，工具栏略向内对齐；textarea 最小高度增至 60px、行高设为 24px，继续透明无内框并随内容自动增高。保留无焦点选中框与禁用拖动高度。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript typecheck）通过；刷新页面并在焦点态目视检查卡片留白、外框和 textarea；未运行测试套件。Vite 保留既有主 JS chunk 超过 500 kB 的提示。
+
+## 2026-10-11：将 `@` 结构化资料扩展为对应的 Markdown 条目
+
+作者提出按角色引用时应把 `人物.md` 中该人物的独立条目交给模型，并确认世界与地点也按同一逻辑处理。现在只有作者通过 `@` 或固定来源明确选中的结构化资料会展开为当前规范 Markdown 条目：人物/组织/势力取自 `人物.md`，世界设定取自 `世界资料.md`，世界规则、地点及其他世界条目取自 `世界.md`。自动检索仍使用短摘要，避免普通回合扩大上下文。引用保留稳定实体来源 ID、文档路径、条目定位和当前文档修订指纹，并继续经过记录范围与 POV 投影；条目身份缺失、重复或与结构化记录不同步时拒绝该引用，不退回摘要。其它非这三类文档的实体仍使用原摘要来源。将“管理自动参考范围”移出 `@` 建议，改为输入栏旁单独的筛选按钮。
+
+验证：三个后端模块 `py_compile` 通过；`npm --prefix frontend run build`（含 TypeScript typecheck）通过；`git diff --check` 通过；本地 Uvicorn 重启为 PID 36849，`GET /health` 返回 healthy / ready，首页由构建产物提供。未运行测试套件；Vite 仍报告既有主 JS chunk 超过 500 kB。
+
+## 2026-10-11：按 Beautiful UI 调整 `@` / `/` 建议菜单
+
+对照作者提供的截图与 `PromptBar` 源码，将 Composer 的项目资料/命令建议菜单收敛为从输入框左上沿弹出的紧凑面板：使用主题 surface、卡片圆角与 raised shadow，宽度限制为 28rem；选项将名称与说明横向排列，当前可用选项由共享滑动底色跟随。保留 StoryIDE 的分组、筛选、加载与错误反馈、禁用原因、键盘选择和 listbox ARIA 状态，不引入参考 demo 的伪造资料或命令。新增短促弹出动效，受现有 `prefers-reduced-motion` 全局规则约束。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过（包含再次执行的 typecheck），Vite 仍提示既有主 JS chunk 超过 500 kB。按当前工作要求未运行测试套件；未刷新作者浏览器中的活动输入，以免丢失未提交草稿。
+
+## 2026-10-11：为 `@` 项目资料建议补充类型图标
+
+按作者提供的 Beautiful UI 样式参考，为 `@` 建议项加上与资料类型对应的 Iconoir 图标：文档、章节、角色、世界、世界规则、地点、项目资料和蓝图均使用项目现有图标库；“管理自动参考范围”使用筛选图标。图标是装饰性辅助信息并设为 `aria-hidden`，只在 `@` 列表显示；`/` 命令列表不改变。同步 RTK 对类型图标与无占位图标的约束。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过；在本地浏览器输入临时 `@` 确认不同资料分组的建议项显示图标，之后清空输入并恢复原对话视图。未运行测试套件。Vite 仍提示主 JS chunk 超过 500 kB。
+
+## 2026-10-11：将本次参考资料详情收为窄弹窗
+
+按作者截图反馈，将原本占据 Composer 上方整行的参考资料详情面板改为锚定筛选按钮的非模态浮层，宽 360px、最大高 560px；沿用模型选择器的主题表面、细描边、卡片圆角与阴影。标题栏固定，故事时点、读者披露位置、纳入/排除清单与预算在弹窗内部滚动；原有预览、筛选和固定/排除来源行为保留。外部点击关闭，Escape 与关闭按钮关闭并恢复入口焦点，resize/scroll 时重新定位。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 仍提示主 JS chunk 超过 500 kB；`git diff --check` 通过。未运行测试套件，也未刷新作者浏览器页面。
+
+## 2026-10-11：简化参考资料弹窗内容与文案
+
+按作者反馈，弹窗默认只保留故事进度、读者已看到的位置、更新操作和本次资料数量；资料名称清单折叠，展开后只展示名称及固定/暂不参考操作。移除默认显示的摘要正文、文件路径、来源 ID、类型码、字符预算拆分、覆盖缺口和内部授权术语；排除项也收在折叠清单中，并提供“重新加入”。将状态提示改成简短中文，不展示服务端原始失败细节；发送前资料有变化时提示“资料有更新，请确认后再发送”。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，Vite 仍提示主 JS chunk 超过 500 kB；`git diff --check` 通过。未运行测试套件，也未刷新作者浏览器页面。
+
+## 2026-10-11：在参考资料清单中标明关系两端
+
+作者指出关系清单只显示 `friend`、`hostile_to` 等类型，无法看出关系属于谁。现在选中与暂不参考的关系行都从已有简短关系摘要中提取来源人物和目标人物，显示为“来源 → 目标 · 朋友/敌对”等；已知内置关系类型用中文显示，未知自定义类型保留原名。标题过长时可悬停查看完整内容；其它资料仍只显示名称，没有展示正文摘要或内部编号。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过（Vite 仍报告既有主 JS chunk 超过 500 kB）；`git diff --check` 通过。未运行测试套件，也未刷新作者浏览器页面。
+
+## 2026-10-11：调整参考范围按钮位置
+
+按作者截图反馈，将 Composer 的“管理自动参考范围”按钮从授权模式之前移到知识范围（作者视角）图标之后，按钮本身及参考资料弹窗行为不变。同步更新 RTK 的控件顺序约束。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check` 通过。未运行测试套件，也未刷新作者浏览器页面。
+
+## 2026-10-11：将参考范围按钮放到知识范围图标之前
+
+作者进一步明确按钮顺序：保留授权模式控件在前，将“管理自动参考范围”放在作者视角/知识范围图标之前。仅调整 Composer 工具栏顺序，筛选按钮和弹窗逻辑不变，并同步 RTK。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check` 通过。未运行测试套件，也未刷新作者浏览器页面。
+
+## 2026-10-11：修复 Agent 早期思考与工具轨迹恢复截断
+
+排查发现首次 Timeline 恢复在前端固定从最近 5,000 条事件开始，早期事件仍在持久库中却被跳过；同时后端把每个短 thinking 增量各写一条事件，使计数很快触顶。恢复改为从最早可重放序号分页到一致快照水位，以 32 MiB 总量作为异常大历史的保护上限；真正出现分页缺口或触及保护上限时才标记历史过程不完整。后端将 thinking 增量缓冲到 512 字符或 50ms 冲刷，并在文本、工具、终态等后续事件前先冲刷，保留完整文本和事件顺序。未改写或清理现存事件；调试数据仍保留。Timeline 不完整提示改为说明过程记录状态，并指向技术诊断查看。
+
+验证：`npm --prefix frontend run build` 通过，其中 `tsc --noEmit -p tsconfig.json` 与 Vite 生产构建均通过；构建保留既有主 JS chunk 超过 500 kB 的提示。未运行测试。未手动重启服务，也未触碰本地 Agent 数据库或当前活动回合；后端新逻辑需由服务自动重载或在安全时段重启后生效。
+
+## 2026-10-11：修复蓝图提案后读回触发无进展熔断
+
+复核“写进去吧”失败回合的工具轨迹，发现 `stage_blueprint_proposal` 已成功暂存提案，随后 `read_blueprint` 按设计仍返回未变的采用版本；`ToolLoopGuard` 却把写入前后的相同只读指纹当成连续无进展状态，导致整轮以 `agent_loop_circuit_open` 结束。现在确认成功的非只读工具结果会清空此前只读状态指纹与振荡历史；失败、结果未知、空结果不清空，精确重复工具调用仍由原守卫拦截。蓝图仍保持“Agent 暂存、作者在蓝图页采用”，没有新增 Agent 直接采用工具。
+
+验证：先运行新增回归用例 `tests/test_agent_loop_guard.py::test_successful_mutation_breaks_repeated_read_state_sequence`，确认旧实现失败并复现 `agent_loop_circuit_open`；修改后 `.venv/bin/python -m pytest -q tests/test_agent_loop_guard.py` 通过（8 passed），`git diff --check` 通过。8765 上的 Uvicorn 自动重载了后端，首页返回 HTTP 200。
+
+## 2026-10-11：恢复 ask_user_question 问题卡
+
+排查“开始创作第一章吧”回合时，持久事件中已经有 `user_question_required`（包含问题选项与 tool call ID）和后续 `run_waiting`，但 `run_waiting` 只带 `{kind: "question"}`。前端之前只从 `run_waiting.payload.items` 渲染问题，导致卡片为空；同一回合的恢复快照又缺少 `status`，被默认映射为“排队中”，覆盖了事件投影出的等待状态。现在从 `user_question_required.payload.calls` 恢复问题项，等待事件保留已有问题项；缺少状态的快照沿用事件已知状态。用户后来取消的另一回合仍按独立取消事件处理。
+
+先新增恢复顺序回归用例并确认旧实现失败（等待状态预期 `waiting`，实际为 `none`）；实现后该用例通过。`Timeline.test.tsx` 的 durable-event 问题卡显示与选项提交两项通过。两个定向文件合跑为 79 passed / 2 failed：失败分别是审批卡项数文案断言、运行工具活动文案断言，与问题恢复路径无关。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 通过；构建仍提示主 JS chunk 超过 500 kB。当前浏览器中的该问题回合已显示为过期，不能恢复为可提交状态；后续等待中的问题会按持久事件显示。
+
+## 2026-10-11：修复问题卡提交区被遮挡
+
+作者反馈长问题卡的底部提交区被固定 Composer 遮住。将卡片高度限制在视口高度的 42%（最多 28rem），让标题/选项正文在卡片内部滚动，并固定底部提交操作栏；移除外层对整张卡片的滚动裁切。新增布局回归断言，覆盖卡片限高、正文滚动和提交栏可见结构。
+
+验证：新增用例先在旧布局失败，修改后问题恢复、答案提交、选项交互及提交栏布局等 5 个定向用例通过；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check` 通过。在本地浏览器 720px 高视口确认提交栏保持可见、长选项内容在卡片内滚动。完整 `Timeline.test.tsx` 为 59 passed / 2 failed，失败仍是审批项数文案和运行中工具文案两个既有断言，与本次布局无关。视觉复核期间原浏览器任务显示为已完成并出现章节 Story Commit；没有点击问题提交或重试，无法从当前证据确认该回合为何在复核期间推进，变更内容未触碰。
+
+## 2026-10-12：上下文用量未知时保留空环
+
+作者反馈新对话首轮结束后上下文用量环没有显示，刷新页面后才出现。排查发现 `PromptBar` 只在上下文占用比例大于 0 时渲染进度环，导致用量尚未恢复、上下文上限暂不可用或占用为 0 时整个控件消失，与组件契约“未知时仍显示空环”不一致。现在始终显示进度环；无数据时以空环和“上下文用量暂不可用”提示表达，数据到达后再更新比例。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check` 通过；构建仍提示主 JS chunk 超过 500 kB。未运行测试套件，未刷新作者浏览器页面。
+
+## 2026-10-12：在 Composer 中附加 Skill ZIP 并由 Agent 安装
+
+按作者明确的简化流程，复用输入栏“＋”添加一个 Skill ZIP；Markdown 多选导入保持原样。ZIP 上传后以文件名 chip 显示，可移除；发送时附件引用与消息、幂等请求一起保存，空白输入也可直接发送安装请求。服务端把压缩包放在当前项目与会话隔离的隐藏目录，限制 10 MB、80 个文件和 2 MB 解压总量，拒绝路径穿越、链接、隐藏文件和非 Skill 包结构。新增 `install_attached_skill_archive` 高风险工具，预览包内 Skill 内容与文件清单，经过现有作者授权后安装到 `.storyide/skills`；脚本只存储，不自动执行。重复投递同一 request ID 时，即使安装后上传副本已清除，也会沿用现有幂等回合。
+
+验证：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过（保留既有主 JS chunk 超过 500 kB 的提示）；所涉 Python 模块 `py_compile` 通过；`git diff --check` 通过。未新增或运行测试套件；未在浏览器中上传真实 Skill 包。
+
+## 2026-10-12：进入蓝图页时刷新章节目录
+
+作者反馈 Agent 新建第二章并暂存章节蓝图提案后，蓝图界面不显示第二章，整页刷新才出现。原因是蓝图工作区离开时会卸载，但 Zustand 蓝图 store 会跨工作面保留；再次进入同一项目时原逻辑只读取当前蓝图，没有重新读取目录。现在每次挂载蓝图工作区都会刷新章节目录，同时保留同项目已选的蓝图作用域；切换项目仍回到全书蓝图。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check`；未新增或运行测试套件。构建沿用既有主 JS chunk 超过 500 kB 的提示；未刷新作者浏览器页面。
+
+## 2026-10-12：为所有 Agent 模式加入默认网页搜索
+
+参考 [pi-web-access](https://github.com/nicobailon/pi-web-access) 的 DuckDuckGo 搜索适配方式，在 StoryIDE 工具目录新增只读 `web_search`。按作者明确要求，它加入常驻工具清单并归到必需的网页搜索扩展，所以 routed、shadow、off 与基础 Agent 组合都默认可见，不需要等能力申请边界；工具目录也将它登记为独立 `web.search` 能力。采用标准库请求固定的 HTTPS DuckDuckGo HTML 搜索端点，不引入 API key 或新依赖；只输出最多 6 条带标题、URL、摘要的结果，不抓取结果页。查询外发提示、12 秒请求超时、2 MiB 响应上限、同主机 HTTPS 重定向限制、结果长度限制、明确失败状态，以及把网页内容标记为不可信，均放在工具契约和适配器里。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_web_search.py backend/agent_tool_schemas.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_runtime/extensions.py backend/agent_tools.py` 通过；`git diff --check` 通过。未新增或运行测试，未发起真实 DuckDuckGo 请求。浏览器 Timeline 已按 `results` 中的 URL/标题/摘要识别搜索来源，无需额外前端改动。
+
+## 2026-10-12：为网页搜索增加可配置服务提供方
+
+作者要求优先适配 Tavily、Exa、Brave Search API 与 SearXNG。现在 `web_search` 统一归一化四家的 JSON 响应；服务端 `STORYIDE_WEB_SEARCH_PROVIDER=auto` 按 Tavily → Exa → Brave → SearXNG 选择已配置来源，未配置时保留 DuckDuckGo 兼容回退。各家的 API 密钥及 SearXNG 地址只从服务进程环境读取，模型无法指定服务或 URL；单次搜索发给一个提供方，失败时明确返回，不自动把查询转发给其他提供方。请求仍限制在同源重定向、12 秒超时、2 MiB 响应、最多 6 条结果与有界摘要；SearXNG 远端要求 HTTPS，查询不触发结果页抓取。同步更新工具说明和 RTK 提供方/隐私约束。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_web_search.py backend/agent_tool_registry.py` 与 `git diff --check` 通过；未新增或运行测试，未发起真实 Provider 请求。
+
+## 2026-10-12：在模型与连接设置中配置网页搜索
+
+在“模型与连接”设置页增加网页搜索配置，可选择自动、Tavily、Exa、Brave Search、SearXNG 或 DuckDuckGo，并按所选服务填写 API Key 或 SearXNG 地址。搜索服务和 SearXNG 地址保存到全局用户配置；API Key 使用现有加密凭据库单独保存，读取接口只返回是否已保存/是否来自环境变量，不回传密钥。搜索工具现读取界面配置，并继续让现有服务端环境变量优先。自动模式仍按 Tavily → Exa → Brave Search → SearXNG 选择，未配置时回退到 DuckDuckGo。
+
+验证：`.venv/bin/python -m py_compile backend/web_search_settings.py backend/agent_tool_web_search.py backend/http/routers/story_settings.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 均通过。生产构建仍提示主 JS chunk 超过 500 kB。浏览器设置页已读到“网页搜索”区域、服务选择和 Tavily 密钥输入；只切换了未保存的表单选项，没有保存凭据或发起真实搜索。未新增或运行测试套件。
+
+## 2026-10-12：为网页搜索补充公开网页正文读取
+
+新增只读 `web_fetch`，可读取作者提供或 `web_search` 返回的公开 HTTPS 网页；HTML/XHTML 会抽取正文并移除脚本、样式、导航等内容，纯文本直接清理。为避免 SSRF，拒绝私有/本机/非公网解析地址及非标准端口，DNS 结果校验后固定目标 IP，跳转逐次重新校验；不发送 Cookie/授权头，也不执行页面代码。请求超时 12 秒、最多 3 次跳转、响应体 2 MiB、返回文本最多 12,000 字符，并标记网页内容为不可信资料。该工具与 `web_search` 共用 `web.search` 能力组并加入常驻工具清单，所以所有 Agent 模式都可用。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_web_fetch.py backend/agent_tool_schemas.py backend/agent_tool_registry.py backend/agent_tools.py backend/agent_tool_routing.py` 与 `git diff --check` 均通过；未新增或运行测试，也未发起真实网页请求。
+
+## 2026-10-12：发送后保留 Composer 的 @ 与 / 选择
+
+作者反馈在 Composer 中选定的 `@` 资料和 `/` 命令不会出现在用户消息气泡里。原流程会删除触发文本，只把选择放入本轮上下文/模式状态，而 Timeline 气泡只显示发送正文。现在可提交的建议项声明一段面向作者与模型的可见标记；选中时用 `@资料名`、`/续写本章`、`/视角 …`、`/目标 …`、`/技能 …` 等替换菜单触发文本，随自然语言消息一起保存，因此刷新历史后仍会显示。打开设置、压缩上下文等菜单动作不产生消息标记。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 均通过；构建保留既有主 JS chunk 超过 500 kB 的提示。未新增或运行测试套件；未刷新作者浏览器页面。
+
+## 2026-10-12：整理交付预检问题与空状态
+
+交付页原先直接展示内部问题码，待处理提案会出现两次 `pending_proposals`，且问题卡没有汇总和重新检查入口；空的交付文件区域也没有说明为什么尚无文件。现在将预检问题改成面向作者的标题与说明，显示提案数量及章节当前状态，汇总待处理项并提供重新检查。待处理提案可一键返回任务对话继续审阅；不在交付页自动应用提案，也没有放宽后端预检或生成条件。空状态会根据预检是否通过说明下一步。
+
+验证：先新增两条面板回归用例，确认旧实现会泄露内部问题码且缺少预检阻塞提示；随后 `npm --prefix frontend test -- DeliveryPanel.test.tsx`（8 项通过）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 均通过。构建仍有既有主 JS chunk 超过 500 kB 的提示；本地服务 `http://127.0.0.1:8765/` 返回 HTTP 200。预检和交付生成仍以服务端结果为准。
+
+## 2026-10-12：写入完整章节时同步完成状态
+
+作者反馈交付预检把已有正文的第一、二章显示为“待写作”。检查当前项目发现两章正文版本均非空，且最新版本由 Agent 写入，但 `write_chapter` 只更新正文并记录 Story Commit，没有同步章节状态；交付预检按 `planned` 状态拦截是既有规则。现在 `write_chapter` 的确认预览明确列出章节状态变化，并在同一个版本校验写入和 Story Commit 中把非归档章节标记为 `completed`；归档章节保持归档。预检仍要求已完成状态，不会仅凭文件存在推断章节生命周期。
+
+验证：新增回归先在旧行为下失败（预览没有 `chapter_status`）；改后 `.venv/bin/python -m pytest -q tests/test_agent_capability_integration.py`（13 项通过），Story Commit 失败回滚保护用例通过；最终定向合跑 `.venv/bin/python -m pytest -q tests/test_agent_capability_integration.py tests/test_agent_audit_remediation.py -k 'agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_queue or write_chapter_rolls_back_file_and_revision_when_story_commit_fails'`（2 项通过）。收到作者明确确认后，使用版本校验的章节写入路径把现有第一、二章状态更新为 `completed`，各记录一条 Story Commit，正文哈希未变；交付预检复查后只剩 `pending_proposals`。`git diff --check` 通过。
+
+## 2026-10-12：待审提案不再阻止已完成章节交付
+
+作者确认第一、二章应标记完成后，交付页仍显示两项预检错误。复查发现这两项是尚未审阅的世界设定与人物关系提案；交付文件只包含章节正文，提案尚未写入正典，不应阻止正文导出。现在服务端把 `pending_proposals` 放入预检 `warnings`，不再加入阻断 `issues`；若没有其他阻断项，交付按钮可用，提案仍保持待审。前端以中性提醒显示待审数量并保留返回任务对话入口。章节未完成、正文缺失等阻断条件不变，也不会自动采用提案。
+
+验证：先新增后端预检/生成回归和前端提醒/按钮回归，旧实现分别因仍返回 `blocked`、不显示提醒而失败；实现后 `.venv/bin/python -m pytest -q tests/test_narrative_director.py tests/test_review_backup.py`（69 项通过）、`npm --prefix frontend test -- --run src/features/delivery/DeliveryPanel.test.tsx src/services/delivery.test.ts`（15 项通过）、`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 均通过，`git diff --check` 通过。生产构建仍提示主 JS chunk 超过 500 kB。本机交付预检 API 返回 `status=ready`、`blocking=[]`、`warnings=[pending_proposals ×2]`；提案状态未改动。
+
+## 2026-10-12：调整无会话首页的欢迎区与起步提示
+
+参考 AI 对话首页布局，将无会话工作区从“还没有对话”说明和单独的新建按钮改为居中的创作起始区：欢迎语、原有 Composer、三条可选创作提示。提示点击后只预填输入框，不自动发送；发送仍走原来的未绑定草稿和会话创建流程。已存在的任务对话布局与共享侧栏保持原样。
+
+验证：`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 均通过。构建仍提示主 JS chunk 超过 500 kB；未运行测试套件，也未切换当前浏览器中的设置页面。
+
+## 2026-10-12：新建对话回首页并在首次发送时进入对话
+
+“新建对话”现在只清空当前选择并回到首页，不提前创建空会话，并关闭旧会话的活动流。首页首次发送时才创建会话，将未绑定草稿写入该会话；准备资料后、提交请求启动时切换到原对话布局，让首条消息与输入区动效同步出现。输入区 DOM 跨首页/对话布局保持复用，用 FLIP 从首页当前位置平滑移动到对话底部；系统开启“减少动态效果”时跳过动画。提交失败时保留会话草稿/幂等重试状态，预检资料过期时留在首页等待重新确认。
+
+验证：`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 均通过，`git diff --check` 通过。生产构建仍提示主 JS chunk 超过 500 kB；未新增或运行测试套件。
+
+## 2026-10-12：会话标题总结失败后可在重开时重试
+
+标题仍显示首条用户消息，是因为服务端先用首句作为可见兜底标题，再尽力调用模型改写；若当时模型调用未生成标题，前端此前只会对“未命名任务”重试，已变成首句的会话重开后不会再触发。现在会话时间线重放后，如果标题仍与第一条消息相同，就重新发起自动总结；后端仍以当前标题比较保护用户手动重命名。没有从截图推断这条会话最初请求的具体失败原因，重开时会再次尝试生成。
+
+验证：`npm --prefix frontend run build`（包含 TypeScript 检查）与 `git diff --check` 通过。生产构建仍提示主 JS chunk 超过 500 kB；未新增或运行测试套件。
+
+## 2026-10-12：修复思考模型标题请求只返回思考的问题
+
+直接检查截图对应会话后，确认自动标题请求已经触发，但始终返回 `generated=false`。模型与主回答使用相同的 Command Code / DeepSeek 配置；标题请求把输出上限设为 64 token，模型将额度全部用于思考，只返回 reasoning 项，没有标题正文，因此前端保留了首句兜底。将标题请求上限提高到 1,024 token；同一模型与提示在该上限下实际返回了“记忆系统设计探讨”，实际只用了 95 个输出 token。现有会话可在后端重载后再次请求自动标题，前端在重新打开仍为首句的会话时也会重试。
+
+验证：修复前以当前模型复现了 64 与 256 token 均只返回 reasoning 的情况；1,024 token 返回了标题正文。修复后 `.venv/bin/python -m py_compile backend/agent_service.py` 与 `git diff --check` 通过；后端热重载后的现有会话自动标题接口返回 `generated=true`，标题为“当前记忆系统设计探讨”。未新增或运行测试套件。
+
+## 2026-10-12：标题请求按模型能力选择最低思考档
+
+自动标题继续使用单独的模型参数覆盖，不触碰工作区全局推理设置。新增标题专用策略：当前适配器能明确发出思考关闭标记时优先关闭；否则按该服务商/模型能力表选择最低的非关闭等级（例如 Command Code + DeepSeek 使用 `low`，OpenAI GPT-5 使用 `minimal`，OpenCode Go 的 GLM-5 使用其最低可用 `high`）。未知模型没有已知等级时保留 `none`，避免向服务商发送未经支持的字段；标题输出上限保持 1,024 token，防止思考内容挤掉标题正文。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_service.py backend/provider_openai.py` 与 `git diff --check` 通过。未发起真实模型请求，也未新增或运行测试套件。
+
+
+## 2026-10-12：首页输入框可加载项目 Skill
+
+首页没有会话 ID，原有 Skill 目录接口要求 `/agent/sessions/{session_id}/skills`，导致 `/` 自动补全不会查询 Skill。新增项目级 `POST /agent/skills` 目录读取入口；服务端在无会话时使用空的会话上下文，但仍按当前项目与知识范围过滤。首页输入 `/` 现在也会加载 Skill，选择结果随首次消息提交。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m py_compile backend/agent_service.py backend/http/routers/agent.py` 和 `git diff --check` 均通过。构建仍提示主 JS chunk 超过 500 kB；未新增或运行测试套件。
+
+## 2026-10-12：安装三个网文辅助 Skill
+
+按作者要求，将已修复的 `webnovel-extractor`、`webnovel-corpus-cleaner`、`webnovel-writing-agent` 从提供的本地目录安装至应用级 `skills/`，与已有写作 Skill 并列。复制说明、脚本、参考资料与回归测试，排除 Python 缓存；逐文件校验与来源一致，无同名覆盖。它们作为内置资源可由小说项目发现；未增加脚本自动执行或通用命令权限，未改运行时代码。
+
+验证：使用 `SkillRuntime` 在临时空项目中发现三个名称且 `source=builtin`，读取三个入口及写作参考资料成功。分别执行 `.venv/bin/python -m unittest discover -s skills/webnovel-extractor/tests -v`、`.venv/bin/python -m unittest discover -s skills/webnovel-corpus-cleaner/tests -v`、`.venv/bin/python -m unittest discover -s skills/webnovel-writing-agent/tests -v`，共 22 项通过。没有访问真实 vault 或调用真实模型；无环境阻塞。
+
+## 2026-10-12：把三项固定创作流程接入现有 `/` 工作流
+
+作者指出工作流入口已在 Composer 的 `/` 选单中，因此直接扩展现有选单，不新建第二套菜单。新增共享流程定义，让 `/` 和首页“可以从这里开始”三张卡共用名称、说明和提示词：按蓝图写章节、审校并修订章节、补全正典设定。前两项沿用现有章节成果与审校报告机制；第三项新增 `canon_completion` 非成果工作流，只能基于已有资料暂存最多三条材料提案，不得直接写入或采纳正典。章节/审校/提案流程都在发送后按已接受结果清除本轮模式；未确认的传输状态仍保留原请求供幂等重试。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`.venv/bin/python -m py_compile backend/agent_contracts.py backend/agent_harness.py backend/agent_service.py backend/http/routers/agent.py` 和 `git diff --check` 均通过。构建仍提示主 JS chunk 超过 500 kB；未新增或运行测试套件。
+
+
+## 2026-10-12：改造原生长篇规划与故事审稿 Skill
+
+从作者提供的 oh-story-claudecode 0.8.5 提炼 `skills/story-long-write` 和 `skills/story-review`，保留 MIT 许可及来源；使用现有上下文、蓝图、章节与资料工具，审稿默认只读，正文提交服从当前授权和 Story Commit，不迁入上游追踪库、Hooks、Dashboard 或脚本运行机制。`webnovel-writing-agent` 调整为题材参考，避免与通用长篇流程重叠；更新 docs/agent-skills.md。
+
+按 RED→GREEN 新增目录/参考加载与跨项目覆盖测试（4 failed→4 passed）。修复两项旧目录测试对内置技能数量的固定假设，使其使用隔离的 builtin_roots。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_skills.py tests/test_builtin_story_workflow_skills.py`：17 passed，真实 vault 未触碰；三个受影响技能的 quick_validate 通过，受影响文件 diff 检查通过。无真实 Provider 调用；文学效果与安装包分发未实测，无环境阻塞。详见 [适配与验证记录](2026-10-12-native-story-workflow-skills.md)。
+
+
+## 2026-10-12：完成小说技能全量原生适配与安装
+
+补齐 oh-story-claudecode 0.8.5 其余 11 个入口，共 13 项安装在应用级 `skills/`，覆盖导航、准备、长短篇写作与拆文、旧稿重建、市场调研、审稿、去 AI 味、封面方案、公开网页研究。browser-cdp 改为 story-web-research，story-setup 改为项目准备检查；未移植浏览器登录接管、CLI/Hooks/追踪库。当前无图像工具，story-cover 明确只交付简报和提示词。正文、资料、文件写入均沿现有授权与项目隔离；每项保留 MIT 许可与来源。
+
+验证：参数化发现/隔离测试先 RED（22 failed / 4 passed）；修正引用中的父路径后，`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_skills.py tests/test_builtin_story_workflow_skills.py` 为 39 passed，未访问真实 vault。13 项 quick_validate 通过，入口/参考/许可与跨技能依赖检查通过。无真实 Provider 调用、文学效果或独立安装包测试；仅既有 Starlette/AnyIO 弃用提醒，无执行环境阻塞。完整映射与能力限制见 [适配与验证记录](2026-10-12-native-story-workflow-skills.md)。
+
+## 2026-10-12：首页起步工作流卡片视觉优化
+
+为首页三项现有工作流卡片加入内联 SVG：书本代表按蓝图写章节，文档与勾选代表审校，资料页与加号代表补全正典。卡片采用主题色图标底、轻描边与阴影，并补充悬停抬起、方向提示、键盘焦点样式和 reduced-motion 处理；原有工作流选择和预填提示逻辑保持不变。
+
+验证：`npm --prefix frontend run build` 通过（其中包含 `tsc --noEmit`）；浏览器确认首页三张卡片正常渲染并截图目视检查；`git diff --check` 通过。构建仍提示主 JS chunk 超过 500 kB；未新增或运行测试套件。
+
+
+## 2026-10-12：合并语料技能，收敛重复写作入口
+
+按作者确认的方案，将应用级 webnovel-extractor、webnovel-corpus-cleaner、webnovel-writing-agent 三个入口撤下，合并为 `skills/webnovel-corpus`。保留三个标准库脚本与 22 项回归，清洗器 TXT 模式改为加载本技能同目录解析器。技能仅按需解析/清洗/统计，不自动运行代码或修改正典；历史不可信统计保留隔离说明。题材机制及任务模板迁至 story-long-write/references，删除重复通用评估流程，更新 story-import 与文档引用。未修改云盘原包或作者项目中的本地覆盖副本。当前应用内置入口数为 15。
+
+RED：目录合并测试因新技能缺失失败；独立安装 CLI 流水线测试同样在未创建新目录时失败。GREEN：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_skills.py tests/test_builtin_story_workflow_skills.py tests/test_webnovel_corpus_pipeline.py` 为 41 passed，真实 vault 未触碰；`.venv/bin/python -m unittest discover -s skills/webnovel-corpus/tests -v` 为 22 passed。CLI 测试在临时独立安装目录中验证 TXT 分章、JSON/TXT 清洗一致、日志与来源指纹、统计以及拒绝覆盖输入/已有输出。相关技能格式和递归引用检查通过，保留原许可来源边界；无真实 Provider 调用。只有既有 Starlette/AnyIO 弃用提醒，无环境阻塞。
+
+## 2026-10-12：让 Agent 在相关任务中主动加载 Skill
+
+修复 routed 模式的首批工具声明：把只读 `list_skills`、`view_skill` 加入常驻工具，避免系统指令要求加载 Skill、模型却因工具未声明而无法调用。系统提示现在要求先按 Skill 索引匹配任务；命中时先用 `view_skill` 读取正文，未命中不加载无关技能。按首页现有工作流明确绑定：章节续写/局部改写加载 `story-long-write` 与 `humanized-chinese-prose`，章节审校加载 `story-review`。没有扩大 Skill 权限或改变其低信任边界。
+
+验证：新增用例先 RED（4 项失败），实现后 `.venv/bin/python -m pytest -q tests/agent_runtime/test_agent_tool_router.py tests/test_agent_skills.py tests/agent_runtime/test_extensions_and_flows.py -k 'not every_registered_tool_is_claimed_by_one_extension'` 为 251 passed、1 deselected。全量相关文件运行另发现扩展守卫因现有 `calculate` 工具未归入扩展而失败；该问题不受本次 Skill 路由修改影响，本次未扩展处理。仅既有 Starlette/AnyIO 弃用提醒；未调用真实 Provider。
+
+## 2026-10-12：为 Skill 增加定义明确的分类与渐进式路由
+
+为内置 Skill 路由分类补上固定定义，并为 ZIP 安装增加只读 `inspect_attached_skill_archive`：Agent 先阅读有界 `SKILL.md`，再查看现有 `list_skills` 分类。复用分类时沿用原定义；只有没有适合分类时才允许创建小写 kebab-case 自定义分类，必须附不超过 240 字的范围定义。同名分类定义冲突会被拒绝；新安装不能落到 `unclassified`，该项只用于未标注的旧 Skill。适用/排除提示分别限定最多 6 条并与正文指纹绑定。系统提示索引只携带分组、定义、触发/排除提示，不预载技能正文；`view_skill` 仍按需加载。检查工具接入 `skills.read`，安装仍通过原有高风险 preview/作者授权，不运行包内脚本。
+
+验证：三个聚焦用例先按预期 RED，暴露目录缺少分类元数据、正文变更后旧提示未失效、安装参数不接收分类的问题；随后补充新分类必须定义、复用既有定义、拒绝冲突定义的边界用例。`PYTHONPATH=tests .venv/bin/python -m pytest -q tests/test_agent_skills.py tests/test_agent_tool_scope.py tests/test_agent_tool_registry.py tests/agent_runtime/test_tool_discovery.py tests/agent_runtime/test_agent_tool_router.py`：337 passed，只有既有 Starlette/AnyIO 弃用提醒。静态检查 `.venv/bin/python -m py_compile backend/agent_skill_routing.py backend/agent_skills.py backend/agent_tool_schemas.py backend/agent_tool_skills.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tools.py backend/agent_harness.py` 与 `git diff --check` 通过。无真实 Provider 调用；无环境阻塞。
+
+## 2026-10-12：首页品牌标志与轻量入场动效
+
+上一版 SVG 将原图简化成几何图形，丢失了手绘圆印、卷轴、题字和砚台细节。现改为把作者提供的原始标志裁图去纸底后嵌入自包含 SVG，保留原有笔触、字形、配色与比例；裁图避开无关水印。首页浅色使用原始黑墨，深色版只将黑墨反白，标志区域保持透明。PWA 小图标仍使用品牌纸色底以保证系统图标可辨。标志宽度随视口在 184–240px 间调整，并与欢迎语拉开间距。原有 720ms 淡入和轻微上移动效、欢迎语延迟 100ms 入场及减少动态效果支持继续保留。
+
+验证：`node scripts/generate_brand_svg_assets.mjs` 生成透明底、浅/深主题标志及 SVG；`node scripts/render_brand_icons.mjs` 生成 5 个 PWA PNG 尺寸；`npm --prefix frontend run build`（含类型检查）与 `git diff --check` 通过。在本地浏览器实看浅/深主题，主图案透明、深色主题的黑墨反白，笔触与文字均来自原图。未运行测试套件。构建保留现有主 JS chunk 超过 500kB 的提示。
+
+## 2026-10-12：任务页文稿入口改为图标
+
+把页头的“文稿”文字按钮换成 Page 图标，移除多余箭头并缩至与“更多”相同的工具按钮尺寸；保留“打开文稿”的无障碍名称和悬停提示，点击行为不变。
+
+验证：`npm --prefix frontend run build`（含类型检查）和 `git diff --check` 通过；刷新本地页面后确认图标出现。未新增或运行测试套件。构建仍提示主 JS chunk 超过 500 kB。
+
+## 2026-10-12：补齐聚合服务模型输出上限回退
+
+检查 CommandCode 公共 `/models` 目录：模型记录公布 `context_length` 与接口路由，没有公布 `max_output_tokens`。模型目录加载现在会在原生输出上限缺失时尝试 models.dev；CommandCode 仅按已知模型命名空间映射到对应上游目录（如 DeepSeek、Qwen、Claude、GPT），并只合并注册表中精确匹配的模型项。无法映射或精确匹配时继续保持输出上限未知，不推算成原生值。仍由现有 Agent 任务输出预算与剩余上下文共同限制请求额度。
+
+验证：`.venv/bin/python -m py_compile backend/model_settings.py` 与 `git diff --check` 通过；只读核对了 CommandCode `/models` 与 models.dev 中若干当前精确模型项，未进行真实推理调用。未新增或运行测试套件。
+
+## 2026-10-12：区分模型原生上限与 Agent 单次输出预算
+
+DeepSeek 官方模型目录把 V4.1 Flash 列为 `context_window=1,048,576`、`max_output_tokens=393,216`（标称 1M / 384K）；CommandCode 对应的命名空间模型目录不公布原生输出上限，`deepseek/deepseek-v4.1-flash` 的静态能力值按作者提供的平台规格登记。模型能力元数据仍按 Provider API → 已核对的文档规格 → models.dev 补全，来源标签按服务商区分。将普通 Agent 单次输出兜底从 8,192 调到 16,384，贴合常见 Agent 单轮 4K–16K 的实用范围；原生模型上限只作硬上限，不会自动变成默认生成目标。即使缺少上下文窗口，较大的模型原生上限也不能扩大此 Agent 预算；实际请求仍由 Agent 预算、模型上限和剩余上下文共同取最小值。
+
+静态验证：`.venv/bin/python -m py_compile backend/model_catalog.py backend/model_settings.py backend/agent_harness.py` 与 `git diff --check`。未新增或运行测试套件；未向 CommandCode 或 DeepSeek 发起真实生成请求。DeepSeek 数值由 [官方模型目录](https://api-docs.deepseek.com/api/list-models/) 及 [官方模型与价格页](https://api-docs.deepseek.com/quick_start/pricing/) 核对；CommandCode 专属声明依据作者提供的规格，尚未通过真实端点验证。
+
+## 2026-10-12：Agent 输出上限自动分段续写
+
+Agent 纯文本回答明确以 `length` 结束时，core 会在最多 3 次自动续写内把剩余内容接上；仅当每段都以正常 `stop` 结束、且中间没有作者插话或工具调用时，才把各段拼成最终完成回答。内部续写提示保存在协议历史中供模型接续，但不作为用户气泡投影，也不会被后续工具路由当成作者意图。续写仍受原 Agent 回合上限约束；到达续写/轮数上限后保留残稿并报告 `output_incomplete`。
+
+Provider 收到明确 `length` 终止、且工具参数 JSON 不完整时，现在允许带着空参数的调用帧进入 core；core 只把它记为失败工具结果，不执行不完整调用，再让模型按剩余轮数重新发出完整调用。其他终止原因下的无效 JSON 仍是 Provider 错误。取消、Provider 错误、工具结果后的不完整正文和多次续写仍被截断，均不记为成功，也不绕过现有章节写入审批。
+
+参考了 [DeepSeek Harness 的输出上限故障处理](https://github.com/sandbaseai/deepseek-harness-handbook/blob/main/docs/en/troubleshooting/output-token-limit-reached.md) 中按 `finish_reason=length` 识别截断、禁止执行残缺工具参数的边界，以及 [DeepSeek Harness goal-round-driver](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/goal/goal-round-driver/README.md) 对达到输出上限即停止目标回合的显式状态处理。本项目在此基础上采用有限次同回合纯文本续写，保留明确终止态。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py backend/agent_runtime/provider.py` 与 `git diff --check`。未新增或运行测试套件；未调用真实 Provider。多段生成超过既有单回合可见输出字符硬限时仍会安全失败；此实现不把不完整章节工具参数拼接后写入正典。
+
+## 2026-10-12：长章节分段暂存与汇总审批
+
+新增会话/项目隔离的章节草稿与片段表（Agent schema v15）。`stage_chapter_draft_segment` 每段最多 5,000 字、最多 40 段；同一段只接受相同内容的幂等重试，不允许覆盖；总正文最多 200,000 字。`finalize_chapter_draft` 验证段序连续、逐段 SHA-256 与汇总长度后冻结草稿，并确认其目标章节修订和正文指纹仍未变化；工具结果带全文长度、哈希和有界的开头/结尾摘录。较长 `write_chapter` 只能引用同会话已冻结的 `draft_id`；短正文内联上限 5,000 字。汇总过程仅写 Agent 候选区，不修改正典；最终仍走原 `write_chapter` 版本绑定审批、章节 CAS、完成状态与 Story Commit。审批基线绑定草稿 ID、正文哈希、段数、总字数、章节修订与原文指纹；大差异预览按现有卡片上限缩短并明确提示。
+
+验证：`.venv/bin/python -m py_compile backend/agent_chapter_drafts.py backend/agent_tool_schemas.py backend/agent_tool_contracts.py backend/agent_store_schema.py backend/schema_versions.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tools.py backend/agent_service.py` 与 `git diff --check` 通过；同步更新 Agent schema v15 的既有形状快照。未新增或运行测试套件，也未调用真实 Provider。备份和项目删除沿用 Agent 数据库按 `agent_` / `agent_v2_` 表前缀的 project_id 扫描，新增表随项目隔离、备份快照与删除清理。
+
+## 2026-10-12：流式思考区不再预留空白高度
+
+移除思考区在回答开始前固定预留的 176px 和高度展开动画。思考内容尚未到达时只显示紧凑状态行；实际文本到达后再按内容占位，减少慢速思考流造成的上方空白和正文跳动。
+
+静态检查：`git diff --check`。未运行测试或真实 Provider。
+
+## 2026-10-12：思考区与工具调用区分离
+
+思考区只显示思考文本和运行状态；移除其中重复渲染的搜索、编码及普通工具轨迹。工具调用详情与资料采用结果继续集中显示在下方“工具调用”区域；没有思考文本时不再展开空的思考面板。
+
+验证：`npm --prefix frontend run build`（含 typecheck）与 `git diff --check` 通过。未运行测试或真实 Provider。
+
+## 2026-10-12：审批续跑时累加思考耗时
+
+思考耗时改为按每个实际运行段累加：暂停等待作者确认时，将该段 `duration_ms` 一并写入 `run_waiting` 事件；续跑后的终态事件提供后续运行段。较早的等待事件没有用量时，按 `run_started` 与 `run_waiting` 的服务端时间戳补算，不计作者等待时间。作者显式重试或重新生成时重新开始计时，避免把前一轮手动重试的耗时混入本次结果。
+
+静态验证：`npm --prefix frontend run typecheck`、`.venv/bin/python -m py_compile backend/agent_store.py` 与 `git diff --check` 均通过。未新增或运行测试，也未调用真实 Provider。
+
+## 2026-10-13：侧栏欢迎页入口与交互过渡
+
+展开和折叠侧栏都保留独立“首页”；首页与新建对话加号共用当前任务欢迎页流程。新建入口只放在展开态“对话”标题后，折叠轨道不显示加号，原折叠“＋”位置改为首页图标。文稿入口使用 Page 图标。项目内容、对话行和设置行共用滑动悬浮/键盘焦点底色；非抽屉侧栏折叠时平滑过渡宽度。搜索入口并入“对话”标题栏，展开时覆盖整条标题栏，归档筛选放在下一行；展开搜索后自动聚焦，Escape/收起按钮关闭并将焦点还回搜索入口，折叠侧栏时搜索状态收起但保留筛选值。
+
+验证：`npm --prefix frontend run typecheck` 和 `npm --prefix frontend run build` 通过；`git diff --check` 通过。构建保留现有主 JS chunk 超过 500 kB 的提示。浏览器确认侧栏入口、搜索展开位置/自动聚焦、键盘焦点滑动高亮与 inline rail 的 220ms 宽度过渡；未新增或运行测试套件。
+
+## 2026-10-13：侧栏新建对话直达会话
+
+展开侧栏的“对话”标题行增加创建状态反馈。点击 `+` 后先通过会话 API 创建空白会话，再选中它进入对话；新会话插入列表顶部，首次发言仍可触发自动标题。若当前在搜索或归档列表，会先切回进行中列表。独立的“首页”按钮仅返回欢迎页，不再承担新建会话行为；折叠侧栏不显示 `+`。同时整理对话标题、数量、搜索和状态筛选的视觉层级。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 和 `git diff --check` 通过；浏览器检查了展开侧栏及欢迎页。未运行测试套件或创建额外会话。
+
+## 2026-10-13：修复侧栏会话菜单点击被拦截
+
+对话行的整行选择按钮带有 `z-10`，覆盖了绝对定位的三个点操作按钮，导致 pointer 命中任务选择按钮、菜单无法打开。将操作按钮提升到行上层，保留整行选择行为。
+
+验证：`npm --prefix frontend run build` 和 `git diff --check` 通过；浏览器确认点击首条会话的三个点后，“归档对话”菜单显示。未执行归档或运行测试套件。
+
+## 2026-10-13：Agent 可驳回待审故事资料提案
+
+增加 `reject_story_proposals` 工具。Agent 先读取当前项目待审提案，再按精确 ID 驳回正典人物、关系、事实、资料或故事线等故事资料提案；目标可来自先前对话，不再错误限制为本对话的 `thread_*` 类型。仍需匹配当前回合的工具暴露清单和已批准预览，预览绑定提案内容哈希。状态更新使用项目范围、原状态与内容哈希做 CAS，避免并发审阅后覆盖新状态；重复驳回按幂等结果报告。驳回只变更提案状态，不写正典、不生成 Story Commit。作者同时明确要求重提时，路由也可开放现有提案工具，替代项仍单独预览并等待授权。
+
+验证：首次接入后在当前项目的实际待审清单上发现两项边界漏配（`entity_create`、`relationship_create` 来自历史会话），原有拒绝范围会在写状态前拦截；现已按 `_DIRECT_STORY_PROPOSAL_KINDS` 与项目可见待审列表放宽类型/会话限制，保留回合工具清单、审批预览哈希与 CAS。`.venv/bin/python -m py_compile` 和 `git diff --check` 通过。未执行驳回、未运行测试套件或调用真实 Provider。
+
+## 2026-10-13：上下文圆环改为当前用量估算
+
+上下文圆环不再只读上一轮最大的 `max_input_tokens`。优先以最近一次 `request_budget.estimated_input_tokens`（已包含完整模型请求、系统提示与工具声明）为基准，按事件序列追加此后新产生的用户消息、思考/正文、工具调用参数与工具结果估算；流式事件到达时圆环随之更新。单请求结束后若有完整 Provider 用量则优先使用其真实 input+output 总量，多请求不把整轮累计 usage 错当成当前上下文。旧会话回退到已存用量；事件恢复有缺口或上下文压缩检查点刚确认、尚未产生新请求时显示暂不可用。估算值在提示和无障碍文本中明确标记“估算”。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与针对本次三个源码文件的 `git diff --check` 均通过。构建仍有既存的主 JS chunk 大于 500 kB 提醒。未新增或运行测试套件；未调用真实 Provider。未做真实会话用量对照，仍需在使用中的对话里确认流式递增与压缩后重置。
+
+## 2026-10-13：上下文圆环文案简化
+
+圆环悬浮提示、屏幕阅读器名称和进度描述不再显示“估算”，悬浮提示保留上下文百分比与 token 数。
+
+验证：`npm --prefix frontend run typecheck` 与 `git diff --check`。未运行测试套件。
+
+## 2026-10-13：Agent 创建项目自定义关系类型
+
+新增高风险 Agent 工具 `create_story_relation_type`，使用现有关系类型规范化规则校验名称、别名、方向和两端实体类型，拒绝保留名及重复定义，并通过精确变更预览进入既有授权流程。类型写入当前项目的关系类型目录，生成独立 schema revision；后续建立关系仍需作者明确提出，并走关系写入自己的预览和授权。`list_story_relation_types` 现在同时返回内置类型与当前项目的自定义类型，便于 Agent 在创建前检查并在创建后使用稳定 ID。
+
+实体扩展属性能力仍是候选式的：Agent 可以通过 `stage_material_change` 提议新字段及初始值，作者在资料候选界面审阅并采用后记录 Story Commit；Agent 没有直接增删字段定义或直接读写实体扩展字段值的工具，本次未扩大这部分能力。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tool_story_reads.py backend/agent_tool_relation_types.py backend/agent_tools.py` 编译通过；`git diff --check -- backend/agent_tool_schemas.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tool_story_reads.py backend/agent_tools.py docs/implementation/rebuild-progress.md` 通过；CodeGraph 已返回新工具的当前源码及调用链。按当前工作约束未新增或运行测试套件，未调用真实 Provider。
+
+## 2026-10-13：Agent 读取、新建与更新实体扩展属性
+
+新增 `get_material_extension_properties`，按模型可见资料范围读取适用的扩展字段、字段 ID、类型、选项与当前值，支持按字段 ID 和 offset 分页；跨范围或已失效的实体引用不回传目标 ID。新增 `create_material_extension_field`，支持 text、long_text、number、choice、reference 五种既有字段类型；choice 的选项与字段定义在同一高风险审批动作中创建，字段类型默认为资料类型共用，也可只绑定当前资料。创建前检查重复名、字段绑定上限、选项规范与目标资料版本，审批后再次核对版本和资料类型。
+
+`write_material_change` 与 `stage_material_change` 接受 `changes.extension_values`，使用字段稳定 ID 写入或清空既有扩展字段。直接结构化写入沿用正典写入授权和 Story Commit；明确要求候选时仍可暂存，并在作者采用时写入。实体引用写入在预览和执行时都检查会话资料范围；字段定义始终走独立高风险审批，未开放删除定义能力。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py backend/agent_tool_material_fields.py backend/agent_tool_registry.py backend/agent_tool_proposals.py backend/agent_tools.py backend/agent_tool_routing.py backend/story_material_field_service.py backend/story_material_candidates.py backend/story_write_coordinator.py` 与 `git diff --check` 通过。未新增或运行测试套件，也未调用真实 Provider。运行时端到端行为尚未通过真实 Agent 回合验证。
+
+## 2026-10-13：放宽审批恢复检查点的有界容量
+
+批量新增实体扩展属性时，会话累计显示 56 次工具调用；第二次尝试进入审批挂起后，服务端保存恢复检查点时因完整 transcript 超过 256,000 字符而抛出 `checkpoint payload exceeds the Agent payload limit`，挂起事务回滚并显示 `agent_failed`。将检查点上限与已有会话历史持久化硬上限统一为 480,000 字符；检查点继续保存原样 transcript 与工具参数，不截断、不拼接残缺参数，也不改变高风险字段定义审批。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_store.py` 与 `git diff --check -- backend/agent_store.py docs/implementation/rebuild-progress.md`。按当前工作约束未新增或运行测试套件；未重放失败会话或调用真实 Provider。原失败会话不会自动恢复，作者需重新提交批量任务；超过新的 480,000 字符硬上限时仍会明确失败，不会丢弃恢复数据。
+
+## 2026-10-13：保留完整的待审批批次投影
+
+批量新建扩展属性时，数据库正确保存了 19 项审批，其中 17 项已批准、2 项仍待处理；但浏览器 DTO 将审批批次限制为 24,000 字符，按顺序截掉末尾两项，页面只显示已批准卡片，回合因此持续等待。将公开批次预算与持久化批次上限对齐到 64,000 字符，并将待审批批次放在回合投影优先位置、把回合 DTO 上限调到 160,000 字符，避免上下文或长回答预算挤掉审批入口。不会替作者批准剩余操作。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_contracts.py` 与 `git diff --check -- backend/agent_contracts.py docs/implementation/rebuild-progress.md`。只读检查当前会话投影：19 项均返回，最后 2 项仍为待批准；未新增或运行测试套件，也未调用真实 Provider。
+
+## 2026-10-13：全局故事时间与实体时点状态
+
+新增项目级时间模型（历法、纪元、最小单位、约定）、沿用故事位置与显式 precedence 边，并为实体名称/简介、内建资料档案字段和扩展字段记录时点前后值。时点查询只使用显式位置关系；没有历史的当前值显示为未锚定，无法建立顺序的并行位置显示为未知，冲突分支单独报告。修正了新扩展字段首次写入被重复记两次的情况。
+
+Agent 可读取与维护时间模型、登记位置、声明先后关系、读取实体在具体位置的字段状态；`write_material_change` / `stage_material_change` 支持显式 `effective_position_id`，未给位置时不会伪造历史。资料时点读取遵循当前会话资料范围，扩展实体引用也按可见范围隐藏。上下文会带入已配置的项目时间规则与明确目标/读者位置及其先后闭包。作者界面增加时间模型编辑面板，并在实体时点页展示结构化字段状态。Story Commit 快照/恢复、备份表计数与项目删除顺序均已包含新增数据。
+
+静态验证：`.venv/bin/python -m py_compile backend/schema_versions.py backend/story_state.py backend/story_time_repository.py backend/story_commit_protocol.py backend/story_backup.py backend/story_project_repository.py backend/story_timeline_projection.py backend/story_material_candidates.py backend/story_write_coordinator.py backend/agent_tool_schemas.py backend/agent_tool_proposals.py backend/agent_tool_registry.py backend/agent_tool_routing.py backend/agent_tools.py backend/story_review.py backend/context_prep.py backend/http/routers/story_records.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 通过。按当前工作约束未新增或运行测试套件；未运行真实 Provider，未重启当前服务。还未用真实 Agent 回合走过“登记时点→审批写入→回到旧时点读取”的端到端流程。
+
+## 2026-10-13：修复实体扩展属性写入参数被校验器清空
+
+真实失败回合中的 `write_material_change` 多次在暂存前报 `NoneType` 没有 `get`。根因是 `WriteMaterialChangeArgs.reject_custom_field_suggestions` 在允许普通 `changes` 时漏掉 `return value`，Pydantic 因而把参数字典替换成 `None`；资料写入处理器随后访问 `args.changes.get(...)` 崩溃。现已返回经过校验的原字典，仍拒绝通过此工具创建字段定义，字段定义继续走单独的候选/审批路径。使用隔离的数据库副本重放失败参数确认了修复前的异常，不触碰项目资料；失败回合的扩展值写入未进入暂存。该回合已因 12 次变更预算停止，需要新开较小批次继续。
+
+验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py`、`git diff --check -- backend/agent_tool_schemas.py docs/implementation/rebuild-progress.md` 通过；本地热重载服务仍在运行，`http://127.0.0.1:8765/` 返回 200。未新增或运行测试套件、未重放修复后的真实 Agent 请求，未修改生产故事资料。
+
+## 2026-10-13：修复扩展属性写入的 Story Commit 回滚路径
+
+真实写入失败的 `limit must be between 1 and 200` 来自 Story Commit 快照：`get_time_model` 曾请求 `list_positions(limit=500)`，违反位置仓库的 200 条显式分页上限。改为读取完整有序位置集合，与故事时间快照的既有读取方式一致。该异常发生在扩展字段更新及其资料 Markdown 同步之后、Story Commit 事务完成之前；数据库事务会回滚，所以不会留下正典值或 Story Commit。
+
+同时修复文件侧回滚快照漏项：`material_update` 写入 `changes.extension_values` 时也会同步 `自定义资料.md`，现会在写入前快照该文件；若随后 Story Commit 失败，沿用现有指纹保护恢复原内容，避免数据库回滚而 Markdown 留下孤立值。无效 choice 标签仍按字段定义报 `unknown option`；choice 写入必须传选项 ID。
+
+静态验证：`.venv/bin/python -m py_compile backend/story_time_repository.py backend/story_review.py` 与 `git diff --check -- backend/story_review.py docs/implementation/rebuild-progress.md`。未新增或运行测试套件，未再次调用真实 Agent，也未修改项目数据库或资料文件；失败会话未重放。
+
+只读核对失败回合后发现，忽略跟踪的 `data/自定义资料.md` 已包含该批次的扩展值，文件修改时间与最后一次失败的选项 ID 重试相差不到一秒；SQLite 中没有对应的 `document_operations` 回执，因为外层 Story Commit 事务回滚了它们。文件没有可用的写前快照，因此本次不猜测原文、不覆盖资料文件。作者重跑原清单时，成功写入会让结构化值与这份 Markdown 投影一致；在此之前，这些 Markdown 值不能视为已提交的故事资料。
+
+## 2026-10-13：防止长回合后上下文圆环掉回低位
+
+根因是会话历史落库上限固定为 120,000 字符，通用 transcript 还限制为 120 条消息。裁剪只允许从用户消息边界开始；如果超限的是当前唯一一轮，旧逻辑会清空整段 transcript。长工具回合因此可能让下一轮只带上新问题，圆环随实际请求回到约 1%。
+
+将持久 transcript 上限提高到现有运行时硬上限 480,000 字符，并把消息数护栏提高到 1,000；下一次请求仍按模型上下文窗口计算自己的输入裁剪预算，持久化增长不会绕过模型窗口。真实请求预算事件现在只记录实际消息条数、角色条数与工具定义数量，不包含提示词、工具参数或正文；圆环悬浮信息显示这些数量，便于确认历史是否进入请求。
+
+静态验证：`.venv/bin/python -m py_compile backend/agent_runtime/history.py backend/agent_runtime/request_budget.py backend/agent_service.py`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 与 `git diff --check` 通过。构建保留既有主 JS chunk 超过 500 kB 提醒。未新增或运行测试套件，未调用真实 Provider，未重启服务；当前仍需在原长对话提交下一轮，确认请求消息数与圆环不再异常回落。超过 480,000 字符的单轮 transcript 仍受现有硬上限约束。
+
+## 2026-10-13：中文小说叙事默认节奏与去模板化路由
+
+将场景化表达设为中文正文默认：故事事实、因果和作者声音继续严格保持，场景轻重允许不均；可保留符合视角、无需回收成伏笔的普通观察；人物对话可在场景支持时偏题、停顿或避答，不设闲笔或停顿配额。强化反模板诊断，覆盖功能化场景、只递信息的对话、动作后的重复解释及章纲节点等量铺开。
+
+为 `humanized-chinese-prose`、`story-long-write`、`story-short-write`、`story-deslop` 添加指纹匹配的路由 sidecar，统一归入 `story-writing`。常规正文路由到相应长短篇流程；作者明确提出 AI 味或具体节奏/细节/对话症状时，再按需加载去模板化参考，保持渐进式加载并避免把个别偏好变成机械规则。
+
+验证：`git diff --check -- docs/implementation/rebuild-progress.md skills/humanized-chinese-prose/SKILL.md skills/humanized-chinese-prose/references/anti-ai-patterns-zh.md`；`rg -n '[ \\t]+$' docs/implementation/rebuild-progress.md skills/humanized-chinese-prose/SKILL.md skills/humanized-chinese-prose/references/anti-ai-patterns-zh.md skills/story-long-write/SKILL.md skills/story-long-write/references/chapter.md skills/story-short-write/SKILL.md skills/story-deslop/SKILL.md skills/humanized-chinese-prose/.storyide-routing.json skills/story-long-write/.storyide-routing.json skills/story-short-write/.storyide-routing.json skills/story-deslop/.storyide-routing.json`；临时 Python 静态检查确认四个 sidecar 均可解析、指纹与当前 `SKILL.md` 相符且路由描述未超限。未新增或运行测试套件，未调用真实 Provider。
+
+## 2026-10-13：按首章样例强化场景呼吸与动机留白
+
+作者试写的首章显示，已有规则能容纳局部停顿和被打断的对话，但整章仍容易把场景细节都编进因果链，并让每个剧情节点紧接下一个节点。补充起草前检查：发现节拍等量、细节过度功能化时，调整叙述停留并保留来自视角人物当下注意的普通动作/观察；检查对话是否总完整传递信息，以及选择后是否把利弊和意义解释过头。仍不设闲笔配额、不为“像真人”随机添加细节或事实。
+
+验证：更新中文正文技能后重算并核对其 sidecar SHA-256；`git diff --check -- docs/implementation/rebuild-progress.md skills/humanized-chinese-prose/SKILL.md`。未新增或运行测试套件，未调用真实 Provider。
+
+## 2026-10-13：补充正文场景转场承接检查
+
+根据首章反馈增加跨场景连续性复核：时间、地点、人物移动和上一场后果需有足够锚点；必要时补最小的具体动作或状态变化，不把有意跳切误判成缺口，也不使用机械连接词填缝。中文正文技能和去模板化参考均加入此项；长篇章节写作增加场景边界检查。路由 sidecar 加入“转场太突兀”触发提示并更新当前技能指纹。
+
+验证：`git diff --check -- docs/implementation/rebuild-progress.md skills/humanized-chinese-prose/SKILL.md skills/humanized-chinese-prose/references/anti-ai-patterns-zh.md skills/story-long-write/references/chapter.md`；Python 静态检查四个 sidecar 的 JSON、分类和 SHA-256 指纹。未新增或运行测试套件，未调用真实 Provider。
+
+## 2026-10-13：修复长思维链展开后的空白区
+
+思考记录按段落淡入时，旧实现将动画延迟按段落序号线性累加；长思维链会先占据布局高度、后续段落却长时间保持透明。将错峰入场限制在前三段，保留短促的层次动画，同时让其余段落在同一短窗口内显示，避免长链留下大块空白。未改变思考文本、工具调用或生成流程。验证：`npm --prefix frontend run build`（含 TypeScript 检查）通过；Vite 保留既有主 JS chunk 超过 500 kB 提醒。未新增或运行测试套件；未重启服务。
+
+## 2026-10-13：解除显式读取技能的工具依赖循环
+
+技能目录仍根据本轮工具集标记不可执行的技能，但显式 `view_skill` 读取正文时不再因尚未开放其写入工具而返回“skill not found”。读取结果会列出当前缺失的 `requires_tools`；实际章节读取、写入仍必须单独通过本轮能力开放和授权流程。验证：`.venv/bin/python -m py_compile backend/agent_skills.py backend/agent_tool_registry.py` 通过；未新增或运行测试套件。服务以 Uvicorn `--reload` 运行，无需手工重启。
+
+## 2026-10-13：Pi 式自动上下文压缩实施方案交付（未实施）
+
+按作者确定的方向交付 [Luna 实施计划 CC00–CC10](../superpowers/plans/2026-10-13-agent-context-compaction-luna-plan.md) 与 [可复制交接提示](agent-context-compaction-luna-handoff.md)：压缩时机按服务端模型 token 窗口减输出预留与固定安全余量；废弃 384 KiB 软阈值与完整 Agent 历史 512 KiB 入队限制。只读核对发现 480,000 字符历史预算/落库和恢复检查点、1,000 条消息、90,000 字符摘要源以及窗口 5% 余量也会阻挡大窗口，计划分别处置，保留其他 story job、单输入/工具/DTO 合同。
+
+方案定义不可变原始记录与模型投影、检查点版本和来源/范围 CAS、可查询且幂等的准备操作与同会话 FIFO、checkpoint 与新 turn 原子入队、运行中组合回调、审批/失败续接、明确 overflow 的同请求一次安全恢复、后端活动上下文圆环、备份迁移和 40 项验收。默认 reserve 16,384、固定余量 512、近期目标 20,000，支持模型覆盖；示例 1,000,000 窗口触发线为 983,104，而非字节阈值。自动摘要没有故事写权限，也不生成 Story Commit。
+
+文档验证：`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-13-agent-context-compaction-luna-plan.md docs/implementation/agent-context-compaction-luna-handoff.md` 为 **15 个符号锚点全部 OK**；项目 venv 的 UTF-8/相对链接/尾部空白及阶段/AC 唯一性静态检查通过（11 阶段、40 项）。`git diff --check` 按本次四个文档限定执行。探测 `docs_anchor_check.py --help` 返回 exit 2“用法错误：文档不存在 <REPO>/--help”，该脚本将参数当文档路径；改用上述明确文档路径后成功。当前只交付规划，功能未实施；未运行产品测试或真实 Provider，未修改生产代码/真实 vault、重放失败会话或提交推送。
+
+## 2026-10-13：Pi 式 Agent 上下文容量管理 CC00 基线
+
+开始执行 [CC00–CC10 计划](../superpowers/plans/2026-10-13-agent-context-compaction-luna-plan.md)。既有工作树在开工前有 272 条状态项、178 个已跟踪文件变化，全部保留。隔离基线 `.venv/bin/python -m pytest -q tests/test_agent_admission.py tests/test_agent_context_compression.py tests/test_agent_context_budget.py tests/agent_runtime/test_request_budget.py` 为 52 passed、1 个弃用警告。新增 >512 KiB 中文历史/1M 窗口 admission 合同用例并确认预期 RED：`AgentStore.create_turn` 把完整 history 放进执行 payload，被 UTF-8 512 KiB gate 以 `payload_too_large` 拒绝；session 字符限制尚未触发。详细节点与后续核对项见 [findings](agent-context-compaction-findings.md) 和 [验收表](agent-context-compaction-acceptance.md)。未触碰生产代码/真实 vault/Provider。
+
+## 2026-10-13：Pi 式 Agent 上下文容量管理 CC01 统一 token 策略
+
+新增 `backend/agent_context_policy.py`，统一计算输入阈值、planned output cap、固定 512 安全余量、小窗口默认缩放与 provider/model 精确覆盖。1M 窗口示例阈值 983,104；请求等于阈值可发，输入增长不能通过压低输出 cap 逃过压缩/发送 gate。实际 Provider adapter 的输出 cap 和完整 wire envelope gate 接收同一份策略对象；Agent harness budget 与设置 DTO也由同一策略计算。
+
+在全局模型设置表为 `context_policy_options_json` 增加幂等列迁移，更新 API、设置 DTO、Agent provider snapshot 与 adapter，使全局和精确 `provider/model` override 持久化且随 attempt 冻结。配置漂移检查包含策略字段；未扩展 core `Model` 上游类型。
+
+验证：策略/预算/真实 builder 聚焦命令 `.venv/bin/python -m pytest -q tests/test_agent_context_policy.py tests/test_agent_context_budget.py tests/agent_runtime/test_request_budget.py` 为 **29 passed**。扩展回归 `.venv/bin/python -m pytest -q tests/test_ai_providers.py tests/test_http_story_settings_router.py tests/test_agent_release_hardening.py` 为 **55 passed、3 failed**；失败节点与既有 OpenCode-Go User-Agent、DeepSeek models catalog source、router route-list expectation 有关，见 findings，当前未确认其历史基线。未调用真实 Provider 或真实 vault；CC00 的 1M admission RED 仍未修复。
+
+## 2026-10-13：Pi 式 Agent 上下文容量管理 CC02 不可变原始记录与快照
+
+Agent schema 升至 v16，新增项目/会话隔离的 transcript entries、64 KiB chunks、固定高水位 snapshots 和 hash 链。大 entry 分块，读取时校验块序、块 hash 与完整 payload hash；分页固定在 snapshot 的 sequence，不受后续追加影响。重复 entry ID + 相同内容幂等；不同内容或旧 head CAS 冲突不写入。
+
+移除了 session/attempt 完整历史的 480,000 字符硬拒绝，并接入成功/失败/取消/未知终态、审批等待与 attempt 保存路径；原始归档和对应业务状态/snapshot 引用同事务提交。历史兼容 JSON 列仍保留，不覆盖旧值；无法知道旧版是否裁掉历史时标记 `legacy_history_incomplete`。迁移 v15→16 幂等，v14→15 后继续升至 16。另修复一条备用 attempt 保存路径对已删除常量的残留引用，并为其新增大历史回归。
+
+RED：存档测试先复现 >480,000 字符历史被 session/attempt 限制、archive API 不存在；新增 `save_attempt_history` 用例修复前复现 `NameError: MAX_AGENT_HISTORY_STORAGE_CHARS`。GREEN：`.venv/bin/python -m pytest -q tests/test_agent_transcript_archive.py tests/agent_runtime/test_history_store.py tests/test_agent_history_scope.py tests/test_agent_history_provenance.py tests/test_agent_context_compression.py tests/test_agent_durability.py tests/test_agent_tasks.py tests/test_agent_database_isolation.py` → **140 passed**、1 个 AnyIO 弃用警告。测试涵盖 1,002 条记录、>480,000 字符 CJK 工具结果、分块/hash、固定分页 snapshot、重启、CAS/idempotency、迁移、终态/审批持久化和事务故障回滚。
+
+边界：CC00 的大历史 1M admission 仍待 CC04；旧审批 checkpoint 的控制 envelope 上限将在后续改成原始 entry 引用；备份/恢复在 CC08 验证；没有使用真实 vault、Provider 或百万 token 外部模型。
+
+## 2026-10-13：Pi 式 Agent 上下文容量管理 CC03 分块摘要与回执核对
+
+摘要源现在按模型 token 预算分块。超过旧 90,000 字符上限的中文历史会完整进入多段摘要请求；完整工具批次不拆开，未完成批次拒绝整理。超大工具结果可拆成带连续偏移和 SHA-256 的只读来源片段。压缩 revision 不可变，二次和三次整理都沿用上一活动摘要并只覆盖新增历史；来源收缩或范围/版本漂移不会复用旧摘要。不完整摘要输出维持失败，不发布 checkpoint。
+
+新增稳定执行回执：摘要输入从同项目、同会话 operation ledger 对可见历史的调用 ID 核验 operation/status/目标版本/result version/commit/error，并将回执以低信任信息写入 checkpoint revision。它不带工具正文、参数，也不提供审批或执行权限。复核发现预览和确认之间的 operation 状态可能变化，而历史 fingerprint 不变；现在 confirm 在发布事务内再次核对账本，变化则拒绝旧摘要。schema 从 v16 经 v17 revision/backfill 到 v18 receipts；修正 v15 迁移 fixture，确保模拟库不携带新版本子表。
+
+RED/GREEN：`test_confirmation_refuses_a_preview_when_the_operation_ledger_changed` 在实现前因未拒绝 stale receipt 失败，修复后连同回执合约和第三轮压缩三项定向测试 **3 passed**。聚焦回归 `.venv/bin/python -m pytest -q tests/test_agent_transcript_archive.py tests/agent_runtime/test_history_store.py tests/test_agent_history_scope.py tests/test_agent_history_provenance.py tests/test_agent_context_compression.py tests/test_agent_durability.py tests/test_agent_tasks.py tests/test_agent_database_isolation.py` **153 passed**、1 个 AnyIO 弃用警告；本阶段 Python `py_compile` 与限定 `git diff --check` 通过。
+
+AC07/08/10/11 的摘要阶段切片已覆盖；AC09 只有截断输出失败保护，其他 provider unavailable/timeout/empty-output 情况仍缺验收。完整入队、运行时投影、retry/overflow、后端 context_state、备份删除、资源路径仍在后续阶段。验证只用临时项目数据库和注入 stream；未调用真实 Provider、真实 vault 或主服务。
+
+## 2026-10-13：Pi 式 Agent 上下文容量管理 CC04 准备受理与原子入队
+
+durable submission 现先保存作者输入并取得 lease，再准备模型上下文。同一会话按 submission 顺序等待前驱完成，之后读取新 transcript head；取消、租约替换和前驱未决状态不会被后继越过。队列控制 payload 改为 project/session transcript owner reference，因此 >512 KiB 中文历史可通过 Agent turn admission，而普通 story job 的 512 KiB gate 未放宽。作者原文在受理与首个 snapshot 中同事务提交，后续成功、失败、审批挂起和历史检查点归档会去掉重复的 runtime user entry。
+
+排查完整 durability 套件在恢复容量用例后的长时间等待，找到直接 `submit_message` 准备失败遗留 `preparing` 状态、卡住下一条 FIFO 的问题。现在仅由持有当前租约的调用把已知准备错误结算为 failed；迟到调用不能结算新租约。并发恢复续写等待其幂等 submission 产生唯一 turn；等待前驱时作者取消也不会生成 turn。
+
+RED/GREEN：新增重复归档、取消、准备错误结算和事务一致性用例；准备错误用例修复前 RED。`.venv/bin/python -m pytest -xq tests/test_agent_durability.py` **50 passed**；容量、submission、context binding、transcript archive 与 durability 聚焦组合 `.venv/bin/python -m pytest -q tests/test_agent_context_compaction_capacity.py tests/test_agent_submissions.py tests/test_agent_context_binding.py tests/test_agent_transcript_archive.py tests/test_agent_durability.py` **84 passed**。实际 provider payload、大窗口 HTTP 端到端、跨进程与重启恢复仍需 CC09 补验；未调用真实 Provider、真实 vault 或主服务。
+
+## 2026-10-14：HeroUI v3 设置控件试点
+
+在 `codex/heroui-settings-trial` 分支将 HeroUI React/Styles 固定到 3.2.6，只试用于模型设置面板的 Provider、Model、推理强度选择器及上下文长度、Base URL、API Key 输入；复用 Yanxu 现有颜色/尺寸 token，不迁移全局按钮或其他设置分组。Select 使用 HeroUI/React Aria 的按钮触发器、弹层和选项列表；现有草稿、保存、Provider 切换和 API Key 不回显逻辑保持原样。网页搜索设置不在本次试点范围内。为 jsdom 补 `CSS.escape` 测试 polyfill。
+
+验证：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过；设置面板测试 **10 passed**。本地浏览器实际打开 Provider 菜单、用方向键移动选项并用 Escape 关闭，没有保存设置。两文件设置测试合计 **26 passed、1 failed**；失败测试因页面存在两个完全相同的“密钥：不需要密钥。”文本而使用了单元素查询。全前端套件 **1,555 passed、25 failed**（143 个文件），失败分布在 App、Timeline、Composer、SettingsPage、设计护栏和 SidebarNav；这些文件的大部分改动在本次试点前已存在，暂不把其失败归因到 HeroUI 面板。
+
+构建产物为 JS 2,385.92 kB（gzip 726.25 kB）、CSS 498.30 kB（gzip 52.46 kB）；Vite 保留主 chunk 超过 500 kB 的提醒，应在扩大接入前评估懒加载/拆包收益。`npm audit --omit=dev` 报告当前树中 DOMPurify 3.4.15 的 1 个 low、source-map-js 1.2.1 的 1 个 high；两者分别是既有直接依赖和既有 Vite/Tailwind 依赖路径，本次只新增 HeroUI 依赖，没有执行自动升级。未触碰运行时数据或真实 Provider。
+
+## 2026-10-14：Pi 式 Agent 上下文容量管理 CC06 续跑与一次安全恢复
+
+真实服务链复现了 >480k 历史等待工具审批时仍撞到 checkpoint 512 KiB 上限。原因是 transcript snapshot 不只包含模型消息：还可能包含单独提交的作者消息、系统提示或迁移产生的重复项，因此不能要求整份 snapshot 与 checkpoint 消息数量一致。现在 checkpoint 验证 Core 历史与同 turn/attempt snapshot 的消息内容，再保存不可变 snapshot 引用、匹配索引、原顺序时间戳和选中内容 hash；重开 Store 后分页读取 snapshot、核验 lineage/head/index/hash，再恢复准确参数与目标版本。用例使用 500,100 个中文字符并经真实旧 session history migration 构造；作者批准后续跑，工具执行次数仍为一次。
+
+结构化已知 context-overflow 错误允许对同一模型请求做一次受限恢复；普通文本猜错、HTTP 413、普通 400、超时、取消、部分文本或残缺工具参数均被挡在自动重试之外。重试继续沿用各 attempt 保存的 source history，队列控制内容改为历史引用和 digest。另确认 chapter-draft 分段暂存与 finalize 只更新 durable 草稿 ledger、不写正典，为这两项补充 P08 checkpoint allowlist 和幂等/无正典写入测试。
+
+验证：`.venv/bin/python -m pytest -q tests/test_agent_retry_effects.py tests/test_agent_transcript_archive.py tests/test_agent_durability.py` **69 passed**；Core runner/service-flow **181 passed**；overflow 分类与 timeout/cancel/单次边界 **11 passed**；P08 checkpoint/retry **22 passed**；草稿暂存合同 **2 passed**。`py_compile` 通过。Provider/request-budget/context-policy 合并回归 **98 passed、2 failed**：两个未解决失败是 Anthropic max_tokens 旧断言期待 64,000（当前策略实际发送 16,384）和身份头旧断言期待 `StoryIDE`（当前发送 `Yanxu`），未据此标记该组合通过。AC25 length/残缺参数完整矩阵、AC26 regenerate/缩小窗口重压缩的集成证据仍需 CC09；未调用真实 Provider、未触碰真实 vault、未重启服务。
+
+## 2026-10-14：Pi 式 Agent 上下文容量管理 CC07–CC09 验证与计量缓存
+
+继续已有上下文容量实施。CC07 的后端 `context_state`/前端圆环，以及 CC08 的备份恢复、项目隔离和删除路径已在当前工作树；本轮用相关回归和 context-state 专项前端用例验证，没有覆盖真实 vault。新增最终 request-budget 的有界进程内计量缓存，按 canonical wire-message SHA-256 复用不可变消息加权结果；模型/工具 schema/当前消息/framing 仍按每个完整 payload 重新计入，fingerprint 与旧 canonical JSON 一致。
+
+RED/GREEN：新增消息计量缓存用例先因缓存接口不存在而失败，接入后 `.venv/bin/python -m pytest -q tests/agent_runtime/test_request_budget.py` **15 passed**。重跑 1M CJK admission→archive→approval→Store restart→payload builder 集成 **1 passed**：940,010 个中文字符、2,820,022 UTF-8 bytes、最大 wire payload 2,876,966 bytes、agent DB 39,669,760 bytes、峰值 traced memory 37,947,643 bytes、36 次 builder 调用累计 58.08 ms、端到端 19.16 s、摘要 32 次（注入 stream，不是真实 Provider）。相关后端综合门 **326 passed、1 个 Starlette 弃用警告**。
+
+前端 `typecheck` 与 `build` 通过；上下文状态选择性测试 **5 passed、87 skipped**。完整 browser gate **128 passed、49 failed、2 did not run**，因此 UI 全门未通过。AC06 新增 RED/GREEN 用例先复现当前输入自身超窗仍触发旧历史摘要；现由真实 `build_wire_payload` 在摘要前预检最小保护投影，聚焦服务测试 **2 passed**，确保无摘要/核心 Provider 请求、不变更 checkpoint 且原文仍可从 transcript archive 读取。AC20 的同轮动态能力扩展、steering、投影与最终预算门联合测试已通过。AC36 定向复跑普通 Story job 的 512 KiB UTF-8 admission/队列 gate，以及 Agent preparation 转 turn 不双计容量合同，**3 passed**。AC12/17 多进程/HTTP 断线竞态仍未闭合。最终相关后端综合套件 **328 passed、1 个 Starlette 弃用警告**。计划、交接、验收及 findings 已同步；真实 Provider canary、真实 vault 和作者服务均未触碰。`.venv/bin/python scripts/docs_anchor_check.py` 退出码 0，但 776 个全仓锚点无从判断（原因分布见 findings），不能当作通过；目标文件 `git diff --check` 通过。CC09 仍有未完成验收证据。
+
+## 2026-10-14：CC09 AC18 未知摘要操作的显式重试 lineage
+
+AC18 已从部分更新为通过。schema 升到 v22，新 operation 可持久记录 `retry_of_operation_id`；服务端只在同项目、同会话、parent 为 `outcome_unknown`、来源/scope/覆盖数/checkpoint 版本完全一致时接受作者明确重试。刚丢失响应的操作仍先查状态，避免未确认时立即重复摘要请求；旧 unknown 记录与现有 checkpoint 均保留，生成的摘要仍是待审预览。
+
+测试按 RED/GREEN 推进：新增存储用例先因 lineage 参数不存在失败，Composer 用例先因无重试入口失败。压缩/迁移/schema shape 组 **53 passed**；CC09 后端综合套件 **341 passed、1 个 Starlette/AnyIO 弃用警告**；前端 service **2 passed**、Composer **6 passed**，typecheck/build 通过。v15/v16/v20 恢复夹具已修正为准确模拟旧 schema。`git diff --check` 与 anchor 检查待本阶段文档完成后复核。
+
+单独重跑的四个相邻 Agent contract 测试仍失败，原因是当前异步 submission 语义与旧即时 turn/同步 409 断言不一致，以及错误文案/品牌名称断言陈旧；它们不是 AC18 回归。两个 HTTP 测试在 VaultGuard 下无真实 vault 访问违规。没有调用真实摘要 Provider、没有重启服务、没有读写真实 vault。AC12/17 多进程/断线竞态与 AC31–33 完整浏览器证据仍待补齐。
+
+## 2026-10-14：CC09 AC12/17 submission 并发与断线恢复
+
+为补齐剩余 submission 证据，在 `tests/test_agent_submissions.py` 增加两个边界：两个独立 Python 服务进程以同一 request_id 同时进入 `start_message_submission`，只有一个 preparation task、一次摘要测试替身调用和一条 queued turn；HTTP/ASGI 路由已持久受理但响应发送失败时，客户端以同一 ID 重连会读回同一 preparation。随后分别调度 cancel 先于最终入队、最终入队先于 cancel，验证 API 返回真实 durable 状态并且没有重复 turn。
+
+新增用例首次运行时先暴露测试 app 未挂载 `/api` router prefix（404，未产生 submission），修正测试组装后跨进程 AC12 **1 passed**，AC17 两种 cancel/enqueue 顺序 **2 passed**。完整相邻 submission/context/durability 套件 `.venv/bin/python -m pytest -q tests/test_agent_submissions.py tests/test_agent_context_binding.py tests/test_agent_durability.py` **78 passed**。这是针对既有实现补多进程与 HTTP 覆盖，不需要生产运行逻辑修改；测试使用摘要替身，不调用 Provider。新增 HTTP 覆盖直连临时 ASGI app，不创建 TestClient、不启动作者服务，也不触碰真实 vault。
+
+AC12/17 已从部分更新为通过；AC31–33 的完整浏览器交互门仍未闭合。真实 Provider canary、真实 vault 和作者服务均未触碰。
+
+## 2026-10-14：CC09 AC31–33 Composer 浏览器切片
+
+为 AC31–33 增加 `frontend/browser-tests/context-compaction.spec.ts`：在隔离临时 vault 启动的真实浏览器 Composer 中，覆盖已知预算百分比、预算事件缺失/窗口未知时隐藏百分比、unknown 压缩 DTO 页面重载后的中文操作入口，以及 skill slash 选择 + ZIP 上传 + `202 compacting` + 入队确认时的草稿保护。只有文件上传回执和 submission/reconciliation API 响应由本地 Playwright route fixture 固定；最后一项检查实际 POST 快照带着选中 skill、archive 引用及 hash，原文本/附件标签保留，准备中较新的作者编辑也不被清空。
+
+验证：`npm --prefix frontend run test:browser -- browser-tests/context-compaction.spec.ts` **5 passed**；同 ID retry 浏览器切片 `npm --prefix frontend run test:browser -- browser-tests/retry.spec.ts` **4 passed**；`npm --prefix frontend run typecheck` 通过。类型检查最初因 callback 捕获变量推断成 `never` 报错，测试记录改为数组后重新检查通过。最新 CC09 后端综合命令（详见验收记录）**344 passed、1 个 Starlette/AnyIO 弃用警告**。完整 browser gate 仍记录 **128 passed、49 failed、2 did not run**，没有升级为全绿。AC31 模型/范围切换、AC32 摘要失败浏览器路径、AC33 的真实服务进程重启和完整成功/失败/unknown 状态矩阵仍是缺口；unknown 重载用例的 DTO 来自 route fixture。未调用 Provider，未触碰真实 vault 或运行中的作者服务。
+
+## 2026-10-14：CC09 AC31/32 浏览器证据闭环与模型切换修正
+
+扩展 `context-compaction.spec.ts` 后共 **8 passed**：新增实际 Model Picker 切换、active session scope 切换，以及摘要 HTTP 400 后保留草稿与 ZIP archive 的用例。模型切换用例先 RED 复现旧模型 25% 圆环残留；`Composer.tsx` 现在只投影 provider/model 与当前设置匹配的 context state，模型不匹配时隐藏旧用量，并在没有配置窗口时显示容量未知。摘要失败用例随后提交一条 message，检查请求仍携带 archive ID、filename、hash 和原文。202 preparation 用例还确认 selected skill/ZIP/原文本进入不可变请求快照，queued reconciliation 不清除准备期间新编辑的草稿。
+
+`npm --prefix frontend test -- --run src/domain/agentStream.test.ts src/features/agent/Composer.test.tsx src/components/ui/PromptBar.test.tsx -t 'context state|late provider usage|context ring'` **5 passed、88 skipped**；retry 浏览器切片 **4 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过，build 保留主 JS chunk >500 kB 提示。AC31 与 AC32 已更新为通过，AC33 仍部分：unknown 页面恢复使用 route fixture，真实服务进程重启交互和完整状态矩阵未验证。完整 browser gate 的历史结果仍是 **128 passed、49 failed、2 did not run**。没有调用 Provider、读写真实 vault 或重启作者服务。
+
+## 2026-10-14：CC09 AC33 隔离服务真实重启恢复
+
+将未知压缩恢复浏览器用例从 route fixture 改为持久状态路径：通过 `AgentStore` 在 harness 的临时 vault 中创建 `running` operation，不调用摘要 Provider；浏览器先打开对应会话，然后测试 helper 对自己创建的 Uvicorn 子进程发送 SIGKILL，在同一端口/同一 vault 重启。恢复后的 latest API 返回同一 operation ID 与 `outcome_unknown`；浏览器 reload 并重新选择会话后显示中文“检查状态/使用原始来源重试”，不出现英文栈或估算用量。
+
+RED/GREEN：新增测试最初因 helper 尚无 `restart`/seed API 而被 typecheck 拒绝；第一次浏览器试跑则因 SIGTERM 子进程关闭等待而触发 30 秒超时。restart helper 改为等待 SIGKILL 退出再启动同一临时配置后，定向用例 **1 passed（1.9s）**；完整 `context-compaction.spec.ts` **8 passed（10.0s）**；`npm --prefix frontend run typecheck` 通过。SIGKILL 用于模拟异常进程丢失，保留 running 记录供启动恢复逻辑识别；作者服务和真实 vault 未触碰。
+
+AC33 仍为部分完成：本轮完成 unknown 状态的真实进程重启和 UI 恢复，其成功/失败/unknown 全状态重启矩阵仍缺。完整浏览器门历史结果不变：**128 passed、49 failed、2 did not run**；CC09 仍保留该门未通过的状态。
+
+## 2026-10-14：CC09 AC33 三态重启恢复与计划验收完成
+
+继续闭合 AC33：将 `failed` 纳入 Store 最新可恢复压缩状态查询，并让 Composer 在 session 恢复时重新打开失败结果，显示原因和“重新生成预览”动作。新增 store 回归先以 RED 证明旧查询在最新 operation 为 failed 时返回 `None`；实现后 `.venv/bin/python -m pytest -q tests/test_agent_context_compression.py` **33 passed**。Composer 浏览器矩阵再次验证同一临时 vault 中的 `preview_ready`、`failed`、`running → outcome_unknown` 三种状态经过隔离 Uvicorn SIGKILL/重启后，分别恢复摘要确认、失败重试、unknown 检查/重试 UI。
+
+最终相关后端综合命令 **344 passed、1 个 Starlette/AnyIO 弃用警告**；`context-compaction.spec.ts` **9 passed**；retry browser spec **4 passed**；前端 typecheck 和 build 通过，build 仍提示主 JS chunk >500 kB。计划 AC01–AC40 均已闭合。通用完整 browser gate 历史结果仍为 **128 passed、49 failed、2 did not run**，未记作全绿；未调用 Provider、未访问真实 vault、未重启作者服务。
+
+## 2026-10-14：前端按需加载计划 FL00–FL01 阶段 A 收口
+
+按作者指示启动 [FL00–FL08 前端按需加载与依赖治理计划](../superpowers/plans/2026-10-14-frontend-lazy-loading-luna-plan.md)。FL00 冻结了脏工作树基线、现有 Vitest/Playwright 失败、生产 bundle 体积、冷启动及设置/文稿/图谱首开测量；详细项见 [基线报告](frontend-lazy-loading-baseline.md)。FL01 将 DOMPurify 更新到 3.4.17、source-map-js 更新到 1.2.2、Vitest 和 `@vitest/mocker` 更新到 4.1.11，并将 Tailwind 构建包移入 devDependencies。两个 npm audit 均为 0 vulnerabilities，npm ci、Markdown 预览/编辑器聚焦 30 tests、typecheck 和 build 通过。完整 Vitest 当前 **25 failed / 1,565 passed**；25 个失败均属于 FL00 已有失败集合，且有一项基线失败本轮未复现。主 JS 仍超过 Vite 默认 500 kB 告警线，进入 FL02 设置页拆分；计划总验收未完成。详细命令、hash、npm 解析器恢复路径及未闭合项见[专项进度](frontend-lazy-loading-progress.md)。未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：前端按需加载计划 FL02 设置 JS 拆分
+
+FL02 按模块顶层 lazy 边界拆出 `SettingsPage`，在设置区域内提供骨架、错误状态和返回路径，并保持设置的项目级挂载、隐藏、脏状态、焦点交接和迟到加载语义。新增生产浏览器测量与异步加载用例；聚焦 lazy 浏览器测试通过 5 项，覆盖首次请求、关闭/Escape、焦点变化、模块失败后的真实手动刷新、项目切换和成功重开。ProjectShell 聚焦测试 35 项通过；组合设置回归唯一 Vitest 失败及 3 项 settings-memory/theme 浏览器失败均与 FL00 同名同原因，typecheck/build 通过。主 JS gzip 约从统一算法的 724,742 bytes 降到 636,220 bytes（约 12.2%）；仍高于 500 kB 告警线，设置首开中位数 831 ms，CSS 尚未拆分。阶段性数据、命令与原始日志路径见[专项进度](frontend-lazy-loading-progress.md)。FL03 正在验证 HeroUI 设置组件 CSS 是否可通过公开子路径随设置加载；未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：前端按需加载计划 FL03 设置 CSS 拆分
+
+FL03 检查 `@heroui/styles@3.2.6` 公开 CSS exports 后，将 HeroUI 全局 base/scrollbar 规则与默认主题 tokens 保持在静态入口，将设置实际使用的 `Input`、`Label`、`ListBox`、`Select`、popover 样式和 `tw-animate-css@1.4.0` 延迟到设置模块。浏览器 RED 先证明旧构建默认页无独立设置 CSS 请求；GREEN 后生产构建生成 36,079-byte（统一 gzip 4,333-byte）设置 CSS chunk，默认 CSS 为 116,211-byte（18,121-byte gzip），较 FL00 首屏 CSS gzip 减少约 65.2%。生产浏览器测量每次首次打开设置新增 89,746-byte JS 和 4,786-byte CSS 实际编码传输，同页重开 0 新请求；样式延迟期间设置控件不先行显示，CSS 失败可安全返回并手动刷新恢复。暗色、窄屏、输入、Select 和 Portal 检查均通过。三轮冷启动任务区就绪和 LCP 中位数为 241ms / 176ms，较 FL00 均无回退。设置聚焦 Vitest **61 passed / 1 个 FL00 已有失败**；settings-memory/theme 浏览器测试 **5 passed / 3 个 FL00 同名同原因失败**。首屏 JS 仍只有约 12.2% 减少且超过 500kB，阶段 C 继续拆分；详细尺寸、日志摘要和后续项见[专项进度](frontend-lazy-loading-progress.md)。未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：前端按需加载计划 FL04 文稿编辑器拆分
+
+FL04 将整个 DocumentDock 放到 `showDock` 控制的模块顶层 lazy 边界，并提供文稿局部加载与失败返回；收起继续卸载 Dock，唯一 `useAutosave` 执行器仍由 Dock 持有。跨工作区打开请求、证据选段、草稿和编辑历史继续经原 store 流转。生产测试在 Dock JS 挂起时从故事线真实事件证据打开原文，检查请求保留后才挂载；也验证加载期间返回、失败后的刷新恢复及切项目时旧加载不跨项目。聚焦单测 90 passed，相关生产浏览器测量、加载与故事证据链通过；编辑器/自动保存/布局/窄屏/阅读栏组合为 27 passed / 4 failed，其中三项与 FL00 同名同错，一项只在同批测试数据残留时严格 locator 歧义，隔离布局 4/4 通过。入口 JS gzip 从 FL03 `636,373` 降为 `450,159` bytes；首屏 JS+CSS 实际 gzip 编码传输比 FL00 少约 39.7%。CodeMirror/Lezer 的 16 个模块已随文稿 chunk，`@codemirror/state` 仍由文档 ChangeSet store 在核心入口使用；DocumentDock raw `545,364` bytes 仍触发 500 kB warning，留待后续产物治理。详细数据、限制和命令 hash 见[专项进度](frontend-lazy-loading-progress.md)。未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：前端按需加载计划 FL05 图谱拆分
+
+FL05 将 `StoryGraphWorkspace` 改为图谱工作面首次显示时动态加载，并把 XYFlow CSS 从 `globals.css` 移到图谱 CSS chunk。默认页面不再请求图谱 JS/CSS；图谱网络样式挂起时先显示局部加载态，样式到达后才挂载画布。暗色 390×844 窄屏刷新恢复和既有节点/画布/关系操作均通过生产浏览器验证。source map 显示五个 XYFlow source 只进入 StoryGraphWorkspace JS；静态源码也没有其他 XYFlow 导入路径。
+
+刷新恢复测试暴露 ProjectShell 初始 `task` 对 App 尚未读取的位置提示进行抢写；新增单测先复现旧提示从 graph 变 task，再延迟工作位置写入直到恢复决策或作者导航确认，恢复浏览器用例随之通过。三轮首屏实际 gzip 编码传输合计 396,146 bytes，较 FL00 减少约 48.8%；入口 JS 从 FL04 gzip 450,159 降到 382,136 bytes。图谱首开新增 JS/CSS 编码传输分别 67,863 / 3,099 bytes，重开无新增请求。图谱/ProjectShell Vitest 47 passed，图谱浏览器含 lazy CSS、主题/窄屏/刷新、交互和三轮测量 5 passed；build/typecheck 与静态差异检查通过。默认入口和 DocumentDock 的 raw chunk 仍高于 500 kB 告警线，待 FL07/FL08 产物治理。详细字节、性能值、错误基线比较和日志 hash 见[专项进度](frontend-lazy-loading-progress.md)。未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：前端按需加载计划 FL06 工作区拆分
+
+Story、Blueprint、Delivery、Task Context 面板分别按需加载；DocumentDock 只在选中文稿后加载 MarkdownEditor。生产浏览器覆盖局部错误与实际失败 URL 重试、快速切面、切项目、工作区恢复、资料/蓝图深链及同页重开不重复请求。lazy 首屏 JS+CSS 实际编码传输 278,087 bytes，比 FL00 少约 64.0%；任务区可操作时间中位数 157 ms，LCP 中位数 96 ms。首次遇到的蓝图关闭重开恢复竞态已修复：本地草稿以服务端内容为比较基线，防止初始 store 加载覆盖作者字。蓝图/恢复/交付生产浏览器 12 passed，资料编辑/深链浏览器 3 passed，lazy 测量/工作区浏览器 15 passed；相关单测及 build 通过且没有 Vite chunk warning。FL07/FL08 的最终状态和精确三轮测量见本条目后的追加记录。
+
+## 2026-10-14：前端按需加载计划 FL07 source map 发布治理完成
+
+默认 Vite production build 改为 `sourcemap: false`；postbuild finalizer 仅去除发布副本中 pinned DOMPurify source map 注释，并检查完整 dist 无 `.map` 文件或 JS/CSS sourceMappingURL，随后继续生成 `.src-digest.json`。最终 dist 共 310 个文件，map/ref 均为 0，digest 存在。没有调整 Docker 复制范围；`docker compose config --quiet`、`.venv/bin/python scripts/vendor_assets.py --check` 均退出码 0。build 通过且没有 Vite chunk warning。计划与专项验收说明 Vite bundle chunk 门槛不包括未进入默认首屏请求闭包的静态 vendored MathJax 文件。
+
+## 2026-10-14：前端按需加载计划 FL08 总验收完成
+
+最终 production build 的三轮首屏 JS level-9 gzip 均为 261,064 bytes，相较 FL00 的 724,742 减少 64.0%；首屏 CSS gzip 15,729 bytes，相较 52,093 减少 69.8%；首屏 JS/CSS 实际编码传输合计 277,925 bytes，相较 773,045 减少 64.1%。LCP `96/160/100 ms`（中位数 100，基线 208），任务区可输入 `174/190/175 ms`（中位数 175，基线 277）。设置、文稿、图谱、Task Context、故事资料、蓝图、交付首开中位数 `836/837/835/862/833/847/834 ms`，各自在同页重复打开均无新增资源。15 个 Vite 应用 JS chunk 的最大 raw 为 487,194 bytes。
+
+typecheck、build、完整前端与生产浏览器门、两种 npm audit 均已运行。Vitest `25 failed / 1,567 passed / 1,592 total`，25 项失败都属于 FL00 已有集合；浏览器 `45 failed / 163 passed / 2 did not run`，失败名称和首个错误行逐项与 FL00 相同，两项未执行项也相同，新增 22 个浏览器用例全部通过。full 和 omit-dev audit 均为 0 vulnerabilities；`git diff --check` 通过。完整 AC01–AC15、命令退出码、日志 SHA-256、残留失败与静态 MathJax 体积边界见[最终验收记录](frontend-lazy-loading-acceptance.md)和[专项进度](frontend-lazy-loading-progress.md)。没有调用真实 Provider、真实 vault 或作者服务；未执行 Git reset、整体还原、提交或推送。
+
+## 2026-10-14：Agent 发送中的对话反馈
+
+Composer 在上下文预览期间立即显示临时用户气泡；输入区和气泡下方都不重复显示准备状态，也不再单独显示“取消准备”。准备期间发送按钮沿用通用“中止”文案。作者仍可准备下一条草稿。计时从点击发送开始，服务端接受回合后临时消息由正式 Timeline 回合接管，完成用时包含上下文准备与回合内重试。准备失败时清除临时气泡并在作者尚未输入新草稿时恢复原文；未知结果保留在提交状态中核对，但不在对话里附加状态行。
+
+验证：先增加 Timeline 与 PromptBar 聚焦断言并确认两项按预期失败；改动后聚焦断言 **2 passed**，`npm --prefix frontend test -- --run src/components/ui/PromptBar.test.tsx` **22 passed**，隔离浏览器回归 `npm --prefix frontend run test:browser -- browser-tests/context-compaction.spec.ts` **9 passed**，`npm --prefix frontend run build`（含 typecheck）通过。改动前的 Timeline 全文件运行另有 7 项失败，涉及审批、执行记录和即时活动路径；本次只重跑了新增的准备态断言，未处理与本次展示调整无关的失败。Impeccable setup 命令 `node .agents/skills/impeccable/scripts/context.mjs` 因仓库内脚本不存在而退出 1（`MODULE_NOT_FOUND`）；已直接阅读 `PRODUCT.md` 与 product UI 参考。未调用 Provider、未访问真实 vault。
+
+## 2026-10-14：按任务收窄 Agent 系统提示词
+
+保留通用的授权、歧义澄清、能力路由和写入结果规则；把关系类型、实体 ID、章节管理、语义重构、章节写作、走向提问和提案处理细则改为仅在本回合声明了相关工具、执行计划或工作流时注入。普通直接问答因此不再附带章节写作与提案审批流程；工具集合未知的旧调用点保留原来的兼容提示。实体创建 ID 规则同时覆盖 `stage_entity_change` 和 `write_entity_change`。新增普通问答剔除无关流程及相关工具保留专属指引的回归用例。
+
+验证：先运行两条新回归及一条实体 ID 边界回归并确认旧提示词导致失败；改动后聚焦 Agent 提示词、技能、记忆和工作流测试 **14 passed**。命令：`.venv/bin/python -m pytest -q tests/test_agent_rebuild.py::test_harness_treats_story_direction_questions_as_optional_agent_questions tests/test_agent_rebuild.py::test_harness_migrates_legacy_pending_chapter_proposals_to_the_canon_write_path tests/test_agent_rebuild.py::test_direct_question_omits_unrelated_story_workflows_but_keeps_core_rules tests/test_agent_rebuild.py::test_selected_story_tools_get_only_their_specific_guidance tests/test_agent_rebuild.py::test_staged_entity_creation_keeps_the_returned_id_rule tests/test_agent_skills.py::test_harness_injects_selected_skill_as_bounded_low_trust_guidance tests/test_agent_skills.py::test_harness_injects_only_a_compact_skill_index tests/test_agent_skills.py::test_harness_routes_prose_tasks_to_the_builtin_writing_skill tests/test_agent_skills.py::test_harness_requires_matching_skills_for_selected_workflows tests/test_agent_memory.py::test_harness_injects_bounded_agent_memory_as_low_trust_data tests/test_agent_workflows.py::test_each_workflow_tells_the_model_which_shape_to_produce tests/test_agent_workflows.py::test_default_agent_instructions_clarify_ambiguous_targets_and_bound_discovery`；`.venv/bin/python -m py_compile backend/agent_harness.py` 和 `git diff --check` 均通过。宽范围命令 `.venv/bin/python -m pytest -q tests/test_agent_rebuild.py tests/test_agent_skills.py` 运行超过 3 分钟后中断，期间出现失败标记但未保留完整失败明细；`.venv/bin/python -m pytest -q tests/test_agent_skills.py` 运行 105 秒后在 asyncio 中中断。两者均不作为通过证据，聚焦用例已通过。未调用 Provider、真实 vault 或作者服务。
+
+## 2026-10-14：HeroUI 迁移 HU05 资料管理浮层与确认
+
+资料类型/模板管理外层改为 HeroUI Modal，解决原生 `<dialog>` 内 HeroUI Select 的 Portal 被 `#root[inert]` 拦截；确认对话框、复制、候选、历史、删除和关系类型管理按各自语义使用 HeroUI 组件。保留字段严格字符串、CAS/revision、模板预览指纹、候选待审和删除未知结果核对。焦点回归覆盖 Select 选择后回触发器、管理窗口关闭后回工具栏；暗色 390×844 场景验证长列表滚动时标题和关闭操作仍可见，截图见 [HeroUI 迁移进度](heroui-adoption-progress.md)。相关 Vitest 169/169、生产浏览器 11/11、typecheck/build 与 `git diff --check` 通过；HU06–HU10 继续按计划实施。
+
+## 2026-10-14：HeroUI 迁移 HU06 蓝图工作区
+
+蓝图全书/章节字段、窄屏范围 Select、章节目录 SearchField、历史和提案 Disclosure、章节操作 Dropdown 与删除 AlertDialog 已接入 HeroUI。工作副本恢复/切章隔离、来源 ID/hash、作者发送与采用时机、删除前恢复核对和 unknown 回执仍由原业务 owner 处理。来源按钮与只读引用核对保留专用实现。蓝图 Vitest 107/107、聚焦生产浏览器 19/19、typecheck/build 和 `git diff --check` 通过。浏览器定位已更新到 Disclosure/Select 新语义；对话搜索定位改为无歧义 placeholder，来源任务按默认 auto 模式检查实际审稿运行。视觉证据：[蓝图删除确认](heroui-adoption-screenshots/blueprint-delete-alertdialog.png)、[暗色窄屏蓝图](heroui-adoption-screenshots/blueprint-mobile-dark.png)。完整命令和资源尺寸见[HeroUI 迁移进度](heroui-adoption-progress.md)。
+
+## 2026-10-14：HeroUI 迁移 HU07 文稿、图谱与交付
+
+文稿树的新建/行操作、搜索、重命名和删除确认分别迁移到 Dropdown、SearchField、ProjectTextField 与 AlertDialog；树的层级、键盘导航/焦点、拖拽与后端影响数 owner 保留。DocumentDock 的局部按钮和视图开关采用 HeroUI Button/ToggleButton，文档标签仍由原专用实现持有 dirty/close 语义；MarkdownEditor、autosave、远程冲突/恢复与服务端读取路径不重写。图谱筛选与视角/关系输入迁移到 HeroUI 表单控件，XYFlow 和布局未变；交付格式改用 ProjectSelect。
+
+验证：HU07 聚焦前端套件 **116 passed**；typecheck/build 与 `git diff --check` 通过。生产浏览器 `document-tree`、`document-lazy-loading`、`graph-face`、`graph-lazy-loading`、`delivery-face` **19/19 passed**；覆盖回收区确认/恢复、搜索/导入/移动、图谱关系和拖拽、暗色窄屏刷新恢复及交付预检。生产浏览器使用临时 vault 和本地 stub；未访问真实 vault、未调用真实 Provider。最大应用 JS chunk 为 487.48 kB；详细命令和逐项结果见 [HeroUI 迁移进度](heroui-adoption-progress.md)。
+
+## 2026-10-14：HeroUI 迁移 HU08 Agent 底部选择
+
+模型、推理强度、授权模式、知识范围与参考资料选择器接入非模态 HeroUI Popover 和真实搜索/单选/多选语义，保留原服务/Composer 数据 owner、目录缓存、确认时机、空值和 reader/story 双进度。按 HU00 桌面截图恢复模型列表与详情面板的相对位置；修复 390px 下详情面板缩成窄列的问题，并以几何断言检查组合 Popover 高度、详情宽度和视口边界。模型/资料模板定向生产浏览器 2/2 通过；新增截图：[1600×900 模型选择器](heroui-adoption-screenshots/model-picker-heroui-after.png)、[390×844 模型选择器](heroui-adoption-screenshots/model-picker-heroui-narrow-after.png)。
+
+## 2026-10-14：HeroUI 迁移 HU09 非 Agent 辅助控件盘点
+
+复核 Settings/Blueprint 的 HeroUI Disclosure、Story 异步/草稿分组、文稿树与专用 Tabs、LazyFeatureRegion 加载态、图谱补充提示、真实进度/分隔条以及列表分页语义。无适用的原生 details/progress/table、交互 TagGroup 或总页数分页控件被遗漏；cursor 列表继续使用“加载更多”，Agent ProgressRing 与共享 Agent lazy 状态保持冻结。逐项理由见[迁移盘点](heroui-adoption-inventory.md)。
+
+## 2026-10-14：HeroUI HU10 验收快照（Composer/WAAPI 修正前）
+
+最终 production build/typecheck **exit 0**，全量/生产 npm audit 均 0 vulnerabilities。默认任务首屏 JS gzip level-9 **255,758 bytes**、CSS **16,309 bytes**，入口闭包 4 个 JS + 1 个 CSS；最大应用 JS chunk **487,790 bytes**，无 source map。生产冷启动同页重复打开设置、文稿、图谱、Task Context、故事资料、蓝图与交付均无新增资源。模型选择器按作者反馈对照 HU00 截图恢复并排布局，模型清单/思考详情桌面宽约 335/265 px，390×844 下详情保持至少 256 px。
+
+按最终冻结版源码重新执行全量 Vitest 为 `21 failed / 1,615 passed / 1,636`，HU00 基线为 `27 / 1,565 / 1,592`。全量生产浏览器 `36 failed / 179 passed / 2 did not run`，HU00 为 `45 / 163 / 2`；11 个基线失败现在通过，回收区文件夹恢复与图谱连线定位修正后通过。最终浏览器日志 `/tmp/storyide-heroui-hu10-browser-final-frozen.log` SHA-256 `e9415c0c7c504a0f0a83736b238a9eccf8816d7850a24a933931e3ed7314871e`。仍有 3 项新增 `retry.spec.ts` 失败（首连中断、坏回执、5xx），处于计划 §2.2 冻结的 Composer 输入/重试区，本计划未保留越界修正。
+
+AC14 仍未通过：LCP 中位数从 HU00 的 100 ms 到最新三批 104/108/100 ms；任务区就绪从 HU00 的 156 ms 到 188/193/184 ms（+20.5%/+23.7%/+17.9%），根因尚未定位。千文稿全量 P95 **254 ms / 300 ms**；大文稿打开 P95 **232 ms**、十万字输入反馈 P95 **9.2 ms**。此前千文稿全量 P95 为 247 ms，隔离复跑 292 ms，旧超限未复现。AC13 通过、AC14/AC15 未通过，验收状态和全部证据/日志 hash 见[HeroUI 最终验收记录](heroui-adoption-acceptance.md)。最终浏览器/测量运行期间 PID 65863 仍运行；中断后的续查时 PID 与 8000 端口监听已不存在，未重启。真实 vault、真实 Provider、后端业务和 Git 发布操作均未触碰。
+
+## 2026-10-14：HeroUI HU10 作者授权优化任务区就绪路径
+
+作者授权审计任务区就绪路径，模型选择器保持不变。CodeGraph 定位到 `AgentWorkspace` 首次选择任务时 Composer 入场动画设置 transform 后读取 `offsetHeight`，强制同步第二次布局。已改为等价 Web Animations API transform keyframes，保留 reduced-motion 跳过行为并在 effect cleanup 取消动画；增加 `ProjectShell` 回归断言，聚焦测试 **39/39**，生产 build/typecheck **exit 0**。
+
+AC14 复测共 12 批、每批 3 个新 BrowserContext：批次中位数 `159/157/157/157/156/185/177/176/177/159/177/158 ms`，中央值 **159 ms（HU00 156 ms，高 1.9%）**；36 个原始样本合并中位数 **167.5 ms（高 7.4%）**；LCP 中位数 **100 ms**。两种任务就绪统计均低于 +10% 门槛；5/12 批次中位数超过门槛，保留为波动披露。12 次冷启动浏览器测量均退出 0，全部日志与 SHA 见[HeroUI 验收记录](heroui-adoption-acceptance.md)。
+
+最新 AC15 全量 Vitest **20 failed / 1,617 passed / 1,637**，相对 HU00 的 **27 / 1,565 / 1,592** 有 7 个失败消失、0 个新增。全量生产浏览器 **34 failed / 181 passed / 2 did not run**；与 WAAPI 前最近一轮相比新增 1 个 `perf-budget.spec.ts` 千文稿打开 P95 失败，其余 33 项相同。失败读数为 **310 ms**（门槛 300 ms）；隔离复跑 **318 ms**，两次各有 15 个样本中的一个超 300 ms。树加载、1,000 项展开、十万字输入反馈、小文稿对照均在门槛内。该新失败属于文稿打开路径，目前没有证据说明它由任务区动画导致；AC15 保持未通过，调查范围与证据见[验收记录](heroui-adoption-acceptance.md)。
+
+最终命令记录：`npm --prefix frontend test -- --reporter=verbose` 退出 1；`npm --prefix frontend run test:browser` 退出 1；`npm --prefix frontend run test:browser -- browser-tests/perf-budget.spec.ts` 退出 1；`npm --prefix frontend run test:browser -- browser-tests/lazy-loading-measurement.spec.ts` 12 次均退出 0；`npm --prefix frontend run build` 退出 0；`git diff --check` 退出 0。使用 Chromium、生产构建及隔离临时 vault；未访问真实 vault 或调用真实 Provider。
+
+## 2026-10-14：HeroUI HU10 文稿打开路径复测并闭合 AC15
+
+作者授权继续审计千文稿打开路径。HAR/trace 显示 DocumentDock 同项目重新挂载会在缓存树已可见时重复调用完整文稿扫描，与文稿 GET 竞争。`DocumentTree` 现在复用同项目 ready/loading 树，项目切换与显式刷新仍加载；选中态订阅限制到行级，避免千行树整体重渲染。新增重挂载回归测试，旧实现 RED、修复后 GREEN；`DocumentTree.test.tsx` **29/29**。
+
+T20 计时改为页面内目标行 pointerdown 到 CodeMirror 出现目标文稿标题。旧的 310/318 ms 口径把 Playwright locator 点击和任意编辑器可见计入结果，现由目标文稿实际打开读数取代。修正后全量/隔离性能门 P95 分别为 **49.7/50.1 ms**（300 ms 上限），T20 **2/2**。完整浏览器最终 **33 failed / 182 passed / 2 did not run**，与 T20 修复前失败集合相同；Vitest **20 failed / 1,618 passed / 1,638**，无 HU00 之外新增失败。完整命令仍因既有基线失败退出 1。
+
+验证：`npm --prefix frontend test -- src/components/tree/DocumentTree.test.tsx`（29/29）；`npm --prefix frontend run build`（typecheck/build，exit 0）；`npm --prefix frontend run test:browser -- browser-tests/perf-budget.spec.ts`（2/2）；`npm --prefix frontend run test:browser`（33/182/2，exit 1，T20 通过）；`npm --prefix frontend test`（20/1,618/1,638，exit 1）。完整浏览器日志 SHA-256 `a9c01711be8cddf32771bcc1149ee2fc325e8f9d57db94a2c0c97bee0e9e4aed`，Vitest 复跑日志 SHA-256 `2e512f02b03a9b2baa9a0df41b20c4c9299084b5a5f36e19f3ead0e095aeea6d`。生产构建、Chromium、隔离临时 vault；真实 vault 和 Provider 均未触碰。
+
+## 2026-10-14：Agent Core 修复 CR00 基线冻结
+
+在共享工作树记录分支 `codex/heroui-settings-trial`、HEAD `3ee8f4f138a9e3133eb68ad0eac600a571367692`、Python 3.12.13 和既有 430 项未提交变更；未回滚、未重置、未格式化既有内容。专项门重新采样为 **29 failed / 964 passed / 96.26s**（vaultguard clean）。全量 Python 门收集 4,237 项，运行 12:02 后人工中断，部分结果为 **39 failed / 1,653 passed**，不作为全量完成证据；停在 `tests/test_agent_skills.py:216` 的第二次提交等待，隔离单测 faulthandler 显示 asyncio 主循环空等。
+
+创建项目自有 [Agent Core 行为合同](../architecture/agent-core-contract.md)、[CR00–CR07 专项进度](agent-core-repair-progress.md)和[AC01–AC34 验收记录](agent-core-repair-acceptance.md)，并同步 findings、计划状态和入口索引。pi 来源注释/许可证保留；当前 runtime 不依赖 pi 包，历史脚本/锚点检查的外部 checkout 前置项分类为 CR05/HS 离线改造。CR05 helper 提取按 Harness 拆分安排接续，AC23/24/32/33 保持未验证。
+
+验证命令、逐项 node ID、日志 SHA-256、文件开工 SHA 与环境边界见[专项进度](agent-core-repair-progress.md)和[验收记录](agent-core-repair-acceptance.md)。CR01 尚未开始；所有 AC 除基线记录外仍未验证。
+
+## 2026-10-14：Agent Core 修复 CR01 真实模型轮次
+
+按先 RED 后实现修正 loop 预算：N=1 可发出并完成首个请求；N=2/3 按真实 provider dispatch 计数。第 N 轮结算当前授权工具批次后停止，在检查预算前不消费 steering/follow-up；无效值在 loop 事件、host 执行计划事件和 resume checkpoint 读取前失败。CoreHarness 将非法预算映射为 `invalid_max_turns`，最后一轮仍未收尾以 `usage_limit_exceeded` 失败。挂起问题、取消和 Provider 失败保留各自优先级。
+
+新增/加强 loop、CoreHarness 与 AgentService 用例，覆盖默认 None 无界、非法预算、队列保留、自动输出续写、overflow 单次安全重发、工具 effect 单次执行与 durable transcript。GREEN：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_core tests/agent_runtime/test_core_runner.py tests/agent_runtime/test_request_budget.py tests/agent_runtime/test_core_service_flow.py tests/test_agent_loop_guard.py`，**408 passed / 42.05s**，vaultguard clean；日志 SHA-256 `9e5d92b09c69010c2d065a118ba9bbd93f6e4ebcdafc3db49b0e2c968ca3a67a`。RED 为 17 failed / 2 passed，日志 hash 与 AC/node 明细见[Agent Core 验收记录](agent-core-repair-acceptance.md)。
+
+AC01–AC05 通过；AC06 的真实 Story Commit 与恢复/幂等联合不重放尚留 CR06。CR02 待 RED。作者服务保持在线；本地测试 vaultguard clean，未访问真实 vault/Jev/Provider，也未运行共享树 mutation battery。
+
+## 2026-10-14：Agent Core 修复 CR02 Jev 单请求容量
+
+按测试先行将决策 router 本地问题上限从 32 提至 64，发送与 parser 共用同一常量，保留 64KiB request/response、timeout/cancel 和最多 8 个选择。真实目录 33 问在一个请求内按 ID 稳定排序并选中最后一项；合成 32/33/64 问路由与解析通过，65 问零 dispatch 且 parser 拒绝。实际序列化请求 65,536 bytes 可发送，65,537 bytes 在 dispatch 前拒绝；最长 8,193 个中文字符完整进入一次请求。
+
+RED：真实 33 项用例未发请求；边界组 5 failed / 6 passed。GREEN：`tests/agent_runtime/test_decision_model_router.py` **38 passed**；与 `test_tool_semantic_router.py` 影响门 **51 passed / 0.49s**，vaultguard clean。命令、退出码和 RED/GREEN 日志 SHA-256 见[专项进度](agent-core-repair-progress.md)与[验收记录](agent-core-repair-acceptance.md)。AC07–AC10 通过；四种路由模式、发现/恢复次数及部署发现回执留 CR06；未调用真实 Jev，64 问限不代表远端支持声明。
+
+## 2026-10-14：Agent Core 修复 CR03 目录契约和实际执行链
+
+按 RED/GREEN 修复 chapter.draft 的 Literal/JSON Schema 漏项、三种故事时间直接写工具的 `canon_write` effects 和 calculate 的 required `math` 扩展。授权网关集成测试覆盖草稿能力下一批开放、分段/汇总不写正典、完整草稿 hash 绑定 `write_chapter` 审批及一次 Story Commit；三种时间工具覆盖 ask 挂起、auto operation ledger、提交与精确重放。AC13/15/17/18 通过；AC14 runner 联合门、AC16 候选/跨项目/unknown 门留 CR06。
+
+CR03 影响门：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_tool_access_acceptance.py tests/test_agent_chapter_drafts.py tests/agent_runtime/test_tool_discovery.py tests/agent_runtime/test_tool_routing_catalog.py tests/agent_runtime/test_extensions_and_flows.py`，**66 passed / 3.20s**，退出 0，vaultguard clean；日志 `/tmp/agent-core-cr03-final.log` SHA-256 `f8a27daf0b591f96855ac4e0fd994b0f413ec1ac72919e7dcfc3c54587e62724`。下一阶段 CR04 处理路由语义和相邻合同回归。
+
+## 2026-10-15：Agent Core 修复 CR06 联合恢复与发布边界
+
+CR06 授权/恢复门 **178 passed / 16.77s**，上下文/恢复门 **134 passed / 14.27s**，专项主门 **1051 passed / 98.47s**，均使用 `.venv/bin/python`、`PYTHONPATH=tests` 与 vaultguard，命令和日志 SHA-256 见[专项进度](agent-core-repair-progress.md)。新增 service 联合回归验证 context overflow 后 proposal adoption 只生成一个 Story Commit/一条成功工具回执，以及 decision_first capability discovery 在原批次审批暂停/恢复后 router 只运行一次。写入 gateway audit 最终 **42 covered / 3 明确豁免 / 0 uncovered**。
+
+按计划运行全量 Python suite，12:09 后因已知 `tests/test_agent_skills.py::test_message_submission_re_resolves_skill_fingerprint_and_visibility` 挂起而人工中断：部分汇总 **1740 passed / 10 failed**，10 个失败 node ID 与 CR00 的全量额外 10 项完全一致，不能称全量通过。Docker config 通过；release_paths 唯一失败是 dirty tree 中 73 个 COPY 来源未入 Git index。P10 隔离 wheel/install/import/HTTP 步骤通过，clean Git/index 断言因 14 个运行源码未跟踪而失败。保留当前用户修改，因此发布 clean-checkout 闭包仍待正式跟踪源码后复核。
+
+Story API、bootstrap、release 定向门为 **121 passed / 1 failed**；前端没有 DTO/交互改动，未运行前端 build/browser。真实 Provider/Jev、真实 vault、作者服务、mutation battery 均未触碰。CR05 helper/离线历史来源验证继续由 Harness 接续，AC23/24/32/33 未验证；CR07 文档锚点/链接/diff 结果以[验收记录](agent-core-repair-acceptance.md)和[专项进度](agent-core-repair-progress.md)后续更新为准。
+
+## 2026-10-15：Agent Core 修复 CR07 文档核对
+
+本计划/专项文档锚点命令覆盖 Luna 计划、专项进度/验收/findings/交接、Agent Core 行为合同及计划索引，`scripts/docs_anchor_check.py --show-unverifiable` **29 OK / 0 无从判断**，退出 0；日志 SHA-256 `50e3f8f23b3bbc1dfb1123b393e67fe55a00072815647c66650229d8467fb95c`。扩展到完整历史 `rebuild-progress.md` 的扫描结果为 **87 OK / 29 无从判断 / 10 上游未 vendored**，因此历史文档不能称全绿；不把“无从判断”归为通过。另有 323 个内部相对 Markdown 目标均存在。`git diff --check` 退出 0。CR07 精确命令和原始日志 hash 见[专项进度](agent-core-repair-progress.md)。
+
+## 2026-10-15：章节场景因果承接约束
+
+依据作者反馈“生成的卡片场景要连贯的而不是隔裂的”。在 `continue_chapter` 系统任务指令、章节续写技能、单章规划技能和“按蓝图写章节”快捷提示中加入同一行为约束：先确定本章目标/压力与结尾变化；场景卡按顺序承接前场留下的选择、信息、代价、义务、风险或未解问题；每场结果推动下一场。允许有意停顿、对照和支线，但不能用转场词掩盖互不相关的场景；若要补连线必须捏造改变主线的动机/事件，先报告断点。
+
+验证：`git diff --check`；`.venv/bin/python -m py_compile backend/agent_harness.py`。本轮未新增或运行测试；未调用真实 Provider，也未读取真实项目正文。
+
+## 2026-10-15：故事引擎实施方案
+
+按作者请求完成 [SE00–SE10 故事引擎方案](../superpowers/plans/2026-10-15-story-engine-plan.md)、[事实与取舍](story-engine-findings.md)、[专项进度](story-engine-progress.md)，并登记计划索引。本地 PlotPilot 只读参考用于辨别章节流水线、资料同步和状态动作设计；Yanxu 方案复用现有领域 owner、部分序时点、认知/披露、Review 和 Story Commit，Agent/HTTP 共用服务，不新建第二模型循环或正典库。
+
+方案明确当前逐项提案采用不能冒充整组事务，将聚合变更模拟、单次提交、多文档 journal/unknown 恢复和现有授权接线分别设退出门；首版 11 阶段、3 里程碑、40 项验收。全部运行阶段未开始，AC 均未验证。本次只改文档；未读取真实作品、调用模型、启动服务或执行产品测试，未复制 PlotPilot 源码。方案文档检查命令与结果见专项进度。
+
+## 2026-10-15：故事引擎实施启动，SE00 基线与合同
+
+作者明确要求按故事引擎计划开启目标模式实施。保留已有 430 项左右未提交/未跟踪内容；HEAD `3ee8f4f138a9e3133eb68ad0eac600a571367692`，分支 `codex/heroui-settings-trial`。CodeGraph 重核现有故事状态、事务、时间投影、认知/披露、Agent scope、提案/Review、文稿同步与 chapter_sync owner；关键 SHA、完整 owner/read-write 矩阵与 v1 合同见[故事引擎专项进度](story-engine-progress.md#se00-基线与合同冻结)及[findings](story-engine-findings.md)。
+
+实际基线：领域门 `121 passed / 1 failed`（vaultguard clean），唯一失败为 `tests/test_story_commit_protocol_split.py::test_the_commit_restore_cycle_is_unchanged_by_the_protocol_lift`，当前快照含 `state_changes`、`time_settings` 而该工作树 golden 未含；按既有失败留证，未改测试或源码掩盖。授权/提案/备份/恢复门 `92 passed`（vaultguard clean）。SE00 完成；SE01–SE10 尚未开始，AC01–AC40 仍未验证。当前未运行真实 vault、真实 Provider/Jev、服务器或 mutation battery。
+
+## 2026-10-15：故事引擎 SE01 统一状态查询
+
+SE01 新增 `story-engine.v1` 共享查询服务，接入作者 HTTP 与只读 Agent Tool。复用现有实体时点投影和 POV `record_scope`，在单一 SQLite 事务中分域返回正典状态、人物认知、读者披露和待审提案；旧 Agent 状态读取合同不变。默认页 50/最大页 100，带来源指纹的游标在源变化时返回 `source_stale`。认知、披露、提案分别最多投影 200 条；披露扫描总量最多 200 个关联记录/200 条源行；既有 timeline 上限继续以 coverage 报告。
+
+由于已有故事事件/故事线证据仅是未校验的存储 JSON，新投影剥离所有 `evidence` 类字段并显式报告 `file_evidence` 不支持；未读文件、不声称 DB/文件共快照。文件证据校验继续归 SE02/07，AC09 文件稳定性和 AC10 尚未验证。POV 提案因缺少共享可见性 owner 暂不返回，避免泄露待审候选存在性。
+
+RED：Agent `QueryStoryStateArgs` 拒绝分页 cursor；存储 quote 泄漏测试看到旧摘录；披露跨关联记录扫描超出预算。GREEN/影响门：故事查询、HTTP、提案、时间/认知、材料同步、Agent scope、授权、延续和 Tool Router/Discovery suites，**398 passed / 11.93s**，vaultguard clean。`git diff --check` 通过。SE01 完成；SE02–SE10 继续，未运行全量 Python 门、真实 vault、Provider/Jev、作者服务或 mutation battery。
+
+## 2026-10-15：故事引擎 SE02 章节证据与显式影响
+
+新增章节证据核验和有界影响服务。证据仅接受已登记章节的项目相对 Markdown 路径，回核当前章节 ID/revision/content hash 与正文 Unicode codepoint 范围/quote；稳定读取最多重试一次，章节版本新连接复查，路径读取使用 `dir_fd + O_NOFOLLOW + O_DIRECTORY`，缺少这些安全原语的平台返回 `unverifiable`。隐藏 POV 来源不回显身份和正文。影响服务沿现有显式关系遍历，分离 `references` 与空 `required_updates`，覆盖声明“不做语义推断”；深度 2、100 节点、200 边、420 扫描行和 65,536 bytes 输出上限都有可观测截断，循环有限终止。
+
+新测试首轮因实现模块不存在而 RED；平台安全回归也先观察到无 `dir_fd` guard 时错误地返回 `verified`，加入 fail-closed 后通过。证据服务测试 **16 passed**；叠加查询、timeline、认知、章节资料、提案、scope、授权、工具路由/发现回归 **423 passed / 10.84s**，vaultguard clean。项目解释器 py_compile 与本轮文件 `git diff --check` 通过。AC09–12 有服务级阶段证据；整体验收、工具/HTTP 暴露、chapter_sync、性能仍留后续阶段。未运行全量 Python suite、真实 vault、Provider/Jev、作者服务或 mutation battery。
+
+## 2026-10-15：故事引擎 SE03 变更集与纯模拟
+
+新增 `backend/story_engine_changes.py`，仅允许版本化六类动作；`simulate` 在只读事务内验证 schema、项目/scope、时点与目标版本、重复写、关系阶段集合谓词并产出有界预览。token 绑定规范请求 hash、read-set、scope/session 和规则版本；`stage` 仅写现有 pending changeset proposal，保存 actor/intent/source fingerprint，不批准、不应用。隐藏扩展引用 withheld，跨项目参与实体拒绝且不回显 ID；事件参与资料尚只在预览/read-set 中，持久化交给 SE04。
+
+验证 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_story_engine_changes.py tests/test_story_relationship_phases.py tests/test_story_material_reference_fields.py tests/test_story_material_values.py`：**51 passed / 2.11s，vaultguard clean**；`.venv/bin/python -m py_compile backend/story_engine_changes.py`：exit 0。`git diff --check` 与专项计划锚点检查在文档更新后复验。SE04–SE10 未完成；未运行真实 vault、Provider/Jev、服务器或 mutation battery。
+
+## 2026-10-15：故事引擎 SE04 事务内领域应用
+
+新增 `backend/story_engine_apply.py`，Review 两个采用入口会在事务内重新验证 changeset 的完整 source/read-set，并通过既有 owner 应用六类动作。正典变更、proposal 状态、`story_material_operations` 完成回执和唯一 Story Commit 共用一个 SQLite 事务。精确重试读回原 commit；相同 proposal operation ID 改参数返回 `operation_id_conflict`。作者 Review 的 source fingerprint 与 chapter revision 分开校验，再进入事务重模拟。
+
+失败注入确认第二个领域写失败时整个 DB 事务回滚，包含业务回执与 commit。event 参与者保存于 `story_events.metadata.participant_entity_ids`。若 Review 持有 `notes_root`，资料字段动作以 `sync_pending` fail-closed；多文档恢复必须通过 SE05 后才可开放。
+
+RED：聚合写入/过期 read-set 测试先暴露不应用、忽略注入故障和未拦截过期来源；增加业务回执断言后首轮因回执缺失失败；作者 Review 用例又发现外层误将 fingerprint 当章节 revision。修正后门通过：SE04 应用、变化模拟、关系阶段、资料字段、Review、Agent 旧逐项采用回归 **90 passed / 4.38s**，vaultguard clean；项目解释器 py_compile 通过。完整命令和 AC18–21 切片见[专项进度](story-engine-progress.md)。未运行全量 suite、真实 vault、Provider/Jev、服务器或 mutation battery。

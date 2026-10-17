@@ -294,7 +294,9 @@ def test_command_code_anthropic_route_builds_messages_payload_and_parses_tool_ca
     sent = requests_of("/messages")[-1]
     assert sent["body"]["system"] == "请使用工具"
     assert sent["body"]["messages"] == [{"role": "user", "content": "写下一章"}]
-    assert sent["body"]["max_tokens"] == 64_000
+    # The model advertises 64k, but the shared context policy intentionally
+    # reserves the default 16k output budget for this 200k input window.
+    assert sent["body"]["max_tokens"] == 16_384
     assert sent["body"]["stream"] is True
     assert sent["body"]["tools"][0]["name"] == "stage"
     assert "toolcall_delta" in kinds
@@ -391,7 +393,7 @@ def test_api_key_travels_only_as_a_header_and_never_in_payload_or_error_text() -
         # —— 凭据形状会被红掉，于是「把整个请求头字典抄进正文」这种写法也能通过。
         # 用一个非凭据的请求头值钉住真正的政策：**请求头不进正文**，不管它像不像秘密。
         message = final.error_message or ""
-        for value in ("https://storyide.local", "StoryIDE/0.3.2"):
+        for value in ("https://storyide.local", "Yanxu/0.6.0"):
             assert value not in message, f"请求头被抄进失败信息了：{message}"
 
 
@@ -750,8 +752,8 @@ def test_the_wire_carries_the_client_identity_headers() -> None:
         call_stream(fn_for(fixture), [UserMessage(content="问")])
     headers = requests_of("chat/completions")[-1]["headers"]
     assert headers["http-referer"] == "https://storyide.local"
-    assert headers["x-title"] == "StoryIDE"
-    assert str(headers["user-agent"]).startswith("StoryIDE/")
+    assert headers["x-title"] == "Yanxu"
+    assert headers["user-agent"] == "Yanxu/0.6.0"
 
 
 def test_opencode_go_disables_thinking_when_the_saved_effort_is_none() -> None:
@@ -798,6 +800,9 @@ def test_http_error_status_becomes_an_error_terminal_without_raising() -> None:
         (403, {"error": {"message": "forbidden"}}, "provider_auth_failed"),
         (404, {"error": {"message": "no such model"}}, "provider_model_or_endpoint_not_found"),
         (400, {"error": {"message": "bad request"}}, "provider_bad_request"),
+        (400, {"error": {"type": "invalid_request_error", "code": "context_length_exceeded", "message": "too large"}}, "provider_context_overflow"),
+        (400, {"error": {"message": "maximum context length exceeded"}}, "provider_bad_request"),
+        (413, {"error": {"code": "context_length_exceeded", "message": "too large"}}, "provider_failed"),
         (402, {"error": {"message": "insufficient credits"}}, "provider_credits_exhausted"),
         (429, {"error": {"message": "CreditError: insufficient balance"}}, "provider_credits_exhausted"),
         (503, {"error": {"message": "容量不足"}}, "provider_failed"),
@@ -817,6 +822,32 @@ def test_each_provider_failure_kind_keeps_its_own_machine_readable_code(
     message = final.error_message or ""
     assert message.split(":", 1)[0].strip() == expected_code, message
     assert message != expected_code, "只有代码没有正文：作者读不到可执行的解释"
+
+
+@pytest.mark.parametrize(
+    ("endpoint_kind", "payload"),
+    [
+        (
+            "openai-chat-completions",
+            {"error": {"type": "invalid_request_error", "code": "context_length_exceeded", "message": "too large"}},
+        ),
+        (
+            "openai-responses",
+            {"type": "response.failed", "response": {"error": {"type": "invalid_request_error", "code": "context_length_exceeded", "message": "too large"}}},
+        ),
+        (
+            "anthropic-messages",
+            {"type": "error", "error": {"type": "context_length_exceeded", "message": "too large"}},
+        ),
+    ],
+)
+def test_stream_protocols_preserve_only_structured_context_overflow_codes(endpoint_kind, payload):
+    data = "data: " + json.dumps(payload) + "\n\n"
+    with WireFixture([stream_plan(frame(data))]) as fixture:
+        fn = fn_for(fixture, endpoint_kind=endpoint_kind)
+        _kinds, final = call_stream(fn, [UserMessage(content="问")])
+
+    assert (final.error_message or "").startswith("provider_context_overflow:")
 
 
 def test_garbage_in_the_stream_is_reported_as_error_not_silently_dropped() -> None:
@@ -1141,3 +1172,26 @@ def test_the_machine_readable_codes_still_win_over_redaction() -> None:
         message = final.error_message or ""
         assert message.split(":", 1)[0].strip() == expected, message
         assert "sk-" not in message, message
+
+
+def test_an_unknown_capability_brand_gets_no_reasoning_field_even_when_an_effort_is_requested() -> None:
+    """能力未知（`reasoning_source == "none"`）的品牌：即使这次请求带了 effort，也不许往线上写 reasoning 字段。
+
+    为什么单独一条：`capability_for("unknown-brand").reasoning_source` 的取值早有断言，但**真正的 payload**
+    没人看过 —— 于是「把 `elif wire_field` 写成 `else`」这种改动（会让未知品牌也收到 `reasoning_effort`）
+    在既有用例里完全看不见（P9 那一格）。
+    """
+
+    fn = OpenAICompatStreamFn(
+        base_url="https://api.example.invalid/v1", provider="unknown-brand", model_name="m-1"
+    )
+    payload = fn.build_payload(
+        object(), [SystemMessage(content="x"), UserMessage(content="问")], {"reasoning": "medium"}
+    )
+    assert "reasoning_effort" not in payload, sorted(payload)
+    assert "thinking" not in payload, sorted(payload)
+    # 对照：同一份 effort 在有 wire_field 能力行的品牌上**必须**写出去（否则上面那条会因为「永远不写」而假绿）。
+    wire = OpenAICompatStreamFn(
+        base_url="https://api.example.invalid/v1", provider="command-code", model_name="m-1"
+    ).build_payload(object(), [SystemMessage(content="x"), UserMessage(content="问")], {"reasoning": "medium"})
+    assert wire.get("reasoning_effort") == "medium", wire

@@ -258,3 +258,92 @@ def test_failed_operation_becomes_one_error_result_without_retrying_the_write():
     assert failed.is_error is True
     assert json.loads(_text(failed))["error"]["code"] == "document_conflict"
     assert "write-1" not in {call.id for call in assembled.execute_calls}
+
+
+def test_a_child_wait_resumes_only_with_the_childs_result():
+    """父子只读分析：父任务挂起等孩子，恢复时把**孩子的结果**变成那一笔的终态结果。"""
+
+    call = ToolCall(id="child-1", name="delegate_readonly_analysis", arguments={"instruction": "整理冲突"})
+    checkpoint = SimpleNamespace(
+        messages=(UserMessage(content="整理这两条资料"), AssistantMessage(content=[call], stop_reason=StopReason.TOOL_USE)),
+        tool_calls=(call,),
+        executed_tool_call_ids=(),
+    )
+
+    resolved = assemble_resume_messages(
+        checkpoint=checkpoint,
+        operations=[],
+        interactions=[
+            {
+                "tool_call_id": "child-1",
+                "tool_name": "delegate_readonly_analysis",
+                "kind": "child_wait",
+                "status": "resolved",
+                "decision": {
+                    "child_status": "succeeded",
+                    "result": {"findings": "两条资料的冲突在时间线", "sources": ["entity-1"]},
+                    "source": {"child_run_id": "child-1"},
+                    "version": {"entity-1": "rev-3"},
+                },
+            }
+        ],
+    )
+    assert resolved.blocked_reasons == ()
+    assert resolved.execute_calls == (), "孩子的结果已经回来了，父任务不该再执行这一笔"
+    terminal = resolved.terminal_results[0]
+    assert terminal.tool_call_id == "child-1" and terminal.is_error is False
+    payload = json.loads(_text(terminal))
+    assert payload["findings"] == "两条资料的冲突在时间线"
+    assert payload["sources"] == ["entity-1"]
+    assert payload["source"] == {"child_run_id": "child-1"}
+    assert payload["version"] == {"entity-1": "rev-3"}
+
+
+def test_a_child_wait_without_a_result_keeps_blocking():
+    call = ToolCall(id="child-1", name="delegate_readonly_analysis", arguments={})
+    checkpoint = SimpleNamespace(
+        messages=(UserMessage(content="整理"), AssistantMessage(content=[call], stop_reason=StopReason.TOOL_USE)),
+        tool_calls=(call,),
+        executed_tool_call_ids=(),
+    )
+    for decision in ({}, {"child_status": "running"}, {"child_status": "succeeded", "result": {}}):
+        resolved = assemble_resume_messages(
+            checkpoint=checkpoint,
+            operations=[],
+            interactions=[
+                {
+                    "tool_call_id": "child-1",
+                    "kind": "child_wait",
+                    "status": "resolved",
+                    "decision": decision,
+                }
+            ],
+        )
+        assert resolved.blocked_reasons, f"{decision!r} 应当继续阻塞（孩子还没有可用结果）"
+        assert resolved.execute_calls == ()
+
+
+def test_a_failed_child_comes_back_as_an_error_result_not_a_silent_success():
+    call = ToolCall(id="child-1", name="delegate_readonly_analysis", arguments={})
+    checkpoint = SimpleNamespace(
+        messages=(UserMessage(content="整理"), AssistantMessage(content=[call], stop_reason=StopReason.TOOL_USE)),
+        tool_calls=(call,),
+        executed_tool_call_ids=(),
+    )
+    resolved = assemble_resume_messages(
+        checkpoint=checkpoint,
+        operations=[],
+        interactions=[
+            {
+                "tool_call_id": "child-1",
+                "kind": "child_wait",
+                "status": "resolved",
+                "decision": {"child_status": "outcome_unknown", "code": "child_unknown", "reason": "子任务的写入窗口内断开"},
+            }
+        ],
+    )
+    assert resolved.blocked_reasons == ()
+    terminal = resolved.terminal_results[0]
+    assert terminal.is_error is True
+    assert "child_unknown" in _text(terminal)
+    assert resolved.execute_calls == ()

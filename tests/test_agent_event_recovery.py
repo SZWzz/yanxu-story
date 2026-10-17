@@ -87,6 +87,147 @@ def test_recovery_snapshot_is_project_scoped_and_has_a_session_bound_cursor(tmp_
     assert snapshot["timeline"]["session"]["id"] == session["id"]
 
 
+def test_context_state_tracks_latest_projected_request_and_survives_reopen(tmp_path):
+    store, session, turn, attempt = _event_world(tmp_path)
+    for request_id, input_tokens in (("request-one", 4_200), ("request-two", 7_300)):
+        store.append_event(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=attempt["run_id"],
+            attempt_id=attempt["id"],
+            event_type="request_budget",
+            status="accepted",
+            payload={
+                "model_request_id": request_id,
+                "provider": "test-provider",
+                "model": "test-model",
+                "context_window": 32_000,
+                "estimated_input_tokens": input_tokens,
+                "output_reserve": 2_000,
+                "safety_reserve": 512,
+                "measurement_source": "local_payload_counter",
+                "measurement_algorithm": "context_token_estimator_v1",
+            },
+        )
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id=store.project_id))
+    timeline = reopened.get_event_recovery_snapshot(session["id"])["timeline"]
+    context_state = timeline["context_state"]
+    live_timeline = reopened.get_timeline(session["id"])
+    latest_budget = next(
+        event for event in live_timeline["events"]
+        if event["type"] == "request_budget" and event["payload"].get("model_request_id") == "request-two"
+    )
+
+    assert context_state["revision"] == 2
+    assert context_state["model_request_id"] == "request-two"
+    assert context_state["used_input_tokens"] == 7_300
+    assert context_state["context_window"] == 32_000
+    assert context_state["state"] == "projected"
+    assert context_state["measurement_source"] == "local_payload_counter"
+    assert context_state["used_input_tokens"] != 4_200 + 7_300
+    assert latest_budget["payload"]["context_state"]["used_input_tokens"] == 7_300
+    assert latest_budget["payload"]["context_state"]["state"] == "projected"
+
+
+def test_provider_input_usage_corrects_only_the_matching_latest_request(tmp_path):
+    store, session, turn, attempt = _event_world(tmp_path)
+    for request_id, input_tokens in (("request-one", 4_200), ("request-two", 7_300)):
+        store.append_event(
+            session["id"],
+            turn_id=turn["id"],
+            run_id=attempt["run_id"],
+            attempt_id=attempt["id"],
+            event_type="request_budget",
+            status="accepted",
+            payload={
+                "model_request_id": request_id,
+                "provider": "test-provider",
+                "model": "test-model",
+                "context_window": 32_000,
+                "estimated_input_tokens": input_tokens,
+                "output_reserve": 2_000,
+                "safety_reserve": 512,
+                "measurement_source": "local_payload_counter",
+                "measurement_algorithm": "context_token_estimator_v1",
+            },
+        )
+
+    store.append_event(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="context_dispatched",
+        status="dispatched",
+        payload={"model_request_id": "request-two", "request_ordinal": 1},
+    )
+
+    corrected = store.append_event(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="context_usage",
+        status="corrected",
+        payload={"model_request_id": "request-two", "input_tokens": 8_125, "output_tokens": 900},
+    )
+    stale = store.append_event(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="context_usage",
+        status="corrected",
+        payload={"model_request_id": "request-one", "input_tokens": 4_500, "output_tokens": 700},
+    )
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id=store.project_id))
+    timeline = reopened.get_event_recovery_snapshot(session["id"])["timeline"]
+    context_state = timeline["context_state"]
+
+    assert context_state["revision"] == 4
+    assert context_state["model_request_id"] == "request-two"
+    assert context_state["used_input_tokens"] == 8_125
+    assert context_state["measurement_source"] == "provider_usage"
+    assert corrected["payload"]["context_state"] == context_state
+    assert "context_state" not in stale["payload"]
+
+
+def test_projected_request_reduces_context_state_at_the_dispatch_boundary(tmp_path):
+    store, session, turn, attempt = _event_world(tmp_path)
+    store.append_event(
+        session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        event_type="request_budget",
+        status="accepted",
+        payload={
+            "model_request_id": "compressed-request",
+            "provider": "test-provider",
+            "model": "test-model",
+            "context_window": 32_000,
+            "estimated_input_tokens": 5_200,
+            "pre_projection_input_tokens": 27_400,
+            "projection_applied": True,
+            "checkpoint_version": 3,
+            "output_reserve": 2_000,
+            "safety_reserve": 512,
+            "measurement_source": "local_payload_counter",
+            "measurement_algorithm": "context_token_estimator_v1",
+        },
+    )
+
+    context_state = store.get_event_recovery_snapshot(session["id"])["timeline"]["context_state"]
+
+    assert context_state["state"] == "projected"
+    assert context_state["used_input_tokens"] == 5_200
+    assert context_state["before_compression_tokens"] == 27_400
+    assert context_state["after_compression_tokens"] == 5_200
+    assert context_state["checkpoint_version"] == 3
+
+
 def test_append_event_uses_the_durable_watermark_without_rescanning_rows(tmp_path, monkeypatch):
     store, session, turn, attempt = _event_world(tmp_path)
     first = _append(store, session, turn, attempt, "run_started")
@@ -373,8 +514,19 @@ def test_v8_upgrade_backfills_sequence_state_without_rewriting_events(tmp_path):
         connection.execute("DROP TABLE agent_v2_event_snapshots")
         connection.execute("DROP TABLE agent_v2_event_state")
         connection.execute("DROP TABLE agent_v2_context_checkpoints")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_context_compression_revisions")
         connection.execute("DROP TABLE agent_v2_context_compressions")
         connection.execute("DROP TABLE agent_v2_context_preparations")
+        # v13/v14 tables belong to the same rewind: leaving them behind makes the
+        # preflight guard read "partially upgraded" and skip the chain under test.
+        connection.execute("DROP TABLE IF EXISTS agent_v2_answer_feedback")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_author_confirmations")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_chapter_drafts")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_chapter_draft_segments")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_entries")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_chunks")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_transcript_snapshots")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_submissions")
         connection.execute("DROP TABLE agent_v2_session_summaries")
         connection.execute("DROP TABLE agent_v2_history_messages")
         connection.execute("DROP TABLE agent_v2_history_terms")
@@ -382,6 +534,34 @@ def test_v8_upgrade_backfills_sequence_state_without_rewriting_events(tmp_path):
         connection.execute("DROP TABLE agent_v2_history_search_fts")
         connection.execute("DROP INDEX idx_agent_v2_sessions_project_id")
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 8 WHERE id = 1")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_child_runs")
+        # v24 的溯源列同样属于「那个版本不可能有」的东西：留着它，preflight 会正确地拒绝这份
+        # 自相矛盾的输入，被测的迁移链就跑不到。
+        segment_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_draft_segments")'
+            ).fetchall()
+        }
+        for column in ("turn_id", "attempt_id", "operation_id"):
+            if column in segment_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_draft_segments DROP COLUMN {column}"
+                )
+        draft_columns = {
+            str(row[1])
+            for row in connection.execute(
+                'PRAGMA table_info("agent_v2_chapter_drafts")'
+            ).fetchall()
+        }
+        # 先拆掉依赖这一列的索引，否则 SQLite 会拒绝 DROP COLUMN
+        # （error in index idx_agent_v2_chapter_drafts_task after drop column）。
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_chapter_drafts_task")
+        for column in ("writing_task_id", "draft_version"):
+            if column in draft_columns:
+                connection.execute(
+                    f"ALTER TABLE agent_v2_chapter_drafts DROP COLUMN {column}"
+                )
 
     upgraded = AgentStore(store.story_store)
     recovery = upgraded.get_event_recovery_snapshot(session["id"])

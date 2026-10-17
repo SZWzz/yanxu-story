@@ -17,6 +17,7 @@ core 只认两样东西：模型可见的声明，和一个 `execute(tool_call_i
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from functools import lru_cache
 import json
 from typing import Any, Mapping, Sequence
@@ -54,9 +55,19 @@ def _cached_args_schema(args_model: type[Any]) -> dict[str, Any]:
     return args_model.model_json_schema()
 
 
-def _args_schema_for_projection(args_model: type[Any]) -> dict[str, Any]:
-    """Return an isolated schema so one ToolSpec cannot mutate a later request."""
+def args_schema_for_projection(args_model: type[Any]) -> dict[str, Any]:
+    """Pin 一份隔离的 schema：一个 ToolSpec / 一条声明改不动后面那次请求。
+
+    这是**全进程唯一**的 schema 缓存入口（工具投影与曝光声明共用它）：两个入口各缓存一份，
+    等于让"缓存失效"有两套真相。缓存键就是 args 模型类本身 —— 定义换了就是新的类对象，
+    旧条目自然不再命中。
+    """
+
     return deepcopy(_cached_args_schema(args_model))
+
+
+# 兼容旧名字：调用点很多，改名不必连带改一圈
+_args_schema_for_projection = args_schema_for_projection
 
 SUSPEND_KEY = "storyide_suspend"
 # 宿主的「停下整跑」信号在 core 结果里的那一格。core 的执行器按上游形状把任何异常折成
@@ -87,8 +98,14 @@ async def run_gateway_tool(
     DEC-003④ 的 POV 单条直查例外由宿主投影成统一的 unavailable 回包，避免模型用 blocked/missing
     两种响应探测记录存在性。
     """
+    # 唯一可执行路径：harness 网关（delegated 模式）→ 宿主 Registry 网关。
+    # 授权、参数指纹、operation journal、interaction 与 Story Commit 仍在宿主那一层；
+    # 这里只多了一层固定顺序（可见→校验→策略→批准→intent→执行→settle）与一套显式状态。
+    # 两条路的等价性由 `tests/agent_runtime/test_dual_execution_contract.py` 逐例对照。
+    from .harness_gateway import HarnessToolPath
+
     try:
-        result = await registry.invoke_tool_neutral(name, context, tool_call_id, args)
+        result = await HarnessToolPath(registry).invoke(name, context, tool_call_id, args)
     except ToolDeferred as deferred:
         # 挂起载荷里必须带着参数：审批卡片、`approval_required` 事件与 durable interaction
         # 读的都是这一份，缺了参数就等于让作者批准一个看不见的操作。
@@ -128,9 +145,31 @@ async def run_gateway_tool(
         arguments=args,
         result=result,
     )
+    details: dict[str, Any] = {"kind": "unavailable" if unavailable is not None else "ok"}
+    if name == "request_tool_capabilities" and isinstance(safe_result, Mapping):
+        groups = safe_result.get("groups")
+        if isinstance(groups, (list, tuple)):
+            status_keys = (
+                "capability",
+                "status",
+                "resolution",
+                "status_schema_version",
+                "request_id",
+                "declaration_state",
+                "reason_code",
+                "approval_requirement",
+                "next_action",
+                "exposure_version",
+                "source_tool_call_id",
+            )
+            details["capability_statuses"] = [
+                {key: row[key] for key in status_keys if key in row}
+                for row in groups[:3]
+                if isinstance(row, Mapping)
+            ]
     payload: dict[str, Any] = {
         "content": [TextContent(text=_model_text(safe_result))],
-        "details": {"kind": "unavailable" if unavailable is not None else "ok"},
+        "details": details,
         "usage": None,
         "terminate": None,
         # Host-only metadata is promoted into the native history message by
@@ -185,11 +224,20 @@ def core_tools(
             args: Any,
             _signal: Any = None,
             _on_update: Any = None,
+            # 参数名必须叫 `model_action_id`：包的 `accepts_batch_reference` 按签名判断要不要把
+            # 批次引用传进来（老工具照旧四个参数被调用，行为不变）。
+            model_action_id: str = "",
             _definition=definition,
             _registry=registry,
             _context=context,
         ) -> dict:
-            return await run_gateway_tool(_registry, _context, name=_definition.name, tool_call_id=call_id, args=args)
+            return await run_gateway_tool(
+                _registry,
+                replace(_context, model_action_id=str(model_action_id or "")),
+                name=_definition.name,
+                tool_call_id=call_id,
+                args=args,
+            )
 
         specs.append(
             ToolSpec(

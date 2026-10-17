@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,1069 @@ from loop_helpers import ScriptedStream, assistant, stepping, tool_call  # noqa:
 from backend.agent_core.types import StopReason, TextContent, ToolResultMessage  # noqa: E402
 
 CORE = "storyide-agent-core"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_slow_story_retrieval_keeps_the_lease_and_allows_cancellation(tmp_path, monkeypatch, cancel):
+    from backend.agent_tool_context import KnowledgeMount
+    from backend.agent_tools import build_story_tool_registry
+    from backend.agent_tool_schemas import StageMaterialChangeArgs
+
+    started = threading.Event()
+    release = threading.Event()
+    threads = []
+
+    def slow_search(mount, query, **kwargs):
+        threads.append(threading.get_ident())
+        started.set()
+        # Stand in for a slow synchronous retrieval provider; never call one.
+        release.wait(timeout=1.5)
+        return {"project_id": mount.project_id, "results": [], "story_results": []}
+
+    monkeypatch.setattr(KnowledgeMount, "search", slow_search)
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    stream = stepping(
+        _said(tool_call("slow-search", "search_story_context", {"query": "南陵城", "limit": 10}), stop=StopReason.TOOL_USE),
+        _said(_text("检索已完成，没有执行写入。")),
+    )
+
+    async def stream_with_heartbeat_window(*args, **kwargs):
+        if not stream.calls:
+            await asyncio.sleep(0.15)
+        # The real provider refuses a canceled dispatch before network I/O.
+        if args[2]["signal"].cancelled:
+            return ScriptedStream(_said(_text(""), stop=StopReason.ABORTED))
+        return await stream(*args, **kwargs)
+
+    service = AgentService(
+        lambda _project: store, lambda _project: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream_with_heartbeat_window,
+        registry_factory=build_story_tool_registry, heartbeat_interval=0.02,
+    )
+
+    async def scenario():
+        session = service.create_session("alpha")
+        submitted = await service.submit_message("alpha", session["id"], content="查一下设定", request_id="slow-retrieval", context={"scope": "author"})
+        turn_id = submitted.turn["id"]
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        # A read-only tool may take longer than the one-second test lease.
+        # While it waits, both the API and lease heartbeat must still work.
+        try:
+            await asyncio.sleep(1.1)
+            assert not release.is_set()
+            assert service.timeline("alpha", session["id"])["turns"][0]["status"] == "running"
+            assert threads == [threads[0]] and threads[0] != threading.get_ident()
+            if cancel:
+                await service.cancel("alpha", session["id"], turn_id)
+        finally:
+            release.set()
+        result = await _settle(service, session["id"], {"canceled"} if cancel else {"succeeded"}, turn_id)
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+        assert result["error_code"] != "service_restarted"
+        assert not any(e["type"] == "run_unknown" for e in service.timeline("alpha", session["id"])["events"])
+        assert len(stream.calls) == (1 if cancel else 2)
+        assert store.list_proposals(status="pending") == []
+        assert store.list_relationships() == []
+
+    _run(scenario())
+
+
+def test_service_short_confirmation_keeps_the_durable_offer_and_operation_approval(tmp_path):
+    from backend.agent_tools import build_story_tool_registry
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    source = store.create_entity(kind="character", name="顾宁")
+    target = store.create_entity(kind="place", name="南陵城")
+    stream = stepping(
+        _said(_text("我可以补一条 顾宁 → 南陵城的关系提案。要不要我把它排上？")),
+        _said(tool_call("confirmed-relation", "stage_relationship_change", {
+            "action": "create", "source_entity_id": source["id"],
+            "target_entity_id": target["id"], "relation_type": "located_in",
+        }), stop=StopReason.TOOL_USE),
+        _said(tool_call(
+            "try-canon-apply",
+            "request_tool_capabilities",
+            {"groups": ["materials.apply"]},
+        ), stop=StopReason.TOOL_USE),
+        _said(_text("提案仍待审；本轮没有采用，也没有再次请求同一项审批。")),
+    )
+    service = AgentService(
+        lambda _project: store, lambda _project: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=build_story_tool_registry, tool_routing_mode="routed",
+    )
+
+    async def scenario():
+        session = service.create_session("alpha", authorization_mode="ask")
+        first = await service.submit_message("alpha", session["id"], request_id="offer", content="看一下人物关系", context={"scope": "author"})
+        await _settle(service, session["id"], {"succeeded"}, first.turn["id"])
+        second = await service.submit_message("alpha", session["id"], request_id="confirm", content="可以的", context={"scope": "author"})
+        result = await _settle(service, session["id"], {"waiting_user", "failed", "succeeded"}, second.turn["id"])
+        assert result["status"] == "waiting_user"
+        assert result["pending_interaction"]["items"][0]["tool_name"] == "stage_relationship_change"
+        assert "_agent_tool_exposure_manifest" not in result["context"]
+        persisted_turn = service._store("alpha").get_turn(second.turn["id"])
+        manifest = persisted_turn["context"]["_agent_tool_exposure_manifest"]
+        assert "materials_propose" in manifest["profile_ids"]
+        assert "apply_story_proposals" not in manifest["selected_tool_names"]
+        assert store.list_relationships() == []
+        assert store.list_proposals(status="pending") == []
+
+        await service.resolve_interaction(
+            "alpha", session["id"], second.turn["id"], approved=True,
+        )
+        resumed = await _settle(service, session["id"], {"succeeded", "failed"}, second.turn["id"])
+        assert resumed["status"] == "succeeded", resumed
+        assert store.list_relationships() == []
+        assert len(store.list_proposals(status="pending")) == 1
+        settled_turn = service._store("alpha").get_turn(second.turn["id"])
+        apply_status = next(
+            row for row in settled_turn["context"]["_agent_capability_status_v1"]
+            if row["capability"] == "materials.apply"
+        )
+        assert apply_status["declaration_state"] in {"active", "queued"}
+        assert apply_status["reason_code"] != "not_eligible_for_turn"
+        # TA02：声明可以采用工具不等于批准采用；本轮仍没有采用、没有正典写入。
+        assert store.list_relationships() == []
+        assert store.list_proposals(status="pending") == [] or all(
+            row["status"] == "pending" for row in store.list_proposals()
+        )
+        assert store.list_commits() == []
+        timeline = service.timeline("alpha", session["id"])
+        assert sum(event["type"] == "approval_required" for event in timeline["events"]) == 1
+        assert not any(
+            event["type"] == "tool_finished"
+            and event.get("payload", {}).get("tool_name") == "apply_story_proposals"
+            for event in timeline["events"]
+        )
+
+    _run(scenario())
+
+
+def test_capability_status_receipts_follow_tool_acceptance_and_verified_settlement(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project: story_store, lambda _project: tmp_path)
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    turn = store.create_turn(session["id"], request_id="capability-event", prompt="申请能力")
+    attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="capability-worker")
+    assert attempt is not None
+    initial_row = {
+        "status_schema_version": 1,
+        "request_id": None,
+        "source_tool_call_id": None,
+        "capability": "materials.apply",
+        "status": "requested",
+        "resolution": "available",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    accepted = HarnessEvent(
+        "tool_finished",
+        "succeeded",
+        {
+            "tool_name": "request_tool_capabilities",
+            "tool_call_id": "request-call",
+            "outcome": "success",
+            "result": {"groups": [initial_row]},
+        },
+    )
+
+    _run(
+        service._record_harness_event(
+            "alpha", session["id"], turn["id"], attempt["run_id"], attempt["id"], accepted,
+            [], worker_id="capability-worker", lease_token=attempt["lease_token"], store=store,
+        )
+    )
+
+    queued = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]
+    assert queued["declaration_state"] == "queued"
+    assert queued["source_tool_call_id"] == "request-call"
+    assert [event["type"] for event in store.list_events(session["id"])] == [
+        "tool_finished", "capability_status_changed",
+    ]
+
+    settled = dict(queued)
+    settled.update(
+        declaration_state="active",
+        reason_code="declarations_activated",
+        next_action="continue",
+        exposure_version=1,
+    )
+    _run(
+        service._record_harness_event(
+            "alpha", session["id"], turn["id"], attempt["run_id"], attempt["id"],
+            HarnessEvent(
+                "capability_status_settlement",
+                "settled",
+                {"statuses": [settled], "manifest": {"exposure_version": 1, "selected_tool_names": ["apply_story_proposals"]}},
+            ),
+            [], worker_id="capability-worker", lease_token=attempt["lease_token"], store=store,
+        )
+    )
+
+    active_turn = store.get_turn(turn["id"])
+    active = active_turn["context"]["_agent_capability_status_v1"][0]
+    status_events = [
+        event for event in store.list_events(session["id"])
+        if event["type"] == "capability_status_changed"
+    ]
+    assert active["declaration_state"] == "active"
+    assert active["exposure_version"] == active_turn["context"]["_agent_tool_exposure_manifest"]["exposure_version"] == 1
+    assert [event["payload"]["declaration_state"] for event in status_events] == ["queued", "active"]
+    assert active["status_sequence"] == status_events[-1]["sequence"]
+
+
+def test_context_overflow_request_lineage_is_persisted_without_transcript_content(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project: story_store, lambda _project: tmp_path)
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    turn = store.create_turn(session["id"], request_id="overflow-lineage", prompt="继续")
+    attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="overflow-worker")
+    assert attempt is not None
+    logical_request_id = "model-request-overflow-lineage"
+    events = [
+        HarnessEvent("request_budget", "accepted", {
+            "model_request_id": logical_request_id,
+            "request_ordinal": 1,
+            "overflow_retry_count": 0,
+            "payload_fingerprint": "a" * 64,
+        }),
+        HarnessEvent("request_budget", "context_overflow", {
+            "model_request_id": logical_request_id,
+            "request_ordinal": 1,
+            "overflow_retry_count": 0,
+            "provider_error_code": "provider_context_overflow",
+            "retry_eligible": True,
+            "payload_fingerprint": "a" * 64,
+        }),
+        HarnessEvent("request_budget", "accepted", {
+            "model_request_id": logical_request_id,
+            "request_ordinal": 2,
+            "overflow_retry_count": 1,
+            "payload_fingerprint": "b" * 64,
+        }),
+        HarnessEvent("request_budget", "context_overflow_retry_exhausted", {
+            "model_request_id": logical_request_id,
+            "request_ordinal": 2,
+            "overflow_retry_count": 1,
+            "provider_error_code": "provider_context_overflow",
+            "payload_fingerprint": "b" * 64,
+        }),
+    ]
+
+    async def persist():
+        for event in events:
+            await service._record_harness_event(
+                "alpha", session["id"], turn["id"], attempt["run_id"], attempt["id"], event, [],
+                worker_id="overflow-worker", lease_token=attempt["lease_token"], store=store,
+            )
+
+    _run(persist())
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    persisted = [
+        event for event in reopened.list_events(session["id"])
+        if event["type"] == "request_budget"
+    ]
+
+    assert [event["status"] for event in persisted] == [event.status for event in events]
+    assert [event["payload"]["request_ordinal"] for event in persisted] == [1, 1, 2, 2]
+    assert [event["payload"]["overflow_retry_count"] for event in persisted] == [0, 0, 1, 1]
+    assert {event["payload"]["model_request_id"] for event in persisted} == {logical_request_id}
+    assert all("原始章节正文" not in json.dumps(event["payload"], ensure_ascii=False) for event in persisted)
+
+
+def test_service_archives_complete_runtime_tool_batch_before_next_dispatch(tmp_path):
+    source = tmp_path / "runtime-reference.md"
+    source.write_text("矿道尽头刻着三道横纹。", encoding="utf-8")
+    stream = stepping(
+        _said(tool_call("runtime-read", "read_file", {"path": source.name}), stop=StopReason.TOOL_USE),
+        _said(_text("我读到了三道横纹。")),
+    )
+    service, _unused_agent_store, _story_store = _service(
+        tmp_path, stream=stream, calls={"core": 0}
+    )
+
+    async def scenario():
+        session = service.create_session("alpha")
+        agent_store = service._store("alpha")
+        batches = []
+        append_batch = agent_store.append_runtime_tool_batch
+
+        def capture_batch(attempt_id, messages, **kwargs):
+            batches.append([dict(item) for item in messages])
+            return append_batch(attempt_id, messages, **kwargs)
+
+        agent_store.append_runtime_tool_batch = capture_batch
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="runtime-tool-archive",
+            content="读取工作区资料", context={"scope": "author"},
+        )
+        outcome = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert outcome["status"] == "succeeded", outcome
+        assert len(batches) == 1
+        assert batches[0][0]["role"] == "assistant"
+        assert batches[0][0]["content"][0]["id"] == "runtime-read"
+        assert batches[0][1]["role"] == "toolResult"
+        assert batches[0][1]["tool_call_id"] == "runtime-read"
+        assert "三道横纹" in str(batches[0][1]["content"])
+
+    _run(scenario())
+
+
+def test_service_keeps_history_over_the_legacy_message_count_cap(tmp_path):
+    captured_messages = []
+    script = stepping(_said(_text("完整历史已送达。")))
+
+    async def capture_request(model, context, options=None):
+        captured_messages.append(list(context.messages))
+        return await script(model, context, options)
+
+    service, agent_store, _story_store = _service(
+        tmp_path, stream=capture_request, calls={"core": 0}
+    )
+    service._provider_snapshot = lambda _project_id, **_kwargs: {
+        "provider": "fixture",
+        "model": "fixture-1m",
+        "reasoning_effort": "none",
+        "context_window": 1_000_000,
+        "max_output_tokens": 16_384,
+        "context_policy_options": {"global": {}, "models": {}},
+    }
+
+    async def scenario():
+        session = service.create_session("alpha")
+        history = [{
+            "role": "user",
+            "content": [{"type": "text", "text": "EARLIEST_HISTORY_MARKER"}],
+        }]
+        for index in range(500):
+            history.extend([
+                {"role": "assistant", "content": [{"type": "text", "text": f"历史回复 {index}"}]},
+                {"role": "user", "content": [{"type": "text", "text": f"历史请求 {index}"}]},
+            ])
+        assert len(history) == 1_001
+        agent_store.update_session_history(session["id"], history)
+
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="large-history-no-trim",
+            content="继续", context={"scope": "author"},
+        )
+        outcome = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert outcome["status"] == "succeeded", outcome
+        assert len(captured_messages) == 1
+        assert any(
+            "EARLIEST_HISTORY_MARKER" in str(getattr(message, "content", ""))
+            for message in captured_messages[0]
+        )
+
+    _run(scenario())
+
+
+def test_regenerate_rebudgets_the_pre_answer_snapshot_for_the_current_model(tmp_path):
+    summary_requests = []
+    core_requests = []
+    answers = iter(("原始答案标记", "重新生成的答案"))
+    provider = {
+        "provider": "fixture",
+        "model": "fixture-1m",
+        "reasoning_effort": "none",
+        "context_window": 1_000_000,
+        "max_output_tokens": 16_384,
+        "context_policy_options": {"global": {}, "models": {}},
+    }
+
+    async def stream(model, context, options=None):
+        messages = list(context.messages)
+        if int(getattr(model, "max_output_tokens", 0) or 0) <= 256:
+            summary_requests.append(messages)
+            return ScriptedStream(_said(_text("旧历史的关键事实摘要。")))
+        core_requests.append(messages)
+        return ScriptedStream(_said(_text(next(answers))))
+
+    service, agent_store, _story_store = _service(
+        tmp_path, stream=stream, calls={"core": 0}
+    )
+    service._provider_snapshot = lambda _project_id, **_kwargs: dict(provider)
+
+    async def scenario():
+        session = service.create_session("alpha")
+        seed_history = [
+            {"role": "user", "content": [{"type": "text", "text": "PRE_ANSWER_HISTORY_START " + "界" * 10_000}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "历史线索 " + "海" * 2_000}]},
+        ]
+        agent_store.update_session_history(session["id"], seed_history)
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="regenerate-smaller-model",
+            content="继续整理线索", context={"scope": "author"},
+        )
+        original = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        assert original["status"] == "succeeded", original
+
+        provider.update({
+            "model": "fixture-5k",
+            "context_window": 5_000,
+            "max_output_tokens": 512,
+            "context_policy_options": {
+                "global": {
+                    "reserve_tokens": 512,
+                    "safety_tokens": 128,
+                    "summary_max_tokens": 256,
+                    "summary_max_calls": 16,
+                    "summary_max_levels": 3,
+                    "summary_deadline_seconds": 30,
+                    "keep_recent_tokens": 256,
+                },
+                "models": {},
+            },
+        })
+        regenerated = await service.regenerate("alpha", session["id"], submitted.turn["id"])
+        outcome = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert regenerated["id"] == submitted.turn["id"]
+        assert outcome["status"] == "succeeded", {
+            "outcome": outcome,
+            "request_budget": [
+                (event.get("status"), event.get("payload"))
+                for event in service.timeline("alpha", session["id"])["events"]
+                if event.get("type") == "request_budget"
+            ],
+        }
+        assert summary_requests, "较小的新窗口应基于本次 regenerate 的快照重新计量并压缩"
+        all_regeneration_history = "\n".join(
+            str(getattr(message, "content", ""))
+            for batch in [*summary_requests, *core_requests[1:]]
+            for message in batch
+            if getattr(message, "role", "") in {"user", "assistant", "toolResult"}
+        )
+        assert "PRE_ANSWER_HISTORY_START" in all_regeneration_history
+        assert "原始答案标记" not in all_regeneration_history, "regenerate 不得把原答案历史送回模型"
+        assert "旧历史的关键事实摘要" in all_regeneration_history
+        assert len(core_requests) == 2
+        attempts = agent_store.list_attempts(submitted.turn["id"])
+        assert attempts[-1]["trigger"] == "regenerate"
+        assert attempts[-1]["config"]["model"] == "fixture-5k"
+        assert attempts[-1]["config"]["context_window"] == 5_000
+
+    _run(scenario())
+
+
+def test_service_compacts_only_for_the_next_over_budget_dispatch_and_keeps_raw_tool_history(tmp_path):
+    # Keep the serialized tool result under the tool-result safety cap while
+    # still making it larger than the request window below.
+    large_content = "LARGE_TOOL_RESULT_SENTINEL" + "矿道回声。" * 2_000
+    (tmp_path / "large.md").write_text(large_content, encoding="utf-8")
+    core_requests = []
+    summary_requests = []
+    core_script = stepping(
+        _said(tool_call("large-read", "read_file", {"path": "large.md"}), stop=StopReason.TOOL_USE),
+        _said(_text("读取完成，压缩后的上下文仍保留了当前任务。")),
+    )
+
+    async def stream_fn(model, context, options=None):
+        system_text = "\n".join(
+            str(getattr(message, "content", ""))
+            for message in context.messages
+            if getattr(message, "role", "") == "system"
+        )
+        if "continuity summary" in system_text:
+            summary_requests.append(list(context.messages))
+            return ScriptedStream(_said(_text("摘要保留了作者请求和大型读取结果的关键内容。")))
+        core_requests.append(list(context.messages))
+        return await core_script(model, context, options)
+
+    service, agent_store, _story_store = _service(
+        tmp_path, stream=stream_fn, calls={"core": 0}
+    )
+    service._provider_snapshot = lambda _project_id, **_kwargs: {
+        "provider": "fixture",
+        "model": "fixture-5k",
+        "reasoning_effort": "none",
+        # A valid, bounded file result still exceeds this window and exercises
+        # the real request-budget gate without tripping the tool safety cap.
+        "context_window": 5_000,
+        "max_output_tokens": 512,
+        "context_policy_options": {
+            "global": {
+                "reserve_tokens": 512,
+                "safety_tokens": 128,
+                "summary_max_tokens": 256,
+                "summary_max_calls": 16,
+                "summary_max_levels": 3,
+                "summary_deadline_seconds": 30,
+                "keep_recent_tokens": 256,
+            },
+            "models": {},
+        },
+    }
+
+    async def scenario():
+        session = service.create_session("alpha")
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="runtime-compaction-after-tool",
+            content="读取大文件后，继续回答当前任务。", context={"scope": "author"},
+        )
+        outcome = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert outcome["status"] == "succeeded", outcome
+        assert len(core_requests) == 2, "首个请求和工具后的下一请求应各发生一次"
+        assert summary_requests, "只有下一次模型请求超预算时才应运行摘要器"
+        final_messages = core_requests[-1]
+        final_text = "\n".join(str(getattr(message, "content", "")) for message in final_messages)
+        assert "摘要保留了作者请求和大型读取结果的关键内容" in final_text
+        assert "读取大文件后，继续回答当前任务。" in final_text
+        assert large_content not in final_text, "模型请求应采用压缩投影"
+
+        checkpoint = agent_store.get_context_checkpoint(session["id"])
+        assert checkpoint and checkpoint["version"] == 1
+        durable_history = agent_store.get_session(session["id"])["message_history"]
+        assert large_content in str(durable_history), "压缩不能覆盖或删除原始工具结果"
+
+    _run(scenario())
+
+
+def test_oversized_current_input_does_not_start_a_useless_summary_or_publish_checkpoint(tmp_path):
+    summary_requests = []
+    core_requests = []
+
+    async def stream_fn(model, context, options=None):
+        system_text = "\n".join(
+            str(getattr(message, "content", ""))
+            for message in context.messages
+            if getattr(message, "role", "") == "system"
+        )
+        if "continuity summary" in system_text:
+            summary_requests.append(list(context.messages))
+            return ScriptedStream(_said(_text("已压缩旧历史的摘要。")))
+        core_requests.append(list(context.messages))
+        return ScriptedStream(_said(_text("该大输入不应到达 Provider。")))
+
+    service, agent_store, _story_store = _service(tmp_path, stream=stream_fn, calls={"core": 0})
+    service._provider_snapshot = lambda _project_id, **_kwargs: {
+        "provider": "fixture",
+        "model": "fixture-4k",
+        "reasoning_effort": "none",
+        "context_window": 4_096,
+        "max_output_tokens": 256,
+        "context_policy_options": {
+            "global": {
+                "reserve_tokens": 256,
+                "safety_tokens": 128,
+                "summary_max_tokens": 128,
+                "summary_max_calls": 4,
+                "summary_max_levels": 2,
+                "summary_deadline_seconds": 10,
+                "keep_recent_tokens": 256,
+            },
+            "models": {},
+        },
+    }
+
+    async def scenario():
+        session = service.create_session("alpha")
+        agent_store.update_session_history(
+            session["id"],
+            [
+                {"role": "user", "content": [{"type": "text", "text": "旧问题"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "旧历史可压缩。" * 600}]},
+            ],
+        )
+        assert agent_store.get_context_checkpoint(session["id"]) is None
+        current_input = "当前输入过大。" * 1_000
+        submitted = await service.submit_message(
+            "alpha",
+            session["id"],
+            request_id="oversized-current-input-no-summary",
+            content=current_input,
+            context={"scope": "author"},
+        )
+        outcome = await _settle(
+            service, session["id"], {"succeeded", "failed"}, submitted.turn["id"]
+        )
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert outcome["status"] == "failed", outcome
+        assert not summary_requests, "当前输入独自过窗时，不应为旧历史再调用摘要 Provider"
+        assert not core_requests, "无法压缩的请求不得越过 final payload gate"
+        assert agent_store.get_context_checkpoint(session["id"]) is None
+        archived = agent_store.list_transcript_entries(session["id"], limit=100)
+        assert any(
+            entry["message"].get("content") == current_input
+            for entry in archived["entries"]
+        ), "请求失败时仍须保留原始用户输入供作者检查"
+
+    _run(scenario())
+
+
+def test_runtime_prefix_allows_only_approved_deferred_tool_results_to_settle():
+    from backend.agent_service import _runtime_history_prefix_matches
+
+    tool_call_id = "approved-write"
+    expected = [
+        {"role": "user", "content": "原始用户请求"},
+        {
+            "role": "assistant",
+            "content": [{
+                "type": "toolCall",
+                "id": tool_call_id,
+                "name": "write_file",
+                "arguments": {"path": "chapter.md"},
+            }],
+        },
+        {
+            "role": "toolResult",
+            "tool_call_id": tool_call_id,
+            "tool_name": "write_file",
+            "content": [{"type": "text", "text": "等待作者回答后继续。"}],
+            "details": {
+                "kind": "deferred",
+                "storyide_suspend": {"args_hash": "durable"},
+            },
+        },
+    ]
+    resumed = [
+        *expected[:2],
+        {
+            "role": "toolResult",
+            "tool_call_id": tool_call_id,
+            "tool_name": "write_file",
+            "content": [{"type": "text", "text": "{\"written\":\"chapter.md\"}"}],
+            "details": {"kind": "ok"},
+        },
+    ]
+
+    assert _runtime_history_prefix_matches(resumed, expected, {tool_call_id})
+    assert not _runtime_history_prefix_matches(resumed, expected, set())
+
+    changed_call = [*resumed[:2], {**resumed[2], "tool_call_id": "other-call"}]
+    assert not _runtime_history_prefix_matches(changed_call, expected, {tool_call_id})
+
+
+def test_one_million_cjk_context_crosses_archive_approval_restart_and_real_payload_builder(tmp_path):
+    """A large, valid archive must survive the real service path and compact only after approval."""
+    import hashlib
+    import json
+    import time
+    import tracemalloc
+
+    from backend.agent_runtime.provider import OpenAICompatStreamFn
+    from backend.agent_runtime.request_budget import inspect_request_budget
+
+    context_policy_options = {
+        "global": {
+            "reserve_tokens": 16_384,
+            "safety_tokens": 512,
+            "summary_max_tokens": 64_000,
+            "summary_max_calls": 32,
+            "summary_max_levels": 3,
+            "summary_deadline_seconds": 60,
+            "keep_recent_tokens": 20_000,
+        },
+        "models": {},
+    }
+    adapter = OpenAICompatStreamFn(
+        base_url="http://127.0.0.1/v1",
+        provider="openai",
+        model_name="fixture-1m",
+        context_policy_options=context_policy_options,
+    )
+    seed_marker = "CC09早期记录标记"
+    seed_text = seed_marker + "界" * 940_000
+    read_text = "矿道记录。" * 3_000
+    write_text = "批准写入的临时正文。" * 3_000
+    (tmp_path / "read.md").write_text(read_text, encoding="utf-8")
+    (tmp_path / "written.md").write_text("旧稿。", encoding="utf-8")
+    state: dict[str, Any] = {"core_dispatches": 0, "summary_calls": 0, "payloads": []}
+
+    async def injected_stream(model, context, options=None):
+        started = time.perf_counter()
+        payload = adapter.build_payload(model, list(context.messages), dict(options or {}))
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        report = inspect_request_budget(
+            payload,
+            context_window=getattr(model, "context_window", None),
+        )
+        system_text = "\n".join(
+            str(getattr(message, "content", ""))
+            for message in context.messages
+            if getattr(message, "role", "") == "system"
+        )
+        kind = (
+            "summary"
+            if "You produce a concise continuity summary for an author-controlled writing workspace."
+            in system_text
+            else "core"
+        )
+        state["payloads"].append({
+            "kind": kind,
+            "bytes": len(body),
+            "input_tokens": report["estimated_input_tokens"],
+            "context_window": report["context_window"],
+            "tool_count": report["tool_definition_count"],
+            "contains_seed": seed_marker in body.decode("utf-8"),
+            "contains_summary": "压缩摘要保留早期记录标记" in body.decode("utf-8"),
+            "builder_ms": (time.perf_counter() - started) * 1000,
+        })
+        if kind == "summary":
+            state["summary_calls"] += 1
+            return ScriptedStream(_said(_text("压缩摘要保留早期记录标记及未解决事项。")))
+
+        dispatch = state["core_dispatches"]
+        state["core_dispatches"] += 1
+        if dispatch == 0:
+            return ScriptedStream(_said(
+                tool_call("cc09-read", "read_file", {"path": "read.md"}), stop=StopReason.TOOL_USE
+            ))
+        if dispatch == 1:
+            return ScriptedStream(_said(tool_call(
+                "cc09-write",
+                "write_file",
+                {"path": "written.md", "content": write_text},
+            ), stop=StopReason.TOOL_USE))
+        return ScriptedStream(_said(_text("已完成续写，早期记录仍作为压缩摘要保留。")))
+
+    def use_one_million_window(service):
+        service._provider_snapshot = lambda _project_id, **_kwargs: {
+            "provider": "openai",
+            "model": "fixture-1m",
+            "reasoning_effort": "none",
+            "context_window": 1_000_000,
+            "max_output_tokens": 16_384,
+            "context_policy_options": context_policy_options,
+        }
+
+    calls = {"core": 0}
+    service, agent_store, story_store = _service(tmp_path, stream=injected_stream, calls=calls)
+    use_one_million_window(service)
+
+    async def scenario():
+        session = service.create_session("alpha", authorization_mode="ask")
+        seed_payload = {"role": "user", "content": seed_text}
+        seed_hash = hashlib.sha256(
+            json.dumps(seed_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        # Seed a pre-existing session exactly as an imported/legacy conversation
+        # would look before its first queued turn. The service must take this
+        # baseline into the real core transcript and migrate it into the chunked
+        # durable archive while accepting the next small author request.
+        with agent_store._connect() as connection:
+            connection.execute(
+                "UPDATE agent_v2_sessions SET message_history_json = ? WHERE id = ? AND project_id = ?",
+                (json.dumps([seed_payload], ensure_ascii=False), session["id"], "alpha"),
+            )
+
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="cc09-large-context-approval",
+            content="核对资料后按审批写入，再概括要点。", context={"scope": "author"},
+        )
+        waiting = await _settle(
+            service, session["id"], {"waiting_user", "failed", "succeeded"}, submitted.turn["id"]
+        )
+        assert waiting["status"] == "waiting_user", waiting
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+        initial_core_payloads = [item for item in state["payloads"] if item["kind"] == "core"]
+        assert len(initial_core_payloads) == 2
+        assert all(item["context_window"] == 1_000_000 for item in initial_core_payloads)
+        assert all(item["input_tokens"] <= 983_104 for item in initial_core_payloads)
+        assert initial_core_payloads[0]["bytes"] > 512 * 1024
+        assert initial_core_payloads[0]["contains_seed"]
+        assert initial_core_payloads[0]["tool_count"] >= 3
+        assert state["summary_calls"] == 0, "未超过 token 触发线前不应调用摘要模型"
+
+        stored = agent_store.list_transcript_entries(session["id"], limit=1)["entries"][0]
+        assert stored["payload_sha256"] == seed_hash
+        assert stored["message"]["content"] == seed_text
+
+        # Reopen both the project and Agent stores, then resume the durable approval.
+        restarted, restarted_store, _reopened_story_store = _service(
+            tmp_path, stream=injected_stream, calls={"core": 0}
+        )
+        use_one_million_window(restarted)
+        done = await restarted.resolve_interaction(
+            "alpha", session["id"], submitted.turn["id"], approved=True,
+        )
+        del done
+        settled = await _settle(restarted, session["id"], {"succeeded", "failed"}, submitted.turn["id"])
+        await asyncio.gather(*list(restarted._tasks.values()), return_exceptions=True)
+        assert settled["status"] == "succeeded", settled
+        assert (tmp_path / "written.md").read_text(encoding="utf-8") == write_text
+        applied = [row for row in restarted_store.list_operations(turn_id=submitted.turn["id"])
+                   if row["tool_name"] == "write_file"]
+        assert len(applied) == 1 and applied[0]["status"] == "applied"
+        assert state["summary_calls"] > 0, state["payloads"]
+
+        post_compaction = [item for item in state["payloads"] if item["kind"] == "core"][-1]
+        assert not post_compaction["contains_seed"], "摘要后的请求不能再次物化整段原始历史"
+        assert post_compaction["contains_summary"]
+        assert post_compaction["input_tokens"] < 100_000
+
+        summary_calls_before_next_message = state["summary_calls"]
+        next_submission = await restarted.submit_message(
+            "alpha", session["id"], request_id="cc09-after-compaction",
+            content="在刚才结果基础上继续。", context={"scope": "author"},
+        )
+        next_turn = await _settle(
+            restarted, session["id"], {"succeeded", "failed"}, next_submission.turn["id"]
+        )
+        await asyncio.gather(*list(restarted._tasks.values()), return_exceptions=True)
+        assert next_turn["status"] == "succeeded", next_turn
+        assert state["summary_calls"] == summary_calls_before_next_message
+        latest_core = [item for item in state["payloads"] if item["kind"] == "core"][-1]
+        assert not latest_core["contains_seed"]
+        assert latest_core["contains_summary"]
+
+        raw_bytes = len(seed_text.encode("utf-8"))
+        assert raw_bytes > 512 * 1024
+        db_bytes = Path(story_store.agent_db_path).stat().st_size
+        builder_ms = [float(item["builder_ms"]) for item in state["payloads"]]
+        _current, peak_bytes = tracemalloc.get_traced_memory()
+        print("CC09_RESOURCE=" + json.dumps({
+            "model_window": 1_000_000,
+            "context_token_counter": "context_token_estimator_v1",
+            "seed_chars": len(seed_text),
+            "seed_utf8_bytes": raw_bytes,
+            "max_wire_payload_bytes": max(item["bytes"] for item in state["payloads"]),
+            "agent_database_bytes": db_bytes,
+            "summary_calls": state["summary_calls"],
+            "payload_builder_calls": len(state["payloads"]),
+            "payload_builder_total_ms": round(sum(builder_ms), 2),
+            "payload_builder_max_ms": round(max(builder_ms), 2),
+            "end_to_end_seconds": round(time.perf_counter() - started_at, 2),
+            "peak_traced_memory_bytes": peak_bytes,
+        }, ensure_ascii=False, sort_keys=True))
+
+    tracemalloc.start()
+    started_at = time.perf_counter()
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=90))
+    finally:
+        tracemalloc.stop()
+
+
+def test_failed_discovery_is_persisted_as_blocked_without_provider_or_activation_claim(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project: story_store, lambda _project: tmp_path)
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    turn = store.create_turn(session["id"], request_id="failed-capability-discovery", prompt="读取资料")
+    attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="discovery-worker")
+    assert attempt is not None
+    queued_row = {
+        "status_schema_version": 1,
+        "request_id": None,
+        "source_tool_call_id": None,
+        "capability": "workspace.git",
+        "status": "requested",
+        "resolution": "available",
+        "declaration_state": "queued",
+        "reason_code": "awaiting_batch_boundary",
+        "approval_requirement": "none_by_mode",
+        "next_action": "wait_batch",
+        "exposure_version": 0,
+    }
+    failed = HarnessEvent(
+        "tool_finished",
+        "failed",
+        {
+            "tool_name": "request_tool_capabilities",
+            "tool_call_id": "failed-discovery-call",
+            "outcome": "error",
+            "result": {"groups": [queued_row]},
+        },
+    )
+
+    _run(
+        service._record_harness_event(
+            "alpha", session["id"], turn["id"], attempt["run_id"], attempt["id"], failed,
+            [], worker_id="discovery-worker", lease_token=attempt["lease_token"], store=store,
+        )
+    )
+
+    persisted = store.get_turn(turn["id"])["context"]["_agent_capability_status_v1"][0]
+    public = store.public_turn(store.get_turn(turn["id"]))
+    events = store.list_events(session["id"])
+    assert persisted["declaration_state"] == "blocked"
+    assert persisted["reason_code"] == "discovery_result_failed"
+    assert persisted["next_action"] == "stop"
+    assert persisted["exposure_version"] == 0
+    assert public["capability_statuses"][0]["declaration_state"] == "blocked"
+    assert [event["type"] for event in events] == ["tool_finished", "capability_status_changed"]
+    assert events[0]["status"] == "failed"
+    assert events[1]["payload"]["reason_code"] == "discovery_result_failed"
+    assert all(event["type"] != "approval_required" for event in events)
+
+
+def test_explicit_story_proposal_adoption_commits_without_duplicate_approval(tmp_path):
+    from backend.agent_tools import build_story_tool_registry
+    from backend.agent_tool_schemas import StageMaterialChangeArgs
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    calls = {"core": 0}
+    streams = {}
+
+    def stream_factory(**_kwargs):
+        calls["core"] += 1
+        return streams["stream"]
+
+    service = AgentService(
+        lambda _project: store,
+        lambda _project: tmp_path,
+        stream_fn_factory=stream_factory,
+        registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed",
+    )
+    service._provider_snapshot = lambda _project_id, **_kwargs: {
+        "provider": "fixture",
+        "model": "fixture-overflow",
+        "reasoning_effort": "none",
+        "context_window": 30_000,
+        "max_output_tokens": 4_096,
+        "context_policy_options": {
+            "global": {
+                "reserve_tokens": 512,
+                "safety_tokens": 128,
+                "summary_max_tokens": 256,
+                "summary_max_calls": 16,
+                "summary_max_levels": 3,
+                "summary_deadline_seconds": 30,
+                "keep_recent_tokens": 256,
+            },
+            "models": {},
+        },
+    }
+
+    async def scenario():
+        session = service.create_session("alpha")
+        service._store("alpha").update_session_history(session["id"], [
+            {"role": "user", "content": [{"type": "text", "text": "早期线索：" + "矿道回声。" * 2_000}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "已记录早期线索。"}]},
+        ])
+        entity = store.create_entity(kind="character", name="林默", summary="旧简介")
+        proposal_context = AgentToolContext(
+            project_id="alpha",
+            session_id=session["id"],
+            turn_id="prior-turn",
+            run_id="prior-run",
+            attempt_id="prior-attempt",
+            store=store,
+            notes_root=tmp_path,
+            tool_call_id="stage-proposal",
+        )
+        await build_story_tool_registry().get("stage_material_change").handler(
+            proposal_context,
+            StageMaterialChangeArgs(
+                entity_id=entity["id"],
+                source_revision=entity["revision_id"],
+                changes={"summary": "新简介"},
+                reason="服务端审批恢复回归",
+            ),
+        )
+        proposal = store.list_proposals(status="pending")[0]
+        retry_stream = stepping(
+            _said(
+                tool_call("apply-proposal", "apply_story_proposals", {"proposal_ids": [proposal["id"]]}),
+                stop=StopReason.TOOL_USE,
+            ),
+            _said(
+                tool_call("verify-material", "get_story_entity", {"id": entity["id"]}),
+                stop=StopReason.TOOL_USE,
+            ),
+            _said(_text("已按批准卡中的提案写入正典。")),
+        )
+
+        class _OverflowThenRetry:
+            def __init__(self):
+                self.calls = []
+                self.core_calls = []
+                self.summary_calls = []
+
+            async def __call__(self, model, context, options=None):
+                self.calls.append((model, context, options))
+                system_text = "\n".join(
+                    str(getattr(message, "content", ""))
+                    for message in context.messages
+                    if getattr(message, "role", "") == "system"
+                )
+                if "continuity summary" in system_text:
+                    self.summary_calls.append(list(context.messages))
+                    return ScriptedStream(_said(_text("摘要保留了已记录线索。")))
+                self.core_calls.append(list(context.messages))
+                if len(self.core_calls) == 1:
+                    return ScriptedStream(
+                        _said(
+                            stop=StopReason.ERROR,
+                            error="provider_context_overflow: context window exceeded",
+                        ),
+                        [{"type": "error"}],
+                    )
+                return await retry_stream(model, context, options)
+
+        overflow_stream = _OverflowThenRetry()
+        streams["stream"] = overflow_stream
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="apply-proposal", content="全部采用刚才的人物资料提案",
+            context={"scope": "author"},
+        )
+        completed = await _settle(service, session["id"], {"succeeded", "failed"}, submitted.turn["id"])
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+
+        assert completed["status"] == "succeeded"
+        assert completed.get("pending_interaction") is None
+        assert store.get_entity(entity["id"])["summary"] == "新简介"
+        assert store.get_proposal(proposal["id"])["status"] == "committed", {
+            "calls": calls,
+            "operations": [
+                {key: row.get(key) for key in ("tool_name", "status", "result", "error")}
+                for row in service._store("alpha").list_operations(turn_id=submitted.turn["id"])
+            ],
+            "tool_events": [
+                {key: event.get(key) for key in ("type", "payload")}
+                for event in service.timeline("alpha", session["id"])["events"]
+                if "tool" in str(event.get("type") or "")
+            ],
+        }
+        apply_events = [
+            event for event in service.timeline("alpha", session["id"])["events"]
+            if event["type"] == "tool_finished"
+            and event.get("payload", {}).get("tool_name") == "apply_story_proposals"
+        ]
+        assert len(apply_events) == 1
+        assert apply_events[0]["payload"]["outcome"] == "success"
+        assert calls["core"] == 2, "上下文摘要器与 Agent 主执行各创建一个本地 stream factory"
+        assert len(overflow_stream.core_calls) == 4
+        assert len(overflow_stream.summary_calls) == 1
+        assert len(store.list_commits()) == 1
+        budget_events = [
+            event for event in service.timeline("alpha", session["id"])["events"]
+            if event["type"] == "request_budget"
+        ]
+        assert sum(event["status"] == "context_overflow" for event in budget_events) == 1
+
+    _run(scenario())
 
 
 def _said(*blocks: Any, stop: StopReason = StopReason.STOP, error: str | None = None) -> Any:
@@ -227,7 +1291,279 @@ def _events(service: AgentService, session_id: str) -> list[str]:
     return [_type(event) for event in service.timeline("alpha", session_id)["events"]]
 
 
-def test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded(tmp_path, monkeypatch):
+def test_required_unregistered_capability_failure_is_visible_in_public_timeline(tmp_path):
+    from backend.agent_tools import build_story_tool_registry
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    registered = build_story_tool_registry()
+    registry = AgentToolRegistry(
+        [definition for definition in registered.definitions() if definition.name != "read_chapter"]
+    )
+    stream = stepping(_said(_text("不应调用模型。")))
+    journal = AgentStore(store)
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=lambda: registry,
+        tool_routing_mode="routed",
+        heartbeat_interval=0.02,
+    )
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    turn = _submit_and_wait(
+        service,
+        session["id"],
+        "missing-required-chapter-read",
+        "读取第三章。",
+        {"failed"},
+        context={"scope": "author"},
+    )
+
+    timeline = service.timeline("alpha", session["id"])
+    failures = [event for event in timeline["events"] if event["type"] == "run_failed"]
+    durable_failures = [
+        event for event in journal.list_events(session["id"], limit=500)
+        if _type(event) == "run_failed"
+    ]
+    assert turn["status"] == "failed"
+    assert turn["error_code"] == "task_capability_unavailable"
+    assert len(failures) == 1
+    assert failures[0]["payload"]["code"] == "task_capability_unavailable"
+    assert "chapter.read" in failures[0]["payload"]["message"]
+    assert len(durable_failures) == 1
+    assert durable_failures[0]["payload"] == failures[0]["payload"]
+    manifest = service._store("alpha").get_turn(turn["id"])["context"]["_agent_tool_exposure_manifest"]
+    assert [row for row in manifest["capability_availability"] if row[0] == "chapter.read"] == [
+        ["chapter.read", False, "not_registered"]
+    ]
+    assert stream.calls == [], "必需能力不可用时，不应进入 Provider 请求或能力发现循环"
+    assert not any(event["type"].startswith("capability_") for event in timeline["events"])
+
+
+def test_active_capability_receipt_survives_provider_timeout_in_public_timeline(tmp_path):
+    from backend.agent_tools import build_story_tool_registry
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    stream = stepping(
+        _said(
+            tool_call("discover-materials", "request_tool_capabilities", {"groups": ["materials.read"]}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text(""), stop=StopReason.ERROR, error="provider_timeout: 模型服务超时。"),
+    )
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed",
+        heartbeat_interval=0.02,
+    )
+    journal = AgentStore(store)
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    turn = _submit_and_wait(
+        service,
+        session["id"],
+        "active-capability-provider-timeout",
+        "你好",
+        {"failed"},
+        context={"scope": "author"},
+    )
+
+    timeline = service.timeline("alpha", session["id"])
+    receipts = [event for event in timeline["events"] if event["type"] == "capability_status_changed"]
+    run_failures = [event for event in timeline["events"] if event["type"] == "run_failed"]
+    assert turn["error_code"] == "provider_timeout"
+    assert [event["payload"]["declaration_state"] for event in receipts] == ["queued", "active"]
+    active = receipts[-1]["payload"]
+    assert active["capability"] == "materials.read"
+    assert active["reason_code"] == "declarations_activated"
+    assert run_failures[-1]["payload"]["code"] == "provider_timeout"
+    persisted = journal.get_turn(turn["id"])["context"]["_agent_capability_status_v1"]
+    assert next(row for row in persisted if row["capability"] == "materials.read")["declaration_state"] == "active"
+    assert len(stream.calls) == 2, "超时发生在能力正式生效后的下一次模型请求"
+
+
+def test_replayed_capability_request_keeps_one_identity_and_two_status_events(tmp_path):
+    from backend.agent_tools import build_story_tool_registry
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    context_request = _said(
+        tool_call("discover-context", "request_tool_capabilities", {"groups": ["story.context"]}),
+        stop=StopReason.TOOL_USE,
+    )
+    middle_request = _said(
+        tool_call("discover-materials", "request_tool_capabilities", {"groups": ["materials.read"]}),
+        stop=StopReason.TOOL_USE,
+    )
+    stream = stepping(
+        context_request,
+        middle_request,
+        context_request,
+        _said(_text("当前上下文能力已就绪。")),
+    )
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed",
+        heartbeat_interval=0.02,
+    )
+    journal = AgentStore(store)
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    turn = _submit_and_wait(
+        service,
+        session["id"],
+        "replayed-capability-request",
+        "你好",
+        {"succeeded", "failed"},
+        context={"scope": "author"},
+    )
+
+    timeline = service.timeline("alpha", session["id"])
+    status_events = [event for event in timeline["events"] if event["type"] == "capability_status_changed"]
+    capability_tool_events = [
+        event for event in journal.list_events(session["id"], limit=500)
+        if _type(event) == "tool_finished"
+        and event["payload"].get("tool_name") == "request_tool_capabilities"
+    ]
+    persisted = journal.get_turn(turn["id"])["context"]["_agent_capability_status_v1"]
+    assert turn["status"] == "succeeded", turn
+    assert len(stream.calls) == 4
+    assert [event["payload"]["declaration_state"] for event in status_events] == [
+        "queued", "active", "queued", "active",
+    ]
+    context_events = [event["payload"] for event in status_events if event["payload"]["capability"] == "story.context"]
+    assert len(context_events) == 2
+    assert context_events[0]["request_id"] == context_events[1]["request_id"]
+    assert context_events[0]["source_tool_call_id"] == "discover-context"
+    assert len(capability_tool_events) == 2, "重放同一 tool_call_id 不应新增 tool_finished 行"
+    assert len(persisted) == 2
+    assert {row["capability"]: row["declaration_state"] for row in persisted} == {
+        "story.context": "active",
+        "materials.read": "active",
+    }
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_approval_pause_keeps_discovery_queued_until_the_original_batch_resumes(
+    tmp_path, approved, monkeypatch
+):
+    from backend.agent_tools import build_story_tool_registry
+    from backend.agent_runtime.tool_semantic_router import SemanticRouteOutcome
+    from backend.semantic_routing_settings import update_semantic_routing_settings
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    monkeypatch.setattr("backend.agent_service.resolve_provider_api_key", lambda *_args: "")
+    monkeypatch.setattr(
+        "backend.semantic_routing_settings._secret_status",
+        lambda *_args: (False, "none"),
+    )
+    update_semantic_routing_settings(store, strategy="decision_first")
+    source = store.create_entity(kind="character", name="顾宁")
+    target = store.create_entity(kind="place", name="南陵城")
+    stream = stepping(
+        _said(
+            tool_call("discover-git", "request_tool_capabilities", {"groups": ["workspace.git"]}),
+            tool_call("stage-relation", "stage_relationship_change", {
+                "action": "create", "source_entity_id": source["id"],
+                "target_entity_id": target["id"], "relation_type": "located_in",
+            }),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("已按批准暂存关系提案，新增能力也已在批次边界结算。")),
+    )
+
+    class _CountingRouter:
+        respects_semantic_priority = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def route(self, author_text, *, author_phase, cancellation_token=None):
+            self.calls.append((author_text, author_phase))
+            return SemanticRouteOutcome("none", backend_revision="service-stub-r1")
+
+    semantic_router = _CountingRouter()
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed",
+        tool_semantic_router=semantic_router,
+        semantic_settings_store_provider=lambda: store,
+        heartbeat_interval=0.02,
+    )
+    journal = AgentStore(store)
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    async def scenario():
+        submitted = await service.submit_message(
+            "alpha", session["id"], request_id="approval-pause-discovery",
+            content="提出顾宁与南陵城的关系候选，并搜索项目 README 文件", context={"scope": "author"},
+        )
+        waiting = await _settle(service, session["id"], {"waiting_user", "failed", "succeeded"}, submitted.turn["id"])
+        event_summary = [
+            {
+                "type": event["type"],
+                "status": event.get("status"),
+                "payload": {
+                    key: value for key, value in (event.get("payload") or {}).items()
+                    if key in {"tool_name", "tool_call_id", "outcome", "code", "message", "error", "error_code", "result", "capability", "declaration_state", "reason_code"}
+                },
+            }
+            for event in service.timeline("alpha", session["id"])["events"]
+        ]
+        assert waiting["status"] == "waiting_user", {
+            "turn": {key: waiting.get(key) for key in ("id", "status", "error_code", "error_message")},
+            "events": event_summary,
+        }
+        item = waiting["pending_interaction"]["items"][0]
+        assert item["tool_name"] == "stage_relationship_change"
+        queued_rows = journal.get_turn(waiting["id"])["context"]["_agent_capability_status_v1"]
+        queued = next(row for row in queued_rows if row["capability"] == "workspace.git")
+        assert queued["declaration_state"] == "queued"
+        assert store.list_proposals(status="pending") == []
+        assert not any(
+            event["type"] == "capability_status_changed" and event["payload"]["declaration_state"] == "active"
+            for event in service.timeline("alpha", session["id"])["events"]
+        )
+
+        await service.resolve_interaction(
+            "alpha", session["id"], waiting["id"], approved=approved,
+            interaction_id=item["interaction_id"], version=item["version"],
+        )
+        completed = await _settle(service, session["id"], {"succeeded", "failed"}, submitted.turn["id"])
+        timeline = service.timeline("alpha", session["id"])
+        assert completed["status"] == "succeeded", completed
+        assert len(store.list_proposals(status="pending")) == (1 if approved else 0)
+        final_rows = journal.get_turn(waiting["id"])["context"]["_agent_capability_status_v1"]
+        active = next(row for row in final_rows if row["capability"] == "workspace.git")
+        assert active["declaration_state"] == "active"
+        assert len(semantic_router.calls) == 1, "发现扩展和审批恢复不得重复执行 Jev 路由"
+        if not approved:
+            relationship_results = [
+                event for event in timeline["events"]
+                if event["type"] == "tool_finished"
+                and event.get("payload", {}).get("tool_call_id") == "stage-relation"
+            ]
+            assert relationship_results
+            assert all(event.get("payload", {}).get("outcome") != "success" for event in relationship_results)
+        assert [event["type"] for event in timeline["events"] if event["type"] == "run_finished"]
+        assert len(stream.calls) == 2
+        await asyncio.gather(*list(service._tasks.values()), return_exceptions=True)
+        return completed
+
+    assert _run(scenario())["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("request_limit", [1, 3])
+def test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded(tmp_path, monkeypatch, request_limit):
     """轮数上限不许随着旧引擎一起消失，也不许被压成「模型没吐正文」。
 
     旧 harness 由 `UsageLimits(request=48)` 兜住，P10 删掉它之后 core 这边只剩
@@ -237,7 +1573,7 @@ def test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded(tmp_path, mo
     """
     import backend.agent_service as agent_service
 
-    monkeypatch.setattr(agent_service, "DEFAULT_REQUEST_LIMIT", 3)
+    monkeypatch.setattr(agent_service, "DEFAULT_REQUEST_LIMIT", request_limit)
     (tmp_path / "notes.md").write_text("海边的信号塔", encoding="utf-8")
     calls = {"core": 0}
     for index in range(20):
@@ -260,8 +1596,8 @@ def test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded(tmp_path, mo
     assert turn["error_code"] == "usage_limit_exceeded", turn
     assert "assistant_message_completed" not in _events(service, session["id"]), "截断的循环不许报成功"
     events = _events(service, session["id"])
-    assert events.count("tool_requested") == 3, f"上限没真的递进去（跑了 {events.count('tool_requested')} 轮工具）"
-    assert events.count("tool_finished") == 3, "已完成的活必须留在时间线上，不能被截断一起抹掉"
+    assert events.count("tool_requested") == request_limit, f"上限没真的递进去（跑了 {events.count('tool_requested')} 轮工具）"
+    assert events.count("tool_finished") == request_limit, "已完成的活必须留在时间线上，不能被截断一起抹掉"
 
 
 def test_an_error_message_without_a_code_does_not_become_a_prose_code(tmp_path):
@@ -284,7 +1620,10 @@ def test_an_error_message_without_a_code_does_not_become_a_prose_code(tmp_path):
     assert turn["error_code"] == "agent_failed", turn
 
 
-def test_a_bound_core_session_answers_on_the_python_core(tmp_path):
+def test_a_bound_core_session_answers_on_the_python_core(tmp_path, monkeypatch):
+    import backend.agent_service as agent_service
+
+    monkeypatch.setattr(agent_service, "DEFAULT_REQUEST_LIMIT", 1)
     (tmp_path / "notes.md").write_text("海边的信号塔", encoding="utf-8")
     calls = {"core": 0}
     service, journal, _store = _service(tmp_path, stream=stepping(_said(_text("信号塔亮着。"))), calls=calls)
@@ -791,6 +2130,80 @@ def test_an_unreadable_history_column_blocks_the_turn_instead_of_forgetting_it(t
     assert turn["status"] == "failed", turn
     assert turn["error_code"] == "history_shape_unsupported", turn
     assert calls == {"core": 0}, "读不懂也要跑，就是拿空历史开新的一局"
+
+
+@pytest.mark.parametrize("change_skill", [False, True])
+def test_routed_questions_resume_with_the_host_skill_index(tmp_path, change_skill, caplog):
+    from backend.agent_tools import build_story_tool_registry
+
+    skill_file = tmp_path / "skills" / "card-workflow" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text(
+        "---\nname: card-workflow\ndescription: Review character details.\n"
+        "requires_tools: [write_chapter]\n---\nUse author decisions.\n",
+        encoding="utf-8",
+    )
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    stream = stepping(
+        _said(tool_call("discover", "request_tool_capabilities", {
+            "groups": ["story.context", "materials.read"],
+        }), stop=StopReason.TOOL_USE),
+        _said(tool_call("question-1", "ask_user_question", {
+            "question": "先完善哪部分？", "options": ["人物", "关系"],
+        }), stop=StopReason.TOOL_USE),
+        _said(tool_call("question-2", "ask_user_question", {
+            "question": "关系重点是什么？", "options": ["同伴", "对手"],
+        }), stop=StopReason.TOOL_USE),
+        _said(_text("按作者的两次选择继续整理。")),
+    )
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream,
+        registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed",
+        heartbeat_interval=0.02,
+    )
+    journal = AgentStore(store)
+    session = service.create_session("alpha", authorization_mode="ask")
+    waiting = _submit_and_wait(
+        service, session["id"], "routed-card", "你好", {"waiting_user", "failed"},
+    )
+    assert waiting["status"] == "waiting_user", waiting
+    checkpoint = load_checkpoint(journal, waiting["id"])
+    assert "write_chapter" not in checkpoint.exposure_manifest["selected_tool_names"]
+    assert "get_story_entity" in checkpoint.exposure_manifest["selected_tool_names"]
+
+    if change_skill:
+        skill_file.write_text(
+            skill_file.read_text(encoding="utf-8").replace(
+                "Review character details.", "A changed workflow description.",
+            ),
+            encoding="utf-8",
+        )
+    resumed = _resolve_and_wait(
+        service, session["id"], waiting["id"], {"waiting_user", "failed", "succeeded"},
+        answer="关系",
+    )
+    if change_skill:
+        assert resumed["status"] == "failed", resumed
+        assert len(stream.calls) == 2, "Changed instructions must block provider dispatch."
+        assert "checkpoint 的指令指纹为空或已变化" in caplog.text
+        return
+
+    assert resumed["status"] == "waiting_user", resumed
+    done = _resolve_and_wait(
+        service, session["id"], waiting["id"], {"failed", "succeeded"}, answer="同伴",
+    )
+    assert done["status"] == "succeeded", done
+    assert done["assistant_text"] == "按作者的两次选择继续整理。"
+    results = [
+        message for message in stream.calls[-1][1].messages
+        if isinstance(message, ToolResultMessage) and message.tool_name == "ask_user_question"
+    ]
+    assert [result.tool_call_id for result in results] == ["question-1", "question-2"]
+    assert [json.loads(content_text(result.content))["answer"] for result in results] == ["关系", "同伴"]
+    assert [row["status"] for row in journal.list_interactions(waiting["id"])] == ["resolved", "resolved"]
 
 
 def test_a_question_answered_by_the_author_reopens_the_run_without_reasking(tmp_path):

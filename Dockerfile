@@ -54,10 +54,18 @@ FROM python:3.11-slim AS builder
 
 WORKDIR /app
 
-# Install Python packages
+# Install Python packages.
+# `requirements.txt` names `yanxu-harness`, which is a **local candidate** and is not on
+# any index: the repository carries the one accepted wheel in `vendor/harness/`, this
+# build verifies it against the pinned digest and stages it into a wheelhouse, and pip
+# resolves the requirement from there. Never a PyPI version, never an absolute `file://`
+# path from an author's machine, never a rebuild from the in-tree copy (plan §6).
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+COPY vendor/harness ./vendor/harness
+COPY scripts/harness_artifact_pins.py scripts/build_harness_wheel.py ./scripts/
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
+RUN python scripts/build_harness_wheel.py --dest /wheelhouse
+RUN pip install --no-cache-dir --prefix=/install --find-links /wheelhouse -r requirements.txt
 # Clean up unnecessary files to reduce image size (failures here are non-fatal)
 RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /install -type f -name "*.pyc" -delete 2>/dev/null || true && \

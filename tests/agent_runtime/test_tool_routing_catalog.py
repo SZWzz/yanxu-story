@@ -33,6 +33,24 @@ def test_routing_catalog_has_unique_ids_and_acyclic_dependencies() -> None:
     ) == ()
 
 
+def test_story_time_mutations_declare_their_canonical_write_effects() -> None:
+    definitions = {
+        item.name: item
+        for item in build_story_tool_registry().definitions()
+    }
+
+    for name in (
+        "write_story_time_model",
+        "create_story_position",
+        "add_story_position_precedence",
+    ):
+        definition = definitions[name]
+        assert definition.access == "mutate"
+        assert definition.side_effects == ("canon_write",)
+        assert definition.requires_approval is True
+        assert definition.auto_commit_on_approval is True
+
+
 def test_catalog_rejects_unclassified_tools_instead_of_making_them_always_on() -> None:
     with pytest.raises(ValueError, match="unclassified model-visible tool"):
         build_tool_capability_index(

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import asyncio
+import pytest
 from backend.agent_runtime.request_budget import assess_request_budget
+from backend.agent_runtime.request_budget import RequestBudgetExceeded
 from backend.agent_runtime.provider import OpenAICompatStreamFn
 from backend.agent_core.types import AgentContext, Model, SystemMessage, ToolDeclaration, UserMessage
 from backend.context_builder import estimate_context_tokens
@@ -109,12 +112,12 @@ def test_responses_max_output_tokens_are_reserved_without_counting_as_input() ->
     }
     input_payload = {key: value for key, value in payload.items() if key != "max_output_tokens"}
 
-    report = inspect_request_budget(payload, context_window=256)
+    report = inspect_request_budget(payload, context_window=4096)
 
     assert report["estimated_input_tokens"] == estimate_context_tokens(
         json.dumps(input_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     )
-    assert report["output_reserve"] == 64
+    assert report["output_reserve"] == 819
 
 def test_unknown_context_window_is_reported_as_unknown_not_as_a_pass() -> None:
     report = assess_request_budget(
@@ -134,14 +137,14 @@ def test_openai_compat_adapter_refuses_over_budget_payload_before_dispatch() -> 
     )
     tool = ToolDeclaration(
         name="large_catalog_entry",
-        description="长工具说明。" * 100,
+        description="长工具说明。" * 1_000,
         parameters={"type": "object", "properties": {"value": {"type": "string"}}},
     )
     context = AgentContext(
-        messages=[SystemMessage(content="系统"), UserMessage(content="列出章节。")],
+        messages=[SystemMessage(content="系统", tools_added=[tool]), UserMessage(content="列出章节。")],
         tools=[tool],
     )
-    model = Model(id="tiny-window", context_window=64, max_output_tokens=8)
+    model = Model(id="tiny-window", context_window=1024, max_output_tokens=8)
 
     async def scenario():
         stream = await stream_fn(model, context, {})
@@ -157,18 +160,52 @@ def test_openai_compat_adapter_refuses_over_budget_payload_before_dispatch() -> 
     assert (final.error_message or "").startswith("request_budget_exceeded:")
 
 def test_output_cap_accounts_for_tool_schemas_before_final_budget_gate() -> None:
-    stream_fn = OpenAICompatStreamFn(base_url="https://example.test/v1")
+    stream_fn = OpenAICompatStreamFn(base_url="https://example.test/v1", provider="command-code")
     tool = ToolDeclaration(
         name="large_catalog_entry",
-        description="长工具说明。" * 100,
+        description="长工具说明。" * 300,
         parameters={"type": "object", "properties": {"value": {"type": "string"}}},
     )
-    model = Model(id="bounded", context_window=1_200, max_output_tokens=1_000)
+    model = Model(id="bounded", context_window=2_048, max_output_tokens=1_000)
     transcript = [SystemMessage(content="系统", tools_added=[tool]), UserMessage(content="列出章节。")]
 
-    payload = stream_fn.build_payload(model, transcript, {})
+    with pytest.raises(RequestBudgetExceeded) as raised:
+        stream_fn.build_payload(model, transcript, {})
 
-    assert 0 < payload["max_tokens"] < 1_000
+    # The planned cap is bounded by the small model window, but it is not
+    # reduced again just because this tool schema pushes the request over budget.
+    assert raised.value.report["output_reserve"] == 409
+    assert raised.value.report["safety_reserve"] == 512
+
+
+def test_provider_final_gate_uses_the_same_exact_model_policy_override() -> None:
+    options = {
+        "global": {"reserve_tokens": 1024},
+        "models": {"command-code/fixture-model": {"reserve_tokens": 3000}},
+    }
+    stream_fn = OpenAICompatStreamFn(
+        base_url="https://example.test/v1",
+        provider="command-code",
+        context_policy_options=options,
+    )
+    tool = ToolDeclaration(
+        name="large_catalog_entry",
+        description="长工具说明。" * 1_000,
+        parameters={"type": "object", "properties": {"value": {"type": "string"}}},
+    )
+    model = SimpleNamespace(
+        id="fixture-model",
+        provider="command-code",
+        context_window=4096,
+        max_output_tokens=None,
+    )
+    transcript = [SystemMessage(content="系统", tools_added=[tool]), UserMessage(content="列出章节。")]
+
+    with pytest.raises(RequestBudgetExceeded) as raised:
+        stream_fn.build_payload(model, transcript, {})
+
+    assert raised.value.report["output_reserve"] == 3000
+    assert raised.value.report["safety_reserve"] == 512
 
 def test_large_chinese_request_and_full_tool_schema_exceed_small_window():
     payload = {
@@ -189,7 +226,7 @@ def test_large_chinese_request_and_full_tool_schema_exceed_small_window():
 
     assert report["fit"] is False
     assert report["estimated_input_tokens"] > 4096
-    assert report["output_reserve"] == 358
+    assert report["output_reserve"] == 819
     assert report["safety_reserve"] == 512
     assert report["estimated_total"] > 4096
     assert report["estimated"] is True
@@ -208,7 +245,7 @@ def test_request_within_window_reports_wire_and_output_reserves():
 
     assert report["fit"] is True
     assert report["estimated_input_tokens"] > 0
-    assert report["output_reserve"] == 512
+    assert report["output_reserve"] == 819
     assert report["safety_reserve"] == 512
     assert report["estimated_total"] <= 4096
 
@@ -322,6 +359,66 @@ def test_host_gate_records_each_accepted_dispatch_with_its_own_fingerprint(tmp_p
     assert len({event.payload["payload_fingerprint"] for event in reports}) == 2
     assert all(event.payload["fit"] is True for event in reports)
 
+
+def test_host_dispatch_links_provider_input_usage_to_its_request_id(tmp_path):
+    from backend.agent_core.types import AssistantMessage, StopReason, Usage
+    from backend.agent_runtime.runner import CoreHarness
+    from backend.agent_tools import AgentToolContext, AgentToolRegistry
+    from backend.story_state import StoryStateStore
+
+    events = []
+
+    class CompletedStream:
+        async def __aiter__(self):
+            yield {"type": "done"}
+
+        async def result(self):
+            return AssistantMessage(
+                usage=Usage(input=1_234, output=987, total_tokens=2_221),
+                stop_reason=StopReason.STOP,
+            )
+
+    async def deterministic_stream(_model, _context, _options):
+        return CompletedStream()
+
+    story = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    tool_context = AgentToolContext(
+        project_id="alpha",
+        session_id="session",
+        turn_id="turn",
+        run_id="run",
+        attempt_id="attempt",
+        store=story,
+        notes_root=tmp_path,
+    )
+    harness = CoreHarness(
+        AgentToolRegistry(),
+        stream_fn=deterministic_stream,
+        model=Model(id="small-local", context_window=4096, max_output_tokens=512),
+    )
+
+    async def collect(event):
+        events.append(event)
+
+    async def scenario():
+        dispatch = harness._budgeted_stream_fn(collect)
+        response = await dispatch(
+            harness.model,
+            SimpleNamespace(messages=[UserMessage(content="一条请求")]),
+            {},
+        )
+        _ = [frame async for frame in response]
+        await response.result()
+
+    asyncio.run(scenario())
+    dispatched = next(event for event in events if event.type == "request_budget")
+    usage = next(event for event in events if event.type == "context_usage")
+
+    assert usage.status == "corrected"
+    assert usage.payload["model_request_id"] == dispatched.payload["model_request_id"]
+    assert usage.payload["input_tokens"] == 1_234
+    assert "output_tokens" not in usage.payload
+
 def test_model_messages_are_counted_as_complete_serialized_payload():
     from backend.agent_runtime.provider import build_wire_payload
 
@@ -344,3 +441,53 @@ def test_model_messages_are_counted_as_complete_serialized_payload():
     assert payload["messages"][0]["content"] == "调用必要工具。"
     assert len(payload["tools"]) == 1
     assert report["estimated_input_tokens"] > 0
+
+
+def test_request_budget_reuses_immutable_message_revision_weights_without_changing_counts():
+    from backend.agent_runtime import request_budget
+
+    request_budget._clear_message_weight_cache()
+    history = [
+        {"role": "system", "content": "持续性故事指令。"},
+        {"role": "user", "content": "海边的灯塔与👩🏽‍🚀。" * 40},
+    ]
+
+    def payload(messages):
+        return {
+            "model": "fixture",
+            "messages": messages,
+            "tools": [{"type": "function", "function": {"name": "read_chapter"}}],
+            "max_tokens": 512,
+        }
+
+    first_payload = payload([*history, {"role": "assistant", "content": "第一轮回答。"}])
+    first_serialized = json.dumps(
+        {key: value for key, value in first_payload.items() if key != "max_tokens"},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    first_expected = estimate_context_tokens(first_serialized)
+    first = inspect_request_budget(first_payload, context_window=10_000)
+    first_cache = request_budget._message_weight_cache_info()
+
+    second_payload = payload([*history, {"role": "assistant", "content": "第二轮回答。"}])
+    second_serialized = json.dumps(
+        {key: value for key, value in second_payload.items() if key != "max_tokens"},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    second_expected = estimate_context_tokens(second_serialized)
+    second = inspect_request_budget(second_payload, context_window=10_000)
+    second_cache = request_budget._message_weight_cache_info()
+
+    assert first["estimated_input_tokens"] == first_expected
+    assert second["estimated_input_tokens"] == second_expected
+    assert first["payload_fingerprint"] == hashlib.sha256(first_serialized.encode("utf-8")).hexdigest()
+    assert second["payload_fingerprint"] == hashlib.sha256(second_serialized.encode("utf-8")).hexdigest()
+    assert first_cache["misses"] == 3
+    assert second_cache["hits"] >= 2
+    assert second_cache["misses"] == 4

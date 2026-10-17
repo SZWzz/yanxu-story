@@ -35,6 +35,10 @@ JOB_STATUSES = {
 _CLAIM_SCAN_LIMIT = 200
 
 
+#: 不由 agent 回合发起、而是作者/控制台直接触发的长任务。它们没有 agent 出处是**设计如此**。
+NON_AGENT_JOB_TASKS = frozenset({"story.rag_index.refresh"})
+
+
 class JobError(RuntimeError):
     pass
 
@@ -259,6 +263,81 @@ class DurableJobService:
                 story_commit_id=story_commit_id,
                 attempt=attempt,
             )
+
+    def attach_agent_provenance(
+        self, job_id: str, *, turn_id: str, attempt_id: str
+    ) -> dict[str, Any]:
+        """记下「这一跑要求做的这个 job」（HA05 第 3 层）。
+
+        只写一次：同一件工作从两个回合请求仍然是同一个 job（幂等键管这件事），出处保留**第一次**
+        那一跑；换一跑来认领同一个 job 会被明确拒绝，而不是悄悄改写出处 —— 那会让业务步与 run 步对不上。
+        """
+
+        turn_id = str(turn_id or "")
+        attempt_id = str(attempt_id or "")
+        if not turn_id:
+            raise JobError("agent provenance requires a turn id")
+        with self.store.transaction(immediate=True) as connection:
+            row = connection.execute(
+                "SELECT agent_turn_id, agent_attempt_id FROM story_jobs "
+                "WHERE id = ? AND project_id = ?",
+                (str(job_id), self.store.project_id),
+            ).fetchone()
+            if row is None:
+                raise JobError("job not found")
+            current_turn = str(row["agent_turn_id"] or "")
+            current_attempt = str(row["agent_attempt_id"] or "")
+            if current_turn:
+                if current_turn != turn_id or current_attempt != attempt_id:
+                    raise JobError("job already has a different agent provenance")
+                return {"job_id": str(job_id), "attached": False, "agent_turn_id": current_turn}
+            connection.execute(
+                "UPDATE story_jobs SET agent_turn_id = ?, agent_attempt_id = ?, updated_at = ? "
+                "WHERE id = ? AND project_id = ?",
+                (turn_id, attempt_id, _now(), str(job_id), self.store.project_id),
+            )
+        return {"job_id": str(job_id), "attached": True, "agent_turn_id": turn_id}
+
+    def progress(self, job_id: str) -> dict[str, Any]:
+        """一个长任务的**唯一**进度视图：业务游标（job 的 attempt/状态）加上它的出处。
+
+        它不推进任何状态。`provenance_missing` 是如实报告：迁移前创建的 job 没有出处，
+        那就不假装它来自某一跑。
+        """
+
+        job = self.get(job_id)
+        if job is None:
+            raise JobError("job not found")
+        events = self.events(job_id, after=0)
+        turn_id = str(job.get("agent_turn_id") or "")
+        attempt_id = str(job.get("agent_attempt_id") or "")
+        # 出处的三种情况要分开：这一版有些 job 本来就**不是**某一跑要的（作者从控制台发起的
+        # 索引刷新），把它们报成「缺出处」和把真正的缺口藏起来一样糟。
+        task = str(job.get("task") or "")
+        if turn_id:
+            origin = "agent"
+        elif task in NON_AGENT_JOB_TASKS:
+            origin = "other"
+        else:
+            origin = "unknown"
+        return {
+            "job_id": str(job["id"]),
+            "task": str(job.get("task") or ""),
+            "status": str(job.get("status") or ""),
+            # 业务游标：job 的 attempt 是**唯一**的重试计数，页面上不要再造第二个。
+            "attempt": int(job.get("attempt") or 1),
+            "agent_turn_id": turn_id,
+            "agent_attempt_id": attempt_id,
+            #: `agent` = 由某一跑要的；`other` = 这个任务本来就不是 agent 发起的；
+            #: `unknown` = 本该有出处却没有（真正的缺口，要比 `other` 更显眼）。
+            "origin": origin,
+            "provenance_missing": origin == "unknown",
+            "chapter_id": job.get("chapter_id"),
+            "story_commit_id": job.get("story_commit_id"),
+            "last_event_seq": int(events[-1]["seq"]) if events else 0,
+            "error_code": str((job.get("error") or {}).get("code") or "") if isinstance(job.get("error"), Mapping) else "",
+            "updated_at": str(job.get("updated_at") or ""),
+        }
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.store._connect() as connection:

@@ -16,15 +16,29 @@ import re
 import sqlite3
 import threading
 import uuid
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 from .agent_authorization import normalize_authorization_mode
-from .agent_contracts import public_attempt, public_event, public_operation, public_session, public_turn
+from .agent_capability_status import (
+    CAPABILITY_STATUS_CONTEXT_KEY,
+    MAX_CAPABILITY_STATUS_RECORDS,
+    normalize_status_record,
+)
+from .agent_contracts import (
+    public_attempt,
+    public_child_run,
+    public_event,
+    public_operation,
+    public_session,
+    public_turn,
+)
 from .execution_admission import (
     AdmissionError,
     execution_admission_lock,
+    ensure_preparation_capacity,
     ensure_payload_within_limit,
     ensure_queue_capacity,
     has_execution_slot,
@@ -35,6 +49,7 @@ from .story_state import StoryStateError, StoryStateStore
 from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSION
 from .agent_store_schema import (  # noqa: F401
     AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION,
+    AGENT_ANSWER_FEEDBACK_SCHEMA_VERSION,
     AGENT_ATTEMPT_USAGE_SCHEMA_VERSION,
     AGENT_CONTEXT_COMPRESSION_SCHEMA_VERSION,
     AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
@@ -47,6 +62,7 @@ from .agent_store_schema import (  # noqa: F401
     agent_schema_version,
     agent_task_tables,
     create_event_recovery_tables,
+    create_answer_feedback_tables,
     create_context_compression_tables,
     create_task_batch_control_table,
     create_task_batch_tables,
@@ -63,6 +79,9 @@ from .agent_store_util import _attempt_usage_json, _json, _now  # noqa: F401
 
 SESSION_ARCHIVES = ("active", "archived", "all")
 CURSOR_SEPARATOR = "|"
+TRANSCRIPT_INLINE_BYTES = 64 * 1024
+TRANSCRIPT_CHUNK_BYTES = 64 * 1024
+MAX_TRANSCRIPT_PAGE_SIZE = 500
 
 # A kind is a machine token the workflow chooses (`draft`, `outline`, `audit`), not free
 # text: the UI maps it to a label and a target binding, so a stray kind would render as
@@ -226,6 +245,26 @@ def _mark_unanswered_tool_results(history: Any, unanswered: set[str]) -> Any:
     return rewritten
 
 
+def _child_run_id_of(interaction: Mapping[str, Any]) -> str:
+    """交互记录里指向哪个孩子：优先 decision，其次原样的 pending 载荷。
+
+    「等哪个孩子」必须能从持久记录里读出来：驱动那一侧只拿到孩子的行，要据此找到父任务在等的那一笔。
+    """
+
+    for holder in (interaction.get("decision"), interaction.get("pending"), interaction):
+        if not isinstance(holder, Mapping):
+            continue
+        direct = str(holder.get("child_run_id") or "")
+        if direct:
+            return direct
+        items = holder.get("items")
+        if isinstance(items, (list, tuple)):
+            for item in items:
+                if isinstance(item, Mapping) and str(item.get("child_run_id") or ""):
+                    return str(item["child_run_id"])
+    return ""
+
+
 class AgentConflict(ValueError):
     """A durable Agent state change lost a version/lease/CAS race."""
 
@@ -275,9 +314,6 @@ MAX_INTERACTION_ITEMS = 48
 MAX_INTERACTION_ARGS_CHARS = 40_000
 MAX_INTERACTION_PREVIEW_CHARS = 24_000
 MAX_PENDING_BATCH_CHARS = 64_000
-# checkpoint 与 interaction 批次同量级：它带的是暂停那一刻的 transcript 与工具批次，
-# 不给上限就等于给未界文本开了第二条落库通道。
-MAX_CHECKPOINT_CHARS = 256_000
 MAX_ENVELOPE_CHARS = 1_200_000
 # envelope 只有 codec 能证明的两种状态：skipped 压根不写行，其余拼写都算伪造迁移记录。
 HISTORY_ENVELOPE_STATUSES = frozenset({"migrated", "blocked"})
@@ -287,11 +323,10 @@ LEGACY_ENGINE = "pydantic-ai"
 # 宿主五个终态（`agent_runtime.envelope.HOST_TERMINAL_STATUSES`）。这里按字面写一份是
 # 有意的：store 不许依赖 runtime（依赖方向反过来），漂移由 runtime 侧的用例抓。
 CHECKPOINT_OUTCOME_STATUSES = frozenset({"completed", "suspended", "failed", "canceled", "outcome_unknown"})
-# Provider context windows are expressed in tokens, while the durable
-# message-history boundary is measured in serialized UTF-8 characters.  Keep
-# enough room for a known large context window without allowing unbounded
-# history growth; the service still applies the per-run provider-derived cap.
-MAX_AGENT_HISTORY_STORAGE_CHARS = 480_000
+# A resumable checkpoint keeps the complete paused transcript plus its tool
+# batch in its bounded control envelope. This limit is intentionally independent
+# of the append-only transcript body store, which is chunked and not character-capped.
+MAX_CHECKPOINT_CHARS = 480_000
 AGENT_EVENT_SNAPSHOT_SCHEMA_VERSION = 1
 AGENT_EVENT_RETENTION_AUTO_ENABLED = False
 MAX_AGENT_EVENT_SNAPSHOT_BYTES = 10 * 1024 * 1024
@@ -2292,7 +2327,7 @@ class AgentStore:
         chapter_id: str | None = None,
         context: Mapping[str, Any] | None = None,
         title: str = "",
-        authorization_mode: str = "ask",
+        authorization_mode: str = "auto",
     ) -> dict[str, Any]:
         from .agent_authorization import normalize_authorization_mode
 
@@ -2813,8 +2848,6 @@ class AgentStore:
         message_history: list[Any],
     ) -> dict[str, Any]:
         serialized = json.dumps(message_history, ensure_ascii=False, separators=(",", ":"))
-        if len(serialized) > MAX_AGENT_HISTORY_STORAGE_CHARS:
-            raise ValueError("agent conversation history exceeds the storage limit")
         now = _now()
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
@@ -2833,6 +2866,879 @@ class AgentStore:
             ).fetchone()
         return self._session_row(row)  # type: ignore[return-value]
 
+    @staticmethod
+    def _normalize_transcript_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+        entry_id = str(entry.get("entry_id") or "").strip()
+        if not entry_id or len(entry_id) > 256:
+            raise ValueError("transcript entry_id must contain 1 to 256 characters")
+        message = entry.get("message")
+        if not isinstance(message, Mapping):
+            raise ValueError("transcript message must be an object")
+        message_value = dict(message)
+        payload_json = json.dumps(message_value, ensure_ascii=False, separators=(",", ":"))
+        payload = payload_json.encode("utf-8")
+        visibility = entry.get("visibility", "model_history")
+        visibility_json = json.dumps(visibility, ensure_ascii=False, separators=(",", ":"))
+        role = str(message_value.get("role") or message_value.get("kind") or "")
+        return {
+            "entry_id": entry_id,
+            "source_locator": str(entry.get("source_locator") or ""),
+            "turn_id": str(entry.get("turn_id") or "") or None,
+            "attempt_id": str(entry.get("attempt_id") or "") or None,
+            "role": role,
+            "tool_call_id": str(
+                entry.get("tool_call_id") or message_value.get("tool_call_id") or ""
+            ) or None,
+            "operation_id": str(entry.get("operation_id") or "") or None,
+            "visibility_json": visibility_json,
+            "payload_json": payload_json if len(payload) <= TRANSCRIPT_INLINE_BYTES else "",
+            "payload": payload,
+            "payload_bytes": len(payload),
+            "payload_sha256": hashlib.sha256(payload).hexdigest(),
+            "chunk_count": (
+                0 if len(payload) <= TRANSCRIPT_INLINE_BYTES
+                else (len(payload) + TRANSCRIPT_CHUNK_BYTES - 1) // TRANSCRIPT_CHUNK_BYTES
+            ),
+        }
+
+    @staticmethod
+    def _transcript_history_overlap(base_history: Sequence[Any], result_history: Sequence[Any]) -> int:
+        """Return the longest base suffix matching the result prefix in linear time."""
+        pattern = [
+            json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+            for item in result_history
+        ]
+        if not pattern:
+            return 0
+        prefix = [0] * len(pattern)
+        matched = 0
+        for index in range(1, len(pattern)):
+            while matched and pattern[index] != pattern[matched]:
+                matched = prefix[matched - 1]
+            if pattern[index] == pattern[matched]:
+                matched += 1
+                prefix[index] = matched
+        matched = 0
+        base = (
+            json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+            for item in base_history
+        )
+        for index, value in enumerate(base):
+            while matched and value != pattern[matched]:
+                matched = prefix[matched - 1]
+            if value == pattern[matched]:
+                matched += 1
+                if matched == len(pattern):
+                    if index == len(base_history) - 1:
+                        return matched
+                    matched = prefix[matched - 1]
+        return matched
+
+    def _attempt_transcript_delta_connection(
+        self,
+        connection: sqlite3.Connection,
+        attempt: sqlite3.Row,
+        result_history: Sequence[Any],
+    ) -> list[dict[str, Any]]:
+        """Build new transcript entries, excluding an author entry archived at enqueue."""
+        attempt_id = str(attempt["id"])
+        turn_id = str(attempt["turn_id"])
+        session_id = str(attempt["session_id"])
+        base_history = _json(attempt["base_history_json"], [])
+        if not isinstance(base_history, list):
+            base_history = []
+        overlap = self._transcript_history_overlap(base_history, result_history)
+
+        turn = connection.execute(
+            "SELECT prompt FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+            (turn_id, self.project_id),
+        ).fetchone()
+        author_prompt = str(turn["prompt"] or "") if turn is not None else ""
+        author_entry_pending = bool(author_prompt) and connection.execute(
+            """SELECT 1 FROM agent_v2_transcript_entries
+            WHERE project_id = ? AND session_id = ? AND entry_id = ?""",
+            (self.project_id, session_id, f"turn:{turn_id}:author"),
+        ).fetchone() is not None
+
+        entries: list[dict[str, Any]] = []
+        for index in range(overlap, len(result_history)):
+            message = result_history[index]
+            if not isinstance(message, Mapping):
+                message = {"unclassified_raw_value": message}
+            if (
+                author_entry_pending
+                and str(message.get("role") or "") == "user"
+                and message.get("content") == author_prompt
+            ):
+                # The same author input was committed with the durable turn.
+                # Runtime UserMessage adds a timestamp, so compare role/content only.
+                author_entry_pending = False
+                continue
+            payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            payload_sha256 = hashlib.sha256(payload).hexdigest()
+            role = str(message.get("role") or "")
+            tool_call_id = str(message.get("tool_call_id") or "")
+            call_blocks = message.get("content")
+            call_ids = [
+                str(block.get("id") or block.get("tool_call_id") or "")
+                for block in call_blocks
+                if isinstance(block, Mapping)
+                and str(block.get("type") or "") in {"toolCall", "tool_call"}
+                and str(block.get("id") or block.get("tool_call_id") or "")
+            ] if isinstance(call_blocks, list) else []
+            runtime_batch_signature = (
+                hashlib.sha256("\0".join(call_ids).encode("utf-8")).hexdigest()[:20]
+                if role == "assistant" and call_ids
+                else ""
+            )
+            runtime_assistant_entry_id = (
+                f"attempt:{attempt_id}:tool-batch:{runtime_batch_signature}:assistant"
+                if runtime_batch_signature
+                else ""
+            )
+            runtime_assistant_entry = (
+                connection.execute(
+                    """SELECT 1 FROM agent_v2_transcript_entries
+                    WHERE project_id = ? AND session_id = ? AND entry_id = ?""",
+                    (self.project_id, session_id, runtime_assistant_entry_id),
+                ).fetchone()
+                if runtime_assistant_entry_id
+                else None
+            )
+            if runtime_assistant_entry is not None:
+                # The complete assistant call and its result batch were already
+                # committed under the active lease before the next dispatch.
+                # Final history adds host provenance, so retain the earlier raw
+                # model message instead of inserting a second copy.
+                continue
+            runtime_tool_entry_id = (
+                f"attempt:{attempt_id}:tool-result:{tool_call_id}:{payload_sha256[:16]}"
+                if role in {"tool", "toolResult"} and tool_call_id
+                else ""
+            )
+            runtime_tool_entry = (
+                connection.execute(
+                    """SELECT 1 FROM agent_v2_transcript_entries
+                    WHERE project_id = ? AND session_id = ? AND entry_id = ?""",
+                    (self.project_id, session_id, runtime_tool_entry_id),
+                ).fetchone()
+                if runtime_tool_entry_id
+                else None
+            )
+            entries.append(
+                {
+                    "entry_id": (
+                        runtime_tool_entry_id
+                        if runtime_tool_entry is not None
+                        else f"attempt:{attempt_id}:message:{index}:{payload_sha256[:16]}"
+                    ),
+                    "source_locator": (
+                        f"agent_v2_attempts.runtime_tool_results[{tool_call_id}]"
+                        if runtime_tool_entry is not None
+                        else f"agent_v2_attempts.result_history_json[{index}]"
+                    ),
+                    "turn_id": turn_id,
+                    "attempt_id": attempt_id,
+                    "message": dict(message),
+                    "tool_call_id": tool_call_id or None,
+                    "visibility": "model_history",
+                }
+            )
+        return entries
+
+    def _append_transcript_entries_connection(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+        entries: Sequence[Mapping[str, Any]],
+        *,
+        created_at: str,
+    ) -> dict[str, Any]:
+        normalized_by_id: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            item = self._normalize_transcript_entry(entry)
+            previous = normalized_by_id.get(item["entry_id"])
+            if previous is not None:
+                if any(
+                    previous[key] != item[key]
+                    for key in (
+                        "source_locator", "turn_id", "attempt_id", "role", "tool_call_id",
+                        "operation_id", "visibility_json", "payload_sha256",
+                    )
+                ):
+                    raise AgentConflict("原始记录 ID 已被不同内容使用")
+                continue
+            normalized_by_id[item["entry_id"]] = item
+        session = connection.execute(
+            """SELECT transcript_head_revision, transcript_committed_sequence,
+                      transcript_head_sha256
+            FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+            (session_id, self.project_id),
+        ).fetchone()
+        if session is None:
+            raise KeyError("agent session not found")
+        revision = int(session["transcript_head_revision"] or 0)
+        sequence = int(session["transcript_committed_sequence"] or 0)
+        head_sha256 = str(session["transcript_head_sha256"] or "")
+        appended_count = 0
+        chunked_entry_count = 0
+        for item in normalized_by_id.values():
+            existing = connection.execute(
+                """SELECT source_locator, turn_id, attempt_id, role, tool_call_id,
+                          operation_id, visibility_json, payload_sha256
+                FROM agent_v2_transcript_entries
+                WHERE project_id = ? AND session_id = ? AND entry_id = ?""",
+                (self.project_id, session_id, item["entry_id"]),
+            ).fetchone()
+            if existing is not None:
+                same = all(
+                    existing[key] == item[key]
+                    for key in (
+                        "source_locator", "turn_id", "attempt_id", "role", "tool_call_id",
+                        "operation_id", "visibility_json", "payload_sha256",
+                    )
+                )
+                if not same:
+                    raise AgentConflict("原始记录 ID 已被不同内容使用")
+                continue
+            sequence += 1
+            connection.execute(
+                """INSERT INTO agent_v2_transcript_entries
+                (project_id, session_id, entry_id, sequence, source_locator, turn_id, attempt_id,
+                 role, tool_call_id, operation_id, visibility_json, payload_json,
+                 payload_bytes, payload_sha256, chunk_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.project_id, session_id, item["entry_id"], sequence,
+                    item["source_locator"], item["turn_id"], item["attempt_id"], item["role"],
+                    item["tool_call_id"], item["operation_id"], item["visibility_json"],
+                    item["payload_json"], item["payload_bytes"], item["payload_sha256"],
+                    item["chunk_count"], created_at,
+                ),
+            )
+            if item["chunk_count"]:
+                chunked_entry_count += 1
+                for chunk_index in range(item["chunk_count"]):
+                    start = chunk_index * TRANSCRIPT_CHUNK_BYTES
+                    chunk = item["payload"][start : start + TRANSCRIPT_CHUNK_BYTES]
+                    connection.execute(
+                        """INSERT INTO agent_v2_transcript_chunks
+                        (project_id, session_id, entry_id, chunk_index, payload,
+                         payload_bytes, payload_sha256)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            self.project_id, session_id, item["entry_id"], chunk_index,
+                            sqlite3.Binary(chunk), len(chunk), hashlib.sha256(chunk).hexdigest(),
+                        ),
+                    )
+            head_sha256 = hashlib.sha256(
+                f"{head_sha256}\n{sequence}\n{item['entry_id']}\n{item['payload_sha256']}".encode("utf-8")
+            ).hexdigest()
+            appended_count += 1
+        if appended_count:
+            cursor = connection.execute(
+                """UPDATE agent_v2_sessions SET transcript_head_revision = ?,
+                    transcript_committed_sequence = ?, transcript_head_sha256 = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND transcript_head_revision = ?""",
+                (revision + 1, sequence, head_sha256, created_at, session_id, self.project_id, revision),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("历史版本已变化")
+            revision += 1
+        return {
+            "appended_count": appended_count,
+            "chunked_entry_count": chunked_entry_count,
+            "head_revision": revision,
+            "committed_sequence": sequence,
+            "head_sha256": head_sha256,
+        }
+
+    def _ensure_legacy_transcript_connection(
+        self, connection: sqlite3.Connection, session_id: str, *, created_at: str
+    ) -> None:
+        session = connection.execute(
+            """SELECT message_history_json, transcript_legacy_migrated
+            FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+            (session_id, self.project_id),
+        ).fetchone()
+        if session is None:
+            raise KeyError("agent session not found")
+        if int(session["transcript_legacy_migrated"] or 0):
+            return
+        raw_json = str(session["message_history_json"] or "[]")
+        incomplete = False
+        try:
+            history = json.loads(raw_json)
+        except json.JSONDecodeError:
+            history = []
+            incomplete = True
+        if not isinstance(history, list):
+            history = []
+            incomplete = True
+        entries: list[dict[str, Any]] = []
+        for index, value in enumerate(history):
+            if isinstance(value, Mapping):
+                message = dict(value)
+            else:
+                message = {"legacy_raw_value": value}
+                incomplete = True
+            payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            payload_hash = hashlib.sha256(payload).hexdigest()
+            entries.append({
+                "entry_id": f"legacy:{index}:{payload_hash[:20]}",
+                "source_locator": f"agent_v2_sessions.message_history_json[{index}]",
+                "message": message,
+                "visibility": "legacy_session_history",
+            })
+        if history:
+            incomplete = True
+        self._append_transcript_entries_connection(
+            connection, session_id, entries, created_at=created_at
+        )
+        connection.execute(
+            """UPDATE agent_v2_sessions SET transcript_legacy_migrated = 1,
+                transcript_legacy_incomplete = MAX(transcript_legacy_incomplete, ?)
+            WHERE id = ? AND project_id = ?""",
+            (int(incomplete), session_id, self.project_id),
+        )
+
+    def _create_transcript_snapshot_connection(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+        *,
+        source_turn_id: str,
+        source_attempt_id: str,
+        created_at: str,
+    ) -> str:
+        head = connection.execute(
+            """SELECT transcript_head_revision, transcript_committed_sequence,
+                      transcript_head_sha256
+            FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+            (session_id, self.project_id),
+        ).fetchone()
+        if head is None:
+            raise KeyError("agent session not found")
+        snapshot_id = self._id("agent_transcript_snapshot")
+        connection.execute(
+            """INSERT INTO agent_v2_transcript_snapshots
+            (project_id, session_id, snapshot_id, head_revision, committed_sequence,
+             head_sha256, source_turn_id, source_attempt_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                self.project_id, session_id, snapshot_id,
+                int(head["transcript_head_revision"] or 0),
+                int(head["transcript_committed_sequence"] or 0),
+                str(head["transcript_head_sha256"] or ""), source_turn_id,
+                source_attempt_id, created_at,
+            ),
+        )
+        return snapshot_id
+
+    def migrate_legacy_transcript(self, session_id: str) -> dict[str, Any]:
+        """Archive the currently readable legacy session JSON once, without rewriting it."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT message_history_json, transcript_legacy_migrated,
+                          transcript_legacy_incomplete
+                FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+                (session_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError("agent session not found")
+        if int(row["transcript_legacy_migrated"] or 0):
+            head = self.list_transcript_entries(session_id, limit=1, _skip_legacy_migration=True)
+            return {
+                "migrated_count": 0,
+                "legacy_history_incomplete": bool(row["transcript_legacy_incomplete"]),
+                "head_revision": head["head_revision"],
+                "committed_sequence": head["committed_sequence"],
+                "head_sha256": head["head_sha256"],
+            }
+
+        raw_json = str(row["message_history_json"] or "[]")
+        incomplete = False
+        try:
+            legacy_history = json.loads(raw_json)
+        except json.JSONDecodeError:
+            legacy_history = []
+            incomplete = True
+        if not isinstance(legacy_history, list):
+            legacy_history = []
+            incomplete = True
+        entries: list[dict[str, Any]] = []
+        for index, value in enumerate(legacy_history):
+            if isinstance(value, Mapping):
+                message = dict(value)
+            else:
+                # Preserve otherwise-unreadable legacy JSON explicitly and mark the
+                # source incomplete; never silently drop an element during migration.
+                message = {"legacy_raw_value": value}
+                incomplete = True
+            payload_json = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+            payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+            entries.append(
+                {
+                    "entry_id": f"legacy:{index}:{payload_hash[:20]}",
+                    "source_locator": f"agent_v2_sessions.message_history_json[{index}]",
+                    "message": message,
+                    "visibility": "legacy_session_history",
+                }
+            )
+        # Old histories may already have passed through a fixed count/character
+        # clip, which had no provenance marker. A nonempty legacy copy is therefore
+        # preserved as evidence but not falsely claimed to be complete.
+        if legacy_history:
+            incomplete = True
+        appended = self.append_transcript_entries(session_id, entries)
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """UPDATE agent_v2_sessions
+                SET transcript_legacy_migrated = 1,
+                    transcript_legacy_incomplete = MAX(transcript_legacy_incomplete, ?)
+                WHERE id = ? AND project_id = ?""",
+                (int(incomplete), session_id, self.project_id),
+            )
+            state = connection.execute(
+                """SELECT transcript_head_revision, transcript_committed_sequence,
+                          transcript_head_sha256, transcript_legacy_incomplete
+                FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+                (session_id, self.project_id),
+            ).fetchone()
+        return {
+            "migrated_count": appended["appended_count"],
+            "legacy_history_incomplete": bool(state["transcript_legacy_incomplete"]),
+            "head_revision": int(state["transcript_head_revision"]),
+            "committed_sequence": int(state["transcript_committed_sequence"]),
+            "head_sha256": str(state["transcript_head_sha256"] or ""),
+        }
+
+    def append_transcript_entries(
+        self,
+        session_id: str,
+        entries: Sequence[Mapping[str, Any]],
+        *,
+        expected_head_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Append immutable, project-scoped source messages under a session-head CAS."""
+        normalized_by_id: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            item = self._normalize_transcript_entry(entry)
+            previous = normalized_by_id.get(item["entry_id"])
+            if previous is not None:
+                same = all(
+                    previous[key] == item[key]
+                    for key in (
+                        "source_locator", "turn_id", "attempt_id", "role", "tool_call_id", "operation_id",
+                        "visibility_json", "payload_sha256",
+                    )
+                )
+                if not same:
+                    raise AgentConflict("原始记录 ID 已被不同内容使用")
+                continue
+            normalized_by_id[item["entry_id"]] = item
+        normalized = list(normalized_by_id.values())
+        now = _now()
+        appended_count = 0
+        chunked_entry_count = 0
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                """SELECT transcript_head_revision, transcript_committed_sequence,
+                          transcript_head_sha256
+                FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            revision = int(session["transcript_head_revision"] or 0)
+            sequence = int(session["transcript_committed_sequence"] or 0)
+            head_sha256 = str(session["transcript_head_sha256"] or "")
+
+            pending: list[dict[str, Any]] = []
+            for item in normalized:
+                existing = connection.execute(
+                    """SELECT source_locator, turn_id, attempt_id, role, tool_call_id, operation_id,
+                              visibility_json, payload_sha256
+                    FROM agent_v2_transcript_entries
+                    WHERE project_id = ? AND session_id = ? AND entry_id = ?""",
+                    (self.project_id, session_id, item["entry_id"]),
+                ).fetchone()
+                if existing is None:
+                    pending.append(item)
+                    continue
+                same = (
+                    str(existing["payload_sha256"]) == item["payload_sha256"]
+                    and str(existing["source_locator"] or "") == item["source_locator"]
+                    and existing["turn_id"] == item["turn_id"]
+                    and existing["attempt_id"] == item["attempt_id"]
+                    and str(existing["role"] or "") == item["role"]
+                    and existing["tool_call_id"] == item["tool_call_id"]
+                    and existing["operation_id"] == item["operation_id"]
+                    and str(existing["visibility_json"]) == item["visibility_json"]
+                )
+                if not same:
+                    raise AgentConflict("原始记录 ID 已被不同内容使用")
+
+            # Exact retries remain idempotent even if another append advanced the head.
+            if not pending:
+                return {
+                    "appended_count": 0,
+                    "chunked_entry_count": 0,
+                    "head_revision": revision,
+                    "committed_sequence": sequence,
+                    "head_sha256": head_sha256,
+                }
+            if expected_head_revision is not None and revision != int(expected_head_revision):
+                raise AgentConflict("历史版本已变化")
+
+            for item in pending:
+                sequence += 1
+                connection.execute(
+                    """INSERT INTO agent_v2_transcript_entries
+                    (project_id, session_id, entry_id, sequence, source_locator, turn_id, attempt_id,
+                     role, tool_call_id, operation_id, visibility_json, payload_json,
+                     payload_bytes, payload_sha256, chunk_count, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        self.project_id,
+                        session_id,
+                        item["entry_id"],
+                        sequence,
+                        item["source_locator"],
+                        item["turn_id"],
+                        item["attempt_id"],
+                        item["role"],
+                        item["tool_call_id"],
+                        item["operation_id"],
+                        item["visibility_json"],
+                        item["payload_json"],
+                        item["payload_bytes"],
+                        item["payload_sha256"],
+                        item["chunk_count"],
+                        now,
+                    ),
+                )
+                if item["chunk_count"]:
+                    chunked_entry_count += 1
+                    payload = item["payload"]
+                    for chunk_index in range(item["chunk_count"]):
+                        start = chunk_index * TRANSCRIPT_CHUNK_BYTES
+                        chunk = payload[start : start + TRANSCRIPT_CHUNK_BYTES]
+                        connection.execute(
+                            """INSERT INTO agent_v2_transcript_chunks
+                            (project_id, session_id, entry_id, chunk_index, payload,
+                             payload_bytes, payload_sha256)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                self.project_id,
+                                session_id,
+                                item["entry_id"],
+                                chunk_index,
+                                sqlite3.Binary(chunk),
+                                len(chunk),
+                                hashlib.sha256(chunk).hexdigest(),
+                            ),
+                        )
+                head_sha256 = hashlib.sha256(
+                    f"{head_sha256}\n{sequence}\n{item['entry_id']}\n{item['payload_sha256']}".encode("utf-8")
+                ).hexdigest()
+                appended_count += 1
+
+            next_revision = revision + 1
+            cursor = connection.execute(
+                """UPDATE agent_v2_sessions
+                SET transcript_head_revision = ?, transcript_committed_sequence = ?,
+                    transcript_head_sha256 = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND transcript_head_revision = ?""",
+                (
+                    next_revision,
+                    sequence,
+                    head_sha256,
+                    now,
+                    session_id,
+                    self.project_id,
+                    revision,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("历史版本已变化")
+        return {
+            "appended_count": appended_count,
+            "chunked_entry_count": chunked_entry_count,
+            "head_revision": next_revision,
+            "committed_sequence": sequence,
+            "head_sha256": head_sha256,
+        }
+
+    def append_runtime_tool_batch(
+        self,
+        attempt_id: str,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        worker_id: str,
+        lease_token: str,
+    ) -> dict[str, Any]:
+        """Durably append one raw assistant call and its results under the active lease."""
+        if not messages or not isinstance(messages[0], Mapping):
+            raise ValueError("runtime tool batch must start with an assistant call")
+        assistant_message = dict(messages[0])
+        call_blocks = assistant_message.get("content")
+        call_ids = [
+            str(block.get("id") or block.get("tool_call_id") or "")
+            for block in call_blocks
+            if isinstance(block, Mapping)
+            and str(block.get("type") or "") in {"toolCall", "tool_call"}
+            and str(block.get("id") or block.get("tool_call_id") or "")
+        ] if isinstance(call_blocks, list) else []
+        if str(assistant_message.get("role") or "") != "assistant" or not call_ids:
+            raise ValueError("runtime tool batch requires an assistant tool call")
+        if len(call_ids) != len(set(call_ids)):
+            raise ValueError("runtime tool batch contains duplicate call ids")
+        signature = hashlib.sha256("\0".join(call_ids).encode("utf-8")).hexdigest()[:20]
+        assistant_payload = json.dumps(
+            assistant_message, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        entries: list[dict[str, Any]] = []
+        entries.append(
+            {
+                "entry_id": f"attempt:{attempt_id}:tool-batch:{signature}:assistant",
+                "source_locator": f"agent_v2_attempts.runtime_tool_batches[{signature}].assistant",
+                "attempt_id": str(attempt_id),
+                "message": assistant_message,
+                "visibility": "model_history",
+            }
+        )
+        for message in messages[1:]:
+            if not isinstance(message, Mapping):
+                raise ValueError("runtime tool result must be an object")
+            role = str(message.get("role") or "")
+            call_id = str(message.get("tool_call_id") or "").strip()
+            if role not in {"tool", "toolResult"} or not call_id or call_id not in call_ids:
+                raise ValueError("runtime tool result requires a tool role and call id")
+            normalized_message = dict(message)
+            payload = json.dumps(normalized_message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            payload_sha256 = hashlib.sha256(payload).hexdigest()
+            entries.append(
+                {
+                    "entry_id": f"attempt:{attempt_id}:tool-result:{call_id}:{payload_sha256[:16]}",
+                    "source_locator": f"agent_v2_attempts.runtime_tool_results[{call_id}]",
+                    "attempt_id": str(attempt_id),
+                    "tool_call_id": call_id,
+                    "message": normalized_message,
+                    "visibility": "model_history",
+                }
+            )
+
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = self._lease_matches(
+                connection,
+                str(attempt_id),
+                worker_id=str(worker_id),
+                lease_token=str(lease_token),
+            )
+            if attempt is None or attempt["status"] != "running":
+                raise AgentConflict("agent attempt is no longer writable")
+            session_id = str(attempt["session_id"])
+            for entry in entries:
+                entry["turn_id"] = str(attempt["turn_id"])
+            self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+            return self._append_transcript_entries_connection(
+                connection, session_id, entries, created_at=now
+            )
+
+    @staticmethod
+    def _transcript_snapshot_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {
+            "snapshot_id": str(row["snapshot_id"]),
+            "head_revision": int(row["head_revision"]),
+            "committed_sequence": int(row["committed_sequence"]),
+            "head_sha256": str(row["head_sha256"]),
+            "source_turn_id": row["source_turn_id"],
+            "source_attempt_id": row["source_attempt_id"],
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_transcript_snapshot(
+        self,
+        session_id: str,
+        *,
+        expected_head_revision: int,
+        source_turn_id: str | None = None,
+        source_attempt_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = _now()
+        snapshot_id = self._id("agent_transcript_snapshot")
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                """SELECT transcript_head_revision, transcript_committed_sequence,
+                          transcript_head_sha256
+                FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            revision = int(session["transcript_head_revision"] or 0)
+            if revision != int(expected_head_revision):
+                raise AgentConflict("历史版本已变化")
+            connection.execute(
+                """INSERT INTO agent_v2_transcript_snapshots
+                (project_id, session_id, snapshot_id, head_revision, committed_sequence,
+                 head_sha256, source_turn_id, source_attempt_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.project_id,
+                    session_id,
+                    snapshot_id,
+                    revision,
+                    int(session["transcript_committed_sequence"] or 0),
+                    str(session["transcript_head_sha256"] or ""),
+                    source_turn_id,
+                    source_attempt_id,
+                    now,
+                ),
+            )
+            row = connection.execute(
+                """SELECT snapshot_id, head_revision, committed_sequence, head_sha256,
+                          source_turn_id, source_attempt_id, created_at
+                FROM agent_v2_transcript_snapshots
+                WHERE project_id = ? AND session_id = ? AND snapshot_id = ?""",
+                (self.project_id, session_id, snapshot_id),
+            ).fetchone()
+        return self._transcript_snapshot_row(row)  # type: ignore[return-value]
+
+    def get_transcript_snapshot(self, session_id: str, snapshot_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT snapshot_id, head_revision, committed_sequence, head_sha256,
+                          source_turn_id, source_attempt_id, created_at
+                FROM agent_v2_transcript_snapshots
+                WHERE project_id = ? AND session_id = ? AND snapshot_id = ?""",
+                (self.project_id, session_id, snapshot_id),
+            ).fetchone()
+        return self._transcript_snapshot_row(row)
+
+    @staticmethod
+    def _read_transcript_payload(connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+        if int(row["chunk_count"] or 0):
+            chunks = connection.execute(
+                """SELECT chunk_index, payload, payload_bytes, payload_sha256
+                FROM agent_v2_transcript_chunks
+                WHERE project_id = ? AND session_id = ? AND entry_id = ?
+                ORDER BY chunk_index""",
+                (row["project_id"], row["session_id"], row["entry_id"]),
+            ).fetchall()
+            if len(chunks) != int(row["chunk_count"]):
+                raise AgentConflict("原始记录分块不完整")
+            payload_parts: list[bytes] = []
+            for expected_index, chunk in enumerate(chunks):
+                part = bytes(chunk["payload"])
+                if (
+                    int(chunk["chunk_index"]) != expected_index
+                    or int(chunk["payload_bytes"]) != len(part)
+                    or hashlib.sha256(part).hexdigest() != str(chunk["payload_sha256"])
+                ):
+                    raise AgentConflict("原始记录分块校验失败")
+                payload_parts.append(part)
+            payload = b"".join(payload_parts)
+        else:
+            payload = str(row["payload_json"]).encode("utf-8")
+        if (
+            len(payload) != int(row["payload_bytes"])
+            or hashlib.sha256(payload).hexdigest() != str(row["payload_sha256"])
+        ):
+            raise AgentConflict("原始记录校验失败")
+        try:
+            message = json.loads(payload.decode("utf-8"))
+            visibility = json.loads(str(row["visibility_json"]))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AgentConflict("原始记录无法解码") from exc
+        return {
+            "entry_id": str(row["entry_id"]),
+            "sequence": int(row["sequence"]),
+            "source_locator": str(row["source_locator"] or ""),
+            "turn_id": row["turn_id"],
+            "attempt_id": row["attempt_id"],
+            "role": str(row["role"] or ""),
+            "tool_call_id": row["tool_call_id"],
+            "operation_id": row["operation_id"],
+            "visibility": visibility,
+            "message": message,
+            "payload_bytes": len(payload),
+            "payload_sha256": str(row["payload_sha256"]),
+        }
+
+    def list_transcript_entries(
+        self,
+        session_id: str,
+        *,
+        after_sequence: int = 0,
+        limit: int = 100,
+        snapshot_id: str | None = None,
+        _skip_legacy_migration: bool = False,
+    ) -> dict[str, Any]:
+        limit = int(limit)
+        after_sequence = int(after_sequence)
+        if limit < 1 or limit > MAX_TRANSCRIPT_PAGE_SIZE:
+            raise ValueError(f"transcript page size must be between 1 and {MAX_TRANSCRIPT_PAGE_SIZE}")
+        if after_sequence < 0:
+            raise ValueError("after_sequence must not be negative")
+        if not _skip_legacy_migration:
+            self.migrate_legacy_transcript(session_id)
+        with self._lock, self._connect() as connection:
+            if snapshot_id:
+                head = connection.execute(
+                    """SELECT head_revision, committed_sequence, head_sha256
+                    FROM agent_v2_transcript_snapshots
+                    WHERE project_id = ? AND session_id = ? AND snapshot_id = ?""",
+                    (self.project_id, session_id, snapshot_id),
+                ).fetchone()
+            else:
+                head = connection.execute(
+                    """SELECT transcript_head_revision AS head_revision,
+                              transcript_committed_sequence AS committed_sequence,
+                              transcript_head_sha256 AS head_sha256
+                    FROM agent_v2_sessions WHERE id = ? AND project_id = ?""",
+                    (session_id, self.project_id),
+                ).fetchone()
+            if head is None:
+                if self.get_session(session_id) is None:
+                    raise KeyError("agent session not found")
+                if snapshot_id:
+                    raise KeyError("agent transcript snapshot not found")
+                raise KeyError("agent session not found")
+            rows = connection.execute(
+                """SELECT * FROM agent_v2_transcript_entries
+                WHERE project_id = ? AND session_id = ? AND sequence > ? AND sequence <= ?
+                ORDER BY sequence LIMIT ?""",
+                (
+                    self.project_id,
+                    session_id,
+                    after_sequence,
+                    int(head["committed_sequence"]),
+                    limit + 1,
+                ),
+            ).fetchall()
+            has_more = len(rows) > limit
+            selected = rows[:limit]
+            result_entries = [self._read_transcript_payload(connection, row) for row in selected]
+        return {
+            "entries": result_entries,
+            "next_after_sequence": result_entries[-1]["sequence"] if has_more and result_entries else None,
+            "head_revision": int(head["head_revision"]),
+            "committed_sequence": int(head["committed_sequence"]),
+            "head_sha256": str(head["head_sha256"] or ""),
+            "snapshot_id": snapshot_id,
+            "legacy_history_incomplete": bool(
+                (self.get_session(session_id) or {}).get("transcript_legacy_incomplete", False)
+            ),
+        }
+
     def session_history_fingerprint(self, session_id: str) -> str:
         """Hash the exact durable transcript snapshot used by a compression preview."""
 
@@ -2848,10 +3754,17 @@ class AgentStore:
     @staticmethod
     def _context_compression_public(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
         value = dict(row)
+        summary_usage = _json(value.get("summary_usage_json"), {})
+        if not isinstance(summary_usage, Mapping):
+            summary_usage = {}
         return {
             "project_id": str(value.get("project_id") or ""),
             "session_id": str(value.get("session_id") or ""),
             "operation_id": str(value.get("operation_id") or ""),
+            "retry_of_operation_id": (
+                str(value["retry_of_operation_id"])
+                if value.get("retry_of_operation_id") else None
+            ),
             "status": str(value.get("status") or ""),
             "source_history_fingerprint": str(value.get("source_history_fingerprint") or ""),
             "covered_history_fingerprint": str(value.get("covered_history_fingerprint") or ""),
@@ -2859,12 +3772,153 @@ class AgentStore:
             "covered_message_count": int(value.get("covered_message_count") or 0),
             "expected_checkpoint_version": int(value.get("expected_checkpoint_version") or 0),
             "summary": str(value.get("summary_text") or ""),
+            "summary_usage": dict(summary_usage),
             "error_code": str(value.get("error_code") or ""),
             "error_message": str(value.get("error_message") or ""),
             "version": int(value.get("version") or 0),
             "created_at": str(value.get("created_at") or ""),
             "updated_at": str(value.get("updated_at") or ""),
         }
+
+    @staticmethod
+    def _normalize_context_summary_usage(usage: Mapping[str, Any] | None) -> dict[str, Any]:
+        if not isinstance(usage, Mapping):
+            usage = {}
+        result: dict[str, Any] = {}
+        for name in ("requests", "reported_requests", "input_tokens", "output_tokens", "total_tokens"):
+            value = usage.get(name)
+            result[name] = (
+                value
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                else None
+            )
+        source = str(usage.get("measurement_source") or "unreported")
+        result["measurement_source"] = (
+            source if source in {"provider", "partial", "unreported"} else "unreported"
+        )
+        if usage.get("legacy_unknown") is True:
+            result["legacy_unknown"] = True
+        return result
+
+    @staticmethod
+    def _normalize_context_compression_receipts(
+        receipts: Sequence[Mapping[str, Any]] | None,
+    ) -> list[dict[str, str]]:
+        if receipts is None:
+            return []
+        if not isinstance(receipts, Sequence) or isinstance(receipts, (str, bytes)):
+            raise ValueError("compression receipts must be a list")
+        if len(receipts) > 2_000:
+            raise ValueError("compression receipt count exceeds the size limit")
+        allowed_fields = (
+            "operation_id", "tool_call_id", "tool_name", "status", "args_hash",
+            "target", "target_version", "result_version", "commit_id",
+            "interaction_id", "interaction_status", "error_code",
+        )
+        allowed_statuses = {
+            "planned", "running", "applied", "failed", "outcome_unknown", "reconciled", "stale",
+        }
+        normalized: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in receipts:
+            if not isinstance(item, Mapping):
+                raise ValueError("compression receipt is invalid")
+            receipt: dict[str, str] = {}
+            for name in allowed_fields:
+                value = item.get(name)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if not text or len(text) > 500:
+                    raise ValueError("compression receipt field is invalid")
+                receipt[name] = text
+            if not all(receipt.get(name) for name in ("operation_id", "tool_call_id", "tool_name", "args_hash")):
+                raise ValueError("compression receipt identity is incomplete")
+            if receipt.get("status") not in allowed_statuses:
+                raise ValueError("compression receipt status is invalid")
+            if receipt["operation_id"] in seen:
+                raise ValueError("duplicate compression operation receipt")
+            seen.add(receipt["operation_id"])
+            normalized.append(receipt)
+        normalized.sort(key=lambda item: (item["tool_call_id"], item["operation_id"]))
+        return normalized
+
+    def list_context_compression_operation_receipts(
+        self,
+        session_id: str,
+        tool_call_ids: Sequence[str],
+        *,
+        _connection: sqlite3.Connection | None = None,
+    ) -> list[dict[str, str]]:
+        clean_ids = list(dict.fromkeys(str(value).strip() for value in tool_call_ids if str(value).strip()))
+        if not clean_ids:
+            return []
+        receipts: list[dict[str, str]] = []
+        # Stay below SQLite's variable limit while preserving every represented call.
+        lock_context = self._lock if _connection is None else nullcontext()
+        connection_context = self._connect() if _connection is None else nullcontext(_connection)
+        with lock_context, connection_context as connection:
+            for offset in range(0, len(clean_ids), 400):
+                batch = clean_ids[offset:offset + 400]
+                placeholders = ",".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"""SELECT operation.operation_id, operation.tool_call_id, operation.tool_name,
+                               operation.args_hash, operation.preview_json, operation.status,
+                               operation.result_json, operation.error_json,
+                               interaction.id AS interaction_id, interaction.status AS interaction_status
+                    FROM agent_v2_operations AS operation
+                    JOIN agent_v2_turns AS turn
+                      ON turn.project_id = operation.project_id AND turn.id = operation.turn_id
+                    LEFT JOIN agent_v2_interactions AS interaction
+                      ON interaction.project_id = operation.project_id
+                     AND interaction.turn_id = operation.turn_id
+                     AND interaction.tool_call_id = operation.tool_call_id
+                    WHERE operation.project_id = ? AND turn.session_id = ?
+                      AND operation.tool_call_id IN ({placeholders})
+                    ORDER BY turn.created_at, operation.created_at, operation.operation_id""",
+                    (self.project_id, str(session_id), *batch),
+                ).fetchall()
+                for row in rows:
+                    preview = _json(row["preview_json"], {})
+                    preview = preview if isinstance(preview, Mapping) else {}
+                    result = _json(row["result_json"], {})
+                    result = result if isinstance(result, Mapping) else {}
+                    error = _json(row["error_json"], {})
+                    error = error if isinstance(error, Mapping) else {}
+                    receipt: dict[str, str] = {
+                        "operation_id": str(row["operation_id"]),
+                        "tool_call_id": str(row["tool_call_id"]),
+                        "tool_name": str(row["tool_name"]),
+                        "status": str(row["status"]),
+                        "args_hash": str(row["args_hash"]),
+                    }
+                    for name in ("target_id", "chapter_id", "document_id", "entity_id", "field_id"):
+                        value = preview.get(name)
+                        if value is not None and str(value).strip():
+                            receipt["target"] = str(value).strip()
+                            break
+                    for name in ("target_version", "expected_version", "expected_revision", "base_version", "revision_id"):
+                        value = preview.get(name)
+                        if value is not None and str(value).strip():
+                            receipt["target_version"] = str(value).strip()
+                            break
+                    for name in ("target_version", "revision_id", "new_revision_id", "chapter_revision_id", "version"):
+                        value = result.get(name)
+                        if value is not None and str(value).strip():
+                            receipt["result_version"] = str(value).strip()
+                            break
+                    for name in ("commit_id", "story_commit_id"):
+                        value = result.get(name)
+                        if value is not None and str(value).strip():
+                            receipt["commit_id"] = str(value).strip()
+                            break
+                    if row["interaction_id"]:
+                        receipt["interaction_id"] = str(row["interaction_id"])
+                        receipt["interaction_status"] = str(row["interaction_status"] or "")
+                    if error.get("code"):
+                        receipt["error_code"] = str(error["code"])
+                    receipts.append(receipt)
+        return self._normalize_context_compression_receipts(receipts)
 
     def create_context_compression_operation(
         self,
@@ -2877,11 +3931,17 @@ class AgentStore:
         scope_fingerprint: str,
         covered_message_count: int,
         expected_checkpoint_version: int,
+        retry_of_operation_id: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         operation_id = str(operation_id or "").strip()
         request_hash = str(request_hash or "").strip()
+        retry_of_operation_id = str(retry_of_operation_id or "").strip() or None
         if not operation_id or len(operation_id) > 160 or not request_hash:
             raise ValueError("operation_id and request_hash are required")
+        if retry_of_operation_id is not None and (
+            len(retry_of_operation_id) > 160 or retry_of_operation_id == operation_id
+        ):
+            raise ValueError("retry_of_operation_id must identify a different operation")
         if int(covered_message_count) < 0 or int(expected_checkpoint_version) < 0:
             raise ValueError("compression message count and checkpoint version must be nonnegative")
         now = _now()
@@ -2901,6 +3961,34 @@ class AgentStore:
                 if str(existing["session_id"]) != session_id or str(existing["request_hash"]) != request_hash:
                     raise AgentConflict("compression operation_id was reused with different request data")
                 return self._context_compression_public(existing), False
+            if retry_of_operation_id is not None:
+                parent = connection.execute(
+                    "SELECT * FROM agent_v2_context_compressions "
+                    "WHERE project_id = ? AND operation_id = ?",
+                    (self.project_id, retry_of_operation_id),
+                ).fetchone()
+                if parent is None:
+                    raise AgentConflict("compression retry source was not found in this project")
+                if str(parent["session_id"]) != session_id:
+                    raise AgentConflict("compression retry source belongs to another session")
+                if str(parent["status"]) != "outcome_unknown":
+                    raise AgentConflict("only an outcome-unknown compression can be retried")
+                retry_scope = (
+                    str(parent["source_history_fingerprint"]),
+                    str(parent["covered_history_fingerprint"]),
+                    str(parent["scope_fingerprint"]),
+                    int(parent["covered_message_count"]),
+                    int(parent["expected_checkpoint_version"]),
+                )
+                current_scope = (
+                    str(source_history_fingerprint),
+                    str(covered_history_fingerprint),
+                    str(scope_fingerprint),
+                    int(covered_message_count),
+                    int(expected_checkpoint_version),
+                )
+                if retry_scope != current_scope:
+                    raise AgentConflict("compression retry source changed; refresh before retrying")
             checkpoint = connection.execute(
                 "SELECT version FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
                 (self.project_id, session_id),
@@ -2912,12 +4000,14 @@ class AgentStore:
                 """INSERT INTO agent_v2_context_compressions(
                     project_id, session_id, operation_id, request_hash, status,
                     source_history_fingerprint, covered_history_fingerprint, scope_fingerprint,
-                    covered_message_count, expected_checkpoint_version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)""",
+                    covered_message_count, expected_checkpoint_version,
+                    retry_of_operation_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     self.project_id, session_id, operation_id, request_hash,
                     source_history_fingerprint, covered_history_fingerprint, scope_fingerprint,
-                    int(covered_message_count), int(expected_checkpoint_version), now, now,
+                    int(covered_message_count), int(expected_checkpoint_version),
+                    retry_of_operation_id, now, now,
                 ),
             )
             row = connection.execute(
@@ -2935,7 +4025,7 @@ class AgentStore:
         return self._context_compression_public(row) if row is not None else None
 
     def get_latest_recoverable_context_compression_operation(self, session_id: str) -> dict[str, Any] | None:
-        """Return only the newest still-actionable operation for this project/session."""
+        """Return the newest operation that still has a useful author recovery action."""
         with self._connect() as connection:
             row = connection.execute(
                 """SELECT * FROM agent_v2_context_compressions
@@ -2943,16 +4033,27 @@ class AgentStore:
                 ORDER BY created_at DESC, rowid DESC LIMIT 1""",
                 (self.project_id, session_id),
             ).fetchone()
-        if row is None or str(row["status"]) not in {"running", "preview_ready", "outcome_unknown"}:
+        if row is None or str(row["status"]) not in {"running", "preview_ready", "failed", "outcome_unknown"}:
             return None
         return self._context_compression_public(row)
 
-    def complete_context_compression(self, operation_id: str, *, summary: str) -> dict[str, Any]:
+    def complete_context_compression(
+        self,
+        operation_id: str,
+        *,
+        summary: str,
+        summary_usage: Mapping[str, Any] | None = None,
+        stable_receipts: Sequence[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         summary = str(summary or "").strip()
         if not summary:
             raise ValueError("compression summary is empty")
         if len(summary) > MAX_CONTEXT_COMPRESSION_CHARS:
             raise ValueError("compression summary exceeds the size limit")
+        usage_payload = self._normalize_context_summary_usage(summary_usage)
+        usage_json = json.dumps(usage_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        receipts_payload = self._normalize_context_compression_receipts(stable_receipts)
+        receipts_json = json.dumps(receipts_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         now = _now()
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -2962,15 +4063,20 @@ class AgentStore:
             ).fetchone()
             if row is None:
                 raise KeyError("compression operation not found")
-            if str(row["status"]) == "preview_ready" and str(row["summary_text"]) == summary:
+            if (
+                str(row["status"]) == "preview_ready"
+                and str(row["summary_text"]) == summary
+                and str(row["stable_receipts_json"] or "[]") == receipts_json
+            ):
                 return self._context_compression_public(row)
             if str(row["status"]) != "running":
                 raise AgentConflict("compression operation is no longer running")
             connection.execute(
                 """UPDATE agent_v2_context_compressions SET status = 'preview_ready', summary_text = ?,
+                    summary_usage_json = ?, stable_receipts_json = ?,
                     version = version + 1, updated_at = ?
                 WHERE project_id = ? AND operation_id = ? AND status = 'running'""",
-                (summary, now, self.project_id, str(operation_id)),
+                (summary, usage_json, receipts_json, now, self.project_id, str(operation_id)),
             )
             updated = connection.execute(
                 "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
@@ -2985,10 +4091,20 @@ class AgentStore:
         status: str,
         error_code: str = "",
         error_message: str = "",
+        summary_usage: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if status not in {"failed", "canceled", "outcome_unknown"}:
             raise ValueError("invalid compression terminal status")
         now = _now()
+        usage_json = (
+            json.dumps(
+                self._normalize_context_summary_usage(summary_usage),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            if summary_usage is not None else None
+        )
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -3001,12 +4117,24 @@ class AgentStore:
             if current in {"failed", "canceled", "outcome_unknown", "confirmed"}:
                 if current != status:
                     raise AgentConflict("compression operation already has a terminal outcome")
+                if usage_json is not None and current != "confirmed":
+                    connection.execute(
+                        """UPDATE agent_v2_context_compressions
+                        SET summary_usage_json = ?, version = version + 1, updated_at = ?
+                        WHERE project_id = ? AND operation_id = ? AND status = ?""",
+                        (usage_json, now, self.project_id, str(operation_id), current),
+                    )
+                    row = connection.execute(
+                        "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                        (self.project_id, str(operation_id)),
+                    ).fetchone()
                 return self._context_compression_public(row)
             connection.execute(
                 """UPDATE agent_v2_context_compressions SET status = ?, error_code = ?, error_message = ?,
+                    summary_usage_json = COALESCE(?, summary_usage_json),
                     version = version + 1, updated_at = ?
                 WHERE project_id = ? AND operation_id = ? AND status IN ('running', 'preview_ready')""",
-                (status, str(error_code or "")[:120], str(error_message or "")[:1000], now,
+                (status, str(error_code or "")[:120], str(error_message or "")[:1000], usage_json, now,
                  self.project_id, str(operation_id)),
             )
             updated = connection.execute(
@@ -3015,9 +4143,12 @@ class AgentStore:
             ).fetchone()
         return self._context_compression_public(updated)
 
-    def cancel_context_compression(self, operation_id: str) -> dict[str, Any]:
+    def cancel_context_compression(
+        self, operation_id: str, *, summary_usage: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
         return self.set_context_compression_status(
-            operation_id, status="canceled", error_code="canceled", error_message="作者取消了压缩预览"
+            operation_id, status="canceled", error_code="canceled",
+            error_message="作者取消了压缩预览", summary_usage=summary_usage,
         )
 
     def confirm_context_compression(
@@ -3027,7 +4158,13 @@ class AgentStore:
         expected_checkpoint_version: int,
         source_history_fingerprint: str,
         scope_fingerprint: str,
+        expected_stable_receipts: Sequence[Mapping[str, Any]] | None = None,
+        receipt_tool_call_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
+        expected_receipts = (
+            self._normalize_context_compression_receipts(expected_stable_receipts)
+            if expected_stable_receipts is not None else None
+        )
         now = _now()
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -3072,6 +4209,47 @@ class AgentStore:
             if current_version != int(expected_checkpoint_version):
                 raise AgentConflict("compression checkpoint version changed; refresh before confirming")
             next_version = current_version + 1
+            parent_row = connection.execute(
+                """SELECT version FROM agent_v2_context_compression_revisions
+                WHERE project_id = ? AND session_id = ? AND version = ?""",
+                (self.project_id, str(operation["session_id"]), current_version),
+            ).fetchone() if current_version > 0 else None
+            parent_version = current_version if parent_row is not None else None
+            summary = str(operation["summary_text"])
+            summary_usage = self._normalize_context_summary_usage(
+                _json(operation["summary_usage_json"], {})
+            )
+            stable_receipts = self._normalize_context_compression_receipts(
+                _json(operation["stable_receipts_json"], [])
+            )
+            if expected_receipts is not None:
+                if stable_receipts != expected_receipts:
+                    raise AgentConflict("compression preview operation ledger changed; generate a new preview")
+                actual_receipts = self.list_context_compression_operation_receipts(
+                    str(operation["session_id"]), receipt_tool_call_ids, _connection=connection
+                )
+                if actual_receipts != expected_receipts:
+                    raise AgentConflict("compression operation ledger changed; generate a new preview")
+            connection.execute(
+                """INSERT INTO agent_v2_context_compression_revisions(
+                    project_id, session_id, version, operation_id, parent_version, request_hash,
+                    algorithm_version, chunker_version, summary_text, summary_sha256,
+                    source_history_fingerprint, covered_history_fingerprint,
+                    covered_message_count, scope_fingerprint, summary_usage_json,
+                    stable_receipts_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 2, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.project_id, str(operation["session_id"]), next_version,
+                    str(operation["operation_id"]), parent_version, str(operation["request_hash"]),
+                    summary, hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+                    str(operation["source_history_fingerprint"]),
+                    str(operation["covered_history_fingerprint"]),
+                    int(operation["covered_message_count"]), str(operation["scope_fingerprint"]),
+                    json.dumps(summary_usage, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    json.dumps(stable_receipts, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    now,
+                ),
+            )
             connection.execute(
                 """INSERT INTO agent_v2_context_checkpoints(
                     project_id, session_id, version, summary_text, source_history_fingerprint,
@@ -3103,10 +4281,71 @@ class AgentStore:
             ).fetchone()
         return self._context_compression_public(updated)
 
+    @staticmethod
+    def _context_compression_revision_public(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(row)
+        summary_usage = _json(value.get("summary_usage_json"), {})
+        stable_receipts = _json(value.get("stable_receipts_json"), [])
+        return {
+            "project_id": str(value.get("project_id") or ""),
+            "session_id": str(value.get("session_id") or ""),
+            "version": int(value.get("version") or 0),
+            "operation_id": str(value.get("operation_id") or ""),
+            "parent_version": (
+                int(value["parent_version"]) if value.get("parent_version") is not None else None
+            ),
+            "request_hash": str(value.get("request_hash") or ""),
+            "algorithm_version": int(value.get("algorithm_version") or 0),
+            "chunker_version": int(value.get("chunker_version") or 0),
+            "summary": str(value.get("summary_text") or ""),
+            "summary_sha256": str(value.get("summary_sha256") or ""),
+            "source_history_fingerprint": str(value.get("source_history_fingerprint") or ""),
+            "covered_history_fingerprint": str(value.get("covered_history_fingerprint") or ""),
+            "covered_message_count": int(value.get("covered_message_count") or 0),
+            "scope_fingerprint": str(value.get("scope_fingerprint") or ""),
+            "summary_usage": dict(summary_usage) if isinstance(summary_usage, Mapping) else {},
+            "stable_receipts": (
+                AgentStore._normalize_context_compression_receipts(stable_receipts)
+                if isinstance(stable_receipts, list) else []
+            ),
+            "created_at": str(value.get("created_at") or ""),
+        }
+
+    def list_context_compression_revisions(
+        self, session_id: str, *, after_version: int = 0, limit: int = 100
+    ) -> dict[str, Any]:
+        limit = int(limit)
+        after_version = int(after_version)
+        if limit < 1 or limit > 100:
+            raise ValueError("compression revision page size must be between 1 and 100")
+        if after_version < 0:
+            raise ValueError("after_version must not be negative")
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT * FROM agent_v2_context_compression_revisions
+                WHERE project_id = ? AND session_id = ? AND version > ?
+                ORDER BY version LIMIT ?""",
+                (self.project_id, str(session_id), after_version, limit + 1),
+            ).fetchall()
+        has_more = len(rows) > limit
+        selected = rows[:limit]
+        items = [self._context_compression_revision_public(row) for row in selected]
+        return {
+            "items": items,
+            "next_after_version": items[-1]["version"] if has_more and items else None,
+        }
+
     def get_context_checkpoint(self, session_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT * FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
+                """SELECT checkpoint.*,
+                           revision.stable_receipts_json AS stable_receipts_json
+                FROM agent_v2_context_checkpoints AS checkpoint
+                LEFT JOIN agent_v2_context_compression_revisions AS revision
+                  ON revision.project_id = checkpoint.project_id
+                 AND revision.session_id = checkpoint.session_id
+                 AND revision.version = checkpoint.version
+                WHERE checkpoint.project_id = ? AND checkpoint.session_id = ?""",
                 (self.project_id, session_id),
             ).fetchone()
         if row is None:
@@ -3120,7 +4359,174 @@ class AgentStore:
             "covered_message_count": int(value["covered_message_count"]),
             "scope_fingerprint": str(value["scope_fingerprint"]),
             "operation_id": str(value["operation_id"]),
+            "stable_receipts": self._normalize_context_compression_receipts(
+                _json(value.get("stable_receipts_json"), [])
+            ),
         }
+
+    def publish_runtime_context_checkpoint(
+        self,
+        *,
+        attempt_id: str,
+        operation_id: str,
+        request_hash: str,
+        summary: str,
+        source_history_fingerprint: str,
+        covered_history_fingerprint: str,
+        scope_fingerprint: str,
+        covered_message_count: int,
+        expected_checkpoint_version: int,
+        expected_head_revision: int,
+        worker_id: str,
+        lease_token: str,
+        stable_receipts: Sequence[Mapping[str, Any]] = (),
+        summary_usage: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Publish an automatic runtime summary under the attempt lease and transcript CAS."""
+
+        operation_id = str(operation_id or "").strip()
+        request_hash = str(request_hash or "").strip()
+        summary = str(summary or "").strip()
+        if not operation_id or len(operation_id) > 160 or len(request_hash) != 64:
+            raise ValueError("runtime compression operation identity is invalid")
+        if not summary or len(summary) > 24_000:
+            raise ValueError("runtime context summary is outside its size limit")
+        if (
+            isinstance(covered_message_count, bool)
+            or int(covered_message_count) < 1
+            or isinstance(expected_checkpoint_version, bool)
+            or int(expected_checkpoint_version) < 0
+            or isinstance(expected_head_revision, bool)
+            or int(expected_head_revision) < 0
+        ):
+            raise ValueError("runtime checkpoint versions and message count are invalid")
+        source_fingerprint = str(source_history_fingerprint or "").strip()
+        covered_fingerprint = str(covered_history_fingerprint or "").strip()
+        scope_fingerprint = str(scope_fingerprint or "").strip()
+        if not all((source_fingerprint, covered_fingerprint, scope_fingerprint)):
+            raise ValueError("runtime checkpoint fingerprints are required")
+        receipts = self._normalize_context_compression_receipts(stable_receipts)
+        usage = self._normalize_context_summary_usage(summary_usage)
+        now = _now()
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = self._lease_matches(
+                connection,
+                str(attempt_id),
+                worker_id=str(worker_id),
+                lease_token=str(lease_token),
+            )
+            if attempt is None or attempt["status"] != "running":
+                raise AgentConflict("agent attempt is no longer writable")
+            session_id = str(attempt["session_id"])
+            existing = connection.execute(
+                "SELECT * FROM agent_v2_context_compressions WHERE project_id = ? AND operation_id = ?",
+                (self.project_id, operation_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["session_id"]) != session_id or str(existing["request_hash"]) != request_hash:
+                    raise AgentConflict("runtime compression operation_id was reused with different data")
+                if str(existing["status"]) == "confirmed":
+                    connection.commit()
+                    return self.get_context_checkpoint(session_id) or {}
+                if str(existing["status"]) != "running":
+                    raise AgentConflict("runtime compression operation is no longer publishable")
+                if (
+                    str(existing["source_history_fingerprint"]) != source_fingerprint
+                    or str(existing["covered_history_fingerprint"]) != covered_fingerprint
+                    or str(existing["scope_fingerprint"]) != scope_fingerprint
+                    or int(existing["covered_message_count"] or 0) != int(covered_message_count)
+                    or int(existing["expected_checkpoint_version"] or 0) != int(expected_checkpoint_version)
+                ):
+                    raise AgentConflict("runtime compression source changed before publication")
+
+            head = connection.execute(
+                """SELECT transcript_head_revision FROM agent_v2_sessions
+                WHERE id = ? AND project_id = ?""",
+                (session_id, self.project_id),
+            ).fetchone()
+            if head is None:
+                raise KeyError("agent session not found")
+            if int(head["transcript_head_revision"] or 0) != int(expected_head_revision):
+                raise AgentConflict("transcript history head changed before runtime checkpoint publication")
+            checkpoint = connection.execute(
+                "SELECT version FROM agent_v2_context_checkpoints WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            current_version = int(checkpoint[0]) if checkpoint is not None else 0
+            if current_version != int(expected_checkpoint_version):
+                raise AgentConflict("runtime context checkpoint version changed")
+            next_version = current_version + 1
+            parent_row = connection.execute(
+                """SELECT version FROM agent_v2_context_compression_revisions
+                WHERE project_id = ? AND session_id = ? AND version = ?""",
+                (self.project_id, session_id, current_version),
+            ).fetchone() if current_version > 0 else None
+            parent_version = current_version if parent_row is not None else None
+            usage_json = json.dumps(usage, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            receipts_json = json.dumps(receipts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            if existing is None:
+                connection.execute(
+                    """INSERT INTO agent_v2_context_compressions(
+                        project_id, session_id, operation_id, request_hash, status,
+                        source_history_fingerprint, covered_history_fingerprint, scope_fingerprint,
+                        covered_message_count, expected_checkpoint_version, summary_text,
+                        summary_usage_json, stable_receipts_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        self.project_id, session_id, operation_id, request_hash,
+                        source_fingerprint, covered_fingerprint, scope_fingerprint,
+                        int(covered_message_count), current_version, summary,
+                        usage_json, receipts_json, now, now,
+                    ),
+                )
+            else:
+                cursor = connection.execute(
+                    """UPDATE agent_v2_context_compressions SET status = 'confirmed',
+                        summary_text = ?, summary_usage_json = ?, stable_receipts_json = ?,
+                        version = version + 1, updated_at = ?
+                    WHERE project_id = ? AND operation_id = ? AND status = 'running'""",
+                    (summary, usage_json, receipts_json, now, self.project_id, operation_id),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("runtime compression operation was settled before publication")
+            connection.execute(
+                """INSERT INTO agent_v2_context_compression_revisions(
+                    project_id, session_id, version, operation_id, parent_version, request_hash,
+                    algorithm_version, chunker_version, summary_text, summary_sha256,
+                    source_history_fingerprint, covered_history_fingerprint,
+                    covered_message_count, scope_fingerprint, summary_usage_json,
+                    stable_receipts_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 2, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.project_id, session_id, next_version, operation_id, parent_version,
+                    request_hash, summary, hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+                    source_fingerprint, covered_fingerprint, int(covered_message_count),
+                    scope_fingerprint, usage_json, receipts_json, now,
+                ),
+            )
+            connection.execute(
+                """INSERT INTO agent_v2_context_checkpoints(
+                    project_id, session_id, version, summary_text, source_history_fingerprint,
+                    covered_history_fingerprint, covered_message_count, scope_fingerprint,
+                    operation_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, session_id) DO UPDATE SET
+                    version = excluded.version, summary_text = excluded.summary_text,
+                    source_history_fingerprint = excluded.source_history_fingerprint,
+                    covered_history_fingerprint = excluded.covered_history_fingerprint,
+                    covered_message_count = excluded.covered_message_count,
+                    scope_fingerprint = excluded.scope_fingerprint,
+                    operation_id = excluded.operation_id, updated_at = excluded.updated_at""",
+                (
+                    self.project_id, session_id, next_version, summary, source_fingerprint,
+                    covered_fingerprint, int(covered_message_count), scope_fingerprint,
+                    operation_id, now,
+                ),
+            )
+            connection.commit()
+        return self.get_context_checkpoint(session_id) or {}
 
     def recover_incomplete_context_compressions(self) -> int:
         """A newly constructed service cannot know whether a prior process finished a model call."""
@@ -3203,6 +4609,8 @@ class AgentStore:
         batch_id: str | None = None,
         item_id: str | None = None,
         recovery_candidate_id: str | None = None,
+        submission_id: str | None = None,
+        submission_lease_token: str | None = None,
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
         if session is None:
@@ -3217,12 +4625,35 @@ class AgentStore:
         run_id = self._id("agent_run")
         with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
             connection.execute("BEGIN IMMEDIATE")
+            submission = None
+            if submission_id:
+                submission = connection.execute(
+                    """SELECT * FROM agent_v2_submissions
+                    WHERE project_id = ? AND session_id = ? AND submission_id = ?""",
+                    (self.project_id, session_id, str(submission_id)),
+                ).fetchone()
+                if (
+                    submission is None
+                    or str(submission["request_id"]) != str(request_id)
+                    or str(submission["status"]) not in {"preparing", "compacting", "waiting_predecessor"}
+                    or not submission_lease_token
+                    or str(submission["lease_token"]) != str(submission_lease_token)
+                    or str(submission["lease_expires_at"] or "") <= now
+                ):
+                    raise AgentConflict("submission lease is no longer active")
             context_value = dict(context or session.get("context") or {})
             execution_payload = {
                 "prompt": prompt,
                 "context": context_value,
                 "config": dict(config or {}),
-                "base_history": session.get("message_history") or [],
+                # Transcript bytes are stored in the session/archive and later
+                # materialized by the Agent worker. Queue admission only carries
+                # the stable owner reference; the legacy 512 KiB limit protects
+                # control metadata, not conversation history.
+                "base_history_ref": {
+                    "project_id": self.project_id,
+                    "session_id": session_id,
+                },
                 "chapter_id": chapter_id or session.get("chapter_id"),
                 "task_id": task_id,
                 "batch_id": batch_id,
@@ -3302,6 +4733,7 @@ class AgentStore:
                 session_id=session_id,
                 agent_connection=connection,
                 story_connection=story_connection,
+                exclude_submission_id=str(submission_id) if submission is not None else None,
             )
             connection.execute(
                 """
@@ -3321,6 +4753,37 @@ class AgentStore:
                     now,
                 ),
             )
+            if submission is not None:
+                # Make the accepted author request part of the immutable source
+                # transcript before exposing the queued turn.  The queue entry and
+                # the attempt's first snapshot must share this transaction so a
+                # failed enqueue cannot publish either one on its own.
+                self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+                self._append_transcript_entries_connection(
+                    connection,
+                    session_id,
+                    [{
+                        "entry_id": f"turn:{turn_id}:author",
+                        "source_locator": "agent_v2_turns.prompt",
+                        "turn_id": turn_id,
+                        "attempt_id": attempt_id,
+                        "message": {"role": "user", "content": prompt},
+                        "visibility": "model_history",
+                    }],
+                    created_at=now,
+                )
+                transcript_snapshot_id = self._create_transcript_snapshot_connection(
+                    connection,
+                    session_id,
+                    source_turn_id=turn_id,
+                    source_attempt_id=attempt_id,
+                    created_at=now,
+                )
+                connection.execute(
+                    "UPDATE agent_v2_attempts SET transcript_snapshot_id = ? "
+                    "WHERE id = ? AND project_id = ?",
+                    (transcript_snapshot_id, attempt_id, self.project_id),
+                )
             if batch_item is not None:
                 cursor = connection.execute(
                     """UPDATE agent_v2_task_batch_items
@@ -3339,6 +4802,20 @@ class AgentStore:
                     WHERE project_id = ? AND batch_id = ? AND status = 'planned'""",
                     (now, self.project_id, binding[1]),
                 )
+            if submission is not None:
+                cursor = connection.execute(
+                    """UPDATE agent_v2_submissions SET status = 'queued', turn_id = ?,
+                        worker_id = '', lease_token = '', lease_expires_at = '',
+                        error_code = '', error_message = '', updated_at = ?
+                    WHERE project_id = ? AND session_id = ? AND submission_id = ?
+                      AND lease_token = ? AND status IN ('preparing', 'compacting', 'waiting_predecessor')""",
+                    (
+                        turn_id, now, self.project_id, session_id, str(submission_id),
+                        str(submission_lease_token),
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("submission changed before the turn was queued")
             connection.execute(
                 "UPDATE agent_v2_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
                 (now, session_id, self.project_id),
@@ -3351,6 +4828,419 @@ class AgentStore:
         if result is not None and recovery_candidate_event is not None:
             result["recovery_candidate_event"] = recovery_candidate_event
         return result  # type: ignore[return-value]
+
+    @staticmethod
+    def _submission_public(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(row)
+        return {
+            "submission_id": str(value.get("submission_id") or ""),
+            "session_id": str(value.get("session_id") or ""),
+            "request_id": str(value.get("request_id") or ""),
+            "status": str(value.get("status") or ""),
+            "turn_id": str(value.get("turn_id") or "") or None,
+            "preparation_attempt": int(value.get("preparation_attempt") or 1),
+            "error_code": str(value.get("error_code") or ""),
+            "error_message": str(value.get("error_message") or ""),
+            "created_at": str(value.get("created_at") or ""),
+            "updated_at": str(value.get("updated_at") or ""),
+        }
+
+    @staticmethod
+    def _submission_private(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
+        value = dict(row)
+
+        def object_field(name: str) -> dict[str, Any]:
+            try:
+                decoded = json.loads(str(value.get(name) or "{}"))
+            except (TypeError, ValueError):
+                return {}
+            return dict(decoded) if isinstance(decoded, Mapping) else {}
+
+        return {
+            **AgentStore._submission_public(value),
+            "request_hash": str(value.get("request_hash") or ""),
+            "worker_id": str(value.get("worker_id") or ""),
+            "lease_token": str(value.get("lease_token") or ""),
+            "lease_expires_at": str(value.get("lease_expires_at") or ""),
+            "request_payload": object_field("request_payload_json"),
+            "scope_snapshot": object_field("scope_snapshot_json"),
+            "policy_snapshot": object_field("policy_snapshot_json"),
+        }
+
+    def begin_submission(
+        self,
+        session_id: str,
+        *,
+        request_id: str,
+        request_hash: str,
+        worker_id: str,
+        request_payload: Mapping[str, Any] | None = None,
+        scope_snapshot: Mapping[str, Any] | None = None,
+        policy_snapshot: Mapping[str, Any] | None = None,
+        lease_seconds: int = 300,
+    ) -> tuple[dict[str, Any], bool]:
+        session_id = str(session_id or "").strip()
+        request_id = str(request_id or "").strip()
+        request_hash = str(request_hash or "").strip().lower()
+        worker_id = str(worker_id or "").strip()
+        if not session_id or not request_id or len(request_id) > 160:
+            raise ValueError("session_id and request_id are required")
+        if not re.fullmatch(r"[0-9a-f]{64}", request_hash):
+            raise ValueError("request_hash must be a SHA-256 digest")
+        if not worker_id or len(worker_id) > 200:
+            raise ValueError("worker_id is required")
+        request_payload = dict(request_payload or {})
+        scope_snapshot = dict(scope_snapshot or {})
+        policy_snapshot = dict(policy_snapshot or {})
+        ensure_payload_within_limit(request_payload)
+        request_payload_json = json.dumps(
+            request_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        scope_snapshot_json = json.dumps(
+            scope_snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        policy_snapshot_json = json.dumps(
+            policy_snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        lease_seconds = max(30, min(int(lease_seconds), 900))
+        with (
+            execution_admission_lock(self.story_store.state_dir),
+            self._lock,
+            self._connect() as connection,
+            self.story_store._connect() as story_connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                "SELECT 1 FROM agent_v2_sessions WHERE project_id = ? AND id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            prior = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, session_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("request_id was already used with a different payload")
+                now_dt = datetime.now(timezone.utc)
+                prior_status = str(prior["status"])
+                lease_expires_at = str(prior["lease_expires_at"] or "")
+                if (
+                    prior_status in {"waiting_predecessor", "preparing", "compacting"}
+                    and lease_expires_at
+                    and lease_expires_at <= now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                ):
+                    now = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                    connection.execute(
+                        """UPDATE agent_v2_submissions SET status = 'outcome_unknown',
+                            worker_id = '', lease_token = '', lease_expires_at = '',
+                            error_code = 'preparation_lease_expired',
+                            error_message = '准备租约已过期，结果需要确认后重试', updated_at = ?
+                        WHERE project_id = ? AND submission_id = ? AND status IN
+                          ('waiting_predecessor', 'preparing', 'compacting') AND turn_id IS NULL""",
+                        (now, self.project_id, str(prior["submission_id"])),
+                    )
+                    prior = connection.execute(
+                        "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                        (self.project_id, str(prior["submission_id"])),
+                    ).fetchone()
+                return self._submission_private(prior), False
+            ensure_preparation_capacity(
+                connection,
+                story_connection,
+                project_id=self.project_id,
+                session_id=session_id,
+            )
+            now_dt = datetime.now(timezone.utc)
+            now = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            expires_at = (now_dt + timedelta(seconds=lease_seconds)).isoformat(
+                timespec="milliseconds"
+            ).replace("+00:00", "Z")
+            submission_id = self._id("agent_submission")
+            lease_token = uuid.uuid4().hex
+            connection.execute(
+                """INSERT INTO agent_v2_submissions(
+                    submission_id, project_id, session_id, request_id, request_hash,
+                    status, preparation_attempt, worker_id, lease_token, lease_expires_at,
+                    request_payload_json, scope_snapshot_json, policy_snapshot_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'preparing', 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    submission_id, self.project_id, session_id, request_id, request_hash,
+                    worker_id, lease_token, expires_at, request_payload_json,
+                    scope_snapshot_json, policy_snapshot_json, now, now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                (self.project_id, submission_id),
+            ).fetchone()
+        return self._submission_private(row), True
+
+    def get_submission(self, session_id: str, request_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, str(session_id), str(request_id)),
+            ).fetchone()
+        return self._submission_public(row) if row is not None else None
+
+    def get_submission_private(self, session_id: str, request_id: str) -> dict[str, Any] | None:
+        """Return an internal preparation record; never serialize this to HTTP."""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, str(session_id), str(request_id)),
+            ).fetchone()
+        return self._submission_private(row) if row is not None else None
+
+    def _blocking_submission_predecessor_connection(
+        self, connection: sqlite3.Connection, *, session_id: str, request_id: str
+    ) -> dict[str, Any] | None:
+        current = connection.execute(
+            """SELECT rowid FROM agent_v2_submissions
+            WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+            (self.project_id, str(session_id), str(request_id)),
+        ).fetchone()
+        if current is None:
+            return None
+        row = connection.execute(
+            """SELECT prior.submission_id, prior.request_id, prior.status,
+                      prior.turn_id, turn.status AS turn_status
+            FROM agent_v2_submissions AS prior
+            LEFT JOIN agent_v2_turns AS turn
+              ON turn.project_id = prior.project_id AND turn.id = prior.turn_id
+            WHERE prior.project_id = ? AND prior.session_id = ? AND prior.rowid < ?
+              AND (
+                prior.status IN ('waiting_predecessor', 'preparing', 'compacting', 'outcome_unknown')
+                OR (prior.status = 'queued' AND (
+                    turn.id IS NULL OR turn.status NOT IN ('succeeded', 'completed', 'failed', 'canceled')
+                ))
+              )
+            ORDER BY prior.rowid
+            LIMIT 1""",
+            (self.project_id, str(session_id), int(current["rowid"])),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "submission_id": str(row["submission_id"]),
+            "request_id": str(row["request_id"]),
+            "status": str(row["status"]),
+            "turn_id": str(row["turn_id"] or "") or None,
+            "turn_status": str(row["turn_status"] or "") or None,
+        }
+
+    def get_blocking_submission_predecessor(
+        self, session_id: str, request_id: str
+    ) -> dict[str, Any] | None:
+        """Return the oldest earlier submission whose preparation or turn is unresolved."""
+        with self._lock, self._connect() as connection:
+            return self._blocking_submission_predecessor_connection(
+                connection, session_id=session_id, request_id=request_id
+            )
+
+    def get_submission_wait_state(self, session_id: str, request_id: str) -> dict[str, Any] | None:
+        """Read a submission lease and its durable FIFO predecessor from one DB snapshot."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, str(session_id), str(request_id)),
+            ).fetchone()
+            if row is None:
+                return None
+            predecessor = self._blocking_submission_predecessor_connection(
+                connection, session_id=session_id, request_id=request_id
+            )
+        return {"submission": self._submission_private(row), "predecessor": predecessor}
+
+    def update_submission_phase(
+        self,
+        submission_id: str,
+        *,
+        lease_token: str,
+        status: str,
+        scope_snapshot: Mapping[str, Any] | None = None,
+        policy_snapshot: Mapping[str, Any] | None = None,
+        lease_seconds: int = 300,
+    ) -> dict[str, Any]:
+        if status not in {"waiting_predecessor", "preparing", "compacting"}:
+            raise ValueError("invalid active submission status")
+        lease_seconds = max(30, min(int(lease_seconds), 900))
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        expires_at = (now_dt + timedelta(seconds=lease_seconds)).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+        assignments = ["status = ?", "lease_expires_at = ?", "updated_at = ?"]
+        values: list[Any] = [status, expires_at, now]
+        if scope_snapshot is not None:
+            assignments.append("scope_snapshot_json = ?")
+            values.append(json.dumps(dict(scope_snapshot), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        if policy_snapshot is not None:
+            assignments.append("policy_snapshot_json = ?")
+            values.append(json.dumps(dict(policy_snapshot), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        values.extend((self.project_id, str(submission_id), str(lease_token)))
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                f"""UPDATE agent_v2_submissions SET {', '.join(assignments)}
+                WHERE project_id = ? AND submission_id = ? AND lease_token = ?
+                  AND status IN ('waiting_predecessor', 'preparing', 'compacting') AND turn_id IS NULL
+                  AND lease_expires_at > ?""",
+                [*values, now],
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                (self.project_id, str(submission_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Agent submission not found")
+            if cursor.rowcount != 1:
+                raise AgentConflict("submission lease is no longer active")
+        return self._submission_public(row)
+
+    def cancel_submission(self, session_id: str, request_id: str) -> dict[str, Any]:
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, str(session_id), str(request_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Agent submission not found")
+            if str(row["status"]) in {"waiting_predecessor", "preparing", "compacting"}:
+                connection.execute(
+                    """UPDATE agent_v2_submissions SET status = 'canceled', worker_id = '',
+                        lease_token = '', lease_expires_at = '', error_code = '', error_message = '',
+                        updated_at = ? WHERE project_id = ? AND submission_id = ?
+                          AND status IN ('waiting_predecessor', 'preparing', 'compacting')
+                          AND turn_id IS NULL""",
+                    (now, self.project_id, str(row["submission_id"])),
+                )
+                row = connection.execute(
+                    "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                    (self.project_id, str(row["submission_id"])),
+                ).fetchone()
+        return self._submission_public(row)
+
+    def retry_submission(
+        self,
+        session_id: str,
+        request_id: str,
+        *,
+        worker_id: str,
+        lease_seconds: int = 300,
+    ) -> tuple[dict[str, Any], bool]:
+        worker_id = str(worker_id or "").strip()
+        if not worker_id or len(worker_id) > 200:
+            raise ValueError("worker_id is required")
+        lease_seconds = max(30, min(int(lease_seconds), 900))
+        with (
+            execution_admission_lock(self.story_store.state_dir),
+            self._lock,
+            self._connect() as connection,
+            self.story_store._connect() as story_connection,
+        ):
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT * FROM agent_v2_submissions
+                WHERE project_id = ? AND session_id = ? AND request_id = ?""",
+                (self.project_id, str(session_id), str(request_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Agent submission not found")
+            status = str(row["status"])
+            if status == "queued" or status in {"waiting_predecessor", "preparing", "compacting"}:
+                return self._submission_private(row), False
+            if status not in {"failed", "canceled", "outcome_unknown"} or row["turn_id"] is not None:
+                raise AgentConflict("submission is not eligible for preparation retry")
+            ensure_preparation_capacity(
+                connection,
+                story_connection,
+                project_id=self.project_id,
+                session_id=str(session_id),
+            )
+            now_dt = datetime.now(timezone.utc)
+            now = now_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            expires_at = (now_dt + timedelta(seconds=lease_seconds)).isoformat(
+                timespec="milliseconds"
+            ).replace("+00:00", "Z")
+            lease_token = uuid.uuid4().hex
+            cursor = connection.execute(
+                """UPDATE agent_v2_submissions SET status = 'preparing',
+                    preparation_attempt = preparation_attempt + 1, worker_id = ?,
+                    lease_token = ?, lease_expires_at = ?, error_code = '', error_message = '',
+                    updated_at = ?
+                WHERE project_id = ? AND submission_id = ? AND status IN ('failed', 'canceled', 'outcome_unknown')
+                  AND turn_id IS NULL""",
+                (worker_id, lease_token, expires_at, now, self.project_id, str(row["submission_id"])),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("submission changed before preparation retry")
+            updated = connection.execute(
+                "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                (self.project_id, str(row["submission_id"])),
+            ).fetchone()
+        return self._submission_private(updated), True
+
+    def recover_incomplete_submissions(self, *, now: str | None = None) -> int:
+        timestamp = now or _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """UPDATE agent_v2_submissions SET status = 'outcome_unknown',
+                    worker_id = '', lease_token = '', lease_expires_at = '',
+                    error_code = 'preparation_lease_expired',
+                    error_message = '准备租约已过期，结果需要确认后重试', updated_at = ?
+                WHERE project_id = ? AND status IN ('waiting_predecessor', 'preparing', 'compacting')
+                  AND turn_id IS NULL AND lease_expires_at != '' AND lease_expires_at <= ?""",
+                (timestamp, self.project_id, timestamp),
+            )
+        return int(cursor.rowcount or 0)
+
+    def finish_submission(
+        self,
+        submission_id: str,
+        *,
+        lease_token: str,
+        status: str,
+        error_code: str = "",
+        error_message: str = "",
+    ) -> dict[str, Any]:
+        if status not in {"failed", "canceled", "outcome_unknown"}:
+            raise ValueError("invalid terminal submission status")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """UPDATE agent_v2_submissions SET status = ?, worker_id = '', lease_token = '',
+                    lease_expires_at = '', error_code = ?, error_message = ?, updated_at = ?
+                WHERE project_id = ? AND submission_id = ? AND lease_token = ?
+                  AND status IN ('waiting_predecessor', 'preparing', 'compacting') AND turn_id IS NULL
+                  AND lease_expires_at > ?""",
+                (
+                    status, str(error_code)[:120], str(error_message)[:1000], now,
+                    self.project_id, str(submission_id), str(lease_token), now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_submissions WHERE project_id = ? AND submission_id = ?",
+                (self.project_id, str(submission_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Agent submission not found")
+            if cursor.rowcount != 1 and str(row["status"]) != status:
+                raise AgentConflict("submission lease is no longer active")
+        return self._submission_public(row)
 
     def find_turn_by_request(self, session_id: str, request_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
@@ -3499,6 +5389,140 @@ class AgentStore:
             ).fetchall()
         return [self._attempt_row(row) for row in rows if row is not None]
 
+    def list_answer_feedback(self, session_id: str) -> dict[str, str]:
+        """Read feedback for one project's session, keyed by durable attempt id."""
+
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT attempt_id, rating FROM agent_v2_answer_feedback "
+                "WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchall()
+        return {str(row["attempt_id"]): str(row["rating"]) for row in rows}
+
+    def set_answer_feedback(
+        self,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        rating: str | None,
+    ) -> dict[str, Any]:
+        """Set or clear a rating for a successful answer attempt."""
+
+        if rating not in {None, "up", "down"}:
+            raise ValueError("rating must be 'up', 'down', or null")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            turn = connection.execute(
+                "SELECT status FROM agent_v2_turns "
+                "WHERE id = ? AND session_id = ? AND project_id = ?",
+                (turn_id, session_id, self.project_id),
+            ).fetchone()
+            if turn is None:
+                raise KeyError("agent turn not found")
+            attempt = connection.execute(
+                "SELECT status FROM agent_v2_attempts "
+                "WHERE id = ? AND turn_id = ? AND session_id = ? AND project_id = ?",
+                (attempt_id, turn_id, session_id, self.project_id),
+            ).fetchone()
+            if attempt is None:
+                raise KeyError("agent attempt not found")
+            if str(attempt["status"]) != "succeeded":
+                raise AgentConflict("feedback is available only for a completed answer")
+            if rating is None:
+                connection.execute(
+                    "DELETE FROM agent_v2_answer_feedback "
+                    "WHERE project_id = ? AND session_id = ? AND turn_id = ? AND attempt_id = ?",
+                    (self.project_id, session_id, turn_id, attempt_id),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO agent_v2_answer_feedback
+                    (project_id, session_id, turn_id, attempt_id, rating, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project_id, attempt_id) DO UPDATE SET
+                        rating = excluded.rating, updated_at = excluded.updated_at
+                    """,
+                    (self.project_id, session_id, turn_id, attempt_id, rating, now, now),
+                )
+        return {
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "attempt_id": attempt_id,
+            "rating": rating,
+        }
+
+    @staticmethod
+    def _can_regenerate_connection(
+        connection: sqlite3.Connection,
+        project_id: str,
+        turn: sqlite3.Row | Mapping[str, Any],
+    ) -> bool:
+        """Allow same-turn regeneration only when it cannot repeat durable work."""
+
+        turn_id = str(turn["id"])
+        session_id = str(turn["session_id"])
+        if str(turn["status"]) != "succeeded":
+            return False
+        context_value = turn["context_json"] if "context_json" in turn.keys() else turn.get("context", {})
+        context = _json(context_value, {}) if not isinstance(context_value, Mapping) else context_value
+        if (
+            not isinstance(context, Mapping)
+            or str(context.get("workflow") or "").strip()
+            or any(context.get(key) for key in ("task_id", "batch_id", "item_id"))
+            or bool(context.get("recovery_artifact_spec"))
+        ):
+            return False
+        current_attempt_id = str(turn["current_attempt_id"] or "")
+        if not current_attempt_id:
+            return False
+        current_attempt = connection.execute(
+            "SELECT 1 FROM agent_v2_attempts WHERE id = ? AND turn_id = ? "
+            "AND session_id = ? AND project_id = ? AND status = 'succeeded'",
+            (current_attempt_id, turn_id, session_id, project_id),
+        ).fetchone()
+        if current_attempt is None:
+            return False
+        later = connection.execute(
+            """SELECT 1 FROM agent_v2_turns
+            WHERE session_id = ? AND project_id = ?
+              AND (created_at > ? OR (created_at = ? AND id > ?))
+            LIMIT 1""",
+            (session_id, project_id, turn["created_at"], turn["created_at"], turn_id),
+        ).fetchone()
+        if later is not None:
+            return False
+        checks = (
+            (
+                "SELECT 1 FROM agent_v2_events WHERE project_id = ? AND session_id = ? AND turn_id = "
+                "? AND type IN ('tool_requested', 'tool_finished', 'approval_required', 'user_question_required') LIMIT 1",
+                (project_id, session_id, turn_id),
+            ),
+            ("SELECT 1 FROM agent_v2_operations WHERE project_id = ? AND turn_id = ? LIMIT 1", (project_id, turn_id)),
+            (
+                "SELECT 1 FROM agent_v2_interactions WHERE project_id = ? AND session_id = ? AND turn_id = ? LIMIT 1",
+                (project_id, session_id, turn_id),
+            ),
+            ("SELECT 1 FROM agent_v2_artifacts WHERE project_id = ? AND turn_id = ? LIMIT 1", (project_id, turn_id)),
+            (
+                "SELECT 1 FROM agent_v2_task_batch_items WHERE project_id = ? AND turn_id = ? LIMIT 1",
+                (project_id, turn_id),
+            ),
+            ("SELECT 1 FROM agent_v2_task_sessions WHERE project_id = ? AND session_id = ? LIMIT 1", (project_id, session_id)),
+        )
+        if any(connection.execute(sql, values).fetchone() is not None for sql, values in checks):
+            return False
+        return True
+
+    def can_regenerate_turn(self, turn_id: str) -> bool:
+        with self._lock, self._connect() as connection:
+            turn = connection.execute(
+                "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                (turn_id, self.project_id),
+            ).fetchone()
+            return turn is not None and self._can_regenerate_connection(connection, self.project_id, turn)
+
     def aggregate_usage_for_turn(self, turn_id: str) -> dict[str, Any]:
         """Return an attempt-deduplicated usage projection for one project turn."""
         return _aggregate_attempt_usage(self.list_attempts(turn_id))
@@ -3646,14 +5670,14 @@ class AgentStore:
         result_history: list[Any] | None = None,
         deferred_results: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        now = _now()
         changes: list[str] = []
         values: list[Any] = []
+        serialized_history: str | None = None
         if result_history is not None:
-            serialized = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
-            if len(serialized) > MAX_AGENT_HISTORY_STORAGE_CHARS:
-                raise ValueError("agent attempt history exceeds the storage limit")
+            serialized_history = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
             changes.append("result_history_json = ?")
-            values.append(serialized)
+            values.append(serialized_history)
         if deferred_results is not None:
             serialized = json.dumps(dict(deferred_results), ensure_ascii=False, separators=(",", ":"))
             if len(serialized) > 40_000:
@@ -3665,19 +5689,44 @@ class AgentStore:
             if row is None:
                 raise KeyError("agent attempt not found")
             return row
-        values.extend([attempt_id, self.project_id])
         with self._lock, self._connect() as connection:
-            cursor = connection.execute(
-                f"UPDATE agent_v2_attempts SET {', '.join(changes)}, version = version + 1 WHERE id = ? AND project_id = ?",
-                values,
-            )
-            if cursor.rowcount != 1:
-                raise KeyError("agent attempt not found")
-            row = connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            attempt = connection.execute(
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
                 (attempt_id, self.project_id),
             ).fetchone()
-        return self._attempt_row(row)  # type: ignore[return-value]
+            if attempt is None:
+                raise KeyError("agent attempt not found")
+            if serialized_history is not None:
+                existing_history_json = str(attempt["result_history_json"] or "[]")
+                snapshot_id = str(attempt["transcript_snapshot_id"] or "")
+                if serialized_history != existing_history_json or not snapshot_id:
+                    session_id = str(attempt["session_id"])
+                    turn_id = str(attempt["turn_id"])
+                    self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+                    transcript_entries = self._attempt_transcript_delta_connection(
+                        connection, attempt, result_history or []
+                    )
+                    self._append_transcript_entries_connection(
+                        connection, session_id, transcript_entries, created_at=now
+                    )
+                    snapshot_id = self._create_transcript_snapshot_connection(
+                        connection,
+                        session_id,
+                        source_turn_id=turn_id,
+                        source_attempt_id=attempt_id,
+                        created_at=now,
+                    )
+                changes.append("transcript_snapshot_id = ?")
+                values.append(snapshot_id)
+            row = connection.execute(
+                f"UPDATE agent_v2_attempts SET {', '.join(changes)}, version = version + 1 "
+                "WHERE id = ? AND project_id = ? RETURNING *",
+                (*values, attempt_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("agent attempt not found")
+        return self._attempt_row(row) or {}
 
     def persist_deferred_interaction(
         self,
@@ -3720,14 +5769,28 @@ class AgentStore:
             if attempt is None or attempt["turn_id"] != turn_id or attempt["status"] != "running":
                 raise AgentConflict("agent attempt lease is no longer active")
             history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
-            if len(history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
-                raise ValueError("agent attempt history exceeds the storage limit")
+            session_id = str(attempt["session_id"])
+            self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+            transcript_delta = self._attempt_transcript_delta_connection(
+                connection, attempt, result_history
+            )
+            self._append_transcript_entries_connection(
+                connection, session_id, transcript_delta, created_at=now
+            )
+            transcript_snapshot_id = self._create_transcript_snapshot_connection(
+                connection,
+                session_id,
+                source_turn_id=turn_id,
+                source_attempt_id=attempt_id,
+                created_at=now,
+            )
             usage_json = _attempt_usage_json(usage)
             attempt_cursor = connection.execute(
                 "UPDATE agent_v2_attempts SET status = 'waiting_user', result_history_json = ?, "
-                "usage_json = COALESCE(?, usage_json), lease_token = NULL, lease_expires_at = NULL, "
+                "usage_json = COALESCE(?, usage_json), transcript_snapshot_id = ?, "
+                "lease_token = NULL, lease_expires_at = NULL, "
                 "version = version + 1 WHERE id = ? AND status = 'running'",
-                (history_json, usage_json, attempt_id),
+                (history_json, usage_json, transcript_snapshot_id, attempt_id),
             )
             if attempt_cursor.rowcount != 1:
                 raise AgentConflict("agent attempt lease is no longer active")
@@ -3823,6 +5886,8 @@ class AgentStore:
                     attempt_id=attempt_id,
                     run_id=str(attempt["run_id"]),
                     created_at=now,
+                    transcript_snapshot_id=transcript_snapshot_id,
+                    transcript_messages=result_history,
                 )
             event_rows.append(
                 self._append_event_connection(
@@ -3833,7 +5898,10 @@ class AgentStore:
                     attempt_id=attempt_id,
                     event_type="run_waiting",
                     status="waiting_user",
-                    payload={"kind": pending_public.get("kind")},
+                    payload={
+                        "kind": pending_public.get("kind"),
+                        **({"usage": _json(usage_json, {})} if usage_json is not None else {}),
+                    },
                     created_at=now,
                 )
             )
@@ -3857,6 +5925,8 @@ class AgentStore:
         attempt_id: str,
         run_id: str,
         created_at: str,
+        transcript_snapshot_id: str | None = None,
+        transcript_messages: Sequence[Any] | None = None,
     ) -> dict[str, Any]:
         """落一条版本化 checkpoint。校验全在写之前：抛出去就让外层事务整笔回滚。"""
 
@@ -3872,9 +5942,124 @@ class AgentStore:
         payload = checkpoint.get("payload")
         if not isinstance(payload, Mapping):
             raise ValueError("checkpoint payload 必须是对象")
-        payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        stored_payload = dict(payload)
+        payload_json = json.dumps(stored_payload, ensure_ascii=False, separators=(",", ":"), default=str)
         if serialized_size(payload_json) > MAX_CHECKPOINT_CHARS:
-            raise ValueError("checkpoint payload exceeds the Agent payload limit")
+            checkpoint_messages = stored_payload.get("messages")
+            if (
+                not transcript_snapshot_id
+                or not isinstance(checkpoint_messages, list)
+                or transcript_messages is None
+            ):
+                raise ValueError("checkpoint payload exceeds the Agent payload limit")
+            # The durable transcript may carry host-only policy annotations that
+            # are deliberately absent from the core checkpoint. Require the supplied
+            # history to normalize to the exact checkpoint, then locate each checkpoint
+            # message in the immutable snapshot. Snapshot order can differ: it also
+            # contains the separately committed author entry and may contain a system
+            # prompt or a repeated legacy-history entry.
+            from .agent_core.types import message_from_json, message_to_json
+
+            try:
+                checkpoint_core_messages = [
+                    message_to_json(message_from_json(dict(message)))
+                    for message in checkpoint_messages
+                    if isinstance(message, Mapping)
+                ]
+                normalized_transcript = [
+                    message_to_json(message_from_json(dict(message)))
+                    for message in transcript_messages
+                    if isinstance(message, Mapping)
+                ]
+                checkpoint_matches_transcript = (
+                    len(checkpoint_core_messages) == len(checkpoint_messages)
+                    and len(normalized_transcript) == len(transcript_messages)
+                    and checkpoint_core_messages == checkpoint_messages
+                    and normalized_transcript == checkpoint_core_messages
+                )
+            except (AttributeError, KeyError, TypeError, ValueError):
+                checkpoint_core_messages = []
+                checkpoint_matches_transcript = False
+            if not checkpoint_matches_transcript:
+                raise ValueError("checkpoint payload exceeds the Agent payload limit")
+            snapshot = connection.execute(
+                """SELECT head_revision, committed_sequence, head_sha256, source_turn_id, source_attempt_id
+                FROM agent_v2_transcript_snapshots
+                WHERE project_id = ? AND session_id = ? AND snapshot_id = ?""",
+                (self.project_id, session_id, transcript_snapshot_id),
+            ).fetchone()
+            if (
+                snapshot is None
+                or str(snapshot["source_turn_id"] or "") != turn_id
+                or str(snapshot["source_attempt_id"] or "") != attempt_id
+            ):
+                raise AgentConflict("暂停 checkpoint 找不到匹配的原始 transcript snapshot")
+            def message_key(message: Mapping[str, Any]) -> str:
+                # Timestamps are host bookkeeping, not model input. The separately
+                # committed author row and the core UserMessage are created at
+                # different boundaries and can legitimately carry different times.
+                canonical = dict(message)
+                canonical.pop("timestamp", None)
+                return json.dumps(
+                    canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+                )
+
+            checkpoint_keys = [message_key(message) for message in checkpoint_core_messages]
+            required_by_key: dict[str, int] = {}
+            for key in checkpoint_keys:
+                required_by_key[key] = required_by_key.get(key, 0) + 1
+            matched_by_key: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+            snapshot_message_count = 0
+            rows = connection.execute(
+                """SELECT * FROM agent_v2_transcript_entries
+                WHERE project_id = ? AND session_id = ? AND sequence > 0 AND sequence <= ?
+                ORDER BY sequence""",
+                (self.project_id, session_id, int(snapshot["committed_sequence"] or 0)),
+            )
+            for snapshot_index, row in enumerate(rows):
+                snapshot_message_count += 1
+                archived = self._read_transcript_payload(connection, row).get("message")
+                if not isinstance(archived, Mapping):
+                    continue
+                try:
+                    normalized_archived = message_to_json(message_from_json(dict(archived)))
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                key = message_key(normalized_archived)
+                required = required_by_key.get(key, 0)
+                matches = matched_by_key.setdefault(key, []) if required else []
+                if len(matches) < required:
+                    matches.append((snapshot_index, dict(archived)))
+            offsets_by_key: dict[str, int] = {}
+            message_indexes: list[int] = []
+            referenced_messages: list[dict[str, Any]] = []
+            for key in checkpoint_keys:
+                offset = offsets_by_key.get(key, 0)
+                matches = matched_by_key.get(key, [])
+                if offset >= len(matches):
+                    raise ValueError("checkpoint messages are missing from the transcript snapshot")
+                message_index, archived_message = matches[offset]
+                offsets_by_key[key] = offset + 1
+                message_indexes.append(message_index)
+                referenced_messages.append(archived_message)
+            message_bytes = json.dumps(
+                referenced_messages, ensure_ascii=False, separators=(",", ":"), default=str
+            ).encode("utf-8")
+            stored_payload.pop("messages", None)
+            stored_payload["transcript_ref"] = {
+                "snapshot_id": transcript_snapshot_id,
+                "head_revision": int(snapshot["head_revision"] or 0),
+                "committed_sequence": int(snapshot["committed_sequence"] or 0),
+                "head_sha256": str(snapshot["head_sha256"] or ""),
+                "snapshot_message_count": snapshot_message_count,
+                "message_indexes": message_indexes,
+                "message_timestamps": [message.get("timestamp") for message in checkpoint_core_messages],
+                "message_count": len(referenced_messages),
+                "messages_sha256": hashlib.sha256(message_bytes).hexdigest(),
+            }
+            payload_json = json.dumps(stored_payload, ensure_ascii=False, separators=(",", ":"), default=str)
+            if serialized_size(payload_json) > MAX_CHECKPOINT_CHARS:
+                raise ValueError("checkpoint control payload exceeds the Agent payload limit")
         connection.execute(
             """
             INSERT INTO agent_v2_checkpoints
@@ -3899,7 +6084,7 @@ class AgentStore:
             "schema_version": schema_version,
             "engine_id": engine_id,
             "outcome_status": outcome_status,
-            "payload": dict(payload),
+            "payload": stored_payload,
         }
 
     # --- 历史 envelope 与会话引擎绑定（P09） ------------------------------------
@@ -4175,6 +6360,83 @@ class AgentStore:
             return None
         item = dict(row)
         item["payload"] = _json(item.pop("payload_json"), {})
+        payload = item["payload"]
+        transcript_ref = payload.get("transcript_ref") if isinstance(payload, Mapping) else None
+        if isinstance(transcript_ref, Mapping):
+            snapshot_id = str(transcript_ref.get("snapshot_id") or "")
+            session_id = str(item.get("session_id") or "")
+            snapshot = self.get_transcript_snapshot(session_id, snapshot_id)
+            if (
+                not snapshot
+                or snapshot.get("source_turn_id") != turn_id
+                or snapshot.get("source_attempt_id") != str(item.get("attempt_id") or "")
+                or int(snapshot.get("head_revision") or 0) != int(transcript_ref.get("head_revision") or -1)
+                or int(snapshot.get("committed_sequence") or 0) != int(transcript_ref.get("committed_sequence") or -1)
+                or str(snapshot.get("head_sha256") or "") != str(transcript_ref.get("head_sha256") or "")
+            ):
+                raise AgentConflict("暂停 checkpoint transcript snapshot 已缺失或不匹配")
+            messages: list[Any] = []
+            after_sequence = 0
+            while True:
+                page = self.list_transcript_entries(
+                    session_id,
+                    after_sequence=after_sequence,
+                    limit=MAX_TRANSCRIPT_PAGE_SIZE,
+                    snapshot_id=snapshot_id,
+                    _skip_legacy_migration=True,
+                )
+                entries = page.get("entries") or []
+                messages.extend(entry.get("message") for entry in entries)
+                if not page.get("has_more"):
+                    break
+                if not entries:
+                    raise AgentConflict("暂停 checkpoint transcript snapshot 分页不完整")
+                after_sequence = int(entries[-1].get("sequence") or 0)
+            if "message_indexes" in transcript_ref:
+                raw_indexes = transcript_ref.get("message_indexes")
+                expected_snapshot_count = transcript_ref.get("snapshot_message_count")
+                expected_message_count = transcript_ref.get("message_count")
+                if (
+                    not isinstance(raw_indexes, list)
+                    or not isinstance(expected_snapshot_count, int)
+                    or isinstance(expected_snapshot_count, bool)
+                    or expected_snapshot_count != len(messages)
+                    or not isinstance(expected_message_count, int)
+                    or isinstance(expected_message_count, bool)
+                    or expected_message_count != len(raw_indexes)
+                ):
+                    raise AgentConflict("暂停 checkpoint transcript 消息数量不匹配")
+                if any(
+                    not isinstance(index, int)
+                    or isinstance(index, bool)
+                    or index < 0
+                    or index >= len(messages)
+                    for index in raw_indexes
+                ):
+                    raise AgentConflict("暂停 checkpoint transcript 消息索引无效")
+                checkpoint_messages = [messages[index] for index in raw_indexes]
+            else:
+                # Older checkpoints referenced a snapshot only when it contained
+                # exactly the checkpoint messages in the same order.
+                if len(messages) != int(transcript_ref.get("message_count") or -1):
+                    raise AgentConflict("暂停 checkpoint transcript 消息数量不匹配")
+                checkpoint_messages = messages
+            message_bytes = json.dumps(
+                checkpoint_messages, ensure_ascii=False, separators=(",", ":"), default=str
+            ).encode("utf-8")
+            if hashlib.sha256(message_bytes).hexdigest() != str(transcript_ref.get("messages_sha256") or ""):
+                raise AgentConflict("暂停 checkpoint transcript 内容校验失败")
+            if "message_timestamps" in transcript_ref:
+                timestamps = transcript_ref.get("message_timestamps")
+                if not isinstance(timestamps, list) or len(timestamps) != len(checkpoint_messages):
+                    raise AgentConflict("暂停 checkpoint transcript 时间戳元数据无效")
+                checkpoint_messages = [
+                    ({**message, "timestamp": timestamp} if isinstance(message, Mapping) else message)
+                    for message, timestamp in zip(checkpoint_messages, timestamps)
+                ]
+            restored_payload = dict(payload)
+            restored_payload["messages"] = checkpoint_messages
+            item["payload"] = restored_payload
         return item
 
     @staticmethod
@@ -4208,6 +6470,98 @@ class AgentStore:
                 (interaction_id, self.project_id),
             ).fetchone()
         return self._interaction_row(row)
+
+    @staticmethod
+    def _author_confirmation_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        item = dict(row)
+        item["scope"] = _json(item.pop("scope_json", "{}"), {})
+        return item
+
+    def record_author_confirmation(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        proposal_ids: Sequence[str],
+        action: str = "apply_story_proposals",
+    ) -> dict[str, Any]:
+        """Persist one server-resolved author adoption scope for this turn.
+
+        The caller resolves the exact proposal set from the author's own
+        message against this session's pending proposals; this method only
+        freezes the version evidence that the execution gateway re-checks.
+        """
+
+        ids = [str(item) for item in proposal_ids]
+        if not ids:
+            raise StoryStateError("author confirmation requires at least one proposal")
+        versions: dict[str, str] = {}
+        fingerprints: dict[str, str] = {}
+        for proposal_id in ids:
+            proposal = self.story_store.get_proposal(proposal_id)
+            if proposal is None:
+                raise StoryStateError(f"proposal_not_found: {proposal_id}")
+            versions[proposal_id] = str(proposal.get("payload_hash") or "")
+            fingerprints[proposal_id] = str(proposal.get("source_fingerprint") or "")
+        scope = {
+            "action": action,
+            "proposal_ids": sorted(set(ids)),
+            "proposal_versions": versions,
+            "source_fingerprints": fingerprints,
+        }
+        now = _now()
+        with self._lock, self._connect() as connection:
+            existing = connection.execute(
+                "SELECT * FROM agent_v2_author_confirmations WHERE project_id = ? AND turn_id = ? AND action = ?",
+                (self.project_id, turn_id, action),
+            ).fetchone()
+            if existing is not None and _json(existing["scope_json"], {}) == scope:
+                return self._author_confirmation_row(existing) or {}
+            confirmation_id = str(existing["id"]) if existing is not None else self._id("agent_confirmation")
+            connection.execute(
+                """
+                INSERT INTO agent_v2_author_confirmations
+                (id, project_id, session_id, turn_id, attempt_id, action, scope_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
+                ON CONFLICT(project_id, turn_id, action) DO UPDATE SET
+                    attempt_id = excluded.attempt_id,
+                    scope_json = excluded.scope_json,
+                    status = 'active',
+                    created_at = excluded.created_at
+                """,
+                (
+                    confirmation_id,
+                    self.project_id,
+                    session_id,
+                    turn_id,
+                    attempt_id,
+                    action,
+                    json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
+                    now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_author_confirmations WHERE id = ? AND project_id = ?",
+                (confirmation_id, self.project_id),
+            ).fetchone()
+        return self._author_confirmation_row(row) or {}
+
+    def get_author_confirmation(
+        self,
+        *,
+        turn_id: str,
+        action: str = "apply_story_proposals",
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_author_confirmations "
+                "WHERE project_id = ? AND turn_id = ? AND action = ? AND status = 'active'",
+                (self.project_id, turn_id, action),
+            ).fetchone()
+        return self._author_confirmation_row(row)
 
     def _close_expired_turn_connection(
         self,
@@ -4687,8 +7041,6 @@ class AgentStore:
         if len(str(assistant_text or "")) > MAX_ASSISTANT_TEXT_CHARS:
             raise ValueError("assistant output exceeds the Agent response limit")
         history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
-        if len(history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
-            raise ValueError("agent attempt history exceeds the storage limit")
         attempt_usage_json = _attempt_usage_json(usage)
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -4700,11 +7052,32 @@ class AgentStore:
             assert_attempt_transition(str(attempt["status"]), "succeeded")
             turn_id = str(attempt["turn_id"])
             session_id = str(attempt["session_id"])
+            self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+            transcript_delta = self._attempt_transcript_delta_connection(
+                connection, attempt, result_history
+            )
+            self._append_transcript_entries_connection(
+                connection, session_id, transcript_delta, created_at=now
+            )
+            transcript_snapshot_id = self._create_transcript_snapshot_connection(
+                connection,
+                session_id,
+                source_turn_id=turn_id,
+                source_attempt_id=attempt_id,
+                created_at=now,
+            )
             cursor = connection.execute(
                 "UPDATE agent_v2_attempts SET status = 'succeeded', result_history_json = ?, "
-                "usage_json = COALESCE(?, usage_json), completed_at = ?, error_code = NULL, "
+                "usage_json = COALESCE(?, usage_json), transcript_snapshot_id = ?, completed_at = ?, error_code = NULL, "
                 "error_message = NULL, version = version + 1 WHERE id = ? AND status = 'running' AND version = ?",
-                (history_json, attempt_usage_json, now, attempt_id, attempt["version"]),
+                (
+                    history_json,
+                    attempt_usage_json,
+                    transcript_snapshot_id,
+                    now,
+                    attempt_id,
+                    attempt["version"],
+                ),
             )
             if cursor.rowcount != 1:
                 raise AgentConflict("agent attempt is no longer writable")
@@ -4722,6 +7095,16 @@ class AgentStore:
             )
             if turn_cursor.rowcount != 1:
                 raise AgentConflict("agent turn is no longer writable")
+            self._settle_pending_capability_statuses_connection(
+                connection,
+                session_id=session_id,
+                turn_id=turn_id,
+                run_id=run_id or str(attempt["run_id"]),
+                attempt_id=attempt_id,
+                declaration_state="closed",
+                reason_code="run_ended_before_activation",
+                created_at=now,
+            )
             session_cursor = connection.execute(
                 "UPDATE agent_v2_sessions SET message_history_json = ?, updated_at = ? WHERE id = ? AND project_id = ?",
                 (history_json, now, session_id, self.project_id),
@@ -4995,6 +7378,80 @@ class AgentStore:
                 }
             )
         return {"revision_history": events, "revision_history_truncated": truncated}
+
+    def put_tool_output(
+        self,
+        *,
+        session_id: str,
+        content: bytes,
+        media_type: str = "text/plain",
+        source_call_id: str = "",
+        source_tool_name: str = "",
+        turn_id: str = "",
+    ) -> dict[str, Any]:
+        """C4：把一份工具结果**原文**按内容寻址存下来（同会话同内容只存一份）。
+
+        内容寻址是包的硬要求（引用必须是 `sha256:…`）：同一份字节在同会话里重复存不会产生第二行，
+        于是同一个 ref 永远指向同一份内容。返回形状与包的 `ArtifactRef` 字段一一对应。
+        """
+
+        payload = bytes(content)
+        digest = hashlib.sha256(payload).hexdigest()
+        artifact_id = f"sha256:{digest}"
+        text_length = len(payload.decode("utf-8", errors="replace"))
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """INSERT OR IGNORE INTO agent_v2_tool_outputs(
+                       artifact_id, project_id, session_id, turn_id, content, media_type,
+                       content_sha256, byte_length, char_length, source_call_id, source_tool_name, created_at)
+                   VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    artifact_id,
+                    self.project_id,
+                    str(session_id),
+                    str(turn_id or ""),
+                    payload,
+                    str(media_type or "text/plain"),
+                    digest,
+                    len(payload),
+                    text_length,
+                    str(source_call_id or ""),
+                    str(source_tool_name or ""),
+                    _now(),
+                ),
+            )
+        return {
+            "artifact_id": artifact_id,
+            "byte_length": len(payload),
+            "char_length": text_length,
+            "media_type": str(media_type or "text/plain"),
+            "source_call_id": str(source_call_id or ""),
+            "source_tool_name": str(source_tool_name or ""),
+        }
+
+    def get_tool_output(self, session_id: str, artifact_id: str) -> bytes | None:
+        """C4：读回原文；**按项目与会话隔离**（跨项目/跨会话的 ref 在这里就是不存在）。"""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT content FROM agent_v2_tool_outputs "
+                "WHERE project_id = ? AND session_id = ? AND artifact_id = ?",
+                (self.project_id, str(session_id), str(artifact_id)),
+            ).fetchone()
+        if row is None:
+            return None
+        return bytes(row[0])
+
+    def holds_tool_output(self, session_id: str, artifact_id: str) -> bool:
+        """C4：`get_tool_output` 会不会读出内容（便宜的那一半）。"""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM agent_v2_tool_outputs "
+                "WHERE project_id = ? AND session_id = ? AND artifact_id = ?",
+                (self.project_id, str(session_id), str(artifact_id)),
+            ).fetchone()
+        return row is not None
 
     def list_artifacts(
         self,
@@ -5362,20 +7819,42 @@ class AgentStore:
         result_history_json = None
         if result_history is not None:
             result_history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
-            if len(result_history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
-                raise ValueError("agent attempt history exceeds the storage limit")
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             attempt = self._lease_matches(connection, attempt_id, worker_id=worker_id, lease_token=lease_token)
             if attempt is None or attempt["status"] not in {"running", "queued", "waiting_user"}:
                 raise AgentConflict("agent attempt is no longer writable")
+            transcript_snapshot_id = None
+            if result_history is not None:
+                session_id = str(attempt["session_id"])
+                turn_id = str(attempt["turn_id"])
+                self._ensure_legacy_transcript_connection(connection, session_id, created_at=now)
+                transcript_delta = self._attempt_transcript_delta_connection(
+                    connection, attempt, result_history
+                )
+                self._append_transcript_entries_connection(
+                    connection, session_id, transcript_delta, created_at=now
+                )
+                transcript_snapshot_id = self._create_transcript_snapshot_connection(
+                    connection,
+                    session_id,
+                    source_turn_id=turn_id,
+                    source_attempt_id=attempt_id,
+                    created_at=now,
+                )
             cursor = connection.execute(
                 "UPDATE agent_v2_attempts SET status = ?, error_code = ?, error_message = ?, "
                 "result_history_json = COALESCE(?, result_history_json), "
-                "usage_json = COALESCE(?, usage_json), completed_at = ?, lease_token = NULL, "
+                "usage_json = COALESCE(?, usage_json), "
+                "transcript_snapshot_id = COALESCE(?, transcript_snapshot_id), "
+                "completed_at = ?, lease_token = NULL, "
                 "lease_expires_at = NULL, version = version + 1 "
                 "WHERE id = ? AND project_id = ? AND version = ?",
-                (status, error_code, error_message, result_history_json, attempt_usage_json, now, attempt_id, self.project_id, attempt["version"]),
+                (
+                    status, error_code, error_message, result_history_json,
+                    attempt_usage_json, transcript_snapshot_id, now, attempt_id,
+                    self.project_id, attempt["version"],
+                ),
             )
             if cursor.rowcount != 1:
                 raise AgentConflict("agent attempt is no longer writable")
@@ -5394,6 +7873,18 @@ class AgentStore:
             )
             if turn_cursor.rowcount != 1:
                 raise AgentConflict("agent turn is no longer writable")
+            self._settle_pending_capability_statuses_connection(
+                connection,
+                session_id=str(attempt["session_id"]),
+                turn_id=str(attempt["turn_id"]),
+                run_id=run_id or str(attempt["run_id"]),
+                attempt_id=attempt_id,
+                declaration_state="unknown" if status == "outcome_unknown" else "closed",
+                reason_code="activation_unconfirmed" if status == "outcome_unknown" else (
+                    "run_canceled" if status == "canceled" else "run_ended_before_activation"
+                ),
+                created_at=now,
+            )
             if status == "canceled":
                 connection.execute(
                     "UPDATE agent_v2_interactions SET status = 'canceled', version = version + 1, resolved_at = COALESCE(resolved_at, ?) WHERE turn_id = ? AND project_id = ? AND status = 'pending'",
@@ -5584,8 +8075,9 @@ class AgentStore:
         *,
         trigger: str = "retry",
         retry_config: Mapping[str, Any] | None = None,
+        return_created: bool = False,
     ) -> dict[str, Any]:
-        """Create exactly one new queued attempt for an explicitly retried turn."""
+        """Create a retry or guarded regeneration, optionally reporting idempotent reuse."""
 
         now = _now()
         with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
@@ -5611,13 +8103,22 @@ class AgentStore:
                 (turn_id, self.project_id),
             ).fetchone()
             if existing is not None:
-                if str(existing["trigger"]) in {"retry", "retry_continue", "approval_resume"}:
-                    return self._attempt_row(existing)  # type: ignore[return-value]
+                if str(existing["trigger"]) in {"retry", "retry_continue", "approval_resume", "regenerate"}:
+                    attempt = self._attempt_row(existing) or {}
+                    if return_created:
+                        attempt["_created"] = False
+                    return attempt
                 connection.execute(
                     "UPDATE agent_v2_attempts SET status = 'canceled', completed_at = ?, error_code = 'canceled', error_message = '已取消', version = version + 1 WHERE id = ? AND status = 'queued'",
                     (now, existing["id"]),
                 )
-            if str(turn["status"]) not in {"failed", "canceled", "expired", "outcome_unknown"}:
+            if str(trigger) == "regenerate":
+                if not self._can_regenerate_connection(connection, self.project_id, turn):
+                    raise AgentConflict(
+                        "regenerate_not_safe: only the latest plain successful answer without tools, "
+                        "artifacts, or task bindings can be regenerated"
+                    )
+            elif str(turn["status"]) not in {"failed", "canceled", "expired", "outcome_unknown"}:
                 raise AgentConflict("only terminal Agent turns can be retried")
             last = connection.execute(
                 "SELECT COALESCE(MAX(attempt_no), 0) AS attempt_no FROM agent_v2_attempts WHERE turn_id = ? AND project_id = ?",
@@ -5642,7 +8143,12 @@ class AgentStore:
             # retry a failed turn without inheriting stale ``ask`` behavior.
             if session is not None:
                 config["authorization_mode"] = normalize_authorization_mode(session["authorization_mode"])
-            if str(trigger) == "retry_continue" and previous_attempt is not None:
+            if str(trigger) == "regenerate" and previous_attempt is not None:
+                # Re-run the same prompt against the transcript that preceded the
+                # original request. The completed assistant answer must not enter
+                # its own regeneration context.
+                base_history_value = _json(previous_attempt["base_history_json"], [])
+            elif str(trigger) == "retry_continue" and previous_attempt is not None:
                 base_history_value = _json(previous_attempt["result_history_json"], [])
                 if not base_history_value:
                     base_history_value = _json(turn["message_history_json"], [])
@@ -5671,12 +8177,38 @@ class AgentStore:
             base_history_value = _mark_unanswered_tool_results(
                 base_history_value, {str(row["tool_call_id"]) for row in unanswered_rows}
             )
+            base_history_json = json.dumps(
+                base_history_value, ensure_ascii=False, separators=(",", ":")
+            )
+            source_kind = (
+                "attempt_base"
+                if str(trigger) == "regenerate"
+                else "attempt_result"
+                if str(trigger) == "retry_continue"
+                else "turn_history"
+            )
             ensure_payload_within_limit(
                 {
                     "prompt": str(turn["prompt"] or ""),
                     "context": _json(turn["context_json"], {}),
                     "config": config,
-                    "base_history": base_history_value,
+                    # The retry attempt persists the complete source history in
+                    # base_history_json. Queue admission carries only its stable
+                    # lineage and digest; transcript bytes are not queue control
+                    # payload and must not hit the unrelated 512 KiB guard.
+                    "base_history_ref": {
+                        "project_id": self.project_id,
+                        "session_id": str(turn["session_id"]),
+                        "turn_id": str(turn_id),
+                        "source_attempt_id": (
+                            str(previous_attempt["id"]) if previous_attempt is not None else None
+                        ),
+                        "source_kind": source_kind,
+                        "messages_sha256": hashlib.sha256(
+                            base_history_json.encode("utf-8")
+                        ).hexdigest(),
+                        "message_count": len(base_history_value),
+                    },
                 }
             )
             self._ensure_recovery_work_capacity_connection(connection, additional_turns=1)
@@ -5741,7 +8273,7 @@ class AgentStore:
                     attempt_no,
                     trigger,
                     str(previous_attempt["id"]) if previous_attempt is not None else None,
-                    json.dumps(base_history_value, ensure_ascii=False, separators=(",", ":")),
+                    base_history_json,
                     json.dumps(deferred_results, ensure_ascii=False, separators=(",", ":")),
                     json.dumps(config, ensure_ascii=False, separators=(",", ":")),
                     now,
@@ -5756,7 +8288,309 @@ class AgentStore:
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
                 (attempt_id, self.project_id),
             ).fetchone()
-        return self._attempt_row(row)  # type: ignore[return-value]
+        attempt = self._attempt_row(row) or {}
+        if return_created:
+            attempt["_created"] = True
+        return attempt
+
+    # -- 只读子任务：父子关系与预算预留（HA05 首版） --------------------------------
+    #
+    # 作者 2026-07-17 定的语义：模型或作者显式委派只读分析，**服务端**创建父子关系；只允许一层；
+    # 预算从父任务额度里预留。存储层因此只要三件事：同一 (parent_task_id, spawn_identity) 幂等、
+    # 预留额度可汇总、状态迁移带 CAS（另一个 worker 不能把同一条孩子推两次）。
+
+    @staticmethod
+    def _child_run_row(row: sqlite3.Row | None) -> dict[str, Any]:
+        if row is None:
+            return {}
+        item = dict(row)
+        for key in ("material_refs_json", "tools_json", "dropped_tools_json"):
+            item[key.removesuffix("_json")] = _json(item.pop(key), [])
+        item["result_schema"] = _json(item.pop("result_schema_json"), {})
+        item["result"] = _json(item.pop("result_json", None), None)
+        item["result_source"] = _json(item.pop("result_source_json", None), None)
+        item["result_version"] = _json(item.pop("result_version_json", None), None)
+        return item
+
+    def register_child_run(
+        self,
+        *,
+        child_run_id: str,
+        parent_turn_id: str,
+        parent_attempt_id: str,
+        parent_run_id: str,
+        parent_task_id: str,
+        spawn_identity: str,
+        call_id: str,
+        instruction: str,
+        profile: str = "readonly-analysis",
+        model_action_id: str = "",
+        material_refs: Sequence[str] = (),
+        tools: Sequence[str] = (),
+        dropped_tools: Sequence[str] = (),
+        result_schema: Mapping[str, Any] | None = None,
+        budget_unit: str = "model_requests",
+        budget_reserved: float = 0.0,
+        depth: int = 1,
+    ) -> tuple[dict[str, Any], bool]:
+        """Record one child delegation. Same (parent task, spawn identity) → the same child.
+
+        返回 ``(row, created)``：`created=False` 表示这是一次**重复启动**，调用方应当复用已有孩子
+        （拿回已写下的预算预留与状态），而不是再跑一遍。身份对不上（同一个 spawn identity 却是
+        另一次调用）直接拒绝，避免把一次委派读成另一次的结果。
+        """
+
+        material_json = json.dumps([str(item) for item in material_refs], ensure_ascii=False)
+        tools_json = json.dumps([str(item) for item in tools], ensure_ascii=False)
+        dropped_json = json.dumps([str(item) for item in dropped_tools], ensure_ascii=False)
+        schema_json = json.dumps(dict(result_schema or {}), ensure_ascii=False, sort_keys=True)
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            inserted = connection.execute(
+                """INSERT INTO agent_v2_child_runs
+                (child_run_id, project_id, parent_turn_id, parent_attempt_id, parent_run_id,
+                 parent_task_id, spawn_identity, call_id, model_action_id, profile, depth, status,
+                 instruction, material_refs_json, tools_json, dropped_tools_json, result_schema_json,
+                 budget_unit, budget_reserved, budget_used, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                ON CONFLICT(project_id, parent_task_id, spawn_identity) DO NOTHING""",
+                (
+                    child_run_id, self.project_id, parent_turn_id, parent_attempt_id, parent_run_id,
+                    parent_task_id, spawn_identity, call_id, model_action_id, profile, int(depth),
+                    instruction, material_json, tools_json, dropped_json, schema_json,
+                    budget_unit, float(budget_reserved), now, now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND parent_task_id = ? "
+                "AND spawn_identity = ?",
+                (self.project_id, parent_task_id, spawn_identity),
+            ).fetchone()
+            # 「是不是这一次插入的」只能看 INSERT 的行数：调用方每次都会生成一个新 child_run_id，
+            # 用 id 相等去判会把「复用了已有孩子」误判成「刚创建」（重复委派于是又跑一遍）。
+            created = int(inserted.rowcount or 0) == 1
+            if row is not None and not created:
+                mismatched = [
+                    label
+                    for label, actual, wanted in (
+                        ("call_id", str(row["call_id"]), str(call_id)),
+                        ("model_action_id", str(row["model_action_id"]), str(model_action_id)),
+                        ("instruction", str(row["instruction"]), str(instruction)),
+                        ("tools", str(row["tools_json"]), tools_json),
+                        ("material_refs", str(row["material_refs_json"]), material_json),
+                    )
+                    if actual != wanted
+                ]
+                if mismatched:
+                    raise AgentConflict(
+                        "child delegation identity conflict: " + ", ".join(mismatched)
+                    )
+        return self._child_run_row(row), created
+
+    def get_child_run(self, child_run_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = ?",
+                (self.project_id, str(child_run_id)),
+            ).fetchone()
+        return self._child_run_row(row) if row is not None else None
+
+    def get_child_run_by_spawn(self, parent_task_id: str, spawn_identity: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND parent_task_id = ? "
+                "AND spawn_identity = ?",
+                (self.project_id, str(parent_task_id), str(spawn_identity)),
+            ).fetchone()
+        return self._child_run_row(row) if row is not None else None
+
+    def list_pending_child_runs(self, *, limit: int = 4) -> list[dict[str, Any]]:
+        """还等着被执行的孩子（`planned`），最老的先来 —— 驱动这一列就是「谁去跑孩子」。"""
+
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND status = 'planned' "
+                "ORDER BY created_at, child_run_id LIMIT ?",
+                (self.project_id, int(limit)),
+            ).fetchall()
+        return [self._child_run_row(row) for row in rows]
+
+    def requeue_orphaned_child_runs(
+        self, *, older_than_seconds: float = 300.0, limit: int = 8
+    ) -> list[dict[str, Any]]:
+        """把崩溃留下的孤儿孩子放回 `planned`，让别人再领一次。
+
+        **为什么只读子任务可以重跑**：这一版孩子的工具集只含 `access == "read"` 的工具（策略层保证），
+        重跑一个只读分析不会把任何效果做两遍。所以孤儿在这里的正确处置是「带证据地重领」，而不是
+        像有副作用的操作那样停在 `unknown`。`older_than_seconds` 是宽限期：正在跑的 worker 不会被抢。
+        """
+
+        from datetime import datetime, timedelta, timezone
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max(0.0, float(older_than_seconds)))).isoformat()
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND status = 'running' "
+                "AND updated_at < ? ORDER BY updated_at, child_run_id LIMIT ?",
+                (self.project_id, cutoff, int(limit)),
+            ).fetchall()
+            requeued: list[dict[str, Any]] = []
+            for row in rows:
+                cursor = connection.execute(
+                    "UPDATE agent_v2_child_runs SET status = 'planned', updated_at = ? "
+                    "WHERE project_id = ? AND child_run_id = ? AND status = 'running'",
+                    (now, self.project_id, str(row["child_run_id"])),
+                )
+                if cursor.rowcount:
+                    requeued.append(self._child_run_row(row))
+        return requeued
+
+    def find_child_wait_interaction(
+        self, parent_turn_id: str, *, call_id: str = "", child_run_id: str = ""
+    ) -> dict[str, Any] | None:
+        """父任务里那一条「等这个孩子」的交互记录。
+
+        匹配用**发起委派的那一笔调用 id**（`call_id`）：它同时写在孩子行和 pending 载荷的每一项上，
+        所以不依赖宿主把某几个自定义字段抄进载荷。`child_run_id` 只在已解决、载荷被清掉之后作为兜底
+        （那时 decision 里带着它）。
+        """
+
+        if not parent_turn_id or not (call_id or child_run_id):
+            return None
+        turn = self.get_turn(parent_turn_id) or {}
+        pending = turn.get("pending_interaction") if isinstance(turn.get("pending_interaction"), Mapping) else {}
+        for item in pending.get("items") or ():
+            if not isinstance(item, Mapping):
+                continue
+            if call_id and str(item.get("tool_call_id") or "") == str(call_id):
+                pass
+            elif child_run_id and str(item.get("child_run_id") or "") == str(child_run_id):
+                pass
+            else:
+                continue
+            interaction_id = str(item.get("interaction_id") or "")
+            if not interaction_id:
+                continue
+            found = self.get_interaction(interaction_id)
+            if found is not None:
+                return found
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_interactions WHERE project_id = ? AND turn_id = ? "
+                "AND kind = 'child_wait' ORDER BY created_at DESC LIMIT 50",
+                (self.project_id, str(parent_turn_id)),
+            ).fetchall()
+        for row in rows:
+            item = self._interaction_row(row) or {}
+            if call_id and str(item.get("tool_call_id") or "") == str(call_id):
+                return item
+            if child_run_id and _child_run_id_of(item) == str(child_run_id):
+                return item
+        return None
+
+    def list_child_runs(self, parent_turn_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND parent_turn_id = ? "
+                "ORDER BY created_at, child_run_id",
+                (self.project_id, str(parent_turn_id)),
+            ).fetchall()
+        return [self._child_run_row(row) for row in rows]
+
+    def reserved_child_budget(self, parent_task_id: str) -> float:
+        """这个父任务已经预留出去的子任务额度（孩子不各自拿一份完整额度）。"""
+
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(SUM(budget_reserved), 0) FROM agent_v2_child_runs "
+                "WHERE project_id = ? AND parent_task_id = ?",
+                (self.project_id, str(parent_task_id)),
+            ).fetchone()
+        return float(row[0] or 0.0)
+
+    def update_child_run(
+        self,
+        child_run_id: str,
+        *,
+        status: str | None = None,
+        budget_used: float | None = None,
+        release_budget: bool | None = None,
+        result: Any = None,
+        result_source: Any = None,
+        result_version: Any = None,
+        error_code: str | None = None,
+        expected_statuses: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """CAS 状态迁移。终态（失败/取消）默认**释放**预留额度，并记下真实用掉的部分。"""
+
+        if status is not None and status not in {
+            "planned", "running", "succeeded", "failed", "cancelled", "outcome_unknown",
+        }:
+            raise ValueError("invalid child run status")
+        fields: list[str] = []
+        values: list[Any] = []
+        if status is not None:
+            fields.append("status = ?")
+            values.append(status)
+        if budget_used is not None:
+            fields.append("budget_used = ?")
+            values.append(float(budget_used))
+        release = release_budget
+        if release is None:
+            release = status in {"failed", "cancelled"}
+        if release:
+            fields.append("budget_reserved = 0")
+        if result is not None:
+            fields.append("result_json = ?")
+            values.append(json.dumps(result, ensure_ascii=False, default=str))
+        if result_source is not None:
+            fields.append("result_source_json = ?")
+            values.append(json.dumps(result_source, ensure_ascii=False, default=str))
+        if result_version is not None:
+            fields.append("result_version_json = ?")
+            values.append(json.dumps(result_version, ensure_ascii=False, default=str))
+        if error_code is not None:
+            fields.append("error_code = ?")
+            values.append(str(error_code))
+        fields.append("updated_at = ?")
+        values.append(_now())
+        if not fields:  # pragma: no cover - 调用方至少要改一栏
+            raise ValueError("update_child_run needs at least one field")
+
+        where = "project_id = ? AND child_run_id = ?"
+        params: list[Any] = [*values, self.project_id, str(child_run_id)]
+        if expected_statuses:
+            placeholders = ", ".join("?" for _ in expected_statuses)
+            where += f" AND status IN ({placeholders})"
+            params.extend(str(item) for item in expected_statuses)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                f"UPDATE agent_v2_child_runs SET {', '.join(fields)} WHERE {where}", params
+            )
+            if cursor.rowcount == 0:
+                raise AgentConflict("child run status changed under this writer")
+            row = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = ?",
+                (self.project_id, str(child_run_id)),
+            ).fetchone()
+        return self._child_run_row(row)
+
+    def cancel_child_runs(self, parent_turn_id: str) -> int:
+        """父任务取消：把它名下还活着的孩子一并标成 cancelled，并把预留额度释放掉。"""
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE agent_v2_child_runs SET status = 'cancelled', budget_reserved = 0, "
+                "updated_at = ? WHERE project_id = ? AND parent_turn_id = ? "
+                "AND status IN ('planned', 'running')",
+                (_now(), self.project_id, str(parent_turn_id)),
+            )
+            return int(cursor.rowcount or 0)
 
     def create_operation(
         self,
@@ -5988,32 +8822,137 @@ class AgentStore:
             if str(row["status"]) != "outcome_unknown":
                 raise AgentConflict("only unknown operations can be reconciled")
             tool_name = str(row["tool_name"])
-            if tool_name not in {"write_file", "apply_patch", "write_chapter"}:
+            if tool_name == "apply_story_proposals" and decision == "not_applied":
+                reconciled_result = self._verify_story_changeset_not_applied(
+                    row,
+                    operation_id=operation_id,
+                    current_hash=current_hash,
+                )
+            elif tool_name == "apply_story_proposals":
+                preview = _json(row["preview_json"], {})
+                proposal_ids = preview.get("proposal_ids") if isinstance(preview, Mapping) else None
+                baseline = preview.get("approval_baseline") if isinstance(preview, Mapping) else None
+                versions = baseline.get("proposal_versions") if isinstance(baseline, Mapping) else None
+                if (
+                    not isinstance(proposal_ids, list)
+                    or len(proposal_ids) != 1
+                    or not isinstance(versions, Mapping)
+                    or set(versions) != {str(proposal_ids[0])}
+                ):
+                    raise AgentConflict("only one confirmed story changeset can be reconciled")
+                proposal_id = str(proposal_ids[0])
+                proposal = self.story_store.get_proposal(proposal_id)
+                if (
+                    proposal is None
+                    or proposal.get("kind") != "story_changeset"
+                    or proposal.get("status") != "committed"
+                    or str(versions.get(proposal_id) or "") != str(proposal.get("payload_hash") or "")
+                ):
+                    raise AgentConflict("the confirmed story changeset is not committed at its approved version")
+                from .document_store import DocumentStore
+                from .story_material_operations import get_operation as get_story_operation
+
+                receipt = get_story_operation(self.story_store, f"story_changeset:{proposal_id}")
+                receipt_result = receipt.get("result") if isinstance(receipt, Mapping) else None
+                if (
+                    not isinstance(receipt, Mapping)
+                    or receipt.get("status") != "completed"
+                    or not isinstance(receipt_result, Mapping)
+                ):
+                    raise AgentConflict("the story changeset has no completed business receipt")
+                expected_args_hash = str(row["args_hash"] or "")
+                if (
+                    str(current_hash or "") != expected_args_hash
+                    or str(receipt_result.get("agent_operation_id") or "") != operation_id
+                    or str(receipt_result.get("agent_operation_args_hash") or "") != expected_args_hash
+                    or str(receipt_result.get("proposal_id") or "") != proposal_id
+                ):
+                    raise AgentConflict("the story receipt does not match this Agent operation")
+                commit_id = str(receipt_result.get("commit_id") or "")
+                commit = self.story_store.get_commit(commit_id) if commit_id else None
+                if commit is None:
+                    raise AgentConflict("the story changeset receipt has no readable Story Commit")
+                batch_id = f"story_engine_documents:{proposal_id}"
+                batch = DocumentStore(self.story_store).get_story_engine_batch(batch_id)
+                document_sync_required = receipt_result.get("document_sync_required") is True
+                if document_sync_required:
+                    manifest = batch.get("manifest") if isinstance(batch, Mapping) else None
+                    database_result = manifest.get("database_result") if isinstance(manifest, Mapping) else None
+                    manifest_commit = (
+                        database_result.get("commit")
+                        if isinstance(database_result, Mapping)
+                        else None
+                    )
+                    if (
+                        batch is None
+                        or batch.get("status") != "applied"
+                        or not isinstance(manifest, Mapping)
+                        or manifest.get("agent_operation_id") != operation_id
+                        or manifest.get("agent_operation_args_hash") != expected_args_hash
+                        or not isinstance(manifest_commit, Mapping)
+                        or str(manifest_commit.get("id") or "") != commit_id
+                    ):
+                        raise AgentConflict("story documents are not durably synchronized for this operation")
+                    sync_status = "applied"
+                    sync_operation_id = batch_id
+                else:
+                    if batch is not None:
+                        raise AgentConflict("an unexpected document batch prevents story operation reconciliation")
+                    sync_status = "not_required"
+                    sync_operation_id = None
+                reconciled_result = {
+                    "reconciled_as": "applied",
+                    "verified": True,
+                    "project_id": self.project_id,
+                    "applied": [{
+                        "proposal_id": proposal_id,
+                        "kind": "story_changeset",
+                        "status": "committed",
+                        "commit_id": commit_id,
+                    }],
+                    "failed": None,
+                    "requested_count": 1,
+                    "committed_count": 1,
+                    "already_committed_count": 0,
+                    "failed_count": 0,
+                    "not_attempted_proposal_ids": [],
+                    "complete": True,
+                    "document_sync": {
+                        "operation_id": sync_operation_id,
+                        "sync_status": sync_status,
+                        "error_code": "",
+                    },
+                    "commit": commit,
+                    "message": "Story Commit 与文档回执均已核实；没有重复写入。",
+                }
+            elif tool_name not in {"write_file", "apply_patch", "write_chapter"}:
                 raise AgentConflict("this operation type cannot be reconciled automatically")
-            preview = _json(row["preview_json"], {})
-            expected_hash = preview.get("after_hash") if decision == "applied" else preview.get("before_hash")
-            if expected_hash is None:
-                hash_matches = current_hash is None
             else:
-                hash_matches = str(current_hash or "") == str(expected_hash)
-            if not hash_matches:
-                raise AgentConflict("current target hash does not prove the requested reconcile decision")
-            if tool_name == "write_chapter":
-                expected_revision_id = str(preview.get("expected_revision_id") or "").strip()
-                actual_revision_id = str(current_revision_id or "").strip()
-                if not expected_revision_id or not actual_revision_id:
-                    raise AgentConflict("chapter revision evidence is required to reconcile write_chapter")
-                if decision == "applied" and actual_revision_id == expected_revision_id:
-                    raise AgentConflict("current chapter revision does not prove write_chapter was applied")
-                if decision == "not_applied" and actual_revision_id != expected_revision_id:
-                    raise AgentConflict("current chapter revision does not prove write_chapter was not applied")
+                preview = _json(row["preview_json"], {})
+                expected_hash = preview.get("after_hash") if decision == "applied" else preview.get("before_hash")
+                if expected_hash is None:
+                    hash_matches = current_hash is None
+                else:
+                    hash_matches = str(current_hash or "") == str(expected_hash)
+                if not hash_matches:
+                    raise AgentConflict("current target hash does not prove the requested reconcile decision")
+                if tool_name == "write_chapter":
+                    expected_revision_id = str(preview.get("expected_revision_id") or "").strip()
+                    actual_revision_id = str(current_revision_id or "").strip()
+                    if not expected_revision_id or not actual_revision_id:
+                        raise AgentConflict("chapter revision evidence is required to reconcile write_chapter")
+                    if decision == "applied" and actual_revision_id == expected_revision_id:
+                        raise AgentConflict("current chapter revision does not prove write_chapter was applied")
+                    if decision == "not_applied" and actual_revision_id != expected_revision_id:
+                        raise AgentConflict("current chapter revision does not prove write_chapter was not applied")
             now = _now()
-            reconciled_result: dict[str, Any] = {
-                "reconciled_as": decision,
-                "verified": True,
-            }
-            if isinstance(result, Mapping):
-                reconciled_result.update(bounded_value(dict(result), 12_000))
+            if tool_name != "apply_story_proposals":
+                reconciled_result = {
+                    "reconciled_as": decision,
+                    "verified": True,
+                }
+                if isinstance(result, Mapping):
+                    reconciled_result.update(bounded_value(dict(result), 12_000))
             cursor = connection.execute(
                 "UPDATE agent_v2_operations SET status = 'reconciled', result_json = ?, error_json = NULL, updated_at = ? WHERE operation_id = ? AND project_id = ? AND status = 'outcome_unknown'",
                 (
@@ -6055,6 +8994,81 @@ class AgentStore:
         operation = self._operation_row(result)
         operation["event"] = self._event_row(event) if event is not None else None
         return operation
+
+    def _verify_story_changeset_not_applied(
+        self,
+        operation: sqlite3.Row,
+        *,
+        operation_id: str,
+        current_hash: str | None,
+    ) -> dict[str, Any]:
+        expected_args_hash = str(operation["args_hash"] or "")
+        if not expected_args_hash or str(current_hash or "") != expected_args_hash:
+            raise AgentConflict("the Agent operation hash does not match the unknown operation")
+        preview = _json(operation["preview_json"], {})
+        proposal_ids = preview.get("proposal_ids") if isinstance(preview, Mapping) else None
+        baseline = preview.get("approval_baseline") if isinstance(preview, Mapping) else None
+        versions = baseline.get("proposal_versions") if isinstance(baseline, Mapping) else None
+        if (
+            not isinstance(proposal_ids, list)
+            or len(proposal_ids) != 1
+            or not isinstance(versions, Mapping)
+            or set(versions) != {str(proposal_ids[0])}
+        ):
+            raise AgentConflict("only one confirmed story changeset can be reconciled")
+        proposal_id = str(proposal_ids[0])
+        proposal = self.story_store.get_proposal(proposal_id)
+        if (
+            proposal is None
+            or proposal.get("kind") != "story_changeset"
+            or proposal.get("status") != "pending"
+            or str(versions.get(proposal_id) or "") != str(proposal.get("payload_hash") or "")
+        ):
+            raise AgentConflict("the story changeset is not pending at its approved version")
+
+        from .document_store import DocumentStore
+        from .story_material_operations import get_operation as get_story_operation
+
+        if get_story_operation(self.story_store, f"story_changeset:{proposal_id}") is not None:
+            raise AgentConflict("a story changeset business receipt prevents not-applied reconciliation")
+        batch_id = f"story_engine_documents:{proposal_id}"
+        batch = DocumentStore(self.story_store).get_story_engine_batch(batch_id)
+        manifest = batch.get("manifest") if isinstance(batch, Mapping) else None
+        files = manifest.get("files") if isinstance(manifest, Mapping) else None
+        database_result = manifest.get("database_result") if isinstance(manifest, Mapping) else None
+        if (
+            batch is None
+            or batch.get("status") != "failed"
+            or batch.get("error_code") != "database_not_committed"
+            or not isinstance(manifest, Mapping)
+            or manifest.get("database_committed") is not False
+            or not isinstance(database_result, Mapping)
+            or bool(database_result)
+            or manifest.get("agent_operation_id") != operation_id
+            or manifest.get("agent_operation_args_hash") != expected_args_hash
+            or not isinstance(files, list)
+            or not files
+            or any(
+                not isinstance(item, Mapping)
+                or item.get("status") != "pending"
+                or item.get("attempts") != 0
+                for item in files
+            )
+        ):
+            raise AgentConflict("the story document journal does not prove a pre-commit no-op")
+        return {
+            "reconciled_as": "not_applied",
+            "verified": True,
+            "project_id": self.project_id,
+            "proposal_id": proposal_id,
+            "proposal_status": "pending",
+            "document_sync": {
+                "operation_id": batch_id,
+                "sync_status": "not_committed",
+                "error_code": "database_not_committed",
+            },
+            "message": "已核实数据库事务未提交；故事变更集仍是待审候选。",
+        }
 
     def has_unknown_mutating_operation(self, turn_id: str) -> bool:
         with self._lock, self._connect() as connection:
@@ -6262,6 +9276,16 @@ class AgentStore:
                     "AND current_attempt_id = ? AND status = 'running'",
                     (now, attempt["turn_id"], self.project_id, attempt["id"]),
                 )
+                self._settle_pending_capability_statuses_connection(
+                    connection,
+                    session_id=str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                    run_id=str(attempt["run_id"]),
+                    attempt_id=str(attempt["id"]),
+                    declaration_state="unknown",
+                    reason_code="activation_unconfirmed",
+                    created_at=now,
+                )
                 event = self._append_event_connection(
                     connection,
                     str(attempt["session_id"]),
@@ -6300,6 +9324,16 @@ class AgentStore:
                     )
                     if transitioned.rowcount != 1:
                         continue
+                    self._settle_pending_capability_statuses_connection(
+                        connection,
+                        session_id=str(turn["session_id"]),
+                        turn_id=str(turn["id"]),
+                        run_id=f"agent_run_recovery_{uuid.uuid4().hex}",
+                        attempt_id=f"agent_attempt_recovery_{uuid.uuid4().hex}",
+                        declaration_state="unknown",
+                        reason_code="activation_unconfirmed",
+                        created_at=now,
+                    )
                     event = self._append_event_connection(
                         connection,
                         str(turn["session_id"]),
@@ -6427,6 +9461,94 @@ class AgentStore:
             (cursor.lastrowid, self.project_id),
         ).fetchone()
 
+    def _settle_pending_capability_statuses_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        session_id: str,
+        turn_id: str,
+        run_id: str,
+        attempt_id: str,
+        declaration_state: str,
+        reason_code: str,
+        created_at: str,
+    ) -> list[sqlite3.Row]:
+        """Close/mark unknown queued receipts inside an existing terminal transaction."""
+        turn = connection.execute(
+            "SELECT context_json FROM agent_v2_turns WHERE id = ? AND project_id = ? AND session_id = ?",
+            (turn_id, self.project_id, session_id),
+        ).fetchone()
+        if turn is None:
+            return []
+        context = _json(turn["context_json"], {})
+        context = dict(context) if isinstance(context, Mapping) else {}
+        value = context.get(CAPABILITY_STATUS_CONTEXT_KEY)
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise AgentConflict("persisted capability status context is malformed")
+        statuses: list[dict[str, Any]] = []
+        changed: list[dict[str, Any]] = []
+        events: list[sqlite3.Row] = []
+        for item in value[:MAX_CAPABILITY_STATUS_RECORDS]:
+            row = normalize_status_record(
+                item,
+                project_id=self.project_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                include_internal=True,
+            )
+            if row is None:
+                raise AgentConflict("persisted capability status row is malformed")
+            if row["declaration_state"] == "queued":
+                row.update(
+                    declaration_state=declaration_state,
+                    reason_code=reason_code,
+                    next_action="inspect_status" if declaration_state == "unknown" else "stop",
+                    settled_run_id=run_id,
+                    settled_attempt_id=attempt_id,
+                )
+                public_row = normalize_status_record(
+                    row,
+                    project_id=self.project_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
+                if public_row is None:
+                    raise AgentConflict("terminal capability status could not be projected")
+                event = self._append_event_connection(
+                    connection,
+                    session_id,
+                    turn_id=turn_id,
+                    run_id=run_id,
+                    attempt_id=attempt_id,
+                    event_type="capability_status_changed",
+                    status=declaration_state,
+                    payload=public_row,
+                    created_at=created_at,
+                )
+                row["status_sequence"] = int(event["sequence"])
+                events.append(event)
+                changed.append(row)
+            statuses.append(row)
+        if changed:
+            context[CAPABILITY_STATUS_CONTEXT_KEY] = statuses
+            ensure_payload_within_limit({"context": context})
+            cursor = connection.execute(
+                "UPDATE agent_v2_turns SET context_json = ?, version = version + 1, updated_at = ? "
+                "WHERE id = ? AND project_id = ? AND session_id = ?",
+                (
+                    json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+                    created_at,
+                    turn_id,
+                    self.project_id,
+                    session_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("terminal capability status could not update its turn")
+        return events
+
     def append_event(
         self,
         session_id: str,
@@ -6460,6 +9582,88 @@ class AgentStore:
                 )
                 if attempt is None or str(attempt["turn_id"]) != turn_id or attempt["status"] != "running":
                     raise AgentConflict("agent event lease is no longer active")
+            event_payload = dict(payload or {})
+            context_state = None
+            previous_state: Mapping[str, Any] = {}
+            if event_type in {"request_budget", "context_dispatched", "context_usage"}:
+                previous_row = connection.execute(
+                    "SELECT context_state_json FROM agent_v2_event_state "
+                    "WHERE project_id = ? AND session_id = ?",
+                    (self.project_id, session_id),
+                ).fetchone()
+                try:
+                    decoded_state = json.loads(str(previous_row["context_state_json"] or "{}")) if previous_row else {}
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    decoded_state = {}
+                if isinstance(decoded_state, Mapping):
+                    previous_state = decoded_state
+
+            def nonnegative_int(value: Any) -> int | None:
+                return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+            if event_type == "request_budget" and status == "accepted":
+                input_tokens = nonnegative_int(event_payload.get("estimated_input_tokens"))
+                window = nonnegative_int(event_payload.get("context_window"))
+                output_reserve = nonnegative_int(event_payload.get("output_reserve"))
+                safety_reserve = nonnegative_int(event_payload.get("safety_reserve"))
+                threshold = (
+                    max(0, window - output_reserve - safety_reserve)
+                    if window is not None and output_reserve is not None and safety_reserve is not None
+                    else None
+                )
+                before_compression = nonnegative_int(event_payload.get("pre_projection_input_tokens"))
+                projected = event_payload.get("projection_applied") is True
+                context_state = {
+                    "schema_version": 1,
+                    "revision": int(previous_state.get("revision") or 0) + 1,
+                    "checkpoint_version": nonnegative_int(event_payload.get("checkpoint_version"))
+                    if event_payload.get("checkpoint_version") is not None
+                    else int(previous_state.get("checkpoint_version") or 0),
+                    "model_request_id": str(event_payload.get("model_request_id") or "") or None,
+                    "provider": str(event_payload.get("provider") or "") or None,
+                    "model": str(event_payload.get("model") or "") or None,
+                    "context_window": window if window and window > 0 else None,
+                    "used_input_tokens": input_tokens,
+                    "measurement_source": str(event_payload.get("measurement_source") or "unknown"),
+                    "measurement_algorithm": str(event_payload.get("measurement_algorithm") or "unknown"),
+                    "state": "projected",
+                    "before_compression_tokens": before_compression,
+                    "after_compression_tokens": input_tokens if projected else None,
+                    "output_reserve_tokens": output_reserve,
+                    "compression_threshold_tokens": threshold,
+                    "updated_at": now,
+                }
+                event_payload["context_state"] = context_state
+            elif event_type == "context_dispatched" and status == "dispatched":
+                request_id = str(event_payload.get("model_request_id") or "")
+                if request_id and request_id == str(previous_state.get("model_request_id") or ""):
+                    context_state = {
+                        **dict(previous_state),
+                        "schema_version": 1,
+                        "revision": int(previous_state.get("revision") or 0) + 1,
+                        "state": "dispatched",
+                        "updated_at": now,
+                    }
+                    event_payload["context_state"] = context_state
+            elif event_type == "context_usage" and status == "corrected":
+                request_id = str(event_payload.get("model_request_id") or "")
+                input_tokens = nonnegative_int(event_payload.get("input_tokens"))
+                if (
+                    request_id
+                    and request_id == str(previous_state.get("model_request_id") or "")
+                    and input_tokens is not None
+                ):
+                    context_state = {
+                        **dict(previous_state),
+                        "schema_version": 1,
+                        "revision": int(previous_state.get("revision") or 0) + 1,
+                        "used_input_tokens": input_tokens,
+                        "measurement_source": "provider_usage",
+                        "measurement_algorithm": "provider_input_v1",
+                        "state": "dispatched",
+                        "updated_at": now,
+                    }
+                    event_payload["context_state"] = context_state
             event = self._append_event_connection(
                 connection,
                 session_id,
@@ -6468,10 +9672,264 @@ class AgentStore:
                 attempt_id=attempt_id,
                 event_type=event_type,
                 status=status,
-                payload=payload,
+                payload=event_payload,
                 created_at=now,
             )
+            if context_state is not None:
+                connection.execute(
+                    "UPDATE agent_v2_event_state SET context_state_json = ?, updated_at = ? "
+                    "WHERE project_id = ? AND session_id = ?",
+                    (
+                        json.dumps(context_state, ensure_ascii=False, separators=(",", ":")),
+                        now,
+                        self.project_id,
+                        session_id,
+                    ),
+                )
         return self._event_row(event)  # type: ignore[arg-type]
+
+    def persist_capability_statuses(
+        self,
+        session_id: str,
+        *,
+        turn_id: str,
+        run_id: str,
+        attempt_id: str,
+        statuses: Sequence[Mapping[str, Any]],
+        worker_id: str,
+        lease_token: str,
+        related_event: Mapping[str, Any] | None = None,
+        manifest: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically persist capability receipts, their event(s), and optional manifest.
+
+        The method is intentionally narrow: only the tool result that accepted a
+        request and the verified pre-provider settlement may call it. Public status
+        rows are copied through the v1 allowlist; the private run/attempt binding
+        stays in turn context and is never included in event payloads.
+        """
+        if isinstance(statuses, (str, bytes)) or not isinstance(statuses, Sequence):
+            raise ValueError("capability status rows must be a sequence")
+        if len(statuses) > MAX_CAPABILITY_STATUS_RECORDS:
+            raise ValueError("capability status rows exceed the per-turn limit")
+        normalized: list[dict[str, Any]] = []
+        for value in statuses:
+            row = normalize_status_record(
+                dict(value) if isinstance(value, Mapping) else value,
+                project_id=self.project_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                include_internal=True,
+            )
+            if row is None:
+                raise ValueError("capability status row has invalid schema or identity")
+            normalized.append(row)
+        if len({row["request_id"] for row in normalized}) != len(normalized):
+            raise ValueError("capability status batch contains duplicate request ids")
+
+        related: dict[str, Any] | None = None
+        if related_event is not None:
+            if not isinstance(related_event, Mapping) or related_event.get("event_type") != "tool_finished":
+                raise ValueError("capability acceptance can only be coupled with a tool_finished event")
+            if not isinstance(related_event.get("payload"), Mapping):
+                raise ValueError("related tool event requires a payload")
+            related = {
+                "event_type": "tool_finished",
+                "status": str(related_event.get("status") or ""),
+                "payload": bounded_value(dict(related_event["payload"]), 12_000),
+            }
+            tool_call_id = str(related["payload"].get("tool_call_id") or "")
+            if not tool_call_id or any(row["source_tool_call_id"] != tool_call_id for row in normalized):
+                raise ValueError("capability receipt does not match the completed tool call")
+            if related["status"] not in {"succeeded", "failed"}:
+                raise ValueError("related tool event has an invalid status")
+        safe_manifest = None
+        if manifest is not None:
+            if not isinstance(manifest, Mapping):
+                raise ValueError("tool exposure manifest must be a mapping")
+            safe_manifest = bounded_value(dict(manifest), 24_000)
+
+        if not normalized and related is None and safe_manifest is None:
+            return {"turn": self.get_turn(turn_id), "events": [], "changed": []}
+
+        now = _now()
+        event_rows: list[sqlite3.Row] = []
+        changed_rows: list[dict[str, Any]] = []
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                "SELECT id FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            attempt = self._lease_matches(
+                connection,
+                attempt_id,
+                worker_id=worker_id,
+                lease_token=lease_token,
+            )
+            if (
+                attempt is None
+                or str(attempt["turn_id"]) != turn_id
+                or str(attempt["session_id"]) != session_id
+                or str(attempt["run_id"]) != run_id
+                or str(attempt["status"]) != "running"
+            ):
+                raise AgentConflict("capability status lease is no longer active")
+            turn_row = connection.execute(
+                "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ? AND session_id = ?",
+                (turn_id, self.project_id, session_id),
+            ).fetchone()
+            turn = self._turn_row(turn_row)
+            if (
+                turn is None
+                or str(turn.get("current_attempt_id") or "") != attempt_id
+                or str(turn.get("status") or "") != "running"
+            ):
+                raise AgentConflict("capability status turn is no longer writable")
+            context = dict(turn.get("context") or {})
+            stored_value = context.get(CAPABILITY_STATUS_CONTEXT_KEY, [])
+            if not isinstance(stored_value, list):
+                raise AgentConflict("persisted capability status context is malformed")
+            stored_rows: list[dict[str, Any]] = []
+            for value in stored_value:
+                row = normalize_status_record(
+                    value,
+                    project_id=self.project_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    include_internal=True,
+                )
+                if row is None:
+                    raise AgentConflict("persisted capability status row is malformed")
+                stored_rows.append(row)
+            by_id = {row["request_id"]: row for row in stored_rows}
+            if len(by_id) != len(stored_rows):
+                raise AgentConflict("persisted capability status rows have duplicate identities")
+
+            for row in normalized:
+                previous = by_id.get(row["request_id"])
+                if previous is not None and (
+                    previous["capability"] != row["capability"]
+                    or previous["source_tool_call_id"] != row["source_tool_call_id"]
+                ):
+                    raise AgentConflict("capability status identity binding changed")
+                old_state = str(previous.get("declaration_state") or "") if previous else ""
+                new_state = str(row["declaration_state"])
+                if previous is not None and old_state != new_state:
+                    if old_state == "queued" and new_state in {"active", "blocked", "closed", "unknown"}:
+                        pass
+                    elif old_state == "unknown" and new_state in {"active", "blocked", "closed"}:
+                        pass
+                    else:
+                        # active is a historical declaration fact, while blocked
+                        # and closed are terminal for this request identity.
+                        continue
+                if previous is not None and old_state == new_state:
+                    comparable = (
+                        "reason_code", "approval_requirement", "next_action", "exposure_version", "status", "resolution"
+                    )
+                    if all(previous.get(key) == row.get(key) for key in comparable):
+                        continue
+                    if old_state not in {"queued", "unknown"}:
+                        continue
+
+                merged = dict(previous or {})
+                merged.update(row)
+                if previous is None:
+                    merged["accepted_run_id"] = run_id
+                    merged["accepted_attempt_id"] = attempt_id
+                if new_state != "queued":
+                    merged.setdefault("accepted_run_id", run_id)
+                    merged.setdefault("accepted_attempt_id", attempt_id)
+                    merged["settled_run_id"] = run_id
+                    merged["settled_attempt_id"] = attempt_id
+                by_id[row["request_id"]] = merged
+                changed_rows.append(merged)
+
+            if len(by_id) > MAX_CAPABILITY_STATUS_RECORDS:
+                raise AgentConflict("persisted capability status rows exceed the per-turn limit")
+
+            if related is not None:
+                tool_call_id = str(related["payload"]["tool_call_id"])
+                prior_tool_event = connection.execute(
+                    "SELECT payload_json FROM agent_v2_events WHERE project_id = ? AND session_id = ? "
+                    "AND turn_id = ? AND run_id = ? AND attempt_id = ? AND type = 'tool_finished'",
+                    (self.project_id, session_id, turn_id, run_id, attempt_id),
+                ).fetchall()
+                already_recorded = any(
+                    str(_json(item["payload_json"], {}).get("tool_call_id") or "") == tool_call_id
+                    for item in prior_tool_event
+                )
+                if not already_recorded:
+                    event_rows.append(
+                        self._append_event_connection(
+                            connection,
+                            session_id,
+                            turn_id=turn_id,
+                            run_id=run_id,
+                            attempt_id=attempt_id,
+                            event_type=related["event_type"],
+                            status=related["status"],
+                            payload=related["payload"],
+                            created_at=now,
+                        )
+                    )
+
+            for row in changed_rows:
+                public_row = normalize_status_record(
+                    row,
+                    project_id=self.project_id,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                )
+                if public_row is None:
+                    raise AgentConflict("capability status could not be projected")
+                event = self._append_event_connection(
+                    connection,
+                    session_id,
+                    turn_id=turn_id,
+                    run_id=run_id,
+                    attempt_id=attempt_id,
+                    event_type="capability_status_changed",
+                    status=str(public_row["declaration_state"]),
+                    payload=public_row,
+                    created_at=now,
+                )
+                row["status_sequence"] = int(event["sequence"])
+                event_rows.append(event)
+
+            manifest_changed = safe_manifest is not None and context.get("_agent_tool_exposure_manifest") != safe_manifest
+            if changed_rows or manifest_changed:
+                context[CAPABILITY_STATUS_CONTEXT_KEY] = list(by_id.values())
+                if safe_manifest is not None:
+                    context["_agent_tool_exposure_manifest"] = safe_manifest
+                ensure_payload_within_limit({"context": context})
+                cursor = connection.execute(
+                    "UPDATE agent_v2_turns SET context_json = ?, version = version + 1, updated_at = ? "
+                    "WHERE id = ? AND project_id = ? AND session_id = ? AND current_attempt_id = ? AND status = 'running'",
+                    (
+                        json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+                        now,
+                        turn_id,
+                        self.project_id,
+                        session_id,
+                        attempt_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("capability status turn lease is no longer writable")
+
+            row = connection.execute(
+                "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                (turn_id, self.project_id),
+            ).fetchone()
+        return {
+            "turn": self._turn_row(row),
+            "events": [self._event_row(event) for event in event_rows],
+            "changed": [dict(row) for row in changed_rows],
+        }
 
     def append_event_batch(
         self,
@@ -6621,6 +10079,20 @@ class AgentStore:
             raise AgentConflict(
                 f"event recovery snapshot exceeds the {MAX_AGENT_EVENT_RECOVERY_TURNS}-turn limit"
             )
+        latest_turn = turns_rows[-1] if turns_rows else None
+        can_regenerate_latest = bool(
+            latest_turn is not None
+            and self._can_regenerate_connection(connection, self.project_id, latest_turn)
+        )
+        feedback_rows = connection.execute(
+            "SELECT attempt_id, rating FROM agent_v2_answer_feedback "
+            "WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchall()
+        feedback_by_attempt = {
+            str(row["attempt_id"]): str(row["rating"])
+            for row in feedback_rows
+        }
         turns: list[dict[str, Any]] = []
         for turn_row in turns_rows:
             turn = self._turn_row(turn_row)
@@ -6637,14 +10109,37 @@ class AgentStore:
                 if (value := self._attempt_row(row)) is not None
             ]
             projected = public_turn(turn) or {}
-            projected["attempts"] = [
-                public_attempt(attempt) for attempt in attempts if attempt is not None
-            ]
+            public_attempts = []
+            for attempt in attempts:
+                safe_attempt = public_attempt(attempt)
+                if safe_attempt is None:
+                    continue
+                safe_attempt["feedback"] = feedback_by_attempt.get(str(attempt["id"]))
+                public_attempts.append(safe_attempt)
+            projected["attempts"] = public_attempts
             projected["usage"] = _aggregate_attempt_usage(attempts)
+            projected["can_regenerate"] = (
+                str(turn["id"]) == str(latest_turn["id"])
+                and can_regenerate_latest
+            ) if latest_turn is not None else False
             turns.append(projected)
         safe_session = self.public_session(self._session_row(session_row)) or {}
+        context_state_row = connection.execute(
+            "SELECT context_state_json FROM agent_v2_event_state "
+            "WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        context_state = None
+        if context_state_row is not None:
+            try:
+                decoded_context_state = json.loads(str(context_state_row["context_state_json"] or "{}"))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                decoded_context_state = None
+            if isinstance(decoded_context_state, Mapping) and decoded_context_state:
+                context_state = dict(decoded_context_state)
         timeline = {
             "session": safe_session,
+            "context_state": context_state,
             "turns": turns,
             "events": [],
             "last_sequence": int(watermark),
@@ -6948,19 +10443,71 @@ class AgentStore:
         events = [self._event_row(row) for row in rows]
         return [public_event(event) for event in events] if public else events
 
+    def task_id_for_turn(self, turn_id: str) -> str:
+        """这个回合属于哪个通用任务（`agent_v2_tasks.task_id`）；没有绑定就是空串。
+
+        「写作任务」用的就是这个 id：它跨 run/attempt 稳定，不能拿某次 run 当永久归属。
+        """
+
+        if not turn_id:
+            return ""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT task_id FROM agent_v2_task_batch_items "
+                "WHERE project_id = ? AND turn_id = ? LIMIT 1",
+                (self.project_id, str(turn_id)),
+            ).fetchone()
+        return str(row["task_id"]) if row is not None else ""
+
+    def _child_runs_for_turns(self, turn_ids: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+        """这些回合各自的只读子任务（一次查询分组，避免时间线 N+1）。"""
+
+        wanted = [str(item) for item in turn_ids if item]
+        if not wanted:
+            return {}
+        placeholders = ", ".join("?" for _ in wanted)
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? "
+                f"AND parent_turn_id IN ({placeholders}) ORDER BY created_at, child_run_id",
+                (self.project_id, *wanted),
+            ).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            item = public_child_run(self._child_run_row(row))
+            if item is None:
+                continue
+            grouped.setdefault(str(row["parent_turn_id"]), []).append(item)
+        return grouped
+
     def get_timeline(self, session_id: str, *, after: int = 0, limit: int = 200) -> dict[str, Any]:
         session = self.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
         events = self.list_events(session_id, after=after, limit=limit, public=True)
+        timeline_turns = self.list_timeline_turns(session_id, limit=100)
+        latest_turn_id = str(timeline_turns[-1]["id"]) if timeline_turns else ""
+        can_regenerate_latest = self.can_regenerate_turn(latest_turn_id) if latest_turn_id else False
+        feedback_by_attempt = self.list_answer_feedback(session_id)
+        child_runs_by_turn = self._child_runs_for_turns([str(turn["id"]) for turn in timeline_turns])
         turns = []
-        for turn in self.list_timeline_turns(session_id, limit=100):
+        for turn in timeline_turns:
             projected = public_turn(turn) or {}
+            children = child_runs_by_turn.get(str(turn["id"]))
+            if children:
+                # 作者侧的只读子任务状态/结果：投影在 `public_child_run` 里定形状，这里只挂上去。
+                projected["child_runs"] = children
             attempts = self.list_attempts(str(turn["id"]))
-            projected["attempts"] = [
-                public_attempt(attempt) for attempt in attempts if attempt is not None
-            ]
+            public_attempts = []
+            for attempt in attempts:
+                safe_attempt = public_attempt(attempt)
+                if safe_attempt is None:
+                    continue
+                safe_attempt["feedback"] = feedback_by_attempt.get(str(attempt["id"]))
+                public_attempts.append(safe_attempt)
+            projected["attempts"] = public_attempts
             projected["usage"] = _aggregate_attempt_usage(attempts)
+            projected["can_regenerate"] = str(turn["id"]) == latest_turn_id and can_regenerate_latest
             turns.append(projected)
         has_more = len(events) >= max(1, min(int(limit), 500))
         return {

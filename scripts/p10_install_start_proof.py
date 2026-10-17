@@ -56,6 +56,23 @@ def claim(name: str, ok: bool, detail: Any) -> None:
         print("        ^ 断言不成立", file=sys.stderr)
 
 
+def _harness_pins() -> dict[str, str]:
+    """读发行物 pin（版本/digest）。不 import 项目包，也不依赖安装环境。"""
+    import importlib.util
+
+    path = REPO / "scripts" / "harness_artifact_pins.py"
+    spec = importlib.util.spec_from_file_location("harness_artifact_pins", path)
+    assert spec and spec.loader, f"无法载入 {path}"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return {
+        "version": module.HARNESS_VERSION,
+        "sha256": module.HARNESS_WHEEL_SHA256,
+        "filename": module.HARNESS_WHEEL_FILENAME,
+    }
+
+
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=600)
@@ -247,8 +264,10 @@ def main() -> int:
         )
         probe_code = (
             "import backend.main as m, backend.agent_core.agent_loop as loop, backend.agent_runtime.runner as runner\n"
+            "import yanxu_harness\n"
             "import json\n"
             "print(json.dumps({'main': m.__file__, 'loop': loop.__file__, 'runner': runner.__file__,"
+            " 'harness': yanxu_harness.__file__, 'harness_version': yanxu_harness.__version__,"
             " 'version': m.config['app']['version'], 'ui': m._ui_index() is not None,"
             " 'static_root': str(m.app.state.static_root), 'loaded_from': str(m.config_path)}))"
         )
@@ -261,7 +280,19 @@ def main() -> int:
         claim("STORYIDE_CONFIG_FILE 指到运行目录之外也读得到",
               imported["loaded_from"] == str(config), imported["loaded_from"])
         claim("导入的是安装的那份 main，不是源码树", imported["main"].startswith(str(site)), imported["main"])
-        claim("agent_core.agent_loop 来自安装的那份", imported["loop"].startswith(str(site)), imported["loop"])
+        # HA01 起唯一模型循环**不再**由宿主 wheel 提供：它来自随仓库提供的 harness 发行物
+        # （vendor/harness 里那一份，版本与 digest 钉在 scripts/harness_artifact_pins.py）。
+        # 这里改成验证「来自已安装发行物、且就是那棵树里的 agent_loop」，而不是「在宿主 site 里」。
+        pins = _harness_pins()
+        harness_root = Path(imported["harness"]).resolve().parent
+        claim(
+            "唯一模型循环来自已安装的 harness 发行物（不是项目内冻结副本）",
+            imported["harness_version"] == pins["version"]
+            and Path(imported["loop"]).resolve() == harness_root / "core" / "agent_loop.py"
+            and "packages/agent-harness" not in imported["loop"],
+            {"loop": imported["loop"], "harness": imported["harness"],
+             "harness_version": imported["harness_version"], "pinned": pins["version"]},
+        )
         claim("agent_runtime.runner 来自安装的那份", imported["runner"].startswith(str(site)), imported["runner"])
         claim("静态根定位到发行目录相邻的 frontend/dist",
               imported["static_root"] == str(site / "frontend" / "dist"), imported["static_root"])

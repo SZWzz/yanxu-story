@@ -53,6 +53,7 @@ from backend.provider_protocols import (
     endpoint_path_for_kind,
     normalize_endpoint_kind,
 )
+from ..agent_context_policy import ContextPolicy, DEFAULT_RESERVE_TOKENS, resolve_context_policy
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = [
@@ -73,6 +74,27 @@ MAX_ERROR_MESSAGE_CHARS = 600
 # 作者界面按这一格决定给哪句话、哪颗按钮（稍后重试 / 换 Key / 补额度）。它 0.4.0 就存在，
 # 那时挂在旧引擎的异常类型上；P10 移除旧循环时搬到这里，代码一个没改。
 _CREDITS_MARKERS = ("creditserror", "insufficient balance", "insufficient credits")
+_CONTEXT_OVERFLOW_CODES = frozenset(
+    {
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "context_overflow",
+        "input_too_long",
+    }
+)
+
+
+def _is_structured_context_overflow(error: Any) -> bool:
+    """Accept only explicit protocol codes/types; never infer overflow from prose."""
+    if not isinstance(error, Mapping):
+        return False
+    code = str(error.get("code") or "").strip().lower()
+    error_type = str(error.get("type") or "").strip().lower()
+    return code in _CONTEXT_OVERFLOW_CODES or error_type in _CONTEXT_OVERFLOW_CODES
+
+
+def _context_overflow_guidance() -> str:
+    return "模型服务明确报告上下文超出窗口；系统会尝试压缩后重发本次请求。"
 
 
 def classify_http_failure(status: int, body_text: str = "") -> tuple[str, str]:
@@ -87,6 +109,17 @@ def classify_http_failure(status: int, body_text: str = "") -> tuple[str, str]:
             "provider_credits_exhausted",
             "模型服务已识别当前 Key，但账户额度不足，请补充额度或更换 provider。",
         )
+    # HTTP 413 is also used for body-size limits, so it is deliberately not
+    # considered recoverable.  A 400/422 requires an exact structured code or
+    # type; message text such as "context length" is not enough evidence.
+    if status in {400, 422}:
+        try:
+            payload = json.loads(body_text)
+        except (TypeError, ValueError):
+            payload = None
+        error = payload.get("error") if isinstance(payload, Mapping) else None
+        if _is_structured_context_overflow(error):
+            return "provider_context_overflow", _context_overflow_guidance()
     if status == 429:
         return "provider_rate_limited", "模型服务请求过于频繁，请稍后重试。"
     if status in {401, 403}:
@@ -116,8 +149,11 @@ PROVIDER_FAILURE_CODES = frozenset(
         "provider_auth_failed",
         "provider_model_or_endpoint_not_found",
         "provider_bad_request",
+        "provider_context_overflow",
         "request_budget_exceeded",
         "provider_timeout",
+        # 运行期限到点：与包内 PTR-R2 的 `max_runtime_exceeded` 同一套词汇。
+        "max_runtime_exceeded",
         "provider_unavailable",
         "provider_failed",
     }
@@ -210,14 +246,19 @@ class _Parser:
         choice = choices[0] if isinstance(choices[0], Mapping) else {}
         patch = choice.get("delta")
         if isinstance(patch, Mapping):
+            # Normalize model reasoning before answer text. A provider may put both
+            # channels in one Chat Completions frame; JSON field order is not semantic.
+            reasoning = patch.get("reasoning_content")
+            if not isinstance(reasoning, str) or not reasoning:
+                # Some OpenAI-compatible endpoints use the shorter extension name.
+                reasoning = patch.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                self.thinking.append(reasoning)
+                self.deltas.append(("thinking_delta", reasoning))
             content = patch.get("content")
             if isinstance(content, str) and content:
                 self.text.append(content)
                 self.deltas.append(("text_delta", content))
-            reasoning = patch.get("reasoning_content")
-            if isinstance(reasoning, str) and reasoning:
-                self.thinking.append(reasoning)
-                self.deltas.append(("thinking_delta", reasoning))
             fragments = patch.get("tool_calls")
             if isinstance(fragments, list) and fragments:
                 self._apply_tool_call_fragments(fragments)
@@ -603,6 +644,7 @@ class OpenAICompatStreamFn:
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
         text_delta_batch_chars: int = 0,
         text_delta_batch_max_wait_seconds: float = 0.05,
+        context_policy_options: Mapping[str, Any] | None = None,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
@@ -627,6 +669,9 @@ class OpenAICompatStreamFn:
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.endpoint_path = endpoint_path_for_kind(self.endpoint_kind)
         self.header_builder = header_builder
+        self.context_policy_options = (
+            context_policy_options if isinstance(context_policy_options, Mapping) else {}
+        )
         self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         self.text_delta_batch_max_wait_seconds = max(
             0.001, min(float(text_delta_batch_max_wait_seconds), 5.0)
@@ -663,15 +708,24 @@ class OpenAICompatStreamFn:
             ]
             if tools:
                 payload["tools"] = tools
-        tools = payload.get("tools") or []
-        output_cap = _max_tokens_for(model, messages, tools=tools, request_fields=payload)
+        context_policy = _context_policy_for_model(
+            model,
+            provider=self.provider,
+            model_id=model_id,
+            context_policy_options=self.context_policy_options,
+        )
+        output_cap = context_policy.output_tokens
         if output_cap is not None:
             output_field = "max_output_tokens" if self.endpoint_kind == OPENAI_RESPONSES else "max_tokens"
             payload[output_field] = output_cap
 
         if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS:
             self._apply_chat_reasoning(payload, options)
-        report = inspect_request_budget(payload, context_window=getattr(model, "context_window", None))
+        report = inspect_request_budget(
+            payload,
+            context_window=getattr(model, "context_window", None),
+            context_policy=context_policy,
+        )
         if report["fit"] is False:
             raise RequestBudgetExceeded(report)
         return payload
@@ -846,6 +900,15 @@ class OpenAICompatStreamFn:
             stream._fail("模型服务送来的流里有一帧不是对象（provider sent a non-object chunk in the stream）",
                                      code="provider_failed")
             return "error"
+        if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS and isinstance(payload.get("error"), Mapping):
+            error = payload["error"]
+            code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
+            detail = _safe(str(error.get("message") or error.get("code") or error.get("type") or "provider stream error"))
+            stream._fail(
+                _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
+                code=code,
+            )
+            return "error"
         terminal = False
         if self.endpoint_kind == ANTHROPIC_MESSAGES:
             payload, terminal, failed = self._anthropic_frame(stream, parser, payload)
@@ -858,7 +921,7 @@ class OpenAICompatStreamFn:
         if payload is None:
             return self._finish_stream(stream) if terminal else "skip"
         parser.apply(payload)
-        # 一帧多条增量就推多条（正文在前、thinking 在后）：只推一条会把另一条通道丢掉。
+        # 一帧多条增量就按规范顺序逐条推送：reasoning、正文、工具调用各自独立。
         frame_deltas, parser.deltas = parser.deltas, []
         for delta_kind, delta_text in frame_deltas:
             stream._push("delta", (delta_kind, delta_text))
@@ -878,7 +941,7 @@ class OpenAICompatStreamFn:
             for index, slot in parser.calls.items()
             if slot["arguments"].strip() and _parse_arguments(slot["arguments"])[1]
         ]
-        if broken:
+        if broken and snapshot.stop_reason is not StopReason.LENGTH:
             stream._fail(
                 "模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
                 f"not parse as JSON (indexes {sorted(broken)})）",
@@ -902,7 +965,11 @@ class OpenAICompatStreamFn:
         if frame_type == "error":
             error = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
             detail = _safe(str(error.get("message") or error.get("type") or "Anthropic Messages stream failed"))
-            stream._fail(f"模型服务流式请求失败（{detail[:240]}）", code="provider_failed")
+            code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
+            stream._fail(
+                _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
+                code=code,
+            )
             return None, False, True
         if frame_type == "message_start":
             message = payload.get("message") if isinstance(payload.get("message"), Mapping) else {}
@@ -977,12 +1044,31 @@ class OpenAICompatStreamFn:
         if frame_type in {"response.output_text.delta", "response.refusal.delta"}:
             if isinstance(payload.get("delta"), str):
                 patch["content"] = payload["delta"]
-        elif frame_type in {"response.reasoning.delta", "response.reasoning_summary_text.delta"}:
+        elif frame_type in {
+            "response.reasoning.delta",
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_text.delta",
+        }:
             if isinstance(payload.get("delta"), str):
                 patch["reasoning_content"] = payload["delta"]
+        elif frame_type in {
+            "response.reasoning_text.done",
+            "response.reasoning_summary_text.done",
+        }:
+            completed_text = payload.get("text")
+            missing_text = _missing_reasoning_suffix(parser, completed_text)
+            if missing_text:
+                patch["reasoning_content"] = missing_text
+        elif frame_type == "response.reasoning_summary_part.done":
+            part = payload.get("part") if isinstance(payload.get("part"), Mapping) else {}
+            completed_text = part.get("text") if str(part.get("type") or "") == "summary_text" else None
+            missing_text = _missing_reasoning_suffix(parser, completed_text)
+            if missing_text:
+                patch["reasoning_content"] = missing_text
         elif frame_type == "response.output_item.added":
             item = payload.get("item") if isinstance(payload.get("item"), Mapping) else {}
-            if str(item.get("type") or "") == "function_call":
+            item_type = str(item.get("type") or "")
+            if item_type == "function_call":
                 index = _nonnegative_index(payload.get("output_index"))
                 patch["tool_calls"] = [_responses_tool_fragment(index, item)]
         elif frame_type == "response.function_call_arguments.delta":
@@ -995,7 +1081,8 @@ class OpenAICompatStreamFn:
             }]
         elif frame_type in {"response.function_call_arguments.done", "response.output_item.done"}:
             item = payload.get("item") if isinstance(payload.get("item"), Mapping) else payload
-            if str(item.get("type") or "") == "function_call":
+            item_type = str(item.get("type") or "")
+            if item_type == "function_call":
                 index = _nonnegative_index(payload.get("output_index"))
                 slot = parser.calls.get(index) or {}
                 arguments = item.get("arguments")
@@ -1003,16 +1090,26 @@ class OpenAICompatStreamFn:
                     arguments = json.dumps(arguments, ensure_ascii=False)
                 if isinstance(arguments, str) and arguments and not slot.get("arguments"):
                     patch["tool_calls"] = [_responses_tool_fragment(index, item)]
+            elif frame_type == "response.output_item.done" and item_type == "reasoning":
+                completed_text = _responses_reasoning_text(item) or _responses_reasoning_summary(item)
+                missing_text = _missing_reasoning_suffix(parser, completed_text)
+                if missing_text:
+                    patch["reasoning_content"] = missing_text
         elif frame_type in {"response.completed", "response.incomplete"}:
             response = payload.get("response") if isinstance(payload.get("response"), Mapping) else {}
             incomplete = frame_type == "response.incomplete" or str(response.get("status") or "") == "incomplete"
             finish_reason = "length" if incomplete else "stop"
             output = response.get("output") if isinstance(response.get("output"), list) else []
+            reasoning_summaries: list[str] = []
             for output_index, item in enumerate(output):
                 if not isinstance(item, Mapping):
                     continue
                 item_type = str(item.get("type") or "")
-                if item_type == "function_call":
+                if item_type == "reasoning":
+                    reasoning_text = _responses_reasoning_text(item) or _responses_reasoning_summary(item)
+                    if reasoning_text:
+                        reasoning_summaries.append(reasoning_text)
+                elif item_type == "function_call":
                     slot = parser.calls.get(output_index) or {}
                     if not slot:
                         patch.setdefault("tool_calls", []).append(
@@ -1039,6 +1136,9 @@ class OpenAICompatStreamFn:
                     )
                     if text:
                         patch["content"] = patch.get("content", "") + text
+            missing_reasoning = _missing_reasoning_suffix(parser, "".join(reasoning_summaries))
+            if missing_reasoning:
+                patch["reasoning_content"] = str(patch.get("reasoning_content") or "") + missing_reasoning
             if isinstance(response.get("usage"), Mapping):
                 usage = dict(response["usage"])
             choices.append({"index": 0, "delta": patch, "finish_reason": finish_reason})
@@ -1049,7 +1149,11 @@ class OpenAICompatStreamFn:
             error = payload.get("error") or response.get("error") or {}
             error = error if isinstance(error, Mapping) else {}
             detail = _safe(str(error.get("message") or error.get("code") or "Responses stream failed"))
-            stream._fail(f"模型服务流式请求失败（{detail[:240]}）", code="provider_failed")
+            code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
+            stream._fail(
+                _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
+                code=code,
+            )
             return None, False, True
         else:
             return None, False, False
@@ -1081,6 +1185,46 @@ def _responses_tool_fragment(index: int, item: Mapping[str, Any]) -> dict[str, A
     }
 
 
+def _responses_reasoning_summary(item: Mapping[str, Any]) -> str:
+    summary = item.get("summary")
+    if not isinstance(summary, list):
+        return ""
+    return "".join(
+        part["text"]
+        for part in summary
+        if isinstance(part, Mapping)
+        and str(part.get("type") or "") == "summary_text"
+        and isinstance(part.get("text"), str)
+    )
+
+
+def _responses_reasoning_text(item: Mapping[str, Any]) -> str:
+    content = item.get("content")
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        part["text"]
+        for part in content
+        if isinstance(part, Mapping)
+        and str(part.get("type") or "") == "reasoning_text"
+        and isinstance(part.get("text"), str)
+    )
+
+
+def _missing_reasoning_suffix(parser: _Parser, completed_text: Any) -> str:
+    """Reconcile complete protocol snapshots without repeating streamed deltas."""
+    if not isinstance(completed_text, str) or not completed_text:
+        return ""
+    current = "".join(parser.thinking)
+    if completed_text.startswith(current):
+        return completed_text[len(current):]
+    if current.endswith(completed_text):
+        return ""
+    # A completed item may represent a distinct reasoning burst rather than a
+    # snapshot of the whole channel. Preserve that item when it is not a replay.
+    return completed_text
+
+
 # --- transcript → wire 消息 ---------------------------------------------------
 
 
@@ -1091,6 +1235,7 @@ def build_wire_payload(
     *,
     provider: str | None = None,
     model_name: str | None = None,
+    context_policy_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the canonical OpenAI-compatible payload used by both gates."""
     messages = [_to_wire_message(message) for message in transcript]
@@ -1120,9 +1265,22 @@ def build_wire_payload(
     ]
     if tools:
         payload["tools"] = tools
-    max_tokens = _max_tokens_for(model, payload)
+    context_policy = _context_policy_for_model(
+        model,
+        provider=provider_name,
+        model_id=wire_model,
+        context_policy_options=context_policy_options,
+    )
+    max_tokens = context_policy.output_tokens
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+    report = inspect_request_budget(
+        payload,
+        context_window=getattr(model, "context_window", None),
+        context_policy=context_policy,
+    )
+    if report["fit"] is False:
+        raise RequestBudgetExceeded(report)
     return payload
 
 
@@ -1273,25 +1431,49 @@ def _max_tokens_for(
     *,
     tools: list[Mapping[str, Any]] | None = None,
     request_fields: Mapping[str, Any] | None = None,
+    provider: str | None = None,
+    model_id: str | None = None,
+    context_policy_options: Mapping[str, Any] | None = None,
 ) -> int | None:
-    """Choose an output cap after accounting for messages and tool schemas."""
-    limit = _positive_int(getattr(model, "max_output_tokens", None))
+    """Keep the planned output cap; the final request gate handles input overflow."""
+    return _context_policy_for_model(
+        model,
+        provider=provider,
+        model_id=model_id,
+        context_policy_options=context_policy_options,
+    ).output_tokens
+
+
+def _context_policy_for_model(
+    model: Any,
+    *,
+    provider: str | None = None,
+    model_id: str | None = None,
+    context_policy_options: Mapping[str, Any] | None = None,
+) -> ContextPolicy:
     window = _positive_int(getattr(model, "context_window", None))
-    if window is None:
-        return limit
-    payload = dict(request_fields or {})
-    if "messages" not in payload and "input" not in payload:
-        payload["messages"] = messages
-    if tools and "tools" not in payload:
-        payload["tools"] = tools
-    budget = inspect_request_budget(payload, context_window=window)
-    available = max(
-        1,
-        window
-        - int(budget.get("estimated_input_tokens") or 0)
-        - int(budget.get("safety_reserve") or 0),
+    output_limit = _positive_int(getattr(model, "max_output_tokens", None))
+    planned_cap = (
+        min(DEFAULT_RESERVE_TOKENS, max(256, window // 5))
+        if window is not None
+        else DEFAULT_RESERVE_TOKENS
     )
-    return min(limit, available) if limit is not None else available
+    if output_limit is not None:
+        planned_cap = min(planned_cap, output_limit)
+    policy_options = (
+        context_policy_options
+        if context_policy_options is not None
+        else getattr(model, "context_policy_options", None)
+    )
+    policy_options = policy_options if isinstance(policy_options, Mapping) else {}
+    return resolve_context_policy(
+        window,
+        output_tokens=planned_cap,
+        provider=str(provider or getattr(model, "provider", "") or ""),
+        model=str(model_id or getattr(model, "id", "") or ""),
+        global_overrides=policy_options.get("global"),
+        model_overrides=policy_options.get("models"),
+    )
 
 
 def _positive_int(value: Any) -> int | None:

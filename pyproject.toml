@@ -9,7 +9,7 @@ description = "A local-first narrative writing workspace for long-form authors"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
-    {name = "StoryIDE"}
+    {name = "Yanxu"}
 ]
 keywords = [
     "markdown",
@@ -41,6 +41,7 @@ dependencies = [
     "uvicorn[standard]>=0.24.0",
     "python-multipart>=0.0.6",
     "markdown>=3.5.0",
+    "pypdf>=6.20.0",
     "pyyaml>=6.0",
     "aiofiles>=23.2.0",
     "cryptography>=41.0.0",
@@ -56,6 +57,12 @@ dependencies = [
     # P10 移除 PydanticAI 模型循环：`pydantic-ai-slim` 与它带进来的 `httpx2` 一起退出声明。
     # Agent 现在打的是标准库 `http.client`（`agent_runtime/provider.py`）。守卫见
     # tests/test_agent_core_boundaries.py::test_removed_model_engine_is_not_a_declared_dependency。
+    # 独立 Agent Harness（本地工作名 yanxu-harness）：核心循环、消息、流、队列与取消都来自这个包，
+    # 旧路径 backend/agent_core 只是指向同一批对象的别名。版本**钉死**：发行物随仓库提供在
+    # `vendor/harness/`，digest 在 `scripts/harness_artifact_pins.py`，本地/CI/容器一律先从
+    # wheelhouse 安装这一份（`scripts/build_harness_wheel.py`），不依赖不存在的 PyPI 版本，
+    # 也不再从项目内 `packages/agent-harness` 现场打包（方案 §6；门见 tests/test_harness_artifact_lock.py）。
+    "yanxu-harness==0.2.0a1",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,103 @@
+{
+ "generated_by": "scripts/ha04_dry_run_report.py",
+ "library": "synthetic（合成旧库，临时目录；不含任何真实作者数据）",
+ "synthetic_vault": "(removed)",
+ "source_unchanged": true,
+ "source_sha256_before": {
+  "agent_sha256": "092b563421362752f8a02a78bb605bf20da1b96251c08a870fede73684591761",
+  "story_sha256": "780c671a7df461da6f28c4facb74d6b3302f85eba41ffc799245159c135cc3db",
+  "agent_name": "agent.sqlite3"
+ },
+ "source_sha256_after": {
+  "agent_sha256": "092b563421362752f8a02a78bb605bf20da1b96251c08a870fede73684591761",
+  "story_sha256": "780c671a7df461da6f28c4facb74d6b3302f85eba41ffc799245159c135cc3db"
+ },
+ "preflight": {
+  "status": "upgrade_required",
+  "reason": "",
+  "schema_name": "storyide-story-state",
+  "schema_version": 10,
+  "target_schema_version": 10,
+  "agent_schema_version": null,
+  "target_agent_schema_version": 25,
+  "project_id": "alpha",
+  "path": "<TMPDIR>",
+  "database_sha256": "780c671a7df461da6f28c4facb74d6b3302f85eba41ffc799245159c135cc3db",
+  "source_fingerprint": "01444c0d203209c9c01dbd33eacf6b72d582f1b14de5a0e6762b1ed18a4bdcd5",
+  "pending": [
+   "create_table:document_operations",
+   "create_table:documents",
+   "create_index:idx_documents_project_id",
+   "create_index:idx_documents_project_path"
+  ],
+  "simulation": "completed_on_temporary_copy",
+  "migration": {
+   "story_schema_version": 10,
+   "agent_schema_version": 25
+  },
+  "migration_delta": {
+   "schema_changed": true,
+   "data_changed_tables": [
+    "document_operations",
+    "documents"
+   ]
+  },
+  "agent": {
+   "present": true,
+   "status": "upgrade_required",
+   "blocked_reason": "",
+   "simulation": "completed_on_temporary_copy",
+   "schema_version_expected": 25,
+   "schema_version_before": 25,
+   "schema_version_after": 25,
+   "sessions_total": 2,
+   "legacy_sessions_pending_before": 1,
+   "legacy_sessions_pending_after": 0,
+   "legacy_history_incomplete": 1,
+   "legacy_undecodable_sessions": [],
+   "simulated_migrations": [
+    {
+     "session_id": "agent_session_4a3796dcdee14e54b547b6e64106b5c1",
+     "migrated_count": 2,
+     "legacy_history_incomplete": true
+    }
+   ],
+   "turn_status_counts_before": {
+    "outcome_unknown": 1
+   },
+   "turn_status_counts_after": {
+    "outcome_unknown": 1
+   },
+   "changed_tables": [
+    "agent_memory_chunks",
+    "agent_memory_events",
+    "agent_memory_items",
+    "agent_v2_sessions",
+    "agent_v2_transcript_entries"
+   ],
+   "migration_rows_before": [
+    [
+     "legacy-agent-tables-v1",
+     "complete",
+     "33253033565054bb0df023e672744307719b53c662cfc836347313201bd803be"
+    ]
+   ],
+   "migration_rows_after": [
+    [
+     "legacy-agent-tables-v1",
+     "complete",
+     "33253033565054bb0df023e672744307719b53c662cfc836347313201bd803be"
+    ]
+   ],
+   "source_sha256_before": "092b563421362752f8a02a78bb605bf20da1b96251c08a870fede73684591761",
+   "source_sha256_after": "092b563421362752f8a02a78bb605bf20da1b96251c08a870fede73684591761"
+  },
+  "source_sha256_before": "780c671a7df461da6f28c4facb74d6b3302f85eba41ffc799245159c135cc3db",
+  "source_sha256_after": "780c671a7df461da6f28c4facb74d6b3302f85eba41ffc799245159c135cc3db",
+  "space": {
+   "free_bytes": 104847556608,
+   "required_bytes": 16777216,
+   "sufficient": true
+  }
+ }
+}

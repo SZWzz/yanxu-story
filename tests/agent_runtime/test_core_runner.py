@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from backend.agent_core.messages import (
     content_text,
@@ -32,6 +33,7 @@ from backend.agent_core.messages import (
     to_tool_declaration,
 )
 from backend.agent_core.types import (
+    AgentContext,
     AssistantMessage,
     StopReason,
     SystemMessage,
@@ -40,12 +42,15 @@ from backend.agent_core.types import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    Model,
     message_from_json,
     message_to_json,
 )
 from backend.agent_harness import HarnessEvent, instructions_for
 from backend.agent_runtime.extensions import base_only, core_tools_for
 from backend.agent_runtime import runner as runner_module
+from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop
+from backend.agent_runtime.request_budget import BudgetRejectedStream, RequestBudgetExceeded
 from backend.agent_runtime.runner import CoreHarness
 from backend.agent_runtime.tool_semantic_router import SemanticRouteOutcome
 from backend.agent_store import AgentConflict, AgentStore
@@ -53,6 +58,7 @@ from backend.agent_tools import (
     AgentPlanPhaseViolation,
     AgentToolContext,
     AgentToolRegistry,
+    ToolDefinition,
     ToolLoopGuard,
     _tool_args_hash,
     build_story_tool_registry,
@@ -60,7 +66,7 @@ from backend.agent_tools import (
 from backend.story_state import StoryStateStore
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent_core"))
-from loop_helpers import ScriptedStream, stepping  # noqa: E402
+from loop_helpers import ScriptedStream, make_tool, ok_result, stepping  # noqa: E402
 
 
 def run(coro: Any) -> Any:
@@ -99,6 +105,36 @@ def _said(*blocks: Any, stop: StopReason = StopReason.STOP, usage: Usage | None 
     return AssistantMessage(
         content=list(blocks), stop_reason=stop, usage=usage if usage is not None else Usage(), error_message=error
     )
+
+
+class _ProviderFrameStream:
+    def __init__(self, final: AssistantMessage, frames: list[dict] | None = None) -> None:
+        self.final = final
+        self.frames = list(frames or [])
+
+    def __aiter__(self):
+        async def iterate():
+            for frame in self.frames:
+                await asyncio.sleep(0)
+                yield frame
+
+        return iterate()
+
+    async def result(self) -> AssistantMessage:
+        return self.final
+
+
+class _SequencedProvider:
+    def __init__(self, *responses: _ProviderFrameStream) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple[Any, list[Any], dict[str, Any]]] = []
+
+    async def __call__(self, model: Any, context: Any, options: Any = None) -> _ProviderFrameStream:
+        await asyncio.sleep(0)
+        self.calls.append((model, list(context.messages), dict(options or {})))
+        if not self.responses:
+            raise AssertionError("provider was called more times than the scripted responses")
+        return self.responses.pop(0)
 
 
 def _setup(tmp_path: Path):
@@ -194,6 +230,588 @@ def test_a_plain_answer_projects_the_legacy_event_vocabulary(tmp_path):
     assert [event.payload["text"] for event in sink.of("assistant_message_completed")] == ["信号塔亮着。"]
     assert sink.of("run_usage")
     assert "run_failed" not in sink.types() and "run_canceled" not in sink.types()
+
+
+def test_max_turns_one_allows_a_completed_core_harness_answer(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("信号塔亮着。")))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=1).run(
+            prompt="塔亮着吗？", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == 1
+    assert outcome.status == "completed"
+    assert outcome.output == "信号塔亮着。"
+    assert content_text(outcome.messages[-1].content) == outcome.output
+    assert outcome.usage["requests"] == 1
+    assert sink.of("run_usage")[0].payload["requests"] == 1
+    assert [event.payload["text"] for event in sink.of("assistant_message_completed")] == ["信号塔亮着。"]
+
+
+def test_max_turns_one_reports_an_incomplete_tool_turn_as_limited(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_call("bounded-tool", "not_registered", {}), stop=StopReason.TOOL_USE))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=1).run(
+            prompt="继续处理", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == 1
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "usage_limit_exceeded"
+    assert not sink.of("assistant_message_completed")
+
+
+def test_pending_question_suspension_precedes_a_reached_turn_limit(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(
+            _call("bounded-question", "ask_user_question", {"question": "选哪种？", "options": ["甲", "乙"]}),
+            stop=StopReason.TOOL_USE,
+        )
+    )
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(
+            build_story_tool_registry(),
+            stream_fn=stream,
+            enabled_extensions=base_only(),
+            max_turns=1,
+        ).run(prompt="帮我决定", context=context, on_event=sink)
+    )
+
+    assert len(stream.calls) == 1
+    assert outcome.status == "suspended"
+    assert outcome.pending and outcome.pending["kind"] == "question"
+    assert not sink.of("assistant_message_completed")
+
+
+def test_invalid_max_turns_returns_failure_before_host_events_or_dispatch(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不应发送")))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=True).run(
+            prompt="塔亮着吗？", context=context, on_event=sink
+        )
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "invalid_max_turns"
+    assert sink.events == []
+    assert stream.calls == []
+
+
+def test_invalid_max_turns_fails_before_resume_reads_or_emits(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不应发送")))
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=0).resume(
+            context=context,
+            on_event=sink,
+            turn_id=context.turn_id,
+        )
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "invalid_max_turns"
+    assert sink.events == []
+    assert stream.calls == []
+
+
+@pytest.mark.parametrize(
+    ("max_turns", "expected_calls", "expected_status"),
+    [(1, 1, "failed"), (2, 2, "completed")],
+)
+def test_output_continuation_uses_the_same_turn_budget(
+    tmp_path, max_turns, expected_calls, expected_status
+):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(_text("前半段"), stop=StopReason.LENGTH),
+        _said(_text("后半段")),
+    )
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=max_turns).run(
+            prompt="续写", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == expected_calls
+    assert outcome.status == expected_status
+    if max_turns == 1:
+        assert outcome.detail["code"] == "output_incomplete"
+        assert not sink.of("assistant_message_completed")
+    else:
+        assert outcome.output == "前半段后半段"
+        assert [event.payload["text"] for event in sink.of("assistant_message_completed")] == ["前半段后半段"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_status", "expected_code"),
+    [
+        (_said(stop=StopReason.ABORTED), "canceled", "canceled"),
+        (_said(stop=StopReason.ERROR, error="provider_failure: offline"), "failed", "provider_failure"),
+    ],
+)
+def test_cancellation_and_provider_failure_precede_max_turns(
+    tmp_path, message, expected_status, expected_code
+):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(message)
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=1).run(
+            prompt="继续", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == 1
+    assert outcome.status == expected_status
+    assert outcome.detail["code"] == expected_code
+
+
+def test_over_budget_dispatch_projects_complete_tool_history_without_changing_archive(tmp_path):
+    _store, _journal, _chapter, tool_context = _setup(tmp_path)
+    call = _said(_call("call-large", "read_chapter", {"chapter_id": "chapter-1"}), stop=StopReason.TOOL_USE)
+    large_result = ToolResultMessage(
+        tool_call_id="call-large",
+        tool_name="read_chapter",
+        content=[_text("原始章节资料。" * 5_000)],
+    )
+
+    class BudgetedStream:
+        def __init__(self):
+            self.sent = []
+            self.inner = stepping(_said(_text("已基于压缩后的上下文继续。")))
+
+        def build_payload(self, model, messages, options):
+            return runner_module.build_wire_payload(model, messages, options)
+
+        def __call__(self, model, context, options=None):
+            self.sent.append(list(context.messages))
+            return self.inner(model, context, options)
+
+    stream = BudgetedStream()
+    projection_calls = []
+
+    async def project(messages, active_messages, _model, report, _signal):
+        projection_calls.append(report)
+        active_user_messages = [
+            message for message in active_messages if isinstance(message, UserMessage)
+        ]
+        retained = [
+            message
+            for message in messages
+            if not isinstance(message, (AssistantMessage, ToolResultMessage, UserMessage))
+        ]
+        retained.extend(active_user_messages)
+        retained.append(UserMessage(content="此前工具结果摘要：章节已完整读取。"))
+        return retained
+
+    history = [UserMessage(content="读取章节"), call, large_result]
+    sink = _Sink()
+    outcome = run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=4096, max_output_tokens=256),
+            context_projector=project,
+        ).run(
+            prompt="继续",
+            context=tool_context,
+            on_event=sink,
+            message_history=history,
+        )
+    )
+
+    assert outcome.status == "completed"
+    assert len(projection_calls) == 1 and projection_calls[0]["fit"] is False
+    assert len(stream.sent) == 1, "请求必须在最终 payload 通过预算门后才发出"
+    assert not any(
+        isinstance(message, ToolResultMessage) and "原始章节资料" in str(message.content)
+        for message in stream.sent[0]
+    )
+    assert any("此前工具结果摘要" in content_text(message.content) for message in stream.sent[0])
+    assert large_result in outcome.messages, "压缩只能替换活动请求视图，原始归档仍须完整"
+    assert call in outcome.messages, "原始工具调用 ID 与参数不能被投影改写"
+    budget = sink.of("request_budget")[-1].payload
+    assert budget["fit"] is True and budget["projection_applied"] is True
+    # 圆环（`context_state`）读的就是这几个键：投影前后两个数必须都在，且前 > 后。
+    # 这把「投影事实」与「ring 的数据契约」接起来（ring 那一侧的用例见
+    # `tests/test_agent_event_recovery.py::test_projected_request_reduces_context_state_at_the_dispatch_boundary`）。
+    assert budget["projection_attempted"] is True
+    assert isinstance(budget.get("pre_projection_input_tokens"), int)
+    assert budget["pre_projection_input_tokens"] > budget["estimated_input_tokens"]
+
+
+def test_dynamic_capability_expansion_and_steering_share_the_final_budget_gate():
+    large_tool_result = "原始工具结果。" * 2_000
+
+    async def read_large(_id, _args, _signal=None, _on_update=None):
+        return {"content": [_text(large_tool_result)]}
+
+    read_tool = make_tool("read_large", read_large)
+    expanded_tool = make_tool("expanded_capability", ok_result)
+    model = Model(id="fixture", provider="fixture", context_window=4096, max_output_tokens=256)
+    scripted = stepping(_said(_call("call-large", "read_large", {}), stop=StopReason.TOOL_USE))
+    steering_queue = [UserMessage(content="作者临时补充的 steering 内容。" * 1_200)]
+    steering_polls = 0
+
+    class GatedStream:
+        def __init__(self):
+            self.payloads: list[dict[str, Any]] = []
+            self.reports: list[dict[str, Any]] = []
+            self.rejected_contexts: list[list[Any]] = []
+            self.rejected_tools: list[list[Any]] = []
+            self.scripted_calls = 0
+
+        def __call__(self, current_model, context, options=None):
+            try:
+                payload = runner_module.build_wire_payload(current_model, context.messages, options or {})
+            except RequestBudgetExceeded as exc:
+                self.payloads.append({})
+                self.reports.append(exc.report)
+                self.rejected_contexts.append(list(context.messages))
+                self.rejected_tools.append(get_current_tools(context.messages))
+                return BudgetRejectedStream(current_model, exc.report)
+            self.payloads.append(payload)
+            self.reports.append({"fit": True})
+            self.scripted_calls += 1
+            return scripted(current_model, context, options)
+
+    async def prepare_next_turn(completed):
+        return {
+            "context": AgentContext(
+                messages=list(completed.context.messages),
+                tools=[read_tool, expanded_tool],
+            )
+        }
+
+    async def get_steering():
+        nonlocal steering_polls
+        steering_polls += 1
+        if steering_polls > 1 and steering_queue:
+            return [steering_queue.pop(0)]
+        return []
+
+    async def project(messages, _signal=None):
+        projected = []
+        for message in messages:
+            if isinstance(message, ToolResultMessage) and message.tool_name == "read_large":
+                projected.append(SystemMessage(content="工具结果摘要：完整章节已读取。"))
+            else:
+                projected.append(message)
+        return projected
+
+    async def ignore_event(_event):
+        return None
+
+    stream = GatedStream()
+    tools = [read_tool]
+    outcome = run(
+        run_agent_loop(
+            [UserMessage(content="读取章节")],
+            AgentContext(messages=[], tools=tools),
+            AgentLoopConfig(
+                stream_fn=stream,
+                model=model,
+                tools=tools,
+                prepare_next_turn=prepare_next_turn,
+                get_steering_messages=get_steering,
+                transform_context=project,
+            ),
+            None,
+            ignore_event,
+        )
+    )
+
+    assert len(stream.payloads) == 2
+    assert stream.reports[0]["fit"] is True
+    assert stream.reports[1]["fit"] is False
+    assert stream.scripted_calls == 1, "超预算的第二次请求不得到达注入的 Provider stream"
+    second_context = stream.rejected_contexts[0]
+    assert "expanded_capability" in {tool.name for tool in stream.rejected_tools[0]}, (
+        "动态扩展的 tool schema 必须进入最终 payload 计量"
+    )
+    assert any(
+        isinstance(message, UserMessage) and "作者临时补充的 steering 内容" in str(message.content)
+        for message in second_context
+    ), "新 steering 必须进入最终 payload 计量"
+    assert not any(
+        isinstance(message, ToolResultMessage) and large_tool_result in str(message.content)
+        for message in second_context
+    ), "摘要投影不能把大工具原文带入超预算请求"
+    assert any(
+        isinstance(message, ToolResultMessage) and large_tool_result in str(message.content)
+        for message in outcome
+    ), "请求投影不能改写宿主待归档的原始工具结果"
+
+
+def test_structured_context_overflow_compacts_once_and_retries_the_same_request(tmp_path):
+    _store, _journal, _chapter, tool_context = _setup(tmp_path)
+    completed_write = _said(
+        _call("write-already-committed", "write_chapter", {"chapter_id": "chapter-1", "content": "已写入正文"}),
+        stop=StopReason.TOOL_USE,
+    )
+    committed_result = ToolResultMessage(
+        tool_call_id="write-already-committed",
+        tool_name="write_chapter",
+        content=[_text("Story Commit commit-already-committed")],
+    )
+    first = _ProviderFrameStream(
+        _said(stop=StopReason.ERROR, error="provider_context_overflow: context window exceeded"),
+        [{"type": "error"}],
+    )
+    retry = _ProviderFrameStream(_said(_text("压缩后继续完成。")))
+    stream = _SequencedProvider(first, retry)
+    projection_calls: list[dict[str, Any]] = []
+
+    async def project(messages, active_messages, _model, report, _signal):
+        projection_calls.append(dict(report))
+        systems = [message for message in messages if isinstance(message, SystemMessage)]
+        current_prompt = [message for message in active_messages if isinstance(message, UserMessage)]
+        return [*systems, UserMessage(content="旧对话摘要"), *current_prompt]
+
+    sink = _Sink()
+    outcome = run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=1_000_000, max_output_tokens=256),
+            context_projector=project,
+        ).run(
+            prompt="继续当前章节",
+            context=tool_context,
+            on_event=sink,
+            message_history=[
+                UserMessage(content="很久以前的完整对话原文"),
+                completed_write,
+                committed_result,
+            ],
+        )
+    )
+
+    assert outcome.status == "completed" and outcome.output == "压缩后继续完成。"
+    assert len(stream.calls) == 2, "明确的空响应上下文拒绝只允许再请求一次"
+    assert len(projection_calls) == 1
+    assert projection_calls[0]["reason"] == "provider_context_overflow"
+    assert projection_calls[0]["provider_error_code"] == "provider_context_overflow"
+    first_messages = stream.calls[0][1]
+    retry_messages = stream.calls[1][1]
+    assert any("很久以前的完整对话原文" in content_text(message.content) for message in first_messages)
+    assert not any("很久以前的完整对话原文" in content_text(message.content) for message in retry_messages)
+    assert any("旧对话摘要" in content_text(message.content) for message in retry_messages)
+    assert any("继续当前章节" in content_text(message.content) for message in retry_messages)
+    assert completed_write in outcome.messages and committed_result in outcome.messages
+    assert not sink.of("tool_finished"), "上下文恢复只重发模型请求，不能重放已经完成的工具写入"
+
+    budgets = [event.payload for event in sink.of("request_budget")]
+    lineage = [item for item in budgets if "request_ordinal" in item]
+    assert [item["request_ordinal"] for item in lineage] == [1, 1, 2]
+    assert len({item["model_request_id"] for item in lineage}) == 1
+    assert [item["overflow_retry_count"] for item in lineage] == [0, 0, 1]
+    assert [event.status for event in sink.of("request_budget")] == ["accepted", "context_overflow", "accepted"]
+    assert all("很久以前的完整对话原文" not in json.dumps(item, ensure_ascii=False) for item in budgets)
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "error", "frames", "should_project"),
+    [
+        (StopReason.ERROR, "provider_timeout: timed out", [{"type": "error"}], False),
+        (
+            StopReason.ERROR,
+            "provider_context_overflow: explicit rejection",
+            [
+                {"type": "start", "partial": _said(stop=StopReason.PENDING)},
+                {"type": "text_delta", "text_delta": "已有内容", "partial": _said(_text("已有内容"), stop=StopReason.PENDING)},
+                {"type": "error"},
+            ],
+            False,
+        ),
+        (StopReason.ABORTED, "provider_context_overflow: canceled", [{"type": "error"}], False),
+    ],
+)
+def test_context_overflow_retry_refuses_timeout_partial_output_and_cancellation(
+    tmp_path, stop_reason, error, frames, should_project
+):
+    _store, _journal, _chapter, tool_context = _setup(tmp_path)
+    content = [_text("已有内容")] if len(frames) > 1 else []
+    stream = _SequencedProvider(_ProviderFrameStream(_said(*content, stop=stop_reason, error=error), frames))
+    projection_calls = []
+
+    async def project(messages, _active_messages, _model, report, _signal):
+        projection_calls.append(dict(report))
+        return list(messages)
+
+    outcome = run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=1_000_000, max_output_tokens=256),
+            context_projector=project,
+        ).run(
+            prompt="继续当前章节",
+            context=tool_context,
+            on_event=_Sink(),
+            message_history=[UserMessage(content="历史")],
+        )
+    )
+
+    assert outcome.status in {"failed", "canceled"}
+    assert len(stream.calls) == 1
+    assert bool(projection_calls) is should_project
+
+
+def test_structured_context_overflow_retry_is_bounded_to_one_attempt(tmp_path):
+    _store, _journal, _chapter, tool_context = _setup(tmp_path)
+    overflow = lambda: _ProviderFrameStream(
+        _said(stop=StopReason.ERROR, error="provider_context_overflow: context window exceeded"),
+        [{"type": "error"}],
+    )
+    stream = _SequencedProvider(overflow(), overflow())
+    projection_calls = []
+
+    async def project(messages, active_messages, _model, report, _signal):
+        projection_calls.append(dict(report))
+        systems = [message for message in messages if isinstance(message, SystemMessage)]
+        users = [message for message in active_messages if isinstance(message, UserMessage)]
+        return [*systems, UserMessage(content="摘要"), *users]
+
+    sink = _Sink()
+    outcome = run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=1_000_000, max_output_tokens=256),
+            context_projector=project,
+        ).run(
+            prompt="继续",
+            context=tool_context,
+            on_event=sink,
+            message_history=[UserMessage(content="历史")],
+        )
+    )
+
+    assert outcome.status == "failed"
+    assert len(stream.calls) == 2
+    assert len(projection_calls) == 1
+    budget_events = sink.of("request_budget")
+    assert [event.status for event in budget_events] == [
+        "accepted", "context_overflow", "accepted", "context_overflow_retry_exhausted",
+    ]
+    lineage = [event.payload for event in budget_events]
+    assert {item["model_request_id"] for item in lineage} == {lineage[0]["model_request_id"]}
+    assert [item["request_ordinal"] for item in lineage] == [1, 1, 2, 2]
+    assert [item["overflow_retry_count"] for item in lineage] == [0, 0, 1, 1]
+
+
+def test_context_overflow_retry_does_not_consume_a_second_logical_turn(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    overflow = _ProviderFrameStream(
+        _said(stop=StopReason.ERROR, error="provider_context_overflow: context window exceeded"),
+        [{"type": "error"}],
+    )
+    recovered = _ProviderFrameStream(_said(_text("重试成功")))
+    stream = _SequencedProvider(overflow, recovered)
+
+    async def project(messages, active_messages, _model, _report, _signal):
+        systems = [message for message in messages if isinstance(message, SystemMessage)]
+        users = [message for message in active_messages if isinstance(message, UserMessage)]
+        return [*systems, *users]
+
+    sink = _Sink()
+    outcome = run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=1_000_000, max_output_tokens=256),
+            context_projector=project,
+            max_turns=1,
+        ).run(
+            prompt="继续",
+            context=context,
+            on_event=sink,
+            message_history=[UserMessage(content="历史")],
+        )
+    )
+
+    assert len(stream.calls) == 2, "一次受控的物理重发仍属于同一逻辑模型轮次"
+    assert outcome.status == "completed"
+    assert outcome.output == "重试成功"
+    assert outcome.usage["requests"] == 1
+
+
+def test_context_overflow_retry_runs_the_last_turn_tool_effect_once(tmp_path):
+    class WriteArgs(BaseModel):
+        value: int
+
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    effects: list[int] = []
+
+    async def record_effect(_context, args):
+        effects.append(args.value)
+        return {"results": [args.value]}
+
+    registry = AgentToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="record_effect",
+            description="Record one deterministic fixture effect.",
+            args_model=WriteArgs,
+            category="test.effect",
+            access="read",
+            handler=record_effect,
+        )
+    )
+    overflow = _ProviderFrameStream(
+        _said(stop=StopReason.ERROR, error="provider_context_overflow: context window exceeded"),
+        [{"type": "error"}],
+    )
+    retry_tool_call = _ProviderFrameStream(
+        _said(_call("effect-once", "record_effect", {"value": 7}), stop=StopReason.TOOL_USE)
+    )
+    stream = _SequencedProvider(overflow, retry_tool_call)
+
+    async def project(messages, active_messages, _model, _report, _signal):
+        systems = [message for message in messages if isinstance(message, SystemMessage)]
+        users = [message for message in active_messages if isinstance(message, UserMessage)]
+        return [*systems, *users]
+
+    outcome = run(
+        CoreHarness(
+            registry,
+            stream_fn=stream,
+            model=Model(id="fixture", provider="fixture", context_window=1_000_000, max_output_tokens=256),
+            context_projector=project,
+            max_turns=1,
+        ).run(
+            prompt="执行一次",
+            context=context,
+            on_event=_Sink(),
+            message_history=[UserMessage(content="历史")],
+        )
+    )
+
+    assert len(stream.calls) == 2
+    assert effects == [7]
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "usage_limit_exceeded"
+    assert outcome.usage["requests"] == 1
 
 
 def test_a_provider_error_becomes_a_failed_outcome_without_an_answer(tmp_path):
@@ -341,6 +959,10 @@ def test_events_reach_the_browser_while_the_run_is_still_going(tmp_path):
     assert outcome.status == "completed"
     assert len(seen_at_request) == 2, seen_at_request
     assert seen_at_request[1] >= 2, f"第二次请求时事件还没落地：{seen_at_request}"
+    # **投影**事件（不是直接发的那几条，例如 execution_plan/request_budget）也必须是当场发的：
+    # 只数条数会被那几条直接事件满足，从而看不出「投影事件被攒到回合结尾」。
+    before_second_request = [event.type for event in sink.events[: seen_at_request[1]]]
+    assert "tool_requested" in before_second_request, before_second_request
 
 
 def test_a_read_tool_runs_through_the_shared_gateway_and_returns_to_the_model(tmp_path):
@@ -448,6 +1070,24 @@ def test_routed_mode_limits_the_initial_provider_declaration_to_the_author_task(
     assert outcome.exposure_manifest["request_sequence"] == 1
 
 
+@pytest.mark.parametrize("prompt", ["记一条记忆", "记一条偏好。"])
+def test_short_memory_capture_request_exposes_the_reviewable_memory_proposal_tool(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("好的，记下了。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt=prompt, context=context, on_event=_Sink()
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "memory_propose" in outcome.exposure_manifest["profile_ids"]
+    assert "propose_agent_memory" in declared
+    assert "apply_agent_memory" not in declared
+
+
 def test_routed_task_fails_before_provider_when_a_required_group_is_unavailable(tmp_path):
     registry = build_story_tool_registry()
     _store, _journal, _chapter, context = _setup(tmp_path)
@@ -466,6 +1106,30 @@ def test_routed_task_fails_before_provider_when_a_required_group_is_unavailable(
     assert stream.calls == []
 
 
+def test_routed_task_reports_an_unregistered_required_capability_before_provider(tmp_path):
+    registered = build_story_tool_registry()
+    registry = AgentToolRegistry(
+        [definition for definition in registered.definitions() if definition.name != "read_chapter"]
+    )
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不应调用模型。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="读取第三章。", context=context, on_event=_Sink()
+        )
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "task_capability_unavailable"
+    assert "chapter.read" in outcome.detail["message"]
+    assert "chapter.read" in outcome.exposure_manifest["unavailable_capability_ids"]
+    assert [row for row in outcome.exposure_manifest["capability_availability"] if row[0] == "chapter.read"] == [
+        ["chapter.read", False, "not_registered"]
+    ]
+    assert stream.calls == []
+
+
 def test_empty_tool_registry_still_allows_a_plain_model_turn(tmp_path):
     _store, _journal, _chapter, context = _setup(tmp_path)
     stream = stepping(_said(_text("不依赖工具的回答。")))
@@ -479,6 +1143,35 @@ def test_empty_tool_registry_still_allows_a_plain_model_turn(tmp_path):
     assert outcome.status == "completed"
     assert outcome.exposure_manifest["selected_tool_names"] == []
     assert len(stream.calls) == 1
+
+
+def test_retrying_explicit_material_adoption_can_preview_exact_target_without_manifest_approval(tmp_path):
+    store, _journal, _chapter, context = _setup(tmp_path)
+    proposal = store.create_proposal(
+        kind="entity_create",
+        payload={"name": "林默"},
+        source_revision="story-revision-1",
+        operation_id=f"{context.session_id}:{context.turn_id}:proposal-1",
+    )
+    store.set_proposal_status(proposal["id"], "committed")
+    registry = build_story_tool_registry()
+    harness = CoreHarness(registry, stream_fn=stepping(_said(_text("核对采用状态。"))))
+
+    exposed_context, tools, manifest = run(
+        harness._prepare_exposure(context, "再试一次采用这 7 条")
+    )
+    preview = registry.preview_call(
+        "apply_story_proposals",
+        exposed_context,
+        {"proposal_ids": [proposal["id"]]},
+        operation_id="adoption-preview",
+    )
+
+    assert manifest.intent_phases == ("apply",)
+    assert {"list_pending_proposals", "apply_story_proposals"} <= {
+        tool.name for tool in tools
+    }
+    assert preview["proposal_ids"] == [proposal["id"]]
 
 
 def test_hybrid_semantic_route_is_recorded_and_can_only_add_phase_safe_tools(tmp_path):
@@ -511,7 +1204,15 @@ def test_hybrid_semantic_route_is_recorded_and_can_only_add_phase_safe_tools(tmp
     assert outcome.exposure_manifest["semantic_backend_revision"] == "local-r1"
 
 
-def test_hybrid_semantic_apply_candidate_cannot_open_story_write_tools(tmp_path):
+def test_hybrid_semantic_apply_candidate_may_recommend_but_cannot_authorize_a_canon_write(tmp_path):
+    """TA03：Jev 可以推荐 chapter_apply（首批命中率），但正文正典写仍需作者确认。
+
+    旧断言要求 Jev 连"声明写工具"都做不到；那是资格模型。现在推荐只影响首批，
+    授权由执行网关按 PRODUCT.md（生成正文在作者明确授权前保持可审阅/只读）决定。
+    """
+
+    from backend.agent_authorization import decide_tool_authorization
+
     registry = build_story_tool_registry()
     _store, _journal, _chapter, context = _setup(tmp_path)
 
@@ -533,8 +1234,365 @@ def test_hybrid_semantic_apply_candidate_cannot_open_story_write_tools(tmp_path)
     )
 
     declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
-    assert "write_chapter" not in declared
-    assert outcome.exposure_manifest["semantic_profile_ids"] == []
+    # 推荐进入首批，但不产生任何批准：正文正典写在 ask 与 auto 下都要具体确认。
+    assert "chapter_apply" in outcome.exposure_manifest["semantic_profile_ids"]
+    assert "write_chapter" in declared
+    chapter_write = registry.get("write_chapter")
+    assert decide_tool_authorization(chapter_write, "ask").requires_user_approval is True
+    assert decide_tool_authorization(chapter_write, "auto").requires_user_approval is True
+    assert decide_tool_authorization(chapter_write, "auto").reason == "author_confirmation_required"
+
+
+@pytest.mark.parametrize("prompt", [
+    "你再试一次看看工具恢复了吗",
+    "你再试一次看看工具恢复了吗？",
+    "再试一次，看看工具恢复了吗？",
+])
+@pytest.mark.parametrize("authorization_mode", ["ask", "auto"])
+def test_retry_with_tool_probe_keeps_the_author_material_write_task(tmp_path, prompt, authorization_mode):
+    """短重试恢复原作者任务：现在是直写任务，工具集合与批准语义随之而变。"""
+
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode=authorization_mode, defer_unapproved=True)
+    mentor = store.create_entity(kind="character", name="白守拙")
+    pupil = store.create_entity(kind="character", name="顾宁")
+    before_entities = store.list_entities()
+    previous_system = create_initial_system_message(
+        "先前未匹配任务，只有提问和能力发现。",
+        [to_tool_declaration(tool) for tool in core_tools_for(registry, context)
+         if tool.name in {"ask_user_question", "request_tool_capabilities"}],
+    )
+    stream = stepping(
+        _said(
+            ToolCall(id="place", name="write_entity_change", arguments={
+                "action": "create", "kind": "location", "name": "南陵城",
+            }),
+            ToolCall(id="mentor", name="write_relationship_change", arguments={
+                "action": "create", "source_entity_id": mentor["id"],
+                "target_entity_id": pupil["id"], "relation_type": "mentor",
+            }),
+            ToolCall(id="thread", name="write_thread_change", arguments={
+                "action": "create", "title": "持灯因果主线", "entity_ids": [pupil["id"]],
+            }),
+        ),
+        _said(ToolCall(id="commit", name="list_story_commits", arguments={})),
+        _said(_text("已写入正典并记录 Story Commit。")),
+    )
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt=prompt,
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                previous_system,
+                UserMessage(content="你来帮我完善下人物设定"),
+                _said(_text("草案齐了，暂存能力没有开放。")),
+                UserMessage(content="你再试一次看看工具恢复了吗"),
+                _said(_text("仍不可用，请等待恢复并直接入库。")),
+            ],
+        )
+    )
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_write" in outcome.exposure_manifest["profile_ids"]
+    assert {"write_entity_change", "write_relationship_change", "write_thread_change"} <= declared
+    assert not {"stage_entity_change", "stage_relationship_change", "apply_story_proposals"} & declared
+    assert content_text(stream.calls[0][1].messages[-1].content) == prompt
+    if authorization_mode == "ask":
+        # ask：逐笔确认，正典不动；第一笔写挂起等待作者。
+        assert outcome.status == "suspended"
+        assert outcome.pending["items"][0]["tool_name"] == "write_entity_change"
+        assert len(stream.calls) == 1
+        assert store.list_entities() == before_entities
+        assert store.list_commits() == []
+    else:
+        # auto：会话授权覆盖普通结构化资料，直写并逐项记 Story Commit。
+        assert outcome.status == "completed"
+        assert store.list_proposals(status="pending") == []
+        assert len(store.list_commits()) == 3
+        assert [item["name"] for item in store.list_entities() if item["name"] == "南陵城"] == ["南陵城"]
+        # 三笔写都落了正典：地点、关系、故事线各一条。
+        assert len(store.list_relationships()) == 1
+        assert len(store.list_threads()) == 1
+
+
+def test_short_retry_reuses_the_last_author_material_apply_intent(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会继续处理已确认的提案。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="工具应该可用了，你再试一次。",
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                UserMessage(content="再试一次采用这 7 条关系。"),
+                _said(_text("上次采用没有成功，关系还没有写入。")),
+            ],
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_apply" in outcome.exposure_manifest["profile_ids"]
+    assert "apply_story_proposals" in declared
+
+
+def test_repeated_short_retries_keep_original_material_write_intents(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会继续处理已确认的提案。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="再试一次，工具已经可用。",
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                UserMessage(content="建立关系，并采用这 7 条人物关系提案。"),
+                _said(_text("上次采用没有成功。")),
+                UserMessage(content="工具应该可用了，你再试一次。"),
+                _said(_text("还是没能提供采用工具。")),
+            ],
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_propose" in outcome.exposure_manifest["profile_ids"]
+    assert "materials_apply" in outcome.exposure_manifest["profile_ids"]
+    assert "stage_relationship_change" in declared
+    assert "apply_story_proposals" in declared
+
+
+def test_short_retry_routes_author_request_to_attach_relationships(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会按已确认的关系整理提案。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="工具应该可用了，你再试一次。",
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                UserMessage(content="你来把关系挂上吧。"),
+                _said(_text("关系工具没有提供。")),
+            ],
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_write" in outcome.exposure_manifest["profile_ids"]
+    assert "write_relationship_change" in declared
+
+
+@pytest.mark.parametrize("authorization_mode", ["ask", "auto"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_named_relationship_request_declares_and_executes_the_direct_write_tool(tmp_path, authorization_mode, retry):
+    """具名端点的关系变更：首批即声明直写工具，重试也恢复同一任务。"""
+
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode=authorization_mode, defer_unapproved=True)
+    source = store.list_entities()[0]["id"]
+    target = store.create_entity(kind="place", name="南陵城")["id"]
+    prompt = "补顾宁到南陵城的关系"
+    history = []
+    if retry:
+        history = [UserMessage(content=prompt), _said(_text("资料写入能力 unavailable"))]
+        prompt = "再试一次"
+    stream = stepping(
+        _said(_call("write", "write_relationship_change", {
+            "action": "create", "source_entity_id": source, "target_entity_id": target,
+            "relation_type": "located_in", "notes": "位于南陵城",
+        }), stop=StopReason.TOOL_USE),
+        _said(_text("关系已按授权写入。")),
+    )
+    sink = _Sink()
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt, context=context, on_event=sink, message_history=history,
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_write" in outcome.exposure_manifest["profile_ids"]
+    assert "write_relationship_change" in declared
+    assert "apply_story_proposals" not in outcome.exposure_manifest["selected_tool_names"]
+    if authorization_mode == "ask":
+        # ask：具体预览 + 作者决定；正典不动，也没有候选被暂存。
+        assert outcome.status == "suspended"
+        assert outcome.pending["items"][0]["tool_name"] == "write_relationship_change"
+        assert store.list_relationships() == []
+        assert store.list_proposals(status="pending") == []
+        assert store.list_commits() == []
+    else:
+        # auto：会话授权覆盖普通结构化资料，直写并记录 Story Commit。
+        assert outcome.status == "completed"
+        assert len(store.list_relationships()) == 1
+        assert store.list_proposals(status="pending") == []
+        assert len(store.list_commits()) == 1
+
+
+def test_a_read_only_first_batch_discovers_the_relationship_write_tool(tmp_path):
+    """首批只有读取能力时，发现补齐写法工具，并在下一批生效。"""
+
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode="auto", defer_unapproved=True)
+    source = store.list_entities()[0]["id"]
+    target = store.create_entity(kind="place", name="南陵城")["id"]
+    stream = stepping(
+        _said(_call("discover", "request_tool_capabilities", {"groups": ["materials.write"]}), stop=StopReason.TOOL_USE),
+        _said(_call("write", "write_relationship_change", {
+            "action": "create", "source_entity_id": source, "target_entity_id": target,
+            "relation_type": "located_in", "notes": "位于南陵城",
+        }), stop=StopReason.TOOL_USE),
+        _said(_text("关系已按授权写入。")),
+    )
+    sink = _Sink()
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="看一下人物关系", context=context, on_event=sink,
+    ))
+
+    first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    assert "write_relationship_change" not in first_names
+    assert "write_relationship_change" in second_names
+    discovery = next(
+        event for event in sink.of("tool_finished")
+        if event.payload.get("tool_name") == "request_tool_capabilities"
+    )
+    assert discovery.payload["result"]["groups"][0]["status"] == "requested"
+    assert discovery.payload["result"]["groups"][0]["declaration_state"] == "queued"
+    assert outcome.status == "completed"
+    assert len(store.list_relationships()) == 1
+    assert len(store.list_commits()) == 1
+
+
+@pytest.mark.parametrize("prompt", ["可以的", "可以。", "好的", "好，先暂存", "可以的！"])
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("authorization_mode", ["ask", "auto"])
+def test_short_confirmation_accepts_the_latest_relationship_proposal_offer(tmp_path, prompt, encoded, authorization_mode):
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode=authorization_mode, defer_unapproved=True)
+    source = store.list_entities()[0]["id"]
+    target = store.create_entity(kind="place", name="南陵城")["id"]
+    before = store.list_relationships()
+    history = [
+        UserMessage(content="你来把提案入库吧"),
+        _said(_text("13 条已入库。如果需要，我可以之后补一条 林默 → 南陵城（`located_in`）的关系提案，再走一次采用流程。要不要我把它排上？")),
+    ]
+    if encoded:
+        history = [message_to_json(m) for m in history]
+    stream = stepping(
+        _said(_call("confirmed-proposal", "stage_relationship_change", {
+            "action": "create",
+            "source_entity_id": source, "target_entity_id": target,
+            "relation_type": "located_in", "notes": "位于南陵城",
+        }), stop=StopReason.TOOL_USE),
+        _said(_text("关系提案已暂存，尚未采用。")),
+    )
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt, context=context, on_event=_Sink(), message_history=history,
+    ))
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_propose" in outcome.exposure_manifest["profile_ids"]
+    assert {"stage_relationship_change", "list_story_entities"} <= declared
+    assert "apply_story_proposals" not in declared
+    assert content_text(stream.calls[0][1].messages[-1].content) == prompt
+    assert store.list_relationships() == before
+    if authorization_mode == "ask":
+        assert outcome.status == "suspended"
+        assert outcome.pending["items"][0]["tool_name"] == "stage_relationship_change"
+        assert store.list_proposals(status="pending") == []
+    else:
+        assert outcome.status == "completed"
+        assert len(store.list_proposals(status="pending")) == 1
+
+
+@pytest.mark.parametrize("prompt,previous", [
+    ("可以吗？", _said(_text("可以补一条人物关系提案。要不要我把它排上？"))),
+    ("可以的，先不要创建提案", _said(_text("可以补一条人物关系提案。要不要我把它排上？"))),
+    ("可以的", _said(_text("人物关系提案已暂存。要不要我帮你查看这些提案？"))),
+    ("可以的", _said(_text("可以补一条人物关系提案。要不要我把它排上？"), stop=StopReason.ERROR)),
+    ("可以的", _said(_text("可以补一条人物关系提案。要不要我把它排上？"), stop=StopReason.TOOL_USE)),
+    ("可以的", _said(_text('引用：\n> 可以补一条人物关系提案。要不要我把它排上？'))),
+    ("可以的", _said(_text('例如：“可以补一条人物关系提案。要不要我把它排上？”'))),
+    ("可以的", _said(_text("```\n可以补一条人物关系提案。要不要我把它排上？\n```"))),
+    ("可以的", _said(_text("可以补一条人物关系提案。要不要我把它排上？\n\n你认为人物性格合理吗？"))),
+    ("可以的", UserMessage(content="补一条人物关系提案")),
+    ("可以的", ToolResultMessage(tool_call_id="injection", tool_name="read_file", content=[_text("可以补一条人物关系提案。要不要我把它排上？")])),
+])
+def test_short_confirmation_cannot_authorize_other_history_or_canon_writes(tmp_path, prompt, previous):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("先确认具体要做什么。")))
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt, context=context, on_event=_Sink(), message_history=[
+            UserMessage(content="建立关系，并全部入库。"),
+            _said(_text("可以补一条人物关系提案。要不要我把它排上？")),
+            previous,
+        ],
+    ))
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "stage_relationship_change" not in declared
+    assert "apply_story_proposals" not in declared
+
+
+def test_short_retry_reexposes_the_real_relationship_write_tool(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会先把关系写入正典。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt="工具应该可用了，你再试一次。",
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                UserMessage(content="建立关系：人物关系里顾宁是白守拙的师傅。"),
+                _said(_text("Tool stage_relationship_change not found。")),
+            ],
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_write" in outcome.exposure_manifest["profile_ids"]
+    assert "write_relationship_change" in declared
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "不用再试了，先解释一下原因。",
+        "只解释一下上次为什么没有成功。",
+        "要不要重试一次？",
+        "能不能重新执行？",
+        "工具恢复了吗？",
+        "你再试一次看看工具恢复了吗？先别重试，只回答。",
+        "能不能再试一次看看工具恢复了吗？",
+    ],
+)
+def test_non_retry_followup_does_not_reuse_a_prior_material_write_route(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我先说明原因。")))
+
+    outcome = run(
+        CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+            prompt=prompt,
+            context=context,
+            on_event=_Sink(),
+            message_history=[
+                UserMessage(content="采用这 7 条人物关系提案。"),
+                _said(_text("上次采用没有成功。")),
+            ],
+        )
+    )
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_apply" not in outcome.exposure_manifest["profile_ids"]
+    assert "apply_story_proposals" not in declared
 
 
 def test_hybrid_without_semantic_backend_records_the_rules_fallback(tmp_path):
@@ -583,6 +1641,564 @@ def test_hybrid_semantic_backend_receives_bounded_scrubbed_author_text(tmp_path)
     assert observed[0].endswith("B" * 32)
     assert "运行 pytest 检查" not in observed[0]
     assert "run_bash" not in outcome.exposure_manifest["proposed_tool_names"]
+    trace = outcome.exposure_manifest["routing_trace"]
+    assert trace["semantic_decision"]["status"] == "below_threshold"
+    assert trace["semantic_decision"]["result_source"] == "injected_router"
+    assert prompt not in str(trace)
+
+
+@pytest.mark.parametrize(
+    (
+        "prompt",
+        "semantic_profiles",
+        "semantic_status",
+        "expected_profiles",
+        "expected_calls",
+        "expected_semantic_profiles",
+    ),
+    [
+        ("读一下第三章", ("chapter_read",), "ready", {"chapter_read"}, 0, set()),
+        ("人物设定", ("materials_read",), "ready", {"materials_read"}, 1, {"materials_read"}),
+        (
+            "读一下第三章，人物设定",
+            ("materials_read",),
+            "ready",
+            {"chapter_read", "materials_read"},
+            1,
+            {"materials_read"},
+        ),
+        ("人物设定", (), "none", set(), 1, set()),
+        ("人物设定", (), "timeout", {"materials_read"}, 1, set()),
+    ],
+)
+def test_rules_first_semantics_only_resolves_weak_reads_and_preserves_explicit_reads(
+    tmp_path,
+    prompt,
+    semantic_profiles,
+    semantic_status,
+    expected_profiles,
+    expected_calls,
+    expected_semantic_profiles,
+):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _PriorityAwareRouter:
+        respects_semantic_priority = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def route(self, author_text, *, author_phase, cancellation_token=None):
+            self.calls.append((author_text, author_phase))
+            return SemanticRouteOutcome(semantic_status, semantic_profiles, backend_revision="stub-r1")
+
+    semantic_router = _PriorityAwareRouter()
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=semantic_router,
+        semantic_priority="rules_first",
+    )
+
+    _exposed_context, _tools, manifest = run(harness._prepare_exposure(context, prompt))
+
+    assert len(semantic_router.calls) == expected_calls
+    assert set(manifest.profile_ids) == expected_profiles
+    assert set(manifest.semantic_profile_ids) == expected_semantic_profiles
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_phase"),
+    [
+        ("读一下第三章", "read"),
+        ("给人物补一段新经历", "apply"),
+        ("润色第三章", "generate"),
+        ("把第三章替换成刚才确认的版本", "apply"),
+    ],
+)
+def test_decision_first_routes_once_for_every_author_phase(tmp_path, prompt, expected_phase):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _PriorityAwareRouter:
+        respects_semantic_priority = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def route(self, author_text, *, author_phase, cancellation_token=None):
+            self.calls.append((author_text, author_phase))
+            return SemanticRouteOutcome("none", backend_revision="stub-r1")
+
+    semantic_router = _PriorityAwareRouter()
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=semantic_router,
+        semantic_priority="decision_first",
+    )
+
+    run(harness._prepare_exposure(context, prompt))
+
+    assert len(semantic_router.calls) == 1
+    assert semantic_router.calls[0][1] == expected_phase
+
+
+def test_exposure_reuses_one_rule_analysis_for_semantic_decision_and_merge(tmp_path, monkeypatch):
+    from backend import agent_tool_routing
+
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    original = agent_tool_routing._analyze_author_intents
+    calls = 0
+
+    def counted(text):
+        nonlocal calls
+        calls += 1
+        return original(text)
+
+    monkeypatch.setattr(agent_tool_routing, "_analyze_author_intents", counted)
+
+    class _PriorityAwareRouter:
+        respects_semantic_priority = True
+
+        async def route(self, *_args, **_kwargs):
+            return SemanticRouteOutcome("none", backend_revision="stub-r1")
+
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=_PriorityAwareRouter(),
+        semantic_priority="decision_first",
+    )
+
+    run(harness._prepare_exposure(context, "读一下第三章"))
+
+    assert calls == 1
+
+
+def test_rules_first_resolves_an_uncovered_subtask_without_dropping_explicit_read(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _PriorityAwareRouter:
+        respects_semantic_priority = True
+
+        def __init__(self):
+            self.calls = []
+
+        async def route(self, author_text, *, author_phase, cancellation_token=None):
+            self.calls.append((author_text, author_phase))
+            return SemanticRouteOutcome("ready", ("chapter_generate",), backend_revision="stub-r1")
+
+    semantic_router = _PriorityAwareRouter()
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=semantic_router,
+        semantic_priority="rules_first",
+    )
+
+    _exposed_context, _tools, manifest = run(
+        harness._prepare_exposure(context, "读一下第三章，再把这一段改得更有电影感")
+    )
+
+    assert len(semantic_router.calls) == 1
+    assert set(manifest.profile_ids) == {"chapter_read", "chapter_generate"}
+    assert set(manifest.semantic_profile_ids) == {"chapter_generate"}
+
+
+def test_semantic_proposal_selection_still_requires_durable_author_approval(tmp_path):
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode="ask", defer_unapproved=True)
+    source = next(row for row in store.list_entities() if row["kind"] == "character")["id"]
+    target = store.create_entity(kind="place", name="南陵城")["id"]
+
+    class _SemanticRouter:
+        respects_semantic_priority = True
+
+        def __init__(self):
+            self.calls = 0
+
+        async def route(self, *_args, **_kwargs):
+            self.calls += 1
+            return SemanticRouteOutcome("ready", ("materials_propose",), backend_revision="stub-r1")
+
+    semantic_router = _SemanticRouter()
+    stream = stepping(
+        _said(_call("semantic-discover", "request_tool_capabilities", {"groups": ["materials.propose"]}), stop=StopReason.TOOL_USE),
+        _said(_call("semantic-stage", "stage_relationship_change", {
+            "action": "create",
+            "source_entity_id": source,
+            "target_entity_id": target,
+            "relation_type": "located_in",
+            "notes": "位于南陵城",
+        }), stop=StopReason.TOOL_USE),
+    )
+    sink = _Sink()
+    outcome = run(CoreHarness(
+        registry,
+        stream_fn=stream,
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=semantic_router,
+        semantic_priority="decision_first",
+    ).run(prompt="帮我处理一下", context=context, on_event=sink))
+
+    assert outcome.status == "suspended"
+    assert outcome.pending["kind"] == "approval"
+    assert outcome.pending["items"][0]["tool_name"] == "stage_relationship_change"
+    assert "materials_propose" in outcome.exposure_manifest["semantic_profile_ids"]
+    assert len(stream.calls) == 2
+    assert semantic_router.calls == 1
+    assert store.list_proposals() == []
+    discovery = next(event for event in sink.of("tool_finished") if event.payload.get("tool_name") == "request_tool_capabilities")
+    capability_status = discovery.payload["result"]["groups"][0]
+    assert {key: capability_status[key] for key in ("capability", "status", "resolution")} == {
+        "capability": "materials.propose",
+        "status": "already_available",
+        "resolution": "needs_approval",
+    }
+    assert {
+        key: capability_status[key]
+        for key in (
+            "status_schema_version",
+            "declaration_state",
+            "reason_code",
+            "approval_requirement",
+            "next_action",
+            "exposure_version",
+            "source_tool_call_id",
+        )
+    } == {
+        "status_schema_version": 1,
+        "declaration_state": "active",
+        "reason_code": "already_declared",
+        "approval_requirement": "required_by_mode",
+        "next_action": "continue",
+        "exposure_version": 0,
+        "source_tool_call_id": "semantic-discover",
+    }
+    assert capability_status["request_id"]
+    assert store.list_proposals(status="pending") == []
+    assert store.list_relationships() == []
+
+
+def test_semantic_proposal_with_missing_target_can_pause_for_author_clarification(tmp_path):
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _SemanticRouter:
+        respects_semantic_priority = True
+
+        async def route(self, *_args, **_kwargs):
+            return SemanticRouteOutcome("ready", ("materials_propose",), backend_revision="stub-r1")
+
+    question = "要补充的是哪位人物的经历？"
+    stream = stepping(
+        _said(_call("clarify-target", "ask_user_question", {"question": question}), stop=StopReason.TOOL_USE),
+    )
+    outcome = run(CoreHarness(
+        registry,
+        stream_fn=stream,
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=_SemanticRouter(),
+        semantic_priority="decision_first",
+    ).run(prompt="帮我补充她的经历", context=context, on_event=_Sink()))
+
+    assert outcome.status == "suspended"
+    assert outcome.pending["kind"] == "question"
+    assert question in str(outcome.pending)
+    assert store.list_proposals() == []
+
+
+def test_canceled_semantic_route_does_not_dispatch_the_main_model_request(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("不应被调用")))
+
+    class _CanceledRouter:
+        respects_semantic_priority = True
+
+        async def route(self, _author_text, *, author_phase, cancellation_token=None):
+            raise asyncio.CancelledError
+
+    persisted = {}
+
+    class _Journal:
+        def get_turn(self, _turn_id):
+            return {"context": {}}
+
+        def update_turn(self, _turn_id, **kwargs):
+            persisted.update(kwargs)
+
+    context = replace(
+        context,
+        operation_journal=_Journal(),
+        attempt_id="attempt-canceled",
+        worker_id="worker-canceled",
+        lease_token="lease-canceled",
+    )
+    harness = CoreHarness(
+        registry,
+        stream_fn=stream,
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=_CanceledRouter(),
+        semantic_priority="rules_first",
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        run(harness.run(prompt="人物设定", context=context, on_event=_Sink()))
+
+    assert stream.calls == []
+    saved = persisted["context"]["_agent_tool_exposure_manifest"]["routing_trace"]
+    assert saved["attempt_id"] == "attempt-canceled"
+    assert saved["semantic_decision"]["status"] == "canceled"
+    assert saved["semantic_decision"]["result_source"] == "canceled_unknown"
+    assert saved["semantic_decision"]["request_status"] == "unknown"
+
+
+def test_off_and_rules_only_keep_distinct_tool_sets_without_semantic_calls(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _NeverRouter:
+        def __init__(self):
+            self.calls = []
+
+        async def route(self, *_args, **_kwargs):
+            self.calls.append(True)
+            raise AssertionError("off and rules_only must not call a semantic router")
+
+    router = _NeverRouter()
+    off = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="off",
+        routing_strategy="hybrid",
+        semantic_router=router,
+        semantic_priority="off",
+    )
+    rules_only = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=router,
+        semantic_priority="rules_only",
+    )
+
+    _off_context, _off_tools, off_manifest = run(off._prepare_exposure(context, "读一下第三章"))
+    _rules_context, _rules_tools, rules_manifest = run(
+        rules_only._prepare_exposure(context, "读一下第三章")
+    )
+
+    assert not router.calls
+    assert set(off_manifest.selected_tool_names) == {tool.name for tool in off._tools(context)}
+    assert set(rules_manifest.selected_tool_names) < set(off_manifest.selected_tool_names)
+    assert off_manifest.routing_trace["semantic_decision"]["status"] == "routing_off"
+    assert rules_manifest.routing_trace["semantic_decision"]["status"] == "rules_only"
+
+
+def test_checkpoint_exposure_reuses_its_original_routing_trace_without_rerouting(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _CountingRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def route(self, *_args, **_kwargs):
+            self.calls += 1
+            return SemanticRouteOutcome("none", fallback_reason="semantic_explicit_none")
+
+    first_router = _CountingRouter()
+    first = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=first_router,
+        semantic_priority="decision_first",
+    )
+    _first_context, _first_tools, first_manifest = run(first._prepare_exposure(context, "人物设定"))
+    assert first_router.calls == 1
+    continued_context = replace(
+        context,
+        context_snapshot={
+            **dict(context.context_snapshot),
+            "_agent_tool_exposure_manifest": first_manifest.to_record(),
+        },
+    )
+    continuation_router = _CountingRouter()
+    continuation = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=continuation_router,
+        semantic_priority="decision_first",
+    )
+
+    _continued_context, _continued_tools, continued_manifest = run(
+        continuation._prepare_exposure(continued_context, "读取第三章")
+    )
+
+    assert continuation_router.calls == 0
+    assert continued_manifest.routing_trace == first_manifest.routing_trace
+
+
+def test_legacy_exposure_resume_keeps_saved_tools_without_rerouting(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+
+    class _CountingRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def route(self, *_args, **_kwargs):
+            self.calls += 1
+            return SemanticRouteOutcome("none", fallback_reason="semantic_explicit_none")
+
+    first_router = _CountingRouter()
+    first = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=first_router,
+        semantic_priority="decision_first",
+    )
+    _first_context, _first_tools, first_manifest = run(first._prepare_exposure(context, "人物设定"))
+    legacy_record = first_manifest.to_record()
+    legacy_record.update({"schema_version": 1, "policy_version": "agent-intent-v2"})
+    legacy_record.pop("execution_contract_fingerprint")
+    legacy_record.pop("object_evidence")
+    legacy_record.pop("capability_availability")
+    legacy_record.pop("unavailable_capability_ids")
+    legacy_record.pop("routing_trace")
+    continuation_context = replace(
+        context,
+        context_snapshot={**dict(context.context_snapshot), "_agent_tool_exposure_manifest": legacy_record},
+    )
+    continuation_router = _CountingRouter()
+    continuation = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="hybrid",
+        semantic_router=continuation_router,
+        semantic_priority="decision_first",
+    )
+
+    _resumed_context, _resumed_tools, resumed_manifest = run(
+        continuation._prepare_exposure(continuation_context, "请读取第三章")
+    )
+
+    assert continuation_router.calls == 0
+    assert resumed_manifest.schema_version == 1
+    assert resumed_manifest.selected_tool_names == first_manifest.selected_tool_names
+    assert resumed_manifest.routing_trace is None
+
+
+def test_discovery_expansion_is_reflected_in_the_versioned_routing_trace(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="rules",
+        semantic_priority="rules_only",
+    )
+    exposed_context, _tools, manifest = run(harness._prepare_exposure(context, "读一下第三章"))
+    exposure_state = {"manifest": manifest, "tool_context": exposed_context}
+    runtime_state = exposed_context.context_snapshot["_tool_routing_runtime_state"]
+    assert runtime_state["exposure_version"] == manifest.exposure_version
+    runtime_state.update({
+        "discovery_calls": 1,
+        "expansion_count": 1,
+        "pending_capability_requests": {"call-a": ["story.material.read"]},
+    })
+
+    harness._sync_exposure_runtime_state(exposure_state)
+
+    updated = exposure_state["manifest"]
+    assert updated.discovery_calls == 1
+    assert updated.expansion_count == 1
+    assert runtime_state["exposure_version"] == updated.exposure_version
+    assert updated.routing_trace["discovery"] == {
+        "calls": 1,
+        "expansions": 1,
+        "pending_capability_requests": ["story.material.read"],
+    }
+
+
+def test_discovery_expansion_advances_the_runtime_exposure_version(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    harness = CoreHarness(
+        registry,
+        stream_fn=stepping(_said(_text("ok"))),
+        routing_mode="routed",
+        routing_strategy="rules",
+        semantic_priority="rules_only",
+    )
+    exposed_context, _tools, manifest = run(
+        harness._prepare_exposure(context, "读一下当前第三章并概括人物动机")
+    )
+    runtime_state = exposed_context.context_snapshot["_tool_routing_runtime_state"]
+    runtime_state["exposure_version"] = manifest.exposure_version
+
+    _expanded_context, _expanded_tools, expanded_manifest, added_names, outcomes = harness._expand_exposure(
+        exposed_context, manifest, ["story.context"]
+    )
+
+    assert outcomes["story.context"] is True
+    assert added_names
+    assert expanded_manifest.exposure_version > manifest.exposure_version
+    assert runtime_state["exposure_version"] == expanded_manifest.exposure_version
+
+
+def test_failed_discovery_result_does_not_expand_a_queued_capability(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    harness = CoreHarness(registry, stream_fn=stepping(_said(_text("ok"))), routing_mode="routed")
+    exposed_context, _original_tools, manifest = run(
+        harness._prepare_exposure(context, "修改文件 a.md")
+    )
+    runtime_state = exposed_context.context_snapshot["_tool_routing_runtime_state"]
+    runtime_state["pending_capability_requests"] = {"failed-discovery": ["workspace.git"]}
+    exposure_state = {"manifest": manifest, "tool_context": exposed_context}
+    failed_result = ToolResultMessage(
+        tool_call_id="failed-discovery",
+        tool_name="request_tool_capabilities",
+        details={"groups": [{"capability": "workspace.git", "declaration_state": "queued"}]},
+        is_error=True,
+    )
+
+    class _CompletedBatch:
+        tool_results = [failed_result]
+
+    prepared = harness._prepare_next_routed_turn(_CompletedBatch(), exposure_state)
+
+    assert prepared is None
+    assert exposure_state["manifest"] is manifest
+    assert exposure_state["manifest"].selected_tool_names == manifest.selected_tool_names
+    assert runtime_state["pending_capability_requests"] == {}
+    assert "git_status" not in manifest.selected_tool_names
 
 
 def test_routed_writing_uses_only_confirmed_author_preference_memory(tmp_path):
@@ -661,6 +2277,18 @@ def test_discovery_expands_only_after_the_batch_and_persists_the_new_manifest(tm
 
     first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
     second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
+    discovery_result = next(
+        message
+        for message in stream.calls[1][1].messages
+        if isinstance(message, ToolResultMessage)
+        and message.tool_call_id == "discover-context"
+    )
+    assert discovery_result.details["capability_statuses"][0]["declaration_state"] == "queued"
+    settlement_messages = [
+        message.content
+        for message in stream.calls[1][1].messages
+        if isinstance(message, SystemMessage) and "能力声明结算" in str(message.content)
+    ]
     saved_manifest = journal.get_turn(context.turn_id)["context"]["_agent_tool_exposure_manifest"]
     assert outcome.status == "completed"
     assert "get_current_context" not in first_names
@@ -671,35 +2299,59 @@ def test_discovery_expands_only_after_the_batch_and_persists_the_new_manifest(tm
     assert outcome.exposure_manifest["discovery_calls"] == 1
     assert outcome.exposure_manifest["request_sequence"] == 2
     assert saved_manifest == outcome.exposure_manifest
+    assert settlement_messages and "story.context" in settlement_messages[0]
+    assert "已开放" in settlement_messages[0]
+    assert "仍受当前授权网关约束" in settlement_messages[0]
 
 
-def test_discovery_cannot_expand_a_write_capability_for_a_read_only_author_request(tmp_path):
+def test_discovery_may_declare_a_write_group_and_the_gateway_still_gates_the_write(tmp_path):
+    """TA02：发现可以声明写工具，但不等于批准；正典写仍由执行网关把关。
+
+    旧版本要求只读请求不得发现 chapter.edit（profile/阶段资格门）；方案 §5 取消了那层资格门，
+    并把「不能偷偷写」移到执行层：声明可以出现，`ask` 下写调用仍须作者具体批准。
+    """
+
     registry = build_story_tool_registry()
-    _store, _journal, _chapter, context = _setup(tmp_path)
+    store, _journal, chapter, context = _setup(tmp_path)
+    context = replace(context, defer_unapproved=True)
+    before = store.get_chapter(chapter["id"])
     stream = stepping(
         _said(
             _call("discover-edit", "request_tool_capabilities", {"groups": ["chapter.edit"]}),
             stop=StopReason.TOOL_USE,
         ),
-        _said(_text("我只能提供章节阅读能力。")),
+        _said(
+            _call(
+                "write-chapter",
+                "write_chapter",
+                {"chapter_id": chapter["id"], "content": "# 第一章\n\n被改掉的正文。\n"},
+            ),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("等待作者确认后写入。")),
     )
+    sink = _Sink()
 
     outcome = run(
         CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
-            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=_Sink()
+            prompt="读一下当前第三章并概括人物动机。", context=context, on_event=sink
         )
     )
 
     first_names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
     second_names = {tool.name for tool in get_current_tools(stream.calls[1][1].messages)}
-    results = [
-        message for message in stream.calls[1][1].messages
-        if isinstance(message, ToolResultMessage) and message.tool_call_id == "discover-edit"
-    ]
-    assert "write_chapter" not in first_names | second_names
-    assert results and "unavailable" in content_text(results[0].content)
-    assert outcome.exposure_manifest["exposure_version"] == 0
-    assert outcome.exposure_manifest["expansion_count"] == 0
+    assert "write_chapter" not in first_names
+    # 声明出现在下一批，且只是声明。
+    assert "write_chapter" in second_names
+    assert "write_chapter" in outcome.exposure_manifest["selected_tool_names"]
+    discovery = next(
+        event for event in sink.of("tool_finished")
+        if event.payload.get("tool_name") == "request_tool_capabilities"
+    )
+    assert discovery.payload["result"]["groups"][0]["status"] == "requested"
+    # 写没有发生：ask 下挂起等作者，正典与 Story Commit 都不动。
+    assert outcome.status == "suspended"
+    assert store.get_chapter(chapter["id"])["current_revision_id"] == before["current_revision_id"]
 
 
 def test_unknown_intent_can_discover_a_safe_read_group_after_the_initial_request(tmp_path):
@@ -773,7 +2425,13 @@ def test_same_batch_cannot_execute_a_tool_that_discovery_will_add_later(tmp_path
     assert outcome.status == "completed"
 
 
-def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settled(tmp_path):
+@pytest.mark.parametrize(
+    ("legacy_exposure", "missing_approval_binding"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settled(
+    tmp_path, legacy_exposure, missing_approval_binding
+):
     from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause, fingerprint_value
     from backend.agent_tool_provenance import policy_fingerprint, policy_for_context
 
@@ -806,6 +2464,16 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
     paused = run(
         harness.run(prompt="修改文件 a.md", context=leased_context, on_event=_Sink())
     )
+
+    if legacy_exposure:
+        legacy_manifest = dict(paused.exposure_manifest)
+        legacy_manifest.update({"schema_version": 1, "policy_version": "agent-intent-v2"})
+        legacy_manifest.pop("execution_contract_fingerprint")
+        legacy_manifest.pop("object_evidence")
+        legacy_manifest.pop("capability_availability")
+        legacy_manifest.pop("unavailable_capability_ids")
+        legacy_manifest.pop("routing_trace", None)
+        paused = replace(paused, exposure_manifest=legacy_manifest)
 
     assert paused.status == "suspended"
     assert paused.exposure_manifest["pending_capability_requests"] == ["workspace.git"]
@@ -877,6 +2545,13 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
         lease_token=resumed_attempt["lease_token"],
         approved_interactions={interaction["tool_call_id"]: resolved_interaction},
     )
+    if missing_approval_binding:
+        resume_context = replace(
+            resume_context,
+            approved_interactions={
+                interaction["tool_call_id"]: {**resolved_interaction, "args_hash": ""}
+            },
+        )
     continuation = stepping(_said(_text("已按审批写入，并保留 Git 检查能力。")))
     resume_harness = CoreHarness(registry, stream_fn=continuation, routing_mode="routed")
 
@@ -908,6 +2583,13 @@ def test_suspended_discovery_is_restored_only_after_the_original_batch_is_settle
             turn_id=resume_context.turn_id,
         )
     )
+
+    if missing_approval_binding:
+        assert outcome.status == "suspended"
+        assert outcome.pending["items"][0]["revalidation_code"] == "approval_revalidation_required"
+        assert continuation.calls == []
+        assert (tmp_path / "a.md").read_text(encoding="utf-8") == "海边的信号塔"
+        return
 
     declared = {tool.name for tool in get_current_tools(continuation.calls[0][1].messages)}
     assert outcome.status == "completed"
@@ -968,6 +2650,57 @@ def test_dispatch_saves_the_manifest_before_the_provider_is_called(tmp_path):
     assert outcome.status == "completed"
     assert len(observed) == 1
     assert observed[0]["selected_tool_names"] == outcome.exposure_manifest["selected_tool_names"]
+
+
+def test_process_interruption_after_manifest_commit_recovers_unknown_without_provider_dispatch(tmp_path):
+    registry = build_story_tool_registry()
+    store, journal, _chapter, context = _setup(tmp_path)
+    attempt = journal.get_attempt(context.attempt_id)
+    leased_context = replace(
+        context,
+        worker_id=attempt["worker_id"],
+        lease_token=attempt["lease_token"],
+    )
+    underlying_stream = stepping(_said(_text("不应发送")))
+    observed_manifest: list[dict[str, Any]] = []
+
+    class SimulatedProcessTermination(BaseException):
+        pass
+
+    async def terminate_before_provider_io(model: Any, transcript: Any, options: Any = None) -> Any:
+        durable_turn = journal.get_turn(context.turn_id)
+        manifest = durable_turn["context"].get("_agent_tool_exposure_manifest")
+        assert isinstance(manifest, dict)
+        assert manifest["request_sequence"] == 1
+        observed_manifest.append(manifest)
+        raise SimulatedProcessTermination()
+
+    with pytest.raises(SimulatedProcessTermination):
+        run(
+            CoreHarness(registry, stream_fn=terminate_before_provider_io, routing_mode="routed").run(
+                prompt="读一下当前第三章并概括人物动机。",
+                context=leased_context,
+                on_event=_Sink(),
+            )
+        )
+
+    assert len(observed_manifest) == 1
+    assert underlying_stream.calls == []
+
+    with journal._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = ? WHERE id = ? AND status = 'running'",
+            ("2000-01-01T00:00:00+00:00", context.attempt_id),
+        )
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    recovered = reopened.recover_incomplete_turns(limit=10)
+    durable_turn = reopened.get_turn(context.turn_id)
+    durable_attempt = reopened.get_attempt(context.attempt_id)
+
+    assert len(recovered) == 1
+    assert durable_turn["context"]["_agent_tool_exposure_manifest"] == observed_manifest[0]
+    assert durable_turn["status"] == "outcome_unknown"
+    assert durable_attempt["status"] == "outcome_unknown"
 
 
 def test_manifest_persistence_failure_prevents_provider_dispatch(tmp_path, monkeypatch):
@@ -1177,3 +2910,251 @@ def test_a_host_stop_signal_ends_the_run_instead_of_becoming_a_retry(tmp_path):
     assert outcome.detail["code"] == expected_code, outcome.detail
     assert len(stream.calls) == 1, "停止信号之后不许再发第二次模型请求"
     assert outcome.output is None and outcome.pending is None
+
+
+@pytest.mark.parametrize("prompt", ["就这样", "同意", "因为对话中已经批准了"])
+def test_approval_of_an_explicit_material_write_offer_exposes_direct_write_tools(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会按刚才确认的内容执行。")))
+    history = [
+        UserMessage(content="你来完善人物关系"),
+        _said(_text("我已整理好这 7 条人物关系提案，可以一次性直接写入正典。要不要我现在写入正典？")),
+    ]
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt, context=context, on_event=_Sink(), message_history=history,
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert {"materials_propose", "materials_apply"} <= set(outcome.exposure_manifest["profile_ids"])
+    assert {"stage_relationship_change", "apply_story_proposals"} <= declared
+    assert content_text(stream.calls[0][1].messages[-1].content) == prompt
+
+
+@pytest.mark.parametrize("prompt", ["就这样", "因为对话中已经批准了"])
+def test_assent_to_text_only_material_offer_does_not_expose_write_tools(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我先把方案列成纯文本。")))
+    history = [
+        UserMessage(content="你来完善人物关系"),
+        _said(_text("我可以把这 7 条人物关系提案整理成纯文本给你看，不涉及写入。要不要我列出来？")),
+    ]
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt, context=context, on_event=_Sink(), message_history=history,
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_apply" not in outcome.exposure_manifest["profile_ids"]
+    assert "stage_relationship_change" not in declared
+    assert "apply_story_proposals" not in declared
+
+
+def test_route_manifest_does_not_skip_the_durable_stage_approval(tmp_path):
+    registry = build_story_tool_registry()
+    store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, authorization_mode="ask", defer_unapproved=True)
+    source = next(row for row in store.list_entities() if row["kind"] == "character")["id"]
+    target = store.create_entity(kind="place", name="南陵城")["id"]
+
+    class _DirectWriteStream:
+        def __init__(self):
+            self.calls = []
+            self.current = None
+
+        async def __call__(self, model, core_context, options=None):
+            await asyncio.sleep(0)
+            self.calls.append((model, core_context, options))
+            if len(self.calls) == 1:
+                self.current = _said(_call("approved-stage", "stage_relationship_change", {
+                    "action": "create",
+                    "source_entity_id": source,
+                    "target_entity_id": target,
+                    "relation_type": "located_in",
+                    "notes": "位于南陵城",
+                }), stop=StopReason.TOOL_USE)
+            elif len(self.calls) == 2:
+                pending = store.list_proposals(status="pending")
+                assert len(pending) == 1
+                self.current = _said(_call("approved-apply", "apply_story_proposals", {
+                    "proposal_ids": [pending[0]["id"]],
+                }), stop=StopReason.TOOL_USE)
+            else:
+                self.current = _said(_text("已按对话中批准的内容写入正典。"))
+            return self
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def result(self):
+            return self.current
+
+    stream = _DirectWriteStream()
+    history = [
+        UserMessage(content="完善人物关系"),
+        _said(_text("这条人物关系提案已按你确认的内容整理好。要不要我现在直接写入正典？")),
+        UserMessage(content="就这样"),
+        _said(_text("上次写入失败：materials.propose unavailable，尚未写入。")),
+    ]
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="再试一次", context=context, on_event=_Sink(), message_history=history,
+    ))
+
+    assert outcome.status == "suspended", outcome
+    assert outcome.pending["kind"] == "approval"
+    assert outcome.pending["items"][0]["tool_name"] == "stage_relationship_change"
+    assert len(stream.calls) == 1
+    assert store.list_proposals(status="pending") == []
+    assert store.list_proposals(status="committed") == []
+    assert store.list_relationships() == []
+
+
+@pytest.mark.parametrize("prompt", ["再试一次", "因为对话中已经批准了"])
+def test_explicit_material_write_approval_survives_failure_and_retry(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会继续执行已经批准的关系批次。")))
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt,
+        context=context,
+        on_event=_Sink(),
+        message_history=[
+            UserMessage(content="完善这 7 条人物关系"),
+            _said(_text("这 7 条关系已经整理完成。要不要把它们写入正典？")),
+            UserMessage(content="就这样"),
+            _said(_text("上次写入失败：materials.propose unavailable，尚未写入。")),
+        ],
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert {"materials_propose", "materials_apply"} <= set(outcome.exposure_manifest["profile_ids"])
+    assert {"stage_relationship_change", "apply_story_proposals"} <= declared
+
+
+def test_direct_archive_import_turn_exposes_reviewable_proposal_tools(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会先核对待处理提案，再按你的指令处理。")))
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="把 7 人 × 6 字段的档案清单直接入库吧",
+        context=context,
+        on_event=_Sink(),
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert outcome.status == "completed", outcome
+    assert "materials_propose" in outcome.exposure_manifest["profile_ids"]
+    assert {"stage_entity_change", "stage_material_change"} <= declared
+    assert "materials_apply" not in outcome.exposure_manifest["profile_ids"]
+    assert "apply_story_proposals" not in declared
+
+
+def test_direct_archive_import_tool_call_waits_for_author_approval(tmp_path):
+    registry = build_story_tool_registry()
+    store, journal, _chapter, context = _setup(tmp_path)
+    args = {"action": "create", "kind": "character", "name": "示例人物", "summary": "夜访者"}
+    stream = stepping(_said(_call(CALL_ID, "stage_entity_change", args), stop=StopReason.TOOL_USE))
+    sink = _Sink()
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="把 7 人 × 6 字段的档案清单直接入库吧",
+        context=context,
+        on_event=sink,
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert outcome.status == "suspended"
+    assert outcome.pending == {
+        "kind": "approval",
+        "items": [{"kind": "approval", "tool_name": "stage_entity_change", "tool_call_id": CALL_ID, "args": args}],
+    }
+    assert {"stage_entity_change", "stage_material_change"} <= declared
+    assert "apply_story_proposals" not in declared
+    assert len(sink.of("approval_required")) == 1
+    assert journal.list_operations(turn_id=context.turn_id) == []
+    assert store.list_proposals() == []
+
+
+def test_write_approval_survives_mixed_write_and_text_only_assistant_offer(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会继续处理已经批准的档案。")))
+    history = [
+        UserMessage(content="人物详细设定你来完善下吧"),
+        _said(_text(
+            "下面是 7 人设定的最终定稿草案。待暂存能力可用、你确认落库时即可一次性建立。\n\n"
+            "如果你希望现在就把这些落库，你可以在新一轮直接说落库，我会重新请求能力。\n\n"
+            "内容已经备好。要不要我先把 7 人的提案结构列给你看一眼（纯文本，不涉及写入）？"
+        )),
+        UserMessage(content="就这样"),
+        _said(_text("本轮仍未创建提案；materials.propose unavailable。")),
+    ]
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="再试一次吧", context=context, on_event=_Sink(), message_history=history,
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert {"materials_propose", "materials_apply"} <= set(outcome.exposure_manifest["profile_ids"])
+    assert {"stage_entity_change", "apply_story_proposals"} <= declared
+
+
+def test_confirmation_accepts_a_conditional_material_write_offer(tmp_path):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我会按已确认的关系批次处理。")))
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt="就这样",
+        context=context,
+        on_event=_Sink(),
+        message_history=[
+            UserMessage(content="完善人物关系"),
+            _said(_text(
+                "最终定稿已整理。如果你希望现在就把这些人物关系落库，能力恢复后我会一次性写入。\n"
+                "你只要回复确认，我就重新申请能力并执行。"
+            )),
+        ],
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert {"materials_propose", "materials_apply"} <= set(outcome.exposure_manifest["profile_ids"])
+    assert {"stage_relationship_change", "apply_story_proposals"} <= declared
+
+
+@pytest.mark.parametrize("prompt", ["因为对话中已经批准了", "再试一次"])
+def test_prior_material_write_approval_does_not_cover_new_content_or_cancellation(tmp_path, prompt):
+    registry = build_story_tool_registry()
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(_said(_text("我先确认新增内容。")))
+    intervening_user = (
+        UserMessage(content="先别写入，另外新增顾宁到南陵城的关系。")
+        if prompt == "因为对话中已经批准了"
+        else UserMessage(content="重新整理一下，再补一条顾宁到南陵城的关系。")
+    )
+
+    outcome = run(CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
+        prompt=prompt,
+        context=context,
+        on_event=_Sink(),
+        message_history=[
+            UserMessage(content="完善这 7 条人物关系"),
+            _said(_text("这 7 条关系已经整理完成。要不要把它们写入正典？")),
+            UserMessage(content="就这样"),
+            _said(_text("上次写入失败：尚未写入。")),
+            intervening_user,
+            _said(_text("收到，我会先重新确认新增关系。")),
+        ],
+    ))
+
+    declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert "materials_apply" not in outcome.exposure_manifest["profile_ids"]
+    assert "apply_story_proposals" not in declared
