@@ -1,48 +1,33 @@
-# vendor/harness：独立 Yanxu Harness 发行物（唯一运行时来源）
+# vendor/harness：独立 Yanxu Harness 发行物
 
-这里是 StoryIDE 运行、构建与容器**唯一**允许使用的 Agent Harness 制品。项目内的
-`packages/agent-harness/` 只作迁移期的冻结历史与对照，不再被生产 imports、Docker、CI 或
-`scripts/build_harness_wheel.py` 选中（门：`tests/test_harness_artifact_lock.py`）。
-
-## 锁定的发行物
+Yanxu 的构建与运行使用这里的固定 wheel；`packages/agent-harness/` 仍为历史冻结副本。
+分发名 `yanxu-harness`，导入名 `yanxu_harness`，本地 Alpha，未发布到包索引或 GitHub Release。
 
 | 项 | 值 |
 | --- | --- |
-| 分发名 / 导入名 | `yanxu-harness` / `yanxu_harness` |
-| 版本 | `0.2.0a1`（本地 alpha，**未**发布到 PyPI、GitHub Release 或任何索引） |
-| 制品 | `yanxu_harness-0.2.0a1-py3-none-any.whl`（500978 bytes） |
-| wheel sha256 | `e61c30191e1e335ca7199c4598b8b20b92a75d98e07d7b45e127d620b98ab61a` |
-| 来源仓库 | 独立仓库 `yanxu_harness`（本地路径 `<VOLUME>/coding/yanxu_harness`） |
-| 来源提交 | `20731b1d0a5476588fc0a4662ec6d50a03b2b6db`（`codex/release-0.2.0a1`，构建时工作树干净） |
-| sdist（未随仓库提供） | `yanxu_harness-0.2.0a1.tar.gz`，sha256 `9e38946c2701b4265456e57ff00b3934ed1195e662ca89948ae33c096ff81b92` |
+| 版本 | `0.3.0a1` |
+| wheel | `yanxu_harness-0.3.0a1-py3-none-any.whl`（558839 bytes） |
+| wheel SHA256 | `cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5` |
+| 来源仓库 | `https://github.com/SZWzz/yanxu-harness` |
+| 构建提交 | `6f16551502a87179dc3e69f77a97fbd8a00daaff`，构建时工作树干净 |
+| sdist（未随宿主仓库提供） | `yanxu_harness-0.3.0a1.tar.gz`；SHA256 `270462e3652823b6226c71044bd7ab06422e40fed8574bc784d072d4e14ff253` |
 
-pin 在代码里：`scripts/harness_artifact_pins.py`。**只改一边会红** —— 门会把 wheel 的
-实际 digest 与 pin 对照，也会核对依赖声明是否钉成 `yanxu-harness==0.2.0a1`。
+版本、文件名、digest 与提交 pin 独立放在 `scripts/harness_artifact_pins.py`。
+`requirements.txt`、`pyproject.toml` 和运行时守卫共同锁定 `0.3.0a1`；安装入口
+`scripts/build_harness_wheel.py` 只校验和投放这份 wheel，不从旧源码重新构建。
 
-## 为什么随仓库提供
+## 同次构建与验证证据
 
-独立仓库是本机路径、发行包未上传任何索引。若仓库只留「从 `packages/agent-harness` 现场打包」
-的旧路径，干净检出与 CI 会在无网络、无旁路源码树的情况下装到**另一份**运行时；若只留
-`file://` 绝对路径，作者机器之外的任何环境都无法构建。因此把**已验收的那一份 wheel** 连同
-来源材料一起入库，构建/安装只做校验与投放，不重新构建（计划 §6）。
+本目录提供 `source.json`、`verification-report.md`、`mcp-gate-report.json` 和
+`r5-installed-wheel.json`。基础安装无可选依赖泄漏；wheel/sdist 树外 MCP 专项各 92 passed，
+全套各 1362 passed / 36 skipped；正式 wheel 的独立 R5 探针通过。
+Python 3.10 实跑仍无证据；不得将本机 Python 3.12 门禁当成全平台通过。
 
-## 来源与验收（不入库的上游记录）
+宿主升级记录见 `docs/implementation/harness-0.3.0a1-adoption.md`。
+此前固定的 `0.2.0a1`（来源 `20731b1`）属于历史验收，原记录保持原版本和数字。
 
-构建与验收的原始报告在 `build/harness-0.2.0a1/artifacts/`（`build/` 被 Git 忽略）：
+`LICENSE`、`LICENSES/` 与 `THIRD_PARTY_NOTICES.md` 保留 MIT 许可及 pi 来源声明；
+`SHA256SUMS` 覆盖本目录的制品、来源说明与许可证。用 `shasum -a 256 -c SHA256SUMS` 校验。
 
-- `acceptance-report.md`：0.2.0a1 本地发行验收，含 `1291 passed, 1 skipped`、离线 CI 六项、
-  独立探针 `release probes: 5 passed / RF lifecycle probes: 3 passed`。
-- `verification-report.md`：`scripts/verify_release.py` 的源码树外安装、wheel 内容清单与摘要。
-- `SHA256SUMS`：发行目录完整性清单。
-
-本目录内的 `LICENSE`、`LICENSES/`、`THIRD_PARTY_NOTICES.md` 是从该发行目录原样拷贝的来源与
-许可证材料（MIT + pi 来源声明），随 wheel 一起保留。
-
-## 更新发行物
-
-1. 在独立仓库完成验收，取得 wheel 与其 digest、来源提交。
-2. 换掉本目录里的 wheel；同步 `LICENSE`/`LICENSES/`/`THIRD_PARTY_NOTICES.md`。
-3. 改 `scripts/harness_artifact_pins.py` 的版本、文件名、digest、来源提交。
-4. 重生成本目录 `SHA256SUMS`（`shasum -a 256 -c SHA256SUMS` 自检）。
-5. 跑 `tests/test_harness_artifact_lock.py`、`scripts/ha00_harness_contract_probe.py`
-   与计划 §13 的聚焦门。
+更新时：先在独立仓库验收新制品，再同步 wheel、pin、依赖、运行时版本守卫和来源材料，
+重新生成完整性清单；最后运行固定制品、宿主合同及恢复测试。

@@ -1,0 +1,17 @@
+{
+  "version": "0.3.0a1",
+  "source_commit": "6f16551502a87179dc3e69f77a97fbd8a00daaff",
+  "clean_at_build": true,
+  "python": "3.12.13",
+  "client_date": "2026-10-20",
+  "artifacts": {
+    "yanxu_harness-0.3.0a1-py3-none-any.whl": {
+      "bytes": 558839,
+      "sha256": "cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5"
+    },
+    "yanxu_harness-0.3.0a1.tar.gz": {
+      "bytes": 1300461,
+      "sha256": "270462e3652823b6226c71044bd7ab06422e40fed8574bc784d072d4e14ff253"
+    }
+  }
+}

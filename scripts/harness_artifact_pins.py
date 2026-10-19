@@ -6,8 +6,8 @@
 （门见 `tests/test_harness_artifact_lock.py`）。
 
 发行物的验收与构建来源（本地 alpha，未发布到任何索引）记录在
-`build/harness-0.2.0a1/artifacts/{acceptance-report,verification-report}.md`；`build/` 不入库，
-所以这几个常量才是仓库内可判定的那一份。
+`vendor/harness/{source.json,verification-report.md,mcp-gate-report.json}`；
+常量仍独立放在本模块，由制品锁定测试交叉核对。
 
 更新发行物时按顺序做三件事：换 `vendor/harness/` 里的 wheel 与来源材料 → 改本文件的
 版本/文件名/digest/来源提交 → 跑 `tests/test_harness_artifact_lock.py` 与
@@ -23,16 +23,16 @@ HARNESS_DISTRIBUTION = "yanxu-harness"
 HARNESS_IMPORT_NAME = "yanxu_harness"
 
 #: 已验收并锁定的版本。依赖声明必须写成 `yanxu-harness==<这个值>`。
-HARNESS_VERSION = "0.2.0a1"
+HARNESS_VERSION = "0.3.0a1"
 
 #: 随仓库提供的 wheel 文件名；必须与 `HARNESS_VERSION` 自洽。
 HARNESS_WHEEL_FILENAME = f"{HARNESS_IMPORT_NAME}-{HARNESS_VERSION}-py3-none-any.whl"
 
 #: wheel 的 sha256（与发行报告的 `verification-report.md` 同一份制品）。
-HARNESS_WHEEL_SHA256 = "e61c30191e1e335ca7199c4598b8b20b92a75d98e07d7b45e127d620b98ab61a"
+HARNESS_WHEEL_SHA256 = "cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5"
 
 #: 构建该 wheel 的源码提交（独立仓库 `yanxu_harness`，构建时工作树干净）。
-HARNESS_SOURCE_COMMIT = "20731b1d0a5476588fc0a4662ec6d50a03b2b6db"
+HARNESS_SOURCE_COMMIT = "6f16551502a87179dc3e69f77a97fbd8a00daaff"
 
 #: 制品与来源材料的仓库位置（相对仓库根）。
 HARNESS_VENDOR_DIR = "vendor/harness"

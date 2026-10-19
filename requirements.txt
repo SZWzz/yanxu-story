@@ -20,4 +20,4 @@ starlette>=0.46.0
 # `vendor/harness/`（digest 在 `scripts/harness_artifact_pins.py`）：本地/CI/容器一律先用
 # `scripts/build_harness_wheel.py` 把那一份放进 wheelhouse，再从这里安装。不依赖 PyPI 上的同名包，
 # 也不再从项目内 `packages/agent-harness` 现场打包。
-yanxu-harness==0.2.0a1
+yanxu-harness==0.3.0a1

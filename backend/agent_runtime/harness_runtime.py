@@ -1,7 +1,7 @@
 """已安装 Harness 发行物的**运行时**契约：版本对上、符号在，否则明确拒绝。
 
 HA01 把发行物钉死（`vendor/harness/` + `scripts/harness_artifact_pins.py` + 依赖声明
-`yanxu-harness==0.2.0a1`），测试也按摘要核对过 —— 但那些都是**构建期与测试期**的门。跑起来之后
+`yanxu-harness==0.3.0a1`），测试也按摘要核对过 —— 但那些都是**构建期与测试期**的门。跑起来之后
 没有任何东西检查"现在 import 到的这一个"是不是被验收过的那一个：有人把 wheel 换成别的版本
 （回退旧版本、或装上别人的本地构建），宿主照样 import，坏起来是随机的 `TypeError`，而有些差异
 **不会崩**（只是行为不同）—— 那正是 HA04 说的"只回退 wheel 不行，宿主已 import 0.2.0a1 的新词汇"
@@ -28,7 +28,7 @@ from typing import Any
 HARNESS_DISTRIBUTION = "yanxu-harness"
 
 #: 已验收并锁定的版本。改这里必须同时改 `scripts/harness_artifact_pins.py`（用例会红）。
-HARNESS_REQUIRED_VERSION = "0.2.0a1"
+HARNESS_REQUIRED_VERSION = "0.3.0a1"
 
 #: 宿主 import 过的 Harness 模块（`tests/agent_runtime/test_harness_runtime_guard.py` 会拿
 #: `backend/**` 里的 `from yanxu_harness…` 与这张表逐项对齐，新增依赖不许悄悄绕过这道门）。
@@ -75,7 +75,7 @@ HARNESS_REQUIRED_SYMBOLS: tuple[tuple[str, str], ...] = (
 
 #: 怎么修。写在一处，报错与文档共用同一句话。
 HARNESS_REPAIR_HINT = (
-    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.2.0a1`，制品与摘要见 "
+    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.3.0a1`，制品与摘要见 "
     "`vendor/harness/`，pin 见 `scripts/harness_artifact_pins.py`）；"
     "不要用另一个版本的 wheel 跑这个构建"
 )

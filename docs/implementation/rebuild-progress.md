@@ -5274,3 +5274,14 @@ RED：Agent `QueryStoryStateArgs` 拒绝分页 cursor；存储 quote 泄漏测�
 失败注入确认第二个领域写失败时整个 DB 事务回滚，包含业务回执与 commit。event 参与者保存于 `story_events.metadata.participant_entity_ids`。若 Review 持有 `notes_root`，资料字段动作以 `sync_pending` fail-closed；多文档恢复必须通过 SE05 后才可开放。
 
 RED：聚合写入/过期 read-set 测试先暴露不应用、忽略注入故障和未拦截过期来源；增加业务回执断言后首轮因回执缺失失败；作者 Review 用例又发现外层误将 fingerprint 当章节 revision。修正后门通过：SE04 应用、变化模拟、关系阶段、资料字段、Review、Agent 旧逐项采用回归 **90 passed / 4.38s**，vaultguard clean；项目解释器 py_compile 通过。完整命令和 AC18–21 切片见[专项进度](story-engine-progress.md)。未运行全量 suite、真实 vault、Provider/Jev、服务器或 mutation battery。
+
+
+## 2026-10-20 — Harness 0.3.0a1 固定 wheel 升级
+
+独立包已完成五项 MCP 审查修复、升版和树外 wheel/sdist 安装门禁并合入 main。
+Yanxu 固定同一份 `0.3.0a1` wheel（sha256 `cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5`），
+同步依赖 pin、运行时版本守卫、来源材料并离线安装到项目 `.venv`。
+宿主合同无缺失，树外离线安装证明 11 项通过；开启 vaultguard 的 Agent/迁移/启动/HTTP/
+transcript 回归 **1383 passed / 1 skipped**。现有未提交工作保留，未迁移真实 vault，
+未调用付费 Provider，未启用 MCP 产品服务配置。Python 3.10 和其他平台仍未实跑。
+详细命令、来源提交、边界和 RED/GREEN 见 [升级记录](harness-0.3.0a1-adoption.md)。

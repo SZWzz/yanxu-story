@@ -1,0 +1,74 @@
+{
+  "artifacts": {
+    "sdist": "yanxu_harness-0.3.0a1.tar.gz",
+    "wheel": "yanxu_harness-0.3.0a1-py3-none-any.whl"
+  },
+  "base": {
+    "detail": {
+      "base_example_exit": 0,
+      "cold_import": "{\"leaked\": [], \"modules\": 106}",
+      "install_exit": 0,
+      "missing_extra": "{\"sdk_available\": false, \"missing\": true, \"message\": \"the MCP client adapter needs the 'mcp' extra: pip install 'yanxu-harness[mcp]'\"}"
+    },
+    "ok": true
+  },
+  "extra_sdist": {
+    "detail": {
+      "artifact": "yanxu_harness-0.3.0a1.tar.gz",
+      "examples": {
+        "11_mcp_stdio.py": 0,
+        "12_mcp_http_recovery.py": 0
+      },
+      "full_suite": {
+        "errors": 0,
+        "failed": 0,
+        "passed": 1362,
+        "skipped": 36
+      },
+      "install_exit": 0,
+      "installed_from": "<VOLUME>/coding/yanxu_harness/build/release-0.3.0a1/venv-sdist/lib/python3.12/site-packages/yanxu_harness/__init__.py",
+      "mcp_suite": {
+        "errors": 0,
+        "failed": 0,
+        "passed": 92,
+        "skipped": 0
+      },
+      "probe_exit": 0,
+      "probe_tail": "ok   unknown_window {\"business_file\": 1, \"ledger_state\": \"unknown\", \"review\": \"unknown\", \"second_attempt\": \"unknown\", \"server_side_calls\": 1, \"status\": \"unknown\"}"
+    },
+    "ok": true
+  },
+  "extra_wheel": {
+    "detail": {
+      "artifact": "yanxu_harness-0.3.0a1-py3-none-any.whl",
+      "examples": {
+        "11_mcp_stdio.py": 0,
+        "12_mcp_http_recovery.py": 0
+      },
+      "full_suite": {
+        "errors": 0,
+        "failed": 0,
+        "passed": 1362,
+        "skipped": 36
+      },
+      "install_exit": 0,
+      "installed_from": "<VOLUME>/coding/yanxu_harness/build/release-0.3.0a1/venv-wheel/lib/python3.12/site-packages/yanxu_harness/__init__.py",
+      "mcp_suite": {
+        "errors": 0,
+        "failed": 0,
+        "passed": 92,
+        "skipped": 0
+      },
+      "probe_exit": 0,
+      "probe_tail": "ok   unknown_window {\"business_file\": 1, \"ledger_state\": \"unknown\", \"review\": \"unknown\", \"second_attempt\": \"unknown\", \"server_side_calls\": 1, \"status\": \"unknown\"}"
+    },
+    "ok": true
+  },
+  "ok": true,
+  "python": "3.12.13",
+  "python_floor": {
+    "detail": "no Python 3.10 interpreter on this machine; recorded as an environment blocker, not as a pass (see docs/mcp-client-delivery-report.zh-CN.md)",
+    "ok": false
+  },
+  "wheelhouse": "/tmp/mcp-wheelhouse-312"
+}
