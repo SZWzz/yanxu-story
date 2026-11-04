@@ -17,6 +17,7 @@ const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 
 const { expectedArchFor, readBinaryArch, readBinaryPlatform } = require('./src/binary-arch');
+const { relocateResourceSymlinks } = require('./src/relocate-resources');
 
 module.exports = {
   packagerConfig: {
@@ -53,9 +54,12 @@ module.exports = {
      * keeps the nested frameworks consistent.
      */
     postPackage: async (_forgeConfig, options) => {
-      if (options.platform !== 'darwin') return;
       const fs = require('node:fs');
       for (const outputPath of options.outputPaths || []) {
+        if (options.platform !== 'darwin') {
+          relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(outputPath, 'resources', 'sidecar'));
+          continue;
+        }
         // `outputPaths` is the per-platform output directory (it contains the
         // `.app`), not the bundle itself.
         const bundles = fs.existsSync(outputPath) && outputPath.endsWith('.app')
@@ -67,9 +71,11 @@ module.exports = {
           throw new Error(`no .app bundle found under ${outputPath}`);
         }
         for (const bundle of bundles) {
+          relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(bundle, 'Contents', 'Resources', 'sidecar'));
           execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], {
             stdio: 'inherit',
           });
+          execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
         }
       }
     },
