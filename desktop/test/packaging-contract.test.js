@@ -64,6 +64,7 @@ test('packaging refuses a sidecar built for another CPU', () => {
 });
 
 test('the CI matrix really builds both macOS architectures and Windows x64', () => {
+  assert.match(workflow, /push:\s*\n\s*branches:\s*\['codex\/alpha-build-\*'\]/);
   assert.match(workflow, /runner:\s*macos-14/);
   assert.match(workflow, /arch:\s*arm64/);
   assert.match(workflow, /runner:\s*macos-15-intel/);
