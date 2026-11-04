@@ -69,7 +69,8 @@ jobs:
           import json, pathlib
           info = json.loads(pathlib.Path("desktop/resources/sidecar/build-info.json").read_text(encoding="utf-8"))
           print("sidecar build info:", info["machine"], info["python"])
-          assert info["machine"] == "${{ matrix.arch }}", info
+          expected_machine = {"arm64": "arm64", "x64": "x86_64"}["${{ matrix.arch }}"]
+          assert info["machine"] == expected_machine, info
           assert pathlib.Path("desktop/resources/sidecar/_internal/frontend/dist/index.html").is_file()
           PY
           python desktop/scripts/smoke-sidecar.py

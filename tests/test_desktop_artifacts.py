@@ -4,6 +4,24 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
+
+
+@pytest.mark.parametrize(("arch", "machine"), [("arm64", "arm64"), ("x64", "x86_64")])
+def test_macos_ci_accepts_the_native_python_machine_name(tmp_path, monkeypatch, arch, machine):
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.safe_load((root / ".github/workflows/desktop-installers.yml").read_text(encoding="utf-8"))
+    step = next(step for step in workflow["jobs"]["macos"]["steps"] if step.get("name") == "Build the frozen sidecar")
+    # Execute the actual verification heredoc against a representative build layout.
+    inline = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    sidecar = tmp_path / "desktop/resources/sidecar"
+    (sidecar / "_internal/frontend/dist").mkdir(parents=True)
+    (sidecar / "_internal/frontend/dist/index.html").write_text("built", encoding="utf-8")
+    import json
+
+    (sidecar / "build-info.json").write_text(json.dumps({"machine": machine, "python": "3.12"}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    exec(compile(inline.replace("${{ matrix.arch }}", arch), "<macos-build-verification>", "exec"), {})
 
 
 def test_windows_smoke_finds_the_frozen_exe_before_checking_its_resources(tmp_path, monkeypatch):
