@@ -49,6 +49,9 @@ async function main() {
     assert.equal(fs.existsSync(path.join(workspace, '.storyide')), false);
     // Stub only the OS folder-dialog response, then click the actual renderer UI.
     await app.evaluate(({ dialog }, selected) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] }); }, workspace);
+    // Hidden Windows windows can suspend animation frames, preventing Playwright
+    // from observing a stable target. Exercise the actual visible UI for clicks.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((window) => window.show()));
     await page.getByRole('button', { name: '选择其他文件夹…', exact: true }).click();
     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120000 });
     const selected = await page.evaluate(() => window.yanxuDesktop.getStatus());
