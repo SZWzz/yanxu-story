@@ -237,7 +237,8 @@ def main() -> int:
         config_file = REPO_ROOT / "config.yaml"
         mode = "development"
     else:
-        executable = Path(args.command or (DEFAULT_SIDECAR / "yanxu-sidecar"))
+        filename = "yanxu-sidecar.exe" if os.name == "nt" else "yanxu-sidecar"
+        executable = Path(args.command or (DEFAULT_SIDECAR / filename))
         if not executable.is_file():
             raise SystemExit(f"sidecar executable missing: {executable}")
         command = [str(executable)]
