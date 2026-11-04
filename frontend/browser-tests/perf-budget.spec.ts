@@ -141,13 +141,48 @@ test.describe('T20 性能门禁（§10.3）', () => {
 
     const openSamples: number[] = [];
     for (let sample = 1; sample <= OPEN_SAMPLES; sample += 1) {
-      const name = `章节-${String(sample * 37).padStart(4, '0')}`;
+      const index = sample * 37;
+      const path = `perf/章节-${String(index).padStart(4, '0')}.md`;
+      const heading = `章节 ${index}`;
       await page.getByRole('button', { name: '打开文稿' }).click();
       await expect(tree).toBeVisible();
-      const start = Date.now();
-      await page.getByRole('treeitem', { name: new RegExp(name) }).click();
-      await page.getByRole('textbox', { name: '文档正文' }).waitFor({ state: 'visible' });
-      openSamples.push(Date.now() - start);
+      // Measure inside the browser from the actual pointer event to the requested
+      // document appearing in CodeMirror. Locator resolution for an accessible name
+      // across 1,000 rows is Playwright harness work, and waiting for a visible editor
+      // can return on the previously active document before this GET has completed.
+      const openMeasurement = page.evaluate(({ targetPath, targetHeading }) => new Promise<number>((resolve, reject) => {
+        const editor = document.querySelector('.cm-content');
+        if (!editor) {
+          reject(new Error('编辑器还没挂载'));
+          return;
+        }
+        let startedAt = 0;
+        const finish = (error?: Error) => {
+          window.clearTimeout(timeout);
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          observer.disconnect();
+          if (error) reject(error);
+          else resolve(performance.now() - startedAt);
+        };
+        const onPointerDown = (event: PointerEvent) => {
+          const row = (event.target as Element | null)?.closest<HTMLElement>(
+            '[role="treeitem"][data-path]',
+          );
+          if (row?.dataset.path === targetPath) startedAt = performance.now();
+        };
+        const observer = new MutationObserver(() => {
+          if (startedAt && editor.textContent?.includes(targetHeading)) finish();
+        });
+        const timeout = window.setTimeout(
+          () => finish(new Error(`文稿 ${targetPath} 未在 10 秒内显示`)),
+          10_000,
+        );
+        observer.observe(editor, { childList: true, characterData: true, subtree: true });
+        document.addEventListener('pointerdown', onPointerDown, true);
+      }), { targetPath: path, targetHeading: heading });
+      await page.locator(`[role="treeitem"][data-path=${JSON.stringify(path)}]`).click();
+      openSamples.push(await openMeasurement);
+      await expect(page.getByRole('textbox', { name: '文档正文' })).toContainText(heading);
       await page.getByRole('button', { name: '收起文稿工作区' }).click();
     }
 

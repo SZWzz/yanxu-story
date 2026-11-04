@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { fillSidebarSearch } from './sidebar';
 
 let project = '';
 
@@ -29,7 +30,7 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByTestId('sidebar-task-select').click();
@@ -95,7 +96,7 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
   await resumedSessionRow.getByTestId('sidebar-task-select').click();

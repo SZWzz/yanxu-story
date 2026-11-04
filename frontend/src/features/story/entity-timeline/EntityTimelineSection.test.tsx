@@ -99,9 +99,13 @@ describe('EntityTimelineSection', () => {
       refreshToken={0} onOpenSource={onOpenSource}
     />);
 
-    const position = await screen.findByRole('option', { name: '灯塔初见 · 顺序待定' });
     expect(fetchEntityTimeline).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('combobox', { name: '查看故事时点' }), { target: { value: 'pos_1' } });
+    const positionSelect = screen.getByRole('button', { name: /查看时点/ });
+    expect(positionSelect.tagName).toBe('BUTTON');
+    await waitFor(() => expect(positionSelect.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(positionSelect);
+    const position = await screen.findByRole('option', { name: '灯塔初见 · 顺序待定' });
+    fireEvent.click(position);
 
     expect((await screen.findByText('归还钥匙')).textContent).toContain('归还钥匙');
     expect(screen.getAllByText(/计划中/)).toHaveLength(2);
@@ -114,7 +118,7 @@ describe('EntityTimelineSection', () => {
     expect(fetchEntityTimeline).toHaveBeenCalledWith('alpha', PERSON.id, 'pos_1');
     fireEvent.click(screen.getByRole('button', { name: '打开来源' }));
     expect(onOpenSource).toHaveBeenCalledWith('chapters/chapter-3.md');
-    expect(position.textContent).toContain('灯塔初见');
+    expect(positionSelect.textContent).toContain('灯塔初见');
   });
 
   it('shows empty and failed states without selecting a position implicitly', async () => {

@@ -63,13 +63,15 @@ describe('memory panel', () => {
     render(<MemoryPanel projectId="alpha" />);
     await waitFor(() => expect(fetchMemoryFace).toHaveBeenCalled());
 
+    fireEvent.click(screen.getByRole('button', { name: /记忆类型/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'constraint' }));
     fireEvent.change(screen.getByLabelText('新记忆内容'), { target: { value: '船名不能改' } });
     fireEvent.click(screen.getByRole('button', { name: '记为候选' }));
 
     await waitFor(() => expect(screen.getByTestId('memory-candidate-row')).toBeTruthy());
     expect(screen.queryAllByTestId('memory-active-row')).toHaveLength(0);
     // 面板只交自己收到的那两样：候选状态由服务层/服务端决定，界面不预先盖章。
-    expect(proposeLongTerm).toHaveBeenCalledWith('alpha', { kind: 'preference', content: '船名不能改' });
+    expect(proposeLongTerm).toHaveBeenCalledWith('alpha', { kind: 'constraint', content: '船名不能改' });
   });
 
   it('activates with the revision the row it rendered carries', async () => {

@@ -3,6 +3,8 @@
 export interface AppConfig {
   name: string;
   version: string;
+  /** Absolute vault root reported by the backend; the folder projects are written into. */
+  workspaceRoot: string;
   searchEnabled: boolean;
   demoMode: boolean;
   alreadyDonated: boolean;
@@ -62,6 +64,8 @@ function isAppConfig(value: unknown): value is AppConfig {
   return (
     typeof candidate.name === 'string' &&
     typeof candidate.version === 'string' &&
+    // 工作区位置是界面要显示的事实；缺了它宁可报「malformed」，也不显示一个猜的路径。
+    typeof candidate.workspaceRoot === 'string' &&
     typeof candidate.story?.projectId === 'string' &&
     typeof candidate.authentication?.enabled === 'boolean'
   );

@@ -99,3 +99,11 @@ frontend/vendor/source-han/
 /docs/implementation/f02-sidebar-after/*.png
 # F04 unknown 那一趟的截图：同一口径，入库的只有旁边那份逐格读数 JSON。
 /docs/implementation/f04-unknown-proof/*.png
+
+# Electron desktop shell: installed dependencies and build outputs are never committed.
+# The frozen sidecar under desktop/resources/ is millions of bytes of Python runtime;
+# CI rebuilds it per platform/architecture (desktop/scripts/build-sidecar.py).
+/desktop/node_modules/
+/desktop/out/
+/desktop/build/
+/desktop/resources/

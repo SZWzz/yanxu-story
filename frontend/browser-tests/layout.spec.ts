@@ -39,7 +39,7 @@ test.describe('wide desktop', () => {
     const dock = page.getByRole('region', { name: '文稿工作区' });
     const before = (await dock.boundingBox())!.width;
 
-    await page.getByRole('button', { name: '放大' }).click();
+    await page.getByRole('button', { name: '放大', exact: true }).click();
     await expect(dock).toBeVisible();
     const after = (await dock.boundingBox())!.width;
     expect(after).toBeGreaterThan(before);

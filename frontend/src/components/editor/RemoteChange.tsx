@@ -1,7 +1,7 @@
 import { useState } from 'react';
+import { Button as HeroButton } from '@heroui/react';
 
 import { useDocumentsStore } from '../../state/documents';
-import { Button } from '../ui/Button';
 
 /**
  * The server moved under the author (T12, main plan §5 外部变化 / §5.1 服务端变化
@@ -45,23 +45,23 @@ export function RemoteChange({
           服务器上的这一版与你手上的草稿不同（外部编辑器、Agent 或另一个标签页写过）。你的文字还在，未被覆盖。
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
-          <Button variant="quiet" size="xs" onClick={() => setComparing((value) => !value)} aria-expanded={comparing}>
+          <HeroButton variant="tertiary" size="sm" onPress={() => setComparing((value) => !value)} aria-expanded={comparing}>
             {comparing ? '收起对比' : '比较两版'}
-          </Button>
-          <Button
-            variant="quiet"
-            size="xs"
-            onClick={() => {
+          </HeroButton>
+          <HeroButton
+            variant="tertiary"
+            size="sm"
+            onPress={() => {
               useDocumentsStore.getState().acceptRemoteVersion();
               setComparing(false);
             }}
           >
             采用服务器版本
-          </Button>
-          <Button
+          </HeroButton>
+          <HeroButton
             variant="primary"
-            size="xs"
-            onClick={() => {
+            size="sm"
+            onPress={() => {
               // Keeps the local text and clears the version, so the next write is a
               // compare-and-swap against a freshly read one — never a blind overwrite.
               useDocumentsStore.getState().keepLocalVersion();
@@ -70,7 +70,7 @@ export function RemoteChange({
             }}
           >
             保留我的并重新保存
-          </Button>
+          </HeroButton>
         </span>
       </div>
       {comparing && (

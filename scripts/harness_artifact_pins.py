@@ -5,9 +5,10 @@
 两边一起变，自证永远绿。这里放**代码**，wheel 放 `vendor/harness/`，两边分开改才有一处会红
 （门见 `tests/test_harness_artifact_lock.py`）。
 
-发行物的验收与构建来源（本地 alpha，未发布到任何索引）记录在
-`vendor/harness/{source.json,verification-report.md,mcp-gate-report.json}`；
-常量仍独立放在本模块，由制品锁定测试交叉核对。
+发行物的验收与构建来源（正式 PyPI 索引 + GitHub prerelease，同一份字节）记录在
+`vendor/harness/{source.json,verification-report.md,pypi-install-smoke.md}`；
+常量仍独立放在本模块，由制品锁定测试交叉核对。`0.3.0a1` 是本地 alpha，
+`0.5.0a1` 起每次换包都要先在 PyPI/Release 上核对 digest 与来源提交。
 
 更新发行物时按顺序做三件事：换 `vendor/harness/` 里的 wheel 与来源材料 → 改本文件的
 版本/文件名/digest/来源提交 → 跑 `tests/test_harness_artifact_lock.py` 与
@@ -23,16 +24,18 @@ HARNESS_DISTRIBUTION = "yanxu-harness"
 HARNESS_IMPORT_NAME = "yanxu_harness"
 
 #: 已验收并锁定的版本。依赖声明必须写成 `yanxu-harness==<这个值>`。
-HARNESS_VERSION = "0.3.0a1"
+HARNESS_VERSION = "0.5.0a1"
 
 #: 随仓库提供的 wheel 文件名；必须与 `HARNESS_VERSION` 自洽。
 HARNESS_WHEEL_FILENAME = f"{HARNESS_IMPORT_NAME}-{HARNESS_VERSION}-py3-none-any.whl"
 
 #: wheel 的 sha256（与发行报告的 `verification-report.md` 同一份制品）。
-HARNESS_WHEEL_SHA256 = "cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5"
+HARNESS_WHEEL_SHA256 = "7628bdf6d6133855289d616f1b07ed4e2257a0b80d24248b5536fe5a2efad5ee"
 
 #: 构建该 wheel 的源码提交（独立仓库 `yanxu_harness`，构建时工作树干净）。
-HARNESS_SOURCE_COMMIT = "6f16551502a87179dc3e69f77a97fbd8a00daaff"
+#: `v0.5.0a1` 是 annotated tag `ed0d1a49` 指向的提交；Release 页的
+#: `verification-report.md` 记录的就是这一行。
+HARNESS_SOURCE_COMMIT = "c6f8dca24b435c3ee7bab5802c3b1a02b7b0f712"
 
 #: 制品与来源材料的仓库位置（相对仓库根）。
 HARNESS_VENDOR_DIR = "vendor/harness"

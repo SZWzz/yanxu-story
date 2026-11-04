@@ -15,6 +15,7 @@ export type NotFound = { kind: 'not-found' };
 
 export interface DeliveryIssue {
   code: string;
+  count?: number;
   chapter_id?: string;
   note_path?: string;
   status?: string;
@@ -35,6 +36,7 @@ export interface DeliveryPreview {
   chapterOrder: string[];
   chapters: DeliveryChapterReference[];
   issues: DeliveryIssue[];
+  warnings?: DeliveryIssue[];
 }
 
 export interface DeliveryArtifact {
@@ -138,6 +140,9 @@ export async function previewDelivery(projectId: string, format = 'markdown'): P
   }
   const chapters = Array.isArray(body.chapters) ? body.chapters : null;
   if (chapters === null) return { kind: 'failed', detail: 'delivery preview 缺少章节列表' };
+  const preflight = body.preflight && typeof body.preflight === 'object'
+    ? body.preflight as Record<string, unknown>
+    : {};
   return {
     kind: 'ok',
     preview: {
@@ -147,6 +152,7 @@ export async function previewDelivery(projectId: string, format = 'markdown'): P
       chapterOrder: Array.isArray(body.chapter_order) ? (body.chapter_order as string[]) : [],
       chapters: chapters.map(chapterReferenceOf).filter((row): row is DeliveryChapterReference => row !== null),
       issues: Array.isArray(body.issues) ? (body.issues as DeliveryIssue[]) : [],
+      warnings: Array.isArray(preflight.warnings) ? (preflight.warnings as DeliveryIssue[]) : [],
     },
   };
 }

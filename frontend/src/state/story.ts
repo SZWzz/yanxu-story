@@ -34,7 +34,7 @@ import {
  * a setting would end up pointing at the wrong chapter.
  */
 
-export type StoryFace = 'entities' | 'relationships' | 'facts' | 'threads' | 'memory' | 'history';
+export type StoryFace = 'entities' | 'relationships' | 'facts' | 'threads' | 'memory' | 'history' | 'time' | 'workflows';
 const ENTITY_PAGE_SIZE = 50;
 const STORY_LIST_PAGE_SIZE = 50;
 
@@ -135,7 +135,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
   const faceListing = async (projectId: string, state: StoryState) => {
     // 记忆面与历史面各有自己的所有者（`state/memory` / `state/history` + 它们的服务），
     // 这里不代它们读，也不假装读到空的。
-    if (state.face === 'memory' || state.face === 'history') return null;
+    if (state.face === 'memory' || state.face === 'history' || state.face === 'time' || state.face === 'workflows') return null;
     if (state.face === 'entities') {
       return fetchEntities(projectId, { ...state.filters, limit: ENTITY_PAGE_SIZE, offset: 0 });
     }

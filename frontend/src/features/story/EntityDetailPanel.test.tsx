@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchPlaceProfile, patchPlaceProfile } from '../../services/storyPlaceProfile';
-import { fetchRelationships, type StoryEntityRow } from '../../services/story';
+import { fetchEntity, fetchFacts, fetchRelationships, type StoryEntityRow, type StoryFactRow } from '../../services/story';
 import { EntityDetailPanel } from './EntityDetailPanel';
 
 vi.mock('../../services/story', async (importOriginal) => ({
@@ -30,6 +30,12 @@ vi.mock('../../services/story', async (importOriginal) => ({
   fetchCognitions: vi.fn(async () => ({ kind: 'ok', cognitions: [], hasMore: false })),
   fetchStoryGraph: vi.fn(async () => ({ kind: 'failed', detail: 'not needed here' })),
 }));
+vi.mock('../../services/storyMaterials', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchMaterialFields: vi.fn(async () => ({ kind: 'ok', value: [] })),
+  fetchMaterialValues: vi.fn(async () => ({ kind: 'ok', value: { definitions: [], values: {}, revision_id: 'rev_empty' } })),
+  fetchMaterialTemplates: vi.fn(async () => ({ kind: 'ok', value: [] })),
+}));
 vi.mock('../../services/storyPlaceProfile', () => ({
   fetchPlaceProfile: vi.fn(),
   patchPlaceProfile: vi.fn(),
@@ -42,6 +48,7 @@ const PLACE: StoryEntityRow = {
 };
 
 function renderPanel(entity = PLACE) {
+  const onOpenEntity = vi.fn();
   render(
     <EntityDetailPanel
       projectId="alpha"
@@ -52,7 +59,7 @@ function renderPanel(entity = PLACE) {
       sourcePath={null}
       refreshToken={0}
       onOpenSource={vi.fn()}
-      onOpenEntity={vi.fn()}
+      onOpenEntity={onOpenEntity}
       onEditStoryline={vi.fn()}
       onOpenLegacyManager={vi.fn()}
       onUpdate={vi.fn()}
@@ -63,6 +70,7 @@ function renderPanel(entity = PLACE) {
       onRelationshipCreated={vi.fn()}
     />,
   );
+  return { onOpenEntity };
 }
 
 beforeEach(() => {
@@ -77,6 +85,93 @@ beforeEach(() => {
 });
 
 describe('EntityDetailPanel 简介与档案互不拼接', () => {
+  it('长简介默认收起，可展开阅读全文且不改原文', async () => {
+    const summary = '港口北侧的灯塔记录了守灯人每一次出航和归来的经历。'.repeat(15);
+    renderPanel({ ...PLACE, summary });
+    const toggle = await screen.findByRole('button', { name: '展开简介' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('entity-summary').textContent).toBe(summary);
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: '收起简介' }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('entity-summary').textContent).toBe(summary);
+  });
+
+  it('简介编辑明确标注简介，与人物性格等设定分开', async () => {
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑资料' }));
+    expect(screen.getByText('简介', { selector: 'label' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: '简介' })).toHaveProperty('value', PLACE.summary);
+  });
+
+  it('事实中的未加载对象按项目读取名称，名称可打开资料', async () => {
+    const target = { ...PLACE, id: 'ent_remote_object', name: '航海日志' };
+    vi.mocked(fetchEntity).mockResolvedValue({ kind: 'ok', entity: target });
+    vi.mocked(fetchFacts).mockResolvedValueOnce({ kind: 'ok', facts: [{
+      id: 'fact_reference', project_id: 'alpha', subject_entity_id: PLACE.id,
+      predicate: '保存', object_entity_id: target.id, object_value: null,
+      status: 'active', confidence: 'confirmed', evidence: [], notes: '', metadata: {}, source: 'manual', source_stamp: null,
+      revision_id: 'rev_fact', created_at: '', updated_at: '',
+    } as StoryFactRow] });
+    const { onOpenEntity } = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    const facts = await screen.findByRole('region', { name: '相关事实' });
+    fireEvent.click(await within(facts).findByRole('button', { name: '打开资料 航海日志' }));
+    expect(onOpenEntity).toHaveBeenCalledExactlyOnceWith(target.id);
+    expect(facts.textContent).not.toContain(target.id);
+    expect(fetchEntity).toHaveBeenCalledWith('alpha', target.id);
+  });
+
+  it('先读设定，故事关联和技术信息按需查看', async () => {
+    renderPanel();
+    expect(await screen.findByText('灯塔')).toBeTruthy();
+    const extensions = screen.getByRole('region', { name: '扩展属性' });
+    expect(within(extensions).getByRole('button', { name: '收起扩展属性' }).getAttribute('aria-expanded')).toBe('true');
+    const profile = screen.getByRole('region', { name: '地点档案' });
+    expect(extensions.compareDocumentPosition(profile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('button', { name: '设定', pressed: true })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '关联' })).toBeNull();
+    const info = screen.getByText('资料信息').closest('details');
+    expect(info?.open).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    expect(screen.getByRole('region', { name: '关联' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '地点档案' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '设定' }));
+    expect(screen.getByRole('region', { name: '地点档案' })).toBeTruthy();
+  });
+
+  it('切换内容时保留尚未保存的设定草稿', async () => {
+    renderPanel();
+    const profile = await screen.findByRole('region', { name: '地点档案' });
+    fireEvent.click(within(profile).getByRole('button', { name: '编辑' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '环境' }), { target: { value: '未保存的海雾' } });
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    fireEvent.click(screen.getByRole('button', { name: '设定' }));
+    expect(screen.getByRole('textbox', { name: '环境' })).toHaveProperty('value', '未保存的海雾');
+    expect(patchPlaceProfile).not.toHaveBeenCalled();
+  });
+
+  it('日常关联先显示关系和事实，高级设置默认收起且展开后可继续使用', async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    expect(await screen.findByRole('region', { name: '相关事实' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '知情与披露' })).toBeNull();
+    const summary = screen.getByText('时点、知情与可见范围', { selector: 'summary' });
+    expect(summary.closest('details')?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(await screen.findByRole('region', { name: '知情与披露' })).toBeTruthy();
+  });
+
+  it('资料顶部可以直接选择编辑档案，不进入简介编辑，也不写入数据', async () => {
+    renderPanel();
+    await screen.findByText('灯塔');
+    fireEvent.click(screen.getByRole('button', { name: /选择编辑内容/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '详细设定' }));
+    expect(await screen.findByRole('textbox', { name: '环境' })).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '简介' })).toBeNull();
+    expect(patchPlaceProfile).not.toHaveBeenCalled();
+  });
+
   it('长版本号缩写展示，悬停与辅助技术仍可读取完整版本', async () => {
     const revision = 'rev_header_long_1234567890abcdef';
     renderPanel({ ...PLACE, revision_id: revision });
@@ -118,6 +213,7 @@ describe('EntityDetailPanel 简介与档案互不拼接', () => {
     });
     renderPanel();
 
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
     const summary = within(screen.getByTestId('entity-relations-summary'));
     expect(await summary.findByText(/守灯人（守护）/)).toBeTruthy();
     expect(summary.queryByText(/这是一段很长的关联资料简介/)).toBeNull();

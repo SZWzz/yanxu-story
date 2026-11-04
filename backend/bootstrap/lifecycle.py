@@ -66,7 +66,25 @@ def create_lifespan(runtime: AppRuntime, hooks: LifecycleHooks):
                     await shutdown()
             except Exception as exc:
                 logger.warning("Agent service shutdown failed: %s", type(exc).__name__)
+            try:
+                # New dispatch is already stopped (the agent service ran first); now close
+                # the manager bounded and let it reap its stdio process groups.
+                mcp_runtime = getattr(runtime, "mcp_runtime", None)
+                close_mcp = getattr(mcp_runtime, "close", None)
+                if callable(close_mcp):
+                    await close_mcp()
+            except Exception as exc:
+                logger.warning("MCP runtime shutdown failed: %s", type(exc).__name__)
             finally:
+                # 关掉之后**不留缓存**：同一个进程里的下一次启动（TestClient 多次、嵌入宿主重建 app、
+                # 失败启动后重试）必须构造新的 service。留着已 shutdown 的对象会被 `get_story_agent_service`
+                # 直接复用 —— 实测形状是「创建会话 500」，而不是一个清楚的「未启动」错误。
+                # 本地 RAG 模型管理器同一个道理（`manager_for_runtime` 也是「缓存里没有才新建」）。
+                runtime.agent_service = None
+                runtime.agent_service_root = ""
+                # 关闭后不留 cache：下一次启动（TestClient 多次、失败启动重试）要能重新构建。
+                runtime.mcp_runtime = None
+                runtime.local_rag_model_manager = None
                 try:
                     if runtime.note_index_task is not None:
                         await asyncio.gather(runtime.note_index_task, return_exceptions=True)

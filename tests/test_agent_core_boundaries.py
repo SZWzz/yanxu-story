@@ -210,6 +210,7 @@ def test_the_old_core_path_is_an_alias_not_a_second_implementation() -> None:
         "cancellation",
         "events",
         "messages",
+        "outcome",
         "queues",
         "stream",
         "tool_execution",

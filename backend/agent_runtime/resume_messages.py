@@ -89,27 +89,54 @@ def _child_wait_result(
         "kind": "child_result",
         "interaction_id": str(interaction.get("interaction_id") or ""),
     }
+    result = decision.get("result") if isinstance(decision.get("result"), Mapping) else {}
+    # RB03：完成度/缺项/额度是**与终态并列**的事实 —— 父任务要能看到「查到什么、哪些没查、
+    # 为什么停、用了几次」，而不是只收到一句 error。
+    outcome_fields: dict[str, Any] = {
+        "completion": str(result.get("completion") or "unknown"),
+        "stop_reason": str(result.get("stop_reason") or ""),
+        "checked": list(result.get("checked") or []),
+        "unverified": list(result.get("unverified") or []),
+        "budget": dict(result.get("budget") or {}),
+    }
     if status == "succeeded":
-        result = decision.get("result")
         payload: dict[str, Any] = {
             "status": "ok",
-            "findings": str((result or {}).get("findings") or "") if isinstance(result, Mapping) else "",
-            "sources": list((result or {}).get("sources") or []) if isinstance(result, Mapping) else [],
+            "findings": str(result.get("findings") or ""),
+            "sources": list(result.get("sources") or []),
             "source": dict(decision.get("source") or {}),
             "version": dict(decision.get("version") or {}),
+            **outcome_fields,
         }
+        for key in ("truncated", "result_ref", "result_sha256", "result_chars"):
+            if result.get(key) is not None:
+                payload[key] = result[key]
         if not payload["findings"]:
             return f"child run for tool call {call.id} returned without findings"
         return _json_result(call, payload, details=details)
     if status in {"failed", "cancelled", "refused", "outcome_unknown"}:
+        payload = {
+            "error": {
+                "code": str(decision.get("code") or f"child_{status}"),
+                "message": str(decision.get("reason") or "只读子任务没有给出可用结果。"),
+            },
+            **outcome_fields,
+        }
+        # 部分结果是有来源的材料：带上它，但**不**改变"这一笔没有完整成功"这个事实。
+        partial_findings = str(result.get("findings") or "")
+        if partial_findings:
+            payload["partial"] = {
+                "findings": partial_findings,
+                "sources": list(result.get("sources") or []),
+                "version": dict(decision.get("version") or {}),
+                "completion": outcome_fields["completion"],
+                "stop_reason": outcome_fields["stop_reason"],
+                "unverified": outcome_fields["unverified"],
+                "budget": outcome_fields["budget"],
+            }
         return _json_result(
             call,
-            {
-                "error": {
-                    "code": str(decision.get("code") or f"child_{status}"),
-                    "message": str(decision.get("reason") or "只读子任务没有给出可用结果。"),
-                }
-            },
+            payload,
             details={**details, "kind": f"child_{status}"},
             is_error=True,
         )

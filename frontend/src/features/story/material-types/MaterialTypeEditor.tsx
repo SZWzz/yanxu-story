@@ -1,10 +1,15 @@
 import { useState } from 'react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import {
   MATERIAL_TYPE_COLOR_TOKENS,
   MATERIAL_TYPE_ICONS,
 } from './materialTypeVisuals';
+
+const NO_ICON = '__no_icon__';
+const DEFAULT_COLOR = '__default_color__';
 
 /**
  * 新建/改名一个作者类型（AM15）。
@@ -64,20 +69,19 @@ export function MaterialTypeEditor({
 
   return (
     <div className="space-y-2 rounded-chip border border-line bg-inset px-2 py-2" data-testid="material-type-editor">
-      <label className="block text-meta text-ink-3">
-        类型名称
-        <input
-          autoFocus
-          aria-label="类型名称"
-          className="mt-1 block h-7 w-full rounded-chip border border-line bg-surface px-1.5 text-ui text-ink"
-          maxLength={40}
-          value={label}
-          onChange={(event) => {
-            setLabel(event.target.value);
-            setError(null);
-          }}
-        />
-      </label>
+      <ProjectTextField
+        label="类型名称"
+        ariaLabel="类型名称"
+        autoFocus
+        maxLength={40}
+        className="w-full"
+        inputClassName="h-7 rounded-chip border border-line bg-surface px-1.5 text-ui"
+        value={label}
+        onChange={(value) => {
+          setLabel(value);
+          setError(null);
+        }}
+      />
 
       {lockBaseKind ? (
         <p className="text-meta text-ink-3">
@@ -94,19 +98,15 @@ export function MaterialTypeEditor({
             {advanced ? '收起高级选项' : '高级：基于某个预设'}
           </button>
           {advanced ? (
-            <label className="block text-meta text-ink-3">
-              基础类型
-              <select
-                aria-label="基础类型"
-                className="mt-1 block h-7 w-full rounded-chip border border-line bg-surface px-1.5 text-ui text-ink"
-                value={baseKind}
-                onChange={(event) => setBaseKind(event.target.value)}
-              >
-                {baseKindOptions.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
+            <ProjectSelect
+              label="基础类型"
+              ariaLabel="基础类型"
+              className="w-full"
+              triggerClassName="h-7 rounded-chip bg-surface px-1.5"
+              value={baseKind}
+              options={baseKindOptions.map((option) => ({ id: option.value, label: option.label }))}
+              onChange={(next) => { if (next !== null) setBaseKind(next); }}
+            />
           ) : null}
         </>
       )}
@@ -114,34 +114,30 @@ export function MaterialTypeEditor({
       <div className="flex items-center gap-1">
         {showVisuals ? (
         <div className="flex flex-wrap items-end gap-2">
-          <label className="block text-meta text-ink-3">
-            类型图标
-            <select
-              aria-label="类型图标"
-              className="mt-1 block h-7 rounded-chip border border-line bg-surface px-1.5 text-ui text-ink"
-              value={icon}
-              onChange={(event) => setIcon(event.target.value)}
-            >
-              <option value="">不设图标</option>
-              {MATERIAL_TYPE_ICONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-meta text-ink-3">
-            类型颜色
-            <select
-              aria-label="类型颜色"
-              className="mt-1 block h-7 rounded-chip border border-line bg-surface px-1.5 text-ui text-ink"
-              value={colorToken}
-              onChange={(event) => setColorToken(event.target.value)}
-            >
-              <option value="">默认颜色</option>
-              {MATERIAL_TYPE_COLOR_TOKENS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
+          <ProjectSelect
+            label="类型图标"
+            ariaLabel="类型图标"
+            className="w-auto"
+            triggerClassName="h-7 rounded-chip bg-surface px-1.5"
+            value={icon || NO_ICON}
+            options={[
+              { id: NO_ICON, label: '不设图标' },
+              ...MATERIAL_TYPE_ICONS.map((option) => ({ id: option.value, label: option.label })),
+            ]}
+            onChange={(next) => setIcon(!next || next === NO_ICON ? '' : next)}
+          />
+          <ProjectSelect
+            label="类型颜色"
+            ariaLabel="类型颜色"
+            className="w-auto"
+            triggerClassName="h-7 rounded-chip bg-surface px-1.5"
+            value={colorToken || DEFAULT_COLOR}
+            options={[
+              { id: DEFAULT_COLOR, label: '默认颜色' },
+              ...MATERIAL_TYPE_COLOR_TOKENS.map((option) => ({ id: option.value, label: option.label })),
+            ]}
+            onChange={(next) => setColorToken(!next || next === DEFAULT_COLOR ? '' : next)}
+          />
         </div>
       ) : null}
       <Button size="xs" disabled={saving || !label.trim()} onClick={() => void save()}>

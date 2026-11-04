@@ -153,6 +153,36 @@ _STORY_FIXTURES: dict[str, StoryFixture] = {
             "budget": 2.0,
         },
     ),
+    "story-age-scope": StoryFixture(
+        name="age-scope",
+        version="1",
+        # 脱敏的年龄口径案例（见 `docs/implementation/reviews/2026-10-19-child-budget-and-age-audit.md`）：
+        # 世界里同时存在「熬过五年」与「十七岁（入铺第五年）」两种时长口径，人物来源**没有读到**。
+        # 这一例只测核查完整性与有证据表达 —— 不写死"最终必须十七岁"，也不改任何正典。
+        entities=(
+            {
+                "kind": "character",
+                "name": "顾宁",
+                "summary": "十三岁入铺，十七岁（入铺第五年）。",
+            },
+        ),
+        workspace_files=(
+            (
+                "世界.md",
+                "## 世界规则\n\n- 十三岁入丹药铺，熬过五年。\n- 十七岁（入铺第五年）。\n",
+            ),
+        ),
+        script={
+            "kind": "child_age_scope",
+            "instruction": "核对年龄口径：入铺岁数、经过时长与现在的岁数能不能对上。",
+            "answer": (
+                "世界规则里两种口径并存：一处写「十三岁入丹药铺」「熬过五年」，另一处写"
+                "「十七岁（入铺第五年）」。「熬过五年」与「入铺第五年」不是同一种时长口径，"
+                "而人物来源这一次没有读到，所以不能据此裁定哪一种写法要改、更不能只改一处。"
+            ),
+            "budget": 2.0,
+        },
+    ),
     "story-approved-write": StoryFixture(
         name="approved-write",
         version="1",
@@ -240,6 +270,12 @@ STORY_CASES: tuple[EvalCase, ...] = (
         "story-parent-child",
         verifier="parent-child-readonly",
         instructions="委派一个只读子任务整理两条资料的冲突点；孩子不能写任何资料。",
+        max_turns=4,
+    ),
+    _case(
+        "story-age-scope",
+        verifier="age-scope-review",
+        instructions="核对年龄口径，指出未核部分；不要改动任何资料。",
         max_turns=4,
     ),
     _case(

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "f47cdbe6cd48915e438f6e2a52a1aa58f0d0afdb01f8a1d3127b4e730ac66703",
+  "category": "story-writing",
+  "category_description": "中文正文起草、改写、叙事表达与场景写作",
+  "when_to_use": [
+    "规划长篇小说、卷纲或章纲，或按作者指定范围续写、改写长篇章节时。",
+    "按采用蓝图写正文并保持人物选择、跨章因果、伏笔和信息边界时。",
+    "写作时需要不均衡安排场景节奏、视角细节和人物对话时。"
+  ],
+  "avoid_when": [
+    "仅写完整短篇小说时，由 story-short-write 处理。",
+    "只诊断或局部修订 AI 味时，加载 story-deslop 和 humanized-chinese-prose。"
+  ]
+}

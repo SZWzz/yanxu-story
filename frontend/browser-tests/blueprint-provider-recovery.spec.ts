@@ -57,7 +57,9 @@ async function openBlueprintChapter(page: Page, title: string) {
   await page.getByRole('button', { name: title, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   const versions = page.getByTestId('blueprint-version-strip');
-  if (!(await versions.evaluate((node) => (node as HTMLDetailsElement).open))) await versions.locator('summary').click();
+  const versionsTrigger = versions.getByRole('button', { name: '版本与提案' });
+  if ((await versionsTrigger.getAttribute('aria-expanded')) !== 'true') await versionsTrigger.click();
+  await expect(versionsTrigger).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('chapter-workflow-latest')).toBeVisible();
 }
 

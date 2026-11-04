@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
 import { Button } from '../../../components/ui/Button';
 import { fetchEntity, type StoryEntityRow } from '../../../services/story';
 import {
@@ -73,12 +75,12 @@ function ProfileFieldReadRow({ field }: { field: PresentedField }) {
     ? `${field.text.slice(0, MATERIAL_READ_EXPAND_LIMIT)}…`
     : field.text;
   return (
-    <div className="grid min-h-11 min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-start gap-4 border-b border-line-soft py-3 md:grid-cols-[7.5rem_minmax(0,1fr)]">
-      <dt className="text-ui leading-5 text-ink-2">{field.label}</dt>
+    <div className="min-w-0 space-y-2">
+      <dt className="text-ui font-medium leading-5 text-ink-2">{field.label}</dt>
       <dd className="min-w-0">
         <p
           data-testid={`profile-read-${field.id}`}
-          className="whitespace-pre-wrap break-words text-ui leading-5 text-ink"
+          className="max-w-prose whitespace-pre-wrap break-words text-body leading-7 text-ink"
         >
           {shown}
         </p>
@@ -110,7 +112,7 @@ export function StructuredProfileReadView({
     return <p className="text-meta text-ink-3">还没有填写{title}。</p>;
   }
   return (
-    <dl className="min-w-0">
+    <dl className="min-w-0 space-y-5 pt-2">
       {filled.map((field) => <ProfileFieldReadRow key={field.id} field={field} />)}
     </dl>
   );
@@ -303,16 +305,22 @@ export function StructuredProfileEditor<TProfile extends object>({
   });
 
   /** 进编辑态前先过协调器：别的区脏就先把作者的选择问清楚。没挡住时同步进编辑态。 */
-  const beginEdit = () => {
+  const editorRef = useRef<HTMLElement>(null);
+  const beginEdit = (focus = false) => {
+    const enter = () => {
+      setMode('edit');
+      if (focus) focusMaterialEditor(editorRef.current);
+    };
     const claim = section.enter();
     if (typeof claim === 'string') {
-      if (claim !== 'blocked') setMode('edit');
+      if (claim !== 'blocked') enter();
       return;
     }
     void claim.then((resolved) => {
-      if (resolved !== 'blocked') setMode('edit');
+      if (resolved !== 'blocked') enter();
     });
   };
+  useMaterialEditAction('profile', () => beginEdit(true), loaded.kind === 'ready' && !saving);
 
   const hasFilledFields = loaded.kind === 'ready'
     && presentFilledFields(fields, loaded.value.profile).length > 0;
@@ -326,7 +334,7 @@ export function StructuredProfileEditor<TProfile extends object>({
   };
 
   return (
-    <section aria-labelledby={`${entity.kind}-profile-title`} className="space-y-2 py-3">
+    <section ref={editorRef} aria-labelledby={`${entity.kind}-profile-title`} className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 id={`${entity.kind}-profile-title`} className="text-ui font-medium text-ink">{title}</h3>
@@ -361,27 +369,26 @@ export function StructuredProfileEditor<TProfile extends object>({
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
           {fields.map((field) => (
-            <label key={field.id} className="min-w-0 text-meta text-ink-3">
-              {field.label}
-              <textarea
-                aria-label={field.label}
-                autoComplete="off"
-                className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                disabled={loaded.kind !== 'ready' || saving}
-                maxLength={field.maxLength}
-                placeholder={field.placeholder}
-                value={draft[field.id] ?? ''}
-                onChange={(event) => {
-                  const value = event.target.value;
+            <ProjectTextAreaField
+              key={field.id}
+              label={field.label}
+              value={draft[field.id] ?? ''}
+              autoComplete="off"
+              rows={3}
+              disabled={loaded.kind !== 'ready' || saving}
+              maxLength={field.maxLength}
+              placeholder={field.placeholder}
+              description={(
+                <span className="block text-right text-meta text-ink-3/80">
+                  {(draft[field.id] ?? '').length}/{field.maxLength}
+                </span>
+              )}
+              onChange={(value) => {
                   updateDraft({ ...draftRef.current, [field.id]: value });
                   setError(null);
                   setNotice(null);
-                }}
-              />
-              <span className="mt-1 block text-right text-meta text-ink-3/80">
-                {(draft[field.id] ?? '').length}/{field.maxLength}
-              </span>
-            </label>
+              }}
+            />
           ))}
         </div>
       )}

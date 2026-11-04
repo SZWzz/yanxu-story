@@ -128,7 +128,7 @@ export function ConversationActions({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         title={`对话操作：${task.title}`}
-        className="absolute top-1/2 right-1 grid size-7 -translate-y-1/2 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="absolute top-1/2 right-1 z-20 grid size-7 -translate-y-1/2 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         onClick={(event) => {
           event.stopPropagation();
           setOpen((value) => !value);

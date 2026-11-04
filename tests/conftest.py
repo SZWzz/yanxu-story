@@ -12,6 +12,15 @@ def isolate_provider_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENCODE_AUTH_FILE", str(tmp_path / "opencode-auth.json"))
     monkeypatch.delenv("STORYIDE_API_KEY", raising=False)
     monkeypatch.delenv("STORYIDE_PROVIDER_CONFIG_KEY", raising=False)
+    # MCP 的服务定义与秘密同样住在用户级配置目录（YMC01）。不给它们临时路径，
+    # 一次设置用例就会改写开发者本机的真实服务清单或凭据。
+    monkeypatch.setenv(
+        "STORYIDE_MCP_CONFIG_FILE", str(tmp_path / "agent" / "mcp-servers.json")
+    )
+    monkeypatch.setenv(
+        "STORYIDE_MCP_SECRETS_FILE", str(tmp_path / "agent" / "mcp-secrets.json")
+    )
+    monkeypatch.delenv("STORYIDE_MCP_CONFIG_KEY", raising=False)
 
 
 @pytest.fixture()

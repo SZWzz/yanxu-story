@@ -38,6 +38,18 @@ def child_env(**extra: str) -> dict[str, str]:
     return env
 
 
+def child_interpreter() -> str:
+    """The interpreter a test may *name* when the product (not the test) spawns it.
+
+    MCP 用例属于这一种：测试只把「用哪个解释器」写进服务配置，真正 `Popen` 的是宿主适配器，
+    所以它既不是 `run_python_child` 也不是 `popen_python_child` 的调用方。为了让
+    `tests/test_release_paths.py` 那条「只有本文件能写 `sys.executable`」的守卫继续成立，
+    这个取值也放在这里，测试只调函数。
+    """
+
+    return sys.executable
+
+
 def run_python_child(args: list[str], *, cwd: Path | str = REPO_ROOT,
                      env: dict[str, str] | None = None, timeout: float | None = None,
                      extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

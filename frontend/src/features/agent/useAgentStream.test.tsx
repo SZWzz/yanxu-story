@@ -101,6 +101,20 @@ describe('agent stream wiring', () => {
     expect(calls[1].cursor).toBe('cursor-1');
   });
 
+  it('reconnects after a transport failure instead of staying failed', async () => {
+    // 旧行为把 'failed' 当终态：一次断网后该会话永远不再收事件。
+    await mount();
+    act(() => calls[0].onStatus('open'));
+    act(() => calls[0].onStatus('failed', 'network down'));
+    expect(useAgentStore.getState().streams.s1?.status).toBe('retry');
+
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+      await Promise.resolve();
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   it('does not hammer the server: the retry delay grows', async () => {
     await mount();
     act(() => calls[0].onStatus('retry', 'first'));
@@ -227,6 +241,39 @@ describe('agent stream wiring', () => {
     expect(signal.aborted).toBe(true);
     expect(useAgentStore.getState().streams.s1?.status).toBe('closed');
     expect(calls.at(-1)!.signal).not.toBe(signal);
+  });
+
+  it('ignores a late capability status from the previous project and session', async () => {
+    const first = await mount('s1', 'alpha');
+    first.rerender(<Harness projectId="beta" sessionId="s2" />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(useAgentStore.getState().activeSessionId).toBe('s2');
+    act(() => calls[0].onEvent({
+      sequence: 1,
+      type: 'capability_status_changed',
+      turn_id: 't1',
+      payload: {
+        status_schema_version: 1,
+        request_id: 'cap_00000000000000000000000000000001',
+        source_tool_call_id: 'call-old-project',
+        capability: 'materials.apply',
+        declaration_state: 'active',
+        reason_code: 'declarations_activated',
+        approval_requirement: 'none_by_mode',
+        next_action: 'continue',
+        exposure_version: 1,
+      },
+    }));
+
+    const state = useAgentStore.getState();
+    expect(state.streams.s1?.projection.lastSequence).toBe(0);
+    expect(state.streams.s1?.projection.turns.t1).toBeUndefined();
+    expect(state.streams.s2?.projection.lastSequence).toBe(0);
+    expect(state.streams.s2?.projection.turns.t1).toBeUndefined();
   });
 
   it('aborts on unmount so a closed panel holds no stream open', async () => {

@@ -2,13 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAgentStore } from '../state/agent';
 import {
+  cancelMessageSubmission,
   cancelTurn,
   createSession,
   deleteSession,
   fetchSessionPage,
+  fetchMessageSubmission,
   fetchTimeline,
   patchSession,
   retryTurn,
+  retryMessageSubmission,
   sendMessage,
   setAuthorizationMode,
 } from '../services/agent';
@@ -17,8 +20,12 @@ import type { AgentSessionRow } from '../services/agent';
 
 vi.mock('../services/agent', () => ({
   fetchSessionPage: vi.fn(),
+  fetchMessageSubmission: vi.fn(),
+  cancelMessageSubmission: vi.fn(),
+  retryMessageSubmission: vi.fn(),
   fetchTimeline: vi.fn(),
   createSession: vi.fn(),
+  generateAgentSessionTitle: vi.fn(() => Promise.resolve({ kind: 'failed', detail: 'disabled' })),
   patchSession: vi.fn(),
   deleteSession: vi.fn(),
   setAuthorizationMode: vi.fn(),
@@ -257,6 +264,113 @@ describe('composer and turn actions', () => {
     useAgentStore.getState().setDraft('s1', '不能丢的一段');
     expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('failed');
     expect(useAgentStore.getState().drafts.s1).toBe('不能丢的一段');
+  });
+
+  it('retains the immutable draft while the durable submission is preparing', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'preparing',
+      created: true,
+      session: session('s1'),
+      submission: {
+        submission_id: 'submission-1', session_id: 's1', request_id: 'request-1',
+        status: 'compacting', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+      },
+    });
+    useAgentStore.getState().setDraft('s1', '这条输入在准备完成前要保留');
+
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('preparing');
+    expect(useAgentStore.getState().pending.s1?.requestId).toBe(vi.mocked(sendMessage).mock.calls[0][1].requestId);
+    expect(useAgentStore.getState().drafts.s1).toBe('这条输入在准备完成前要保留');
+    expect(useAgentStore.getState().submissions.s1?.status).toBe('compacting');
+  });
+
+  it('reconciles a preparing submission by id and clears only the original draft when queued', async () => {
+    useAgentStore.setState({ sessions: [session('s1')] });
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'preparing', created: true, session: session('s1'),
+      submission: {
+        submission_id: 'submission-2', session_id: 's1', request_id: 'request-2',
+        status: 'preparing', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+      },
+    });
+    useAgentStore.getState().setDraft('s1', '原始内容');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('preparing');
+    const requestId = useAgentStore.getState().pending.s1?.requestId;
+    useAgentStore.getState().setDraft('s1', '准备期间新写的内容');
+    vi.mocked(fetchMessageSubmission).mockResolvedValueOnce({
+      kind: 'ok',
+      submission: {
+        submission_id: 'submission-2', session_id: 's1', request_id: requestId!,
+        status: 'queued', turn_id: 'turn-2', preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+        turn: { id: 'turn-2', session_id: 's1', status: 'queued' },
+      },
+    } as never);
+
+    expect(await useAgentStore.getState().refreshPendingSubmission('alpha', 's1')).toBe('accepted');
+    expect(fetchMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
+    expect(useAgentStore.getState().drafts.s1).toBe('准备期间新写的内容');
+    expect(useAgentStore.getState().pending.s1).toBeUndefined();
+  });
+
+  it('retries a terminal preparation through its explicit retry endpoint and reuses the request id', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'submission-terminal', session: session('s1'),
+      submission: {
+        submission_id: 'submission-3', session_id: 's1', request_id: 'request-3',
+        status: 'failed', turn_id: null, preparation_attempt: 1,
+        error_code: 'provider_unavailable', error_message: '暂时不可用', created_at: 'now', updated_at: 'now',
+      },
+    });
+    useAgentStore.getState().setDraft('s1', '保留原请求');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('submission-terminal');
+    const requestId = useAgentStore.getState().pending.s1?.requestId;
+    vi.mocked(fetchMessageSubmission).mockResolvedValueOnce({
+      kind: 'ok',
+      submission: {
+        submission_id: 'submission-3', session_id: 's1', request_id: requestId!,
+        status: 'failed', turn_id: null, preparation_attempt: 1,
+        error_code: 'provider_unavailable', error_message: '暂时不可用', created_at: 'now', updated_at: 'now',
+        turn: null,
+      },
+    } as never);
+    vi.mocked(retryMessageSubmission).mockResolvedValueOnce({
+      kind: 'accepted', created: false, session: session('s1'), turn: { id: 'turn-3' },
+    } as never);
+
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('accepted');
+    expect(fetchMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
+    expect(retryMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
+    expect(useAgentStore.getState().drafts.s1).toBe('');
+  });
+
+  it('cancels durable preparation without discarding the editable draft', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'preparing', created: true, session: session('s1'),
+      submission: {
+        submission_id: 'submission-4', session_id: 's1', request_id: 'request-4',
+        status: 'compacting', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+      },
+    });
+    useAgentStore.getState().setDraft('s1', '取消后仍然保留');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('preparing');
+    const requestId = useAgentStore.getState().pending.s1?.requestId;
+    vi.mocked(cancelMessageSubmission).mockResolvedValueOnce({
+      kind: 'ok',
+      submission: {
+        submission_id: 'submission-4', session_id: 's1', request_id: requestId!,
+        status: 'canceled', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now', turn: null,
+      },
+    } as never);
+
+    expect(await useAgentStore.getState().cancelPendingSubmission('alpha', 's1')).toBe('ok');
+    expect(cancelMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
+    expect(useAgentStore.getState().drafts.s1).toBe('取消后仍然保留');
+    expect(useAgentStore.getState().pending.s1).toBeUndefined();
   });
 
   it('keeps a network-uncertain request and reuses its exact payload on retry', async () => {

@@ -1,0 +1,488 @@
+'use strict';
+
+/**
+ * Electron main process for the Yanxu Story desktop shell.
+ *
+ * Responsibilities, in order of appearance:
+ *  1. show the first-run workspace choice before any backend exists;
+ *  2. persist one absolute workspace root under `userData`;
+ *  3. start the Python sidecar on a loopback port and wait for `/health`;
+ *  4. only then load the existing React workspace from that origin;
+ *  5. on quit, cancel the engine politely and leave no orphan process.
+ *
+ * The page never gets Node: `nodeIntegration` is off, context isolation and the
+ * sandbox are on, and the only bridge is `preload.js`.
+ */
+
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const path = require('node:path');
+
+const { needsSwitchConfirmation, planBoot } = require('./boot-plan');
+const { CHANNELS, registerIpcHandlers } = require('./ipc');
+const { desktopLayout } = require('./paths');
+const { SettingsStore, settingsPath } = require('./settings-store');
+const { SidecarSupervisor, sidecarEnvironment } = require('./sidecar');
+const { defaultWorkspaceRoot, inspectWorkspace } = require('./workspace');
+
+const BOOT_PAGE = path.join(__dirname, '..', 'ui', 'boot.html');
+const APP_SCHEME = /^https?:$/;
+
+let mainWindow = null;
+let supervisor = null;
+let layout = null;
+let settingsStore = null;
+let settings = null;
+let quitting = false;
+
+/**
+ * Packaged smoke-test hook (used by `desktop/scripts/smoke-packaged-app.sh`).
+ *
+ * It is opt-in through environment variables so a normal launch can never end
+ * up here: a temporary workspace is confirmed automatically, the window is not
+ * shown, the ready origin is written to a JSON file, and the app quits through
+ * the same graceful path a user's Quit uses.
+ */
+const SMOKE_WORKSPACE = String(process.env.YANXU_DESKTOP_SMOKE_WORKSPACE || '').trim();
+const SMOKE_RESULT = String(process.env.YANXU_DESKTOP_SMOKE_RESULT || '').trim();
+const IS_SMOKE = Boolean(SMOKE_WORKSPACE);
+
+if (process.env.YANXU_DESKTOP_USER_DATA) {
+  // Keep smoke runs (and tests) away from the author's real userData.
+  app.setPath('userData', path.resolve(process.env.YANXU_DESKTOP_USER_DATA));
+}
+
+const status = {
+  phase: 'booting',
+  isPackaged: app.isPackaged,
+  platform: process.platform,
+  workspaceRoot: null,
+  defaultWorkspaceRoot: null,
+  hadExistingVault: false,
+  serverOrigin: null,
+  port: null,
+  notice: '',
+  error: null,
+};
+
+function snapshot() {
+  return { ...status, error: status.error ? { ...status.error } : null };
+}
+
+function broadcast() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send(CHANNELS.statusChanged, snapshot());
+  } catch {
+    /* the window is going away; the next getStatus call still reports the truth */
+  }
+}
+
+function update(patch) {
+  Object.assign(status, patch);
+  broadcast();
+}
+
+function fail(code, message, detail = '') {
+  update({ phase: 'error', error: { code, message, detail }, serverOrigin: null, port: null });
+}
+
+function log(event, detail) {
+  // Structured, bounded logging: paths and error codes only, never credentials.
+  const serialized = detail === undefined ? '' : typeof detail === 'string' ? detail : JSON.stringify(detail);
+  console.log(`[desktop] ${event}${serialized ? ` ${serialized}` : ''}`);
+}
+
+function allowedOrigins() {
+  return status.serverOrigin ? [new URL(status.serverOrigin).origin] : [];
+}
+
+function isAppUrl(url) {
+  try {
+    return allowedOrigins().includes(new URL(url).origin);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedNavigation(url) {
+  if (String(url).startsWith('file://')) return String(url).startsWith(pathToFileUrl(BOOT_PAGE));
+  return isAppUrl(url);
+}
+
+function pathToFileUrl(filePath) {
+  const resolved = path.resolve(filePath).split(path.sep).join('/');
+  return `file://${resolved.startsWith('/') ? '' : '/'}${resolved}`;
+}
+
+function wireWindow(window) {
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    // The workspace opens documentation links in the author's browser; the app
+    // itself never opens a second Electron window onto remote content.
+    if (APP_SCHEME.test(url) && !isAppUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigation(url)) {
+      event.preventDefault();
+      log('navigation.refused', { url });
+    }
+  });
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
+}
+
+function createWindow() {
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 440,
+    minHeight: 520,
+    show: !IS_SMOKE,
+    backgroundColor: '#f8fafc',
+    title: 'Yanxu Story',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webviewTag: false,
+      spellcheck: true,
+    },
+  });
+  wireWindow(window);
+  if (!IS_SMOKE) window.once('ready-to-show', () => window.show());
+  mainWindow = window;
+  return window;
+}
+
+async function showBootPage() {
+  const window = mainWindow || createWindow();
+  const current = window.webContents.getURL();
+  if (!current.startsWith(pathToFileUrl(BOOT_PAGE))) {
+    await window.loadFile(BOOT_PAGE);
+  }
+}
+
+function loadSettings() {
+  settingsStore = new SettingsStore({ filePath: settingsPath(app.getPath('userData')) });
+  const result = settingsStore.load();
+  if (result.kind === 'ok') return result.settings;
+
+  if (result.kind === 'corrupt') {
+    // Never guess what a broken file meant; the author re-confirms the location.
+    status.notice = result.quarantinedTo
+      ? `desktop-settings.json 无法读取，已保留为 ${path.basename(result.quarantinedTo)}；请重新选择工作区。`
+      : 'desktop-settings.json 无法读取，请重新选择工作区。';
+    log('settings.corrupt', { reason: result.reason, quarantinedTo: result.quarantinedTo });
+  }
+  return { version: 1, workspaceRoot: null, preferences: {} };
+}
+
+function persistWorkspace(root) {
+  settings = { ...settings, workspaceRoot: root };
+  try {
+    settingsStore.save(settings);
+  } catch (error) {
+    log('settings.save-failed', { code: error && error.code });
+    status.notice = '工作区位置已用于本次运行，但写入设置文件失败；下次启动会再次询问。';
+  }
+}
+
+async function startEngine() {
+  update({ phase: 'starting', error: null, serverOrigin: null, port: null });
+  const inspected = inspectWorkspace(status.workspaceRoot);
+  if (inspected.kind !== 'ok') {
+    fail(`workspace-${inspected.reason}`, inspected.detail, status.workspaceRoot || '');
+    return false;
+  }
+  update({
+    workspaceRoot: inspected.root,
+    hadExistingVault: inspected.hadExistingVault,
+    notice: '',
+  });
+
+  supervisor = new SidecarSupervisor({
+    logger: log,
+    onExit: ({ code, signal }) => {
+      fail(
+        'sidecar-exited',
+        '本地引擎已退出，工作区不再可用。',
+        `code=${code === null ? 'null' : code} signal=${signal === null ? 'null' : signal}`,
+      );
+      showBootPage();
+    },
+  });
+
+  try {
+    const started = await supervisor.start({
+      command: layout.sidecar.command,
+      args: layout.sidecar.args,
+      cwd: layout.resourceRoot,
+      env: sidecarEnvironment(process.env, {
+        workspaceRoot: inspected.root,
+        pluginsDir: layout.pluginsDir,
+        configFile: layout.configFile,
+        resourceRoot: layout.resourceRoot,
+      }),
+      healthTimeoutMs: 90000,
+      portAttempts: 3,
+    });
+    update({
+      phase: 'ready',
+      serverOrigin: started.origin,
+      port: started.port,
+      error: null,
+    });
+    await mainWindow.loadURL(`${started.origin}/`);
+    if (IS_SMOKE) await finishSmoke(started);
+    return true;
+  } catch (error) {
+    supervisor = null;
+    fail(
+      (error && error.code) || 'sidecar-failed',
+      (error && error.message) || '本地引擎启动失败。',
+      (error && error.detail) || '',
+    );
+    await showBootPage();
+    return false;
+  }
+}
+
+async function finishSmoke(started) {
+  const report = {
+    ok: true,
+    phase: status.phase,
+    workspaceRoot: status.workspaceRoot,
+    serverOrigin: started.origin,
+    loadedUrl: mainWindow.webContents.getURL(),
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+  };
+  try {
+    const response = await fetch(`${started.origin}/api/config`);
+    const config = await response.json();
+    report.apiConfig = { workspaceRoot: config.workspaceRoot, version: config.version };
+  } catch (error) {
+    report.ok = false;
+    report.error = String((error && error.message) || error);
+  }
+  const text = `${JSON.stringify(report, null, 2)}\n`;
+  if (SMOKE_RESULT) {
+    try {
+      require('node:fs').writeFileSync(SMOKE_RESULT, text, 'utf8');
+    } catch (error) {
+      console.error(`[desktop] smoke: could not write ${SMOKE_RESULT}: ${error && error.message}`);
+    }
+  }
+  console.log(`[desktop] smoke: ${JSON.stringify(report)}`);
+  setTimeout(() => app.quit(), 200);
+}
+
+async function stopEngine(timeoutMs = 6000) {
+  if (!supervisor) return;
+  update({ phase: 'stopping', serverOrigin: null, port: null });
+  try {
+    await supervisor.stop({ timeoutMs });
+  } catch (error) {
+    log('sidecar.stop-failed', { code: error && error.code });
+  }
+  supervisor = null;
+}
+
+/**
+ * Switch the workspace without moving data: stop the engine, point the settings
+ * at the new folder, start again. The old vault is reported as untouched.
+ */
+async function switchWorkspace() {
+  const previous = status.workspaceRoot;
+  const window = mainWindow;
+  let selection;
+  if (path.isAbsolute(previous || '') && previous) {
+    selection = await dialog.showOpenDialog(window, {
+      title: '选择新的工作区位置',
+      message: `当前工作区：${previous}`,
+      defaultPath: previous,
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '使用这个文件夹',
+    });
+  } else {
+    selection = await dialog.showOpenDialog(window, {
+      title: '选择工作区位置',
+      defaultPath: status.defaultWorkspaceRoot,
+      properties: ['openDirectory', 'createDirectory'],
+      buttonLabel: '使用这个文件夹',
+    });
+  }
+  if (!selection || selection.canceled || !selection.filePaths || !selection.filePaths[0]) {
+    return { kind: 'canceled', status: snapshot() };
+  }
+  const candidate = selection.filePaths[0];
+  const inspected = inspectWorkspace(candidate);
+  if (inspected.kind !== 'ok') {
+    fail(`workspace-${inspected.reason}`, inspected.detail, candidate);
+    return { kind: 'refused', status: snapshot() };
+  }
+
+  if (needsSwitchConfirmation(previous, inspected.root)) {
+    const confirmation = await dialog.showMessageBox(window, {
+      type: 'warning',
+      buttons: ['切换并重启', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      title: '切换工作区',
+      message: `切换到这个工作区？\n\n新位置：${inspected.root}`,
+      detail:
+        `旧位置的数据不会移动、复制或删除：${previous}\n` +
+        '里面已有的项目和 .storyide 状态仍留在原处，需要时可以再切回去。',
+    });
+    if (confirmation.response !== 0) return { kind: 'canceled', status: snapshot() };
+  }
+
+  await stopEngine();
+  persistWorkspace(inspected.root);
+  update({ workspaceRoot: inspected.root, hadExistingVault: inspected.hadExistingVault });
+  await startEngine();
+  return { kind: 'switched', status: snapshot() };
+}
+
+async function confirmDefaultWorkspace() {
+  const candidate = status.defaultWorkspaceRoot;
+  const inspected = inspectWorkspace(candidate);
+  if (inspected.kind !== 'ok') {
+    fail(`workspace-${inspected.reason}`, inspected.detail, candidate);
+    return { kind: 'refused', status: snapshot() };
+  }
+  persistWorkspace(inspected.root);
+  await startEngine();
+  return { kind: 'started', status: snapshot() };
+}
+
+async function chooseWorkspace() {
+  const window = mainWindow;
+  const selection = await dialog.showOpenDialog(window, {
+    title: '选择工作区位置',
+    defaultPath: status.defaultWorkspaceRoot,
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: '使用这个文件夹',
+  });
+  if (!selection || selection.canceled || !selection.filePaths || !selection.filePaths[0]) {
+    return { kind: 'canceled', status: snapshot() };
+  }
+  const inspected = inspectWorkspace(selection.filePaths[0]);
+  if (inspected.kind !== 'ok') {
+    fail(`workspace-${inspected.reason}`, inspected.detail, selection.filePaths[0]);
+    return { kind: 'refused', status: snapshot() };
+  }
+  persistWorkspace(inspected.root);
+  await startEngine();
+  return { kind: 'started', status: snapshot() };
+}
+
+async function restartServer() {
+  await stopEngine();
+  const ok = await startEngine();
+  return { kind: ok ? 'restarted' : 'failed', status: snapshot() };
+}
+
+async function retryBoot() {
+  if (!status.workspaceRoot) {
+    update({ phase: 'first-run', error: null });
+    await showBootPage();
+    return { kind: 'first-run', status: snapshot() };
+  }
+  const ok = await startEngine();
+  return { kind: ok ? 'started' : 'failed', status: snapshot() };
+}
+
+function registerHandlers() {
+  registerIpcHandlers({
+    ipcMain,
+    logger: log,
+    expectedSenderId: () => (mainWindow ? mainWindow.webContents.id : null),
+    allowedOrigins,
+    allowedFilePrefixes: () => [pathToFileUrl(BOOT_PAGE)],
+    handlers: {
+      getStatus: () => snapshot(),
+      confirmDefaultWorkspace,
+      chooseWorkspace,
+      switchWorkspace,
+      restartServer,
+      retryBoot,
+      revealWorkspace: async () => {
+        if (!status.workspaceRoot) return { kind: 'no-workspace' };
+        const error = await shell.openPath(status.workspaceRoot);
+        return error ? { kind: 'failed', detail: error } : { kind: 'opened' };
+      },
+      quit: () => {
+        app.quit();
+        return { kind: 'quitting' };
+      },
+    },
+  });
+}
+
+async function boot() {
+  log('boot', { packaged: app.isPackaged, resources: process.resourcesPath });
+  layout = desktopLayout({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    repoRoot: path.resolve(__dirname, '..', '..'),
+    userDataPath: app.getPath('userData'),
+    pythonInterpreter: process.env.YANXU_PYTHON || undefined,
+  });
+  settings = IS_SMOKE
+    ? { version: 1, workspaceRoot: SMOKE_WORKSPACE, preferences: {} }
+    : loadSettings();
+  status.defaultWorkspaceRoot = defaultWorkspaceRoot(app.getPath('home'));
+  registerHandlers();
+
+  const plan = planBoot({ settings, smokeWorkspace: IS_SMOKE ? SMOKE_WORKSPACE : '' });
+  if (plan.kind === 'first-run') {
+    update({ phase: 'first-run', workspaceRoot: null });
+    await showBootPage();
+    return;
+  }
+  status.workspaceRoot = plan.workspaceRoot;
+  update({ phase: 'booting' });
+  await showBootPage();
+  await startEngine();
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    createWindow();
+    boot().catch((error) => {
+      log('boot.failed', { message: error && error.message });
+      fail('boot-failed', '桌面外壳启动失败。', (error && error.message) || '');
+    });
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    // Close means quit: leaving the app resident would keep the sidecar alive
+    // with no window to show its state.
+    app.quit();
+  });
+
+  app.on('before-quit', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    quitting = true;
+    stopEngine()
+      .catch(() => {})
+      .finally(() => app.quit());
+  });
+}

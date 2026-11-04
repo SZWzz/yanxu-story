@@ -12,6 +12,7 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_limits import bounded_value
+from .agent_runtime.stream_diagnostics import public_stream_diagnostics
 from .agent_capability_status import (
     CAPABILITY_STATUS_CONTEXT_KEY,
     MAX_CAPABILITY_STATUS_RECORDS,
@@ -225,7 +226,9 @@ class AgentAnswerFeedbackRequest(AgentRequestModel):
 
 
 class AgentOperationReconcileRequest(AgentRequestModel):
-    decision: Literal["applied", "not_applied"]
+    #: 本地工具由作者给出判定；外部（MCP）操作**不接受**作者的判定 —— 证据决定结论，
+    #: 所以这里可以是 null（"请服务端去核对"）。本地工具缺 decision 时服务端拒绝。
+    decision: Literal["applied", "not_applied"] | None = None
 
 
 class AgentArtifactApplyRequest(AgentRequestModel):
@@ -346,14 +349,50 @@ def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
 #: 作者需要的是「它在做什么、做到哪一步、结果是什么、花了多少」，不是内部身份。
 CHILD_RUN_PUBLIC_FIELDS = (
     "child_run_id", "status", "profile", "instruction", "tools", "material_refs",
-    "budget_unit", "budget_reserved", "budget_used", "result", "result_source",
+    "budget_unit", "budget_reserved", "budget_used", "result",
     "result_version", "error_code", "created_at", "updated_at",
 )
 CHILD_RUN_MAX_TEXT_CHARS = 4_000
 
+#: 作者侧看得到的最多几条缺项/已读证据（超出就截断，不让一行 DTO 无限长）。
+CHILD_RUN_MAX_GAP_ITEMS = 32
+
+
+def _child_run_budget(value: Mapping[str, Any], result: Mapping[str, Any]) -> dict[str, Any]:
+    """四个分开的额度事实（RB03）：requested / granted / charged / remaining。
+
+    终态之后 `budget_reserved` 会被释放成 0，所以"获批多少"不能只看那一列：优先读结果里持久下来的
+    那一份（它在结算之前写下），否则回退到关系行上的四个原始列。
+    """
+
+    stored = result.get("budget") if isinstance(result.get("budget"), Mapping) else None
+    requested = float(value.get("budget_requested") or 0.0)
+    granted = float(value.get("budget_reserved") or 0.0) or requested
+    charged = float(value.get("budget_used") or 0.0)
+    if isinstance(stored, Mapping):
+        requested = float(stored.get("requested") or requested)
+        granted = float(stored.get("granted") or granted)
+        charged = float(stored.get("charged") or charged)
+    return {
+        "unit": str(value.get("budget_unit") or "model_requests"),
+        "requested": requested,
+        "granted": granted,
+        "charged": charged,
+        "remaining": max(0.0, granted - charged),
+        "limited_by_cap": bool(requested > granted + 1e-9),
+        "finalization_used": bool(
+            isinstance(stored, Mapping) and stored.get("finalization_used")
+        ),
+    }
+
 
 def public_child_run(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """一次只读子任务的作者侧投影：状态、结果、来源版本与用量，别的都不出去。"""
+    """一次只读子任务的作者侧投影：状态、完成度与缺项、结果、来源版本与额度，别的都不出去。
+
+    RB03/RB04：完成度（complete/partial/none/unknown）、停止原因、已读证据与缺项与执行终态**分开**
+    展示 —— 作者要能看到"查到什么、哪些没查、为什么停、用了几次"。旧记录没有这些字段时给 `unknown`，
+    不拿旧成功补一个 `complete`。
+    """
 
     if not value:
         return None
@@ -362,11 +401,45 @@ def public_child_run(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     result = value.get("result")
     if isinstance(result, Mapping):
         findings = str(result.get("findings") or "")
+        # 长结论：行里只有有界预览，全文在 durable artifact 里按 ref 分片读回。
         projected["result"] = {
             "findings": findings[:CHILD_RUN_MAX_TEXT_CHARS],
             "sources": [str(item) for item in (result.get("sources") or ())][:64],
-            "truncated": len(findings) > CHILD_RUN_MAX_TEXT_CHARS,
+            "truncated": bool(result.get("truncated")) or len(findings) > CHILD_RUN_MAX_TEXT_CHARS,
+            "result_ref": str(result.get("result_ref") or ""),
+            "result_sha256": str(result.get("result_sha256") or ""),
+            "result_chars": int(result.get("result_chars") or len(findings)),
         }
+        projected["completion"] = str(result.get("completion") or "unknown")
+        projected["stop_reason"] = str(result.get("stop_reason") or "")
+        projected["unverified"] = [
+            str(item)[:400] for item in (result.get("unverified") or ())
+        ][:CHILD_RUN_MAX_GAP_ITEMS]
+        # 已读证据：只带"读了哪个工具/哪条引用/读回了几段"这类身份，不带任何正文副本。
+        checked: list[dict[str, Any]] = []
+        for item in list(result.get("checked") or ())[:CHILD_RUN_MAX_GAP_ITEMS]:
+            if not isinstance(item, Mapping):
+                continue
+            row = {
+                key: str(item.get(key) or "")[:200]
+                for key in ("kind", "ref", "name", "version", "tool", "call_id", "artifact_ref")
+                if item.get(key)
+            }
+            if item.get("original_chars"):
+                row["original_chars"] = int(item.get("original_chars") or 0)
+            if row:
+                checked.append(row)
+        projected["checked"] = checked
+        projected["completion_downgrades"] = [
+            str(item)[:120] for item in (result.get("completion_downgrades") or ())
+        ][:8]
+    else:
+        # 旧记录 / 还没写结果：完成度如实未知。
+        projected.setdefault("completion", "unknown")
+        projected.setdefault("stop_reason", "")
+        projected.setdefault("unverified", [])
+        projected.setdefault("checked", [])
+    projected["budget"] = _child_run_budget(value, result if isinstance(result, Mapping) else {})
     instruction = str(value.get("instruction") or "")
     projected["instruction"] = instruction[:CHILD_RUN_MAX_TEXT_CHARS]
     projected.setdefault("status", "")
@@ -498,6 +571,8 @@ def public_event(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     projected = {key: value[key] for key in allowed if key in value}
     if "payload" in projected:
         payload = _without_private_routing(projected["payload"])
+        if projected.get("type") == "provider_stream_diagnostics":
+            payload = public_stream_diagnostics(payload)
         if projected.get("type") == "assistant_thinking_delta" and isinstance(payload, Mapping):
             # This event is the author's bounded view of the model's thinking text,
             # not a raw provider frame. Keep only the product fields; signatures and
@@ -511,6 +586,66 @@ def public_event(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
             }
         projected["payload"] = bounded_value(payload, 12_000)
     return bounded_value(projected, 16_000)
+
+
+def _public_mcp_binding(binding: Any) -> dict[str, Any] | None:
+    """The bounded, secret-free slice of a frozen external binding the UI may see.
+
+    `Timeline` decides whether an `outcome_unknown` external row can be verified from
+    exactly two facts: that this is an MCP operation, and which read-only tool is the
+    configured evidence tool. Everything else (revisions, effects) is context. Argument
+    values, headers, env and the connection are deliberately absent — the author's
+    evidence recipe lives in the project grant, not in a timeline row.
+    """
+
+    if not isinstance(binding, Mapping):
+        return None
+    if str(binding.get("kind") or "") != "mcp":
+        return None
+    projected: dict[str, Any] = {
+        key: binding[key]
+        for key in (
+            "kind",
+            "server_id",
+            "remote_tool",
+            "alias",
+            "tool_version",
+            "effects",
+            "policy_revision",
+            "protocol",
+            "transport",
+            "config_revision",
+            "authorization_scope",
+        )
+        if key in binding
+    }
+    verification = binding.get("verification")
+    if isinstance(verification, Mapping):
+        recipe: dict[str, Any] = {}
+        if isinstance(verification.get("remote_name"), str):
+            recipe["remote_name"] = verification["remote_name"]
+        arguments = verification.get("arguments")
+        if isinstance(arguments, Mapping):
+            # Only the *shape* of the mapping: which argument is copied from the original
+            # call. A literal value is reported as present, never echoed.
+            recipe["arguments"] = {
+                str(name): (
+                    f"from_argument:{rule['from_argument']}"
+                    if isinstance(rule, Mapping) and "from_argument" in rule
+                    else "literal"
+                )
+                for name, rule in arguments.items()
+            }
+        applied_when = verification.get("applied_when")
+        if isinstance(applied_when, Mapping):
+            recipe["applied_when"] = {
+                key: applied_when[key]
+                for key in ("field", "at_least", "equals")
+                if key in applied_when
+            }
+        if recipe:
+            projected["verification"] = recipe
+    return projected
 
 
 def public_operation(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -534,4 +669,9 @@ def public_operation(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
             },
             16_000,
         )
+        # 外部操作的冻结绑定必须出现在 operations 列表里：Timeline 靠它决定要不要给
+        # 「核对服务端证据」按钮。少了这一段，那条分支在真实产品里永远不会渲染。
+        binding = _public_mcp_binding(preview.get("mcp_binding"))
+        if binding is not None:
+            projected["preview"]["mcp_binding"] = binding
     return bounded_value(projected, 24_000)

@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   addStoryVisibilityGrant,
+  createStoryDisclosure,
   fetchStoryDisclosures,
   fetchStoryPositions,
   fetchStoryRecordScope,
@@ -17,6 +18,7 @@ vi.mock('../../services/story', async (importOriginal) => ({
   fetchStoryRecordScope: vi.fn(),
   fetchStoryVisibilityGrants: vi.fn(),
   addStoryVisibilityGrant: vi.fn(),
+  createStoryDisclosure: vi.fn(),
   removeStoryVisibilityGrant: vi.fn(),
   fetchStoryDisclosures: vi.fn(),
   fetchStoryPositions: vi.fn(),
@@ -58,6 +60,9 @@ beforeEach(() => {
       id: 'g2', project_id: 'alpha', record_type: 'entity', record_id: 'ent_1',
       entity_id: 'ent_2', created_at: '', updated_at: '',
     },
+  });
+  vi.mocked(createStoryDisclosure).mockResolvedValue({
+    kind: 'refused', message: '测试拒绝',
   });
   vi.mocked(removeStoryVisibilityGrant).mockResolvedValue({
     kind: 'ok',
@@ -141,18 +146,19 @@ describe('EntityScopeSections', () => {
     const manage = await screen.findByRole('button', { name: '管理' });
     expect(manage.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(manage);
-    const panel = await screen.findByTestId('visibility-manage');
+    await screen.findByTestId('visibility-manage');
 
     // 已经在名单上的人不再出现在候选里；候选只带名字，不带别的资料内容。
-    expect(within(panel).queryByRole('option', { name: '示例人物' })).toBeNull();
-    expect(within(panel).getByRole('option', { name: '李元朗' })).toBeTruthy();
-    fireEvent.change(within(panel).getByLabelText('把这条资料点名给'), { target: { value: 'ent_2' } });
-    fireEvent.click(within(panel).getByRole('button', { name: '加入名单' }));
+    const grantSelect = screen.getByRole('button', { name: /点名给/ });
+    fireEvent.click(grantSelect);
+    expect(screen.queryByRole('option', { name: '示例人物' })).toBeNull();
+    fireEvent.click(await screen.findByRole('option', { name: '李元朗' }));
+    fireEvent.click(screen.getByRole('button', { name: '加入名单' }));
     await waitFor(() => expect(addStoryVisibilityGrant).toHaveBeenCalledWith('alpha', {
       recordType: 'entity', recordId: 'ent_1', entityId: 'ent_2',
     }));
 
-    fireEvent.click(await within(panel).findByRole('button', { name: '撤下' }));
+    fireEvent.click(await screen.findByRole('button', { name: '撤下' }));
     await waitFor(() => expect(removeStoryVisibilityGrant).toHaveBeenCalledWith('alpha', 'g1'));
   });
 
@@ -180,7 +186,32 @@ describe('EntityScopeSections', () => {
     await waitFor(() => expect(screen.getByText('第二章末')).toBeTruthy());
     // 位置读不到就报 id：猜一个章节名比说不知道更坏。
     expect(screen.getByText(/未读到位置（pos_missing）/)).toBeTruthy();
+    const scopeHelp = screen.getByRole('button', { name: /查看故事轴与披露轴说明/ });
+    expect(scopeHelp.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(scopeHelp);
+    await waitFor(() => expect(scopeHelp.getAttribute('aria-expanded')).toBe('true'));
     expect(screen.getByText(/披露轴与故事轴分开记/)).toBeTruthy();
+  });
+
+  it('records a disclosure with stable audience and position IDs from HeroUI selects', async () => {
+    mount(0, [{ id: 'ent_2', label: '李元朗' }]);
+    fireEvent.click(await screen.findByRole('button', { name: '登记披露' }));
+
+    const audience = await screen.findByRole('button', { name: /谁知道/ });
+    fireEvent.click(audience);
+    fireEvent.click(await screen.findByRole('option', { name: '李元朗' }));
+    const position = screen.getByRole('button', { name: /披露位置/ });
+    fireEvent.click(position);
+    fireEvent.click(await screen.findByRole('option', { name: '第二章末' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存披露' }));
+
+    await waitFor(() => expect(createStoryDisclosure).toHaveBeenCalledWith('alpha', {
+      record_type: 'entity',
+      record_id: 'ent_1',
+      audience: 'ent_2',
+      position_id: 'pos_2',
+    }));
+    expect(screen.getByRole('alert').textContent).toContain('测试拒绝');
   });
 
   it('re-reads the scope when the card is saved', async () => {

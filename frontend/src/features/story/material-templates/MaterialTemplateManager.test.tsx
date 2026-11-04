@@ -10,6 +10,11 @@ import {
 } from '../../../services/storyMaterials';
 import { MaterialTemplateManager } from './MaterialTemplateManager';
 
+async function chooseOption(field: string, option: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(field) }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
 vi.mock('../../../services/storyMaterials', () => ({
   fetchMaterialTemplates: vi.fn(),
   fetchMaterialFields: vi.fn(),
@@ -65,11 +70,11 @@ describe('MaterialTemplateManager（AM18）', () => {
     render(<MaterialTemplateManager projectId="alpha" />);
     await screen.findByTestId('material-template-list');
 
-    fireEvent.change(screen.getByLabelText('模板类型'), { target: { value: 'mtype_x' } });
+    await chooseOption('模板类型', '据点');
     fireEvent.change(screen.getByLabelText('模板名称'), { target: { value: '新模板' } });
-    fireEvent.click(await screen.findByLabelText('模板字段粮草'));
-    fireEvent.click(screen.getByLabelText('模板字段水源'));
-    fireEvent.click(screen.getByLabelText('模板字段水源'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: '粮草' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '水源' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '水源' }));
     fireEvent.click(screen.getByRole('button', { name: '新建模板' }));
 
     await waitFor(() => expect(createMaterialTemplate).toHaveBeenCalledTimes(1));
@@ -123,7 +128,7 @@ describe('MaterialTemplateManager（AM18）', () => {
     render(<MaterialTemplateManager projectId="alpha" />);
     await screen.findByTestId('material-template-list');
 
-    fireEvent.change(screen.getByLabelText('模板类型'), { target: { value: 'mtype_x' } });
+    await chooseOption('模板类型', '据点');
 
     expect(await screen.findByText('这个类型还没有字段，先去详情里加字段。')).toBeTruthy();
   });

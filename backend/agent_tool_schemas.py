@@ -427,6 +427,10 @@ ToolCapabilityId = Literal[
     "chapter.edit",
     "story.direction",
     "materials.read",
+    "materials.read.entities",
+    "materials.read.relationships",
+    "materials.read.timeline",
+    "materials.read.plot",
     "materials.propose",
     "materials.proposal.reject",
     "materials.write",
@@ -985,7 +989,12 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
     instruction: str = Field(
         min_length=1,
         max_length=2_000,
-        description="One read-only analysis task, stated in a single sentence or two.",
+        description=(
+            "One read-only analysis task, stated in a single sentence or two. Keep it small enough for the "
+            "budget below: the child gets few model requests, so say what to read first and prefer batched "
+            "reads and structured queries over a first-turn scan of everything. When the budget is not enough "
+            "the child returns a sourced partial result plus the gaps it could not check instead of guessing."
+        ),
     )
     material_refs: list[str] = Field(
         default_factory=list,
@@ -995,13 +1004,41 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
     tools: list[str] = Field(
         default_factory=list,
         max_length=32,
-        description="Optional subset of read-only tools; the server intersects this with what this task may read.",
+        description=(
+            "Optional subset of read-only tools; the server intersects this with what this task may read. "
+            "The server also adds the read-only result-readback dependency when a tool result is shown to the "
+            "child in bounded form, so the child can always fetch the original it was given a reference to."
+        ),
     )
     budget: float = Field(
         default=4.0,
         ge=0.5,
         le=32.0,
-        description="Model requests reserved for the child out of this task's own allowance.",
+        description=(
+            "Model requests requested for the child out of this task's own allowance. The server grants "
+            "min(requested, the deployment policy cap) and reports requested/granted/charged separately; every "
+            "real dispatch (including a retry) is charged before it is sent. The last granted request is the "
+            "child's finalization slot: it must deliver a conclusion with sources or the gaps it could not "
+            "cover, and it cannot start new reads there."
+        ),
+    )
+    story_position_id: str = Field(
+        default="",
+        max_length=200,
+        description=(
+            "Optional knowledge time for a narrowed viewpoint: the story position the child's view is taken at. "
+            "Required when narrowing to a viewpoint from an omniscient task; when the task already has a "
+            "knowledge time it must match that one (a child never sees further than its task)."
+        ),
+    )
+    viewer_entity_id: str = Field(
+        default="",
+        max_length=200,
+        description=(
+            "Optional narrower viewpoint for the child: the entity whose knowledge and knowledge time the child "
+            "should use. Narrowing from a omniscient (author) task to one viewpoint is allowed; switching to a "
+            "different viewpoint than the task's own, or widening back to the author view, is refused."
+        ),
     )
 
 

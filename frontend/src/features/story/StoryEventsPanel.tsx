@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import {
   createStoryEvent,
   deleteStoryEvent,
@@ -334,60 +337,52 @@ export function StoryEventsPanel({
       ) : null}
       {eventFormOpen ? (
         <div className="mt-3 grid gap-2 rounded-chip bg-inset p-2 sm:grid-cols-2">
-          <label className="grid gap-1 text-meta text-ink-2">
-            事件标题
-            <input
-              aria-label="事件标题"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={eventForm.title}
-              onChange={(event) => setEventForm((current) => ({ ...current, title: event.target.value }))}
-            />
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2">
-            事件发生状态
-            <select
-              aria-label="事件发生状态"
-              className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={eventForm.occurrence}
-              onChange={(event) => setEventForm((current) => ({ ...current, occurrence: event.target.value as 'occurred' | 'planned' }))}
-            >
-              <option value="occurred">已发生</option>
-              <option value="planned">计划中，尚未发生</option>
-            </select>
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-            事件简介
-            <textarea
-              aria-label="事件简介"
-              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={eventForm.summary}
-              onChange={(event) => setEventForm((current) => ({ ...current, summary: event.target.value }))}
-            />
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2">
-            故事时点（故事内顺序，可选）
-            <select
-              aria-label="事件故事位置"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={eventForm.positionId}
-              disabled={positions.kind !== 'ok'}
-              onChange={(event) => setEventForm((current) => ({ ...current, positionId: event.target.value }))}
-            >
-              <option value="">暂不标注</option>
-              {(positions.kind === 'ok' ? positions.rows : []).map((position) => (
-                <option key={position.id} value={position.id}>{position.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-            {editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
-            <textarea
-              aria-label="事件提交说明"
-              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={eventForm.message}
-              onChange={(event) => setEventForm((current) => ({ ...current, message: event.target.value }))}
-            />
-          </label>
+          <ProjectTextField
+            label="事件标题"
+            ariaLabel="事件标题"
+            value={eventForm.title}
+            onChange={(title) => setEventForm((current) => ({ ...current, title }))}
+          />
+          <ProjectSelect
+            label="事件发生状态"
+            ariaLabel="事件发生状态"
+            value={eventForm.occurrence}
+            options={[
+              { id: 'occurred', label: '已发生' },
+              { id: 'planned', label: '计划中，尚未发生' },
+            ]}
+            onChange={(value) => setEventForm((current) => ({
+              ...current, occurrence: (value ?? 'occurred') as 'occurred' | 'planned',
+            }))}
+          />
+          <ProjectTextAreaField
+            label="事件简介"
+            ariaLabel="事件简介"
+            className="sm:col-span-2"
+            value={eventForm.summary}
+            onChange={(summary) => setEventForm((current) => ({ ...current, summary }))}
+            rows={2}
+          />
+          <ProjectSelect
+            label="故事时点（故事内顺序，可选）"
+            ariaLabel="事件故事位置"
+            value={eventForm.positionId}
+            disabled={positions.kind !== 'ok'}
+            placeholder="暂不标注"
+            options={[
+              { id: '', label: '暂不标注' },
+              ...(positions.kind === 'ok' ? positions.rows.map((position) => ({ id: position.id, label: position.label })) : []),
+            ]}
+            onChange={(positionId) => setEventForm((current) => ({ ...current, positionId: positionId ?? '' }))}
+          />
+          <ProjectTextAreaField
+            label={editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
+            ariaLabel="事件提交说明"
+            className="sm:col-span-2"
+            value={eventForm.message}
+            onChange={(message) => setEventForm((current) => ({ ...current, message }))}
+            rows={2}
+          />
           {events.kind !== 'ok' ? (
             <p className="text-meta text-ink-3 sm:col-span-2">先成功读取同项目事件，再登记；这也用于核对上次写入是否已落库。</p>
           ) : null}
@@ -468,15 +463,12 @@ export function StoryEventsPanel({
                 ) : <p className="mt-1 text-meta text-ink-3">暂无登记的原文证据。</p>}
                 {removingEventId === event.id ? (
                   <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-                    <label className="grid gap-1 text-ink-2">
-                      事件移除提交说明（Story Commit）
-                      <input
-                        aria-label="事件移除提交说明"
-                        className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                        value={removeMessage}
-                        onChange={(input) => setRemoveMessage(input.target.value)}
-                      />
-                    </label>
+                    <ProjectTextField
+                      label="事件移除提交说明（Story Commit）"
+                      ariaLabel="事件移除提交说明"
+                      value={removeMessage}
+                      onChange={setRemoveMessage}
+                    />
                     <Button
                       size="sm"
                       disabled={saving || needsReconcile || !removeMessage.trim()}

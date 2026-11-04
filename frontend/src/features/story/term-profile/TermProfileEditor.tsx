@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
 import { Button } from '../../../components/ui/Button';
 import { fetchEntity, type StoryEntityRow } from '../../../services/story';
 import {
@@ -185,35 +186,30 @@ export function TermProfileEditor({
         </Button>
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
-        <label className="min-w-0 text-meta text-ink-3 lg:col-span-2">
-          术语别名（每行一条）
-          <textarea
-            aria-label="术语别名（每行一条）"
-            autoComplete="off"
-            className="mt-1 block min-h-20 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-            disabled={loaded.kind !== 'ready' || saving}
-            maxLength={8049}
-            placeholder="元气\n灵息"
-            value={draft.aliases}
-            onChange={(event) => { updateDraft({ ...draftRef.current, aliases: event.target.value }); setError(null); setNotice(null); }}
-          />
-          <span className="mt-1 block text-right text-meta text-ink-3/80">{aliasCount}/50 条；每条最多 160 字</span>
-        </label>
+        <ProjectTextAreaField
+          className="lg:col-span-2"
+          label="术语别名（每行一条）"
+          value={draft.aliases}
+          autoComplete="off"
+          rows={4}
+          disabled={loaded.kind !== 'ready' || saving}
+          maxLength={8049}
+          placeholder="元气\n灵息"
+          description={<span className="block text-right text-meta text-ink-3/80">{aliasCount}/50 条；每条最多 160 字</span>}
+          onChange={(value) => { updateDraft({ ...draftRef.current, aliases: value }); setError(null); setNotice(null); }}
+        />
         {TERM_PROFILE_TEXT_FIELDS.map((field) => (
-          <label key={field.id} className="min-w-0 text-meta text-ink-3">
-            {field.label}
-            <textarea
-              aria-label={field.label}
-              autoComplete="off"
-              className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-              disabled={loaded.kind !== 'ready' || saving}
-              maxLength={field.maxLength}
-              placeholder={field.placeholder}
-              value={draft[field.id]}
-              onChange={(event) => { updateDraft({ ...draftRef.current, [field.id]: event.target.value }); setError(null); setNotice(null); }}
-            />
-            <span className="mt-1 block text-right text-meta text-ink-3/80">{draft[field.id].length}/{field.maxLength}</span>
-          </label>
+          <ProjectTextAreaField
+            key={field.id}
+            label={field.label}
+            value={draft[field.id]}
+            autoComplete="off"
+            disabled={loaded.kind !== 'ready' || saving}
+            maxLength={field.maxLength}
+            placeholder={field.placeholder}
+            description={<span className="block text-right text-meta text-ink-3/80">{draft[field.id].length}/{field.maxLength}</span>}
+            onChange={(value) => { updateDraft({ ...draftRef.current, [field.id]: value }); setError(null); setNotice(null); }}
+          />
         ))}
       </div>
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取术语档案…</p> : null}

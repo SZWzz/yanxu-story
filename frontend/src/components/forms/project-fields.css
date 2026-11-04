@@ -1,0 +1,22 @@
+/* Loaded with the lazy workspace that uses the shared Project form adapters. */
+@reference '../../design/globals.css';
+
+@import 'tw-animate-css';
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+
+@import '@heroui/styles/components/description.css' layer(components);
+@import '@heroui/styles/components/error-message.css' layer(components);
+@import '@heroui/styles/components/field-error.css' layer(components);
+@import '@heroui/styles/components/label.css' layer(components);
+@import '@heroui/styles/components/list-box-item.css' layer(components);
+@import '@heroui/styles/components/list-box.css' layer(components);
+@import '@heroui/styles/components/disclosure.css' layer(components);
+@import '@heroui/styles/components/combo-box.css' layer(components);
+@import '@heroui/styles/components/input.css' layer(components);
+@import '@heroui/styles/components/number-field.css' layer(components);
+@import '@heroui/styles/components/textfield.css' layer(components);
+@import '@heroui/styles/components/popover.css' layer(components);
+@import '@heroui/styles/components/select.css' layer(components);
+@import '@heroui/styles/components/switch.css' layer(components);
+@import '@heroui/styles/components/textarea.css' layer(components);

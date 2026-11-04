@@ -63,13 +63,25 @@ def _passthrough_exceptions() -> tuple[type[BaseException], ...]:
     importable when the guard module is absent, and so a missing name is a clear
     error instead of a silent empty tuple.
     """
+    from ..agent_store import AgentConflict
     from ..agent_tools import (
+        AgentOutcomeUnknown,
         AgentLoopCircuitOpen,
         AgentPlanBudgetExceeded,
         AgentPlanPhaseViolation,
     )
 
-    return (AgentLoopCircuitOpen, AgentPlanBudgetExceeded, AgentPlanPhaseViolation)
+    # `AgentConflict` 是帐本/lease 的宿主控制流：掉 lease 的 worker 没有资格结算，
+    # 这一笔要停在 running 交给恢复判 unknown，不能被折成「工具执行结果未知」。
+    # `AgentOutcomeUnknown` 同样不在这里被 reinterpret：它代表**远端**效果未知，
+    # 由 `run_gateway_tool` 换成整停载荷。
+    return (
+        AgentLoopCircuitOpen,
+        AgentPlanBudgetExceeded,
+        AgentPlanPhaseViolation,
+        AgentConflict,
+        AgentOutcomeUnknown,
+    )
 
 
 PASSTHROUGH_EXCEPTIONS: tuple[type[BaseException], ...] = ()
@@ -116,6 +128,13 @@ def harness_definition_for(definition: Any) -> HarnessToolDefinition:
             "tool": definition.name,
             "note": "the host gateway computes the authoritative preview",
         }
+    # A host tool that owns a live binding (MCP) hands its drift/revocation guard through
+    # this bridge; dropping it here is exactly the silent upgrade the frozen definition
+    # exists to prevent. The guard is run by :meth:`HarnessToolPath.invoke` *before* the
+    # gateway records an intent, never inside a handler.
+    guard = getattr(definition, "dispatch_guard", None)
+    if callable(guard):
+        kwargs["dispatch_guard"] = guard
     return HarnessToolDefinition(str(definition.name), **kwargs)
 
 
@@ -164,6 +183,7 @@ class HarnessToolPath:
         point, and is asserted by the dual-path contract test.
         """
         passthrough = self.passthrough or _passthrough_exceptions()
+        declaration = self._definition(name)
         operation_id = str(getattr(tool_context, "operation_id", "") or "")
         if not operation_id:
             # 用宿主自己的 operation 身份（session:turn:tool_call_id:参数指纹）：宿主账本按这个 id
@@ -179,9 +199,46 @@ class HarnessToolPath:
             )
         run_context = self._run_context(tool_context, operation_id)
 
+        # Drift / revocation refusal runs *before* admission: a frozen definition that no
+        # longer matches the live catalog must produce zero remote dispatch and zero
+        # journal intent, and the author's pending approval must stay explainable.
+        guard = declaration.dispatch_guard
+        if callable(guard):
+            refusal = guard(
+                {
+                    "call_id": str(tool_call_id),
+                    "tool_name": name,
+                    "arguments": dict(arguments),
+                    "operation_id": operation_id,
+                }
+            )
+            if refusal:
+                # 漂移/撤权使原审批失效：先撤掉那条等待（作者能看懂为什么），再以
+                # approval_stale 拒绝。远端零次、后续模型请求零次。
+                journal = getattr(tool_context, "operation_journal", None)
+                mark_stale = getattr(journal, "mark_interaction_stale", None)
+                if callable(mark_stale):
+                    try:
+                        mark_stale(
+                            turn_id=str(getattr(tool_context, "turn_id", "") or ""),
+                            tool_call_id=str(tool_call_id),
+                            reason=f"the frozen MCP binding no longer matches the live catalog: {refusal}",
+                        )
+                    except Exception:  # noqa: BLE001 - no interaction row is not an error
+                        pass
+                raise ToolRejected(f"approval_stale: {refusal}")
+
+        replay_guard = {"refused": False}
+
         async def host_call(
             host_name: str, host_context: Any, call_id: str, raw_arguments: Mapping[str, Any]
         ) -> Any:
+            if replay_guard["refused"]:
+                # 理论上到不了：只读重放必须由 `admit` 命中已结算回执后短路。真到了这里
+                # 说明回执在预检之后消失了 —— 宁可拒绝，也不能无派发权执行一次。
+                raise ToolRejected(
+                    "budget_refused: the applied receipt vanished before the read-only replay"
+                )
             return await self.registry.invoke_tool_neutral(
                 host_name, host_context, call_id, dict(raw_arguments)
             )
@@ -195,7 +252,7 @@ class HarnessToolPath:
             journal_factory=lambda: getattr(tool_context, "operation_journal", None),
         )
         gateway = ToolGateway(
-            registry=ToolRegistry([self._definition(name)]),
+            registry=ToolRegistry([declaration]),
             policy=DelegatingPolicy(),
             approvals=AgentStoreApprovalStore(
                 getattr(tool_context, "operation_journal", None),
@@ -206,18 +263,82 @@ class HarnessToolPath:
             else _NoApprovals(),
             backend=backend,
         )
-        result = await gateway.invoke(
-            ToolInvocation(
-                call_id=str(tool_call_id),
-                namespace=run_context.identity.namespace,
-                tool_name=name,
-                arguments=dict(arguments),
-                run_id=run_context.identity.run_id,
-                session_id=run_context.identity.session_id,
+        # AC32：工具入口也走同一份 typed 账（unit=`dispatches`）。预留拿不到派发权
+        # 就零远端调用；成功/远端失败结算；等作者/被拒/参数非法没有真实派发，释放；
+        # 取消/未知持续占额，不做免费重试。
+        meter = getattr(tool_context, "dispatch_meter", None)
+        reservation = None
+        replay_only = False
+        if meter is not None:
+            # R-HUP-R2：先按原身份核对宿主账本。同一 operation（含参数指纹/作用域/
+            # attempt）的**已证明成功**回执可以直接只读重放：不消耗新额度，也不调用
+            # handler。不是 applied / 缺回执 / 身份不符才进入新派发。
+            if _applied_receipt_for(
+                tool_context,
                 operation_id=operation_id,
-            ),
-            run_context,
-        )
+                name=name,
+                arguments=arguments,
+            ):
+                replay_only = True
+                replay_guard["refused"] = True
+            else:
+                # 同一个 operation 的**重放**（同一 attempt）沿用同一派发身份；审批恢复/
+                # 重试是新 attempt、也是真正的新派发，身份必须不同 —— 否则上一 attempt
+                # 已释放的 reservation 会被幂等读回，批准后的写入反而被预算拒绝。
+                dispatch_attempt = str(getattr(tool_context, "attempt_id", "") or "")
+                reservation = await meter.reserve(
+                    dispatch_identity=(
+                        f"tool:{operation_id}:{dispatch_attempt}"
+                        if dispatch_attempt
+                        else f"tool:{operation_id}"
+                    ),
+                    request_instance=operation_id,
+                )
+                if reservation is None:
+                    raise ToolRejected(
+                        "budget_refused: this tool dispatch has no budget right"
+                    )
+        try:
+            result = await gateway.invoke(
+                ToolInvocation(
+                    call_id=str(tool_call_id),
+                    namespace=run_context.identity.namespace,
+                    tool_name=name,
+                    arguments=dict(arguments),
+                    run_id=run_context.identity.run_id,
+                    session_id=run_context.identity.session_id,
+                    operation_id=operation_id,
+                ),
+                run_context,
+            )
+        except BaseException:
+            if reservation is not None:
+                await meter.unknown(reservation, "tool_outcome_unknown")
+            raise
+        if reservation is not None:
+            status = result.status
+            if status in (InvocationStatus.EXECUTED, InvocationStatus.REPLAYED, InvocationStatus.FAILED):
+                await meter.settle(reservation)
+            elif status in (
+                InvocationStatus.DEFERRED,
+                InvocationStatus.DENIED,
+                InvocationStatus.INVALID_ARGS,
+            ):
+                await meter.release(reservation, note="tool_not_dispatched")
+            else:
+                # CANCELLED / UNKNOWN：无法证明没有远端效果，持续占额。
+                await meter.unknown(reservation, "tool_outcome_unknown")
+        elif replay_only and result.status is not InvocationStatus.REPLAYED:
+            # 只读重放却拿到别的状态：账本在预检与调用之间变了，不能把结果当成功，
+            # 也不能在没有派发权的情况下执行。显式拒绝（unknown 保持 unknown 词汇）。
+            if result.status is InvocationStatus.UNKNOWN:
+                raise OutcomeUnknown(
+                    result.operation_id or operation_id,
+                    result.reason or "the applied receipt could not be re-read",
+                )
+            raise ToolRejected(
+                "budget_refused: no readable applied receipt for this operation"
+            )
         return _translate(result, name)
 
 
@@ -238,6 +359,59 @@ class _NoApprovals:
 
     async def decide(self, key: str, status: Any, decided_by: str, note: str = "") -> Any:
         raise ToolRejected("delegated mode: decisions are recorded through the host store")
+
+
+def _applied_receipt_for(
+    tool_context: Any,
+    *,
+    operation_id: str,
+    name: str,
+    arguments: Mapping[str, Any],
+) -> bool:
+    """R-HUP-R2：这一笔是否只是读取同一 operation 的**已证明成功**回执。
+
+    只读宿主账本，不写、不派发、不消耗额度。任何不确定（读不出、不是 applied、
+    参数指纹/工具名/作用域/attempt 身份不符）都返回 False —— 调用方随后按
+    "没有派发权"拒绝。`unknown` 与缺证据永远不会被这里当成成功。
+    """
+
+    journal = getattr(tool_context, "operation_journal", None)
+    get = getattr(journal, "get_operation", None)
+    if not callable(get):
+        return False
+    try:
+        row = get(str(operation_id))
+    except Exception:  # noqa: BLE001 - 读不出账本就是"没有可读回执"
+        return False
+    if not isinstance(row, Mapping):
+        return False
+    status = str(row.get("status") or "")
+    result = row.get("result")
+    applied = status == "applied" or (
+        status == "reconciled"
+        and isinstance(result, Mapping)
+        and str(result.get("reconciled_as") or "") == "applied"
+    )
+    if not applied:
+        return False
+    from ..agent_tools import _tool_args_hash
+
+    required = {
+        "tool_name": str(name),
+        "args_hash": _tool_args_hash(dict(arguments or {})),
+        "turn_id": str(getattr(tool_context, "turn_id", "") or ""),
+        "project_id": str(getattr(tool_context, "project_id", "") or ""),
+    }
+    actual = {key: str(row.get(key) or "") for key in required}
+    for key, wanted in required.items():
+        if actual[key] != wanted:
+            return False
+    for key in ("session_id", "attempt_id"):
+        wanted = str(getattr(tool_context, key, "") or "")
+        stored = str(row.get(key) or "")
+        if wanted and stored and stored != wanted:
+            return False
+    return True
 
 
 def _translate(result: Any, tool_name: str) -> Any:

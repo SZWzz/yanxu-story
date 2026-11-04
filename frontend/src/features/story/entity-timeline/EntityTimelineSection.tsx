@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Disclosure } from '@heroui/react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import { Button } from '../../../components/ui/Button';
 import {
   fetchEntityTimeline,
@@ -169,23 +171,19 @@ export function EntityTimelineSection({
     <section aria-label="故事时点与资料依据" className="border-t border-line py-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="min-w-0 flex-1 font-medium">故事时点与资料依据</h3>
-        <label className="flex min-w-0 items-center gap-2 text-meta text-ink-3">
-          <span className="shrink-0">查看时点</span>
-          <select
-            aria-label="查看故事时点"
-            className="max-w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink sm:min-w-56"
-            value={selectedPositionId}
-            disabled={positions.kind !== 'ready' || positionOptions.length === 0}
-            onChange={(event) => setSelectedPositionId(event.target.value)}
-          >
-            <option value="">选择故事位置</option>
-            {positionOptions.map((position) => (
-              <option key={position.id} value={position.id}>
-                {position.label}{position.ordinal === null ? ' · 顺序待定' : ` · 顺序 ${position.ordinal}`}
-              </option>
-            ))}
-          </select>
-        </label>
+        <ProjectSelect
+          className="min-w-0 max-w-full sm:min-w-56"
+          label="查看时点"
+          ariaLabel="查看故事时点"
+          value={selectedPositionId || null}
+          placeholder="选择故事位置"
+          options={positionOptions.map((position) => ({
+            id: position.id,
+            label: `${position.label}${position.ordinal === null ? ' · 顺序待定' : ` · 顺序 ${position.ordinal}`}`,
+          }))}
+          disabled={positions.kind !== 'ready' || positionOptions.length === 0}
+          onChange={(next) => setSelectedPositionId(next ?? '')}
+        />
       </div>
 
       {positions.kind === 'loading' ? <p role="status" className="mt-2 text-ui text-ink-3">正在读取故事位置…</p> : null}
@@ -213,6 +211,35 @@ export function EntityTimelineSection({
               : `故事位置：${selected.position.label}`}
             {selected.position.ordinal === null ? ' · 故事顺序尚未登记' : ` · 显式顺序 ${selected.position.ordinal}`}
           </p>
+
+          <section aria-label="此时点的人物与设定状态" className="min-w-0 rounded-chip border border-line bg-surface p-2 2xl:col-span-2">
+            <h4 className="text-ui font-medium">字段状态</h4>
+            <p className="mt-1 text-meta text-ink-3">只显示有明确时点依据的值；没有历史记录的当前值会单独标出。</p>
+            {selected.entity_state?.fields.length ? (
+              <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                {selected.entity_state.fields.map((field) => {
+                  const display = (value: unknown) => value === null || value === undefined
+                    ? '未设置'
+                    : typeof value === 'string' ? value : JSON.stringify(value);
+                  const valueText = field.status === 'known'
+                    ? display(field.value)
+                    : field.status === 'conflict'
+                      ? '多条变化之间没有明确先后，无法判定'
+                      : field.status === 'unanchored'
+                        ? `当前值：${display(field.current_value)}（尚未锚定到故事时点）`
+                        : field.status === 'unknown' && field.changes.length > 0
+                          ? '已有变化记录，但与此位置的先后尚未确定'
+                        : '没有足够的时点记录';
+                  return (
+                    <div key={`${field.field_kind}:${field.field_id}`} className="min-w-0 rounded-control border border-line bg-inset px-2 py-1.5">
+                      <dt className="truncate text-meta text-ink-3">{field.label}</dt>
+                      <dd className="mt-1 break-words text-ui">{valueText}</dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            ) : <p className="mt-2 text-meta text-ink-3">这个资料还没有字段时点记录。</p>}
+          </section>
 
           <section aria-label="此时点的关系" className="min-w-0 rounded-chip border border-line bg-surface p-2">
             <h4 className="text-ui font-medium">关系阶段（{selected.coverage.relationship_count}）</h4>
@@ -267,12 +294,21 @@ export function EntityTimelineSection({
                     {row.event.summary ? <p className="mt-1 break-words text-ui text-ink-2">{row.event.summary}</p> : null}
                     <EvidenceRows values={row.event.evidence} onOpenSource={onOpenSource} />
                     {row.storyline_refs.some((ref) => ref.evidence.length) ? (
-                      <details className="mt-1 text-meta">
-                        <summary className="cursor-pointer text-ink-3">故事线节点依据</summary>
-                        {row.storyline_refs.filter((ref) => ref.evidence.length).map((ref) => (
-                          <EvidenceRows key={ref.node_id} values={ref.evidence} onOpenSource={onOpenSource} />
-                        ))}
-                      </details>
+                      <Disclosure className="mt-1 text-meta">
+                        <Disclosure.Heading>
+                          <Disclosure.Trigger className="flex items-center gap-1 rounded-control text-ink-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                            故事线节点依据
+                            <Disclosure.Indicator />
+                          </Disclosure.Trigger>
+                        </Disclosure.Heading>
+                        <Disclosure.Content>
+                          <Disclosure.Body className="motion-reduce:transition-none">
+                            {row.storyline_refs.filter((ref) => ref.evidence.length).map((ref) => (
+                              <EvidenceRows key={ref.node_id} values={ref.evidence} onOpenSource={onOpenSource} />
+                            ))}
+                          </Disclosure.Body>
+                        </Disclosure.Content>
+                      </Disclosure>
                     ) : null}
                   </li>
                 ))}

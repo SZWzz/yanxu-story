@@ -55,9 +55,13 @@ describe('BlueprintHistory', () => {
     expect(screen.queryByText('rev_1')).toBeNull();
     expect(fetchBlueprintHistory).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByText('采用历史'));
+    const disclosure = screen.getByRole('button', { name: /采用历史/ });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(disclosure);
 
     expect(await screen.findByText('rev_1')).toBeTruthy();
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => expect(fetchBlueprintHistory).toHaveBeenCalledTimes(1));
   });
 });

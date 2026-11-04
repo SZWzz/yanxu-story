@@ -76,6 +76,19 @@ beforeEach(() => {
 });
 
 describe('DocumentDock · 就近跳转（B13）', () => {
+  it('本章操作菜单在点回正文或完成跳转后收起', async () => {
+    openDocument('章节/1.md');
+    renderDock({ onOpenBlueprint: vi.fn() });
+    const trigger = await screen.findByRole('button', { name: '本章操作' });
+    const menu = trigger.closest('details')!;
+    fireEvent.click(trigger);
+    expect(menu.open).toBe(true);
+    fireEvent.pointerDown(document.body);
+    expect(menu.open).toBe(false);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: '打开本章蓝图' }));
+    expect(menu.open).toBe(false);
+  });
   it('opens this document\u2019s chapter blueprint, resolving the chapter from the server directory', async () => {
     const onOpenBlueprint = vi.fn();
     openDocument('章节/1.md');
@@ -138,7 +151,20 @@ describe('DocumentDock · 就近跳转（B13）', () => {
 });
 
 describe('DocumentDock · 文稿工作面', () => {
-  it('keeps open tabs and line numbers while showing dock side as an icon', () => {
+  it('switches to a rendered preview without changing the document draft', async () => {
+    openDocument('章节/第一章.md');
+    renderDock();
+
+    const previewToggle = screen.getByRole('button', { name: '预览' });
+    expect(previewToggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(previewToggle);
+
+    await screen.findByRole('document', { name: 'Markdown 预览' });
+    expect(screen.getByRole('button', { name: '编辑' }).getAttribute('aria-pressed')).toBe('true');
+    expect(useDocumentsStore.getDraft('doc:章节/第一章.md')?.draft).toBe('正文');
+  });
+
+  it('keeps open tabs and line numbers while showing dock side as an icon', async () => {
     const onToggleDockSide = vi.fn();
     openDocument('章节/第一章.md');
     render(
@@ -154,7 +180,7 @@ describe('DocumentDock · 文稿工作面', () => {
 
     const tabs = screen.getByRole('list', { name: '已打开文档' });
     expect(tabs.textContent).toContain('章节/第一章.md');
-    expect(document.querySelector('.cm-gutter.cm-lineNumbers')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.cm-gutter.cm-lineNumbers')).toBeTruthy());
 
     const dockSide = screen.getByRole('button', { name: '文稿栏停靠方向' });
     expect(dockSide.textContent?.trim()).toBe('');

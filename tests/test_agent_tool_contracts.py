@@ -27,14 +27,19 @@ def test_agent_tool_contracts_are_shared_with_the_compatibility_facade():
         "approved_interactions",
         "declined_interactions",
         "operation_journal",
+        "deployable_tool_names",
         "available_tool_names",
         "authorization_mode",
         "loop_guard",
         "operation_id",
+        "dispatch_meter",
         "approval_baseline",
         "defer_unapproved",
         "model_provider",
         "model_id",
+        "agent_store",
+        "child_delegator",
+        "model_action_id",
     )
 
 

@@ -20,9 +20,10 @@ test('图谱工作面从轨道进入，读全项目图，并且不带输入区',
   const face = page.getByRole('region', { name: '图谱工作面' });
   await expect(face).toBeVisible();
   await expect(face.getByRole('heading', { level: 1, name: '图谱' })).toBeVisible();
-  await expect(face.getByRole('tablist', { name: '图谱范围' })).toBeVisible();
-  await expect(face.getByRole('tab', { name: '全项目' })).toHaveAttribute('aria-selected', 'true');
-  await expect(face.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeVisible();
+  await expect(face.getByRole('radiogroup', { name: '图谱范围' })).toBeVisible();
+  await expect(face.getByRole('radio', { name: '全项目' })).toHaveAttribute('aria-checked', 'true');
+  // UI-10：作者文案只陈述当前视图的显示上限（数字来自服务端），不再说内部实现。
+  await expect(face.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeVisible();
 
   // 页头上的数与服务端这一次的响应一致，不是写死的。
   const summary = await face.getByTestId('graph-summary').textContent();
@@ -84,6 +85,21 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
   await expect.poll(() => viewport.getAttribute('style')).not.toBe(beforePan);
 
   const sourceButton = face.getByRole('button', { name: sourceName, exact: true });
+  await face.getByRole('button', { name: '连接资料' }).click();
+  await face.getByRole('button', { name: /画布关系类型/ }).click();
+  await page.getByRole('option', { name: '朋友' }).click();
+  await sourceButton.click();
+  await expect(face.getByText(`已选起点：${sourceName}。再选一份资料作为目标。`)).toBeVisible();
+  await face.getByRole('button', { name: targetName, exact: true }).click();
+  await expect(face.getByText('关系已保存，正在更新图谱。')).toBeVisible();
+  await expect.poll(async () => {
+    const result = await (await request.get(
+      `/api/story/graph?project_id=${encodeURIComponent(projectId)}`,
+    )).json();
+    return result.edges.some((edge: { source: string; target: string; type: string }) =>
+      edge.source === sourceRecord.id && edge.target === targetRecord.id && edge.type === 'friend');
+  }).toBe(true);
+
   const sourceNode = sourceButton.locator('xpath=../..');
   const beforeNodeDrag = await sourceNode.getAttribute('style');
   const sourceBox = await sourceButton.boundingBox();
@@ -95,20 +111,4 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
   await expect.poll(() => sourceNode.getAttribute('style')).not.toBe(beforeNodeDrag);
   const savedPositions = await page.evaluate((key) => localStorage.getItem(key), `storyide:graph-layout:v1:${projectId}`);
   expect(JSON.parse(savedPositions ?? '{}')[`entity:${sourceRecord.id}`]).toMatchObject({ x: expect.any(Number), y: expect.any(Number) });
-
-  await face.getByRole('button', { name: '连接资料' }).click();
-  await face.getByRole('combobox', { name: '画布关系类型' }).selectOption('friend');
-  const targetNode = face.getByRole('button', { name: targetName, exact: true }).locator('xpath=../..');
-  await sourceNode.locator('.react-flow__handle[data-handleid="source"]').dragTo(
-    targetNode.locator('.react-flow__handle[data-handleid="target"]'),
-    { steps: 8 },
-  );
-  await expect(face.getByText('关系已保存，正在更新图谱。')).toBeVisible();
-  await expect.poll(async () => {
-    const result = await (await request.get(
-      `/api/story/graph?project_id=${encodeURIComponent(projectId)}`,
-    )).json();
-    return result.edges.some((edge: { source: string; target: string; type: string }) =>
-      edge.source === sourceRecord.id && edge.target === targetRecord.id && edge.type === 'friend');
-  }).toBe(true);
 });

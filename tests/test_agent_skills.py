@@ -208,6 +208,25 @@ def test_message_submission_re_resolves_skill_fingerprint_and_visibility(tmp_pat
     }]
     assert "Keep the author's voice" not in json.dumps(accepted.turn, ensure_ascii=False)
 
+    # 这一格只测提交期的 skill 指纹校验；调度被 stub 成 no-op，所以把第一条回合
+    # 显式结算成终态，后续提交才不会停在“等前一条回合”上（不执行模型，不弱化断言）。
+    store_for_skills = service._store("alpha")
+    first_attempt_id = str(durable.get("current_attempt_id") or "")
+    claimed = store_for_skills.claim_attempt(
+        first_attempt_id, worker_id="skill-test", lease_seconds=60
+    )
+    assert claimed is not None
+    store_for_skills.finalize_success(
+        attempt_id=first_attempt_id,
+        assistant_text="ok",
+        result_history=[],
+        worker_id="skill-test",
+        lease_token=str(claimed["lease_token"]),
+        run_id=str(claimed["run_id"]),
+        event_payload={},
+        assistant_event_payload={"text": "ok"},
+    )
+
     skill_file.write_text(
         "---\nname: story-review\ndescription: A reusable workflow for reviewing story material.\n---\nChanged.\n",
         encoding="utf-8",
@@ -542,7 +561,7 @@ def test_custom_skill_category_requires_a_definition_and_reuses_it(tmp_path):
 
 
 def test_builtin_prose_skill_is_discoverable_for_every_project(tmp_path):
-    runtime = SkillRuntime(tmp_path)
+    runtime = SkillRuntime(tmp_path, deployable_tools={"get_current_context", "read_chapter"})
 
     catalog = runtime.list_skills()
     builtin = next(item for item in catalog["skills"] if item["name"] == "humanized-chinese-prose")

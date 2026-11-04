@@ -118,17 +118,28 @@ function renderWorkspace(onOpenEntity = vi.fn()) {
 }
 
 describe('StoryGraphWorkspace', () => {
+  it('exposes graph range as an accessible single-selection group', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+
+    const range = screen.getByRole('radiogroup', { name: '图谱范围' });
+    fireEvent.click(within(range).getByRole('radio', { name: '按视角人物' }));
+
+    expect(screen.getByRole('button', { name: /选一个人物/ })).toBeTruthy();
+    expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' });
+  });
+
   it('reads the whole project unbounded and shows counts, chips and the focus-only limit', async () => {
     renderWorkspace();
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' }));
     await screen.findByText(/4 个节点 · 2 条关系 · 全项目/);
     expect(screen.getByText('决裂之后的小说 · 4 个节点 · 2 条关系 · 全项目')).toBeTruthy();
-    // 数字来自响应；上限说明说的是“只在焦点图生效”，不是给全量图假装一个 100。
+    // 数字来自响应；作者文案只陈述当前视图的显示上限，不给全量图假装一个伪造的总数。
     expect(screen.getByRole('button', { name: /资料 2/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /章节 1/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /故事线 1/ })).toBeTruthy();
-    expect(screen.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeTruthy();
+    expect(screen.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '城北驿站' })).toBeTruthy();
@@ -189,8 +200,9 @@ describe('StoryGraphWorkspace', () => {
     renderWorkspace();
 
     await screen.findByRole('button', { name: '示例人物' });
-    fireEvent.click(screen.getByRole('tab', { name: '按视角人物' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '视角人物' }), { target: { value: 'ent_1' } });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '图谱范围' })).getByRole('radio', { name: '按视角人物' }));
+    fireEvent.click(screen.getByRole('button', { name: /选一个人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '示例人物' }));
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenLastCalledWith('alpha', {
       mode: 'pov', viewerEntityId: 'ent_1',
@@ -222,8 +234,8 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
 
     const notice = await screen.findByTestId('graph-truncated');
-    expect(notice.textContent).toContain('节点上限 3');
-    expect(notice.textContent).toContain('边上限 4');
+    expect(notice.textContent).toContain('3 个节点');
+    expect(notice.textContent).toContain('4 条边');
     expect(notice.textContent).toContain('还有没画出来的部分');
 
     // 出口之一：照当前焦点重读一遍（别人刚落地的资料不必切回全项目才能看见）。
@@ -249,7 +261,7 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '示例人物' }));
     fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
 
-    await screen.findByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页');
+    await screen.findByText('当前视图最多显示 100 个节点、200 条边。');
     expect(screen.queryByTestId('graph-truncated')).toBeNull();
   });
 
@@ -274,7 +286,7 @@ describe('StoryGraphWorkspace', () => {
     expect(screen.getByRole('button', { name: '适配画布' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '连接资料' }));
-    expect(screen.getByRole('combobox', { name: '画布关系类型' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /画布关系类型/ })).toBeTruthy();
     expect(screen.getByText('拖动连接点，或依次点选起点和目标资料。')).toBeTruthy();
     expect(document.querySelectorAll('[data-testid="graph-connectable-handle"]')).toHaveLength(4);
   });
@@ -309,8 +321,9 @@ describe('StoryGraphWorkspace', () => {
     renderWorkspace();
 
     await screen.findByRole('button', { name: '示例人物' });
-    fireEvent.click(screen.getByRole('tab', { name: '按视角人物' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '视角人物' }), { target: { value: 'ent_1' } });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '图谱范围' })).getByRole('radio', { name: '按视角人物' }));
+    fireEvent.click(screen.getByRole('button', { name: /选一个人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '示例人物' }));
     await screen.findByText('已按所选人物视角过滤。部分资料受当前范围限制，隐藏身份不会显示。');
 
     expect(screen.queryByRole('button', { name: '连接资料' })).toBeNull();

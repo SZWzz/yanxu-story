@@ -21,6 +21,8 @@ from ...story_state import StoryStateError
 from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
 from ...story_chapter_workflow import BUDGET_BYTES, ChapterWorkflowService, ChapterWorkflowNotFound
 from ...utils import get_note_content
+from ...author_chapter_status import change_author_chapter_status
+from ...story_material_operations import get_operation
 
 api_router = APIRouter()
 
@@ -154,6 +156,25 @@ async def list_story_chapter_revisions(chapter_id: str, project_id: str | None =
                 chapter_id
             )
         }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/{chapter_id}/author-status", tags=["Story"])
+async def set_author_chapter_status(chapter_id: str, data: dict, project_id: str | None = None):
+    try:
+        return change_author_chapter_status(get_chapter_adapter(project_id), chapter_id, data)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/author-status/{operation_id}", tags=["Story"])
+async def read_author_chapter_status_operation(chapter_id: str, operation_id: str, project_id: str | None = None):
+    try:
+        receipt = get_operation(get_project_context(project_id).story_store, operation_id)
+        if not receipt or receipt["kind"] != "author_chapter_status" or receipt["result"].get("chapter_id") != chapter_id:
+            raise HTTPException(status_code=404, detail="chapter status operation not found")
+        return {"status": receipt["status"], "result": receipt["result"]}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

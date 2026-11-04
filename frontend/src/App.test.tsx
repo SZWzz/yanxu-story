@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
 import { useAgentStore } from './state/agent';
+import { useLayoutStore } from './state/layout';
 import type { AppConfig } from './services/config';
 import { localDateTime } from './lib/time';
 
@@ -9,6 +10,7 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     name: 'StoryIDE',
     version: '0.4.0',
+    workspaceRoot: '/tmp/yanxu-test-vault',
     searchEnabled: true,
     demoMode: false,
     alreadyDonated: false,
@@ -94,6 +96,9 @@ afterEach(() => {
   // The Agent store is a module singleton; a leftover open session would make the
   // next case's first render look like a reconnect.
   useAgentStore.getState().reset();
+  useLayoutStore.getState().reset();
+  localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe('<App>', () => {
@@ -287,7 +292,8 @@ describe('<App>', () => {
     await screen.findByRole('button', { name: /续写第八章/ });
     fetchMock.mockClear();
 
-    fireEvent.change(screen.getByLabelText('搜索对话'), { target: { value: '第八章' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索对话' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索对话' }), { target: { value: '第八章' } });
 
     await vi.waitFor(() => {
       const url = String(
@@ -342,7 +348,8 @@ describe('<App>', () => {
     expect(stream.calls[0]).toContain('after=0');
     // Still one after the frames arrive: a second stream would double-paint the screen.
     stream.push(frame({ sequence: 1, type: 'run_started', turn_id: 't1' }));
-    await vi.waitFor(() => expect(screen.getByText('正在执行')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.getByTestId('agent-activity')).toBeTruthy());
+    expect(useAgentStore.getState().streams.s1.projection.turns.t1.outcome).toBe('running');
     expect(stream.calls).toHaveLength(1);
   });
 
@@ -447,7 +454,7 @@ describe('<App>', () => {
     await vi.waitFor(() => expect(screen.getByLabelText('创作要求')).toHaveProperty('value', ''));
   });
 
-  it('blocks the composer with a reason when no task is open', async () => {
+  it('首页没有输入时禁发，作者可以直接输入开始新对话', async () => {
     stubRoutes({
       '/api/config': ok(config()),
       '/api/agent/sessions?': pageOf([]),
@@ -457,6 +464,7 @@ describe('<App>', () => {
 
     const send = screen.getByRole('button', { name: '发送' });
     expect((send as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/先选择或新建一个任务/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: '创作要求' }), { target: { value: '开始讨论这本书' } });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
   });
 });

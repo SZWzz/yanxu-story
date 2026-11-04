@@ -1706,6 +1706,42 @@ async def cancel_agent_turn_child_runs(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/cancel", tags=["Agent"])
+async def cancel_agent_child_run(
+    session_id: str,
+    turn_id: str,
+    child_run_id: str,
+    project_id: str | None = None,
+):
+    """取消**单个**只读子任务：兄弟与父任务不受影响；重复调用幂等。"""
+
+    try:
+        return await get_story_agent_service().cancel_child_run(
+            _agent_project_id(project_id), session_id, turn_id, child_run_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/result", tags=["Agent"])
+async def read_agent_child_result(
+    session_id: str,
+    turn_id: str,
+    child_run_id: str,
+    project_id: str | None = None,
+    offset: int = 0,
+    limit: int = 20000,
+):
+    """分片读回长结论（行里只有有界预览）；摘要与归属都在服务端核对。"""
+
+    try:
+        return await get_story_agent_service().read_child_result(
+            _agent_project_id(project_id), session_id, turn_id, child_run_id, offset=offset, limit=limit
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/retry", tags=["Agent"])
 async def retry_agent_turn(
     session_id: str,

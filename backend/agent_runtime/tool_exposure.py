@@ -26,6 +26,9 @@ __all__ = [
 MANIFEST_SCHEMA_VERSION = 2
 MAX_MANIFEST_BYTES = 64_000
 MAX_ROUTING_TRACE_BYTES = 16_000
+# Storage bounds for observed discovery activity, not execution quotas. Keep
+# the nested diagnostic trace consistent with the manifest's own counters.
+MAX_DISCOVERY_COUNTER = 1000
 # Declarations share the per-request input budget with the transcript. This
 # ceiling keeps capability discovery from silently starving the conversation;
 # it is a bounded resource check (TA02 `capacity_limit`), not a call quota, and
@@ -72,12 +75,12 @@ def _tool_declaration_record_from_definition(definition: ToolDefinition) -> dict
     就脏了，后面每个回合都会读到脏形状。这里返回的是隔离副本，代价是深拷贝而不是重新生成 schema。
     """
 
-    from .tools import args_schema_for_projection
+    from .tools import tool_args_schema
 
     return {
         "name": definition.name,
         "description": definition.description,
-        "parameters": args_schema_for_projection(definition.args_model),
+        "parameters": tool_args_schema(definition),
     }
 
 
@@ -360,8 +363,8 @@ def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
                 "reason": text(dispatch.get("reason", ""), "semantic_dispatch.reason", 80),
             },
             "discovery": {
-                "calls": optional_count(discovery.get("calls", 0), "discovery.calls", 3),
-                "expansions": optional_count(discovery.get("expansions", 0), "discovery.expansions", 2),
+                "calls": optional_count(discovery.get("calls", 0), "discovery.calls", MAX_DISCOVERY_COUNTER),
+                "expansions": optional_count(discovery.get("expansions", 0), "discovery.expansions", MAX_DISCOVERY_COUNTER),
                 "pending_capability_requests": strings(
                     discovery.get("pending_capability_requests", ()),
                     "discovery.pending_capability_requests", maximum=128, item_limit=120,
@@ -450,6 +453,10 @@ class ToolExposureManifest:
     # existed decode as the legacy profile-gated policy, and re-encoding keeps
     # that value instead of silently migrating it upward.
     discovery_policy_version: str = "profile-gated-v0"
+    # Immutable tool set used to render the first system capability catalog.
+    # Later discovery expansions change selected_tool_names, but must not
+    # rewrite the prompt whose fingerprint is stored in a pause checkpoint.
+    initial_tool_names: tuple[str, ...] = ()
     routing_trace: dict[str, Any] | None = None
 
     def to_record(self) -> dict[str, Any]:
@@ -494,6 +501,7 @@ class ToolExposureManifest:
 
         selected = strings("selected_tool_names")
         proposed = strings("proposed_tool_names")
+        initial = strings("initial_tool_names") or selected
         declaration_fingerprint = text("declarations_fingerprint", 64)
         contract_fingerprint = text("execution_contract_fingerprint", 64)
         fingerprints = (declaration_fingerprint, contract_fingerprint)
@@ -573,6 +581,7 @@ class ToolExposureManifest:
             memory_subjects=strings("memory_subjects", item_limit=80),
             selected_tool_names=selected,
             proposed_tool_names=proposed,
+            initial_tool_names=initial,
             declarations_fingerprint=declaration_fingerprint,
             execution_contract_fingerprint=contract_fingerprint,
             schema_bytes=count("schema_bytes", 10_000_000),
@@ -580,8 +589,8 @@ class ToolExposureManifest:
             semantic_profile_ids=strings("semantic_profile_ids", item_limit=120),
             pending_capability_requests=strings("pending_capability_requests", item_limit=120),
             request_sequence=count("request_sequence", 1000),
-            discovery_calls=count("discovery_calls", 1000),
-            expansion_count=count("expansion_count", 1000),
+            discovery_calls=count("discovery_calls", MAX_DISCOVERY_COUNTER),
+            expansion_count=count("expansion_count", MAX_DISCOVERY_COUNTER),
             author_constraints=strings("author_constraints", max_items=8, item_limit=40),
             discovery_policy_version=(
                 text("discovery_policy_version", 60) or "profile-gated-v0"
@@ -682,6 +691,7 @@ def build_tool_exposure_manifest(
         memory_subjects=memory_subjects,
         selected_tool_names=tuple(sorted(set(selected_tool_names))),
         proposed_tool_names=tuple(sorted(set(proposed_tool_names))),
+        initial_tool_names=tuple(sorted(set(selected_tool_names))),
         declarations_fingerprint=declaration_fingerprint,
         execution_contract_fingerprint=contract_fingerprint,
         schema_bytes=schema_bytes,

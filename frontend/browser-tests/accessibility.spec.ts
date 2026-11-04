@@ -78,8 +78,11 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       expect(authorizationBox, '授权模式没有几何尺寸').not.toBeNull();
       expect(authorizationBox!.height, '授权模式控件应占单行').toBeLessThanOrEqual(34);
       expect(authorizationBox!.height, '授权模式点击区域不足 24px').toBeGreaterThanOrEqual(24);
-      const upload = page.getByRole('button', { name: '上传文档' });
+      // 入口在 0.6.0 收进了输入卡片的加号（「添加附件」），点击仍打开导入选择器；
+      // 断言的是这条真实行为，不是旧按钮名。
+      const upload = page.getByRole('button', { name: '添加附件' });
       await expect(upload).toBeVisible();
+      await expect(page.getByTestId('composer-document-import')).toHaveCount(1);
 
       await prompt.fill('/');
       const commands = page.getByRole('listbox', { name: '命令建议' });
@@ -91,7 +94,7 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       expect(menuBox!.x + menuBox!.width, `${width}px 下命令菜单溢出右边`).toBeLessThanOrEqual(width);
       await prompt.press('Escape');
 
-      const checked = ['slash 命令菜单', '授权模式', '上传文档'];
+      const checked = ['slash 命令菜单', '授权模式', '添加附件'];
       if (width === 1600) {
         // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
         // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
@@ -107,8 +110,8 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       // 700px 那一档轨道已经折成 36px 的图标条（Figma 201/202），搜索与归档筛选
       // 不在这一档提供 —— 折叠轨道有没有可竖排的文案由 layout.spec.ts 量。
       expect(checked).toEqual(
-        width === 1600 ? ['slash 命令菜单', '授权模式', '上传文档', '任务归档筛选'] : [
-          'slash 命令菜单', '授权模式', '上传文档',
+        width === 1600 ? ['slash 命令菜单', '授权模式', '添加附件', '任务归档筛选'] : [
+          'slash 命令菜单', '授权模式', '添加附件',
         ],
       );
     }
@@ -282,11 +285,10 @@ test('键盘：方向键走树，菜单可接焦点，关掉之后焦点回到�
     await activeRole(),
     `打开菜单后焦点在 ${await activeRole()} 上，键盘作者进不去这个菜单`,
   ).toBe('menuitem');
-  // 菜单项之间用 Tab 走得到（它们是原生按钮）；这一条记的是实际可达路径，
-  // role=menu 的左右箭头漫游目前没有实现，别在断言里假装它有。
+  // 这是 ARIA menu：用方向键在菜单项间移动，Tab 留给菜单外的页面导航。
   const firstItem = await activeLabel();
-  await page.keyboard.press('Tab');
-  expect(await activeLabel(), '两个菜单项之间 Tab 走不过去').not.toBe(firstItem);
+  await page.keyboard.press('ArrowDown');
+  expect(await activeLabel(), '方向键无法在两个菜单项之间移动焦点').not.toBe(firstItem);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   expect(await activeRowPath(), '菜单关掉后焦点没留在原来那一行').toBe(startPath);
@@ -297,15 +299,12 @@ test('键盘：方向键走树，菜单可接焦点，关掉之后焦点回到�
     .getByRole('button', { name: /的操作菜单$/ });
   await folderTrigger.click();
   await page.getByRole('menuitem', { name: /移入回收区/ }).first().click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
   const inside = await dialog.evaluate((node) => node.contains(document.activeElement));
   expect(inside, '对话框弹出来了，焦点还在外面：读屏用户看不见它').toBe(true);
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  expect(
-    await activeRowPath(),
-    '对话框关掉后焦点没回到打开它的那一行',
-  ).toContain(folderName);
+  await expect.poll(activeRowPath, { timeout: 1_000 }).toContain(folderName);
 });
 });

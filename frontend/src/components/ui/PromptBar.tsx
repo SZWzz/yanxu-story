@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { NavArrowDown, Plus, Xmark } from 'iconoir-react';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { NavArrowDown, Plus, Square, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import {
   ComposerAutocomplete,
@@ -36,11 +36,24 @@ export interface ModelSummary {
 }
 
 export interface ContextUsage {
-  usedTokens: number;
-  contextWindow: number;
+  usedTokens: number | null;
+  contextWindow: number | null;
+  state?: 'dispatched' | 'projected' | 'unknown';
 }
 
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * 8;
+const PROMPT_HEIGHT_FALLBACK_PX = 160;
+
+function resizePromptTextarea(textarea: HTMLTextAreaElement) {
+  textarea.style.height = 'auto';
+  const configuredMaxHeight = Number.parseFloat(window.getComputedStyle(textarea).maxHeight);
+  const maxHeight = Number.isFinite(configuredMaxHeight) && configuredMaxHeight > 0
+    ? configuredMaxHeight
+    : PROMPT_HEIGHT_FALLBACK_PX;
+  const contentHeight = textarea.scrollHeight;
+  textarea.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+  textarea.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+}
 
 const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
   ok: 'text-ink-2',
@@ -49,10 +62,16 @@ const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
   neutral: 'text-ink-3',
 };
 
+const LazyModelPickerPopover = lazy(() => import('./ModelPickerPopover'));
+
 export interface PromptBarProps {
   value: string;
   onChange: (value: string) => void;
   onSubmit: (value: string) => void;
+  /** The current running turn; when present the send button becomes its stop control. */
+  onStop?: () => void;
+  stopLabel?: string;
+  stopping?: boolean;
   contexts: readonly ComposerContext[];
   onRemoveContext: (id: string) => void;
   autocompleteItems?: readonly ComposerAutocompleteItem[];
@@ -64,17 +83,21 @@ export interface PromptBarProps {
   onAutocompleteSelect?: (trigger: '/' | '@', item: ComposerAutocompleteItem) => void;
   onAttach?: () => void;
   attachDisabled?: boolean;
+  /** An attached file can itself be the request when the draft is empty. */
+  canSubmitWithoutText?: boolean;
   /** Optional caller-owned control before the document import action. */
   leading?: ReactNode;
   /** 显示在上传文档动作旁的常驻控制项（例如授权模式）。 */
   controls?: ReactNode;
   /** 服务端配置中的当前模型名；模型目录通过服务端已保存的连接配置读取。 */
   modelSummary: ModelSummary;
-  /** 最近一次已知模型请求的上下文占用；未知时仍显示空环。 */
+  /** 当前模型上下文估算；刚完成压缩且尚无新请求用量时显示空环。 */
   contextUsage?: ContextUsage | null;
   onOpenSettings: () => void;
   /** 打开模型目录；只有 Composer 已读取到当前模型时才启用。 */
   onOpenModelPicker?: (trigger: HTMLButtonElement) => void;
+  onCloseModelPicker?: () => void;
+  modelPickerContent?: ReactNode;
   modelPickerOpen?: boolean;
   /** 文稿侧预填（B13）：>0 时把光标移进输入框；递增的 token，所以可重复聚焦。 */
   focusToken?: number;
@@ -93,6 +116,9 @@ export function PromptBar({
   value,
   onChange,
   onSubmit,
+  onStop,
+  stopLabel = '中止',
+  stopping = false,
   contexts,
   onRemoveContext,
   autocompleteItems = [],
@@ -104,12 +130,15 @@ export function PromptBar({
   onAutocompleteSelect,
   onAttach,
   attachDisabled = false,
+  canSubmitWithoutText = false,
   leading,
   controls,
   modelSummary,
   contextUsage = null,
   onOpenSettings,
   onOpenModelPicker,
+  onCloseModelPicker,
+  modelPickerContent,
   modelPickerOpen = false,
   disabled = false,
   disabledReason = null,
@@ -119,22 +148,34 @@ export function PromptBar({
   placeholder = '说明这一章你想要什么',
   focusToken = 0,
 }: PromptBarProps) {
-  const canSend = !disabled && !submitting && (retryPending || value.trim().length > 0);
-  const contextRatio = contextUsage && Number.isFinite(contextUsage.usedTokens)
-    && contextUsage.usedTokens >= 0 && Number.isFinite(contextUsage.contextWindow)
+  const canSend = !disabled && !submitting && !onStop && (
+    retryPending || value.trim().length > 0 || canSubmitWithoutText
+  );
+  const contextRatio = contextUsage && typeof contextUsage.usedTokens === 'number'
+    && Number.isFinite(contextUsage.usedTokens) && contextUsage.usedTokens >= 0
+    && typeof contextUsage.contextWindow === 'number' && Number.isFinite(contextUsage.contextWindow)
     && contextUsage.contextWindow > 0
     ? Math.max(0, Math.min(1, contextUsage.usedTokens / contextUsage.contextWindow))
     : null;
   const contextPercent = contextRatio === null ? null : Math.round(contextRatio * 100);
-  const contextUsageLabel = contextRatio === null
-    ? '上下文用量暂不可用'
-    : `上下文使用 ${contextPercent}%（${contextUsage?.usedTokens.toLocaleString('zh-CN')} / ${contextUsage?.contextWindow.toLocaleString('zh-CN')} tokens）`;
+  const usedTokensLabel = typeof contextUsage?.usedTokens === 'number' && Number.isFinite(contextUsage.usedTokens)
+    ? contextUsage.usedTokens.toLocaleString('zh-CN')
+    : null;
+  const contextUsageLabel = contextRatio !== null
+    ? `上下文使用 ${contextPercent}%（${usedTokensLabel} / ${contextUsage?.contextWindow?.toLocaleString('zh-CN')} tokens）`
+    : usedTokensLabel !== null
+      ? `上下文使用 ${usedTokensLabel} tokens · 上下文容量未知`
+      : typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
+        ? `当前上下文用量暂不可用 · 容量 ${contextUsage.contextWindow.toLocaleString('zh-CN')} tokens`
+        : '上下文容量未知';
   const contextUsageTooltipId = useId();
   /**
    * 文稿侧的预填（B13）：字进来之后光标要跟过去，否则作者得先自己找到输入区。
    * 用递增的 token 而不是布尔值，所以连点同一个动作也能再聚焦一次。
    */
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const modelPickerSlotRef = useRef<HTMLSpanElement>(null);
+  const modelPickerWasOpenRef = useRef(false);
   const composingRef = useRef(false);
   const cursorRef = useRef(value.length);
   const inputRevisionRef = useRef(0);
@@ -151,6 +192,23 @@ export function PromptBar({
   const filteredItems = triggerMatch
     ? filterComposerAutocompleteItems(visibleAutocompleteItems, triggerMatch.query, triggerMatch.trigger)
     : [];
+
+  const modelPickerPopoverOpen = modelPickerOpen && Boolean(modelPickerContent);
+
+  useLayoutEffect(() => {
+    if (modelPickerWasOpenRef.current && !modelPickerOpen) {
+      window.requestAnimationFrame(() => {
+        modelPickerSlotRef.current
+          ?.querySelector<HTMLButtonElement>('[data-model-picker-fallback]')
+          ?.focus({ preventScroll: true });
+      });
+    }
+    modelPickerWasOpenRef.current = modelPickerOpen;
+  }, [modelPickerOpen]);
+
+  useEffect(() => {
+    if (boxRef.current) resizePromptTextarea(boxRef.current);
+  }, [value]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -170,8 +228,10 @@ export function PromptBar({
 
   function chooseAutocompleteItem(item: ComposerAutocompleteItem) {
     if (!triggerMatch) return;
-    const nextValue = value.slice(0, triggerMatch.start) + value.slice(triggerMatch.end);
-    const nextCursor = triggerMatch.start;
+    const displayToken = item.displayToken?.trim();
+    const replacement = displayToken ? `${displayToken} ` : '';
+    const nextValue = value.slice(0, triggerMatch.start) + replacement + value.slice(triggerMatch.end);
+    const nextCursor = triggerMatch.start + replacement.length;
     const inputRevision = inputRevisionRef.current;
     cursorRef.current = nextCursor;
     setTriggerMatch(null);
@@ -232,7 +292,7 @@ export function PromptBar({
   }
 
   return (
-    <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2 shadow-card" data-testid="composer">
+    <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2.5 shadow-card" data-testid="composer">
       {contexts.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label="本次请求的上下文">
           {contexts.map((context) => (
@@ -258,6 +318,7 @@ export function PromptBar({
         ref={boxRef}
         value={value}
         onChange={(event) => {
+          resizePromptTextarea(event.currentTarget);
           cursorRef.current = event.target.selectionStart;
           inputRevisionRef.current += 1;
           onChange(event.target.value);
@@ -291,10 +352,10 @@ export function PromptBar({
             : undefined
         }
         aria-autocomplete="list"
-        className="max-h-40 min-h-[52px] w-full resize-y rounded-control bg-field px-3 py-2 text-body text-ink shadow-inset-field placeholder:text-ink-3"
+        className="max-h-40 min-h-[60px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-3 py-2.5 text-body leading-6 text-ink shadow-none placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-0"
       />
         {triggerMatch ? (
-          <div className="absolute bottom-[calc(100%+0.5rem)] left-0 right-0 z-40">
+          <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-40 w-full max-w-[28rem]">
             <ComposerAutocomplete
               id={autocompleteId}
               trigger={triggerMatch.trigger}
@@ -329,11 +390,11 @@ export function PromptBar({
       {/* 控制行：宽的时候是一行；窄到放不下就折成两行（Figma 203 的
           「控制行 · 一次说清」＋「控制行 · 第二行（模型与发送）」）。
           两组各自不拆开 —— 拆到一半会留下一个孤立的下拉或一颗孤立的发送键。 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-2 px-1">
         <div className="flex min-w-0 items-center gap-2">
             {leading}
             {onAttach && (
-              <Button variant="quiet" size="xs" onClick={onAttach} disabled={attachDisabled} aria-label="上传文档">
+              <Button variant="quiet" size="xs" onClick={onAttach} disabled={attachDisabled} aria-label="添加附件">
               <Plus className="size-4" aria-hidden />
             </Button>
           )}
@@ -343,83 +404,125 @@ export function PromptBar({
         <span className="sr-only" id="composer-model-label">
           模型
         </span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
-        <span className="group/context-ring relative mr-1 inline-grid size-4 shrink-0 place-items-center">
-          <span
-            role="progressbar"
-            aria-label="上下文使用"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={contextPercent ?? undefined}
-            aria-valuetext={contextPercent === null ? '暂不可用' : `${contextPercent}%`}
-            aria-describedby={contextUsageTooltipId}
-            tabIndex={0}
-            className="grid size-4 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <svg className="size-4 -rotate-90" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                strokeWidth="2"
-                className="stroke-current text-ink-3"
-              />
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-                strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
-                className={cn(
-                  'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
-                  contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
-                )}
-              />
-            </svg>
-          </span>
-          <span
-            id={contextUsageTooltipId}
-            role="tooltip"
-            className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[min(80vw,24rem)] -translate-x-1/2 rounded-control bg-ink px-2.5 py-1.5 text-[11px] leading-snug text-surface opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
-          >
-            {contextUsageLabel}
-          </span>
+        <span className="group/context-ring relative mr-1 inline-grid size-6 shrink-0 place-items-center">
+            <span
+              role="progressbar"
+              aria-label="上下文使用"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={contextPercent ?? undefined}
+              aria-valuetext={contextUsageLabel}
+              aria-describedby={contextUsageTooltipId}
+              tabIndex={0}
+              className="grid size-6 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <svg className="size-6 -rotate-90" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle
+                  cx="12"
+                  cy="12"
+                  r="8"
+                  strokeWidth="4"
+                  stroke="var(--line-strong)"
+                />
+                <circle
+                  cx="12"
+                  cy="12"
+                  r="8"
+                  strokeWidth="7"
+                  strokeLinecap="round"
+                  strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                  strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
+                  className={cn(
+                    'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
+                    contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
+                  )}
+                />
+              </svg>
+            </span>
+            <span
+              id={contextUsageTooltipId}
+              role="tooltip"
+              className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[min(80vw,24rem)] -translate-x-1/2 whitespace-pre-line rounded-control bg-ink px-2.5 py-1.5 text-[11px] leading-snug text-surface opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
+            >
+              {contextUsageLabel}
+            </span>
         </span>
-        <Button
-          variant="quiet"
-          size="xs"
-          onClick={(event) => {
-            if (onOpenModelPicker) onOpenModelPicker(event.currentTarget);
-            else onOpenSettings();
-          }}
-          aria-haspopup={onOpenModelPicker ? 'dialog' : undefined}
-          aria-expanded={onOpenModelPicker ? modelPickerOpen : undefined}
-          aria-label={onOpenModelPicker ? `选择模型，当前模型 ${modelSummary.label}` : '打开模型设置'}
-        >
-          <span
-            data-testid="model-summary"
-            role="status"
-            aria-labelledby="composer-model-label"
-            className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
-          >
-            {modelSummary.label}
+        {onOpenModelPicker ? (
+          <span ref={modelPickerSlotRef} className="relative inline-flex shrink-0">
+            <Button
+              variant="quiet"
+              size="xs"
+              data-model-picker-fallback
+              onClick={(event) => onOpenModelPicker(event.currentTarget)}
+              aria-haspopup="dialog"
+              aria-expanded={modelPickerOpen}
+              aria-hidden={modelPickerPopoverOpen || undefined}
+              tabIndex={modelPickerPopoverOpen ? -1 : undefined}
+              aria-label={`选择模型，当前模型 ${modelSummary.label}`}
+              className={modelPickerPopoverOpen ? 'invisible pointer-events-none' : undefined}
+            >
+              <span
+                data-testid="model-summary"
+                role="status"
+                aria-labelledby="composer-model-label"
+                className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
+              >
+                {modelSummary.label}
+              </span>
+              <NavArrowDown className="size-2.5" aria-hidden />
+            </Button>
+            {modelPickerPopoverOpen ? (
+              <Suspense fallback={<span role="status" className="sr-only">正在打开模型选择器…</span>}>
+                <LazyModelPickerPopover
+                  modelSummary={modelSummary}
+                  onClose={onCloseModelPicker ?? (() => undefined)}
+                >
+                  {modelPickerContent}
+                </LazyModelPickerPopover>
+              </Suspense>
+            ) : null}
           </span>
-          <NavArrowDown className="size-2.5" aria-hidden />
-        </Button>
+        ) : (
+          <Button
+            variant="quiet"
+            size="xs"
+            onClick={onOpenSettings}
+            aria-label="打开模型设置"
+          >
+            <span
+              data-testid="model-summary"
+              role="status"
+              aria-labelledby="composer-model-label"
+              className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
+            >
+              {modelSummary.label}
+            </span>
+            <NavArrowDown className="size-2.5" aria-hidden />
+          </Button>
+        )}
 
           <Button
-            variant="accent"
+          variant={onStop ? 'danger' : 'accent'}
             size="sm"
             className="rounded-full"
-            onClick={submit}
-            disabled={!canSend}
-            aria-busy={submitting}
+          onClick={onStop ?? submit}
+          disabled={onStop ? stopping : !canSend}
+          aria-label={onStop
+            ? stopping
+              ? '正在中止当前请求'
+              : '中止当前请求'
+            : undefined}
+          aria-busy={submitting || stopping}
           >
-            {submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
+          {onStop ? (
+            <>
+              <Square className="size-3" aria-hidden />
+              {stopping ? '中止中' : stopLabel}
+            </>
+          ) : submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
           </Button>
         </div>
       </div>

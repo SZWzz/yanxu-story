@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { openStoryPanel, returnToMaterialLibrary, selectStoryFace } from './story-navigation';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openAdvancedMaterialDetails, openStoryPanel, returnToMaterialLibrary, selectStoryFace } from './story-navigation';
 
 /**
  * T18 第 2 步下半：故事工作面打的是真后端与真构建产物。
@@ -39,6 +39,29 @@ async function openNewEntityCard(page: Page) {
   await page.getByRole('button', { name: '新建资料' }).click();
 }
 
+async function chooseProjectOption(
+  page: Page,
+  label: string,
+  optionName: string | RegExp,
+  scope: Page | Locator = page,
+) {
+  const candidates = scope.getByRole('button', { name: new RegExp(label) });
+  let trigger: Locator | null = null;
+  for (let index = 0; index < await candidates.count(); index += 1) {
+    const candidate = candidates.nth(index);
+    if (await candidate.getAttribute('aria-haspopup') === 'listbox') {
+      trigger = candidate;
+      break;
+    }
+  }
+  if (!trigger) throw new Error(`找不到「${label}」的 HeroUI Select`);
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  await page.getByRole('listbox').getByRole('option', { name: optionName }).click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.select__popover')).toHaveCount(0);
+}
+
 async function serverNote(request: import('@playwright/test').APIRequestContext, path: string) {
   const read = await request.get(`/api/notes/${encodeURIComponent(path)}?project_id=${project}`);
   expect(read.status()).toBe(200);
@@ -47,7 +70,7 @@ async function serverNote(request: import('@playwright/test').APIRequestContext,
 
 async function searchStoryEntities(page: Page, query: string) {
   const input = page.getByRole('textbox', { name: '搜索设定' });
-  if (!(await input.isVisible())) await page.getByRole('button', { name: '搜索设定' }).click();
+  if (!(await input.isVisible())) await page.getByRole('button', { name: '返回资料库' }).click();
   await expect(input).toBeVisible();
   await input.fill(query);
   await input.press('Enter');
@@ -86,8 +109,8 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   await openStoryFace(page);
   await openNewEntityCard(page);
 
-  await page.getByLabel('资料名称').fill(name);
-  await page.getByLabel('资料简介').fill('船夫');
+  await page.getByRole('textbox', { name: '名称' }).fill(name);
+  await page.getByRole('textbox', { name: '简介' }).fill('船夫');
   await page.getByRole('button', { name: '创建资料' }).click();
 
   await expect(page.getByTestId('story-notice')).toContainText('人物.md');
@@ -127,14 +150,14 @@ test('资料卡可以编辑名称和简介，取消不写入，保存更新结�
     }
   });
   await detail.getByRole('button', { name: '编辑资料' }).click();
-  await detail.getByRole('textbox', { name: '资料简介' }).fill('临时草稿');
+  await detail.getByRole('textbox', { name: '简介' }).fill('临时草稿');
   await detail.getByRole('button', { name: '取消编辑' }).click();
   expect(patchCount).toBe(0);
   await expect(detail).toContainText('旧简介');
 
   await detail.getByRole('button', { name: '编辑资料' }).click();
-  await detail.getByRole('textbox', { name: '资料名称' }).fill(`${name}-修订`);
-  await detail.getByRole('textbox', { name: '资料简介' }).fill('更新后的简介');
+  await detail.getByRole('textbox', { name: '名称' }).fill(`${name}-修订`);
+  await detail.getByRole('textbox', { name: '简介' }).fill('更新后的简介');
   await detail.getByRole('button', { name: '保存资料' }).click();
   await expect(detail).toContainText('更新后的简介');
   await expect(
@@ -173,7 +196,7 @@ test('资料版本冲突会重读当前版本并保留草稿，未编辑字段�
   await page.getByRole('treeitem', { name }).click();
   const detail = page.getByTestId('story-entity-detail');
   await detail.getByRole('button', { name: '编辑资料' }).click();
-  await detail.getByRole('textbox', { name: '资料简介' }).fill('作者保留的摘要草稿');
+  await detail.getByRole('textbox', { name: '简介' }).fill('作者保留的摘要草稿');
 
   const concurrent = await request.patch(`/api/story/entities/${original.id}?project_id=${project}`, {
     data: { name: `${name}-并发更新`, summary: '服务器最新摘要', expected_revision_id: original.revision_id },
@@ -184,7 +207,7 @@ test('资料版本冲突会重读当前版本并保留草稿，未编辑字段�
   await detail.getByRole('button', { name: '读取服务器最新版' }).click();
   await expect(detail).toContainText('服务器最新版：服务器最新摘要');
   await detail.getByRole('button', { name: '保留草稿并基于最新版继续' }).click();
-  await expect(detail.getByRole('textbox', { name: '资料名称' })).toHaveValue(`${name}-并发更新`);
+  await expect(detail.getByRole('textbox', { name: '名称' })).toHaveValue(`${name}-并发更新`);
   await detail.getByRole('button', { name: '保存资料' }).click();
 
   await expect(detail).toContainText('作者保留的摘要草稿');
@@ -202,7 +225,7 @@ test('资料版本冲突会重读当前版本并保留草稿，未编辑字段�
 test('组织、世界规则、物件与术语可创建并编辑各自简介', async ({ page, request }) => {
   const examples = [
     {
-      kind: 'organization', label: '组织宗旨、成员与结构', name: `组织-${stamp}`,
+      kind: 'organization', label: '简介', name: `组织-${stamp}`,
       summary: '组织宗旨：互通航道。', updated: '组织宗旨：保护夜航者。',
     },
     {
@@ -211,11 +234,11 @@ test('组织、世界规则、物件与术语可创建并编辑各自简介', as
       updated: '适用范围：整座海湾。限制：日出前。例外：作者明确豁免。',
     },
     {
-      kind: 'object', label: '用途、特性与归属位置', name: `物件-${stamp}`,
+      kind: 'object', label: '简介', name: `物件-${stamp}`,
       summary: '用途：雾夜引航。归属：港务会。', updated: '用途：雾夜引航。归属：守塔人。',
     },
     {
-      kind: 'term', label: '含义与适用范围', name: `术语-${stamp}`,
+      kind: 'term', label: '简介', name: `术语-${stamp}`,
       summary: '含义：航线通行费。适用范围：内湾。', updated: '含义：以记忆缴纳的通行费。适用范围：旧航道。',
     },
   ];
@@ -224,20 +247,23 @@ test('组织、世界规则、物件与术语可创建并编辑各自简介', as
   for (const item of examples) {
     await openNewEntityCard(page);
     const form = page.getByRole('form', { name: '新建资料表单' });
-    await form.getByLabel('资料类型').selectOption(item.kind);
+    const kindLabels: Record<string, string> = {
+      organization: '组织', world_rule: '世界规则', object: '物件', term: '术语',
+    };
+    await chooseProjectOption(page, '资料类型', kindLabels[item.kind], form);
     await expect(form).toContainText(item.label);
     if (item.kind === 'world_rule') {
       await expect(form).toContainText('先用一段话概括规则；适用范围、条件、效果与例外在下方分项维护。');
     }
-    await form.getByLabel('资料名称').fill(item.name);
-    await form.getByLabel('资料简介').fill(item.summary);
+    await form.getByRole('textbox', { name: '名称' }).fill(item.name);
+    await form.getByRole('textbox', { name: item.label }).fill(item.summary);
     await form.getByRole('button', { name: '创建资料' }).click();
 
     const detail = page.getByTestId('story-entity-detail');
     await expect(detail).toContainText(item.name);
     await expect(detail).toContainText(item.summary);
     await detail.getByRole('button', { name: '编辑资料' }).click();
-    await detail.getByLabel('资料简介').fill(item.updated);
+    await detail.getByRole('textbox', { name: item.label }).fill(item.updated);
     await detail.getByRole('button', { name: '保存资料' }).click();
     await expect(detail).toContainText(item.updated);
 
@@ -284,15 +310,17 @@ test('地点卡显示相关人物认知，并能独立搜索另一端登记有�
   await searchStoryEntities(page, placeName);
   await page.getByRole('treeitem', { name: placeName }).click();
   const detail = page.getByTestId('story-entity-detail');
+  await detail.getByRole('button', { name: '故事关联', exact: true }).click();
+  await openAdvancedMaterialDetails(page);
   await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText('明确不知情');
   await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText(`${personName}不知道旧隧道入口。`);
 
   await detail.getByRole('button', { name: '登记一条关系' }).click();
   await detail.getByRole('textbox', { name: '搜索另一端资料' }).fill(counterpartName);
   await detail.getByRole('button', { name: '搜索另一端' }).click();
-  await detail.getByRole('combobox', { name: '关系另一端' }).selectOption(counterpart.id);
-  await detail.getByRole('combobox', { name: '当前资料在关系中的位置' }).selectOption('target');
-  await detail.getByRole('combobox', { name: '关系类型' }).selectOption('located_in');
+  await chooseProjectOption(page, '关系另一端', new RegExp(counterpartName), detail);
+  await chooseProjectOption(page, '当前资料在关系中的位置', '当前资料是终点', detail);
+  await chooseProjectOption(page, '关系类型', /位于|地点/, detail);
   await detail.getByRole('button', { name: '确认登记关系' }).click();
   await expect(page.getByTestId('story-panel').getByText(/关系已登记/)).toBeVisible();
 
@@ -382,6 +410,7 @@ test('局部图按当前焦点读取，关系证据可打开本页之外的资�
 
   await expect(page.getByRole('complementary', { name: `${neighborName}详情` })).toBeVisible();
   await expect(page.getByTestId('story-entity-list-pane')).toBeHidden();
+  await page.getByTestId('story-entity-detail').getByRole('button', { name: '故事关联', exact: true }).click();
   await expect(page.getByRole('region', { name: '关联人物与地点' })).toContainText(evidence);
 });
 
@@ -400,7 +429,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   await openStoryFace(page);
   // ① 先有一条设定是"那一版里有"的：也从界面登记，不用 API 造现场。
   await openNewEntityCard(page);
-  await page.getByLabel('资料名称').fill(kept);
+  await page.getByRole('textbox', { name: '名称' }).fill(kept);
   await page.getByRole('button', { name: '创建资料' }).click();
   await expect(
     page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
@@ -420,7 +449,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   // ③ 再登记一条：这一条应当被回退掉 —— 但它落进正文的那一段不该跟着回去。
   await selectStoryFace(page, '资料库');
   await openNewEntityCard(page);
-  await page.getByLabel('资料名称').fill(added);
+  await page.getByRole('textbox', { name: '名称' }).fill(added);
   await page.getByRole('button', { name: '创建资料' }).click();
   const addedDetail = page.getByTestId('story-entity-detail');
   await expect(addedDetail).toContainText(added);
@@ -436,7 +465,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
 
   // ⑤ 取消一次不许产生任何写：作者点的是「先不恢复」，历史就还是那一条。
   await row.getByRole('button', { name: '回到这一版' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('alertdialog');
   await expect(dialog).toContainText('不会');
   await expect(dialog).toContainText('Markdown');
   await page.getByRole('button', { name: '先不恢复' }).click();
@@ -485,7 +514,7 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
 
   await openStoryFace(page);
   await openNewEntityCard(page);
-  await page.getByLabel('资料名称').fill(subject);
+  await page.getByRole('textbox', { name: '名称' }).fill(subject);
   await page.getByRole('button', { name: '创建资料' }).click();
   await expect(
     page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
@@ -493,7 +522,7 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
 
   await selectStoryFace(page, '事实');
   // 主体候选是服务端读回来的那一条设定，不是让作者填 id。
-  await page.getByLabel('事实主体').selectOption({ label: subject });
+  await chooseProjectOption(page, '事实主体', subject);
   await page.getByLabel('事实谓语').fill(predicate);
   await page.getByLabel('事实对象').fill('灯塔');
   await page.getByRole('button', { name: '登记事实' }).click();
@@ -506,8 +535,9 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   expect(staged.status).toBe('active');
   expect(staged.subject_entity_id).toBeTruthy();
 
-  await row.locator('select').selectOption('disputed');
-  await expect(row.locator('select')).toHaveValue('disputed');
+  const factStatus = row.getByRole('button', { name: /事实状态/ });
+  await chooseProjectOption(page, '事实状态', '有争议', row);
+  await expect(factStatus).toContainText('有争议');
   await expect(row).toContainText('有争议');
   const after = (
     await (await request.get(`/api/story/facts?project_id=${project}`)).json()
@@ -517,8 +547,8 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   expect(after.revision_id).not.toBe(staged.revision_id);
   expect(after.updated_at).not.toBe(staged.updated_at);
   // 改完还能再改一次：前置条件认的是当前那一版，不是一次性消耗品。
-  await row.locator('select').selectOption('archived');
-  await expect(row.locator('select')).toHaveValue('archived');
+  await chooseProjectOption(page, '事实状态', '已归档', row);
+  await expect(factStatus).toContainText('已归档');
   await expect(row).toContainText('已归档');
 });
 
@@ -528,10 +558,10 @@ test('服务端不收的登记不进列表，原因写在屏幕上', async ({ pa
 
   await openStoryFace(page);
   await openNewEntityCard(page);
-  await page.getByLabel('资料名称').fill(subject);
+  await page.getByRole('textbox', { name: '名称' }).fill(subject);
   await page.getByRole('button', { name: '创建资料' }).click();
   await selectStoryFace(page, '事实');
-  await page.getByLabel('事实主体').selectOption({ label: subject });
+  await chooseProjectOption(page, '事实主体', subject);
   await page.getByLabel('事实谓语').fill(predicate);
   // 对象留空：`create_fact` 会答"必须有对象"，界面不许把这条自己补成一行。
   await page.getByRole('button', { name: '登记事实' }).click();
@@ -592,9 +622,9 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   await projectEvents.getByRole('button', { name: '新增项目事件' }).click();
   await projectEvents.getByLabel('事件标题').fill(eventTitle);
   await projectEvents.getByLabel('事件简介').fill('她把账簿放在门槛上');
-  await projectEvents.getByLabel('事件发生状态').selectOption('planned');
-  await projectEvents.getByLabel('事件故事位置').selectOption(positionId);
-  await projectEvents.getByLabel('事件提交说明').fill(commitMessage);
+  await chooseProjectOption(page, '事件发生状态', '计划中', projectEvents);
+  await chooseProjectOption(page, '故事时点（故事内顺序，可选）', new RegExp(`第八章门廊-${stamp}`), projectEvents);
+  await projectEvents.getByRole('textbox', { name: '本次事件提交说明（Story Commit）' }).fill(commitMessage);
   await projectEvents.getByRole('button', { name: '登记事件' }).click();
   await expect(projectEvents.getByRole('status')).toContainText('Story Commit');
 
@@ -616,8 +646,8 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   await projectEvents.getByRole('button', { name: '返回故事线' }).click();
   const secondLine = page.locator('[data-testid="story-thread-row"]', { hasText: secondTitle });
   await secondLine.getByRole('button', { name: '查看章节进展' }).click();
-  await secondLine.getByLabel('关联事件').selectOption(created.id);
-  await expect(secondLine.getByLabel('关联事件')).toHaveValue(created.id);
+  await chooseProjectOption(page, '关联事件', new RegExp(eventTitle), secondLine);
+  await expect(secondLine.getByRole('button', { name: /关联事件/ })).toContainText(eventTitle);
   expect(await request.get(`/api/story/threads/${secondId}/nodes?project_id=${project}`).then(async (r) => (await r.json()).nodes)).toEqual([]);
 });
 
@@ -663,8 +693,8 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   await projectEvents.getByRole('button', { name: `编辑事件 ${eventTitle}` }).click();
   await projectEvents.getByLabel('事件标题').fill(updatedTitle);
   await projectEvents.getByLabel('事件简介').fill('她递来盖着盐渍的信封');
-  await projectEvents.getByLabel('事件发生状态').selectOption('occurred');
-  await projectEvents.getByLabel('事件提交说明').fill(editMessage);
+  await chooseProjectOption(page, '事件发生状态', '已发生', projectEvents);
+  await projectEvents.getByRole('textbox', { name: '本次事件修改说明（Story Commit）' }).fill(editMessage);
   await projectEvents.getByRole('button', { name: '保存事件' }).click();
   await expect(projectEvents.getByRole('status')).toContainText('事件已更新；Story Commit');
 
@@ -682,7 +712,7 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   expect(editCommit, '事件编辑没有创建可恢复的 Story Commit').toBeTruthy();
 
   await projectEvents.getByRole('button', { name: `移除事件 ${updatedTitle}` }).click();
-  await projectEvents.getByLabel('事件移除提交说明').fill(deleteMessage);
+  await projectEvents.getByRole('textbox', { name: '事件移除提交说明（Story Commit）' }).fill(deleteMessage);
   await projectEvents.getByRole('button', { name: `确认移除事件 ${updatedTitle}` }).click();
   await expect(projectEvents.getByRole('status')).toContainText('事件已移除；Story Commit');
   const afterDeleteEvents = (await (await request.get(`/api/story/events?project_id=${project}`)).json()).events;
@@ -730,10 +760,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   await selectStoryFace(page, '故事线');
   const line = page.locator('[data-testid="story-thread-row"]', { hasText: threadTitle });
   await line.getByRole('button', { name: '查看章节进展' }).click();
-  await expect(line.getByLabel('关联事件').locator('option', { hasText: eventTitle })).toHaveCount(1);
-  await line.getByLabel('关联事件').selectOption(event.id);
+  await chooseProjectOption(page, '关联事件', new RegExp(eventTitle), line);
   await line.getByLabel('进展说明').fill(initialNote);
-  await line.getByLabel('进展提交说明').fill(createMessage);
+  await line.getByRole('textbox', { name: '本次进展提交说明（Story Commit）' }).fill(createMessage);
   await line.getByRole('button', { name: '登记进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
 
@@ -747,9 +776,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   expect(createCommits.some((item: { message: string }) => item.message === createMessage)).toBe(true);
 
   await line.getByRole('button', { name: `编辑进展项 ${node.id}` }).click();
-  await line.getByLabel('进展阶段').selectOption('progress');
+  await chooseProjectOption(page, '进展阶段', '推进', line);
   await line.getByLabel('进展说明').fill(updatedNote);
-  await line.getByLabel('进展提交说明').fill(editMessage);
+  await line.getByRole('textbox', { name: '本次进展修改说明（Story Commit）' }).fill(editMessage);
   await line.getByRole('button', { name: '保存进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
   const updatedNodes = (await (await request.get(
@@ -762,7 +791,7 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   expect(editCommit).toBeTruthy();
 
   await line.getByRole('button', { name: `移除进展项 ${node.id}` }).click();
-  await line.getByLabel('进展移除提交说明').fill(deleteMessage);
+  await line.getByRole('textbox', { name: '移除进展提交说明（Story Commit）' }).fill(deleteMessage);
   await line.getByRole('button', { name: '确认移除进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
   expect((await (await request.get(
@@ -873,7 +902,7 @@ test('故事线按章节分开展示已发生与计划中的进展，并能定�
   await expect(planned).toContainText(`第九章计划回收-${stamp}`);
   await expect(planned).toContainText(`章节：${laterChapterTitle}`);
 
-  await line.getByLabel('按章节筛选进展').selectOption(chapter.id);
+  await chooseProjectOption(page, '按章节筛选进展', chapterTitle, line);
   await expect(occurred).toContainText(`第八章埋下的线索-${stamp}`);
   await expect(planned).toContainText('本章暂无计划中进展。');
   await expect(planned).not.toContainText(`第九章计划回收-${stamp}`);
@@ -897,7 +926,31 @@ test('故事线按章节分开展示已发生与计划中的进展，并能定�
   });
   expect(focusedEventVisibleWithinPanel).toBe(true);
   await projectEvents.getByText('原文证据（1）').click();
+  const initialScripts = new Set(await page.evaluate(() =>
+    performance.getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .filter((url) => /\/static\/assets\/[^/]+\.js(?:\?|$)/u.test(url))));
+  let releaseDocumentChunk!: () => void;
+  const documentChunkGate = new Promise<void>((resolve) => { releaseDocumentChunk = resolve; });
+  const documentChunkRequest = page.waitForRequest((request) =>
+    /\/static\/assets\/[^/]+\.js(?:\?|$)/u.test(request.url()) && !initialScripts.has(request.url()),
+  { timeout: 10_000 });
+  await page.route('**/static/assets/*.js', async (route) => {
+    if (initialScripts.has(route.request().url())) {
+      await route.continue();
+      return;
+    }
+    await documentChunkGate;
+    await route.continue();
+  });
   await projectEvents.getByRole('button', { name: '核对并打开原文' }).click();
+  await documentChunkRequest;
+  try {
+    await expect(page.getByTestId('文稿-loading')).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '文档正文' })).toHaveCount(0);
+  } finally {
+    releaseDocumentChunk();
+  }
   await expect(page.getByRole('button', { name: `关闭 ${chapter.note_path}` })).toBeVisible();
   await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
   await projectEvents.getByRole('button', { name: '返回故事线' }).click();

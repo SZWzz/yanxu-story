@@ -104,16 +104,25 @@ def artifact_read_tool(
 
 
 def _store_for(context: Any) -> Any:
-    """按调用时的会话现造 store：跨项目/跨会话的引用在这台 store 里就是"没有这个 id"。"""
+    """按调用时的会话与**读主体**现造 store。
+
+    RB02：孩子那一跑带上自己的 child run 事实 —— 于是「跨项目/跨会话的引用读不到」之外，
+    「同一个 session 里父/兄弟的引用」也读不到（那不是结构化隔离能盖住的，是同 session 共存的
+    真实情形）。父任务不带这个事实，按会话自己的签发记录读。
+    """
 
     journal = getattr(context, "operation_journal", None)
     session_id = str(getattr(context, "session_id", "") or "")
     if journal is None or not session_id:
         raise ToolArgsInvalid("this run has no artifact store; the reference cannot be read")
     from .tool_output_store import AgentToolOutputStore
+    from ..agent_child_scope import child_artifact_scope
 
     return AgentToolOutputStore(
-        journal, session_id=session_id, turn_id=str(getattr(context, "turn_id", "") or "")
+        journal,
+        session_id=session_id,
+        turn_id=str(getattr(context, "turn_id", "") or ""),
+        child=child_artifact_scope(context),
     )
 
 

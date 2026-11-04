@@ -50,10 +50,10 @@ const NOT_A_COLOR: Record<string, Set<string>> = {
 /** 数字宽度与方向组合：`border-b-2`、`ring-1`、`text-2xl` 之类。 */
 const STRUCTURAL = /^(?:[trblxyse]-)?\d+(?:\/\d+)?$/;
 
-const COLOR_PREFIXES = new Set([
-  'bg', 'text', 'border', 'ring', 'fill', 'stroke', 'outline', 'shadow',
+const COLOR_PREFIXES = [
+  'ring-offset', 'bg', 'text', 'border', 'ring', 'fill', 'stroke', 'outline', 'shadow',
   'decoration', 'accent', 'caret', 'divide', 'placeholder',
-]);
+];
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -80,8 +80,9 @@ function offendingClasses(file: string): string[] {
   const bad: string[] = [];
   for (const raw of classTokens(text)) {
     const base = raw.split('/')[0];
-    const prefix = base.split('-')[0];
-    if (!COLOR_PREFIXES.has(prefix)) continue;
+    if (base.startsWith('outline-offset-')) continue;
+    const prefix = COLOR_PREFIXES.find((candidate) => base.startsWith(`${candidate}-`));
+    if (!prefix) continue;
     const suffix = base.slice(prefix.length + 1).replace(/!$/, '');
     if (!suffix || suffix.startsWith('[')) continue; // 任意值 `bg-[#fff]` 不在这张表里
     if (definedColors.has(suffix)) continue;

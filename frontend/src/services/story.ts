@@ -195,6 +195,48 @@ export interface StoryPositionRow {
   updated_at: string;
 }
 
+export interface StoryTimeSettings {
+  project_id: string;
+  calendar_name: string;
+  era_name: string;
+  smallest_unit: string;
+  conventions: Record<string, unknown>;
+  revision_id: string;
+  updated_at: string | null;
+}
+
+export interface StoryTimeModel {
+  settings: StoryTimeSettings;
+  positions: StoryPositionRow[];
+  position_edges: Array<{
+    id: string;
+    project_id: string;
+    kind: 'precedence' | 'cause' | string;
+    from_position_id: string;
+    to_position_id: string;
+    note: string;
+    created_at: string;
+  }>;
+}
+
+export interface StoryEntityStateField {
+  field_kind: 'core' | 'profile' | 'extension' | string;
+  field_id: string;
+  label: string;
+  status: 'known' | 'unknown' | 'unanchored' | 'conflict' | string;
+  value: unknown;
+  current_value: unknown;
+  changes: Array<{
+    id: string;
+    effective_position_id: string;
+    before: unknown;
+    after: unknown;
+    evidence: unknown[];
+    source: string;
+    created_at: string;
+  }>;
+}
+
 export interface StoryEntityTimelineEvent {
   event: StoryEventRow;
   storyline_refs: Array<{
@@ -236,12 +278,18 @@ export interface StoryEntityTimelineProjection {
   events: StoryEntityTimelineEvent[];
   untimed_events: StoryEntityTimelineEvent[];
   untimed_facts: StoryFactRow[];
+  entity_state?: {
+    entity_id: string;
+    position: StoryPositionRow;
+    fields: StoryEntityStateField[];
+  };
   coverage: {
     relationship_count: number;
     unplaced_relationship_count: number;
     event_count: number;
     untimed_event_count: number;
     fact_count: number;
+    state_field_count?: number;
     truncated: Record<string, boolean>;
   };
 }
@@ -252,6 +300,18 @@ export type StoryEntityTimelineResult =
   | Unauthorized
   | Refused
   | Failure;
+
+export type StoryTimeModelResult =
+  | { kind: 'ok'; timeModel: StoryTimeModel }
+  | Unauthorized
+  | Failure;
+
+export type StoryTimeModelWriteResult =
+  | { kind: 'ok'; settings: StoryTimeSettings; commit: { id: string; message: string; created_at: string } }
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 
 export interface StoryAssetRow {
   id: string;
@@ -709,6 +769,18 @@ export interface StoryChapterRow {
   updated_at: string;
 }
 
+export interface StoryChapterActivityDay {
+  date: string;
+  revision_count: number;
+  chapter_count: number;
+  first_activity_chapter_count: number;
+}
+
+export interface StoryChapterActivity {
+  days: StoryChapterActivityDay[];
+  total: { revision_count: number; chapter_count: number };
+}
+
 export interface StoryFactRow {
   id: string;
   project_id: string;
@@ -831,6 +903,7 @@ export type ThreadNodeWriteResult =
   | Failure
   | UnknownOutcome;
 export type ChaptersResult = { kind: 'ok'; chapters: StoryChapterRow[] } | Unauthorized | Failure;
+export type ChapterActivityResult = { kind: 'ok'; activity: StoryChapterActivity } | Unauthorized | Failure;
 export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadResult = { kind: 'ok'; thread: StoryThreadRow } | NotFound | Unauthorized | Failure;
@@ -1550,6 +1623,58 @@ export async function fetchChapters(projectId: string, status?: string): Promise
   return { kind: 'ok', chapters };
 }
 
+export async function fetchChapterActivity(
+  projectId: string,
+  days = 371,
+  timezoneOffsetMinutes = -new Date().getTimezoneOffset(),
+): Promise<ChapterActivityResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/chapters?${query(projectId, {
+      activity_days: days,
+      timezone_offset_minutes: timezoneOffsetMinutes,
+    })}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+
+  const activity = (result.payload as { activity?: unknown } | null)?.activity;
+  if (!isObjectRecord(activity) || !Array.isArray(activity.days) || !isObjectRecord(activity.total)) {
+    return { kind: 'failed', detail: 'chapter activity response is malformed' };
+  }
+  const validCount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+  const daysResult: StoryChapterActivityDay[] = [];
+  for (const row of activity.days) {
+    if (
+      !isObjectRecord(row)
+      || typeof row.date !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)
+      || !validCount(row.revision_count)
+      || !validCount(row.chapter_count)
+      || !validCount(row.first_activity_chapter_count)
+    ) return { kind: 'failed', detail: 'chapter activity day is malformed' };
+    daysResult.push({
+      date: row.date,
+      revision_count: row.revision_count,
+      chapter_count: row.chapter_count,
+      first_activity_chapter_count: row.first_activity_chapter_count,
+    });
+  }
+  if (!validCount(activity.total.revision_count) || !validCount(activity.total.chapter_count)) {
+    return { kind: 'failed', detail: 'chapter activity total is malformed' };
+  }
+  return {
+    kind: 'ok',
+    activity: {
+      days: daysResult,
+      total: {
+        revision_count: activity.total.revision_count,
+        chapter_count: activity.total.chapter_count,
+      },
+    },
+  };
+}
+
 export async function fetchStoryChapter(
   projectId: string,
   chapterId: string,
@@ -1743,6 +1868,62 @@ export async function fetchStoryPositions(
   const page = pageRowsOf<StoryPositionRow>(result.payload, 'positions');
   if (page === null) return { kind: 'failed', detail: 'positions 响应缺少列表或 has_more' };
   return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryTimeModel(projectId: string): Promise<StoryTimeModelResult> {
+  const result = await send('GET', `${ENDPOINT}/time-model?${query(projectId, {})}`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: detailOf(result.payload) };
+  const payload = result.payload as Partial<StoryTimeModel> | null;
+  if (
+    !payload?.settings || payload.settings.project_id !== projectId ||
+    !Array.isArray(payload.positions) || !Array.isArray(payload.position_edges)
+  ) {
+    return { kind: 'failed', detail: '故事时间设定响应不完整或项目范围错误' };
+  }
+  return { kind: 'ok', timeModel: payload as StoryTimeModel };
+}
+
+export async function saveStoryTimeModel(
+  projectId: string,
+  args: Pick<StoryTimeSettings, 'calendar_name' | 'era_name' | 'smallest_unit' | 'conventions'> & {
+    expected_revision_id: string;
+    commit_message?: string;
+  },
+): Promise<StoryTimeModelWriteResult> {
+  const result = await send(
+    'PUT',
+    `${ENDPOINT}/time-model?${query(projectId, {})}`,
+    args,
+  );
+  if (isTransport(result)) {
+    return result.kind === 'unauthorized'
+      ? result
+      : { kind: 'unknown-outcome', detail: '保存连接中断；先重新读取时间设定确认是否已保存。' };
+  }
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) {
+    return result.response.status >= 500
+      ? { kind: 'unknown-outcome', detail: `HTTP ${result.response.status}；请重新读取后确认保存状态。` }
+      : { kind: 'failed', detail: detailOf(result.payload) };
+  }
+  const payload = result.payload as { settings?: StoryTimeSettings; commit?: { id?: string; message?: string; created_at?: string } } | null;
+  if (
+    payload?.settings?.project_id !== projectId || !payload.settings.revision_id ||
+    !payload.commit?.id
+  ) {
+    return { kind: 'unknown-outcome', detail: '保存响应不完整；请重新读取确认当前状态。' };
+  }
+  return {
+    kind: 'ok',
+    settings: payload.settings,
+    commit: {
+      id: payload.commit.id,
+      message: payload.commit.message ?? '更新故事时间约定',
+      created_at: payload.commit.created_at ?? '',
+    },
+  };
 }
 
 export async function fetchEntityTimeline(

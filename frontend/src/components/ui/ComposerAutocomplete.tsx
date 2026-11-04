@@ -1,11 +1,38 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Book, Cube, Filter, Globe, MapPin, Page, Shield, TextSquare, User } from 'iconoir-react';
+
+export type ComposerAutocompleteIcon =
+  | 'document'
+  | 'chapter'
+  | 'character'
+  | 'world'
+  | 'world_rule'
+  | 'place'
+  | 'entity'
+  | 'blueprint'
+  | 'reference';
+
+const AUTOCOMPLETE_ICONS: Record<ComposerAutocompleteIcon, typeof User> = {
+  document: TextSquare,
+  chapter: Book,
+  character: User,
+  world: Globe,
+  world_rule: Shield,
+  place: MapPin,
+  entity: Cube,
+  blueprint: Page,
+  reference: Filter,
+};
 
 export interface ComposerAutocompleteItem {
   id: string;
   label: string;
+  /** A visible token inserted into the authored message when this option is selected. */
+  displayToken?: string;
   description?: string;
   group?: string;
   disabled?: boolean;
+  icon?: ComposerAutocompleteIcon;
 }
 
 export interface ComposerTriggerMatch {
@@ -68,6 +95,12 @@ export function filterComposerAutocompleteItems(
   ];
 }
 
+function ComposerAutocompleteLeadingIcon({ icon }: { icon?: ComposerAutocompleteIcon }) {
+  if (!icon) return null;
+  const Icon = AUTOCOMPLETE_ICONS[icon];
+  return <Icon aria-hidden="true" className="size-4 shrink-0 text-ink-2" />;
+}
+
 export function ComposerAutocomplete({
   id,
   trigger,
@@ -91,6 +124,9 @@ export function ComposerAutocomplete({
 }) {
   const filteredItems = useMemo(() => filterComposerAutocompleteItems(items, query, trigger), [items, query, trigger]);
   const label = trigger === '/' ? '命令建议' : '项目资料建议';
+  const listboxRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [highlight, setHighlight] = useState<{ top: number; height: number } | null>(null);
   const groups = useMemo(() => {
     const ordered: Array<{ name: string; rows: Array<{ item: ComposerAutocompleteItem; index: number }> }> = [];
     filteredItems.forEach((item, index) => {
@@ -105,16 +141,46 @@ export function ComposerAutocomplete({
     return ordered;
   }, [filteredItems]);
 
+  useLayoutEffect(() => {
+    const listbox = listboxRef.current;
+    const option = optionRefs.current[activeIndex];
+    if (!listbox || !option || option.disabled) {
+      setHighlight(null);
+      return;
+    }
+    const listboxRect = listbox.getBoundingClientRect();
+    const optionRect = option.getBoundingClientRect();
+    setHighlight({
+      top: optionRect.top - listboxRect.top + listbox.scrollTop,
+      height: optionRect.height,
+    });
+  }, [activeIndex, filteredItems, loading, error]);
+
   return (
     <div
-      className="w-full max-w-[28rem] overflow-hidden rounded-control border border-line bg-surface shadow-overlay"
+      className="composer-autocomplete-enter w-full overflow-hidden rounded-card bg-surface p-1 shadow-raised"
       data-testid="composer-autocomplete"
     >
-      <div id={`${id}-listbox`} role="listbox" aria-label={label} className="max-h-64 overflow-y-auto p-1">
-        {loading ? <p role="status" className="px-3 py-2 text-ui text-ink-3">搜索中…</p> : null}
-        {error ? <p role="alert" className="px-3 py-2 text-ui text-red">{error}</p> : null}
+      <div
+        ref={listboxRef}
+        id={`${id}-listbox`}
+        role="listbox"
+        aria-label={label}
+        className="relative max-h-72 overflow-y-auto overscroll-contain"
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1 z-0 rounded-control bg-hover transition-[top,height,opacity] duration-200 ease-out"
+          style={{
+            top: highlight?.top ?? 0,
+            height: highlight?.height ?? 0,
+            opacity: highlight ? 1 : 0,
+          }}
+        />
+        {loading ? <p role="status" className="relative z-10 px-3 py-2 text-ui text-ink-3">搜索中…</p> : null}
+        {error ? <p role="alert" className="relative z-10 px-3 py-2 text-ui text-red">{error}</p> : null}
         {!loading && !error && filteredItems.length === 0 ? (
-          <p role="status" className="px-3 py-2 text-ui text-ink-3">
+          <p role="status" className="relative z-10 px-3 py-2 text-ui text-ink-3">
             {trigger === '@' ? '没有匹配的项目资料' : '没有匹配的命令'}
           </p>
         ) : null}
@@ -123,7 +189,7 @@ export function ComposerAutocomplete({
           .map((group) => (
             <section key={group.name || 'ungrouped'} aria-label={group.name || undefined}>
               {group.name ? (
-                <h3 className="px-3 pt-2 pb-1 text-meta font-medium uppercase tracking-wide text-ink-3">
+                <h3 className="relative z-10 px-2 pt-2 pb-1 text-meta font-medium tracking-wide text-ink-3">
                   {group.name}
                 </h3>
               ) : null}
@@ -131,23 +197,27 @@ export function ComposerAutocomplete({
                 <button
                   key={item.id}
                   id={`${id}-option-${index}`}
+                  ref={(element) => { optionRefs.current[index] = element; }}
                   type="button"
                   role="option"
-                  aria-selected={activeIndex === index}
+                  aria-selected={activeIndex === index && !item.disabled}
                   aria-disabled={item.disabled || undefined}
                   disabled={item.disabled}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => onActiveIndexChange(index)}
                   onClick={() => onSelect(item)}
-                  className={`flex min-h-9 w-full items-start gap-3 rounded-control px-3 py-1.5 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    activeIndex === index ? 'bg-hover text-ink' : 'text-ink-2 hover:bg-hover'
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
+                  className="relative z-10 flex min-h-9 w-full items-center gap-3 rounded-control px-2 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{item.label}</span>
-                    {item.description ? <span className="mt-1 block truncate text-meta text-ink-3">{item.description}</span> : null}
-                  </span>
-                  {item.disabled ? <span className="shrink-0 text-meta text-ink-3">暂不可用</span> : null}
+                  {trigger === '@' ? <ComposerAutocompleteLeadingIcon icon={item.icon} /> : null}
+                  <span className="shrink-0 font-medium text-ink">{item.label}</span>
+                  {item.description ? (
+                    <span className="min-w-0 flex-1 truncate text-meta text-ink-3" title={item.description}>
+                      {item.description}
+                    </span>
+                  ) : null}
+                  {item.disabled ? (
+                    <span className="shrink-0 text-meta text-ink-3">暂不可用</span>
+                  ) : null}
                 </button>
               ))}
             </section>

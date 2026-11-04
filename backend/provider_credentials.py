@@ -98,6 +98,29 @@ def _master_key_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}.key")
 
 
+#: 加密文件存储的通用 primitive。MCP 秘密命名空间（`backend/mcp_secrets.py`）复用同一套
+#: 加密、原子替换与跨进程文件锁，而不是再造一份；这里只是把模块私有的实现显式导出，
+#: 语义与 provider 注册表当前用的完全一致（没有第二条代码路径）。
+def atomic_write_private_file(path: Path, content: str | bytes, *, mode: int = 0o600) -> None:
+    """Atomically replace ``path`` with ``content`` under owner-only permissions."""
+
+    _atomic_write(path, content, mode=mode)
+
+
+def encrypted_store_lock(path: Path) -> Iterator[None]:
+    """Serialize updates of one encrypted store across threads and processes."""
+
+    return _exclusive_store_lock(path)
+
+
+def encrypted_file_cipher(
+    path: Path, *, create: bool, key_env: str = _MASTER_KEY_ENV
+) -> Fernet:
+    """The Fernet used for one encrypted store (same key-file rule as providers)."""
+
+    return _fernet_for(path, create=create, key_env=key_env)
+
+
 def secret_file_paths() -> list[Path]:
     """Every file this process treats as provider secret material.
 
@@ -111,6 +134,11 @@ def secret_file_paths() -> list[Path]:
     opencode = os.getenv("OPENCODE_AUTH_FILE", "").strip()
     if opencode:
         paths.append(Path(opencode).expanduser())
+    # MCP 秘密是第二个加密命名空间（`mcp_secrets.py` 用同一套 primitive）。它在导入本模块时
+    # 反过来 import 这里的 primitive，所以这里只能在**调用时**取，不能放到模块导入期。
+    from .mcp_secrets import mcp_secret_file_paths
+
+    paths.extend(mcp_secret_file_paths())
     return paths
 
 
@@ -230,8 +258,8 @@ def _exclusive_store_lock(path: Path) -> Iterator[None]:
                     pass
 
 
-def _fernet_for(path: Path, *, create: bool) -> Fernet:
-    configured = os.getenv(_MASTER_KEY_ENV, "").strip()
+def _fernet_for(path: Path, *, create: bool, key_env: str = _MASTER_KEY_ENV) -> Fernet:
+    configured = os.getenv(key_env, "").strip()
     if configured:
         try:
             return Fernet(configured.encode("ascii"))

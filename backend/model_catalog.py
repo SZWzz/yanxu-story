@@ -259,7 +259,7 @@ def _load_models_dev_catalog(provider_id: str, *, timeout_seconds: float) -> dic
 
     headers = {
         "Accept": "application/json",
-        "User-Agent": "Yanxu/0.6.0",
+        "User-Agent": "Yanxu/0.6.0a1",
     }
     if cached and cached.get("etag"):
         headers["If-None-Match"] = str(cached["etag"])

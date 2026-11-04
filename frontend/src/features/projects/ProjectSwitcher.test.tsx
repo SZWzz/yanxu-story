@@ -29,6 +29,7 @@ const catalog: ProjectCatalog = {
     { id: 'rainy-letters', name: '雨夜的三封信', description: '', isImplicit: false, conversations: 12, documents: 31 },
   ],
   unclaimed: [{ id: 'legacy', hasStoryData: true, conversations: 4, documents: 0 }],
+  workspaceRoot: '<HOME>/Documents/Yanxu Story',
 };
 
 beforeEach(() => {
@@ -54,8 +55,42 @@ describe('ProjectSwitcher', () => {
   it('switches by handing the chosen project id outward', async () => {
     const props = mount();
     await screen.findByText('雨夜的三封信');
-    fireEvent.click(within(screen.getByRole('list', { name: '已有项目' })).getByText('雨夜的三封信'));
+
+    const list = screen.getByRole('listbox', { name: '已有项目' });
+    const option = within(list).getByRole('option', { name: /雨夜的三封信/ });
+    fireEvent.click(option);
+    expect(props.onSwitched).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
     expect(props.onSwitched).toHaveBeenCalledWith('rainy-letters');
+  });
+
+  it('associates project ID guidance with its field', async () => {
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
+
+    const field = screen.getByLabelText('项目 ID');
+    const descriptionId = field.getAttribute('aria-describedby');
+    expect(descriptionId).toBeTruthy();
+    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('最多 64 个字符');
+  });
+
+  it('shows which workspace a new project will be created in', async () => {
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
+
+    const line = await screen.findByTestId('new-project-workspace');
+    expect(line.textContent).toContain('<HOME>/Documents/Yanxu Story');
+    expect(line.textContent).toContain('按自己的 ID 隔离');
+  });
+
+  it('closes the project modal on Escape and returns through its owner callback', async () => {
+    const props = mount();
+    await screen.findByText('雨夜的三封信');
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '项目切换器' }), { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('offers the unclaimed project as a claim, not as a deletable project', async () => {
@@ -109,6 +144,7 @@ describe('ProjectSwitcher', () => {
     vi.mocked(deleteProject).mockResolvedValue({ kind: 'ok' });
     mount();
     await screen.findByText('雨夜的三封信');
+    fireEvent.click(within(screen.getByRole('listbox', { name: '已有项目' })).getByRole('option', { name: /雨夜的三封信/ }));
     fireEvent.click(screen.getByRole('button', { name: '删除项目 雨夜的三封信' }));
 
     const dialog = screen.getByTestId('delete-project');
@@ -127,10 +163,11 @@ describe('ProjectSwitcher', () => {
   it('replaces the project list with the delete confirmation so the prompt stays visible', async () => {
     mount();
     await screen.findByText('雨夜的三封信');
+    fireEvent.click(within(screen.getByRole('listbox', { name: '已有项目' })).getByRole('option', { name: /雨夜的三封信/ }));
     fireEvent.click(screen.getByRole('button', { name: '删除项目 雨夜的三封信' }));
 
     expect(await screen.findByRole('alertdialog', { name: '删除项目确认' })).toBeTruthy();
-    expect(screen.queryByRole('list', { name: '已有项目' })).toBeNull();
+    expect(screen.queryByRole('listbox', { name: '已有项目' })).toBeNull();
   });
 
   it('repeats the server’s refusal instead of pretending the delete happened', async () => {
@@ -139,6 +176,7 @@ describe('ProjectSwitcher', () => {
     });
     mount();
     await screen.findByText('雨夜的三封信');
+    fireEvent.click(within(screen.getByRole('listbox', { name: '已有项目' })).getByRole('option', { name: /雨夜的三封信/ }));
     fireEvent.click(screen.getByRole('button', { name: '删除项目 雨夜的三封信' }));
     const dialog = screen.getByTestId('delete-project');
     fireEvent.change(within(dialog).getByLabelText('输入项目名称以确认'), { target: { value: '雨夜的三封信' } });

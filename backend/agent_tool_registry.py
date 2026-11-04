@@ -853,18 +853,20 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="create_story_relation_type",
             description=(
-                "Create one project-scoped custom relationship type after the author explicitly asks for a new type. "
+                "Create one project-scoped custom relationship type needed for the author's relationship maintenance request, "
+                "including organizing, completing, creating, or updating relationships. The author need not separately ask for a new type. "
                 "Read list_story_relation_types first and reuse an equivalent existing type instead of creating a duplicate. "
                 "Choose directed for one-way relationships and symmetric for mutual relationships; empty endpoint-kind lists mean unrestricted. "
-                "This changes the project schema and shows the exact definition before authorization. Ask/auto modes require a separate approval; full mode uses its existing session grant. "
-                "After creation, use the returned id with write_relationship_change only when the author explicitly asks to create the relationship."
+                "Ask mode previews and approves the definition; auto/full use the existing session grant. "
+                "Never create types for read-only analysis or candidate-only work. After creation, use the returned id with "
+                "write_relationship_change to complete the same authorized request, and report newly created types."
             ),
             args_model=CreateStoryRelationTypeArgs,
             category="story.materials.write",
             access="mutate",
             requires_approval=True,
             sequential=True,
-            risk_level="high",
+            risk_level="medium",
             preview=handlers['_preview_create_story_relation_type'],
             handler=handlers['_create_story_relation_type'],
         )
@@ -1722,11 +1724,20 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             description=(
                 "Delegate one read-only analysis to a child run and wait for its result. The child sees only the "
                 "material and read-only tools this task may already read; it cannot write canon, change permissions, "
-                "run commands, or delegate further. Use it for focused analysis (conflict checks, inventories, reviews)."
+                "run commands, or delegate further. Use it for focused analysis (conflict checks, inventories, "
+                "reviews). The result reports completion (complete/partial/none/unknown), the sources it actually "
+                "read, the gaps it could not check, why it stopped, and the requested/granted/charged requests. A "
+                "partial result still carries its sources and must not be reported to the author as a finished "
+                "verification; a budget stop is this child's own request count, not a provider cooldown. Delegating "
+                "the same task again does not restore the child's allowance."
             ),
             args_model=DelegateReadonlyAnalysisArgs,
             category="agent.delegation",
             access="read",
+            # 委派是**串行**的：同一模型动作批次里只派一个孩子。为什么不做成并行：挂起会在
+            # 第一个 ToolDeferred 处结束这一批（包的 suspension 语义），并行批次里后续调用会被
+            # 截断，续跑时只能报「工具不存在」——把「还没轮到」记成「不存在」。同一个回合可以先后
+            # 派多个孩子（每次一个动作一个），孩子的并发上限由服务端策略与共享执行池共同约束。
             sequential=True,
             handler=handlers['_delegate_readonly_analysis'],
         )

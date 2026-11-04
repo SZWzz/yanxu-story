@@ -142,9 +142,6 @@ describe('provider settings client', () => {
 
     expect(calls[0].url).toBe('/api/story/ai/test?project_id=alpha');
     expect(calls[0].body).toEqual({
-      task: 'chapter_direction',
-      prompt: '连接测试',
-      output_mode: 'text',
       provider: 'command-code',
       base_url: 'https://api.commandcode.ai/provider/v1',
       model: 'deepseek/deepseek-v4-flash',

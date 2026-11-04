@@ -1,4 +1,6 @@
 import { Button } from '../../components/ui/Button';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import type { ChapterBlueprintContent } from './types';
 
 /**
@@ -36,30 +38,26 @@ export function ChapterBlueprintFields({
 
   return (
     <div className="grid gap-2" data-testid="chapter-blueprint-editor">
-      <label className="grid gap-1 text-ui font-medium text-ink-2">
-        章节标题
-        <input
-          type="text"
-          aria-label="章节标题"
-          className="mt-1 min-h-9 w-full rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
-          value={content.title}
-          disabled={disabled}
-          onChange={(event) => changeText('title', event.currentTarget.value)}
-        />
-      </label>
+      <ProjectTextField
+        label="章节标题"
+        value={content.title}
+        disabled={disabled}
+        className="text-ui font-medium text-ink-2"
+        inputClassName="mt-1 min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+        onChange={(value) => changeText('title', value)}
+      />
 
       {TEXT_FIELDS.map((field) => (
-        <label key={String(field.key)} className="grid gap-1 text-ui font-medium text-ink-2">
-          {field.label}
-          <textarea
-            aria-label={field.label}
-            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
-            rows={field.rows}
-            value={String(content[field.key] ?? '')}
-            disabled={disabled}
-            onChange={(event) => changeText(field.key, event.currentTarget.value)}
-          />
-        </label>
+        <ProjectTextAreaField
+          key={String(field.key)}
+          label={field.label}
+          value={String(content[field.key] ?? '')}
+          rows={field.rows}
+          disabled={disabled}
+          className="text-ui font-medium text-ink-2"
+          textareaClassName="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+          onChange={(value) => changeText(field.key, value)}
+        />
       ))}
 
       <section aria-label="本章目标" className="rounded-control border border-line p-2">
@@ -84,16 +82,17 @@ export function ChapterBlueprintFields({
         <ul className="mt-1 grid gap-1">
           {content.goals.map((goal, index) => (
             <li key={goal.id} className="flex items-center gap-1">
-              <input
-                type="text"
-                aria-label={`目标 ${index + 1}`}
-                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+              <ProjectTextField
+                label={`目标 ${index + 1}`}
+                labelClassName="sr-only"
+                className="min-w-0 flex-1"
+                inputClassName="min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={goal.text}
                 disabled={disabled}
-                onChange={(event) => onChange({
+                onChange={(value) => onChange({
                   ...content,
                   goals: content.goals.map((item) => (
-                    item.id === goal.id ? { ...item, text: event.currentTarget.value } : item
+                    item.id === goal.id ? { ...item, text: value } : item
                   )),
                 })}
               />
@@ -131,16 +130,17 @@ export function ChapterBlueprintFields({
           {content.outline.map((beat, index) => (
             <li key={beat.id} className="flex items-center gap-1">
               <span className="shrink-0 text-ui text-ink-3">{index + 1}.</span>
-              <input
-                type="text"
-                aria-label={`节拍 ${index + 1}`}
-                className="min-h-9 min-w-0 flex-1 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+              <ProjectTextField
+                label={`节拍 ${index + 1}`}
+                labelClassName="sr-only"
+                className="min-w-0 flex-1"
+                inputClassName="min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={beat.text}
                 disabled={disabled}
-                onChange={(event) => onChange({
+                onChange={(value) => onChange({
                   ...content,
                   outline: content.outline.map((item) => (
-                    item.id === beat.id ? { ...item, text: event.currentTarget.value } : item
+                    item.id === beat.id ? { ...item, text: value } : item
                   )),
                 })}
               />

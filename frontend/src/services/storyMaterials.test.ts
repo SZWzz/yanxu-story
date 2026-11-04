@@ -420,7 +420,29 @@ describe('storyMaterials 资料候选（AM22）', () => {
   it('预览带勾选字段；采用带版本与指纹', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
       init?.method === 'POST'
-        ? jsonResponse({ story_commit_id: 'commit_1', replayed: false })
+        ? jsonResponse({
+            replayed: false,
+            proposal_id: 'proposal_1',
+            selection_proposal_id: 'proposal_2',
+            story_commit_id: 'commit_1',
+            entity: {
+              id: 'ent_1',
+              project_id: 'alpha',
+              kind: 'character',
+              name: '苏砚',
+              summary: '候选简介',
+              aliases: [],
+              status: 'active',
+              metadata: {},
+              revision_id: 'rev_2',
+              source_stamp: null,
+              created_at: '',
+              updated_at: '',
+            },
+            applied_paths: ['summary'],
+            pending_suggestions: [],
+            preview_hash: 'sha256:preview',
+          })
         : jsonResponse({
             proposal_id: 'proposal_1',
             entity_id: 'ent_1',
@@ -460,6 +482,19 @@ describe('storyMaterials 资料候选（AM22）', () => {
       operation_id: 'op-1',
     });
     expect(applied.kind).toBe('ok');
+  });
+
+  it('不完整的采用成功响应按 invalid-response 拒绝', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ story_commit_id: 'commit_1' })));
+
+    const result = await applyMaterialCandidate('alpha', 'proposal_1', {
+      selectedPaths: ['summary'],
+      entityRevision: 'rev_1',
+      previewHash: 'sha256:preview',
+      operationId: 'op-malformed',
+    });
+
+    expect(result).toEqual({ kind: 'failed', detail: 'invalid-response' });
   });
 
   it('预览过期按冲突返回，未知结果单列一档', async () => {

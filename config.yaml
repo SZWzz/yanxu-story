@@ -1,12 +1,12 @@
-# StoryIDE configuration
+# Yanxu Story configuration
 
 app:
   # Name shown in the UI, the login page and the browser title.
   # Override via the APP_NAME env var.
-  name: "StoryIDE"
+  name: "Yanxu Story"
   
 server:
-  # Local-first default: bind only to this machine. If you expose StoryIDE
+  # Local-first default: bind only to this machine. If you expose Yanxu Story
   # beyond localhost, enable authentication and set explicit origins below.
   host: "127.0.0.1"
   port: 8000
@@ -39,7 +39,7 @@ storage:
   notes_dir: "./data"
   plugins_dir: "./plugins"
 
-# StoryIDE state is stored under <notes_dir>/.storyide and remains scoped to
+# Yanxu Story state is stored under <notes_dir>/.storyide and remains scoped to
 # this project id. Override with STORY_PROJECT_ID for a separate local project.
 story:
   project_id: "default"

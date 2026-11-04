@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { MoreHoriz } from 'iconoir-react';
+import { MoreHoriz, Star } from 'iconoir-react';
 
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import { cn } from '../../../lib/utils';
 import type { StoryEntityRow } from '../../../services/story';
@@ -163,6 +164,16 @@ export function MaterialListRow({
           </span>
         ) : null}
       </button>
+      {onToggleHighlight ? (
+        <button
+          type="button"
+          aria-label={highlighted ? `取消${entity.name}的重点` : `将${entity.name}设为重点`}
+          aria-pressed={highlighted}
+          title={highlighted ? '取消重点' : '设为重点'}
+          onClick={() => onToggleHighlight(entity.id)}
+          className={cn('grid size-7 shrink-0 place-items-center rounded-control hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent', highlighted ? 'text-accent-ink' : 'text-ink-2')}
+        ><Star className="size-4" fill={highlighted ? 'currentColor' : 'none'} aria-hidden /></button>
+      ) : null}
       <div className="relative shrink-0">
         <button
           ref={triggerRef}
@@ -268,16 +279,15 @@ export function MaterialListRow({
       </div>
       {tagDraft !== null ? (
         <div className="w-full border-t border-line py-2" data-testid="material-tag-editor">
-          <label className="block text-meta text-ink-3">
-            {`${entity.name}的标签（顿号或逗号分隔）`}
-            <input
-              autoFocus
-              aria-label={`${entity.name}的标签`}
-              className="mt-1 h-7 w-full rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-              value={tagDraft}
-              onChange={(event) => setTagDraft(event.target.value)}
-            />
-          </label>
+          <ProjectTextField
+            label={`${entity.name}的标签（顿号或逗号分隔）`}
+            ariaLabel={`${entity.name}的标签`}
+            autoFocus
+            className="block text-meta text-ink-3"
+            inputClassName="mt-1 h-7 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+            value={tagDraft}
+            onChange={setTagDraft}
+          />
           <div className="mt-1 flex items-center gap-1">
             <Button
               size="xs"

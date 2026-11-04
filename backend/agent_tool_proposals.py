@@ -35,11 +35,9 @@ from .story_state import (
     RELATION_CONFIDENCES,
     RELATION_SOURCES,
     RELATION_STATUSES,
-    RELATION_TYPES,
     RELATION_VISIBILITIES,
     THREAD_STATUSES,
     StoryStateError,
-    canonical_relation_type,
 )
 from .story_review import ReviewError, ReviewService
 from .utils import get_note_content
@@ -648,7 +646,7 @@ async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelations
     required = ("source_entity_id", "target_entity_id", "relation_type")
     if any(not str(values.get(key) or "").strip() for key in required):
         raise StoryStateError("relationship requires source_entity_id, target_entity_id, and relation_type")
-    values["relation_type"] = canonical_relation_type(values["relation_type"])
+    values["relation_type"], _spec = ctx.store.resolve_relation_type(values["relation_type"])
     if values["status"] not in RELATION_STATUSES:
         raise StoryStateError(f"unsupported relationship status: {values['status']}")
     if values["visibility"] not in RELATION_VISIBILITIES:

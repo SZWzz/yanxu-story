@@ -214,7 +214,7 @@ def _search_duckduckgo(query: str, limit: int) -> list[dict[str, str]]:
         headers={
             "Accept": "text/html,application/xhtml+xml",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.7",
-            "User-Agent": "Mozilla/5.0 (compatible; Yanxu/0.6.0; web search)",
+            "User-Agent": "Mozilla/5.0 (compatible; Yanxu/0.6.0a1; web search)",
         },
         method="GET",
     )
@@ -298,7 +298,7 @@ def _request_provider_json(
     request = urllib_request.Request(
         url,
         data=body,
-        headers={"Accept": "application/json", "User-Agent": "Yanxu/0.6.0 web search", **headers},
+        headers={"Accept": "application/json", "User-Agent": "Yanxu/0.6.0a1 web search", **headers},
         method="POST" if body is not None else "GET",
     )
     opener = urllib_request.build_opener(_SameOriginRedirectHandler(provider_origin))

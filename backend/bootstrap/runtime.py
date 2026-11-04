@@ -27,6 +27,8 @@ class AppRuntime:
         self.agent_service: Any | None = None
         self.agent_service_root: str = ""
         self.local_rag_model_manager: Any | None = None
+        #: YMC02：本 app 唯一的 MCP 连接 owner（惰性创建，随 lifespan 关闭）。
+        self.mcp_runtime: Any | None = None
         self.note_index_task: Any | None = None
         self.plugin_routes_registered = False
         self.started = False

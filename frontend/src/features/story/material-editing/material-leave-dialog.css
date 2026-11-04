@@ -1,0 +1,8 @@
+/* Story editing loads this confirmation style only with the story workspace. */
+@reference '../../../design/globals.css';
+
+@import 'tw-animate-css';
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/button.css' layer(components);
+@import '@heroui/styles/components/alert-dialog.css' layer(components);

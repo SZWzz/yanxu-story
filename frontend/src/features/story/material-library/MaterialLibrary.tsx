@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import type { MaterialLibraryItem, MaterialType } from '../../../services/storyMaterials';
 
 import type { MaterialDisplayEntry } from './materialDisplay';
@@ -8,6 +9,8 @@ import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from '../StoryResultPa
 import { MATERIAL_GROUP_ORDER, materialDisplayGroupId, storyEntityKindLabel } from '../storyLabels';
 import { MaterialHighlights } from './MaterialHighlights';
 import { MaterialListRow } from './MaterialListRow';
+
+const ALL_MATERIAL_TYPES = '__storyide_all_material_types__';
 
 export interface MaterialGroup {
   /** 展示分组 ID：历史别名已并入规范类型（location→place、item→object）。 */
@@ -177,23 +180,25 @@ export function MaterialLibrary({
       ) : null}
       {typeOptions ? (
         <div className="flex shrink-0 items-center gap-1 px-1 pb-1">
-          <label className="text-meta text-ink-3" htmlFor="material-type-filter">
+          <span className="text-meta text-ink-3">
             按类型
-          </label>
-          <select
-            id="material-type-filter"
-            aria-label="按类型筛选"
-            className="min-w-0 flex-1 rounded-control border border-line bg-surface px-1 py-0.5 text-ui text-ink"
-            value={typeFilter ?? ''}
-            onChange={(event) => onTypeFilterChange?.(event.target.value || null)}
-          >
-            <option value="">全部类型</option>
-            {typeOptions.map((type) => (
-              <option key={type.id} value={type.id}>
-                {type.active ? type.label : `${type.label}（已停用）`}
-              </option>
-            ))}
-          </select>
+          </span>
+          <ProjectSelect
+            label="按类型筛选"
+            ariaLabel="按类型筛选"
+            value={typeFilter ?? ALL_MATERIAL_TYPES}
+            options={[
+              { id: ALL_MATERIAL_TYPES, label: '全部类型' },
+              ...typeOptions.map((type) => ({
+                id: type.id,
+                label: type.active ? type.label : `${type.label}（已停用）`,
+              })),
+            ]}
+            labelClassName="sr-only"
+            className="min-w-0 flex-1"
+            triggerClassName="h-8 rounded-control px-1 py-0.5"
+            onChange={(next) => onTypeFilterChange?.(next === ALL_MATERIAL_TYPES ? null : next)}
+          />
         </div>
       ) : null}
       <ul

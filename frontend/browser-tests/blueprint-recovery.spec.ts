@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { selectAndSwitchProject } from './project-switcher';
 
 /**
  * 蓝图工作副本的恢复链（B14）：作者打的字不许在刷新/切范围/来回导航里丢，
@@ -157,7 +158,7 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await page.getByRole('button', { name: '切换项目' }).click();
   const initialSwitcher = page.getByTestId('project-switcher');
   await expect(initialSwitcher).toBeVisible();
-  await initialSwitcher.getByRole('listitem').filter({ hasText: originalName }).getByRole('button').first().click();
+  await selectAndSwitchProject(page, originalName);
   await expect(page.getByTestId('workspace-status')).toContainText(originalProjectId);
   await openBlueprintSection(page);
   await page.getByRole('button', { name: '编辑蓝图' }).click();
@@ -170,7 +171,7 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await page.getByRole('button', { name: '切换项目' }).click();
   const switcher = page.getByTestId('project-switcher');
   await expect(switcher).toBeVisible();
-  await switcher.getByRole('listitem').filter({ hasText: otherName }).getByRole('button').first().click();
+  await selectAndSwitchProject(page, otherName);
   await expect(page.getByTestId('workspace-status')).toContainText(otherProjectId);
   await openBlueprintSection(page);
   await page.getByRole('button', { name: '编辑蓝图' }).click();
@@ -179,7 +180,7 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await page.getByRole('button', { name: '切换项目' }).click();
   const returnSwitcher = page.getByTestId('project-switcher');
   await expect(returnSwitcher).toBeVisible();
-  await returnSwitcher.getByRole('listitem').filter({ hasText: originalName }).getByRole('button').first().click();
+  await selectAndSwitchProject(page, originalName);
   await expect(page.getByTestId('workspace-status')).toContainText(originalProjectId);
   await openBlueprintSection(page);
   await page.getByRole('button', { name: '编辑蓝图' }).click();
@@ -222,8 +223,7 @@ test('服务端先采用新蓝图时拒收旧基线保存，但本地作者稿�
     await page.goto('/');
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     await page.getByRole('button', { name: '切换项目' }).click();
-    await page.getByTestId('project-switcher').getByRole('listitem')
-      .filter({ hasText: conflictProjectName }).getByRole('button').first().click();
+    await selectAndSwitchProject(page, conflictProjectName);
     await expect(page.getByTestId('workspace-status')).toContainText(conflictProjectId);
     await openBlueprintSection(page);
     await page.getByRole('button', { name: '编辑蓝图' }).click();
@@ -261,8 +261,7 @@ test('服务端先采用新蓝图时拒收旧基线保存，但本地作者稿�
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     if (!(await page.getByTestId('workspace-status').innerText()).includes(conflictProjectId)) {
       await page.getByRole('button', { name: '切换项目' }).click();
-      await page.getByTestId('project-switcher').getByRole('listitem')
-        .filter({ hasText: conflictProjectName }).getByRole('button').first().click();
+      await selectAndSwitchProject(page, conflictProjectName);
       await expect(page.getByTestId('workspace-status')).toContainText(conflictProjectId);
     }
     await openBlueprintSection(page);
@@ -309,8 +308,7 @@ test('旧 API 更新章节目标后拒收旧蓝图基线，并保留本地文字
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     if (!(await page.getByTestId('workspace-status').innerText()).includes(projectId)) {
       await page.getByRole('button', { name: '切换项目' }).click();
-      await page.getByTestId('project-switcher').getByRole('listitem')
-        .filter({ hasText: projectName }).getByRole('button').first().click();
+      await selectAndSwitchProject(page, projectName);
       await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     }
     await openBlueprintSection(page);
@@ -351,8 +349,7 @@ test('旧 API 更新章节目标后拒收旧蓝图基线，并保留本地文字
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     if (!(await page.getByTestId('workspace-status').innerText()).includes(projectId)) {
       await page.getByRole('button', { name: '切换项目' }).click();
-      await page.getByTestId('project-switcher').getByRole('listitem')
-        .filter({ hasText: projectName }).getByRole('button').first().click();
+      await selectAndSwitchProject(page, projectName);
       await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     }
     await openBlueprintSection(page);
@@ -538,8 +535,7 @@ test('移除已删除资料引用先改本地副本，保存后仍需作者明�
     await page.goto('/');
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     await page.getByRole('button', { name: '切换项目' }).click();
-    await page.getByTestId('project-switcher').getByRole('listitem')
-      .filter({ hasText: projectName }).getByRole('button').first().click();
+    await selectAndSwitchProject(page, projectName);
     await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     await openBlueprintSection(page);
     const missingReference = `已删除（缺失）：${entity.id}`;

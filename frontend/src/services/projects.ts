@@ -31,6 +31,8 @@ export interface UnclaimedProject {
 export interface ProjectCatalog {
   projects: ProjectSummary[];
   unclaimed: UnclaimedProject[];
+  /** 后端报告的工作区绝对路径；旧服务端没有这个字段时为空。 */
+  workspaceRoot?: string | null;
 }
 
 const BASE = '/api/story/projects';
@@ -112,7 +114,10 @@ export async function fetchProjectCatalog(): Promise<
       })
       .filter((row): row is UnclaimedProject => row !== null)
     : [];
-  return { kind: 'ok', catalog: { projects, unclaimed } };
+  const workspaceRoot = typeof body.workspace_root === 'string' && body.workspace_root
+    ? body.workspace_root
+    : null;
+  return { kind: 'ok', catalog: { projects, unclaimed, workspaceRoot } };
 }
 
 export type ProjectWriteResult =

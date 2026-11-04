@@ -124,16 +124,33 @@ describe('BlueprintWorkspace', () => {
     expect(onOpen).toHaveBeenCalledWith('章节/1.md');
     fireEvent.click(more);
     fireEvent.click(screen.getByRole('menuitem', { name: '删除章节' }));
-    expect(screen.getByRole('dialog', { name: '删除章节？' })).toBeTruthy();
+    expect(screen.getByRole('alertdialog', { name: '删除章节？' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(more).toBe(document.activeElement);
+  });
+
+  it('uses the HeroUI scope selector while keeping the selected chapter scope ID', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false },
+    });
+    renderWorkspace();
+
+    const scope = await screen.findByRole('button', { name: /选择蓝图/ });
+    expect(scope.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(scope);
+    fireEvent.click(await screen.findByRole('option', { name: '第一章' }));
+
+    await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'chapter:ch_1', expect.anything()));
+    expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch_1');
   });
 
   it('状态条展示真实提案数量，读取失败不冒充零条', async () => {
     vi.mocked(fetchBlueprintDrafts).mockResolvedValue({ kind: 'failed', detail: 'offline' });
     renderWorkspace();
-    const strip = (await screen.findByTestId('blueprint-version-strip')).querySelector('summary')!;
+    const strip = await screen.findByTestId('blueprint-version-strip');
+    const disclosure = within(strip).getByRole('button', { name: '版本与提案' });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
     await waitFor(() => expect(strip.textContent).toContain('提案读取失败'));
     expect(strip.textContent).not.toContain('0 条待处理提案');
   });
@@ -149,6 +166,9 @@ describe('BlueprintWorkspace', () => {
     fireEvent.change(search, { target: { value: '潮线' } });
     expect(within(directory).queryByRole('button', { name: '第一章' })).toBeNull();
     expect(within(directory).getByRole('button', { name: '潮线' })).toBeTruthy();
+    fireEvent.click(within(directory).getByRole('button', { name: '清空章节搜索' }));
+    expect((search as HTMLInputElement).value).toBe('');
+    expect(within(directory).getByRole('button', { name: '第一章' })).toBeTruthy();
     fireEvent.click(within(directory).getByRole('button', { name: '全书蓝图' }));
     await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'book', expect.anything()));
     for (const name of ['立意', '故事', '执行']) expect(screen.getByRole('region', { name })).toBeTruthy();

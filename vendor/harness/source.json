@@ -1,17 +1,26 @@
 {
-  "version": "0.3.0a1",
-  "source_commit": "6f16551502a87179dc3e69f77a97fbd8a00daaff",
+  "version": "0.5.0a1",
+  "source_commit": "c6f8dca24b435c3ee7bab5802c3b1a02b7b0f712",
   "clean_at_build": true,
-  "python": "3.12.13",
-  "client_date": "2026-10-20",
+  "python": "3.12.15",
+  "source_repository": "https://github.com/SZWzz/yanxu-harness",
+  "tag": "v0.5.0a1",
+  "tag_object": "ed0d1a491093615c2e3b42d5fa8b193c09326655",
+  "release": "https://github.com/SZWzz/yanxu-harness/releases/tag/v0.5.0a1",
+  "index": "https://pypi.org/simple/",
+  "client_date": "2026-10-30",
   "artifacts": {
-    "yanxu_harness-0.3.0a1-py3-none-any.whl": {
-      "bytes": 558839,
-      "sha256": "cc7865176ada237f6a414d657c386e5e14397bddb8c549c252cd21d7823b84e5"
+    "yanxu_harness-0.5.0a1-py3-none-any.whl": {
+      "bytes": 749530,
+      "sha256": "7628bdf6d6133855289d616f1b07ed4e2257a0b80d24248b5536fe5a2efad5ee",
+      "url": "https://files.pythonhosted.org/packages/6b/46/be47e2581214275ab0e70e383d7bf8296b1b6f442f9adb2175bc527970ed/yanxu_harness-0.5.0a1-py3-none-any.whl",
+      "upload_time_utc": "2026-10-30T02:39:48"
     },
-    "yanxu_harness-0.3.0a1.tar.gz": {
-      "bytes": 1300461,
-      "sha256": "270462e3652823b6226c71044bd7ab06422e40fed8574bc784d072d4e14ff253"
+    "yanxu_harness-0.5.0a1.tar.gz": {
+      "bytes": 1810527,
+      "sha256": "6ccf0a924de1a918045691f0323c2677a224fc12aace35a9bdbc3fd2451826cb",
+      "url": "https://files.pythonhosted.org/packages/3d/26/d2852e76cdbc6354cbe33c6f2d98cd7836b2d2f555aeefd60691fae039a2/yanxu_harness-0.5.0a1.tar.gz",
+      "upload_time_utc": "2026-10-30T02:39:50"
     }
   }
 }

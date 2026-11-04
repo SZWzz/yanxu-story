@@ -61,6 +61,8 @@ def _suspended_parent_with_child(tmp_path: Path):
         authorization_mode="auto",
         worker_id="parent-worker",
         lease_token=attempt["lease_token"],
+        # HR01：登记要有一份可核验的服务端范围事实（作者直属入口显式声明作者档）。
+        context_snapshot={"scope": "author"},
     )
     runner = ReadonlyChildRunner(
         registry=build_story_tool_registry(),
@@ -212,8 +214,8 @@ def test_a_child_row_without_a_waiting_parent_is_still_executed(tmp_path):
     assert reports[0]["parent"]["woke"] is False
 
 
-def test_an_orphaned_running_child_is_requeued_after_the_grace_period(tmp_path):
-    """崩溃留下的孤儿孩子：宽限期之后放回队列再领一次（只读子任务重跑不会做两遍效果）。"""
+def test_an_orphaned_running_child_is_reclaimed_with_a_new_attempt(tmp_path):
+    """崩溃留下的孤儿孩子：lease 过期后**同 child 新 attempt**，旧 attempt 留未知，不洗回 planned。"""
 
     story, journal, session, turn, entity, child_run_id, checkpoint = _suspended_parent_with_child(tmp_path)
     service = AgentService(
@@ -223,20 +225,51 @@ def test_an_orphaned_running_child_is_requeued_after_the_grace_period(tmp_path):
         registry_factory=build_story_tool_registry,
         heartbeat_interval=0.02,
     )
-    # 另一个 worker 领走之后崩了：行留在 running。
+    # 另一个 worker 领走之后崩了：attempt 还在，lease 已过期。
+    dead = journal.claim_child_attempt(child_run_id, worker_id="dead-worker", lease_seconds=0.001)
+    assert dead is not None
+    assert journal.get_child_run(child_run_id)["status"] == "running"
+
+    reports = _run(service.run_pending_child_runs("alpha", orphan_grace_seconds=0.0))
+    assert len(reports) == 1, reports
+    assert reports[0]["requeued_as_orphan"] is True
+    assert reports[0]["payload"]["status"] == "succeeded"
+    assert reports[0]["parent"]["woke"] is True
+
+    attempts = journal.list_child_attempts(child_run_id)
+    assert [item["attempt_no"] for item in attempts] == [1, 2], attempts
+    assert attempts[0]["status"] == "outcome_unknown", "旧 attempt 不能被洗掉"
+    assert attempts[1]["status"] == "succeeded"
+    assert journal.get_child_run(child_run_id)["status"] == "succeeded"
+
+
+def test_a_legacy_orphan_without_an_attempt_waits_for_the_grace_period(tmp_path):
+    """旧格式的 running 行（没有 attempt/lease）不能只凭 `updated_at` 抢跑，要等宽限期。"""
+
+    story, journal, session, turn, entity, child_run_id, checkpoint = _suspended_parent_with_child(tmp_path)
+    service = AgentService(
+        lambda _project_id: story,
+        lambda _project_id: tmp_path / "notes",
+        stream_fn_factory=lambda **_kwargs: core_script(output_text="两条资料的冲突在时间线。"),
+        registry_factory=build_story_tool_registry,
+        heartbeat_interval=0.02,
+    )
     journal.update_child_run(child_run_id, status="running", expected_statuses=("planned",))
 
     # 还在宽限期内：不碰它。
     assert _run(service.run_pending_child_runs("alpha", orphan_grace_seconds=3600.0)) == []
     assert journal.get_child_run(child_run_id)["status"] == "running"
 
-    # 宽限期之后：放回 planned 并被这一趟领走。
+    # 宽限期之后：新 attempt 接管（旧行没有 attempt，所以这是 attempt 1）。
     reports = _run(service.run_pending_child_runs("alpha", orphan_grace_seconds=0.0))
     assert len(reports) == 1, reports
     assert reports[0]["requeued_as_orphan"] is True
     assert reports[0]["payload"]["status"] == "succeeded"
     assert reports[0]["parent"]["woke"] is True
     assert journal.get_child_run(child_run_id)["status"] == "succeeded"
+    attempts = journal.list_child_attempts(child_run_id)
+    assert [item["attempt_no"] for item in attempts] == [1]
+    assert attempts[0]["status"] == "succeeded"
 
 
 def test_a_child_registered_by_one_service_instance_runs_under_another(tmp_path):

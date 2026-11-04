@@ -55,9 +55,9 @@ describe('MaterialCopyDialog（AM20）', () => {
     renderDialog();
 
     expect((screen.getByLabelText('新资料名称') as HTMLInputElement).value).toBe('顾宁副本');
-    expect((screen.getByLabelText('复制简介') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('复制扩展属性值') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText('复制引用属性（指向别的资料）') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: '复制简介' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: '复制扩展属性值' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: '复制引用属性（指向别的资料）' }) as HTMLInputElement).checked).toBe(false);
   });
 
   it('预览说清会复制哪些、不会复制哪些，且不带关系/认知/来源', async () => {

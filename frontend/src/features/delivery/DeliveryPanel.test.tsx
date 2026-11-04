@@ -20,6 +20,7 @@ const preview = (over: Record<string, unknown> = {}) => ({
     chapterCount: 2,
     chapterOrder: ['a.md', 'b.md'],
     issues: [],
+    warnings: [],
     ...over,
   },
 });
@@ -31,6 +32,18 @@ beforeEach(() => {
 });
 
 describe('delivery panel', () => {
+  it('chooses a delivery format from the accessible list and refreshes preflight for that format', async () => {
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const format = await screen.findByRole('button', { name: /交付格式/ });
+    expect(format.tagName).toBe('BUTTON');
+    fireEvent.click(format);
+    fireEvent.click(await screen.findByRole('option', { name: 'html' }));
+
+    await waitFor(() => expect(previewDelivery).toHaveBeenLastCalledWith('alpha', 'html'));
+    expect(screen.getByRole('button', { name: /交付格式/ }).textContent).toContain('html');
+  });
+
   it('offers 生成 only after the server’s preflight says ready', async () => {
     render(<DeliveryPanel projectId="alpha" />);
     await waitFor(() => expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章'));
@@ -133,5 +146,32 @@ describe('delivery panel', () => {
     fireEvent.click(within(issue).getByRole('button', { name: '打开问题章蓝图 第一章' }));
 
     expect(onOpenBlueprint).toHaveBeenCalledWith('chapter_1');
+  });
+
+  it('shows pending proposals as a non-blocking reminder and returns to the task conversation', async () => {
+    const onOpenTask = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      warnings: [{ code: 'pending_proposals', count: 4 }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" onOpenTask={onOpenTask} />);
+
+    const reminder = await screen.findByTestId('delivery-warnings');
+    expect(reminder.textContent).toContain('还有 4 条故事提案待审阅');
+    expect(reminder.textContent).not.toContain('pending_proposals');
+    expect(screen.queryByTestId('delivery-issues')).toBeNull();
+    expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章');
+    expect(screen.getByRole('button', { name: '生成交付文件' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(within(reminder).getByRole('button', { name: '回到任务对话处理提案' }));
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains where a delivery file will appear when preflight is blocked', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      issues: [{ code: 'no_chapters' }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" />);
+
+    expect(await screen.findByText('处理上方问题后即可生成交付文件，生成的文件会显示在这里。')).toBeTruthy();
   });
 });

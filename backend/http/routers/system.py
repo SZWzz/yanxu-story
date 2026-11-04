@@ -48,6 +48,10 @@ async def get_config(request: Request):
     return {
         "name": settings["app"]["name"],
         "version": settings["app"]["version"],
+        # 桌面版与浏览器版都显示同一个位置：界面上的「工作区」必须就是后端真正写入的
+        # 那份 vault。backend 已把 notes_dir 解析成绝对路径（AppRuntime.vault_root），
+        # 所以进程当前目录变了也不会换一个位置。
+        "workspaceRoot": str(runtime.vault_root),
         "searchEnabled": settings["search"]["enabled"],
         "demoMode": runtime.demo_mode,
         "alreadyDonated": options["already_donated"],

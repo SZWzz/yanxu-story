@@ -31,6 +31,16 @@ beforeEach(() => {
 });
 
 describe('CharacterProfileEditor', () => {
+  it('把性格和目标放在前面，长设定可以分段编辑', async () => {
+    render(<CharacterProfileEditor projectId="alpha" entity={PERSON} onEntityReloaded={vi.fn()} />);
+    await screen.findByText('克制');
+    expect(screen.getAllByRole('term').map((node) => node.textContent)).toEqual(['性格', '目标']);
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    expect(screen.getByRole('textbox', { name: '性格' }).tagName).toBe('TEXTAREA');
+    expect(screen.getByRole('textbox', { name: '经历' }).tagName).toBe('TEXTAREA');
+    expect(screen.getByRole('textbox', { name: '性别' }).tagName).toBe('INPUT');
+  });
+
   it('loads, saves structured fields, and refreshes the entity revision', async () => {
     vi.mocked(patchCharacterProfile).mockResolvedValue({ kind: 'ok', profile: {
       entity_id: PERSON.id, profile: { appearance: '银发', personality: '克制', goals: '登顶' }, revision_id: 'rev_person_2',

@@ -5,8 +5,9 @@ import { displayName, workspaceStatus } from './workspace';
 // Field names mirror GET /api/config as implemented in backend/main.py.
 function config(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
-    name: 'StoryIDE',
+    name: 'Yanxu Story',
     version: '0.4.0',
+    workspaceRoot: '/tmp/yanxu-test-vault',
     searchEnabled: true,
     demoMode: false,
     alreadyDonated: false,
@@ -41,10 +42,10 @@ describe('workspaceStatus', () => {
 
 describe('displayName', () => {
   it('falls back when the server sends a blank name', () => {
-    expect(displayName(config({ name: '   ' }), 'StoryIDE')).toBe('StoryIDE');
+    expect(displayName(config({ name: '   ' }), 'Yanxu Story')).toBe('Yanxu Story');
   });
 
   it('keeps an author-configured name', () => {
-    expect(displayName(config({ name: '我的小说台' }), 'StoryIDE')).toBe('我的小说台');
+    expect(displayName(config({ name: '我的小说台' }), 'Yanxu Story')).toBe('我的小说台');
   });
 });

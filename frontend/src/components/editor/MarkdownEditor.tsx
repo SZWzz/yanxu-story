@@ -8,7 +8,10 @@ import { tags } from '@lezer/highlight';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 
 import type { DocumentEdit, EditorEditRequest } from '../../state/documents';
+import { getEditorState, rememberEditorState } from './editorStateCache';
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
+
+export { forgetEditorState, hasEditorState } from './editorStateCache';
 
 /**
  * The single CodeMirror 6 surface for Markdown drafts (main plan §8: CodeMirror 6
@@ -67,17 +70,6 @@ export const externalDocumentReplacement = Annotation.define<boolean>();
  * history (Ctrl+Z must not un-insert a marker).
  */
 export const storySyncPromotion = Annotation.define<boolean>();
-
-const editorStates = new Map<string, EditorState>();
-
-/** A closed document must not carry its undo stack into a later re-open. */
-export function forgetEditorState(documentId: string) {
-  editorStates.delete(documentId);
-}
-
-export function hasEditorState(documentId: string) {
-  return editorStates.has(documentId);
-}
 
 /**
  * 语法主题记号表（Figma 附录 B · 014）。
@@ -178,7 +170,7 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
       // The cached state is the document's undo stack: keep it current on every
       // transaction, or switching tabs and back would drop the history.
       if (update.transactions.length) {
-        editorStates.set(sink.documentId, update.state);
+        rememberEditorState(sink.documentId, update.state);
       }
       // During an IME composition the DOM holds pinyin that is not the author's
       // text yet; reporting it would flap the dirty flag and the recovery draft.
@@ -310,9 +302,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
 }
 
 function stateFor(props: MarkdownEditorProps, handlers: { current: MarkdownEditorProps }) {
-  const cached = editorStates.get(props.documentId);
+  const cached = getEditorState(props.documentId);
   if (cached) return cached;
   const state = EditorState.create({ doc: props.value, extensions: buildExtensions(handlers) });
-  editorStates.set(props.documentId, state);
+  rememberEditorState(props.documentId, state);
   return state;
 }

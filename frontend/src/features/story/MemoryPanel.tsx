@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
 import { useMemoryStore } from '../../state/memory';
 
@@ -94,18 +97,24 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
       </section>
 
       <div className="flex items-end gap-2 border-t border-line pt-2 text-ui">
-        <select aria-label="记忆类型" value={kind} onChange={(event) => setKind(event.target.value)}>
-          {KINDS.map((item) => (
-            <option key={item} value={item}>
-              {item}
-            </option>
-          ))}
-        </select>
-        <input
-          aria-label="新记忆内容"
-          className="min-w-0 flex-1 rounded-chip border border-line bg-inset px-2 py-1"
+        <ProjectSelect
+          label="记忆类型"
+          ariaLabel="记忆类型"
+          labelClassName="sr-only"
+          className="w-auto shrink-0"
+          triggerClassName="rounded-chip bg-inset px-2 py-1"
+          value={kind}
+          options={KINDS.map((item) => ({ id: item, label: item }))}
+          onChange={(next) => { if (next) setKind(next); }}
+        />
+        <ProjectTextField
+          label="新记忆内容"
+          ariaLabel="新记忆内容"
+          labelClassName="sr-only"
+          className="min-w-0 flex-1"
+          inputClassName="rounded-chip bg-inset px-2 py-1"
           value={content}
-          onChange={(event) => setContent(event.target.value)}
+          onChange={setContent}
           placeholder="记一条：只有你采用后 Agent 才会读到"
         />
         <Button size="sm" onClick={() => void submit()} disabled={!content.trim()}>
@@ -114,13 +123,14 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
       </div>
 
       <div className="flex flex-col gap-1 border-t border-line pt-2 text-ui">
-        <label htmlFor="memory-short-term">本轮短期记要（整篇替换）</label>
-        <textarea
+        <ProjectTextAreaField
           id="memory-short-term"
-          aria-label="短期记要"
-          className="h-16 rounded-chip border border-line bg-inset px-2 py-1"
+          label="本轮短期记要（整篇替换）"
+          ariaLabel="短期记要"
+          rows={3}
+          textareaClassName="h-16 rounded-chip bg-inset px-2 py-1"
           value={note}
-          onChange={(event) => setNote(event.target.value)}
+          onChange={setNote}
         />
         <div>
           <Button size="xs" variant="secondary" onClick={() => void writeShortTerm(note)}>

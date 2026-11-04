@@ -117,7 +117,7 @@ class MCPServer:
     
     def handle_initialized(self, params: dict) -> None:
         """Handle initialized notification."""
-        self._log(f"Connected to StoryIDE at {self.config.base_url}")
+        self._log(f"Connected to Yanxu Story at {self.config.base_url}")
     
     def handle_list_tools(self, params: dict) -> dict:
         """Handle tools/list request."""
@@ -714,12 +714,12 @@ class MCPServer:
         response = self.client.health_check()
         
         if not response.success:
-            return f"❌ StoryIDE is not reachable: {response.error}"
+            return f"❌ Yanxu Story is not reachable: {response.error}"
         
-        return f"✅ StoryIDE is healthy at {self.config.base_url}"
+        return f"✅ Yanxu Story is healthy at {self.config.base_url}"
 
     def _tool_get_config(self, args: dict) -> str:
-        """Get StoryIDE server configuration."""
+        """Get Yanxu Story server configuration."""
         response = self.client.get_config()
 
         if not response.success:
@@ -729,7 +729,7 @@ class MCPServer:
         if not data:
             return "Server returned empty configuration."
 
-        output = ["StoryIDE Server Configuration:\n"]
+        output = ["Yanxu Story Server Configuration:\n"]
         for key in sorted(data.keys()):
             value = data[key]
             if isinstance(value, (dict, list)):
@@ -810,7 +810,7 @@ class MCPServer:
         This is the main event loop that processes JSON-RPC messages.
         """
         self._log("Starting MCP server...")
-        self._log(f"StoryIDE URL: {self.config.base_url}")
+        self._log(f"Yanxu Story URL: {self.config.base_url}")
         
         for line in sys.stdin:
             line = line.strip()

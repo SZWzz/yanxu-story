@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from yanxu_harness.context.artifacts import ArtifactRef
 from yanxu_harness.errors import ContractError
@@ -25,12 +25,33 @@ from ..agent_store import AgentStore
 
 
 class AgentToolOutputStore:
-    """把 `agent_v2_tool_outputs` 包成包的 `ArtifactStore`（一个会话一台）。"""
+    """把 `agent_v2_tool_outputs` 包成包的 `ArtifactStore`（一个会话一台）。
 
-    def __init__(self, journal: AgentStore, *, session_id: str, turn_id: str = "") -> None:
+    RB02：构造时可选带上**孩子身份**（child run / attempt / call / 工具名 / 范围指纹）。带上时，
+    `put` 与 `get/holds` 都按这一个孩子的签发记录走：同一个 session 里的父/兄弟引用读不到，
+    范围指纹变了的旧引用也读不到。不带时就是父会话自己的那一格。
+    """
+
+    def __init__(
+        self,
+        journal: AgentStore,
+        *,
+        session_id: str,
+        turn_id: str = "",
+        child: Mapping[str, Any] | None = None,
+    ) -> None:
         self._journal = journal
         self._session_id = str(session_id)
         self._turn_id = str(turn_id or "")
+        self._child = dict(child or {})
+
+    @property
+    def child_run_id(self) -> str:
+        return str(self._child.get("child_run_id") or "")
+
+    @property
+    def scope_fingerprint(self) -> str:
+        return str(self._child.get("scope_fingerprint") or "")
 
     # --- 包的协议 -------------------------------------------------------
 
@@ -49,14 +70,31 @@ class AgentToolOutputStore:
             source_call_id=source_call_id,
             source_tool_name=source_tool_name,
             turn_id=self._turn_id,
+            child={
+                **self._child,
+                "call_id": str(self._child.get("call_id") or source_call_id or ""),
+                "tool_name": str(self._child.get("tool_name") or source_tool_name or ""),
+            }
+            if self._child
+            else None,
         )
         return ArtifactRef(**stored)
 
     def get(self, artifact_id: str) -> bytes | None:
-        return self._journal.get_tool_output(self._session_id, artifact_id)
+        return self._journal.get_tool_output(
+            self._session_id,
+            artifact_id,
+            child_run_id=self.child_run_id,
+            scope_fingerprint=self.scope_fingerprint,
+        )
 
     def holds(self, artifact_id: str) -> bool:
-        return self._journal.holds_tool_output(self._session_id, artifact_id)
+        return self._journal.holds_tool_output(
+            self._session_id,
+            artifact_id,
+            child_run_id=self.child_run_id,
+            scope_fingerprint=self.scope_fingerprint,
+        )
 
     @property
     def durability(self) -> Durability:
@@ -69,6 +107,7 @@ class AgentToolOutputStore:
             "project_id": self._journal.project_id,
             "session_id": self._session_id,
             "turn_id": self._turn_id,
+            "child_run_id": self.child_run_id,
             "durability": self.durability.value,
         }
 
@@ -128,6 +167,7 @@ def bounded_view_for_result(
     call_id: str,
     tool_name: str,
     result_cap: int,
+    child: Mapping[str, Any] | None = None,
 ) -> Any:
     """按这个工具**自己的**上限缩放保留量，再生成包的视图；放不下就抛 `ContractError`。
 
@@ -136,7 +176,18 @@ def bounded_view_for_result(
     闸门 —— 而被砍掉的是**最后一行引用**，等于原文静默丢失。所以按比例缩，并且**生成后再量一次**。
     """
 
-    store = AgentToolOutputStore(journal, session_id=session_id, turn_id=turn_id)
+    store = AgentToolOutputStore(
+        journal,
+        session_id=session_id,
+        turn_id=turn_id,
+        child={
+            **(dict(child) if child else {}),
+            "call_id": call_id,
+            "tool_name": tool_name,
+        }
+        if child
+        else None,
+    )
     cap = int(result_cap)
     allowance = cap - _VIEW_OVERHEAD_CHARS
     if allowance < 1_000:

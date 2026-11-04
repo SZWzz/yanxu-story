@@ -19,7 +19,8 @@ from typing import Any
 
 import pytest
 
-from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop
+from backend.agent_core import LoopStop, RunStatus
+from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop, run_agent_loop_result
 from backend.agent_core.cancellation import CancellationToken
 from backend.agent_core.events import ToolExecutionEnd, ToolExecutionUpdate
 from backend.agent_core.messages import UnknownMessageRole, to_llm_messages
@@ -331,8 +332,11 @@ def test_cancellation_during_preflight_yields_an_aborted_result() -> None:
 def test_cancellation_before_any_hook_yields_an_aborted_result() -> None:
     """agent-loop.ts:710-716：没挂 before hook 时，进执行前那道检查也得拦。
 
-    与上一条分开写是必要的：上游 691 与 710 是同一件事的两道守卫，只摘一处时另一处会兜住，
-    变异因此等价存活（见 T12 / T12b 的拆法）。
+    0.5.0a1 把这条边界收紧了：**启动前就取消**的运行不再派发模型、也不合成工具结果
+    （那条结果在没有声明的时候属于凭空出现），而是零派发 + 显式 `cancelled/aborted` 终态；
+    真正要测的「声明后/执行前那道守卫」改为在 `tool_execution_start` 事件里取消：
+    此时模型确实声明了这一笔，于是按源顺序仍要有一条 `Operation aborted` 结果。
+    两者分开写，才不会被对方的兜底遮住（变异 T12 / T12b 的拆法）。
     """
     token = CancellationToken("run-1b")
     started: list[str] = []
@@ -341,16 +345,61 @@ def test_cancellation_before_any_hook_yields_an_aborted_result() -> None:
         started.append("ran")
         return {"content": [], "details": {}}
 
-    token.cancel("作者停止")
+    stream = tool_batch("t")
+    tools = [make_tool("t", execute, execution_mode="sequential")]
+
+    class CancellingSink(RecordingSink):
+        async def __call__(self, event):
+            await super().__call__(event)
+            if getattr(event, "type", None) == "tool_execution_start":
+                token.cancel("作者停止")
+
+    sink = CancellingSink()
+    config = AgentLoopConfig(stream_fn=stream, tools=tools)
+    new_messages = run(run_agent_loop([user("go")], AgentContext(messages=[], tools=tools), config, token, sink))
+
+    assert len(stream.calls) == 1, "需要先得到真实的工具声明才能测执行前取消"
+    assert started == [], "取消之后工具一次都不该跑"
+    result = [m for m in new_messages if isinstance(m, ToolResultMessage)][0]
+    assert result.is_error and result.content[0].text == "Operation aborted"
+
+
+def test_a_run_cancelled_before_it_starts_dispatches_nothing_and_ends_cancelled() -> None:
+    """0.5.0a1 的启动前取消：零模型请求、零工具、零结果，但有显式取消终态。
+
+    旧断言要求“必有一条 `Operation aborted` 工具结果”，那是 0.3.0a1 在取消之后仍然发出
+    了一次模型请求的副产物。新版本在请求前就退出，工具调用从未被声明，因此结果的正确形状
+    是**没有**结果；把“有没有跑”改由结构化终态（`LoopResult`）回答，而不是靠一条伪造的
+    工具结果凑绿。仓库外的隔离评估与方案 §2.7 都点名过这条差异。
+    """
+    token = CancellationToken("run-1c")
+    started: list[str] = []
+
+    async def execute(_id, _args, _signal=None, _on_update=None):
+        started.append("ran")
+        return {"content": [], "details": {}}
+
     stream = tool_batch("t")
     tools = [make_tool("t", execute, execution_mode="sequential")]
     sink = RecordingSink()
     config = AgentLoopConfig(stream_fn=stream, tools=tools)
-    new_messages = run(run_agent_loop([user("go")], AgentContext(messages=[], tools=tools), config, token, sink))
+    token.cancel("作者停止")
 
-    assert started == [], "取消之后工具一次都不该跑"
-    result = [m for m in new_messages if isinstance(m, ToolResultMessage)][0]
-    assert result.is_error and result.content[0].text == "Operation aborted"
+    outcome = run(
+        run_agent_loop_result([user("go")], AgentContext(messages=[], tools=tools), config, token, sink)
+    )
+
+    assert stream.calls == [], "启动前已取消：一次模型请求都不该发"
+    assert started == [], "启动前已取消：工具一次都不该跑"
+    assert [m for m in outcome.messages if isinstance(m, ToolResultMessage)] == [], (
+        "工具调用从未被声明，不该凭空出现工具结果"
+    )
+    assert outcome.status is RunStatus.CANCELLED
+    assert outcome.stop is LoopStop.ABORTED
+    assert outcome.terminal is True
+    assert outcome.turns_used == 0
+    assert sink.of(ToolExecutionEnd) == [], "没派发的调用也不该有 tool_execution_end"
+    assert sink.count("tool_execution_start") == 0, "没派发就不该宣告开始（否则前端会有幽灵 tool row）"
 
 
 def test_parallel_batch_launches_nothing_after_the_signal_fires() -> None:

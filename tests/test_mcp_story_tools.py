@@ -69,3 +69,23 @@ def test_delete_note_tool_describes_the_trash_rather_than_a_permanent_delete():
     assert "cannot be undone" not in description
     assert "permanent" not in confirm
     assert "trash" in description
+
+
+def test_mcp_display_identity_uses_yanxu_story_and_keeps_tool_contracts():
+    health = get_tool_by_name("health_check")
+    config = get_tool_by_name("get_config")
+    assert health is not None and "Yanxu Story server" in health["description"]
+    assert config is not None and "Yanxu Story server configuration" in config["description"]
+
+    server = MCPServer(MCPConfig("http://localhost:8765", None, 1, 1))
+
+    class FakeClient:
+        def health_check(self):
+            return type("Response", (), {"success": True, "data": None})()
+
+        def get_config(self):
+            return type("Response", (), {"success": True, "data": {"name": "Yanxu Story"}})()
+
+    server.client = FakeClient()
+    assert "Yanxu Story is healthy" in server._tool_health_check({})
+    assert "Yanxu Story Server Configuration" in server._tool_get_config({})

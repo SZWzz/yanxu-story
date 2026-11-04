@@ -58,7 +58,14 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             (
               projection.missingFrom !== null ||
               event.type === 'run_waiting' ||
-              event.type === 'recovery_required'
+              event.type === 'recovery_required' ||
+              // 子任务的登记/结果/取消只存服务端事实（行、attempt、来源、额度），事件里只有投影；
+              // 作者看到的面板要的是那一条真事实，所以收到 `child_result` 就重读时间线。
+              event.type === 'child_result' ||
+              // Terminal events omit server-computed answer capabilities and saved
+              // feedback. Refresh once so the completed answer footer is actionable
+              // without requiring an author-initiated page reload.
+              event.type === 'run_finished'
             )
           ) void resync();
         },
@@ -75,7 +82,10 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           if (status === 'failed') {
-            agent.setStreamStatus(sessionId, 'failed', detail ?? undefined);
+            // 网络断开/传输失败是**可恢复**的断线，不是终态：和 'closed' 一样按退避重连。
+            // 以前的写法把 'failed' 当终态，一次断网就会让这个会话永远不再收事件。
+            agent.setStreamStatus(sessionId, 'retry', detail ?? 'stream failed');
+            scheduleReconnect();
             return;
           }
           if (status === 'cursor-expired') {
@@ -90,15 +100,19 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           agent.setStreamStatus(sessionId, 'retry', detail ?? 'stream ended');
-          const delay = RECONNECT_STEPS_MS[Math.min(attempts.current, RECONNECT_STEPS_MS.length - 1)];
-          attempts.current += 1;
-          clearTimer();
-          timer.current = setTimeout(() => {
-            timer.current = null;
-            if (!cancelled) void connect();
-          }, delay);
+          scheduleReconnect();
         },
       });
+    };
+
+    const scheduleReconnect = () => {
+      const delay = RECONNECT_STEPS_MS[Math.min(attempts.current, RECONNECT_STEPS_MS.length - 1)];
+      attempts.current += 1;
+      clearTimer();
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        if (!cancelled) void connect();
+      }, delay);
     };
 
     const resync = async () => {

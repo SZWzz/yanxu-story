@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * 作者按「取消」这一格：它是 AGENTS.md 要求的那个显式状态之一（取消必须是一个状态，
@@ -63,7 +64,7 @@ test('进行中的回合：按下取消，服务端收下并停在「已取消�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(TITLE);
+  await fillSidebarSearch(page, TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -72,7 +73,7 @@ test('进行中的回合：按下取消，服务端收下并停在「已取消�
   await page.getByLabel('创作要求').fill('写一段夜里的灯塔');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const cancel = page.getByRole('button', { name: '取消', exact: true });
+  const cancel = page.getByRole('button', { name: '中止当前请求', exact: true });
   await expect(cancel, '回合没有进入「进行中」，那颗按钮根本没出现').toBeVisible({ timeout: 60_000 });
 
   const response = page

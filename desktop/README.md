@@ -1,0 +1,80 @@
+# Yanxu Story desktop shell (Electron)
+
+The desktop app is a shell around the existing workspace: it picks one global
+workspace root, starts the frozen Python sidecar (`backend.main:app`), waits for
+`/health`, and then loads the already-built `frontend/dist` from that loopback
+origin. There is **no second frontend and no second backend** here.
+
+- Plan and acceptance notes: [`docs/superpowers/plans/2026-10-24-electron-desktop-workspace-plan.md`](../docs/superpowers/plans/2026-10-24-electron-desktop-workspace-plan.md)
+- Progress, artifacts and blockers: [`docs/implementation/electron-desktop-progress.md`](../docs/implementation/electron-desktop-progress.md)
+- Runtime resource / licence list: [`docs/implementation/electron-desktop-resources.md`](../docs/implementation/electron-desktop-resources.md)
+
+## Layout
+
+```
+desktop/
+  src/            main process, preload bridge, pure modules (settings, workspace, ports, sidecar, ipc)
+  ui/             boot window (first-run / starting / error), local files only
+  sidecar/        frozen sidecar entry point + PyInstaller spec
+  scripts/        build-sidecar.py, smoke-sidecar.py, smoke-packaged-app.js, write-artifact-manifest.py
+  test/           node:test unit + lifecycle tests (no Electron runtime needed)
+  forge.config.js makers + the sidecar architecture guard
+  resources/      build output (gitignored): resources/sidecar/ from build-sidecar.py
+  out/            build output (gitignored): forged app, .dmg, .zip, .exe
+```
+
+## Develop
+
+```bash
+npm --prefix desktop install
+npm --prefix desktop test                     # unit + sidecar lifecycle (node:test)
+npm --prefix frontend run build               # the shell loads frontend/dist through FastAPI
+python scripts/vendor_assets.py               # offline browser libraries (share page / print preview)
+npm --prefix desktop start                    # dev mode: runs .venv/bin/python desktop/sidecar/main.py
+```
+
+`npm start` uses the checkout's virtualenv (`YANXU_PYTHON` overrides the
+interpreter). First launch asks for a workspace; cancelling leaves the app on the
+boot page with no backend started. Settings live in
+`<userData>/desktop-settings.json` and contain only the absolute workspace path
+plus desktop preferences — never provider keys or project content.
+
+## Package
+
+```bash
+python -m pip install -r desktop/requirements-sidecar.txt
+python desktop/scripts/build-sidecar.py --clean     # desktop/resources/sidecar (this machine's arch)
+python desktop/scripts/smoke-sidecar.py             # packaged binary, cwd outside the repo
+npm --prefix desktop run make -- --arch=arm64       # or x64; DMG maker only on macOS
+node desktop/scripts/smoke-packaged-app.js          # packaged app: ready gate, project+note via bundled sidecar, restart
+python desktop/scripts/write-artifact-manifest.py --arch arm64 --platform-name darwin
+```
+
+PyInstaller cannot cross-compile: an x64 sidecar needs an x64 interpreter (on an
+arm64 Mac that means Rosetta plus an x86_64 CPython, and a `lipo`/`codesign`
+shim because arm64-only CommandLineTools cannot run those tools as x86_64).
+Windows `Setup.exe` needs a Windows runner — use
+`.github/workflows/desktop-installers.yml`.
+
+Every artifact this produces is a **test build**. On macOS the `postPackage` hook
+ad-hoc signs the bundle (`codesign --force --deep --sign -`) so its own seal is
+consistent — without that, macOS reports "code has no resources but signature
+indicates they must be present", which reads like a damaged download. There is no
+Developer ID and no notarization (`spctl` still says `rejected`), so a downloaded
+copy needs the usual right-click → Open. Windows builds are unsigned and
+SmartScreen will warn. Do not describe either as a public release.
+
+## Tests that matter
+
+| File | Covers |
+| --- | --- |
+| `test/settings-store.test.js` | versioned settings, corrupt quarantine, no secrets |
+| `test/workspace.test.js` | default location, create/validate, existing vault, unwritable, symlink canonicalization |
+| `test/ports.test.js` | loopback origin, free port, health gate (degraded / no UI / exit / timeout) |
+| `test/sidecar.test.js` | real child process: health gate, port-conflict retry, crash, process-group kill, force kill, cancel-while-starting, unexpected exit → crashed |
+| `test/ipc.test.js` | sender validation, no renderer-supplied paths, per-call allow-list |
+| `test/preload.test.js` | channel parity with `src/ipc.js`, minimal surface, no filesystem API |
+| `test/paths.test.js` | packaged vs development layout |
+| `test/binary-arch.test.js` | Mach-O / PE architecture parsing used by the packaging guard |
+| `test/boot-plan.test.js` | no confirmed workspace ⇒ first-run (never a silent start) |
+| `test/packaging-contract.test.js` | makers, extraResource, arch guard, CI matrix, no Electron in frontend deps |

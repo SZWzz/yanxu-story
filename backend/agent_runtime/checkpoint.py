@@ -34,7 +34,7 @@ from ..agent_tools import AgentToolContext, AgentToolRegistry, _tool_args_hash
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolCancelled, ToolRejected
 from .envelope import CHECKPOINT_SCHEMA_VERSION, ENGINE_ID, HostOutcome, PendingInteraction, RunCheckpoint
 from .resume_messages import assemble_resume_messages
-from .tools import SUSPEND_KEY, run_gateway_tool
+from .tools import SUSPEND_KEY, run_gateway_tool, tool_args_schema
 
 __all__ = [
     "MAX_KNOWN_SCHEMA_VERSION",
@@ -73,8 +73,18 @@ def tools_fingerprint(
         if allowed is not None and definition.name not in allowed:
             continue
         # 参数 schema 与说明都算进去：只比名字的话，「同名工具换了参数」会被当成没变。
+        # 冻结绑定（MCP）再算进去：它变了就是另一个定义，旧暂停不能续。
+        shape_payload: dict[str, Any] = {
+            "description": definition.description,
+            "parameters": tool_args_schema(definition),
+        }
+        binding = getattr(definition, "binding_metadata", None)
+        if binding:
+            # 只在有冻结绑定时加这一维：本地工具的历史 fingerprint 不能因为这次改动而变，
+            # 否则已有 checkpoint 会被同一条本地工具集拒绝恢复。
+            shape_payload["binding"] = dict(binding)
         shape = json.dumps(
-            {"description": definition.description, "parameters": definition.args_model.model_json_schema()},
+            shape_payload,
             ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"),
         )
         digest.update(f"{definition.name}\x1f{shape}\x1e".encode("utf-8"))

@@ -7,7 +7,7 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
-    <meta name="theme-color" content="#2563EB" />
+    <meta name="theme-color" content="#70868B" />
     <meta name="application-name" content="__APP_NAME__" />
     <title>登录 · __APP_NAME__</title>
     <style>
@@ -26,9 +26,8 @@
     <!-- Copied verbatim by Vite from public/, never bundled: the backend injects
          __APP_NAME__ and __DEFAULT_THEME__ into these bytes at serve time. -->
     <main class="login-card">
-      <!-- The application mark (docs/brand-guidelines.md: logo.svg is the mark for the
-           login surface). The accessible name stays in the heading below, not here. -->
-      <img class="login-mark" src="/static/logo.svg" alt="" width="44" height="44" />
+      <!-- Compact mark for login; the accessible name stays in the heading below. -->
+      <img class="login-mark" src="/static/favicon.svg" alt="" width="44" height="44" />
       <h1>__APP_NAME__</h1>
       <p class="login-hint" role="status" data-error-slot></p>
       <form method="post" action="/login">

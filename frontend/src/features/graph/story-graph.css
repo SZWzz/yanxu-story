@@ -1,0 +1,5 @@
+@import '@xyflow/react/dist/style.css';
+
+[data-testid='graph-canvas'] {
+  --story-graph-edge: var(--ink-3);
+}

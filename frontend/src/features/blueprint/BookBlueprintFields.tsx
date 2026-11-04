@@ -1,4 +1,5 @@
 import type { BookBlueprintContent } from './types';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 
 /**
  * 全书蓝图字段（B07）。
@@ -28,18 +29,17 @@ export function BookBlueprintFields({
   return (
     <div className="grid gap-2" data-testid="book-blueprint-editor">
       {TEXT_FIELDS.map((field) => (
-        <label key={String(field.key)} className="grid gap-1 text-ui font-medium text-ink-2">
-          {field.label}
-          <textarea
-            aria-label={field.label}
-            className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
-            rows={field.rows}
-            value={String(content[field.key] ?? '')}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...content, [field.key]: event.currentTarget.value })}
-          />
-          {field.hint ? <span className="text-meta font-normal text-ink-3">{field.hint}</span> : null}
-        </label>
+        <ProjectTextAreaField
+          key={String(field.key)}
+          label={field.label}
+          value={String(content[field.key] ?? '')}
+          rows={field.rows}
+          disabled={disabled}
+          description={field.hint}
+          className="text-ui font-medium text-ink-2"
+          textareaClassName="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+          onChange={(value) => onChange({ ...content, [field.key]: value })}
+        />
       ))}
       <p className="text-meta text-ink-3">
         资料引用 {content.references.length} 条 · 故事线规划 {content.thread_plans.length} 条 · 章节备注{' '}

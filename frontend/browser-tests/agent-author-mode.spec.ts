@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { startIsolatedBackend, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 let backend: IsolatedBackend;
 let project = '';
@@ -32,7 +33,7 @@ async function createSession(title: string) {
 }
 
 async function openSession(page: import('@playwright/test').Page, title: string) {
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();

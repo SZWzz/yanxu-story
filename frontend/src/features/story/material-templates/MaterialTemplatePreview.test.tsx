@@ -10,6 +10,11 @@ import {
 } from '../../../services/storyMaterials';
 import { MaterialTemplatePreview } from './MaterialTemplatePreview';
 
+async function chooseOption(field: string, option: string) {
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(field) }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
 vi.mock('../../../services/storyMaterials', () => ({
   fetchMaterialTemplates: vi.fn(),
   fetchMaterialFields: vi.fn(),
@@ -83,21 +88,21 @@ describe('MaterialTemplatePreview（AM18）', () => {
     stubHappyPath();
     renderSection();
 
-    fireEvent.change(await screen.findByLabelText('选择模板'), { target: { value: 'mtpl_1' } });
+    await chooseOption('模板', '港口模板');
 
     expect(await screen.findByText(/会补上 1 个字段绑定（已有 1 个不动）/)).toBeTruthy();
-    expect(screen.getByLabelText('采用字段交通')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: /^交通/ })).toBeTruthy();
     expect(screen.getByText('交通（已有）')).toBeTruthy();
-    expect(screen.getByLabelText('采用字段气候')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '气候' })).toBeTruthy();
   });
 
   it('逐项取消会重新取预览，应用时带上那一次的选择', async () => {
     stubHappyPath();
     const { onApplied } = renderSection();
-    fireEvent.change(await screen.findByLabelText('选择模板'), { target: { value: 'mtpl_1' } });
+    await chooseOption('模板', '港口模板');
     await screen.findByText(/会补上 1 个字段绑定/);
 
-    fireEvent.click(screen.getByLabelText('采用字段气候'));
+    fireEvent.click(screen.getByRole('checkbox', { name: '气候' }));
     await waitFor(() => {
       const last = vi.mocked(previewMaterialTemplate).mock.calls.at(-1);
       expect(last?.[2]?.selectedFieldIds).toEqual(['mfield_1']);
@@ -133,7 +138,7 @@ describe('MaterialTemplatePreview（AM18）', () => {
       code: 'preview_stale',
     });
     const { onApplied } = renderSection();
-    fireEvent.change(await screen.findByLabelText('选择模板'), { target: { value: 'mtpl_1' } });
+    await chooseOption('模板', '港口模板');
     await screen.findByText(/会补上 1 个字段绑定/);
 
     fireEvent.click(screen.getByRole('button', { name: '应用模板' }));
@@ -145,11 +150,11 @@ describe('MaterialTemplatePreview（AM18）', () => {
   it('一个字段都不勾时应用按钮不可点', async () => {
     stubHappyPath();
     renderSection();
-    fireEvent.change(await screen.findByLabelText('选择模板'), { target: { value: 'mtpl_1' } });
+    await chooseOption('模板', '港口模板');
     await screen.findByText(/会补上 1 个字段绑定/);
 
-    fireEvent.click(screen.getByLabelText('采用字段交通'));
-    fireEvent.click(screen.getByLabelText('采用字段气候'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^交通/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '气候' }));
 
     await waitFor(() =>
       expect((screen.getByRole('button', { name: '应用模板' }) as HTMLButtonElement).disabled).toBe(true),

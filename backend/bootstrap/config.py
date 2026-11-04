@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 import bcrypt
 import yaml
 
+from ..resource_paths import resource_root
+
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -111,7 +113,7 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     ui.setdefault("default_theme", "light")
     ui.setdefault("autosave_delay_ms", 1000)
 
-    app.setdefault("name", "砚叙故事台 · Yanxu")
+    app.setdefault("name", "Yanxu Story")
     app_name = str(app.get("name") or "").strip()
     if not app_name:
         raise ConfigError("app.name must be a non-empty string")
@@ -224,7 +226,7 @@ def load_config_snapshot(
     """Load and validate config without importing the app or opening a vault."""
 
     env = os.environ if environ is None else environ
-    app_root = Path(source_root or Path(__file__).resolve().parents[2]).expanduser().resolve()
+    app_root = Path(source_root or resource_root()).expanduser().resolve()
     workdir = Path(cwd or Path.cwd()).expanduser().resolve()
     config_path = _startup_file(
         "config.yaml", "STORYIDE_CONFIG_FILE", source_root=app_root, cwd=workdir, environ=env
@@ -251,7 +253,11 @@ def load_config_snapshot(
     version_path = _startup_file("VERSION", source_root=app_root, cwd=workdir, environ=env)
     if version_path is None:
         try:
-            version = importlib.metadata.version("storyide")
+            try:
+                version = importlib.metadata.version("yanxu-story")
+            except importlib.metadata.PackageNotFoundError:
+                # Existing installations may still expose the legacy distribution name.
+                version = importlib.metadata.version("storyide")
         except importlib.metadata.PackageNotFoundError as exc:
             raise FileNotFoundError(
                 "VERSION file not found (checked "
@@ -288,6 +294,13 @@ def load_config_snapshot(
     for env_key, config_key in (("NOTES_DIR", "notes_dir"), ("PLUGINS_DIR", "plugins_dir")):
         if env_key in env:
             config["storage"][config_key] = str(env.get(env_key, ""))
+    if "AGENT_PLANS_ENABLED" in env:
+        config["storage"]["agent_plans_enabled"] = str(env.get("AGENT_PLANS_ENABLED", "")).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
     if "STORY_PROJECT_ID" in env:
         story_id = str(env.get("STORY_PROJECT_ID", "")).strip()
         if story_id:
@@ -350,7 +363,7 @@ def startup_file(filename: str, env_var: str | None = None) -> Path | None:
     return _startup_file(
         filename,
         env_var,
-        source_root=Path(__file__).resolve().parents[2],
+        source_root=resource_root(),
         cwd=Path.cwd(),
         environ=os.environ,
     )

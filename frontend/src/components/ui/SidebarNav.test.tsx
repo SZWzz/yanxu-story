@@ -82,7 +82,7 @@ describe('SidebarNav', () => {
 
     fireEvent.click(disclosure);
     expect(screen.getByRole('button', { name: '展开对话列表' }).getAttribute('aria-expanded')).toBe('false');
-    expect(screen.getByLabelText('搜索对话').closest('[hidden]')).toBeTruthy();
+    expect(screen.getByPlaceholderText('搜索对话').closest('[aria-hidden="true"]')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '新建对话' }));
     expect(props.onNewTask).toHaveBeenCalledOnce();
@@ -128,7 +128,7 @@ describe('SidebarNav', () => {
   it('renders a dedicated collapsed rail instead of hiding text in place', () => {
     // F01 在真浏览器里量到的：折叠成 36px 之后，搜索框与三条任务行仍然 tabIndex>=0，
     // 键盘作者会 Tab 进一条看不见任何文字的窄栏。Figma 201 的答案是**换一套摆法**：
-    // 折叠轨道里就只有标记/展开/新建/四个目的地/设置 —— 搜索与列表根本不在 DOM 里。
+    // 折叠轨道里就只有标记/展开/首页/四个目的地/设置 —— 搜索与列表根本不在 DOM 里。
     renderShell({ collapsed: true });
     expect(screen.queryByLabelText('搜索对话')).toBeNull();
     expect(document.getElementById('sidebar-task-list')).toBeNull();
@@ -136,7 +136,7 @@ describe('SidebarNav', () => {
 
     const toggle = screen.getByRole('button', { name: '展开任务侧栏' });
     expect(toggle.closest('[inert]')).toBeNull();
-    for (const label of ['切换项目', '新建对话', '文稿', '故事资料', '图谱', '交付', '设置']) {
+    for (const label of ['切换项目', '首页', '文稿', '故事资料', '图谱', '交付', '设置']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
   });
@@ -257,13 +257,14 @@ describe('SidebarNav', () => {
     expect(more.getAttribute('aria-busy')).toBe('true');
   });
 
-  it('switches the archive filter on the server', () => {
+  it('keeps the archive filter as the baseline native select and switches it on the server', () => {
     const onArchiveChange = vi.fn();
     renderShell({ archive: 'active', onArchiveChange });
-    // 首屏 101 把这一格收成 62px 的下拉（搜索 150 + 筛选 62 = 216），不再是三个并排档位。
-    const control = screen.getByRole('combobox', { name: '任务归档筛选' }) as HTMLSelectElement;
-    expect(control.value).toBe('active');
-
+    const control = screen.getByRole('combobox', { name: '任务归档筛选' });
+    expect(control.tagName).toBe('SELECT');
+    expect(within(control).getByRole('option', { name: '进行中' })).toBeTruthy();
+    expect(within(control).getByRole('option', { name: '已归档' })).toBeTruthy();
+    expect(within(control).getByRole('option', { name: '全部' })).toBeTruthy();
     fireEvent.change(control, { target: { value: 'archived' } });
     expect(onArchiveChange).toHaveBeenCalledWith('archived');
   });

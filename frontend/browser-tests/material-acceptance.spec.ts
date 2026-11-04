@@ -111,7 +111,7 @@ test('八类预设都能先读、能局部编辑，刷新之后值还在', async
   await page.getByRole('treeitem', { name: characterName, exact: true }).click();
   const characterDetail = page.getByTestId('story-entity-detail');
   await characterDetail.getByRole('button', { name: '编辑资料' }).click();
-  await characterDetail.getByLabel('资料简介').fill(`改过的简介-${stamp}`);
+  await characterDetail.getByRole('textbox', { name: '简介' }).fill(`改过的简介-${stamp}`);
   await characterDetail.getByRole('button', { name: '保存资料' }).click();
   await expect(characterDetail.getByText(`改过的简介-${stamp}`)).toBeVisible();
 
@@ -167,7 +167,6 @@ test('重点能在搜索里被找到，并带一个重点标记', async ({ page,
   await openStory(page);
   await expect(page.getByTestId('material-highlights').getByRole('button', { name: `打开${name}` })).toBeVisible();
 
-  await page.getByRole('button', { name: '搜索设定' }).click();
   await page.getByRole('textbox', { name: '搜索设定' }).fill(name);
   await page.getByRole('textbox', { name: '搜索设定' }).press('Enter');
 
@@ -185,26 +184,26 @@ test('还有未保存输入时切资料要先问作者：取消留原地，保�
   await page.getByRole('treeitem', { name: first, exact: true }).click();
   const detail = page.getByTestId('story-entity-detail');
   await detail.getByRole('button', { name: '编辑资料' }).click();
-  await detail.getByLabel('资料简介').fill(`未保存的改动-${stamp}`);
+  await detail.getByRole('textbox', { name: '简介' }).fill(`未保存的改动-${stamp}`);
 
   await page.getByRole('treeitem', { name: second, exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '还有未保存的输入' });
+  const dialog = page.getByRole('alertdialog', { name: '还有未保存的输入' });
   await expect(dialog).toBeVisible();
   await expect(page.getByRole('complementary', { name: `${first}详情` })).toBeVisible();
 
   await dialog.getByRole('button', { name: '取消' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('complementary', { name: `${first}详情` })).toBeVisible();
-  await expect(detail.getByLabel('资料简介')).toHaveValue(`未保存的改动-${stamp}`);
+  await expect(detail.getByRole('textbox', { name: '简介' })).toHaveValue(`未保存的改动-${stamp}`);
 
   await page.getByRole('treeitem', { name: second, exact: true }).click();
-  await page.getByRole('dialog', { name: '还有未保存的输入' })
+  await page.getByRole('alertdialog', { name: '还有未保存的输入' })
     .getByRole('button', { name: '保留草稿并离开' }).click();
   await expect(page.getByRole('complementary', { name: `${second}详情` })).toBeVisible();
 
   // 回到第一条：草稿真的被恢复了，而不是“看起来保留了”。
   await page.getByRole('treeitem', { name: first, exact: true }).click();
-  await expect(page.getByTestId('story-entity-detail').getByLabel('资料简介'))
+  await expect(page.getByTestId('story-entity-detail').getByRole('textbox', { name: '简介' }))
     .toHaveValue(`未保存的改动-${stamp}`);
 });
 

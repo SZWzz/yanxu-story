@@ -178,7 +178,7 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
   await folder.focus();
   await folder.press('Delete');
 
-  const dialog = page.getByRole('dialog', { name: '移入回收区？' });
+  const dialog = page.getByRole('alertdialog', { name: '移入回收区？' });
   await expect(dialog).toBeVisible();
   // The claim under test is that the dialog shows the *backend's* numbers, so the
   // expectation is read from the same 409 the browser got rather than hard-coded:
@@ -197,6 +197,7 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
   await folder.press('Delete');
   await dialog.getByRole('button', { name: '确认移入回收区' }).click();
   await expect(folder).toBeHidden();
+  await expect(dialog).toBeHidden();
 
   const afterDelete = await (await request.get(`/api/notes?project_id=${project}`)).json();
   expect(afterDelete.folders).not.toContain(folderPath);
@@ -204,12 +205,12 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
     `${folderPath}/回收-${stamp}.md`,
   );
 
-  const panel = page.getByRole('button', { name: /回收区/ });
+  const panel = page.getByRole('button', { name: /^回收区/ });
   await expect(panel).toBeVisible();
   await panel.click();
-  // exact: a file whose name happens to contain 恢复 gives its row menu the same
-  // substring, and this suite shares one project across files.
-  await page.getByRole('button', { name: '恢复', exact: true }).click();
+  const trashFolderRow = page.getByTitle(folderPath, { exact: true }).locator('xpath=..');
+  await expect(trashFolderRow).toHaveCount(1);
+  await trashFolderRow.getByRole('button', { name: '恢复', exact: true }).click();
 
   await expect(folder).toBeVisible();
   const restored = await (await request.get(`/api/notes?project_id=${project}`)).json();
@@ -303,7 +304,7 @@ test('a leaf deletes without asking, and nothing in the flow errors', async ({ p
 
   // A single document has no children to warn about, so it goes straight to the trash.
   await expect(page.getByRole('treeitem', { name: /单文件/ })).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '移入回收区？' })).toHaveCount(0);
+  await expect(page.getByRole('alertdialog', { name: '移入回收区？' })).toHaveCount(0);
   const listing = await (await request.get(`/api/notes?project_id=${project}`)).json();
   expect(listing.notes.map((item: { path: string }) => item.path)).not.toContain(`单文件-${stamp}.md`);
 

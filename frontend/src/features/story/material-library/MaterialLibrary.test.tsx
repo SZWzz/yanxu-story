@@ -90,6 +90,15 @@ describe('materialGroups 展示分组', () => {
 });
 
 describe('MaterialLibrary 列表', () => {
+  it('常查资料可在列表直接设为重点，无需打开更多菜单', () => {
+    const onToggleHighlight = vi.fn();
+    renderLibrary([entity()], { onToggleHighlight, highlights: [] });
+    const star = screen.getByRole('button', { name: '将顾宁设为重点' });
+    expect(star.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(star);
+    expect(onToggleHighlight).toHaveBeenCalledExactlyOnceWith('ent_1');
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
   it('按展示分组渲染中文组名与条数，行带原 kind 与实体 ID', () => {
     const place = entity({ id: 'ent_place', kind: 'place', name: '雾港' });
     const location = entity({ id: 'ent_loc', kind: 'location', name: '旧灯塔' });
@@ -177,19 +186,22 @@ describe('AM15 类型筛选与自定义类型分组', () => {
 
   it('筛选控件列出服务端目录（含已停用标注），选中项报回调用方', () => {
     const onTypeFilterChange = vi.fn();
-    renderLibrary([entity()], { typeOptions: types, typeFilter: null, onTypeFilterChange });
+    const view = renderLibrary([entity()], { typeOptions: types, typeFilter: null, onTypeFilterChange });
 
-    const select = screen.getByLabelText('按类型筛选') as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      '全部类型',
-      '人物',
-      '种族',
-      '旧设定（已停用）',
-    ]);
+    const select = screen.getByRole('button', { name: /按类型筛选/ });
+    fireEvent.click(select);
+    expect(screen.getByRole('option', { name: '全部类型' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '人物' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '种族' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '旧设定（已停用）' })).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: 'mtype_race' } });
+    fireEvent.click(screen.getByRole('option', { name: '种族' }));
     expect(onTypeFilterChange).toHaveBeenCalledWith('mtype_race');
-    fireEvent.change(select, { target: { value: '' } });
+
+    view.unmount();
+    renderLibrary([entity()], { typeOptions: types, typeFilter: 'mtype_race', onTypeFilterChange });
+    fireEvent.click(screen.getByRole('button', { name: /按类型筛选/ }));
+    fireEvent.click(screen.getByRole('option', { name: '全部类型' }));
     expect(onTypeFilterChange).toHaveBeenLastCalledWith(null);
   });
 

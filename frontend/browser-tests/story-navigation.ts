@@ -5,6 +5,14 @@ export async function openStoryPanel(page: Page): Promise<void> {
   await expect(page.getByTestId('story-panel')).toBeVisible();
 }
 
+export async function openAdvancedMaterialDetails(page: Page): Promise<void> {
+  const details = page.getByTestId('material-advanced-settings');
+  if (await details.getAttribute('open') === null) {
+    await details.locator('summary').click();
+  }
+  await expect(details.locator(':scope > div')).toBeVisible();
+}
+
 /**
  * 窄屏单栏时回资料库列表的动作；桌面两栏常驻，这个按钮在但点了只是关掉详情。
  *

@@ -31,6 +31,7 @@ const READY = {
   issues: [],
   chapter_count: 1,
   chapter_order: ['章节/第一章.md'],
+  preflight: { blocking: [], warnings: [] },
 };
 
 const ROW = {
@@ -80,6 +81,20 @@ describe('delivery client', () => {
     if (result.kind !== 'ok') return;
     expect(result.preview.status).toBe('blocked');
     expect(result.preview.issues.map((issue) => issue.code)).toEqual(['no_chapters']);
+  });
+
+  it('keeps pending proposals as advisory warnings in an otherwise ready preflight', async () => {
+    respond(200, {
+      ...READY,
+      preflight: { blocking: [], warnings: [{ code: 'pending_proposals', count: 2 }] },
+    });
+
+    const result = await previewDelivery('alpha');
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.preview.status).toBe('ready');
+    expect(result.preview.issues).toEqual([]);
+    expect(result.preview.warnings).toEqual([{ code: 'pending_proposals', count: 2 }]);
   });
 
   it('keeps chapter references so a blocked issue can open its manuscript', async () => {

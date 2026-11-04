@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import {
   fetchCharacterProfile,
@@ -29,6 +32,9 @@ import {
   sameCharacterProfileDraft,
   type CharacterProfileDraft,
 } from './characterProfileFields';
+
+const READING_FIELDS = ['personality', 'goals', 'appearance', 'preferences', 'background', 'gender']
+  .map((id) => CHARACTER_PROFILE_FIELDS.find((field) => field.id === id)!);
 
 type LoadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; detail: string };
 
@@ -171,16 +177,22 @@ export function CharacterProfileEditor({
   });
 
   /** 进编辑态前先过协调器；没被挡住的常见路径保持同步。 */
-  const beginEdit = () => {
+  const editorRef = useRef<HTMLElement>(null);
+  const beginEdit = (focus = false) => {
+    const enter = () => {
+      setMode('edit');
+      if (focus) focusMaterialEditor(editorRef.current);
+    };
     const claim = section.enter();
     if (typeof claim === 'string') {
-      if (claim !== 'blocked') setMode('edit');
+      if (claim !== 'blocked') enter();
       return;
     }
     void claim.then((resolved) => {
-      if (resolved !== 'blocked') setMode('edit');
+      if (resolved !== 'blocked') enter();
     });
   };
+  useMaterialEditAction('profile', () => beginEdit(true), loaded.kind === 'ready' && !saving);
 
   const hasFilledFields = loaded.kind === 'ready'
     && presentFilledFields(CHARACTER_PROFILE_FIELDS, loaded.value.profile).length > 0;
@@ -194,11 +206,11 @@ export function CharacterProfileEditor({
   };
 
   return (
-    <section aria-labelledby="character-profile-title" className="space-y-2 py-3">
+    <section ref={editorRef} aria-labelledby="character-profile-title" className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 id="character-profile-title" className="text-ui font-medium text-ink">人物设定</h3>
-          {mode === 'edit' ? <p className="mt-1 text-meta text-ink-3">简介单独保留；这里逐步补充稳定设定，不记录剧情事实或人物认知。</p> : null}
+          {mode === 'edit' ? <p className="mt-1 text-meta text-ink-3">写下这个人的性情、想要的东西和样子，暂时没想好可以留空。</p> : null}
         </div>
         {mode === 'read' ? (
           <Button
@@ -224,30 +236,41 @@ export function CharacterProfileEditor({
       </div>
       {mode === 'read' ? (
         loaded.kind === 'ready'
-          ? <StructuredProfileReadView title="人物设定" fields={CHARACTER_PROFILE_FIELDS} profile={loaded.value.profile} />
+          ? <StructuredProfileReadView title="人物设定" fields={READING_FIELDS} profile={loaded.value.profile} />
           : null
       ) : (
-        <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 2xl:grid-cols-3">
-          {CHARACTER_PROFILE_FIELDS.map((field) => (
-            <label key={field.id} className="min-w-0 text-meta text-ink-3">
-              {field.label}
-              <input
-                aria-label={field.label}
+        <div className="min-w-0 space-y-4 pt-2">
+          {READING_FIELDS.map((field) => {
+            const onChange = (value: string) => {
+              setDraft((current) => ({ ...current, [field.id]: value }));
+              setError(null);
+              setNotice(null);
+            };
+            return field.id === 'gender' ? (
+              <ProjectTextField
+                key={field.id}
+                label={field.label}
                 autoComplete="off"
-                className="mt-1 block h-8 w-full min-w-0 rounded-chip border border-line bg-inset px-2 text-ui text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                disabled={loaded.kind !== 'ready' || saving}
+                maxLength={field.maxLength}
+                placeholder="可留空"
+                value={draft[field.id]}
+                onChange={onChange}
+              />
+            ) : (
+              <ProjectTextAreaField
+                key={field.id}
+                label={field.label}
+                autoComplete="off"
                 disabled={loaded.kind !== 'ready' || saving}
                 maxLength={field.maxLength}
                 placeholder={`补充${field.label}（可留空）`}
                 value={draft[field.id]}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setDraft((current) => ({ ...current, [field.id]: value }));
-                  setError(null);
-                  setNotice(null);
-                }}
+                rows={field.id === 'background' ? 5 : 3}
+                onChange={onChange}
               />
-            </label>
-          ))}
+            );
+          })}
         </div>
       )}
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取人物设定…</p> : null}

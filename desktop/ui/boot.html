@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:;" />
+    <title>Yanxu Story</title>
+    <link rel="stylesheet" href="boot.css" />
+  </head>
+  <body>
+    <main class="shell" role="main">
+      <header class="brand">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <span class="brand-name">Yanxu Story</span>
+        <span class="brand-tag" data-role="mode">桌面版</span>
+      </header>
+
+      <section class="panel" data-role="panel" aria-live="polite">
+        <h1 class="title" data-role="title">正在准备桌面工作区…</h1>
+        <p class="lede" data-role="lede"></p>
+
+        <p class="path" data-role="path" hidden>
+          <span class="path-label">工作区位置</span>
+          <code data-role="path-value"></code>
+        </p>
+
+        <p class="notice" data-role="notice" hidden></p>
+        <pre class="detail" data-role="detail" hidden></pre>
+
+        <div class="actions" data-role="actions"></div>
+      </section>
+
+      <footer class="foot">
+        <span data-role="footnote">本地优先：项目数据保存在你选择的文件夹里。</span>
+        <button type="button" class="link" data-action="quit">退出</button>
+      </footer>
+    </main>
+    <script src="boot.js"></script>
+  </body>
+</html>

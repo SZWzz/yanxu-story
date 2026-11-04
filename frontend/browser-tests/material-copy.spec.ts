@@ -69,7 +69,7 @@ test('复制资料：只带勾选的内容，标签不跟过来', async ({ page,
 
   const dialog = page.getByRole('dialog', { name: '复制资料' });
   await expect(dialog).toBeVisible();
-  await dialog.getByLabel('新资料名称').fill(copyName);
+  await dialog.getByRole('textbox', { name: '新名字', exact: true }).fill(copyName);
   await dialog.getByRole('button', { name: '预览复制' }).click();
   await expect(dialog.getByTestId('material-copy-preview')).toContainText(`会复制成「${copyName}」`);
   await expect(dialog.getByTestId('material-copy-preview')).toContainText('扩展属性 1 项');

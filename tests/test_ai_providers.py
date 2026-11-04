@@ -598,7 +598,7 @@ def test_opencode_go_sends_required_client_and_session_headers(tmp_path):
     headers = {key.lower(): value for key, value in sent.header_items()}
     assert headers["user-agent"].startswith("StoryIDE/")
     assert headers["http-referer"] == "https://storyide.local"
-    assert headers["x-title"] == "StoryIDE"
+    assert headers["x-title"] == "Yanxu Story"
     assert len(headers["x-opencode-session"]) >= 16
     assert headers["authorization"] == "Bearer secret"
 

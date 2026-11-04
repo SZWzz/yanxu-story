@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -37,14 +37,32 @@ describe('RelationTypeManager', () => {
     fireEvent.click(screen.getByRole('button', { name: '新增关系类型' }));
     fireEvent.change(screen.getByLabelText('类型名称'), { target: { value: '盟约' } });
     fireEvent.change(screen.getByLabelText('别名'), { target: { value: '同盟' } });
+    fireEvent.click(screen.getByRole('button', { name: /关系方向/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '双向（两端对等）' }));
+    fireEvent.click(within(screen.getByRole('group', { name: '允许起点资料类型' }))
+      .getByRole('checkbox', { name: '人物' }));
+    fireEvent.click(within(screen.getByRole('group', { name: '允许终点资料类型' }))
+      .getByRole('checkbox', { name: '组织' }));
     fireEvent.click(screen.getByRole('button', { name: '保存类型' }));
 
     await waitFor(() => expect(createRelationType).toHaveBeenCalledWith('alpha', {
-      label: '盟约', aliases: ['同盟'], direction: 'directed', source_kinds: [], target_kinds: [],
+      label: '盟约', aliases: ['同盟'], direction: 'symmetric',
+      source_kinds: ['character'], target_kinds: ['organization'],
     }));
     expect(fetchRelationTypes).toHaveBeenCalledWith('alpha');
     await waitFor(() => expect(onTypesChange).toHaveBeenCalledWith([CUSTOM]));
     expect(screen.getByRole('status').textContent).toContain('已保存');
+  });
+
+  it('关闭管理窗口后焦点回到打开它的按钮', async () => {
+    render(<RelationTypeManager projectId="alpha" types={[]} onTypesChange={vi.fn()} />);
+
+    const trigger = screen.getByRole('button', { name: '管理关系类型' });
+    fireEvent.click(trigger);
+    await screen.findByRole('dialog', { name: '关系类型' });
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it('keeps the draft visible when the server rejects a stale edit', async () => {

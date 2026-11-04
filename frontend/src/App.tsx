@@ -21,6 +21,8 @@ type ConfigState =
 export function App() {
   const [state, setState] = useState<ConfigState>({ kind: 'loading' });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
+  const createSessionInFlight = useRef(false);
   /** 活动项目由**前端**持有：每条请求都显式带 project_id，不需要服务端“切换”。 */
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<ProjectCatalog | null>(null);
@@ -59,6 +61,8 @@ export function App() {
   }, []);
 
   const projectId = activeProjectId ?? (state.kind === 'ready' ? state.config.story.projectId : null);
+  const currentProjectId = useRef(projectId);
+  currentProjectId.current = projectId;
 
   // 目录（项目切换器 + 左栏那两个数字）读一次，新建/认领/删除之后再读。
   const reloadCatalog = useCallback(async () => {
@@ -86,7 +90,6 @@ export function App() {
   const setArchive = useAgentStore((store) => store.setArchive);
   const setArchived = useAgentStore((store) => store.setArchived);
   const deleteSession = useAgentStore((store) => store.deleteSession);
-  const createAndOpen = useAgentStore((store) => store.createAndOpen);
   const forgetProject = useAgentStore((store) => store.forgetProject);
 
   // Every hook runs above the early returns, so switching between a notice screen
@@ -127,10 +130,33 @@ export function App() {
   );
 
   const onNewTask = useCallback(async () => {
-    if (!projectId) return;
-    const created = await createAndOpen(projectId, '');
-    if (created) setSelectedTaskId(created);
-  }, [projectId, createAndOpen]);
+    if (!projectId || createSessionInFlight.current) return;
+    const requestedProjectId = projectId;
+    createSessionInFlight.current = true;
+    setCreatingSession(true);
+    userNavigated.current = true;
+    try {
+      const agent = useAgentStore.getState();
+      if (agent.projectId !== requestedProjectId || agent.search || agent.archive !== 'active') {
+        useAgentStore.setState({ search: '', archive: 'active' });
+        await useAgentStore.getState().loadSessions(requestedProjectId, { archive: 'active' });
+      }
+      const sessionId = await useAgentStore.getState().createSession(requestedProjectId, '');
+      if (sessionId && currentProjectId.current === requestedProjectId) setSelectedTaskId(sessionId);
+    } catch {
+      useAgentStore.setState({ detail: '创建新对话失败，请重试。' });
+    } finally {
+      createSessionInFlight.current = false;
+      setCreatingSession(false);
+    }
+  }, [projectId]);
+
+  const onHome = useCallback(() => {
+    userNavigated.current = true;
+    const activeSessionId = useAgentStore.getState().activeSessionId;
+    if (activeSessionId) useAgentStore.getState().closeStream(activeSessionId);
+    setSelectedTaskId(null);
+  }, []);
 
   const handleSwitchProject = useCallback((next: string) => {
     userNavigated.current = true;
@@ -260,6 +286,8 @@ export function App() {
       onLoadMoreTasks={() => void loadMore()}
       onSelectTask={handleSelectTask}
       onNewTask={() => void onNewTask()}
+      onHome={onHome}
+      newTaskPending={creatingSession}
       onSetTaskArchived={handleSetTaskArchived}
       onDeleteTask={handleDeleteTask}
     />

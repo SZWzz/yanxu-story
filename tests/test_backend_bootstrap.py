@@ -293,16 +293,31 @@ def test_root_serves_built_index_with_placeholders_replaced(main_module, static_
     """前端构建产物存在时，返回真实页面并保留占位替换语义。"""
     static_root.mkdir(parents=True, exist_ok=True)
     (static_root / "index.html").write_text(
-        "<html><body><h1>__APP_NAME__</h1><script src=\"/static/app.js?v=__APP_VERSION__\"></script></body></html>",
+        "<html><head><title>__APP_NAME__</title></head><body><h1>__APP_NAME__</h1>"
+        "<script src=\"/static/app.js?v=__APP_VERSION__\"></script></body></html>",
         encoding="utf-8",
     )
 
     response = _client(main_module).get("/")
 
     assert response.status_code == 200, response.text[:500]
+    assert "<title>Yanxu Story</title>" in response.text
+    assert "<h1>Yanxu Story</h1>" in response.text
     assert "__APP_NAME__" not in response.text
     assert "__APP_VERSION__" not in response.text
     assert response.headers["cache-control"] == "no-cache"
+
+
+def test_manifest_uses_the_configured_yanxu_story_name(main_module, static_root):
+    static_root.mkdir(parents=True, exist_ok=True)
+    (static_root / "manifest.json").write_text(
+        '{"name":"__APP_NAME__","short_name":"Yanxu Story"}', encoding="utf-8"
+    )
+
+    response = _client(main_module).get("/manifest.json")
+
+    assert response.status_code == 200
+    assert response.json() == {"name": "Yanxu Story", "short_name": "Yanxu Story"}
 
 
 def test_static_asset_requests_answer_404_not_500_when_unbuilt(main_module):
@@ -577,3 +592,54 @@ def test_material_routes_are_registered_once(tmp_path):
 
     # 静态路径只声明一次（没有被参数路由重复吞掉）。
     assert sum(1 for path in paths if path == "/api/story/materials/types") == 1
+
+
+def test_startup_failure_leaves_no_shut_down_agent_service_cached(tmp_path, monkeypatch):
+    """HR06：启动失败/正常停止之后，运行时里不能留着**已经关掉**的 agent service。
+
+    最小组合复现（2026-10-18）：
+    `tests/test_backend_bootstrap.py::test_lifespan_releases_started_agent_service_when_later_startup_step_fails`
+    + `tests/test_agent_authorization.py::test_authorization_mode_api_is_session_scoped` 会在「创建会话」
+    这一步返回 500 —— 上一个用例注入的假 service 在 lifespan 结束后仍被缓存在运行时里，同一个进程里的
+    下一次启动就复用了那个已经被 `shutdown()` 的对象。
+    """
+
+    import asyncio
+
+    import backend.main as module
+
+    monkeypatch.setitem(module.config["storage"], "notes_dir", str(tmp_path / "vault"))
+    monkeypatch.setitem(module.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
+    monkeypatch.setattr(module.plugin_manager, "dispatch", lambda *_args, **_kwargs: None)
+
+    class FakeAgentService:
+        def __init__(self):
+            self.shutdown_calls = 0
+
+        async def shutdown(self):
+            self.shutdown_calls += 1
+
+    started: list[FakeAgentService] = []
+
+    async def start_agents(*_args, **_kwargs):
+        service = FakeAgentService()
+        started.append(service)
+        module._default_runtime.agent_service = service
+        module._default_runtime.agent_service_root = str(tmp_path / "vault")
+        raise RuntimeError("injected agent recovery failure")
+
+    monkeypatch.setattr(module, "_start_story_agents", start_agents)
+    monkeypatch.setattr(
+        module, "_warmup_note_index", lambda *_args, **_kwargs: asyncio.create_task(asyncio.sleep(0))
+    )
+
+    from fastapi.testclient import TestClient
+
+    with pytest.raises(RuntimeError, match="injected agent recovery failure"):
+        with TestClient(module.app):
+            pass
+
+    assert started[0].shutdown_calls == 1, "失败启动也要把已经起来的 agent service 关掉"
+    assert module._default_runtime.agent_service is None, "已 shutdown 的对象还挂在运行时缓存里"
+    assert module._default_runtime.agent_service_root == ""
+    assert module._default_runtime.local_rag_model_manager is None

@@ -404,7 +404,7 @@ def test_opencode_go_requests_carry_a_stable_session_header_and_client_identity(
     assert stream_fn.header_builder({}) == {"x-opencode-session": "agent-session-123"}
     headers = {key.lower(): value for key, value in stream_fn.build_headers("secret").items()}
     assert headers["http-referer"] == "https://storyide.local"
-    assert headers["x-title"] == "StoryIDE"
+    assert headers["x-title"] == "Yanxu Story"
     assert headers["user-agent"].startswith("StoryIDE/")
 
     anonymous = service._core_stream_fn(  # noqa: SLF001

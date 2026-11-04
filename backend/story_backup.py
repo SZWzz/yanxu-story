@@ -337,6 +337,27 @@ def _backup_connection(source: sqlite3.Connection, destination: Path) -> None:
         target.close()
 
 
+def _make_restored_agent_database_self_contained(database: Path) -> None:
+    """把恢复出来的 agent.sqlite3 收敛成**自包含**的日志模式。
+
+    备份镜像只有一个主文件；而 WAL 模式的数据库在缺少 `-shm`/`-wal` 旁文件时**不能被
+    只读连接打开**（`sqlite3.connect("file:...?mode=ro")` 直接报 `unable to open database
+    file`）。`agent_database.ensure_agent_database` 恰恰用只读连接核对“这个库到底有没有
+    迁移标记”，于是：一旦控制面把 agent.sqlite3 切到 WAL（H50-04 打开控制库就会），恢复
+    就会在还原完成到一半时失败。恢复出来的是一份**新副本**，把它写回 DELETE 模式是安全的；
+    应用下次按自己的需要再切回 WAL。
+    """
+
+    connection = sqlite3.connect(database)
+    try:
+        mode = connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+        connection.commit()
+        if mode is None or str(mode[0]).lower() != "delete":
+            raise BackupError(f"restored Agent database kept a sidecar journal mode: {mode}")
+    finally:
+        connection.close()
+
+
 def _strip_legacy_agent_tables(database: Path) -> None:
     connection = sqlite3.connect(database)
     try:
@@ -507,10 +528,11 @@ def create_story_backup(
     leaked = [path for path in secret_file_paths() if path.is_file() and notes_root in path.resolve().parents]
     if leaked:
         raise BackupError(
-            "provider credentials must live outside the vault: "
+            "secret material (provider or MCP) must live outside the vault: "
             + ", ".join(str(path) for path in leaked)
             + " would be archived as writing; move it out or point"
-            " STORYIDE_PROVIDER_CONFIG_FILE / OPENCODE_AUTH_FILE outside it"
+            " STORYIDE_PROVIDER_CONFIG_FILE / STORYIDE_MCP_CONFIG_FILE /"
+            " STORYIDE_MCP_SECRETS_FILE / OPENCODE_AUTH_FILE outside it"
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination in {
@@ -831,6 +853,9 @@ def restore_story_backup(
         shutil.copy2(staging / "story.sqlite3", restored_root / ".storyide" / "story.sqlite3")
         if has_agent_database:
             shutil.copy2(staging / "agent.sqlite3", restored_root / ".storyide" / "agent.sqlite3")
+            _make_restored_agent_database_self_contained(
+                restored_root / ".storyide" / "agent.sqlite3"
+            )
         if has_knowledge_database:
             shutil.copy2(
                 staging / "knowledge.sqlite3",

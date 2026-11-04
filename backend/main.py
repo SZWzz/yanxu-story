@@ -68,6 +68,7 @@ from .project_context import (
 from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from .plugins import PluginManager
 from .themes import get_available_themes, get_theme_css
+from .resource_paths import resource_root
 from .share import (
     create_share_token,
     get_share_token,
@@ -250,6 +251,7 @@ from .http.routers.system import (
     health_ready,
     health_router,
 )
+from .http.routers.mcp import api_router as mcp_api_router
 from .http.routers.presentation import (
     _locale_leaf_keys,
     _storyide_locale_missing_keys,
@@ -425,6 +427,7 @@ from .http.routers.context import (
     preview_story_context,
     search_story_rag,
 )
+from .http.routers.agent_plans import plan_routes as agent_plans_api_router
 from .http.routers.agent import (
     api_router as agent_api_router,
     _agent_project_id,
@@ -472,7 +475,7 @@ from .agent_contracts import (
     public_artifact,
 )
 
-_APP_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+_APP_SOURCE_ROOT = resource_root()
 _config_snapshot = load_config_snapshot(source_root=_APP_SOURCE_ROOT)
 config_path = _config_snapshot.config_path
 version_path = _config_snapshot.version_path
@@ -591,8 +594,9 @@ AUTOSAVE_DELAY_MS = _runtime_option('autosave_delay_ms')
 
 # Themes directory (single source of truth reused by /api/themes, exports, share view,
 # and the default-theme validation below).
-THEMES_DIR = Path(__file__).parent.parent / "themes"
-LOCALES_DIR = Path(__file__).parent.parent / "locales"
+RESOURCE_ROOT = _APP_SOURCE_ROOT
+THEMES_DIR = RESOURCE_ROOT / "themes"
+LOCALES_DIR = RESOURCE_ROOT / "locales"
 
 # Default UI theme for browsers that do not have a saved preference yet.
 # Priority: DEFAULT_THEME env var > ui.default_theme in config.yaml > 'light'.
@@ -697,7 +701,7 @@ mimetypes.add_type("font/woff", ".woff")
 mimetypes.add_type("font/woff2", ".woff2")
 
 # Keep the static mount registration here so it remains ahead of all page and API routes.
-static_path = resolve_static_root(Path(__file__).parent.parent)
+static_path = resolve_static_root(RESOURCE_ROOT)
 app.state.static_root = static_path
 app.state.themes_dir = THEMES_DIR
 app.state.locales_dir = LOCALES_DIR
@@ -1399,6 +1403,12 @@ api_router.include_router(story_materials_api_router)
 
 
 api_router.include_router(agent_api_router)
+
+# H50-10：作者计划控制面（默认关闭；config.storage.agent_plans_enabled 为真才提供服务）。
+api_router.include_router(agent_plans_api_router)
+
+# YMC01：外部工具（MCP）设置/发现/项目绑定入口。它是作者设置面，不是 Agent 消息入口。
+api_router.include_router(mcp_api_router)
 
 
 api_router.include_router(presentation_api_router)

@@ -1,0 +1,61 @@
+@reference '../../design/globals.css';
+@import 'tw-animate-css';
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/popover.css' layer(components);
+@import '@heroui/styles/components/radio-group.css' layer(components);
+@import '@heroui/styles/components/radio.css' layer(components);
+@import '@heroui/styles/components/description.css' layer(components);
+@import '@heroui/styles/components/label.css' layer(components);
+@import '@heroui/styles/components/search-field.css' layer(components);
+@import '@heroui/styles/components/select.css' layer(components);
+@import '@heroui/styles/components/list-box.css' layer(components);
+@import '@heroui/styles/components/list-box-item.css' layer(components);
+
+/* Keep the label and its accessible description on the same text column.
+ * These rules also win over styles loaded later by other optional workspaces. */
+.authorization-mode-option,
+.composer-scope-option {
+  @apply m-0 grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-control p-3 text-left;
+
+  &:not([data-disabled]):hover,
+  &[data-selected] {
+    @apply bg-inset;
+  }
+
+  & > [data-slot='radio-content'] {
+    @apply col-span-2 flex min-w-0 items-center gap-3 text-ui leading-5;
+  }
+
+  & > [data-slot='description'] {
+    @apply col-start-2 m-0 w-full min-w-0 cursor-pointer p-0 text-ui leading-5 font-normal text-ink-2;
+  }
+}
+
+.composer-scope-search [data-slot='search-field-group'] {
+  @apply h-10 border-line bg-field px-3 shadow-none;
+}
+.composer-scope-search input {
+  @apply text-ui leading-5 text-ink;
+}
+.composer-progress-select {
+  @apply flex w-full min-w-0 flex-col gap-1;
+}
+.composer-progress-select > [data-slot='label'] {
+  @apply m-0 text-ui leading-5 font-medium text-ink;
+}
+.composer-progress-select [data-slot='select-trigger'] {
+  @apply min-h-10 w-full min-w-0 rounded-control border-line bg-inset px-3 py-2 text-ui leading-5 text-ink shadow-none;
+}
+.composer-progress-select [data-slot='select-value'] {
+  @apply text-ui leading-5;
+}
+.composer-progress-options [data-slot='list-box-item'] {
+  @apply min-h-10 px-3 py-2 text-ui leading-5 font-normal text-ink;
+  &[data-focused='true'] { @apply bg-hover; }
+  &[data-selected='true'] { @apply bg-accent-tint text-accent-ink; }
+}
+.composer-reference-panel [role='status'],
+.composer-reference-panel [role='alert'] {
+  @apply text-ui leading-5;
+}

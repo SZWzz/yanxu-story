@@ -1,0 +1,4 @@
+# Pinned packager for the desktop sidecar. Install into the interpreter that
+# will be frozen (see desktop/scripts/build-sidecar.py):
+#   .venv/bin/python -m pip install -r desktop/requirements-sidecar.txt
+pyinstaller==6.22.3

@@ -91,9 +91,9 @@ def _near(color: tuple[int, int, int], reference: tuple[int, int, int], toleranc
     return all(abs(left - right) <= tolerance for left, right in zip(color, reference))
 
 
-def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
+def test_032_brand_assets_and_pwa_metadata_use_yanxu_story_contract():
     guidelines = (ROOT / "docs" / "brand-guidelines.md").read_text(encoding="utf-8")
-    assert "StoryIDE" in guidelines
+    assert "Yanxu Story" in guidelines
     assert "页面/正文承载体 + 连续故事线" in guidelines
     assert "#2563EB" in guidelines
     assert "APP_NAME" in guidelines
@@ -101,7 +101,8 @@ def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
     _require_pwa_assets()
 
     manifest = json.loads((ROOT / "frontend" / "public" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["short_name"] == "StoryIDE"
+    assert manifest["name"] == "__APP_NAME__"
+    assert manifest["short_name"] == "Yanxu Story"
     assert manifest["id"] == "/?source=pwa"
     assert manifest["description"] == "A local-first workspace for long-form writing"
     assert manifest["theme_color"] == "#2563EB"
@@ -251,6 +252,81 @@ def test_032_release_identity_is_0_6_0_and_active_surfaces_are_storyide():
         content = path.read_text(encoding="utf-8")
         assert "NoteDiscovery" not in content, path
         assert "notediscovery.com" not in content, path
+
+
+def test_default_app_name_matches_yanxu_story_browser_title():
+    config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+    assert '  name: "Yanxu Story"' in config
+    package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
+    assert package["name"] == "yanxu-story-frontend"
+    assert lock["name"] == "yanxu-story-frontend"
+
+
+def test_python_distribution_exposes_new_cli_and_keeps_storyide_alias(monkeypatch):
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'name = "yanxu-story"' in pyproject
+    assert 'yanxu-story = "backend.cli:main"' in pyproject
+    assert 'storyide = "backend.cli:main"' in pyproject
+    from backend.bootstrap.config import _validate_and_default
+
+    fallback = _validate_and_default({
+        "app": {}, "server": {}, "storage": {}, "authentication": {},
+    })
+    assert fallback["app"]["name"] == "Yanxu Story"
+    from backend.cli import _parser
+
+    assert _parser().prog == "yanxu-story"
+    import backend.cli as cli
+
+    calls = []
+    monkeypatch.setattr(cli.sys, "argv", ["yanxu-story", "--help"])
+    monkeypatch.setattr(cli, "cli_main", lambda args: calls.append(args))
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert calls == [["--help"]]
+    proof = (ROOT / "scripts" / "skill_package_install_proof.py").read_text(encoding="utf-8")
+    assert 'wheelhouse.glob("yanxu_story-*.whl")' in proof
+
+
+def test_active_branding_copy_is_yanxu_story_across_ui_mcp_and_locales():
+    about = (ROOT / "frontend" / "src" / "features" / "settings" / "AboutPanel.tsx").read_text(encoding="utf-8")
+    mcp_panel = (ROOT / "frontend" / "src" / "features" / "settings" / "McpSettingsPanel.tsx").read_text(encoding="utf-8")
+    auth = (ROOT / "frontend" / "src" / "features" / "agent" / "AuthorizationModeControl.tsx").read_text(encoding="utf-8")
+    assert "关于 Yanxu Story" in about
+    assert "Yanxu Story Agent" in mcp_panel
+    assert "Yanxu Story 安全边界" in auth
+
+    zh = json.loads((ROOT / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
+    en = json.loads((ROOT / "locales" / "en-US.json").read_text(encoding="utf-8"))
+    assert zh["homepage"]["welcome"] == "欢迎使用 Yanxu Story"
+    assert en["homepage"]["welcome"] == "Welcome to Yanxu Story"
+    assert "Yanxu Story 后端" in zh["settings"]["backend_description"]
+    assert "Yanxu Story backend" in en["settings"]["backend_description"]
+    assert "Yanxu Story 的内置" in zh["settings"]["embedding_description"]
+    assert "Yanxu Story's built-in" in en["settings"]["embedding_description"]
+
+    tools = (ROOT / "mcp_server" / "tools.py").read_text(encoding="utf-8")
+    server = (ROOT / "mcp_server" / "server.py").read_text(encoding="utf-8")
+    assert "Yanxu Story writing workspace" in tools
+    assert "Yanxu Story is healthy" in server
+    assert "Yanxu Story Server Configuration" in server
+
+    translated_welcome = {
+        "de-DE": "Willkommen bei Yanxu Story",
+        "en-GB": "Welcome to Yanxu Story",
+        "es-ES": "Bienvenido a Yanxu Story",
+        "fr-FR": "Bienvenue sur Yanxu Story",
+        "hu-HU": "Üdvözöllek a Yanxu Storyben",
+        "it-IT": "Benvenuto in Yanxu Story",
+        "ja-JP": "Yanxu Storyへようこそ",
+        "pl-PL": "Witaj w Yanxu Story",
+        "ru-RU": "Добро пожаловать в Yanxu Story",
+        "sl-SI": "Dobrodošli v Yanxu Story",
+    }
+    for locale, welcome in translated_welcome.items():
+        values = json.loads((ROOT / "locales" / f"{locale}.json").read_text(encoding="utf-8"))
+        assert values["homepage"]["welcome"] == welcome
 
 
 def test_032_product_taglines_describe_story_creation_not_a_knowledge_base():

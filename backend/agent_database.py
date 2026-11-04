@@ -361,6 +361,120 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
                 f"DELETE FROM {quoted} WHERE project_id = ?", (project_id,)
             )
             deleted[table] = count
+        # Harness 控制面（plan/task/binding/outbox/manifest）用 `namespace` 而不是
+        # `project_id`，上面的前缀循环永远碰不到它们；不补这一段，删项目后计划、验收与
+        # manifest 都会留在库里（既是残留，也是跨项目隔离问题）。
+        namespace_tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            ).fetchall()
+            if not str(row[0]).startswith(_AGENT_TABLE_PREFIXES)
+        ]
+        # 先记下这个 namespace 的 task/run 身份：控制面里 `runs`/`events`/`task_claims`/
+        # `claim_counters` 没有 namespace 列，只能事后按这些 id 清（否则删项目会留下孤儿行）。
+        orphan_task_ids: set[str] = set()
+        orphan_run_ids: set[str] = set()
+        if "tasks" in {str(row[0]) for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()}:
+            task_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "namespace" in task_columns:
+                select = "SELECT task_id" + (", run_id" if "run_id" in task_columns else "") + " FROM tasks WHERE namespace = ?"
+                for row in connection.execute(select, (project_id,)).fetchall():
+                    orphan_task_ids.add(str(row[0]))
+                    if len(row) > 1 and row[1]:
+                        orphan_run_ids.add(str(row[1]))
+
+        for table in namespace_tables:
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if "namespace" not in columns:
+                continue
+            count = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM {quoted} WHERE namespace = ?", (project_id,)
+                ).fetchone()[0]
+            )
+            if count:
+                connection.execute(f"DELETE FROM {quoted} WHERE namespace = ?", (project_id,))
+                deleted[f"{table}(namespace)"] = count
+
+        def _purge(table: str, column: str, values: set[str]) -> None:
+            if not values:
+                return
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if column not in columns:
+                return
+            marks = ",".join("?" for _ in values)
+            rows = tuple(sorted(values))
+            cursor = connection.execute(
+                f"DELETE FROM {quoted} WHERE {_quoted(column)} IN ({marks})", rows
+            )
+            if cursor.rowcount:
+                deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+
+        # `budgets`/`inbox_counters` 按 task_id；`typed_budget_coverage` 按 owner_namespace；
+        # `leases` 的键是资源字符串（`run:<id>` / `task:<id>`），按 id 子串清。
+        _purge("budgets", "task_id", orphan_task_ids)
+        _purge("budgets", "root_task_id", orphan_task_ids)
+        _purge("inbox_counters", "task_id", orphan_task_ids)
+        for table, column, value in (
+            ("typed_budget_coverage", "owner_namespace", project_id),
+        ):
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if column in columns:
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted} WHERE {_quoted(column)} = ?", (value,)
+                )
+                if cursor.rowcount:
+                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+        for resource_id in tuple(sorted(orphan_run_ids | orphan_task_ids)):
+            cursor = connection.execute(
+                "DELETE FROM leases WHERE resource LIKE ?", (f"%{resource_id}%",)
+            )
+            if cursor.rowcount:
+                deleted["leases(orphan)"] = deleted.get("leases(orphan)", 0) + int(cursor.rowcount)
+
+        # 宿主阶段事实表没有 namespace 列，键是 reservation_id：孤儿判定靠"账上还有没有这笔预留"。
+        for table in ("dispatch_phase_facts", "step_context_manifests"):
+            quoted = _quoted(table)
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                continue
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if "reservation_id" in columns:
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted} WHERE reservation_id NOT IN"
+                    " (SELECT reservation_id FROM budgets)"
+                )
+                if cursor.rowcount:
+                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+
+        _purge("runs", "run_id", orphan_run_ids)
+        _purge("events", "run_id", orphan_run_ids)
+        _purge("task_claims", "task_id", orphan_task_ids)
+        _purge("claim_counters", "task_id", orphan_task_ids)
+
         violations = connection.execute("PRAGMA foreign_key_check").fetchall()
         if violations:
             raise StoryStateError("Agent project deletion failed its foreign-key check")
@@ -372,5 +486,45 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
     except Exception:
         connection.rollback()
         raise
+    finally:
+        connection.close()
+
+def read_control_schema(path: str | Path) -> dict[str, Any]:
+    """只读报告 Harness 控制面 schema 是否已存在（不建库、不建表、不迁移）。
+
+    `backend/agent_control_store.py` 需要这条事实来判断"能不能开启控制能力"，
+    但数据库连接只允许出现在持久层（守卫 `test_only_the_persistence_layer_opens_a_database_connection`），
+    所以探测本身留在这里，调用方只拿结果。
+    """
+
+    database = Path(path)
+    if not database.is_file():
+        return {"present": False, "tables": [], "control_schema_version": None}
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        tables = sorted(
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        )
+        version: int | None = None
+        if "control_meta" in tables:
+            row = connection.execute(
+                "SELECT value FROM control_meta WHERE key = 'control_schema_version'"
+            ).fetchone()
+            if row is not None:
+                try:
+                    version = int(row[0])
+                except (TypeError, ValueError):
+                    version = None
+        meta: dict[str, str] = {}
+        if "control_meta" in tables:
+            for key, value in connection.execute("SELECT key, value FROM control_meta").fetchall():
+                meta[str(key)] = str(value)
+        return {
+            "present": True,
+            "tables": tables,
+            "control_schema_version": version,
+            "meta": meta,
+        }
     finally:
         connection.close()

@@ -12,6 +12,7 @@ import {
   fetchLocalRagModels,
   fetchRerankerSettings,
   fetchRetrievalSettings,
+  fetchSemanticRoutingSettings,
   fetchStoryProject,
   fetchProviderModels,
   fetchProviderOptions,
@@ -21,9 +22,11 @@ import {
   saveEmbeddingSettings,
   saveRetrievalSettings,
   saveStoryProject,
+  saveSemanticRoutingSettings,
   type AgenticRagSettings,
   type EmbeddingSettings,
   type RetrievalSettings,
+  type SemanticRoutingSettings,
   type StoryProject,
 } from '../../services/retrieval';
 import { fetchModelSettings, type ModelSettings } from '../../services/settings';
@@ -35,6 +38,8 @@ import { SettingsPage } from './SettingsPage';
 vi.mock('../../services/retrieval', () => ({
   runRetrievalTrial: vi.fn(),
   fetchRetrievalSettings: vi.fn(),
+  fetchSemanticRoutingSettings: vi.fn(),
+  saveSemanticRoutingSettings: vi.fn(),
   saveRetrievalSettings: vi.fn(),
   fetchEmbeddingSettings: vi.fn(),
   saveEmbeddingSettings: vi.fn(),
@@ -99,7 +104,47 @@ const agentic: AgenticRagSettings = {
   maxRounds: 2,
 };
 
+const semanticRouting: SemanticRoutingSettings = {
+  scope: 'global', strategy: 'rules_first', provider: 'typesafe', providerLabel: 'TypeSafe',
+  baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-custom', contextWindowTokens: 32768,
+  contextWindowSource: 'user-reported', timeoutSeconds: 7, hasApiKey: false,
+  status: 'missing_api_key', routingStatus: 'missing_api_key', secretStorage: 'none',
+  configuredToolRoutingMode: 'shadow', toolRoutingModeExplicit: false,
+  toolRoutingMode: 'routed', toolRoutingModeOverrideReason: 'semantic_strategy',
+  providerCredentials: {
+    typesafe: { hasApiKey: false, secretStorage: 'none' },
+    'command-code': { hasApiKey: false, secretStorage: 'none' },
+  },
+};
+
 const project: StoryProject = { id: 'default', name: '决裂之后的小说', description: '一封信。', isImplicit: false };
+
+it('保留切换设置分组后的项目输入，隐藏表单不在可访问树中', async () => {
+  render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: '项目' }));
+  fireEvent.change(await screen.findByLabelText('项目名字'), { target: { value: '未保存的新书名' } });
+  fireEvent.change(screen.getByLabelText('项目简介'), { target: { value: '未保存的简介' } });
+  fireEvent.click(screen.getByRole('button', { name: '外观' }));
+  expect(screen.queryByRole('textbox', { name: '项目名字' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '项目' }));
+  expect((await screen.findByLabelText('项目名字') as HTMLInputElement).value).toBe('未保存的新书名');
+  expect((screen.getByLabelText('项目简介') as HTMLInputElement).value).toBe('未保存的简介');
+  expect(saveStoryProject).not.toHaveBeenCalled();
+});
+
+it('保留切换分组后的模型和路由草稿，不把密钥写入存储', async () => {
+  render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
+  fireEvent.change(await screen.findByLabelText(/^API Key/), { target: { value: 'draft-only-key' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Agent 行为' }));
+  fireEvent.change(await screen.findByLabelText('语义路由模型'), { target: { value: 'draft-routing-model' } });
+  fireEvent.click(screen.getByRole('button', { name: '外观' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Agent 行为' }));
+  expect((await screen.findByLabelText('语义路由模型') as HTMLInputElement).value).toBe('draft-routing-model');
+  fireEvent.click(screen.getByRole('button', { name: '模型与连接' }));
+  expect((await screen.findByLabelText(/^API Key/) as HTMLInputElement).value).toBe('draft-only-key');
+  expect(JSON.stringify(localStorage)).not.toContain('draft-only-key');
+  expect(JSON.stringify(sessionStorage)).not.toContain('draft-only-key');
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -120,6 +165,7 @@ beforeEach(() => {
     settings: { ...embedding, model: 'storyide-local-reranker' },
   });
   vi.mocked(fetchAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: agentic });
+  vi.mocked(fetchSemanticRoutingSettings).mockResolvedValue({ kind: 'ok', settings: semanticRouting });
   vi.mocked(fetchAgenticRagModels).mockResolvedValue({
     kind: 'ok',
     catalog: {
@@ -132,6 +178,7 @@ beforeEach(() => {
   vi.mocked(saveRetrievalSettings).mockResolvedValue({ kind: 'ok', settings: retrieval });
   vi.mocked(saveEmbeddingSettings).mockResolvedValue({ kind: 'ok', settings: embedding });
   vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: agentic });
+  vi.mocked(saveSemanticRoutingSettings).mockResolvedValue({ kind: 'ok', settings: semanticRouting });
   vi.mocked(saveStoryProject).mockResolvedValue({ kind: 'ok', settings: project });
   vi.mocked(fetchIndexStatus).mockResolvedValue({
     kind: 'ok',
@@ -170,17 +217,67 @@ function mount() {
 }
 
 async function openGroup(label: string) {
-  fireEvent.click(screen.getByRole('button', { name: label }));
+  const groupLabel = label === '检索' || label === '向量' || label === 'Agentic 检索'
+    ? '知识检索'
+    : label === '语义路由' ? 'Agent 行为' : label;
+  fireEvent.click(screen.getByRole('button', { name: groupLabel }));
+  if (label === '向量' || label === 'Agentic 检索') {
+    fireEvent.click(screen.getByText('高级检索设置'));
+  }
 }
 
 describe('settings page', () => {
-  it('has the seven groups and lands on the connection group', async () => {
+  it('has six groups with About after Appearance and lands on the connection group', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    for (const label of ['连接', '检索', '向量', '重排', 'Agentic 检索', '项目', '外观']) {
+    for (const label of ['模型与连接', '知识检索', 'Agent 行为', '项目', '外观', '关于']) {
       expect(within(nav).getByRole('button', { name: label })).toBeTruthy();
     }
+    expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual(['外观', '关于']);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
+  });
+
+  it('uses an accessible HeroUI trigger for compact settings navigation', async () => {
+    mount();
+    expect(screen.getByRole('button', { name: /设置分组/ })).toBeTruthy();
+  });
+
+  it('links settings field labels and help text for assistive technology', async () => {
+    mount();
+    await openGroup('项目');
+
+    const nameField = await screen.findByLabelText('项目名字');
+    const nameDescriptionId = nameField.getAttribute('aria-describedby');
+    expect(nameDescriptionId).toBeTruthy();
+    expect(document.getElementById(nameDescriptionId!)?.textContent).toContain('作者在轨道顶部看到的就是它。');
+
+    await openGroup('检索');
+    const modeField = await screen.findByLabelText('检索方式');
+    const modeDescriptionId = modeField.getAttribute('aria-describedby');
+    expect(modeDescriptionId).toBeTruthy();
+
+    const enabledSwitch = screen.getByRole('switch', { name: '启用检索' });
+    const enabledDescriptionId = enabledSwitch.getAttribute('aria-describedby');
+    expect(enabledDescriptionId).toBeTruthy();
+    expect(document.getElementById(enabledDescriptionId ?? '')?.textContent)
+      .toContain('关掉后取稿不再读手稿与故事资料');
+
+    const resultLimit = screen.getByLabelText('单次返回条数');
+    const resultLimitDescriptionId = resultLimit.getAttribute('aria-describedby');
+    expect(resultLimitDescriptionId).toBeTruthy();
+    expect(document.getElementById(resultLimitDescriptionId ?? '')?.textContent)
+      .toContain('范围 1–100');
+    expect(document.getElementById(modeDescriptionId!)?.textContent).toContain('混合 = 词面 + 向量 + 图三条路');
+  });
+
+  it('keeps an unknown saved select value visible until the author changes it', async () => {
+    vi.mocked(fetchRetrievalSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: { ...retrieval, retrievalMode: 'future-mode' },
+    });
+    mount();
+    await openGroup('检索');
+
+    expect(await screen.findByRole('button', { name: /未识别的当前值（future-mode）/ })).toBeTruthy();
   });
 
   it('saves a retrieval change and repeats the server’s own refusal', async () => {
@@ -197,6 +294,164 @@ describe('settings page', () => {
     // 被拒不是「保存失败」一句话：服务端的原话与 code 都要在屏幕上。
     await waitFor(() => expect(screen.getByTestId('settings-group-notice').textContent).toContain('rag_weights_rejected'));
     expect(screen.getByTestId('settings-group-notice').textContent).toContain('not all zero');
+  });
+
+  it('keeps a bounded retrieval number as a draft until blur, then saves its normalized value', async () => {
+    mount();
+    await openGroup('检索');
+
+    const resultLimit = await screen.findByLabelText('单次返回条数') as HTMLInputElement;
+    fireEvent.change(resultLimit, { target: { value: '150' } });
+    expect(resultLimit.value).toBe('150');
+    expect(saveRetrievalSettings).not.toHaveBeenCalled();
+
+    fireEvent.blur(resultLimit);
+    await waitFor(() => expect(saveRetrievalSettings).toHaveBeenCalledWith('alpha', { maxResults: 100 }));
+  });
+
+  it('saves off while retaining the hidden semantic model configuration', async () => {
+    vi.mocked(saveSemanticRoutingSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: { ...semanticRouting, strategy: 'off' },
+    });
+    mount();
+    await openGroup('语义路由');
+
+    expect(await screen.findByLabelText('工具路由模式')).toBeTruthy();
+    for (const label of ['关闭', '纯规则', '规则优先', '决策模型优先']) {
+      expect(screen.getByRole('tab', { name: label })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('tab', { name: '关闭' }));
+    expect(screen.queryByLabelText('语义路由模型')).toBeNull();
+    expect(screen.queryByLabelText('TypeSafe API Key')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+
+    await waitFor(() => expect(saveSemanticRoutingSettings).toHaveBeenCalledWith('alpha', {
+      strategy: 'off', provider: 'typesafe', model: 'jev-custom', timeoutSeconds: 7,
+    }));
+    expect(await screen.findByText(/已保存；下一次新回合生效/)).toBeTruthy();
+    expect(screen.getByText(/已保存：关闭/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '规则优先' }));
+    expect((screen.getByLabelText('语义路由模型') as HTMLInputElement).value).toBe('jev-custom');
+    expect((screen.getByLabelText('语义路由超时') as HTMLInputElement).value).toBe('7');
+  });
+
+  it('recomputes semantic availability from the selected provider draft', async () => {
+    const configuredTypesafe = {
+      ...semanticRouting,
+      hasApiKey: true,
+      status: 'configured',
+      routingStatus: 'configured',
+      providerCredentials: {
+        typesafe: { hasApiKey: true, secretStorage: 'process-memory' },
+        'command-code': { hasApiKey: false, secretStorage: 'none' },
+      },
+    } satisfies SemanticRoutingSettings;
+    vi.mocked(fetchSemanticRoutingSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: configuredTypesafe,
+    });
+    mount();
+    await openGroup('语义路由');
+
+    expect(await screen.findByText(/语义模型配置尚未验证/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /语义模型提供商/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'CommandCode' }));
+
+    expect(await screen.findByText(/语义模型凭据未配置/)).toBeTruthy();
+    expect(screen.queryByText(/语义模型配置尚未验证/)).toBeNull();
+  });
+
+  it('clearing the selected semantic provider key immediately clears its draft status', async () => {
+    const configuredTypesafe = {
+      ...semanticRouting,
+      hasApiKey: true,
+      status: 'configured',
+      routingStatus: 'configured',
+      providerCredentials: {
+        typesafe: { hasApiKey: true, secretStorage: 'process-memory' },
+        'command-code': { hasApiKey: false, secretStorage: 'none' },
+      },
+    } satisfies SemanticRoutingSettings;
+    vi.mocked(fetchSemanticRoutingSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: configuredTypesafe,
+    });
+    mount();
+    await openGroup('语义路由');
+    await screen.findByText(/语义模型配置尚未验证/);
+
+    fireEvent.click(screen.getByRole('button', { name: '清除已保存的 TypeSafe 密钥' }));
+
+    expect(screen.getByText(/TypeSafe API Key（未配置/)).toBeTruthy();
+    expect(screen.getByText(/语义模型凭据未配置/)).toBeTruthy();
+    vi.mocked(saveSemanticRoutingSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: {
+        ...configuredTypesafe,
+        hasApiKey: false,
+        status: 'missing_api_key',
+        routingStatus: 'missing_api_key',
+        providerCredentials: {
+          typesafe: { hasApiKey: false, secretStorage: 'none' },
+          'command-code': { hasApiKey: false, secretStorage: 'none' },
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+
+    await waitFor(() => expect(saveSemanticRoutingSettings).toHaveBeenCalledWith('alpha', {
+      strategy: 'rules_first', provider: 'typesafe', model: 'jev-custom', timeoutSeconds: 7, clearApiKey: true,
+    }));
+  });
+
+  it('describes all semantic strategies against the full routing contract', async () => {
+    mount();
+    await openGroup('语义路由');
+    await screen.findByLabelText('工具路由模式');
+
+    expect(screen.getByText(/规则优先：完整规则命中不调用语义模型/)).toBeTruthy();
+    expect(screen.getByText(/决策模型可识别读取、创作和应用任务/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '决策模型优先' }));
+    expect(screen.getByText(/优先识别完整任务/)).toBeTruthy();
+    expect(screen.getByText(/创作和应用任务/)).toBeTruthy();
+  });
+
+  it('associates semantic model and timeout guidance with their fields', async () => {
+    mount();
+    await openGroup('语义路由');
+    const model = await screen.findByLabelText('语义路由模型');
+    const timeout = screen.getByLabelText('语义路由超时');
+    const describedText = (field: HTMLElement) => (field.getAttribute('aria-describedby') ?? '')
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+
+    expect(describedText(model)).toContain('TypeSafe 默认 jev-latest');
+    expect(describedText(model)).toContain('Jev 上下文窗口');
+    expect(describedText(timeout)).toContain('1–30 秒');
+  });
+
+  it('keeps the advanced retrieval disclosure description separate and associated', async () => {
+    mount();
+    await openGroup('检索');
+    const trigger = screen.getByRole('button', { name: '高级检索设置' });
+    const descriptionId = trigger.getAttribute('aria-describedby');
+
+    expect(descriptionId).toBeTruthy();
+    expect(document.getElementById(descriptionId!)?.textContent).toContain('向量模型、重排模型、Agentic 检索');
+  });
+
+  it('keeps an off-mode draft and the saved mode when the server refuses the change', async () => {
+    vi.mocked(saveSemanticRoutingSettings).mockResolvedValueOnce({
+      kind: 'refused', code: 'settings_rejected', message: '拒绝保存',
+    });
+    mount();
+    await openGroup('语义路由');
+    await screen.findByLabelText('工具路由模式');
+    fireEvent.click(screen.getByRole('tab', { name: '关闭' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+
+    expect(await screen.findByText(/拒绝保存/)).toBeTruthy();
+    expect(screen.queryByLabelText('语义路由模型')).toBeNull();
+    expect((screen.getByRole('button', { name: '保存语义路由设置' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/已保存：规则优先/)).toBeTruthy();
   });
 
   it('runs a retrieval trial and reports what the server actually fetched', async () => {
@@ -286,6 +541,8 @@ describe('settings page', () => {
 
     const view = render(<SettingsPage projectId="alpha" projectName="甲" onClose={vi.fn()} />);
     await openGroup('检索');
+    // 先让甲的读取确实进入在途，再制造切项目；不依赖子表单的挂载时机。
+    await waitFor(() => expect(fetchIndexStatus).toHaveBeenCalledWith('alpha'));
     view.rerender(<SettingsPage projectId="beta" projectName="乙" onClose={vi.fn()} />);
     await waitFor(() => expect(fetchIndexStatus).toHaveBeenCalledWith('beta'));
     await screen.findByTestId('retrieval-index-status');
@@ -307,9 +564,10 @@ describe('settings page', () => {
     await screen.findByText('storyide-local-hash-384');
 
     expect(screen.getByText('384')).toBeTruthy();
-    expect(screen.getByText('密钥：不需要密钥。')).toBeTruthy();
+    expect(screen.getAllByText('密钥：不需要密钥。').length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'API' }));
+    const embeddingGroup = screen.getByRole('region', { name: '向量' });
+    fireEvent.click(within(embeddingGroup).getByRole('tab', { name: 'API' }));
     await waitFor(() => expect(vi.mocked(saveEmbeddingSettings)).toHaveBeenCalledWith('alpha', { provider: 'openai-compatible' }));
   });
 
@@ -394,9 +652,9 @@ describe('settings page', () => {
 
     mount();
     await openGroup('Agentic 检索');
-    const thinking = await screen.findByLabelText('agentic thinking mode');
-
-    fireEvent.change(thinking, { target: { value: 'enabled' } });
+    await screen.findByRole('button', { name: /思考模式/ });
+    fireEvent.click(screen.getByRole('button', { name: /思考模式/ }));
+    fireEvent.click(screen.getByRole('option', { name: '开启思考' }));
 
     await waitFor(() => expect(saveAgenticRagSettings).toHaveBeenCalledWith('alpha', { reasoningEffort: 'enabled' }));
   });

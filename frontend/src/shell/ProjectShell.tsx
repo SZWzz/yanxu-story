@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
 import type { SidebarSessionActionResult } from '../components/ui/ConversationActions';
 import { Button } from '../components/ui/Button';
-import { DocumentDock } from './DocumentDock';
 import { AgentWorkspace } from './AgentWorkspace';
-import { SettingsPage } from '../features/settings/SettingsPage';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
-import { ProjectSwitcher } from '../features/projects/ProjectSwitcher';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
+import { useDocumentsStore } from '../state/documents';
 import { useAgentStore } from '../state/agent';
 import { useThemeStore } from '../state/theme';
 import { useBlueprintStore } from '../features/blueprint/state';
@@ -17,6 +15,37 @@ import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/l
 import type { WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
+import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
+import {
+  applyLeaveChoice,
+  hasDirtyActiveSection,
+  requestLeave,
+  type MaterialLeaveReason,
+} from '../features/story/material-editing/materialEditCoordinator';
+
+function createLazySettingsPage() {
+  return lazy(() => import('../features/settings/SettingsPage').then(({ SettingsPage }) => ({
+    default: SettingsPage,
+  })));
+}
+
+const InitialSettingsPage = createLazySettingsPage();
+
+function createLazyProjectSwitcher() {
+  return lazy(() => import('../features/projects/ProjectSwitcher').then(({ ProjectSwitcher }) => ({
+    default: ProjectSwitcher,
+  })));
+}
+
+const InitialProjectSwitcher = createLazyProjectSwitcher();
+
+function createLazyDocumentDock() {
+  return lazy(() => import('./DocumentDock').then(({ DocumentDock }) => ({
+    default: DocumentDock,
+  })));
+}
+
+const InitialDocumentDock = createLazyDocumentDock();
 
 /**
  * Three-pane shell: project/task rail, agent conversation, document workspace.
@@ -43,6 +72,8 @@ export function ProjectShell({
   onLoadMoreTasks,
   onSelectTask,
   onNewTask,
+  onHome,
+  newTaskPending = false,
   onSwitchProject,
   onProjectsChanged,
   conversationCount,
@@ -70,6 +101,8 @@ export function ProjectShell({
   onLoadMoreTasks?: () => void;
   onSelectTask: (taskId: string) => void;
   onNewTask: () => void;
+  onHome?: () => void;
+  newTaskPending?: boolean;
   /** 切到另一个项目：所有前端请求都显式带 project_id，所以由 App 持有活动项目。 */
   onSwitchProject?: (projectId: string) => void;
   onProjectsChanged?: () => void;
@@ -114,6 +147,9 @@ export function ProjectShell({
 
   // 位置提示只写 ID：项目 + 工作面 + 会话 + 蓝图作用域。不存正文/版本。
   useEffect(() => {
+    // App waits for config/catalog before it can trust the prior location. Do not let
+    // this shell's temporary task default erase that hint before the restore decision.
+    if (!initialSectionApplied.current) return;
     writeWorkspaceLocation({
       projectId,
       section: workspaceSection,
@@ -145,11 +181,19 @@ export function ProjectShell({
   const [dragging, setDragging] = useState(false);
   const regionRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLElement>(null);
+  const settingsRegionRef = useRef<HTMLDivElement>(null);
+  const switcherOpener = useRef<HTMLElement | null>(null);
+  const switcherWasOpen = useRef(false);
   /** 弹层关掉之后焦点要回到打开它的那个控件，否则键盘作者得从头 Tab 一遍才能继续干活。 */
   const settingsOpener = useRef<HTMLElement | null>(null);
 
   function openSettings() {
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 设置占的是中栏：文稿全屏/单栏时先让它成为可见主面，否则导航看起来没反应（UI-03）。
+    // 最大化只**取消最大化**（保留文稿面板与草稿），不是关掉文稿。
+    const layout = useLayoutStore.getState();
+    if (layout.mode === 'maximized') toggleDockMaximized();
+    else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
     setSettingsMountedFor(projectId);
     setSettingsOpen(true);
   }
@@ -160,9 +204,25 @@ export function ProjectShell({
     settingsOpener.current = null;
   }
 
+  const setSettingsPageRef = useCallback((element: HTMLElement | null) => {
+    settingsRef.current = element;
+    if (!element || !settingsOpen) return;
+    const activeElement = document.activeElement;
+    if (activeElement === settingsRegionRef.current || activeElement === settingsOpener.current) {
+      element.focus();
+    }
+  }, [settingsOpen]);
+
   useEffect(() => {
     if (!settingsOpen) return;
-    settingsRef.current?.focus();
+    const activeElement = document.activeElement;
+    if (
+      activeElement === settingsOpener.current ||
+      activeElement === settingsRegionRef.current ||
+      activeElement === document.body
+    ) {
+      (settingsRef.current ?? settingsRegionRef.current)?.focus();
+    }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeSettings();
     };
@@ -175,25 +235,96 @@ export function ProjectShell({
     setSettingsDirty(false);
     setSettingsMountedFor(null);
     setPendingSwitch(null);
+    setSettingsOpen(false);
+    settingsOpener.current = null;
   }, [projectId]);
 
+  useEffect(() => {
+    if (switcherWasOpen.current && !switcherOpen) switcherOpener.current?.focus();
+    switcherWasOpen.current = switcherOpen;
+  }, [switcherOpen]);
+
+  const openProjectSwitcher = useCallback(() => {
+    const active = document.activeElement;
+    switcherOpener.current = active instanceof HTMLElement ? active : null;
+    setSwitcherOpen(true);
+  }, []);
+
+  const closeProjectSwitcher = useCallback(() => {
+    setSwitcherOpen(false);
+  }, []);
+
   /**
-   * 切项目的唯一入口。设置里有未保存的改动时不静默丢：留在原地，把「保存还是放弃」
-   * 摆到作者面前。
+   * 离开资料面这件事**只在这里问一次**（UI-01/HUP-01）。
+   *
+   * 资料面的编辑区都挂在 `materialEditCoordinator` 上，所以导航不必知道具体字段：
+   * 有未保存输入就弹同一张四选一对话框；没有就同步放行，保持点一下就切的手感。
+   * 连点只会产生一次询问；等待期间项目已经换了，这次导航作废（迟到保存不能把人带走）。
+   */
+  const liveProjectId = useRef(projectId);
+  liveProjectId.current = projectId;
+  const leaveInFlight = useRef<Promise<boolean> | null>(null);
+
+  const leaveMaterials = useCallback(
+    (reason: MaterialLeaveReason): Promise<boolean> => {
+      if (!hasDirtyActiveSection()) return Promise.resolve(true);
+      if (leaveInFlight.current !== null) return Promise.resolve(false);
+      const expected = projectId;
+      const pending = (async () => {
+        const choice = await requestLeave(reason);
+        const left = await applyLeaveChoice(choice);
+        return left && liveProjectId.current === expected;
+      })();
+      leaveInFlight.current = pending;
+      void pending.finally(() => {
+        if (leaveInFlight.current === pending) leaveInFlight.current = null;
+      });
+      return pending;
+    },
+    [projectId],
+  );
+
+  /**
+   * 切项目的唯一入口。资料面与设置里的未保存改动都不静默丢：先问资料，再问设置。
    */
   const requestProjectSwitch = useCallback(
     (next: string) => {
       if (next === projectId) return;
-      if (settingsDirty) {
-        setPendingSwitch(next);
+      const perform = () => {
+        if (settingsDirty) {
+          setPendingSwitch(next);
+          return;
+        }
+        onSwitchProject?.(next);
+      };
+      // 干净路径保持同步：没有脏编辑区时不多等一个微任务。
+      if (!hasDirtyActiveSection()) {
+        perform();
         return;
       }
-      onSwitchProject?.(next);
+      void (async () => {
+        if (await leaveMaterials('switch-project')) perform();
+      })();
     },
-    [onSwitchProject, projectId, settingsDirty],
+    [leaveMaterials, onSwitchProject, projectId, settingsDirty],
   );
 
-  const activateWorkspace = useCallback(
+  /** 有未保存输入才变成异步（先问）；干净的常见路径仍然同步换面。 */
+  const withMaterialGuard = useCallback(
+    (reason: MaterialLeaveReason, action: () => void) => {
+      if (!hasDirtyActiveSection()) {
+        action();
+        return;
+      }
+      void (async () => {
+        if (await leaveMaterials(reason)) action();
+      })();
+    },
+    [leaveMaterials],
+  );
+
+  /** 换面时保留写作上下文；查资料只取消文稿最大化。 */
+  const enterWorkspace = useCallback(
     (section: WorkspaceSection) => {
       // 作者已经自己选过工作面了：迟到的刷新提示一律作废。
       initialSectionApplied.current = true;
@@ -201,22 +332,36 @@ export function ProjectShell({
       // 从设置里点工作面：设置占的就是中栏那块，不关掉就看不到自己刚选的面。
       setSettingsOpen(false);
       const layout = useLayoutStore.getState();
-      if (layout.mode === 'maximized') closeDock();
+      if (layout.mode === 'maximized') {
+        if (section === 'story' && useDocumentsStore.getState().activeDocumentId) {
+          toggleDockMaximized();
+          showTaskPane();
+        } else closeDock();
+      }
       else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
       // 选中的工作区需要可见：从窄屏抽屉进入资料/交付后收起遮挡正文的抽屉。
       if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
     },
-    [closeDock, setSidebarCollapsed, showTaskPane],
+    [closeDock, setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+  );
+
+  const activateWorkspace = useCallback(
+    (section: WorkspaceSection) => {
+      withMaterialGuard('switch-workspace', () => enterWorkspace(section));
+    },
+    [enterWorkspace, withMaterialGuard],
   );
 
   const openDocumentsFullscreen = useCallback(() => {
-    // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
-    initialSectionApplied.current = true;
-    setSettingsOpen(false);
-    openDock();
-    if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
-    if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
-  }, [openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized]);
+    withMaterialGuard('switch-workspace', () => {
+      // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
+      initialSectionApplied.current = true;
+      setSettingsOpen(false);
+      openDock();
+      if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
+      if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
+    });
+  }, [openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized, withMaterialGuard]);
 
   const openChapterBlueprint = useCallback(
     (chapterId: string) => {
@@ -255,16 +400,32 @@ export function ProjectShell({
 
   const selectTask = useCallback(
     (taskId: string) => {
-      onSelectTask(taskId);
-      activateWorkspace('task');
+      // 先收起窄屏抽屉，再走材质保护：保护若弹出确认/异步等待，收起仍然立即生效，
+      // 390px 下正文不会等确认期间被 240px 栏挤到 126px。
+      if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setSidebarCollapsed(true);
+      }
+      withMaterialGuard('switch-workspace', () => {
+        onSelectTask(taskId);
+        enterWorkspace('task');
+      });
     },
-    [activateWorkspace, onSelectTask],
+    [enterWorkspace, onSelectTask, setSidebarCollapsed, withMaterialGuard],
   );
 
   const createTask = useCallback(() => {
-    activateWorkspace('task');
-    onNewTask();
-  }, [activateWorkspace, onNewTask]);
+    withMaterialGuard('switch-workspace', () => {
+      enterWorkspace('task');
+      onNewTask();
+    });
+  }, [enterWorkspace, onNewTask, withMaterialGuard]);
+
+  const goHome = useCallback(() => {
+    withMaterialGuard('switch-workspace', () => {
+      enterWorkspace('task');
+      onHome?.();
+    });
+  }, [enterWorkspace, onHome, withMaterialGuard]);
 
   // The connection is owned here rather than inside the conversation pane: maximising
   // the document workspace unmounts that pane, and an author who is reading a file
@@ -393,20 +554,24 @@ export function ProjectShell({
       className="min-w-0 shrink-0"
       style={{ width: mode === 'maximized' ? '100%' : dockWidthPx }}
     >
-      <DocumentDock
-        projectId={projectId}
-        autosaveDelayMs={config.autosaveDelayMs}
-        maximized={mode === 'maximized'}
-        onToggleMaximize={toggleDockMaximized}
-        onOpenBlueprint={openChapterBlueprint}
-        onDiscussChapter={discussChapter}
-        onReviewChapter={reviewChapter}
-        onClose={closeDock}
-        treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
-        dockSide={dockSide}
-        onToggleDockSide={toggleDockSide}
-        dockSideLockedReason={dockSideLockedReason}
-      />
+      <LazyFeatureRegion area="文稿" onReturn={closeDock}>
+        <Suspense fallback={<LazyFeatureLoading area="文稿" onReturn={closeDock} />}>
+          <InitialDocumentDock
+            projectId={projectId}
+            autosaveDelayMs={config.autosaveDelayMs}
+            maximized={mode === 'maximized'}
+            onToggleMaximize={toggleDockMaximized}
+            onOpenBlueprint={openChapterBlueprint}
+            onDiscussChapter={discussChapter}
+            onReviewChapter={reviewChapter}
+            onClose={closeDock}
+            treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
+            dockSide={dockSide}
+            onToggleDockSide={toggleDockSide}
+            dockSideLockedReason={dockSideLockedReason}
+          />
+        </Suspense>
+      </LazyFeatureRegion>
     </div>
   ) : null;
 
@@ -433,7 +598,7 @@ export function ProjectShell({
         className={
           sidebarIsDrawer
             ? 'fixed inset-y-0 left-0 z-30 w-60 shadow-overlay'
-            : `shrink-0 overflow-hidden rounded-window bg-page shadow-card ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
+            : `shrink-0 overflow-hidden rounded-window bg-page shadow-card transition-[width] duration-[220ms] ease-[cubic-bezier(0.23,1,0.32,1)] ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
         }
       >
         <SidebarNav
@@ -446,14 +611,17 @@ export function ProjectShell({
           onCollapsedChange={setSidebarCollapsed}
           onSelectTask={selectTask}
           onNewTask={createTask}
+          onHome={goHome}
+          newTaskPending={newTaskPending}
           onOpenDocuments={openDocumentsFullscreen}
           onOpenSettings={openSettings}
           settingsOpen={settingsOpen}
           documentsOpen={showDock}
           documentsOnlyPane={showDock && !showTask}
-          onOpenProjectSwitcher={() => setSwitcherOpen(true)}
+          onOpenProjectSwitcher={openProjectSwitcher}
           taskCount={conversationCount}
-          documentCount={documentCount}          searchValue={searchValue}
+          documentCount={documentCount}
+          searchValue={searchValue}
           onSearchChange={onSearchChange}
           archive={archive}
           onArchiveChange={onArchiveChange}
@@ -481,16 +649,25 @@ export function ProjectShell({
             hidden={!settingsOpen}
             inert={!settingsOpen}
             data-testid="settings-pane"
+            ref={settingsRegionRef}
+            tabIndex={-1}
           >
-            <SettingsPage
-              projectId={projectId}
-              projectName={config.name}
-              onClose={closeSettings}
-              visible={settingsOpen}
-              onDirtyChange={setSettingsDirty}
-              discardToken={settingsDiscardToken}
-              ref={settingsRef}
-            />
+            <LazyFeatureRegion
+              area="设置"
+              onReturn={closeSettings}
+            >
+              <Suspense fallback={<LazyFeatureLoading area="设置" onReturn={closeSettings} />}>
+                <InitialSettingsPage
+                  projectId={projectId}
+                  projectName={config.name}
+                  onClose={closeSettings}
+                  visible={settingsOpen}
+                  onDirtyChange={setSettingsDirty}
+                  discardToken={settingsDiscardToken}
+                  ref={setSettingsPageRef}
+                />
+              </Suspense>
+            </LazyFeatureRegion>
           </div>
         ) : null}
         {showTask && !settingsOpen ? (
@@ -580,20 +757,23 @@ export function ProjectShell({
         <div
           role="presentation"
           data-testid="project-switcher-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setSwitcherOpen(false);
-          }}
-          className="fixed inset-0 z-40 flex items-start justify-center bg-canvas/70 p-8"
+          className="fixed inset-0 z-40 flex items-start justify-center p-8"
         >
-          <ProjectSwitcher
-            currentProjectId={projectId}
-            onClose={() => setSwitcherOpen(false)}
-            onSwitched={(next) => {
-              setSwitcherOpen(false);
-              requestProjectSwitch(next);
-            }}
-            onChanged={() => onProjectsChanged?.()}
-          />
+          <div className="w-full max-w-[560px]">
+            <LazyFeatureRegion area="项目" onReturn={closeProjectSwitcher}>
+              <Suspense fallback={<LazyFeatureLoading area="项目" onReturn={closeProjectSwitcher} />}>
+                <InitialProjectSwitcher
+                  currentProjectId={projectId}
+                  onClose={closeProjectSwitcher}
+                  onSwitched={(next: string) => {
+                    closeProjectSwitcher();
+                    requestProjectSwitch(next);
+                  }}
+                  onChanged={() => onProjectsChanged?.()}
+                />
+              </Suspense>
+            </LazyFeatureRegion>
+          </div>
         </div>
       ) : null}
     </div>

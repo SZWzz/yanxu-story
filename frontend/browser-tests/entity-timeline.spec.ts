@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { openStoryPanel } from './story-navigation';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openAdvancedMaterialDetails, openStoryPanel } from './story-navigation';
 
 let project = '';
 let stamp = '';
@@ -10,6 +10,29 @@ test.beforeEach(async ({ request }, testInfo) => {
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 12);
 });
+
+async function chooseProjectOption(
+  page: Page,
+  label: string,
+  optionName: string | RegExp,
+  scope: Page | Locator = page,
+) {
+  const candidates = scope.getByRole('button', { name: new RegExp(label) });
+  let trigger: Locator | null = null;
+  for (let index = 0; index < await candidates.count(); index += 1) {
+    const candidate = candidates.nth(index);
+    if (await candidate.getAttribute('aria-haspopup') === 'listbox') {
+      trigger = candidate;
+      break;
+    }
+  }
+  if (!trigger) throw new Error(`找不到「${label}」的 HeroUI Select`);
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+  await page.getByRole('option', { name: optionName }).click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.select__popover')).toHaveCount(0);
+}
 
 test('author timeline waits for a chosen position and stays within narrow and wide layouts', async ({ page, request }) => {
   const createdEntity = await request.post(`/api/story/entities?project_id=${project}`, {
@@ -29,19 +52,21 @@ test('author timeline waits for a chosen position and stays within narrow and wi
   await page.getByRole('treeitem', { name: new RegExp(`时点人物-${stamp}`) }).click();
 
   const detail = page.getByTestId('story-entity-detail');
+  await detail.getByRole('button', { name: '故事关联', exact: true }).click();
+  await openAdvancedMaterialDetails(page);
   const timeline = detail.getByRole('region', { name: '故事时点与资料依据' });
-  const chooser = timeline.getByRole('combobox', { name: '查看故事时点' });
-  await expect(chooser).toHaveValue('');
+  const chooser = timeline.getByRole('button', { name: /查看时点/ });
+  await expect(chooser).toContainText('选择故事位置');
   await expect(timeline).toContainText('选择一个故事位置');
 
   const timelineResponsePromise = page.waitForResponse((response) =>
     response.url().includes(`/api/story/entities/${entity.id}/timeline`) &&
     response.url().includes(`position_id=${position.id}`),
   );
-  await chooser.selectOption(position.id);
+  await chooseProjectOption(page, '查看时点', new RegExp(`顺序待定-${stamp}`), timeline);
   const timelineResponse = await timelineResponsePromise;
   expect(timelineResponse.status()).toBe(200);
-  await expect(chooser).toHaveValue(position.id);
+  await expect(chooser).toContainText(`顺序待定-${stamp} · 顺序待定`);
   await expect(timeline).toContainText(`故事位置：顺序待定-${stamp}`);
   await expect(timeline).toContainText('故事顺序尚未登记');
   await expect(timeline).toContainText('此位置还没有关联事件');
@@ -53,6 +78,26 @@ test('author timeline waits for a chosen position and stays within narrow and wi
     const fits = await timeline.evaluate((element) => element.scrollWidth <= element.clientWidth + 1);
     expect(fits, `timeline content should fit at ${width}px`).toBe(true);
   }
-  const documentFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
-  expect(documentFits).toBe(true);
+  const widthDiagnostics = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+    bodyWidth: document.body.scrollWidth,
+    overflowing: Array.from(document.querySelectorAll<HTMLElement>('*'))
+      .map((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          tag: element.tagName.toLowerCase(),
+          role: element.getAttribute('role'),
+          testId: element.dataset.testid,
+          className: typeof element.className === 'string' ? element.className : '',
+          left: Math.round(rect.left),
+          right: Math.round(rect.right),
+          width: Math.round(rect.width),
+        };
+      })
+      .filter((element) => element.right > window.innerWidth + 1)
+      .sort((left, right) => right.right - left.right)
+      .slice(0, 8),
+  }));
+  expect(widthDiagnostics.documentWidth <= widthDiagnostics.innerWidth + 1, JSON.stringify(widthDiagnostics)).toBe(true);
 });

@@ -10,6 +10,7 @@
 import type {
   AgentAttemptView,
   AgentAnswerFeedbackRating,
+  AgentCapabilityStatusV1,
   AgentChildRunView,
   AgentEventPayload,
   AgentUsageSummary,
@@ -43,9 +44,28 @@ export interface AgentTurnRow {
   error_message?: string | null;
   attempt_count?: number;
   attempts?: AgentAttemptView[];
+  capability_statuses?: AgentCapabilityStatusV1[];
   usage?: AgentUsageSummary | null;
   child_runs?: AgentChildRunView[];
   pending_interaction?: Record<string, unknown> | null;
+  can_regenerate?: boolean;
+}
+
+export interface AgentMessageSubmission {
+  submission_id: string;
+  session_id: string;
+  request_id: string;
+  status: 'waiting_predecessor' | 'preparing' | 'compacting' | 'queued' | 'failed' | 'canceled' | 'outcome_unknown' | string;
+  turn_id: string | null;
+  preparation_attempt: number;
+  error_code: string;
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentMessageSubmissionSnapshot extends AgentMessageSubmission {
+  turn: AgentTurnRow | null;
 }
 
 export interface AgentContextPreview {
@@ -137,6 +157,18 @@ export interface AgentSkillReference {
   fingerprint: string;
 }
 
+export interface AgentSkillArchiveAttachment {
+  archiveId: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export type AgentSkillArchiveUploadResult =
+  | { kind: 'ok'; attachment: AgentSkillArchiveAttachment }
+  | Unauthorized
+  | Failure;
+
 export type AgentContextCompressionStatus =
   | 'running'
   | 'preview_ready'
@@ -149,6 +181,7 @@ export interface AgentContextCompressionOperation {
   project_id: string;
   session_id: string;
   operation_id: string;
+  retry_of_operation_id?: string | null;
   status: AgentContextCompressionStatus;
   source_history_fingerprint: string;
   covered_history_fingerprint: string;
@@ -192,10 +225,10 @@ export type SessionAttention = 'waiting' | 'running' | 'unknown' | 'failed';
 
 /**
  * The task the author picked for this message. `''` means "no task type" — a plain answer,
- * whose artifact binds nothing and applies nowhere. The three named tasks produce three
- * different reviewable objects, so this is not a cosmetic label.
+ * whose artifact binds nothing and applies nowhere. Named workflows describe the next
+ * task; some create reviewable artifacts while others guide proposal-only work.
  */
-export type AgentWorkflow = '' | 'continue_chapter' | 'rewrite_selection' | 'continuity_check';
+export type AgentWorkflow = '' | 'continue_chapter' | 'rewrite_selection' | 'continuity_check' | 'canon_completion';
 export type ArchiveFilter = 'active' | 'archived' | 'all';
 
 export interface AgentTaskItemRow {
@@ -330,8 +363,16 @@ export type DeleteSessionResult =
 
 export type TurnResult = { kind: 'ok'; turn: AgentTurnRow } | { kind: 'not-found' } | Unauthorized | Failure;
 
+export type AnswerFeedbackResult =
+  | { kind: 'ok'; rating: AgentAnswerFeedbackRating }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
 export type SendResult =
   | { kind: 'accepted'; created: boolean; session: AgentSessionRow; turn: AgentTurnRow; artifact?: AgentArtifactRow }
+  | { kind: 'preparing'; created: boolean; session: AgentSessionRow; submission: AgentMessageSubmission }
+  | { kind: 'submission-terminal'; session: AgentSessionRow; submission: AgentMessageSubmission }
   | { kind: 'unknown'; detail: string }
   | { kind: 'request-conflict'; message: string }
   | { kind: 'context-stale'; message: string }
@@ -456,6 +497,50 @@ function sessionOf(body: unknown): AgentSessionRow | null {
   const row = body as Partial<AgentSessionRow>;
   return typeof row.id === 'string' && typeof row.updated_at === 'string' ? (row as AgentSessionRow) : null;
 }
+
+function submissionOf(value: unknown): AgentMessageSubmission | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Partial<AgentMessageSubmission>;
+  return typeof row.submission_id === 'string' && typeof row.session_id === 'string' &&
+    typeof row.request_id === 'string' && typeof row.status === 'string'
+    ? row as AgentMessageSubmission
+    : null;
+}
+
+function messageSubmissionResult(
+  body: unknown,
+):
+  | { kind: 'preparing'; created: boolean; session: AgentSessionRow; submission: AgentMessageSubmission }
+  | { kind: 'submission-terminal'; session: AgentSessionRow; submission: AgentMessageSubmission }
+  | { kind: 'accepted'; created: boolean; session: AgentSessionRow; turn: AgentTurnRow }
+  | { kind: 'unknown'; detail: string } {
+  const payload = (body ?? {}) as {
+    created?: unknown;
+    session?: unknown;
+    turn?: unknown;
+    submission?: unknown;
+  };
+  const session = sessionOf(payload.session);
+  if (!session) return { kind: 'unknown', detail: 'malformed submission payload' };
+  const turn = payload.turn as AgentTurnRow | null | undefined;
+  if (turn && typeof turn.id === 'string' && turn.id) {
+    return { kind: 'accepted', created: payload.created === true, session, turn };
+  }
+  const submission = submissionOf(payload.submission);
+  if (!submission) return { kind: 'unknown', detail: 'malformed submission payload' };
+  if (['waiting_predecessor', 'preparing', 'compacting'].includes(submission.status)) {
+    return { kind: 'preparing', created: payload.created === true, session, submission };
+  }
+  return { kind: 'submission-terminal', session, submission };
+}
+
+export type AgentMessageSubmissionResult =
+  | { kind: 'ok'; submission: AgentMessageSubmissionSnapshot }
+  | { kind: 'not-found' }
+  | { kind: 'conflict'; message: string }
+  | { kind: 'unknown'; detail: string }
+  | Unauthorized
+  | Failure;
 
 export async function fetchSessionPage(
   projectId: string,
@@ -736,7 +821,7 @@ export async function createSession(
     body: {
       title: args.title ?? '',
       ...(args.chapterId ? { chapter_id: args.chapterId } : {}),
-      ...(args.authorizationMode ? { authorization_mode: args.authorizationMode } : {}),
+      authorization_mode: args.authorizationMode ?? 'auto',
     },
   });
   if (isFailure(result) || isUnauthorized(result)) return result;
@@ -840,11 +925,12 @@ export async function sendMessage(
     chapterId?: string | null;
     targetSelection?: { kind: 'chapter' | 'document'; id: string };
     context?: Record<string, unknown>;
-    /** One of the three delivered novel tasks; omitted for a plain answer. */
+    /** Selected task shape; omitted for a plain answer. */
     workflow?: AgentWorkflow;
     taskBinding?: AgentTaskBinding | null;
     reasoningEffort?: string;
     skills?: AgentSkillReference[];
+    skillArchives?: AgentSkillArchiveAttachment[];
     signal?: AbortSignal;
   },
 ): Promise<SendResult> {
@@ -857,6 +943,13 @@ export async function sendMessage(
   if (args.workflow) body.workflow = args.workflow;
   if (args.reasoningEffort) body.reasoning_effort = args.reasoningEffort;
   if (args.skills?.length) body.skills = args.skills;
+  if (args.skillArchives?.length) {
+    body.skill_archives = args.skillArchives.map((archive) => ({
+      archive_id: archive.archiveId,
+      filename: archive.filename,
+      sha256: archive.sha256,
+    }));
+  }
   if (args.taskBinding) {
     body.task_id = args.taskBinding.taskId;
     body.batch_id = args.taskBinding.batchId;
@@ -869,11 +962,7 @@ export async function sendMessage(
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (result.response.ok || result.response.status === 202) {
-    const payload = (result.body ?? {}) as { created?: unknown; session?: unknown; turn?: unknown };
-    const session = sessionOf(payload.session);
-    const turn = payload.turn as AgentTurnRow | undefined;
-    if (!session || !turn?.id) return { kind: 'unknown', detail: 'malformed submission payload' };
-    return { kind: 'accepted', created: payload.created === true, session, turn };
+    return messageSubmissionResult(result.body);
   }
   const { detail } = codes(result.body);
   if (result.response.status === 404) return { kind: 'not-found' };
@@ -886,6 +975,80 @@ export async function sendMessage(
   // Turn creation commits before event publication and worker scheduling. A 5xx (or
   // explicit request timeout) can therefore arrive after the durable request exists;
   // keep the caller's idempotency key so retry reconciles that same submission.
+  if (result.response.status >= 500 || result.response.status === 408) {
+    return { kind: 'unknown', detail: `http-${result.response.status}` };
+  }
+  return { kind: 'failed', detail };
+}
+
+/** Read the durable state after a 202, timeout, or lost browser connection. */
+export async function fetchMessageSubmission(
+  projectId: string,
+  sessionId: string,
+  requestId: string,
+  signal?: AbortSignal,
+): Promise<AgentMessageSubmissionResult> {
+  const result = await send(
+    'GET',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/submissions/${encodeURIComponent(requestId)}?${query(projectId)}`,
+    { signal, timeoutMs: AGENT_REQUEST_TIMEOUT_MS },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.status === 409) return { kind: 'conflict', message: codes(result.body).detail };
+  if (result.response.status >= 500 || result.response.status === 408) {
+    return { kind: 'unknown', detail: `http-${result.response.status}` };
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const submission = result.body && typeof result.body === 'object'
+    ? result.body as AgentMessageSubmissionSnapshot
+    : null;
+  if (!submission || !submissionOf(submission) || !('turn' in submission)) {
+    return { kind: 'failed', detail: 'malformed submission status' };
+  }
+  return { kind: 'ok', submission };
+}
+
+/** Cancel preparation; if it already queued, the server delegates to turn cancellation. */
+export async function cancelMessageSubmission(
+  projectId: string,
+  sessionId: string,
+  requestId: string,
+): Promise<AgentMessageSubmissionResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/submissions/${encodeURIComponent(requestId)}/cancel?${query(projectId)}`,
+  );
+  if (isFailure(result)) return result.detail === 'network' ? { kind: 'unknown', detail: 'network' } : result;
+  if (isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.status === 409) return { kind: 'conflict', message: codes(result.body).detail };
+  if (result.response.status >= 500 || result.response.status === 408) {
+    return { kind: 'unknown', detail: `http-${result.response.status}` };
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const payload = result.body as { submission?: unknown; turn?: AgentTurnRow | null } | null;
+  const submission = submissionOf(payload?.submission);
+  if (!submission) return { kind: 'failed', detail: 'malformed submission status' };
+  return { kind: 'ok', submission: { ...submission, turn: payload?.turn ?? null } };
+}
+
+/** Retry a terminal preparation only after an explicit author action. */
+export async function retryMessageSubmission(
+  projectId: string,
+  sessionId: string,
+  requestId: string,
+): Promise<SendResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/submissions/${encodeURIComponent(requestId)}/retry?${query(projectId)}`,
+  );
+  if (isFailure(result)) return result.detail === 'network' ? { kind: 'unknown', detail: 'network' } : result;
+  if (isUnauthorized(result)) return result;
+  if (result.response.ok || result.response.status === 202) return messageSubmissionResult(result.body);
+  const { detail } = codes(result.body);
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.status === 409) return { kind: 'request-conflict', message: detail };
   if (result.response.status >= 500 || result.response.status === 408) {
     return { kind: 'unknown', detail: `http-${result.response.status}` };
   }
@@ -1013,14 +1176,16 @@ export async function fetchAgentContextSuggestions(
 
 export async function fetchAgentSkills(
   projectId: string,
-  sessionId: string,
+  sessionId: string | null,
   context: Record<string, unknown>,
   q = '',
   options: { signal?: AbortSignal } = {},
 ): Promise<AgentSkillsResult> {
   const result = await send(
     'POST',
-    `/api/agent/sessions/${encodeURIComponent(sessionId)}/skills?${query(projectId, { q })}`,
+    sessionId
+      ? `/api/agent/sessions/${encodeURIComponent(sessionId)}/skills?${query(projectId, { q })}`
+      : `/api/agent/skills?${query(projectId, { q })}`,
     { body: { context }, signal: options.signal },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
@@ -1053,6 +1218,46 @@ export async function fetchAgentSkills(
     items.push({ name: row.name, description: row.description, fingerprint: row.fingerprint });
   }
   return { kind: 'ok', items, hasMore: payload.has_more };
+}
+
+export async function uploadAgentSkillArchive(
+  projectId: string,
+  sessionId: string,
+  file: File,
+): Promise<AgentSkillArchiveUploadResult> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/skill-archives?${query(projectId)}`,
+      { method: 'POST', credentials: 'same-origin', body: form },
+    );
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!response.ok) return { kind: 'failed', detail: codes(payload).detail };
+  if (
+    !payload || payload.project_id !== projectId || payload.session_id !== sessionId
+    || typeof payload.archive_id !== 'string' || !/^[0-9a-f]{32}$/.test(payload.archive_id)
+    || typeof payload.filename !== 'string' || payload.filename !== file.name
+    || typeof payload.size_bytes !== 'number' || payload.size_bytes !== file.size
+    || typeof payload.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(payload.sha256)
+  ) {
+    return { kind: 'failed', detail: 'Skill 压缩包上传响应无效' };
+  }
+  return {
+    kind: 'ok',
+    attachment: {
+      archiveId: payload.archive_id,
+      filename: payload.filename,
+      sizeBytes: payload.size_bytes,
+      sha256: payload.sha256,
+    },
+  };
 }
 
 const CONTEXT_COMPRESSION_STATUSES: readonly AgentContextCompressionStatus[] = [
@@ -1100,12 +1305,19 @@ export async function createAgentContextCompression(
   sessionId: string,
   operationId: string,
   context: Record<string, unknown>,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; retryOfOperationId?: string } = {},
 ): Promise<AgentContextCompressionResult> {
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(sessionId)}/context-compressions?${query(projectId)}`,
-    { body: { operation_id: operationId, context }, signal: options.signal },
+    {
+      body: {
+        operation_id: operationId,
+        context,
+        ...(options.retryOfOperationId ? { retry_of_operation_id: options.retryOfOperationId } : {}),
+      },
+      signal: options.signal,
+    },
   );
   return contextCompressionResponse(result, projectId, sessionId, true);
 }
@@ -1165,6 +1377,23 @@ export async function cancelAgentContextCompression(
   return contextCompressionResponse(result, projectId, sessionId, true);
 }
 
+/** 取消这一回合的只读子任务：孩子停、预留还回去，父任务带着「已取消」继续。 */
+export async function cancelTurnChildRuns(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<{ cancelled: number } | { kind: 'failed'; detail: string }> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/child-runs/cancel?${query(projectId)}`,
+    { body: {} },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return { kind: 'failed', detail: 'unauthorized' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const cancelled = Number((result.body as { cancelled?: unknown } | null)?.cancelled ?? 0);
+  return { cancelled: Number.isFinite(cancelled) ? cancelled : 0 };
+}
+
 async function turnAction(
   method: 'cancel' | 'retry' | 'regenerate',
   projectId: string,
@@ -1196,6 +1425,32 @@ export function retryTurn(projectId: string, sessionId: string, turnId: string) 
   return turnAction('retry', projectId, sessionId, turnId);
 }
 
+export function regenerateTurn(projectId: string, sessionId: string, turnId: string) {
+  return turnAction('regenerate', projectId, sessionId, turnId);
+}
+
+export async function saveAnswerFeedback(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+  attemptId: string,
+  rating: AgentAnswerFeedbackRating,
+): Promise<AnswerFeedbackResult> {
+  const result = await send(
+    'PUT',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/attempts/${encodeURIComponent(attemptId)}/feedback?${query(projectId)}`,
+    { body: { rating } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const body = (result.body ?? {}) as { rating?: unknown };
+  if (body.rating !== null && body.rating !== 'up' && body.rating !== 'down') {
+    return { kind: 'failed', detail: 'malformed feedback response' };
+  }
+  return { kind: 'ok', rating: body.rating };
+}
+
 /**
  * One step the model asked the host to take on a turn — the durable ledger row behind
  * `outcome_unknown`. `status` stays the server's own word: `outcome_unknown` is the only
@@ -1204,6 +1459,14 @@ export function retryTurn(projectId: string, sessionId: string, turnId: string) 
  */
 export interface AgentOperationPreview {
   operation?: string;
+  /** 外部（MCP）操作：冻结绑定与（可选的）核对配方，都不含凭据。 */
+  mcp_binding?: {
+    kind?: string;
+    server_id?: string;
+    remote_tool?: string;
+    verification?: { remote_name?: string; field?: string };
+  };
+  host_preview?: { operation?: string; reversible?: boolean };
   summary?: string;
   target?: string;
   risk?: string;
@@ -1275,14 +1538,23 @@ export async function fetchTurnOperations(
 
 export async function reconcileOperation(
   projectId: string,
-  args: { sessionId: string; turnId: string; operationId: string; decision: ReconcileDecision },
+  args: {
+    sessionId: string;
+    turnId: string;
+    operationId: string;
+    /**
+     * 本地工具：作者给出的判定。外部（MCP）操作传 `null`——点的是「去核对」，
+     * 结论由服务端用批准的只读工具取到的证据决定。
+     */
+    decision?: ReconcileDecision | null;
+  },
 ): Promise<ReconcileResult> {
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(args.sessionId)}/turns/${encodeURIComponent(args.turnId)}/operations/${encodeURIComponent(args.operationId)}/reconcile?${query(projectId)}`,
     // Only the verdict the author picked. Target, bytes and hashes all live server-side;
     // sending them would let the browser assert its own evidence.
-    { body: { decision: args.decision } },
+    { body: { decision: args.decision ?? null } },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
@@ -1336,6 +1608,8 @@ export async function fetchTimeline(
   after?: number,
   signal?: AbortSignal,
 ): Promise<TimelineResult> {
+  const recoveryEventPageSize = 500;
+  const maxRecoveryEventBytes = 32 * 1024 * 1024;
   const recoveryMode = after === undefined;
   const result = await send(
     'GET',
@@ -1373,8 +1647,68 @@ export async function fetchTimeline(
     ) {
       return { kind: 'failed', detail: 'malformed event recovery snapshot' };
     }
+    const watermark = Number(recovery.watermark);
+    const replayEvents: AgentEventPayload[] = [];
+    const earliestSequence = Math.max(1, recovery.earliest_replayable_sequence);
+    const firstAvailableAfter = earliestSequence - 1;
+    const replayFromSequence = firstAvailableAfter;
+    let replayAfter = replayFromSequence;
+    let replayEventBytes = 0;
+    let historyTruncated = false;
+    while (replayAfter < watermark) {
+      const limit = recoveryEventPageSize;
+      const pageResult = await send(
+        'GET',
+        `/api/agent/sessions/${encodeURIComponent(sessionId)}?${query(projectId, { after: replayAfter, limit })}`,
+        { signal },
+      );
+      if (isFailure(pageResult) || isUnauthorized(pageResult)) {
+        historyTruncated = true;
+        break;
+      }
+      if (pageResult.response.status === 404) return { kind: 'not-found' };
+      if (!pageResult.response.ok) {
+        historyTruncated = true;
+        break;
+      }
+      const page = pageResult.body as TimelineBody | null;
+      if (!page || !Array.isArray(page.events)) {
+        historyTruncated = true;
+        break;
+      }
+      const pageEvents = page.events.filter((event) => (
+        Number.isSafeInteger(event.sequence)
+        && event.sequence > replayAfter
+        && event.sequence <= watermark
+      ));
+      if (pageEvents.length === 0) {
+        historyTruncated = true;
+        break;
+      }
+      const pageBytes = new TextEncoder().encode(JSON.stringify(pageEvents)).byteLength;
+      if (replayEventBytes + pageBytes > maxRecoveryEventBytes) {
+        historyTruncated = true;
+        break;
+      }
+      replayEvents.push(...pageEvents);
+      replayEventBytes += pageBytes;
+      const nextSequence = pageEvents[pageEvents.length - 1].sequence;
+      if (nextSequence <= replayAfter) {
+        historyTruncated = true;
+        break;
+      }
+      replayAfter = nextSequence;
+      if (page.events.length < limit && replayAfter < watermark) {
+        historyTruncated = true;
+        break;
+      }
+    }
+    if (replayAfter < watermark) historyTruncated = true;
     body = {
       ...recovery.timeline,
+      events: replayEvents,
+      replay_from_sequence: replayFromSequence,
+      history_truncated: historyTruncated,
       event_protocol_version: 1,
       event_epoch: recovery.epoch,
       event_cursor: recovery.cursor,
@@ -1875,102 +2209,61 @@ function emit(frame: string, onEvent: (event: AgentEventPayload) => void) {
   onEvent(cursor ? { ...event, cursor } : event);
 }
 
-export async function cancelTurnChildRuns(
+export async function cancelChildRun(
   projectId: string,
   sessionId: string,
   turnId: string,
-): Promise<{ cancelled: number } | { kind: 'failed'; detail: string }> {
+  childRunId: string,
+): Promise<
+  | { child: AgentChildRunView | null; changed: boolean }
+  | { kind: 'failed'; detail: string }
+> {
   const result = await send(
     'POST',
-    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/child-runs/cancel?${query(projectId)}`,
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/child-runs/${encodeURIComponent(childRunId)}/cancel?${query(projectId)}`,
     { body: {} },
   );
   if (isFailure(result) || isUnauthorized(result)) return { kind: 'failed', detail: 'unauthorized' };
   if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
-  const cancelled = Number((result.body as { cancelled?: unknown } | null)?.cancelled ?? 0);
-  return { cancelled: Number.isFinite(cancelled) ? cancelled : 0 };
+  const body = result.body as { child?: AgentChildRunView | null; changed?: unknown } | null;
+  return { child: body?.child ?? null, changed: Boolean(body?.changed) };
 }
 
-export async function uploadAgentSkillArchive(
-  projectId: string,
-  sessionId: string,
-  file: File,
-): Promise<AgentSkillArchiveUploadResult> {
-  const form = new FormData();
-  form.append('file', file);
-  let response: Response;
-  try {
-    response = await fetch(
-      `/api/agent/sessions/${encodeURIComponent(sessionId)}/skill-archives?${query(projectId)}`,
-      { method: 'POST', credentials: 'same-origin', body: form },
-    );
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!response.ok) return { kind: 'failed', detail: codes(payload).detail };
-  if (
-    !payload || payload.project_id !== projectId || payload.session_id !== sessionId
-    || typeof payload.archive_id !== 'string' || !/^[0-9a-f]{32}$/.test(payload.archive_id)
-    || typeof payload.filename !== 'string' || payload.filename !== file.name
-    || typeof payload.size_bytes !== 'number' || payload.size_bytes !== file.size
-    || typeof payload.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(payload.sha256)
-  ) {
-    return { kind: 'failed', detail: 'Skill 压缩包上传响应无效' };
-  }
-  return {
-    kind: 'ok',
-    attachment: {
-      archiveId: payload.archive_id,
-      filename: payload.filename,
-      sizeBytes: payload.size_bytes,
-      sha256: payload.sha256,
-    },
-  };
-}
-
-export async function saveAnswerFeedback(
+export async function readChildResult(
   projectId: string,
   sessionId: string,
   turnId: string,
-  attemptId: string,
-  rating: AgentAnswerFeedbackRating,
-): Promise<AnswerFeedbackResult> {
+  childRunId: string,
+  offset = 0,
+  limit = 200_000,
+): Promise<
+  | {
+      text: string;
+      complete: boolean;
+      next_offset: number | null;
+      sha256: string;
+      char_length: number;
+    }
+  | { kind: 'failed'; detail: string }
+> {
   const result = await send(
-    'PUT',
-    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/attempts/${encodeURIComponent(attemptId)}/feedback?${query(projectId)}`,
-    { body: { rating } },
+    'GET',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/child-runs/${encodeURIComponent(childRunId)}/result?${query(projectId, { offset, limit })}`,
   );
-  if (isFailure(result) || isUnauthorized(result)) return result;
-  if (result.response.status === 404) return { kind: 'not-found' };
+  if (isFailure(result) || isUnauthorized(result)) return { kind: 'failed', detail: 'unauthorized' };
   if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
-  const body = (result.body ?? {}) as { rating?: unknown };
-  if (body.rating !== null && body.rating !== 'up' && body.rating !== 'down') {
-    return { kind: 'failed', detail: 'malformed feedback response' };
-  }
-  return { kind: 'ok', rating: body.rating };
-}
-
-export interface AgentSkillArchiveAttachment {
-  archiveId: string;
-  filename: string;
-  sizeBytes: number;
-  sha256: string;
-}
-
-export type AgentSkillArchiveUploadResult =
-  | { kind: 'ok'; attachment: AgentSkillArchiveAttachment }
-  | Unauthorized
-  | Failure;
-
-export type AnswerFeedbackResult =
-  | { kind: 'ok'; rating: AgentAnswerFeedbackRating }
-  | { kind: 'not-found' }
-  | Unauthorized
-  | Failure;
-
-export function regenerateTurn(projectId: string, sessionId: string, turnId: string) {
-  return turnAction('regenerate', projectId, sessionId, turnId);
+  const body = result.body as {
+    text?: unknown;
+    complete?: unknown;
+    next_offset?: unknown;
+    sha256?: unknown;
+    char_length?: unknown;
+  } | null;
+  return {
+    text: String(body?.text ?? ''),
+    complete: Boolean(body?.complete),
+    next_offset: typeof body?.next_offset === 'number' ? body.next_offset : null,
+    sha256: String(body?.sha256 ?? ''),
+    char_length: Number(body?.char_length ?? 0),
+  };
 }

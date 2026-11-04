@@ -66,6 +66,16 @@ COPY scripts/harness_artifact_pins.py scripts/build_harness_wheel.py ./scripts/
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 RUN python scripts/build_harness_wheel.py --dest /wheelhouse
 RUN pip install --no-cache-dir --prefix=/install --find-links /wheelhouse -r requirements.txt
+# 外部工具（MCP，YMC07）是**可选**能力：默认镜像与之前完全一样，不含 MCP SDK，
+# 未启用 MCP 时启动、写作与本地工具都不需要它。需要外部工具的部署显式打开：
+#     docker build --build-arg INSTALL_MCP_EXTRA=true .
+# 版本从同一份 pin 读出（不写第二处字面量），wheel 仍只来自 /wheelhouse，
+# 因此不会从索引换装另一份 yanxu-harness；`mcp==2.3.0` 等额外依赖来自索引。
+ARG INSTALL_MCP_EXTRA=false
+RUN if [ "$INSTALL_MCP_EXTRA" = "true" ]; then \
+      HARNESS_VERSION="$(python -c 'import sys; sys.path.insert(0, "scripts"); from harness_artifact_pins import HARNESS_VERSION as v; print(v)')" && \
+      pip install --no-cache-dir --prefix=/install --find-links /wheelhouse "yanxu-harness[mcp]==${HARNESS_VERSION}"; \
+    fi
 # Clean up unnecessary files to reduce image size (failures here are non-fatal)
 RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /install -type f -name "*.pyc" -delete 2>/dev/null || true && \

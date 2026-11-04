@@ -31,6 +31,14 @@ REGISTRY = build_story_tool_registry()
 #: 真实目录里的只读工具（孩子能用的那一类）。
 READ_ONLY_TOOLS = ("get_material_detail", "read_document", "query_story_state")
 
+#: 只读但**孩子拿不到**的那一类：原始工作区字节读取不走故事范围判定（SA01b）。
+RAW_WORKSPACE_READ_TOOLS = ("read_document",)
+
+#: 真正会进孩子工具集的只读工具。
+CHILD_READ_ONLY_TOOLS = tuple(
+    name for name in READ_ONLY_TOOLS if name not in RAW_WORKSPACE_READ_TOOLS
+)
+
 #: 真实目录里的非只读工具：写正典/改权限/执行命令。
 NON_READ_ONLY_TOOLS = ("write_chapter", "manage_chapter", "stage_material_change")
 
@@ -121,7 +129,9 @@ def test_the_plan_carries_limits_dropped_tools_and_a_stable_spawn_identity():
     assert outcome.allowed is True, outcome.reason
     plan = outcome.plan
     assert plan is not None
-    assert plan.tools == ("get_material_detail",)
+    # RB02：读回依赖随闭包进入（同一个理由字符串），业务工具集没变。
+    assert set(plan.tools) == {"get_material_detail", "artifact.read"}
+    assert plan.dependency_tools == {"artifact.read": "bounded-tool-result-readback"}
     assert plan.material_refs == ("entity-1",)
     assert plan.max_depth == 1
     assert plan.authorization.max_depth == 1
@@ -129,7 +139,9 @@ def test_the_plan_carries_limits_dropped_tools_and_a_stable_spawn_identity():
     assert plan.dropped_tools == ("run_command", "write_chapter")
 
     payload = authorization_payload(plan)
-    assert payload["tools"] == ["get_material_detail"]
+    # RB02：授权载荷里的工具是**闭包**（业务集 + 服务端装配的读回依赖），依赖单独可读。
+    assert payload["tools"] == ["artifact.read", "get_material_detail"]
+    assert payload["dependency_tools"] == {"artifact.read": "bounded-tool-result-readback"}
     assert payload["budget_amount"] == 4.0
     assert payload["dropped_tools"] == ["run_command", "write_chapter"]
     assert not any("key" in str(field).lower() or "secret" in str(field).lower() for field in payload)
@@ -153,10 +165,27 @@ def test_a_narrower_child_policy_can_forbid_children_entirely():
     assert outcome.allowed is False and outcome.refused_code == REFUSAL_CHILD_OF_CHILD
 
 
-def test_requesting_no_tools_defaults_to_every_read_only_tool_the_parent_can_see():
+def test_requesting_no_tools_defaults_to_every_scope_safe_read_only_tool_the_parent_can_see():
     outcome = _plan()
     assert outcome.allowed is True and outcome.plan is not None
-    assert set(outcome.plan.tools) == set(READ_ONLY_TOOLS)
+    # RB02：闭包 = 业务只读集 ∪ 服务端装配的读回依赖。
+    assert set(outcome.plan.tools) == set(CHILD_READ_ONLY_TOOLS) | {"artifact.read"}
+
+
+def test_a_raw_workspace_reader_is_never_offered_even_when_requested():
+    """原始文件读取绕过故事范围判定：请求它也不进孩子工具集，但会在 `dropped_tools` 留痕。"""
+
+    outcome = _plan(
+        request=ChildRequest(
+            instruction="读一下文件",
+            requested_tools=("read_document", "get_material_detail"),
+        )
+    )
+    assert outcome.plan is not None
+    # RB02：闭包 = 业务只读集 ∪ 服务端装配的读回依赖（理由机器可读）。
+    assert set(outcome.plan.tools) == {"get_material_detail", "artifact.read"}
+    assert outcome.plan.dependency_tools == {"artifact.read": "bounded-tool-result-readback"}
+    assert outcome.plan.dropped_tools == RAW_WORKSPACE_READ_TOOLS
 
 
 @pytest.mark.parametrize("name", NON_READ_ONLY_TOOLS)

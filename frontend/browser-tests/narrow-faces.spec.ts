@@ -92,7 +92,7 @@ test('slash 命令弹窗在窄视口内可达，输入区控件不横向溢出',
         return { width: Math.round(rect.width), top: Math.round(rect.top) };
       };
       return {
-        authorization: box('select[aria-label="授权模式"]'),
+        authorization: box('[data-testid="authorization-mode-trigger"]'),
         send: box('[data-testid="composer"] button[aria-busy]'),
         scroll: document.documentElement.scrollWidth,
         viewport: window.innerWidth,
@@ -139,6 +139,9 @@ test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await page.getByRole('button', { name: '打开文稿' }).click();
+  // UI-05：390px 默认正文优先，文件树改按需覆盖；仍然可达，只是不再并排挤占正文。
+  const dock = page.getByRole('region', { name: '文稿工作区' });
+  await dock.getByRole('button', { name: '展开草稿树' }).click();
   const tree = page.getByRole('tree', { name: '项目文件' });
   await expect(tree).toBeVisible();
   await page.getByRole('button', { name: '刷新', exact: true }).click();
@@ -191,7 +194,7 @@ test('危险操作说出的是话而不是颜色，目录那一笔还要先算�
   expect(described.hasIconOnly).toBe(false);
 
   await item.click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
   const copy = (await dialog.textContent()) ?? '';
   // 确认框里是服务端算出来的影响，不是一句"确定吗"。

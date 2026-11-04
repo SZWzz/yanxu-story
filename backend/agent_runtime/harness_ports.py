@@ -57,6 +57,8 @@ from yanxu_harness.tools.outcomes import (
     ToolOutcome,
 )
 
+from .neutral_result import NEUTRAL_STATE_TO_EFFECT as _NEUTRAL_TO_EFFECT, neutral_outcome
+
 __all__ = [
     "AgentStoreApprovalStore",
     "DelegatingPolicy",
@@ -428,6 +430,19 @@ class HostToolGatewayBackend:
                     operation_id=intent.operation_id,
                     state=EffectState.UNKNOWN,
                     detail=f"{type(exc).__name__}: {exc}",
+                )
+            )
+        # YMC04：返回值也可能**声称**失败或未知（MCP 适配器的中性结果）。这里同样是 settle，
+        # 不能把它一律记成 succeeded —— 那会让「远端说失败」在账本里变成成功。
+        neutral = neutral_outcome(result)
+        if neutral is not None:
+            return self._record(
+                ToolReceipt(
+                    operation_id=intent.operation_id,
+                    state=_NEUTRAL_TO_EFFECT.get(neutral.state, EffectState.UNKNOWN),
+                    result=neutral.result,
+                    detail=neutral.detail,
+                    details=dict(neutral.details or {}),
                 )
             )
         return self._record(

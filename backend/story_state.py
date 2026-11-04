@@ -1506,6 +1506,26 @@ class StoryStateStore:
     @staticmethod
     def _note_path_key(value: str) -> list[Any]:
         # 路径里的数字段按数值比：`0010` 要排在 `0002` 之后，字符串序会把它排到前面。
+        # 中文章号也归成数字；文稿树、前文上下文和交付应沿同一章序。
+        def chapter_number(match: re.Match[str]) -> str:
+            prefix, raw, suffix = match.groups()
+            digits = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+                      "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+            if not any(unit in raw for unit in "十百千万"):
+                return prefix + "第" + "".join(str(digits[char]) for char in raw) + suffix
+            total = section = digit = 0
+            for char in raw:
+                if char in digits:
+                    digit = digits[char]
+                elif char == "万":
+                    total += (section + digit) * 10_000
+                    section = digit = 0
+                else:
+                    section += (digit or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                    digit = 0
+            return f"{prefix}第{total + section + digit}{suffix}"
+
+        value = re.sub(r"(^|/)第([零〇一二两三四五六七八九十百千万]+)([章回节卷])", chapter_number, value)
         return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
 
     def chapter_sequence(self, *, status: str | None=None) -> list[dict[str, Any]]:
@@ -3105,6 +3125,11 @@ class StoryStateStore:
             return None
         lower = float("-inf") if start is None else start
         return lower <= at_rank and (stop is None or at_rank < stop)
+
+    def record_type_of(self, record_id: str) -> str | None:
+        """这个 id 在本项目里属于哪一类记录（读不到/跨项目都回 `None`）。"""
+
+        return story_scope_repository.record_type_of(self, record_id=record_id)
 
     def record_scope(self, *, record_type: str, record_id: str, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:
         return story_scope_repository.record_scope(self, record_type=record_type, record_id=record_id, viewer_entity_id=viewer_entity_id, at_position_id=at_position_id, reader_position_id=reader_position_id)

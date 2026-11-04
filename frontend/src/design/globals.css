@@ -1,5 +1,13 @@
 @import 'tailwindcss';
-@import '@xyflow/react/dist/style.css';
+@import '@heroui/styles/base/base.css' layer(base);
+@import '@heroui/styles/base/scrollbar.css' layer(base);
+@import '@heroui/styles/themes/default' layer(theme);
+/* UI-06：按钮样式随公共入口确定加载。
+   之前只有资料编辑的懒加载 CSS 引了它，于是“先访问资料再进文稿”才有内边距，
+   冷启动直达文稿时保存/预览按钮会变成 32×24 的裸文字。 */
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/button.css' layer(components);
 
 /* Ported from beautiful-ui `app/globals.css` @ ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc.
  * Adaptation points are marked ADAPTATION. Dark mode stays class-based so the
@@ -249,6 +257,13 @@
   transition-timing-function: var(--sidebar-easing);
 }
 
+.glide-menu-highlight {
+  transition:
+    top 220ms var(--sidebar-easing),
+    height 220ms var(--sidebar-easing),
+    opacity 150ms ease;
+}
+
 .sidebar-copy {
   opacity: 1;
   transform: translateX(0);
@@ -365,6 +380,66 @@
   }
 }
 
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yanxu-logo-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.005);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.yanxu-home-logo {
+  transform-origin: center 62%;
+  animation: yanxu-logo-arrive 720ms var(--ease-out-strong) both;
+}
+
+.yanxu-home-copy {
+  animation: fade-up 420ms 100ms var(--ease-out-strong) both;
+}
+
+@keyframes composer-autocomplete-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.composer-autocomplete-enter {
+  transform-origin: bottom left;
+  animation: composer-autocomplete-enter 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
 .agent-activity-shimmer {
   display: inline-block;
   color: var(--ink-2);
@@ -373,7 +448,37 @@
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: agent-activity-shimmer 1.8s linear infinite;
+  animation: agent-activity-shimmer 1.4s linear infinite;
+}
+
+@keyframes approval-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.approval-card-enter {
+  animation: approval-card-enter 380ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes approval-step-roll {
+  from {
+    opacity: 0;
+    transform: translateY(0.55em);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.approval-step-roll {
+  animation: approval-step-roll 350ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 @keyframes agent-activity-shimmer {
@@ -537,4 +642,22 @@
   color: var(--color-red);
   text-decoration: line-through;
   cursor: help;
+}
+
+
+/* UI-09：粗指针设备（手机/触屏）的可点击区域按约 44px 给出，图标本体不变。
+   44px 是本轮触控体验目标，不是声称所有更小控件都违反 WCAG AA（2.5.8 的 24px/间距例外另行量测）。 */
+@media (pointer: coarse) {
+  nav[aria-label="项目内容"] button,
+  .sidebar-row button,
+  .sidebar-workspace-actions button,
+  .sidebar-footer-actions button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .story-face-toggle,
+  #document-panel header button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }

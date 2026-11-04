@@ -1,7 +1,7 @@
 """已安装 Harness 发行物的**运行时**契约：版本对上、符号在，否则明确拒绝。
 
 HA01 把发行物钉死（`vendor/harness/` + `scripts/harness_artifact_pins.py` + 依赖声明
-`yanxu-harness==0.3.0a1`），测试也按摘要核对过 —— 但那些都是**构建期与测试期**的门。跑起来之后
+`yanxu-harness==0.5.0a1`），测试也按摘要核对过 —— 但那些都是**构建期与测试期**的门。跑起来之后
 没有任何东西检查"现在 import 到的这一个"是不是被验收过的那一个：有人把 wheel 换成别的版本
 （回退旧版本、或装上别人的本地构建），宿主照样 import，坏起来是随机的 `TypeError`，而有些差异
 **不会崩**（只是行为不同）—— 那正是 HA04 说的"只回退 wheel 不行，宿主已 import 0.2.0a1 的新词汇"
@@ -28,7 +28,7 @@ from typing import Any
 HARNESS_DISTRIBUTION = "yanxu-harness"
 
 #: 已验收并锁定的版本。改这里必须同时改 `scripts/harness_artifact_pins.py`（用例会红）。
-HARNESS_REQUIRED_VERSION = "0.3.0a1"
+HARNESS_REQUIRED_VERSION = "0.5.0a1"
 
 #: 宿主 import 过的 Harness 模块（`tests/agent_runtime/test_harness_runtime_guard.py` 会拿
 #: `backend/**` 里的 `from yanxu_harness…` 与这张表逐项对齐，新增依赖不许悄悄绕过这道门）。
@@ -38,6 +38,10 @@ HARNESS_IMPORT_MODULES: tuple[str, ...] = (
     "yanxu_harness.context.artifacts",
     "yanxu_harness.decisions",
     "yanxu_harness.errors",
+    # YMC02：MCP 客户端的唯一入口。导入它**不会**拉起 SDK（`load_sdk()` 才拉），
+    # 所以它属于基础安装的可导入集，不需要 extra 才能通过这道门。
+    "yanxu_harness.integrations.mcp",
+    "yanxu_harness.integrations.mcp.errors",
     "yanxu_harness.runtime",
     "yanxu_harness.storage.ports",
     "yanxu_harness.tasks",
@@ -46,6 +50,21 @@ HARNESS_IMPORT_MODULES: tuple[str, ...] = (
     "yanxu_harness.tools.execution",
     "yanxu_harness.tools.outcomes",
     "yanxu_harness.tools.policy",
+    # H50-03/04/06/07/10：控制面与计划层（ADR 选定的公开 port/类型）。
+    "yanxu_harness.extensions",
+    "yanxu_harness.plans",
+    "yanxu_harness.plans.acceptance",
+    "yanxu_harness.plans.bindings",
+    "yanxu_harness.plans.codec",
+    "yanxu_harness.plans.ports",
+    "yanxu_harness.plans.types",
+    "yanxu_harness.tasks.budgets",
+    "yanxu_harness.tasks.inbox",
+    "yanxu_harness.tasks.typed_budget_store",
+    "yanxu_harness.context.step_assembler",
+    "yanxu_harness.context.step_context",
+    "yanxu_harness.context.step_preparation",
+    "yanxu_harness.tasks.types",
 )
 
 #: 宿主**行为正确性**依赖的具体符号。挑的标准不是"能 import"，而是"少了它要么静默改语义、
@@ -71,11 +90,19 @@ HARNESS_REQUIRED_SYMBOLS: tuple[tuple[str, str], ...] = (
     # HA05：子任务的预算单位与授权形状。
     ("yanxu_harness.tasks", "BudgetUnit"),
     ("yanxu_harness.tasks", "ChildAuthorization"),
+    # YMC02–YMC05：MCP 宿主链依赖的具体符号。缺了任何一个，要么静默降级成“没有外部工具”，
+    # 要么丢掉一次准入的冻结/漂移判定；单适配器函数名写错也会在这里暴露。
+    ("yanxu_harness.integrations.mcp", "McpClientManager"),
+    ("yanxu_harness.integrations.mcp", "McpToolAdapter"),
+    ("yanxu_harness.integrations.mcp", "McpServerConfig"),
+    ("yanxu_harness.integrations.mcp", "discover_catalog"),
+    ("yanxu_harness.integrations.mcp", "check_binding"),
+    ("yanxu_harness.integrations.mcp", "codec_result"),
 )
 
 #: 怎么修。写在一处，报错与文档共用同一句话。
 HARNESS_REPAIR_HINT = (
-    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.3.0a1`，制品与摘要见 "
+    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.5.0a1`，制品与摘要见 "
     "`vendor/harness/`，pin 见 `scripts/harness_artifact_pins.py`）；"
     "不要用另一个版本的 wheel 跑这个构建"
 )

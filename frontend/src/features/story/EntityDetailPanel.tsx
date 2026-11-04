@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHoriz } from 'iconoir-react';
 
 import { EntityScopeSections } from './EntityScopeSections';
 import { EntityAssetSlot } from './EntityAssetSlot';
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { StoryGraphPanel } from './StoryGraphPanel';
 import { EntityEditorFields } from './EntityEditorFields';
 import { StoryResultPagination } from './StoryResultPagination';
@@ -23,6 +26,8 @@ import { getEntityPresentationPolicy, type LegacyEntityManager } from './entity-
 import { MaterialInformationControl } from './material-library/MaterialInformationControl';
 import { MaterialCandidatePreview } from './material-library/MaterialCandidatePreview';
 import { MaterialFieldsSection } from './material-fields/MaterialFieldsSection';
+import { MaterialReferenceValue } from './material-fields/MaterialReferenceValue';
+import { MaterialEditActionsContext, type MaterialEditAction, type MaterialEditTarget } from './material-editing/materialEditActions';
 import {
   useMaterialEditSection,
   type MaterialKeepOutcome,
@@ -482,70 +487,63 @@ function RelationshipCard({
       <EvidenceList items={relationship.evidence} />
       {editing ? (
         <div className="mt-2 grid gap-2 rounded-chip border border-line p-2 sm:grid-cols-2">
-          <label className="block text-meta text-ink-3">
-            关系类型
-            <select
-              aria-label="编辑关系类型"
-              className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-              value={draft.relation_type}
-              disabled={saving || conflict}
-              onChange={(event) => setDraft((current) => ({ ...current, relation_type: event.target.value }))}
-            >
-              {relationTypes.map((type) => (
-                <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, relationTypes)}</option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-meta text-ink-3">
-            关系状态
-            <select
-              aria-label="关系状态"
-              className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-              value={draft.status}
-              disabled={saving || conflict}
-              onChange={(event) => setDraft((current) => ({ ...current, status: event.target.value }))}
-            >
-              {['active', 'ended', 'rumored', 'secret', 'disputed', 'unknown'].map((status) => (
-                <option key={status} value={status}>{storyRelationshipStatusLabel(status)}</option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-meta text-ink-3">
-            置信度
-            <select
-              aria-label="关系置信度"
-              className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-              value={draft.confidence}
-              disabled={saving || conflict}
-              onChange={(event) => setDraft((current) => ({ ...current, confidence: event.target.value }))}
-            >
-              {FACT_CONFIDENCE_OPTIONS.map((confidence) => <option key={confidence} value={confidence}>{storyConfidenceLabel(confidence)}</option>)}
-            </select>
-          </label>
-          <label className="block text-meta text-ink-3">
-            可见性
-            <select
-              aria-label="关系可见性"
-              className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-              value={draft.visibility}
-              disabled={saving || conflict}
-              onChange={(event) => setDraft((current) => ({ ...current, visibility: event.target.value }))}
-            >
-              <option value="public">公开</option>
-              <option value="pov-limited">仅指名</option>
-              <option value="private">不公开</option>
-            </select>
-          </label>
-          <label className="block text-meta text-ink-3">
-            关系说明
-            <textarea
-              aria-label="关系说明"
-              className="mt-1 min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink sm:col-span-2"
-              value={draft.notes}
-              disabled={saving || conflict}
-              onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))}
-            />
-          </label>
+          <ProjectSelect
+            label="关系类型"
+            ariaLabel="编辑关系类型"
+            value={draft.relation_type}
+            disabled={saving || conflict}
+            options={relationTypes.map((type) => ({
+              id: type.id, label: storyRelationTypeLabel(type.id, relationTypes),
+            }))}
+            onChange={(relationType) => setDraft((current) => ({
+              ...current, relation_type: relationType ?? current.relation_type,
+            }))}
+          />
+          <ProjectSelect
+            label="关系状态"
+            ariaLabel="关系状态"
+            value={draft.status}
+            disabled={saving || conflict}
+            options={['active', 'ended', 'rumored', 'secret', 'disputed', 'unknown'].map((status) => ({
+              id: status, label: storyRelationshipStatusLabel(status),
+            }))}
+            onChange={(status) => setDraft((current) => ({ ...current, status: status ?? current.status }))}
+          />
+          <ProjectSelect
+            label="置信度"
+            ariaLabel="关系置信度"
+            value={draft.confidence}
+            disabled={saving || conflict}
+            options={FACT_CONFIDENCE_OPTIONS.map((confidence) => ({
+              id: confidence, label: storyConfidenceLabel(confidence),
+            }))}
+            onChange={(confidence) => setDraft((current) => ({
+              ...current, confidence: confidence ?? current.confidence,
+            }))}
+          />
+          <ProjectSelect
+            label="可见性"
+            ariaLabel="关系可见性"
+            value={draft.visibility}
+            disabled={saving || conflict}
+            options={[
+              { id: 'public', label: '公开' },
+              { id: 'pov-limited', label: '仅指名' },
+              { id: 'private', label: '不公开' },
+            ]}
+            onChange={(visibility) => setDraft((current) => ({
+              ...current, visibility: visibility ?? current.visibility,
+            }))}
+          />
+          <ProjectTextAreaField
+            label="关系说明"
+            ariaLabel="关系说明"
+            className="sm:col-span-2"
+            value={draft.notes}
+            disabled={saving || conflict}
+            onChange={(notes) => setDraft((current) => ({ ...current, notes }))}
+            rows={3}
+          />
           {message ? <p role="status" className="text-ui text-ink-2">{message}</p> : null}
           {latest.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取关系最新版…</p> : null}
           {latest.kind === 'failed' ? <p role="alert" className="text-ui text-red">关系读不到：{latest.detail}</p> : null}
@@ -708,6 +706,16 @@ export function EntityDetailPanel({
   const relationshipRequest = useRef(0);
   const factRequest = useRef(0);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [detailView, setDetailView] = useState<'profile' | 'story'>('profile');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [editActions, setEditActions] = useState<Partial<Record<MaterialEditTarget, MaterialEditAction>>>({});
+  const registerEditAction = useCallback((target: MaterialEditTarget, action: MaterialEditAction) => {
+    setEditActions((current) => ({ ...current, [target]: action }));
+    return () => setEditActions((current) => current[target] === action ? { ...current, [target]: undefined } : current);
+  }, []);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
+  useEffect(() => { setSummaryExpanded(false); }, [projectId, entity.id, entity.summary]);
+  useEffect(() => { setDetailView('profile'); }, [projectId, entity.id]);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editRevisionId, setEditRevisionId] = useState(entity.revision_id);
@@ -1461,10 +1469,10 @@ export function EntityDetailPanel({
     : relationships.kind === 'ok' && facts.kind === 'ok'
       ? `${relationships.hasMore || facts.hasMore || relationships.offset > 0 || facts.offset > 0 ? '已读 ' : ''}${evidenceRows.length} 条证据`
       : relationships.kind === 'loading' || facts.kind === 'loading' ? '证据读取中' : '证据未读取';
-  const hasDedicatedProfileEditor = presentation.profileEditor !== 'none'
-    && presentation.profileEditor !== 'specialized_compatibility';
-  const materialFieldsSection = !presentation.readOnlyCompatibility && activeRelationshipPhaseId === null ? (
+  const materialFieldsSection = !presentation.readOnlyCompatibility ? (
     <MaterialFieldsSection
+      defaultExpanded
+      compactRead
       projectId={projectId}
       entity={entity}
       onEntityReloaded={onEntityReloaded}
@@ -1475,16 +1483,17 @@ export function EntityDetailPanel({
   ) : null;
 
   return (
+    <MaterialEditActionsContext.Provider value={registerEditAction}>
     <aside
       aria-label={`${entity.name}详情`}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface"
+      className="@container/detail flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface"
       data-testid="story-entity-detail"
     >
       <div className="min-h-0 flex-1 overflow-auto" data-testid="entity-detail-content">
       {/* 卡头（Figma 204）：形象图槽位在左，名字与两枚徽章同一行，简介在下一行，
           右侧只留两个动作 —— 编辑 与 ⋯。来源文档与局部图都收进 ⋯ 里。 */}
-      <header className="relative grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-2 p-4 md:grid-rows-[min-content_1fr] md:p-6">
-        <div className="md:row-span-2">
+      <header className="relative grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-2 p-4 @min-[32rem]/detail:grid-rows-[min-content_1fr] @min-[32rem]/detail:p-6">
+        <div className="@min-[32rem]/detail:row-span-2">
           <EntityAssetSlot
           initial={entity.name.slice(0, 1)}
           projectId={projectId}
@@ -1494,7 +1503,7 @@ export function EntityDetailPanel({
           refreshToken={refreshToken}
           />
         </div>
-        <div className="min-w-0 md:pr-24">
+        <div className="min-w-0 @min-[32rem]/detail:pr-40">
           {editing ? (
             <EntityEditorFields
               kind={entity.kind}
@@ -1533,23 +1542,49 @@ export function EntityDetailPanel({
           )}
         </div>
         {!editing ? (
-          <div className="col-span-2 flex min-w-0 flex-col gap-2 md:col-span-1 md:col-start-2">
-            <p className="break-words text-body text-ink">{entity.summary || '暂无简介'}</p>
-            <p data-testid="entity-header-meta" className="flex flex-wrap gap-x-2 font-mono text-meta text-ink-3 [overflow-wrap:anywhere]">
-              <span title={entity.revision_id} aria-label={`资料版本 ${entity.revision_id}`}>{entity.revision_id.slice(0, 12)}</span>
-              {presentation.sections.evidence ? <span>· {evidenceMeta}</span> : null}
-              {presentation.sections.relationshipSummary ? <span>· {associationMeta}</span> : null}
-            </p>
+          <div className="col-span-2 flex min-w-0 flex-col gap-2 @min-[32rem]/detail:col-span-1 @min-[32rem]/detail:col-start-2">
+            <p
+              id={`entity-summary-${entity.id}`}
+              data-testid="entity-summary"
+              className={`max-w-prose whitespace-pre-line break-words text-body leading-7 text-ink ${entity.summary.length > 180 && !summaryExpanded ? 'line-clamp-3' : ''}`}
+            >{entity.summary || '暂无简介'}</p>
+            {entity.summary.length > 180 ? (
+              <Button size="xs" variant="quiet" className="self-start" aria-expanded={summaryExpanded}
+                aria-controls={`entity-summary-${entity.id}`} onClick={() => setSummaryExpanded((value) => !value)}>
+                {summaryExpanded ? '收起简介' : '展开简介'}
+              </Button>
+            ) : null}
           </div>
         ) : null}
-        <div className="col-span-2 flex items-center justify-end gap-1 md:absolute md:top-6 md:right-6">
+        <div className="col-span-2 flex items-center justify-end gap-1 @min-[32rem]/detail:absolute @min-[32rem]/detail:top-6 @min-[32rem]/detail:right-6">
+              {!presentation.readOnlyCompatibility ? (
+                <>
+                  {!editing ? <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>编辑简介</Button> : null}
+                  <ProjectSelect
+                    label="选择编辑内容"
+                    ariaLabel="选择编辑内容"
+                    labelClassName="sr-only"
+                    className="w-8! shrink-0"
+                    triggerClassName="h-8 w-8! min-w-0! gap-0 px-1"
+                    placeholder=""
+                    value={null}
+                    options={[
+                      { id: 'summary', label: '名称与简介' },
+                      ...(presentation.profileEditor && !presentation.readOnlyCompatibility ? [{ id: 'profile', label: '详细设定', disabled: !editActions.profile }] : []),
+                      { id: 'attributes', label: '扩展属性', disabled: !editActions.attributes },
+                    ]}
+                    onChange={(target) => {
+                      if (target === 'summary') beginEdit();
+                      else if (target === 'profile' || target === 'attributes') {
+                        setDetailView('profile');
+                        editActions[target]?.();
+                      }
+                    }}
+                  />
+                </>
+              ) : null}
           {editing ? null : (
             <>
-              {!presentation.readOnlyCompatibility ? (
-                <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
-                  编辑
-                </Button>
-              ) : null}
               <div className="relative">
                 <Button
                   size="sm"
@@ -1608,79 +1643,108 @@ export function EntityDetailPanel({
         </div>
       </header>
 
-      <div className="space-y-4 px-4 pb-4 text-ui md:px-6 md:pb-6">
-        {presentation.profileEditor === 'world_rule' && activeRelationshipPhaseId === null ? (
+      {!presentation.readOnlyCompatibility ? (
+        <nav aria-label="资料内容" className="mx-4 mb-2 flex gap-1 border-b border-line-soft pb-2 md:mx-6">
+          {([{ id: 'profile', label: '设定' }, { id: 'story', label: '故事关联' }] as const).map((view) => (
+            <button
+              key={view.id}
+              type="button"
+              aria-pressed={detailView === view.id}
+              aria-controls={`entity-${view.id}-${entity.id}`}
+              onClick={() => setDetailView(view.id)}
+              className={`min-h-9 rounded-control px-3 text-ui font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                detailView === view.id ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'
+              }`}
+            >
+              {view.label}
+            </button>
+          ))}
+        </nav>
+      ) : null}
+      <div className="px-4 pb-4 text-ui md:px-6 md:pb-6">
+        {graphOpen ? (
+          <div id={`story-graph-${entity.id}`}>
+            <StoryGraphPanel
+              key={`${projectId}:${entity.id}`}
+              projectId={projectId}
+              initialFocus={{ id: entity.id, type: 'entity', label: entity.name }}
+              onOpenEntity={onOpenEntity}
+            />
+          </div>
+        ) : null}
+      {/* Keep both views mounted so switching never discards an author's draft. */}
+      <div id={`entity-profile-${entity.id}`} hidden={detailView !== 'profile'} className="space-y-5">
+        {materialFieldsSection}
+        {presentation.profileEditor === 'world_rule' ? (
           <WorldRuleProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'world_rule' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'world_rule' ? (
           <WorldRuleBindingSection
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'character' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'character' ? (
           <CharacterProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'world' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'world' ? (
           <WorldProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.sections.worldRuleOwnershipSummary && activeRelationshipPhaseId === null ? (
+        {presentation.sections.worldRuleOwnershipSummary ? (
           <WorldRuleOwnershipSummary
             projectId={projectId}
             world={entity}
             onOpenEntity={onOpenEntity}
           />
         ) : null}
-        {presentation.profileEditor === 'organization' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'organization' ? (
           <OrganizationProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'faction' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'faction' ? (
           <FactionProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'place' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'place' ? (
           <PlaceProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'term' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'term' ? (
           <TermProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'object' && activeRelationshipPhaseId === null ? (
+        {presentation.profileEditor === 'object' ? (
           <ObjectProfileEditor
             projectId={projectId}
             entity={entity}
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {/* 自定义扩展字段是作者设定的补充，紧跟内置档案；无专用档案的资料仍留在通用明细区。 */}
-        {hasDedicatedProfileEditor ? materialFieldsSection : null}
         {presentation.profileEditor === 'specialized_compatibility' ? (
           <section aria-label="专用资料兼容提示" className="rounded-chip border border-line bg-inset px-3 py-2.5">
             <h3 className="text-ui font-medium text-ink">旧版{presentation.legacyEntry}记录</h3>
@@ -1722,7 +1786,7 @@ export function EntityDetailPanel({
           </section>
         ) : null}
         {/* 常用设定（Figma 204）：这一条资料自己写着的键值行。没有就不画这一块。 */}
-        {metadataRows.length > 0 && activeRelationshipPhaseId === null ? (
+        {metadataRows.length > 0 ? (
           <section aria-label="常用设定" data-testid="entity-settings-rows">
             <h3 className="text-ui text-ink-3">常用设定</h3>
             <dl className="mt-2 text-ui">
@@ -1736,16 +1800,19 @@ export function EntityDetailPanel({
           </section>
         ) : null}
 
-        {graphOpen ? (
-          <div id={`story-graph-${entity.id}`}>
-            <StoryGraphPanel
-              key={`${projectId}:${entity.id}`}
-              projectId={projectId}
-              initialFocus={{ id: entity.id, type: 'entity', label: entity.name }}
-              onOpenEntity={onOpenEntity}
-            />
-          </div>
+        {/* 资料候选（AM22）：Agent 暂存的候选，只有作者勾选并采用才会写入。 */}
+        {!presentation.readOnlyCompatibility ? (
+          <MaterialCandidatePreview
+            projectId={projectId}
+            entity={entity}
+            onEntityReloaded={onEntityReloaded}
+            materialTypeKey={materialTypeId ?? undefined}
+            onFieldsChanged={() => setMaterialFieldsRefresh((token) => token + 1)}
+          />
         ) : null}
+      </div>
+      <div id={`entity-story-${entity.id}`} hidden={detailView !== 'story'} className="space-y-4">
+        <p className="py-2 text-ui text-ink-2">查看这条资料与人物、章节和情节的联系。</p>
         {/* 关联四行式（Figma 204）：关系 / 关联章节 / 事实 / 故事线。
             下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
        {presentation.sections.relationshipSummary ? <section aria-label="关联" data-testid="entity-relations-summary">
@@ -1855,53 +1922,6 @@ export function EntityDetailPanel({
           </div>
         </section> : null}
 
-        {presentation.sections.timeline && activeRelationshipPhaseId === null ? (
-          <EntityTimelineSection
-            key={`${projectId}:${entity.id}`}
-            projectId={projectId}
-            entity={entity}
-            relationTypes={catalogRelationTypes}
-            namesById={namesById}
-            refreshToken={refreshToken}
-            onOpenSource={onOpenSource}
-          />
-        ) : null}
-
-        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
-        {presentation.sections.scope && activeRelationshipPhaseId === null ? (
-          <EntityScopeSections
-            projectId={projectId}
-            recordType="entity"
-            recordId={entity.id}
-            namesById={namesById}
-            entityOptions={entityOptions}
-            refreshToken={refreshToken}
-          />
-        ) : null}
-
-        {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
-            摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
-        {/* 资料候选（AM22）：Agent 暂存的候选，只有作者勾选并采用才会写入。 */}
-        {!presentation.readOnlyCompatibility ? (
-          <MaterialCandidatePreview
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-            materialTypeKey={materialTypeId ?? undefined}
-            onFieldsChanged={() => setMaterialFieldsRefresh((token) => token + 1)}
-          />
-        ) : null}
-        {!hasDedicatedProfileEditor ? materialFieldsSection : null}
-        {presentation.sections.scope ? (
-          <section aria-label="信息范围" className="border-t border-line pt-3">
-            <h3 className="text-ui font-medium text-ink">信息范围</h3>
-            <MaterialInformationControl
-              cognitionCount={cognitions.kind === 'ok' ? cognitions.rows.length : null}
-              disclosureCount={null}
-              modelReadable={null}
-            />
-          </section>
-        ) : null}
         {presentation.sections.relationships ? <section aria-label="关联人物与地点" className="border-t border-line pt-3">
           <div className="flex items-center gap-2">
             <h3 className="min-w-0 flex-1 font-medium">关联人物与地点</h3>
@@ -1953,58 +1973,49 @@ export function EntityDetailPanel({
           {relationshipFormOpen ? (
             <div aria-label="新增关系表单" className="mt-2 rounded-chip border border-line bg-surface p-2">
               <div className="flex flex-wrap items-end gap-2">
-                <label className="min-w-0 flex-1 text-meta text-ink-3">
-                  搜索另一端资料
-                  <input
-                    aria-label="搜索另一端资料"
-                    className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-                    value={counterpartQuery}
-                    onChange={(event) => setCounterpartQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void searchCounterparts();
-                      }
-                    }}
-                    placeholder="按名称或简介搜索"
-                  />
-                </label>
+                <ProjectTextField
+                  label="搜索另一端资料"
+                  ariaLabel="搜索另一端资料"
+                  className="min-w-0 flex-1"
+                  value={counterpartQuery}
+                  onChange={setCounterpartQuery}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void searchCounterparts();
+                    }
+                  }}
+                  placeholder="按名称或简介搜索"
+                />
                 <Button size="sm" variant="ghost" onClick={() => void searchCounterparts()}>搜索另一端</Button>
               </div>
               {counterparts.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在搜索资料…</p> : null}
               {counterparts.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">候选资料读不到：{counterparts.detail}</p> : null}
               <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                <label className="text-meta text-ink-3">
-                  关系另一端
-                  <select
-                    aria-label="关系另一端"
-                    className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-                    value={counterpartId}
-                    onChange={(event) => setCounterpartId(event.target.value)}
-                    disabled={counterparts.kind !== 'ok' || counterparts.rows.length === 0}
-                  >
-                    <option value="">选择另一端</option>
-                    {counterparts.kind === 'ok' ? counterparts.rows.map((row) => (
-                      <option key={row.id} value={row.id}>{row.name} · {storyEntityKindLabel(row.kind)}</option>
-                    )) : null}
-                  </select>
-                </label>
+                <ProjectSelect
+                  label="关系另一端"
+                  ariaLabel="关系另一端"
+                  value={counterpartId}
+                  placeholder="选择另一端"
+                  disabled={counterparts.kind !== 'ok' || counterparts.rows.length === 0}
+                  options={counterparts.kind === 'ok' ? counterparts.rows.map((row) => ({
+                    id: row.id, label: `${row.name} · ${storyEntityKindLabel(row.kind)}`,
+                  })) : []}
+                  onChange={(id) => setCounterpartId(id ?? '')}
+                />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-end gap-2">
-                    <label className="min-w-[140px] flex-1 text-meta text-ink-3">
-                      关系类型
-                      <select
-                        aria-label="关系类型"
-                        className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-                        value={relationshipType}
-                        onChange={(event) => setRelationshipType(event.target.value)}
-                      >
-                        <option value="">选择类型</option>
-                        {availableRelationshipTypes.map((type) => (
-                          <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, catalogRelationTypes)}</option>
-                        ))}
-                      </select>
-                    </label>
+                    <ProjectSelect
+                      label="关系类型"
+                      ariaLabel="关系类型"
+                      className="min-w-[140px] flex-1"
+                      value={relationshipType}
+                      placeholder="选择类型"
+                      options={availableRelationshipTypes.map((type) => ({
+                        id: type.id, label: storyRelationTypeLabel(type.id, catalogRelationTypes),
+                      }))}
+                      onChange={(id) => setRelationshipType(id ?? '')}
+                    />
                     <RelationTypeManager
                       projectId={projectId}
                       types={catalogRelationTypes}
@@ -2015,18 +2026,16 @@ export function EntityDetailPanel({
                     <p className="mt-1 text-meta text-ink-3">当前两个端点没有可用关系类型；可以调整目录或端点位置。</p>
                   ) : null}
                 </div>
-                <label className="text-meta text-ink-3">
-                  当前资料在关系中的位置
-                  <select
-                    aria-label="当前资料在关系中的位置"
-                    className="mt-1 block w-full rounded-chip border border-line bg-inset px-2 py-1 text-ui text-ink"
-                    value={relationshipDirection}
-                    onChange={(event) => setRelationshipDirection(event.target.value as 'source' | 'target')}
-                  >
-                    <option value="source">当前资料是起点</option>
-                    <option value="target">当前资料是终点</option>
-                  </select>
-                </label>
+                <ProjectSelect
+                  label="当前资料在关系中的位置"
+                  ariaLabel="当前资料在关系中的位置"
+                  value={relationshipDirection}
+                  options={[
+                    { id: 'source', label: '当前资料是起点' },
+                    { id: 'target', label: '当前资料是终点' },
+                  ]}
+                  onChange={(direction) => setRelationshipDirection((direction ?? 'source') as 'source' | 'target')}
+                />
               </div>
               {counterparts.kind === 'ok' && counterparts.hasMore ? (
                 <Button
@@ -2054,6 +2063,200 @@ export function EntityDetailPanel({
           ) : null}
         </section> : null}
 
+        {presentation.sections.facts && activeRelationshipPhaseId === null ? <section aria-label="相关事实">
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 font-medium">相关事实</h3>
+            <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={factEditorId !== null || authorEntityOptions.length === 0} onClick={beginFactCreate}>
+              登记事实
+            </Button>
+          </div>
+          {factEditorNotice ? <p role="status" className="mt-1 text-ui text-ink-2">{factEditorNotice}</p> : null}
+          {facts.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">读取事实中…</p> : null}
+          {facts.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">事实读不到：{facts.detail}</p> : null}
+          {facts.kind === 'ok' && facts.rows.length === 0 ? (
+            <p className="mt-1 text-ui text-ink-3">还没有登记相关事实。</p>
+          ) : null}
+          {facts.kind === 'ok' ? (
+            <ul className="mt-1 space-y-2">
+              {visibleFacts.map((row) => {
+                const subject = row.subject_entity_id === entity.id ? entity.name : namesById.get(row.subject_entity_id);
+                return (
+                  <li key={row.id} className="rounded-chip border border-line bg-surface p-2" data-story-result-card>
+                    <p className="break-words">
+                      <span className="font-medium">{subject ?? <MaterialReferenceValue projectId={projectId} entityId={row.subject_entity_id} onOpen={onOpenEntity} />}</span>
+                      {' '}{row.predicate}{' '}
+                      <span className="font-medium">{row.object_entity_id ? (
+                        namesById.has(row.object_entity_id) ? (
+                          <Button size="xs" variant="quiet" aria-label={`打开资料 ${namesById.get(row.object_entity_id)}`} onClick={() => onOpenEntity(row.object_entity_id!)}>
+                            {namesById.get(row.object_entity_id)}
+                          </Button>
+                        ) : <MaterialReferenceValue projectId={projectId} entityId={row.object_entity_id} onOpen={onOpenEntity} />
+                      ) : row.object_value || '（无对象）'}</span>
+                    </p>
+                    <p className="mt-1 text-meta text-ink-3">{storyFactStatusLabel(row.status)} · {storyConfidenceLabel(row.confidence)}</p>
+                    <EvidenceList items={row.evidence} />
+                    <Button size="xs" variant="quiet" className="mt-1" disabled={factEditorId !== null} onClick={() => beginFactEdit(row)}>
+                      编辑事实
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {factPageError ? <p role="alert" className="mt-1 text-ui text-red">后续事实读不到：{factPageError}</p> : null}
+          {facts.kind === 'ok' ? <StoryResultPagination
+            label="事实"
+            start={factPageStart}
+            count={facts.rows.length}
+            pageSize={ENTITY_DETAIL_RESULT_PAGE_SIZE}
+            hasMore={facts.hasMore}
+            loading={loadingMoreFacts}
+            onPageStartChange={setFactPageStart}
+            onLoadMore={async () => {
+              const nextStart = await loadMoreFacts();
+              return nextStart === null ? null : Math.floor(nextStart / ENTITY_DETAIL_RESULT_PAGE_SIZE) * ENTITY_DETAIL_RESULT_PAGE_SIZE;
+            }}
+          /> : null}
+          {factEditorId !== null ? (
+            <div className="mt-2 grid gap-2 rounded-chip border border-line bg-inset p-2 sm:grid-cols-2" aria-label={factEditorId === 'new' ? '登记事实表单' : '编辑事实表单'}>
+              <ProjectSelect
+                label="事实主体"
+                ariaLabel="事实主体"
+                value={factDraft.subjectEntityId}
+                disabled={factSaving}
+                options={Array.from(factEntityOptionsById, ([id, label]) => ({ id, label }))}
+                onChange={(subjectEntityId) => setFactDraft((current) => ({
+                  ...current, subjectEntityId: subjectEntityId ?? current.subjectEntityId,
+                }))}
+              />
+              <ProjectTextField
+                label="事实谓词"
+                ariaLabel="事实谓词"
+                value={factDraft.predicate}
+                disabled={factSaving}
+                onChange={(predicate) => setFactDraft((current) => ({ ...current, predicate }))}
+              />
+              <ProjectSelect
+                label="事实对象形式"
+                ariaLabel="事实对象形式"
+                value={factDraft.objectMode}
+                disabled={factSaving}
+                options={[
+                  { id: 'literal', label: '文字' },
+                  { id: 'entity', label: '另一条资料' },
+                ]}
+                onChange={(objectMode) => setFactDraft((current) => ({
+                  ...current, objectMode: (objectMode ?? current.objectMode) as FactDraft['objectMode'],
+                }))}
+              />
+              {factDraft.objectMode === 'entity' ? (
+                <ProjectSelect
+                  label="事实对象资料"
+                  ariaLabel="事实对象资料"
+                  value={factDraft.objectEntityId}
+                  disabled={factSaving}
+                  placeholder="选择资料"
+                  options={Array.from(factEntityOptionsById, ([id, label]) => ({ id, label }))}
+                  onChange={(objectEntityId) => setFactDraft((current) => ({
+                    ...current, objectEntityId: objectEntityId ?? '',
+                  }))}
+                />
+              ) : (
+                <ProjectTextField
+                  label="事实对象文字"
+                  ariaLabel="事实对象文字"
+                  value={factDraft.objectValue}
+                  disabled={factSaving}
+                  onChange={(objectValue) => setFactDraft((current) => ({ ...current, objectValue }))}
+                />
+              )}
+              <ProjectSelect
+                label="事实状态"
+                ariaLabel="事实状态"
+                value={factDraft.status}
+                disabled={factSaving}
+                options={FACT_STATUSES.map((status) => ({ id: status, label: storyFactStatusLabel(status) }))}
+                onChange={(status) => setFactDraft((current) => ({ ...current, status: status ?? current.status }))}
+              />
+              <ProjectSelect
+                label="事实置信度"
+                ariaLabel="事实置信度"
+                value={factDraft.confidence}
+                disabled={factSaving}
+                options={FACT_CONFIDENCE_OPTIONS.map((confidence) => ({
+                  id: confidence, label: storyConfidenceLabel(confidence),
+                }))}
+                onChange={(confidence) => setFactDraft((current) => ({
+                  ...current, confidence: confidence ?? current.confidence,
+                }))}
+              />
+              <ProjectTextAreaField
+                label="事实说明"
+                ariaLabel="事实说明"
+                className="sm:col-span-2"
+                value={factDraft.notes}
+                disabled={factSaving}
+                onChange={(notes) => setFactDraft((current) => ({ ...current, notes }))}
+                rows={3}
+              />
+              {factEditorError ? <p role="alert" className="text-ui text-red sm:col-span-2">{factEditorError}</p> : null}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <Button
+                  size="sm"
+                  disabled={factSaving || !factDraft.subjectEntityId || !factDraft.predicate.trim()
+                    || (factDraft.objectMode === 'entity' ? !factDraft.objectEntityId : !factDraft.objectValue.trim())}
+                  onClick={() => void submitFactEdit()}
+                >
+                  {factSaving ? '正在保存…' : '保存事实'}
+                </Button>
+                <Button size="sm" variant="ghost" disabled={factSaving} onClick={() => { setFactEditorId(null); setFactEditorError(null); }}>取消</Button>
+              </div>
+            </div>
+          ) : null}
+        </section> : null}
+
+
+        {(presentation.sections.timeline || presentation.sections.scope || presentation.sections.cognitions) ? (
+          <details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)} className="border-t border-line-soft pt-4" data-testid="material-advanced-settings">
+            <summary className="cursor-pointer rounded-control py-2 font-medium text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">时点、知情与可见范围</summary>
+            <p className="mb-3 text-meta text-ink-2">需要检查某个时点、人物知情或读者披露时，在这里维护。</p>
+            <div hidden={!advancedOpen} className="space-y-5">
+        {presentation.sections.timeline && activeRelationshipPhaseId === null ? (
+          <EntityTimelineSection
+            key={`${projectId}:${entity.id}`}
+            projectId={projectId}
+            entity={entity}
+            relationTypes={catalogRelationTypes}
+            namesById={namesById}
+            refreshToken={refreshToken}
+            onOpenSource={onOpenSource}
+          />
+        ) : null}
+
+        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
+        {presentation.sections.scope && activeRelationshipPhaseId === null ? (
+          <EntityScopeSections
+            projectId={projectId}
+            recordType="entity"
+            recordId={entity.id}
+            namesById={namesById}
+            entityOptions={entityOptions}
+            refreshToken={refreshToken}
+          />
+        ) : null}
+
+        {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
+            摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
+        {presentation.sections.scope ? (
+          <section aria-label="信息范围" className="border-t border-line pt-3">
+            <h3 className="text-ui font-medium text-ink">信息范围</h3>
+            <MaterialInformationControl
+              cognitionCount={cognitions.kind === 'ok' ? cognitions.rows.length : null}
+              disclosureCount={null}
+              modelReadable={null}
+            />
+          </section>
+        ) : null}
         {presentation.sections.cognitions && activeRelationshipPhaseId === null ? <section
           aria-label={presentation.profileEditor === 'character' ? '人物认知摘要' : '相关人物认知摘要'}
         >
@@ -2130,82 +2333,72 @@ export function EntityDetailPanel({
           {cognitionEditorId !== null ? (
             <div className="mt-2 grid gap-2 rounded-chip border border-line bg-inset p-2 sm:grid-cols-2" aria-label={cognitionEditorId === 'new' ? '登记人物认知表单' : '编辑人物认知表单'}>
               {presentation.profileEditor !== 'character' ? (
-                <label className="grid gap-1 text-meta text-ink-2">
-                  认知人物
-                  <select
-                    aria-label="认知人物"
-                    className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                    value={cognitionDraft.knowerEntityId}
-                    disabled={cognitionSaving}
-                    onChange={(event) => setCognitionDraft((current) => ({ ...current, knowerEntityId: event.target.value }))}
-                  >
-                    {cognitionKnowerOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  </select>
-                </label>
-              ) : null}
-              <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-                认知对象
-                <select
-                  aria-label="认知对象"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={cognitionDraft.target}
+                <ProjectSelect
+                  label="认知人物"
+                  ariaLabel="认知人物"
+                  value={cognitionDraft.knowerEntityId}
                   disabled={cognitionSaving}
-                  onChange={(event) => setCognitionDraft((current) => ({ ...current, target: event.target.value }))}
-                >
-                  <option value="">选择事实、关系或故事线</option>
-                  {cognitionTargetChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                认知状态
-                <select
-                  aria-label="认知状态"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={cognitionDraft.stance}
-                  disabled={cognitionSaving}
-                  onChange={(event) => setCognitionDraft((current) => ({ ...current, stance: event.target.value }))}
-                >
-                  {COGNITION_STANCES.map((stance) => <option key={stance} value={stance}>{COGNITION_STANCE_LABELS[stance]}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-                认知内容
-                <textarea
-                  aria-label="认知内容"
-                  className="min-h-16 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={cognitionDraft.content}
-                  disabled={cognitionSaving}
-                  onChange={(event) => setCognitionDraft((current) => ({ ...current, content: event.target.value }))}
+                  options={cognitionKnowerOptions.map(([id, label]) => ({ id, label }))}
+                  onChange={(knowerEntityId) => setCognitionDraft((current) => ({
+                    ...current, knowerEntityId: knowerEntityId ?? current.knowerEntityId,
+                  }))}
                 />
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                起始故事位置
-                <select
-                  aria-label="认知起始故事位置"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={cognitionDraft.fromPositionId}
-                  disabled={cognitionSaving}
-                  onChange={(event) => setCognitionDraft((current) => ({ ...current, fromPositionId: event.target.value }))}
-                >
-                  <option value="">未标起点</option>
-                  {cognitionPositionOptions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
-                  {selectedCognitionPositionIds.map((id) => <option key={id} value={id}>{id}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                结束故事位置
-                <select
-                  aria-label="认知结束故事位置"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={cognitionDraft.untilPositionId}
-                  disabled={cognitionSaving}
-                  onChange={(event) => setCognitionDraft((current) => ({ ...current, untilPositionId: event.target.value }))}
-                >
-                  <option value="">持续</option>
-                  {cognitionPositionOptions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
-                  {selectedCognitionPositionIds.map((id) => <option key={id} value={id}>{id}</option>)}
-                </select>
-              </label>
+              ) : null}
+              <ProjectSelect
+                label="认知对象"
+                ariaLabel="认知对象"
+                className="sm:col-span-2"
+                value={cognitionDraft.target}
+                disabled={cognitionSaving}
+                placeholder="选择事实、关系或故事线"
+                options={cognitionTargetChoices.map((option) => ({ id: option.value, label: option.label }))}
+                onChange={(target) => setCognitionDraft((current) => ({ ...current, target: target ?? '' }))}
+              />
+              <ProjectSelect
+                label="认知状态"
+                ariaLabel="认知状态"
+                value={cognitionDraft.stance}
+                disabled={cognitionSaving}
+                options={COGNITION_STANCES.map((stance) => ({ id: stance, label: COGNITION_STANCE_LABELS[stance] }))}
+                onChange={(stance) => setCognitionDraft((current) => ({ ...current, stance: stance ?? current.stance }))}
+              />
+              <ProjectTextAreaField
+                label="认知内容"
+                ariaLabel="认知内容"
+                className="sm:col-span-2"
+                value={cognitionDraft.content}
+                disabled={cognitionSaving}
+                onChange={(content) => setCognitionDraft((current) => ({ ...current, content }))}
+                rows={3}
+              />
+              <ProjectSelect
+                label="起始故事位置"
+                ariaLabel="认知起始故事位置"
+                value={cognitionDraft.fromPositionId}
+                disabled={cognitionSaving}
+                placeholder="未标起点"
+                options={[
+                  ...cognitionPositionOptions.map((position) => ({ id: position.id, label: position.label })),
+                  ...selectedCognitionPositionIds.map((id) => ({ id, label: id })),
+                ]}
+                onChange={(fromPositionId) => setCognitionDraft((current) => ({
+                  ...current, fromPositionId: fromPositionId ?? '',
+                }))}
+              />
+              <ProjectSelect
+                label="结束故事位置"
+                ariaLabel="认知结束故事位置"
+                value={cognitionDraft.untilPositionId}
+                disabled={cognitionSaving}
+                placeholder="持续"
+                options={[
+                  ...cognitionPositionOptions.map((position) => ({ id: position.id, label: position.label })),
+                  ...selectedCognitionPositionIds.map((id) => ({ id, label: id })),
+                ]}
+                onChange={(untilPositionId) => setCognitionDraft((current) => ({
+                  ...current, untilPositionId: untilPositionId ?? '',
+                }))}
+              />
               {cognitionPositions.kind === 'ok' && cognitionPositions.hasMore ? (
                 <Button
                   size="xs"
@@ -2235,176 +2428,28 @@ export function EntityDetailPanel({
           ) : null}
         </section> : null}
 
-        {presentation.sections.facts && activeRelationshipPhaseId === null ? <section aria-label="相关事实">
-          <div className="flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 font-medium">相关事实</h3>
-            <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={factEditorId !== null || authorEntityOptions.length === 0} onClick={beginFactCreate}>
-              登记事实
-            </Button>
-          </div>
-          {factEditorNotice ? <p role="status" className="mt-1 text-ui text-ink-2">{factEditorNotice}</p> : null}
-          {facts.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">读取事实中…</p> : null}
-          {facts.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">事实读不到：{facts.detail}</p> : null}
-          {facts.kind === 'ok' && facts.rows.length === 0 ? (
-            <p className="mt-1 text-ui text-ink-3">还没有登记相关事实。</p>
-          ) : null}
-          {facts.kind === 'ok' ? (
-            <ul className="mt-1 space-y-2">
-              {visibleFacts.map((row) => {
-                const subject = namesById.get(row.subject_entity_id) ?? row.subject_entity_id;
-                const object = row.object_entity_id
-                  ? namesById.get(row.object_entity_id) ?? row.object_entity_id
-                  : row.object_value || '（无对象）';
-                return (
-                  <li key={row.id} className="rounded-chip border border-line bg-surface p-2" data-story-result-card>
-                    <p className="break-words"><span className="font-medium">{subject}</span> {row.predicate} <span className="font-medium">{object}</span></p>
-                    <p className="mt-1 text-meta text-ink-3">{storyFactStatusLabel(row.status)} · {storyConfidenceLabel(row.confidence)}</p>
-                    <EvidenceList items={row.evidence} />
-                    <Button size="xs" variant="quiet" className="mt-1" disabled={factEditorId !== null} onClick={() => beginFactEdit(row)}>
-                      编辑事实
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-          {factPageError ? <p role="alert" className="mt-1 text-ui text-red">后续事实读不到：{factPageError}</p> : null}
-          {facts.kind === 'ok' ? <StoryResultPagination
-            label="事实"
-            start={factPageStart}
-            count={facts.rows.length}
-            pageSize={ENTITY_DETAIL_RESULT_PAGE_SIZE}
-            hasMore={facts.hasMore}
-            loading={loadingMoreFacts}
-            onPageStartChange={setFactPageStart}
-            onLoadMore={async () => {
-              const nextStart = await loadMoreFacts();
-              return nextStart === null ? null : Math.floor(nextStart / ENTITY_DETAIL_RESULT_PAGE_SIZE) * ENTITY_DETAIL_RESULT_PAGE_SIZE;
-            }}
-          /> : null}
-          {factEditorId !== null ? (
-            <div className="mt-2 grid gap-2 rounded-chip border border-line bg-inset p-2 sm:grid-cols-2" aria-label={factEditorId === 'new' ? '登记事实表单' : '编辑事实表单'}>
-              <label className="grid gap-1 text-meta text-ink-2">
-                主体
-                <select
-                  aria-label="事实主体"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.subjectEntityId}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, subjectEntityId: event.target.value }))}
-                >
-                  {Array.from(factEntityOptionsById, ([id, label]) => <option key={id} value={id}>{label}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                谓词
-                <input
-                  aria-label="事实谓词"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.predicate}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, predicate: event.target.value }))}
-                />
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                对象形式
-                <select
-                  aria-label="事实对象形式"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.objectMode}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, objectMode: event.target.value as FactDraft['objectMode'] }))}
-                >
-                  <option value="literal">文字</option>
-                  <option value="entity">另一条资料</option>
-                </select>
-              </label>
-              {factDraft.objectMode === 'entity' ? (
-                <label className="grid gap-1 text-meta text-ink-2">
-                  对象资料
-                  <select
-                    aria-label="事实对象资料"
-                    className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                    value={factDraft.objectEntityId}
-                    disabled={factSaving}
-                    onChange={(event) => setFactDraft((current) => ({ ...current, objectEntityId: event.target.value }))}
-                  >
-                    <option value="">选择资料</option>
-                    {Array.from(factEntityOptionsById, ([id, label]) => <option key={id} value={id}>{label}</option>)}
-                  </select>
-                </label>
-              ) : (
-                <label className="grid gap-1 text-meta text-ink-2">
-                  对象文字
-                  <input
-                    aria-label="事实对象文字"
-                    className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                    value={factDraft.objectValue}
-                    disabled={factSaving}
-                    onChange={(event) => setFactDraft((current) => ({ ...current, objectValue: event.target.value }))}
-                  />
-                </label>
-              )}
-              <label className="grid gap-1 text-meta text-ink-2">
-                事实状态
-                <select
-                  aria-label="事实状态"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.status}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, status: event.target.value }))}
-                >
-                  {FACT_STATUSES.map((status) => <option key={status} value={status}>{storyFactStatusLabel(status)}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2">
-                置信度
-                <select
-                  aria-label="事实置信度"
-                  className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.confidence}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, confidence: event.target.value }))}
-                >
-                  {FACT_CONFIDENCE_OPTIONS.map((confidence) => <option key={confidence} value={confidence}>{storyConfidenceLabel(confidence)}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-                说明
-                <textarea
-                  aria-label="事实说明"
-                  className="min-h-14 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                  value={factDraft.notes}
-                  disabled={factSaving}
-                  onChange={(event) => setFactDraft((current) => ({ ...current, notes: event.target.value }))}
-                />
-              </label>
-              {factEditorError ? <p role="alert" className="text-ui text-red sm:col-span-2">{factEditorError}</p> : null}
-              <div className="flex flex-wrap gap-2 sm:col-span-2">
-                <Button
-                  size="sm"
-                  disabled={factSaving || !factDraft.subjectEntityId || !factDraft.predicate.trim()
-                    || (factDraft.objectMode === 'entity' ? !factDraft.objectEntityId : !factDraft.objectValue.trim())}
-                  onClick={() => void submitFactEdit()}
-                >
-                  {factSaving ? '正在保存…' : '保存事实'}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={factSaving} onClick={() => { setFactEditorId(null); setFactEditorError(null); }}>取消</Button>
-              </div>
+
             </div>
-          ) : null}
-        </section> : null}
+          </details>
+        ) : null}
 
       </div>
       </div>
+      </div>
 
-      {/* 卡脚（Figma 204）：来源与修订次数是只读事实；写操作的按钮在卡头。 */}
+      {/* 来源、版本与读取状态按需查看；简介编辑的保存动作始终可见。 */}
       <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line-soft px-4 py-3 text-meta text-ink-3 md:px-6">
-        <span>
-          来源 · {sourcePath ? sourcePath : '手工录入'}
-        </span>
-        {/* 设计写的是「修订 N 次」，服务端只给当前版本号 —— 报版本号，不编一个次数。 */}
-        <span>版本 {entity.revision_id.slice(0, 12)}</span>
+        <details className="min-w-0 flex-1">
+          <summary className="w-fit cursor-pointer rounded-control text-ui text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">资料信息</summary>
+          <div className="mt-2 space-y-1 break-words">
+            <p>来源 · {sourcePath || '手工录入'}</p>
+            <p data-testid="entity-header-meta" className="flex flex-wrap gap-x-2 text-meta text-ink-2 [overflow-wrap:anywhere]">
+              <span title={entity.revision_id} aria-label={`资料版本 ${entity.revision_id}`}>{entity.revision_id.slice(0, 12)}</span>
+              {presentation.sections.evidence ? <span>· {evidenceMeta}</span> : null}
+              {presentation.sections.relationshipSummary ? <span>· {associationMeta}</span> : null}
+            </p>
+          </div>
+        </details>
         {editing ? (
           <span className="ml-auto flex items-center gap-1">
             <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
@@ -2423,6 +2468,7 @@ export function EntityDetailPanel({
         ) : null}
       </footer>
     </aside>
+    </MaterialEditActionsContext.Provider>
   );
 }
 
@@ -2467,19 +2513,16 @@ export function EntityCreatePanel({
         aria-label="新建资料表单"
         onSubmit={(event) => { event.preventDefault(); onCreate(); }}
       >
-        <label className="mb-3 block text-meta text-ink-3">
-          资料类型
-          <select
-            aria-label="资料类型"
-            className="mt-1 block w-full rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-            value={kind}
-            onChange={(event) => onKindChange(event.target.value)}
-          >
-            {entityTypes.filter((type) => type.creation_mode === 'entity').map((type) => (
-              <option key={type.id} value={type.id}>{storyEntityKindLabel(type.id, type.label)}</option>
-            ))}
-          </select>
-        </label>
+        <ProjectSelect
+          label="资料类型"
+          ariaLabel="资料类型"
+          className="mb-3"
+          value={kind}
+          options={entityTypes.filter((type) => type.creation_mode === 'entity').map((type) => ({
+            id: type.id, label: storyEntityKindLabel(type.id, type.label),
+          }))}
+          onChange={(nextKind) => onKindChange(nextKind ?? kind)}
+        />
         <EntityEditorFields
           kind={kind}
           name={name}

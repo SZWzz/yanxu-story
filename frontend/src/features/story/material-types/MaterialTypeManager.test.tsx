@@ -9,6 +9,11 @@ import {
 } from '../../../services/storyMaterials';
 import { MaterialTypeManager } from './MaterialTypeManager';
 
+async function chooseOption(field: string, option: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(field) }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
 vi.mock('../../../services/storyMaterials', () => ({
   fetchMaterialTypes: vi.fn(),
   createMaterialType: vi.fn(),
@@ -87,7 +92,7 @@ describe('MaterialTypeManager', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '新建类型' }));
     fireEvent.click(screen.getByRole('button', { name: '高级：基于某个预设' }));
-    fireEvent.change(screen.getByLabelText('基础类型'), { target: { value: 'character' } });
+    await chooseOption('基础类型', '人物');
     fireEvent.change(screen.getByLabelText('类型名称'), { target: { value: '反派头目' } });
     fireEvent.click(screen.getByRole('button', { name: '保存类型' }));
 
@@ -120,7 +125,7 @@ describe('MaterialTypeManager', () => {
     ));
 
     vi.mocked(fetchMaterialTypes).mockClear();
-    fireEvent.click(screen.getByLabelText('显示停用的'));
+    fireEvent.click(screen.getByRole('checkbox', { name: '显示停用的' }));
     await waitFor(() => expect(fetchMaterialTypes).toHaveBeenCalledWith(
       'alpha', { includeInactive: true },
     ));
@@ -197,8 +202,8 @@ describe('MaterialTypeManager 的图标与颜色（AM15 收尾）', () => {
     await screen.findByText('种族');
 
     fireEvent.click(screen.getByRole('button', { name: '改名种族' }));
-    fireEvent.change(screen.getByLabelText('类型图标'), { target: { value: 'star' } });
-    fireEvent.change(screen.getByLabelText('类型颜色'), { target: { value: 'green' } });
+    await chooseOption('类型图标', '重点');
+    await chooseOption('类型颜色', '绿');
     fireEvent.click(screen.getByRole('button', { name: '保存类型' }));
 
     await waitFor(() => expect(patchMaterialType).toHaveBeenCalledTimes(1));

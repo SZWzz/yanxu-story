@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * 验收 3 的「作者审批」那一面，第一次在屏幕上测。
@@ -92,7 +93,7 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(TITLE);
+  await fillSidebarSearch(page, TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -108,7 +109,13 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
   const waiting = page.locator('[data-outcome="waiting"]');
   await expect(waiting, '回合没有停在等待作者批准').toBeVisible({ timeout: 60_000 });
   const detail = page.getByTestId('interaction-detail');
-  await expect(detail).toContainText('等待批准的操作');
+  await expect(detail).toHaveAttribute('aria-label', '等待批准的操作');
+  const dockBox = await page.getByTestId('approval-dock').boundingBox();
+  const cardBox = await detail.boundingBox();
+  if (!dockBox || !cardBox) throw new Error('审批卡片或其停靠区域没有布局尺寸');
+  expect(Math.abs(
+    (cardBox.x + cardBox.width / 2) - (dockBox.x + dockBox.width / 2),
+  )).toBeLessThan(2);
   // 「一个看不见效果的批准就是橡皮图章」—— 卡片必须写出它是哪一笔调用、要写什么。
   await expect(detail).toContainText('propose_agent_memory');
   await expect(detail).toContainText(CONTENT);
@@ -117,7 +124,7 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
 
   const turnId = (await waiting.getAttribute('data-turn')) ?? '';
   expect(turnId, '等待批准那一行没带 turn id').not.toBe('');
-  await waiting.getByRole('button', { name: '批准', exact: true }).click();
+  await page.getByTestId('interaction-detail').getByRole('button', { name: '批准', exact: true }).click();
 
   await expect(page.locator('[data-outcome="succeeded"]').first(), '批准之后回合没有续跑完成').toBeVisible({
     timeout: 60_000,
@@ -216,7 +223,7 @@ test.describe('作者按下拒绝之后', () => {
 
     await page.goto(`${denyBackend.origin}/`);
     await expect(page.getByTestId('workspace-status')).toBeVisible();
-    await page.getByLabel('搜索对话').fill('拒绝这一格');
+    await fillSidebarSearch(page, '拒绝这一格');
     const row = page.locator('#sidebar-task-list li').filter({ hasText: '拒绝这一格' });
     await expect(row).toHaveCount(1);
     await row.getByTestId('sidebar-task-select').click();
@@ -232,7 +239,7 @@ test.describe('作者按下拒绝之后', () => {
     const denyResponse = page
       .waitForResponse((res) => /\/interaction$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
       .catch(() => null);
-    await waiting.getByRole('button', { name: '拒绝', exact: true }).click();
+    await page.getByTestId('interaction-detail').getByRole('button', { name: '拒绝', exact: true }).click();
     // 线级契约那一格（tests/agent_runtime/test_interaction_wire_contract.py）钉的是词汇，
     // 这一行钉的是症状：作者按下拒绝之后不许拿到一个 400 —— 那等于按钮没接上任何东西。
     expect((await denyResponse)?.status(), '作者按下拒绝被服务端挡回来了').toBe(200);

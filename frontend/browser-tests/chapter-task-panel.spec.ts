@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { chooseComposerCommand } from './composerCommands';
+import { fillSidebarSearch } from './sidebar';
 
 let project = '';
 
@@ -35,7 +36,7 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(sessionTitle);
+  await fillSidebarSearch(page, sessionTitle);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: sessionTitle });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByTestId('sidebar-task-select').click();

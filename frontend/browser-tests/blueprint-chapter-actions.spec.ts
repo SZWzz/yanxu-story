@@ -31,7 +31,7 @@ test('章节三点菜单、取消与回收恢复，桌面窄屏都可操作', as
   await expect(more).toBeFocused();
   await more.click();
   await page.getByRole('menuitem', { name: '删除章节' }).click();
-  const dialog = page.getByRole('dialog', { name: '删除章节？' });
+  const dialog = page.getByRole('alertdialog', { name: '删除章节？' });
   await expect(dialog).toContainText('蓝图和修订历史保留');
   await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
   await dialog.press('Escape');
@@ -79,7 +79,7 @@ test('删除回执丢失时关闭再打开只核对原 operation，不重发删�
   });
   const more = page.getByRole('button', { name: `${title}的更多操作` });
   await more.click(); await page.getByRole('menuitem', { name: '删除章节' }).click();
-  const dialog = page.getByRole('dialog', { name: '删除章节？' });
+  const dialog = page.getByRole('alertdialog', { name: '删除章节？' });
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeEnabled();
   await dialog.getByRole('button', { name: '确认删除章节' }).click();
   await expect(dialog.getByRole('button', { name: '核对操作结果' })).toBeVisible();
@@ -102,7 +102,7 @@ test('本章未保存蓝图与刷新后的恢复稿都阻止删除', async ({ pa
   await page.getByRole('textbox', { name: '本章目的' }).fill('不能丢失的本地作者稿');
   const more = page.getByRole('button', { name: `${title}的更多操作` });
   await more.click(); await page.getByRole('menuitem', { name: '删除章节' }).click();
-  const dialog = page.getByRole('dialog', { name: '删除章节？' });
+  const dialog = page.getByRole('alertdialog', { name: '删除章节？' });
   await expect(dialog).toContainText('本章蓝图有未保存修改');
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeDisabled();
   await dialog.getByRole('button', { name: '取消' }).click();

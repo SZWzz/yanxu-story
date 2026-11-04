@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseProjectOption } from './heroui-interactions';
 import { openStoryPanel } from './story-navigation';
 
 /**
@@ -28,7 +29,7 @@ test('建自定义类型、用它建条目、再按它筛选：服务端读回 t
 
   // 1) 类型管理器里只填名字建一个自定义类型。
   // 「类型管理」现在是页头「管理 ⌄」菜单里的一项（默认收起），先开菜单。
-  await page.getByRole('button', { name: '管理' }).click();
+  await page.getByRole('button', { name: '管理', exact: true }).click();
   await page.getByRole('button', { name: '类型管理' }).click();
   const manager = page.getByTestId('material-type-manager');
   await expect(manager).toBeVisible();
@@ -49,7 +50,7 @@ test('建自定义类型、用它建条目、再按它筛选：服务端读回 t
 
   // 2) 用这个类型建一条资料（只填名字）。
   await manager.getByRole('button', { name: `用${label}新建资料` }).click();
-  await manager.getByRole('textbox', { name: '资料名称' }).fill(name);
+  await manager.getByRole('textbox', { name: `用「${label}」新建资料` }).fill(name);
   await manager.getByRole('button', { name: '新建资料', exact: true }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText(name);
 
@@ -66,13 +67,14 @@ test('建自定义类型、用它建条目、再按它筛选：服务端读回 t
   expect(item?.kind).toBe('generic');
 
   // 3) 搜索 narrowed 到这一条，再按资料类型筛选：列表只剩它，组名是作者的类型名。
+  await page.getByRole('button', { name: '返回资料库', exact: true }).click();
   const search = page.getByRole('textbox', { name: '搜索设定' });
-  if (!(await search.isVisible())) await page.getByRole('button', { name: '搜索设定' }).click();
+  await expect(search).toBeVisible();
   await search.fill(name);
 
-  const filter = page.getByLabel('按资料类型筛选');
-  await expect(filter.locator('option', { hasText: label })).toHaveCount(1);
-  await filter.selectOption({ label });
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  const filter = page.getByRole('button', { name: /按资料类型筛选/ });
+  await chooseProjectOption(page, filter, label);
 
   await expect(page.locator('[data-material-row]')).toHaveCount(1);
   await expect(page.locator('[data-material-row]').first()).toContainText(name);
@@ -87,6 +89,7 @@ test('给类型挑图标与颜色：列表行画出来，服务端投影也带�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
+  await page.getByRole('button', { name: '管理', exact: true }).click();
   await page.getByRole('button', { name: '类型管理' }).click();
   const manager = page.getByTestId('material-type-manager');
   await manager.getByRole('button', { name: '新建类型' }).click();
@@ -96,8 +99,10 @@ test('给类型挑图标与颜色：列表行画出来，服务端投影也带�
 
   // 在“改名”里挑图标与颜色（新建时服务端给 null，之后就挑）。
   await manager.getByRole('button', { name: `改名${label}` }).click();
-  await manager.getByLabel('类型图标').selectOption('star');
-  await manager.getByLabel('类型颜色').selectOption('accent');
+  const iconTrigger = manager.getByRole('button', { name: /类型图标/ });
+  await chooseProjectOption(page, iconTrigger, '重点');
+  await expect(iconTrigger).toBeFocused();
+  await chooseProjectOption(page, manager.getByRole('button', { name: /类型颜色/ }), '强调色');
   await manager.getByRole('button', { name: '保存类型' }).click();
 
   await expect
@@ -110,19 +115,25 @@ test('给类型挑图标与颜色：列表行画出来，服务端投影也带�
     })
     .toEqual({ icon: 'star', color: 'accent' });
 
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByRole('button', { name: '管理', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('button', { name: '类型管理' }).click();
+
   // 用它建条目：列表行要画出图标与颜色。
   await manager.getByRole('button', { name: `用${label}新建资料` }).click();
-  await manager.getByRole('textbox', { name: '资料名称' }).fill(name);
+  await manager.getByRole('textbox', { name: `用「${label}」新建资料` }).fill(name);
   await manager.getByRole('button', { name: '新建资料', exact: true }).click();
 
   // 列表来自实体读面：先用搜索把这一条 narrow 进来（顺带刷新列表）。
   const search = page.getByRole('textbox', { name: '搜索设定' });
-  if (!(await search.isVisible())) await page.getByRole('button', { name: '搜索设定' }).click();
+  await expect(search).toBeVisible();
   await search.fill(name);
   // 按类型筛一下：行改由服务端筛过的投影来画（也就是作者真正会走的路径）。
-  const filter = page.getByLabel('按资料类型筛选');
-  await expect(filter.locator('option', { hasText: label })).toHaveCount(1);
-  await filter.selectOption({ label });
+  await page.getByRole('button', { name: '返回资料库', exact: true }).click();
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  const filter = page.getByRole('button', { name: /按资料类型筛选/ });
+  await chooseProjectOption(page, filter, label);
 
   const row = page.locator('[data-material-row]').filter({ hasText: name }).first();
   await expect(row).toBeVisible();
@@ -165,6 +176,7 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   await openStoryPanel(page);
 
   // 1) 只填名字建一个自定义类型。
+  await page.getByRole('button', { name: '管理', exact: true }).click();
   await page.getByRole('button', { name: '类型管理' }).click();
   const manager = page.getByTestId('material-type-manager');
   await manager.getByRole('button', { name: '新建类型' }).click();
@@ -181,7 +193,7 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
 
   // 2) 用这个类型建条目（真实读回 type_id 与 kind）。
   await manager.getByRole('button', { name: `用${typeLabel}新建资料` }).click();
-  await manager.getByRole('textbox', { name: '资料名称' }).fill(entryName);
+  await manager.getByRole('textbox', { name: `用「${typeLabel}」新建资料` }).fill(entryName);
   await manager.getByRole('button', { name: '新建资料', exact: true }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText(entryName);
 
@@ -202,11 +214,11 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
       revision_id: string;
     };
 
-  await page.getByRole('button', { name: '展开扩展属性' }).click();
+  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '编辑扩展属性' }).click();
   await page.getByRole('button', { name: '新建属性' }).click();
   await page.getByLabel('属性名').fill(numberLabel);
-  await page.getByLabel('属性类型').selectOption('number');
+  await chooseProjectOption(page, page.getByRole('button', { name: /属性类型/ }), '数字');
   await page.getByLabel('单位').fill('万');
   await page.getByRole('button', { name: '加入类型' }).click();
   await page.getByLabel(numberLabel).fill('0');
@@ -227,7 +239,7 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   await page.getByRole('button', { name: '编辑扩展属性' }).click();
   await page.getByRole('button', { name: '新建属性' }).click();
   await page.getByLabel('属性名').fill(textLabel);
-  await page.getByLabel('属性类型').selectOption('text');
+  await chooseProjectOption(page, page.getByRole('button', { name: /属性类型/ }), '短文本');
   await page.getByRole('button', { name: '加入类型' }).click();
   await page.getByLabel(textLabel).fill('海雾');
   await page.getByRole('button', { name: '保存扩展属性' }).click();
@@ -245,6 +257,8 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   expect(createdTemplate.status(), await createdTemplate.text()).toBe(200);
 
   // 5) 改类型名：条目 ID、值都不该动。
+  await page.getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('button', { name: '类型管理' }).click();
   await manager.getByRole('button', { name: `改名${typeLabel}` }).click();
   await manager.getByRole('textbox', { name: '类型名称' }).fill(renamedTypeLabel);
   await manager.getByRole('button', { name: '保存类型' }).click();
@@ -266,15 +280,16 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
     }
   ).items.find((row) => row.id === entryId);
   expect(entryAfterRename?.type_id).toBe(typeId);
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
 
   // 6) 应用模板两次：第一次补上那个字段，第二次不重复。
   const templateBlock = page.getByTestId('material-template-preview');
   await expect(templateBlock).toBeVisible();
   const applyTemplate = async () => {
-    await templateBlock.getByLabel('选择模板').selectOption('');
-    await templateBlock.getByLabel('选择模板').selectOption({ label: templateLabel });
+    const templateSelect = templateBlock.getByRole('button', { name: /模板/ }).first();
+    await chooseProjectOption(page, templateSelect, templateLabel);
     await expect(templateBlock).toContainText('个字段绑定');
-    await templateBlock.getByRole('button', { name: '应用模板' }).click();
+    await templateBlock.getByRole('button', { name: '应用模板', exact: true }).click();
     await expect(templateBlock.getByRole('status')).toContainText('没有写任何值');
   };
 
@@ -300,6 +315,8 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   expect(related.status(), await related.text()).toBe(200);
 
   // 8) 停用类型：旧条目还能读能改，新建被拒。
+  await page.getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('button', { name: '类型管理' }).click();
   await manager.getByRole('button', { name: `停用${renamedTypeLabel}` }).click();
   await expect
     .poll(async () => {
@@ -323,10 +340,10 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
   const search = page.getByRole('textbox', { name: '搜索设定' });
-  if (!(await search.isVisible())) await page.getByRole('button', { name: '搜索设定' }).click();
+  await expect(search).toBeVisible();
   await search.fill(entryName);
   await page.getByRole('treeitem', { name: entryName, exact: true }).click();
-  await page.getByRole('button', { name: '展开扩展属性' }).click();
+  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId(`material-field-value-${numberField?.id}`)).toContainText('0');
 
   const reopened = await readSnapshot();
@@ -362,4 +379,57 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   expect(document.content).toContain(renamedTypeLabel);
   expect(document.content).toContain(textLabel);
   expect(document.content).toContain('海雾二');
+});
+
+test('类型管理在暗色窄屏下保持滚动区与关闭操作可见', async ({ page, request }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem('storyide.theme.v1', 'dark'));
+
+  const labels = Array.from({ length: 20 }, (_, index) => `窄屏管理${stamp}${index}`);
+  for (const label of labels) {
+    const response = await request.post(`/api/story/materials/types?project_id=${project}`, {
+      data: { label, base_kind: 'generic' },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+  }
+
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await openStoryPanel(page);
+  await page.getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('button', { name: '类型管理' }).click();
+
+  const dialog = page.getByRole('dialog');
+  const close = dialog.getByRole('button', { name: '关闭' });
+  const body = dialog.locator('div.overflow-y-auto').first();
+  await expect(dialog).toBeVisible();
+  await expect(close).toBeInViewport();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+
+  const headingBounds = await dialog.getByRole('heading', { name: '类型管理' }).boundingBox();
+  const closeBounds = await close.boundingBox();
+  expect(headingBounds).not.toBeNull();
+  expect(closeBounds).not.toBeNull();
+  expect(Math.abs(
+    (headingBounds!.y + headingBounds!.height / 2) - (closeBounds!.y + closeBounds!.height / 2),
+  )).toBeLessThan(16);
+
+  const bounds = await dialog.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.y).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
+
+  const scroll = await body.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+  }));
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+  await page.screenshot({ path: testInfo.outputPath('material-manager-dark-narrow.png') });
+
+  await body.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(dialog.getByText(labels.at(-1) as string, { exact: true })).toBeInViewport();
+  await expect(close).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('material-manager-dark-narrow-scrolled.png') });
 });

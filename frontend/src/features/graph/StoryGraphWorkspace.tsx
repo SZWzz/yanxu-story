@@ -9,14 +9,16 @@ import {
   ReactFlow,
   useNodesState,
   useReactFlow,
+  useStore,
   type Connection,
   type Edge,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { Search } from 'iconoir-react';
+import { Label, SearchField, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import './story-graph.css';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
-import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import {
   createRelationship,
   fetchRelationTypes,
@@ -252,13 +254,31 @@ function GraphCanvasControls({ onResetLayout }: { onResetLayout: () => void }) {
 }
 
 function FitGraphOnScope({ scopeKey, nodeCount }: { scopeKey: string; nodeCount: number }) {
-  const { fitView } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
+  const { fitView, getNodes, getViewport } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
   const fittedScope = useRef<string | null>(null);
   useEffect(() => {
-    if (nodeCount === 0 || fittedScope.current === scopeKey) return;
-    fittedScope.current = scopeKey;
-    void fitView({ padding: 0.18, maxZoom: 1.25, duration: 160 });
-  }, [fitView, nodeCount, scopeKey]);
+    if (nodeCount === 0 || !width || !height) return;
+    // Wait for the size-driven node layout to settle. Preserve useful panning;
+    // resize only fits again when the selection (or every node) is off canvas.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const nodes = getNodes(), selected = nodes.filter((node) => node.selected);
+        const { x, y, zoom } = getViewport();
+        const visible = (node: FlowGraphNode, whole: boolean) => {
+          const left = node.position.x * zoom + x, top = node.position.y * zoom + y;
+          const right = left + (node.measured?.width ?? 120) * zoom;
+          const bottom = top + (node.measured?.height ?? 28) * zoom;
+          return whole ? left >= 0 && right <= width && top >= 0 && bottom <= height : right > 0 && left < width && bottom > 0 && top < height;
+        };
+        if (fittedScope.current === scopeKey && (selected.length ? selected.every((node) => visible(node, true)) : nodes.some((node) => visible(node, false)))) return;
+        fittedScope.current = scopeKey;
+        void fitView({ padding: 0.18, maxZoom: 1.25, duration: 160 });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [fitView, getNodes, getViewport, width, height, nodeCount, scopeKey]);
   return null;
 }
 
@@ -675,9 +695,9 @@ export function StoryGraphWorkspace({
       labelBgStyle: { fill: 'var(--surface)', fillOpacity: 0.96 },
       labelBgPadding: [5, 3] as [number, number],
       labelBgBorderRadius: 4,
-      markerEnd: { type: MarkerType.ArrowClosed, color: isHighlighted ? 'var(--accent)' : 'var(--line-strong)' },
+      markerEnd: { type: MarkerType.ArrowClosed, color: isHighlighted ? 'var(--accent)' : 'var(--story-graph-edge)' },
       style: {
-        stroke: isHighlighted ? 'var(--accent)' : 'var(--line-strong)',
+        stroke: isHighlighted ? 'var(--accent)' : 'var(--story-graph-edge)',
         strokeWidth: isHighlighted ? 1.8 : 1.25,
         strokeDasharray: toWithheld ? '4 4' : undefined,
       },
@@ -789,6 +809,9 @@ export function StoryGraphWorkspace({
     for (const node of graph?.nodes ?? EMPTY_GRAPH_NODES) counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
     return counts;
   }, [graph]);
+  const visibleTypeKeys = GRAPH_NODE_TYPES.filter((type) =>
+    (typeCounts.get(type) ?? 0) > 0 && !hiddenTypes.includes(type),
+  );
 
   const selectedWithheld = withheld.find(
     (row) => row.graph_kind !== 'edge' && `withheld:${row.record_type}:${row.record_id}` === selected,
@@ -826,100 +849,130 @@ export function StoryGraphWorkspace({
         <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
           {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
         </span>
-        <label className="ml-auto flex h-8 w-full max-w-[220px] shrink-0 items-center gap-1 rounded-control bg-field px-2.5 text-ink-3 md:w-[220px]">
-          <Search aria-hidden className="size-3.5 shrink-0" />
-          <input
-            aria-label="搜索节点"
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索节点"
-            className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
-          />
-        </label>
+        <SearchField
+          variant="secondary"
+          value={search}
+          onChange={setSearch}
+          className="ml-auto w-full max-w-[220px] shrink-0 md:w-[220px]"
+        >
+          <Label className="sr-only">搜索节点</Label>
+          <SearchField.Group className="flex h-8 items-center gap-1 rounded-control bg-field px-2.5 text-ink-3">
+            <SearchField.SearchIcon className="size-3.5 shrink-0" />
+            <SearchField.Input
+              placeholder="搜索节点"
+              className="min-w-0 flex-1 bg-transparent p-0 text-ui text-ink outline-none placeholder:text-ink-3"
+            />
+            <SearchField.ClearButton aria-label="清空搜索" />
+          </SearchField.Group>
+        </SearchField>
       </header>
 
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 text-ui text-ink-2">
         <div className="flex h-8 items-center gap-2">
           <span>范围</span>
-          <SegmentedControl
-            ariaLabel="图谱范围"
-            options={['full', 'pov'] as const}
-            value={focus ? 'full' : range}
-            labels={{ full: '全项目', pov: '按视角人物' }}
-            onChange={(value) => {
+          <ToggleButtonGroup
+            aria-label="图谱范围"
+            selectionMode="single"
+            disallowEmptySelection
+            selectedKeys={new Set([focus ? 'full' : range])}
+            className="h-8 rounded-full bg-line/60 p-0.5"
+            onSelectionChange={(keys) => {
+              const value = [...keys][0];
+              if (value !== 'full' && value !== 'pov') return;
               setFocus(null);
               setRange(value);
               setSelected(null);
               setConnectMode(false);
               setConnectionMessage(null);
             }}
-          />
+          >
+            <ToggleButton
+              id="full"
+              className="h-7 rounded-full px-3 text-ui data-[selected=true]:bg-surface data-[selected=true]:text-ink data-[selected=true]:shadow-hairline data-[selected=false]:bg-transparent data-[selected=false]:text-ink-2"
+            >
+              全项目
+            </ToggleButton>
+            <ToggleButton
+              id="pov"
+              className="h-7 rounded-full px-3 text-ui data-[selected=true]:bg-surface data-[selected=true]:text-ink data-[selected=true]:shadow-hairline data-[selected=false]:bg-transparent data-[selected=false]:text-ink-2"
+            >
+              按视角人物
+            </ToggleButton>
+          </ToggleButtonGroup>
         </div>
         {range === 'pov' && !focus ? (
-          <label className="flex items-center gap-2">
-            视角人物
-            <select
-              aria-label="视角人物"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
+          <div className="flex items-center gap-2">
+            <span>视角人物</span>
+            <ProjectSelect
+              label="视角人物"
+              ariaLabel="视角人物"
               value={viewerEntityId}
-              onChange={(event) => {
-                setViewerEntityId(event.target.value);
+              placeholder="选一个人物"
+              options={viewerOptions.map(([id, label]) => ({ id, label }))}
+              onChange={(value) => {
+                setViewerEntityId(value ?? '');
                 setSelected(null);
               }}
-            >
-              <option value="">选一个人物</option>
-              {viewerOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-          </label>
+              className="w-[150px] shrink-0"
+              labelClassName="sr-only"
+              triggerClassName="h-8! min-w-0! rounded-chip! border! border-line! bg-surface! px-2! py-1! text-ui!"
+            />
+          </div>
         ) : null}
         {focus ? (
           <>
-            <label className="flex items-center gap-2">
-              展开深度
-              <select
-                aria-label="图谱展开深度"
-                className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-                value={depth}
-                onChange={(event) => setDepth(Number(event.target.value))}
-              >
-                <option value={1}>一跳</option>
-                <option value={2}>二跳</option>
-              </select>
-            </label>
+            <div className="flex items-center gap-2">
+              <span>展开深度</span>
+              <ProjectSelect
+                label="图谱展开深度"
+                ariaLabel="图谱展开深度"
+                value={String(depth)}
+                options={[{ id: '1', label: '一跳' }, { id: '2', label: '二跳' }]}
+                onChange={(value) => { if (value !== null) setDepth(Number(value)); }}
+                className="w-[96px] shrink-0"
+                labelClassName="sr-only"
+                triggerClassName="h-8! min-w-0! rounded-chip! border! border-line! bg-surface! px-2! py-1! text-ui!"
+              />
+            </div>
             <Button size="xs" variant="ghost" onClick={backToFull}>切回全项目</Button>
           </>
         ) : null}
 
         <div className="flex min-h-8 items-center gap-2">
           <span>只看</span>
-          {GRAPH_NODE_TYPES.map((type) => {
-            const count = typeCounts.get(type) ?? 0;
-            if (count === 0) return null;
-            const hidden = hiddenTypes.includes(type);
-            return (
-              <button
-                key={type}
-                type="button"
-                aria-pressed={!hidden}
-                onClick={() => setHiddenTypes((current) => (
-                  current.includes(type) ? current.filter((item) => item !== type) : [...current, type]
-                ))}
-                className={cn(
-                  'inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors',
-                  hidden ? 'bg-inset text-ink-3 line-through' : 'bg-accent-tint text-accent-ink',
-                )}
-              >
-                {TYPE_LABEL[type]} <span className="font-mono text-meta">{count}</span>
-              </button>
-            );
-          })}
+          <ToggleButtonGroup
+            aria-label="图谱节点类型筛选"
+            selectionMode="multiple"
+            selectedKeys={new Set(visibleTypeKeys)}
+            className="flex min-h-8 flex-wrap items-center gap-1"
+            onSelectionChange={(keys) => {
+              const selectedTypes = new Set([...keys].map(String));
+              setHiddenTypes(GRAPH_NODE_TYPES.filter((type) =>
+                (typeCounts.get(type) ?? 0) > 0 && !selectedTypes.has(type),
+              ));
+            }}
+          >
+            {GRAPH_NODE_TYPES.map((type) => {
+              const count = typeCounts.get(type) ?? 0;
+              if (count === 0) return null;
+              return (
+                <ToggleButton
+                  key={type}
+                  id={type}
+                  size="sm"
+                  className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
+                >
+                  {TYPE_LABEL[type]} <span className="font-mono text-meta">{count}</span>
+                </ToggleButton>
+              );
+            })}
+          </ToggleButtonGroup>
         </div>
 
         <span className="ml-auto text-meta text-ink-3">
           {graph?.page
-            ? `节点上限 ${graph.page.node_limit ?? '—'} · 边上限 ${graph.page.edge_limit ?? '—'} 只在焦点图生效；全量图不分页`
-            : '节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页'}
+            ? `当前视图最多显示 ${graph.page.node_limit ?? '—'} 个节点、${graph.page.edge_limit ?? '—'} 条边。`
+            : '当前视图最多显示 100 个节点、200 条边。'}
         </span>
       </div>
 
@@ -940,20 +993,23 @@ export function StoryGraphWorkspace({
           </Button>
           {connectMode ? (
             <>
-              <label className="flex items-center gap-2 text-ink-2">
-                关系类型
-                <select
-                  aria-label="画布关系类型"
-                  className="min-w-28 rounded-chip border border-line bg-surface px-2 py-1"
+              <div className="flex items-center gap-2 text-ink-2">
+                <span>关系类型</span>
+                <ProjectSelect
+                  label="画布关系类型"
+                  ariaLabel="画布关系类型"
                   value={connectionType}
-                  onChange={(event) => setConnectionType(event.target.value)}
+                  options={relationTypeOptions.map((type) => ({
+                    id: type.id,
+                    label: storyRelationTypeLabel(type.id, relationTypeOptions),
+                  }))}
+                  onChange={(value) => { if (value !== null) setConnectionType(value); }}
                   disabled={connectionBusy}
-                >
-                  {relationTypeOptions.map((type) => (
-                    <option key={type.id} value={type.id}>{storyRelationTypeLabel(type.id, relationTypeOptions)}</option>
-                  ))}
-                </select>
-              </label>
+                  className="w-[144px] shrink-0"
+                  labelClassName="sr-only"
+                  triggerClassName="h-8! min-w-0! rounded-chip! border! border-line! bg-surface! px-2! py-1! text-ui!"
+                />
+              </div>
               <span role="status" className="text-meta text-ink-3">
                 拖动连接点，或依次点选起点和目标资料。
               </span>
@@ -984,7 +1040,7 @@ export function StoryGraphWorkspace({
           className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-control border border-line-strong bg-inset px-3 py-2 text-ui text-ink-2"
         >
           <span>
-            这一屏到了上限：节点上限 {graph.page.node_limit ?? '—'}、边上限 {graph.page.edge_limit ?? '—'}，
+            这一屏到了显示上限：{graph.page.node_limit ?? '—'} 个节点、{graph.page.edge_limit ?? '—'} 条边，
             还有没画出来的部分。
           </span>
           <Button size="xs" variant="secondary" onClick={() => setReloadToken((token) => token + 1)}>

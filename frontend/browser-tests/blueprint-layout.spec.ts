@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { selectAndSwitchProject } from './project-switcher';
 
 test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅深色无横向溢出', async ({ page, request }, info) => {
   const project = `blueprint-layout-${info.testId.replace(/[^a-zA-Z0-9]/g, '').slice(-12).toLowerCase()}`;
@@ -30,13 +31,12 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
     title, note_path: `章节/蓝图布局-${info.testId.slice(-8)}.md`, content: '摸黑，点人，承认。', status: 'drafting',
   } });
   expect(created.status()).toBe(200);
-  const chapter = await created.json();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '切换项目' }).click();
-  await page.getByTestId('project-switcher').getByRole('listitem').filter({ hasText: projectName }).getByRole('button').first().click();
+  await selectAndSwitchProject(page, projectName);
   await expect(page.getByTestId('workspace-status')).toContainText(project);
   await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
   const workspace = page.getByTestId('blueprint-workspace');
@@ -52,8 +52,9 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
     .toEqual({ radius: '10px', px: '16px', py: '14px', gap: '6px' });
   await expect(page.getByRole('button', { name: '保存工作副本' })).not.toBeVisible();
   const strip = page.getByTestId('blueprint-version-strip');
-  await expect(strip.locator('summary')).toContainText('0 条待处理提案');
-  await expect(strip).not.toHaveAttribute('open');
+  const versionsTrigger = strip.getByRole('button', { name: '版本与提案' });
+  await expect(versionsTrigger).toContainText('0 条待处理提案');
+  await expect(versionsTrigger).toHaveAttribute('aria-expanded', 'false');
   const stripRect = (await strip.boundingBox())!;
   expect(Math.abs(stripRect.y + stripRect.height - cardRect.y - cardRect.height)).toBeLessThan(2);
   await page.screenshot({ path: info.outputPath('blueprint-desktop-light.png') });
@@ -63,18 +64,35 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('blueprint-chapter-desktop.png') });
+  await directory.getByRole('button', { name: `${title}的更多操作` }).click();
+  const chapterMenu = page.getByRole('menu', { name: `${title}的更多操作` });
+  await chapterMenu.getByRole('menuitem', { name: '删除章节' }).click();
+  const deleteDialog = page.getByRole('alertdialog');
+  await expect(chapterMenu).not.toBeVisible();
+  await expect(deleteDialog.getByRole('heading', { name: '删除章节？' })).toBeVisible();
+  await expect(deleteDialog.getByRole('button', { name: '确认删除章节' })).toBeEnabled();
+  await page.evaluate(async () => {
+    await Promise.all(document.documentElement.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
+  });
+  await page.screenshot({ path: info.outputPath('blueprint-delete-alertdialog.png') });
+  await deleteDialog.getByRole('button', { name: '取消' }).click();
+  await expect(deleteDialog).not.toBeVisible();
+  await expect(directory.getByRole('button', { name: title, exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const selector = workspace.getByRole('combobox', { name: '选择蓝图' });
+  const selector = workspace.getByRole('button', { name: '选择蓝图' });
   await expect(selector).toBeVisible();
   await expect(directory).not.toBeVisible();
-  await selector.selectOption('book');
+  await selector.click();
+  await page.getByRole('option', { name: '全书蓝图', exact: true }).click();
   await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
   const local = '在窄屏切章前保留的作者文字';
   await page.getByRole('textbox', { name: '创作前提' }).fill(local);
-  await selector.selectOption(`chapter:${chapter.id}`);
+  await selector.click();
+  await page.getByRole('option', { name: title, exact: true }).click();
   await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
-  await selector.selectOption('book');
+  await selector.click();
+  await page.getByRole('option', { name: '全书蓝图', exact: true }).click();
   await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(local);
   await page.getByRole('button', { name: '放弃修改' }).click();
@@ -84,7 +102,7 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '切换项目' }).click();
-  await page.getByTestId('project-switcher').getByRole('listitem').filter({ hasText: projectName }).getByRole('button').first().click();
+  await selectAndSwitchProject(page, projectName);
   await expect(page.getByTestId('workspace-status')).toContainText(project);
   await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
   await expect(workspace.getByText('5 / 6 已填写', { exact: true })).toBeVisible();

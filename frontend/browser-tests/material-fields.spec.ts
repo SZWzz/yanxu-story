@@ -17,6 +17,57 @@ test.beforeEach(async ({ request }, testInfo) => {
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 8);
 });
 
+test('引用属性显示资料名称，目标改名后跟随，保存的引用 ID 不变', async ({ page, request }, testInfo) => {
+  const ownerName = `引用账房${stamp}`;
+  const targetName = `丹药铺${stamp}`;
+  const ownerResponse = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name: ownerName },
+  });
+  const targetResponse = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'place', name: targetName },
+  });
+  expect(ownerResponse.status()).toBe(200);
+  expect(targetResponse.status()).toBe(200);
+  const owner = await ownerResponse.json();
+  const target = await targetResponse.json();
+  const fieldResponse = await request.post(`/api/story/materials/fields?project_id=${project}`, {
+    data: { type_key: 'builtin:character', label: `所属地点${stamp}`, value_type: 'reference' },
+  });
+  expect(fieldResponse.status()).toBe(200);
+  const field = await fieldResponse.json();
+  const valuesUrl = `/api/story/materials/${owner.id}/values?project_id=${project}`;
+  const before = await (await request.get(valuesUrl)).json();
+  const saved = await request.patch(valuesUrl, {
+    data: { values: { [field.id]: target.id }, expected_revision_id: before.revision_id },
+  });
+  expect(saved.status(), await saved.text()).toBe(200);
+  const written = await saved.json();
+
+  const openOwner = async () => {
+    await page.goto('/');
+    await expect(page.getByTestId('workspace-status')).toBeVisible();
+    await openStoryPanel(page);
+    await page.getByRole('treeitem', { name: ownerName, exact: true }).click();
+  };
+  await openOwner();
+  const value = page.getByTestId(`material-field-value-${field.id}`);
+  await expect(value).toHaveText(targetName);
+  await expect(value).not.toContainText(target.id);
+  const afterRead = await (await request.get(valuesUrl)).json();
+  expect(afterRead.values[field.id]).toBe(target.id);
+  expect(afterRead.revision_id).toBe(written.revision_id);
+
+  const renamed = await request.patch(`/api/story/entities/${target.id}?project_id=${project}`, {
+    data: { name: `${targetName}新名`, expected_revision_id: target.revision_id },
+  });
+  expect(renamed.status(), await renamed.text()).toBe(200);
+  await openOwner();
+  await expect(value).toHaveText(`${targetName}新名`);
+  expect((await (await request.get(valuesUrl)).json()).values[field.id]).toBe(target.id);
+  await page.getByTestId('material-fields-section').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('reference-name.png') });
+});
+
 test('私有字段提升为共享：先看影响面，再确认，原值不被复制', async ({ page, request }) => {
   const label = `势力${stamp}`;
   const ownerName = `私域${stamp}`;
@@ -71,7 +122,7 @@ test('私有字段提升为共享：先看影响面，再确认，原值不被�
   await openStoryPanel(page);
   await page.getByRole('treeitem', { name: ownerName, exact: true }).click();
 
-  await page.getByRole('button', { name: '展开扩展属性' }).click();
+  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: `提升入口${stamp}为共享字段` }).click();
 
   const block = page.getByTestId('material-field-promotion');

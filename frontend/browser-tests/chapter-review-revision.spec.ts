@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 const REVIEW_STUB_PORT = 4631;
 const DRAFT_STUB_PORT = 4633;
@@ -100,7 +101,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByTestId('sidebar-task-select').click();
@@ -154,7 +155,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
   await resumedSessionRow.getByTestId('sidebar-task-select').click();

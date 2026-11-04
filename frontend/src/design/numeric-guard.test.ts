@@ -64,7 +64,7 @@ const READOUTS: Readout[] = [
   {
     what: '对话 · 尝试与用量',
     file: 'features/agent/Timeline.tsx',
-    anchor: 'data-testid="attempt-usage"',
+    anchor: 'data-testid="turn-usage"',
   },
 ];
 

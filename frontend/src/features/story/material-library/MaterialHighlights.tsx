@@ -49,7 +49,7 @@ export function MaterialHighlights({
           <Button size="xs" variant="quiet" onClick={onLoadMore}>更多重点</Button>
         ) : null}
       </div>
-      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <ul className="grid max-h-56 grid-cols-1 gap-2 overflow-auto @min-[32rem]/library:grid-cols-2">
         {items.map((item) => {
           const shown = item.tags.slice(0, MATERIAL_HIGHLIGHT_TAG_LIMIT);
           const hidden = item.tags.length - shown.length;
