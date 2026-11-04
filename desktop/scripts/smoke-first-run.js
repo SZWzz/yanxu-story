@@ -16,7 +16,13 @@ async function main() {
   const userData = path.join(root, 'user-data');
   const workspace = path.join(root, '选择的工作区 with spaces');
   fs.mkdirSync(workspace);
-  const env = { ...process.env, YANXU_DESKTOP_USER_DATA: userData };
+  const env = {
+    ...process.env, YANXU_DESKTOP_USER_DATA: userData,
+    AUTHENTICATION_ENABLED: 'false',
+    STORYIDE_PROVIDER_CONFIG_FILE: path.join(root, 'credentials', 'providers.json'),
+    OPENCODE_AUTH_FILE: path.join(root, 'opencode-auth.json'),
+    XDG_CONFIG_HOME: path.join(root, 'config'),
+  };
   delete env.YANXU_DESKTOP_SMOKE_WORKSPACE;
   delete env.YANXU_DESKTOP_SMOKE_RESULT;
   let app;

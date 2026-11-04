@@ -181,6 +181,7 @@ function loadSettings() {
 
 function persistWorkspace(root) {
   settings = { ...settings, workspaceRoot: root };
+  status.workspaceRoot = root;
   try {
     settingsStore.save(settings);
   } catch (error) {

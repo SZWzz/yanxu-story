@@ -43,3 +43,22 @@ test('a rejected startup status becomes a recoverable error instead of a permane
   assert.equal(nodes.get('[data-role="title"]').textContent, '先确认工作区位置');
   assert.equal(subscriptions, 1);
 });
+
+test('both first-run confirmation paths pass the chosen root to engine startup', async () => {
+  const filename = path.resolve(__dirname, '../src/main.js');
+  const nativeRequire = createRequire(filename);
+  for (const action of ['confirmDefaultWorkspace', 'chooseWorkspace']) {
+    const root = path.resolve('/tmp', 'author selected workspace');
+    const electron = { app: { requestSingleInstanceLock: () => false, quit() {} }, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) } };
+    const context = vm.createContext({
+      require: (name) => name === 'electron' ? electron : name === './workspace' ? { inspectWorkspace: () => ({ kind: 'ok', root, hadExistingVault: false }) } : nativeRequire(name),
+      process: { env: {}, platform: process.platform }, __dirname: path.dirname(filename), console, URL,
+    });
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
+    vm.runInContext('settingsStore = { save() {} }; settings = {};', context);
+    let engineRoot;
+    context.startEngine = async () => { engineRoot = vm.runInContext('status.workspaceRoot', context); return true; };
+    await context[action]();
+    assert.equal(engineRoot, root, action);
+  }
+});
