@@ -97,3 +97,8 @@ test('CI artifacts are described as test builds, not public releases', () => {
   assert.match(workflow, /--note "[^"]*(internal test build|ad-hoc)/);
   assert.equal(/gh release create|action-gh-release/.test(workflow), false);
 });
+
+test('all native jobs exercise the packaged first-run renderer', () => {
+  assert.equal((workflow.match(/node desktop\/scripts\/smoke-first-run\.js --app/g) || []).length, 3);
+  assert.match(workflow, /xvfb-run -a node desktop\/scripts\/smoke-first-run/);
+});

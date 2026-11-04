@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { createRequire } = require('node:module');
+const { pathToFileURL } = require('node:url');
+
+test('the real main-process allow-list accepts encoded installed paths', async () => {
+  const filename = path.resolve(__dirname, '../src/main.js');
+  const nativeRequire = createRequire(filename);
+  for (const bundle of ['Yanxu Story.app', '延续 写作 #100%.app']) {
+    const directory = path.resolve('/Applications', bundle, 'Contents/Resources/app.asar/src');
+    const handlers = new Map();
+    const electron = { app: { isPackaged: true, requestSingleInstanceLock: () => false, quit() {} }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) } };
+    const context = vm.createContext({ require: (name) => name === 'electron' ? electron : nativeRequire(name), process: { env: {}, platform: process.platform }, __dirname: directory, console, URL });
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
+    context.registerHandlers();
+    const frameUrl = pathToFileURL(path.resolve(directory, '../ui/boot.html')).href;
+    assert.equal(context.isAllowedNavigation(frameUrl), true);
+    const status = await handlers.get('yanxu:get-status')({ sender: { id: 1 }, senderFrame: { url: frameUrl, parent: null } });
+    assert.equal(status.phase, 'booting');
+    await assert.rejects(handlers.get('yanxu:get-status')({ sender: { id: 1 }, senderFrame: { url: 'file:///tmp/other.html', parent: null } }), /untrusted sender/);
+  }
+});
+
+test('a rejected startup status becomes a recoverable error instead of a permanent spinner', async () => {
+  const nodes = new Map();
+  function element() { return { hidden: false, dataset: {}, textContent: '', replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
+  const document = { querySelector: (selector) => { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); }, createElement: element };
+  let subscriptions = 0;
+  let fail = true;
+  const api = { getStatus: async () => { if (fail) throw new Error('IPC refused'); return { phase: 'first-run' }; }, onStatus: () => { subscriptions++; } };
+  const context = vm.createContext({ window: { yanxuDesktop: api }, document, console });
+  const source = fs.readFileSync(path.resolve(__dirname, '../ui/boot.js'), 'utf8').replace(/boot\(\);\s*$/, 'globalThis.completion = boot();');
+  vm.runInContext(source, context);
+  await context.completion.catch(() => {});
+  assert.equal(nodes.get('[data-role="title"]').textContent, '无法连接桌面工作区');
+  assert.match(nodes.get('[data-role="detail"]').textContent, /IPC refused/);
+  fail = false;
+  await nodes.get('[data-role="actions"]').children[0].click();
+  assert.equal(nodes.get('[data-role="title"]').textContent, '先确认工作区位置');
+  assert.equal(subscriptions, 1);
+});

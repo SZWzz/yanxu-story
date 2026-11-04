@@ -80,6 +80,9 @@ jobs:
           npm ci --prefix desktop --no-audit --no-fund
           npm --prefix desktop run make -- --arch=${{ matrix.arch }}
 
+      - name: Verify packaged first-run UI
+        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/MacOS/Yanxu Story"
+
       - name: Verify installers exist
         run: python desktop/scripts/verify-artifacts.py --platform darwin --arch ${{ matrix.arch }}
 
@@ -134,6 +137,9 @@ jobs:
           npm ci --prefix desktop --no-audit --no-fund
           npm --prefix desktop run make -- --arch=x64
 
+      - name: Verify packaged first-run UI
+        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"
+
       - name: Verify installers exist
         run: python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
 
@@ -180,6 +186,8 @@ jobs:
           npm ci --prefix desktop --no-audit --no-fund
           npm --prefix desktop run make -- --arch=x64
           python desktop/scripts/verify-artifacts.py --platform linux --arch x64
+      - name: Verify packaged first-run UI
+        run: xvfb-run -a node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-linux-x64/Yanxu Story"
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
         env:

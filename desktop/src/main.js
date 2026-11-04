@@ -16,6 +16,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const { needsSwitchConfirmation, planBoot } = require('./boot-plan');
 const { CHANNELS, registerIpcHandlers } = require('./ipc');
@@ -110,8 +111,7 @@ function isAllowedNavigation(url) {
 }
 
 function pathToFileUrl(filePath) {
-  const resolved = path.resolve(filePath).split(path.sep).join('/');
-  return `file://${resolved.startsWith('/') ? '' : '/'}${resolved}`;
+  return pathToFileURL(path.resolve(filePath)).href;
 }
 
 function wireWindow(window) {

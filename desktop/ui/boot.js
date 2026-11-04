@@ -132,9 +132,20 @@ async function boot() {
     render({ phase: 'booting' });
     return;
   }
-  const status = await api.getStatus();
-  render(status);
-  api.onStatus(render);
+  try {
+    const status = await api.getStatus();
+    render(status);
+  } catch (error) {
+    nodes.title.textContent = '无法连接桌面工作区';
+    nodes.lede.textContent = '桌面连接未建立，请重试，或退出后重新打开。';
+    nodes.detail.hidden = false;
+    nodes.detail.textContent = String((error && error.message) || error);
+    setActions([
+      { label: '重新连接', tone: 'primary', action: () => boot() },
+      { label: '退出', action: (desktop) => desktop.quit() },
+    ]);
+  }
 }
 
+if (api) api.onStatus(render);
 boot();
