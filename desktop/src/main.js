@@ -141,6 +141,7 @@ function createWindow() {
     show: !IS_SMOKE,
     backgroundColor: '#f8fafc',
     title: 'Yanxu Story',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,

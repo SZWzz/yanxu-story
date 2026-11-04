@@ -24,6 +24,7 @@ module.exports = {
     name: 'Yanxu Story',
     appBundleId: 'com.yanxustory.desktop',
     appCategoryType: 'public.app-category.productivity',
+    icon: path.resolve(__dirname, 'assets', 'icon'),
     asar: true,
     // `desktop/resources/sidecar` is produced by `desktop/scripts/build-sidecar.py`.
     extraResource: [path.resolve(__dirname, 'resources', 'sidecar')],
@@ -115,6 +116,7 @@ module.exports = {
         authors: 'Yanxu Story',
         description: 'Yanxu Story desktop workspace',
         setupExe: 'YanxuStorySetup.exe',
+        setupIcon: path.resolve(__dirname, 'assets', 'icon.ico'),
       },
     },
     {
@@ -122,6 +124,7 @@ module.exports = {
       config: {
         name: 'Yanxu Story',
         format: 'ULFO',
+        icon: path.resolve(__dirname, 'assets', 'icon.icns'),
       },
     },
     {

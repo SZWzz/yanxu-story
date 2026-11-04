@@ -3,6 +3,8 @@
 export interface AppConfig {
   name: string;
   version: string;
+  /** Installed distribution metadata; older servers may omit it. */
+  harnessVersion?: string | null;
   /** Absolute vault root reported by the backend; the folder projects are written into. */
   workspaceRoot: string;
   searchEnabled: boolean;

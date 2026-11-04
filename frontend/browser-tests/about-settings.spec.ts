@@ -26,6 +26,8 @@ test('关于位于外观下方，版本来自后端，更新只在点击后查�
   expect(labels.slice(-2).map((label) => label.slice(0, 2))).toEqual(['外观', '关于']);
   const about = page.getByTestId('about-panel');
   await expect(about.getByTestId('about-version')).toHaveText(`v${String(config.version).replace(/^[vV]/, '')}`);
+  expect(config.harnessVersion).toBeTruthy();
+  await expect(about.getByTestId('about-harness-version')).toHaveText(`v${String(config.harnessVersion).replace(/^[vV]/, '')}`);
   await expect(about.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' })).toHaveAttribute('href', 'https://github.com/SZWzz/yanxu-story');
   expect(checks).toBe(0);
   await about.getByRole('button', { name: '检查更新' }).click();
@@ -37,6 +39,7 @@ test('关于位于外观下方，版本来自后端，更新只在点击后查�
     await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme);
     await openAbout(page);
     await expect(about.getByTestId('about-version')).toContainText(String(config.version));
+    await expect(about.getByTestId('about-harness-version')).toContainText(String(config.harnessVersion));
     expect((await measureContrast(about.getByText('本地优先的长篇创作工作区'))).ratio).toBeGreaterThanOrEqual(4.5);
     await page.screenshot({ path: testInfo.outputPath(`about-${theme}.png`) });
   }
@@ -44,10 +47,16 @@ test('关于位于外观下方，版本来自后端，更新只在点击后查�
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(about).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const versionLeft = await about.getByTestId('about-version').evaluate((node) => node.getBoundingClientRect().left);
+  const harnessLeft = await about.getByTestId('about-harness-version').evaluate((node) => node.getBoundingClientRect().left);
+  expect(Math.abs(versionLeft - harnessLeft)).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: /设置分组/ }).click();
   await expect(page.getByRole('option', { name: '关于', exact: true })).toBeVisible();
   await page.getByRole('option', { name: '关于', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).not.toBeVisible();
   await expect(about).toBeVisible();
+  await about.getByTestId('about-version').scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('about-narrow.png') });
 });
 

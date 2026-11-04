@@ -6,12 +6,21 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../frontend')] }));
 
 async function main() {
   const index = process.argv.indexOf('--app');
   if (index < 0 || !process.argv[index + 1]) throw new Error('usage: node smoke-first-run.js --app <packaged executable>');
   const executablePath = path.resolve(process.argv[index + 1]);
+  if (process.platform === 'darwin') {
+    const contents = path.resolve(path.dirname(executablePath), '..');
+    const iconName = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIconFile', 'raw', path.join(contents, 'Info.plist')], { encoding: 'utf8' }).trim();
+    const expected = fs.readFileSync(path.resolve(__dirname, '../assets/icon.icns'));
+    const digest = (value) => createHash('sha256').update(value).digest('hex');
+    assert.equal(digest(fs.readFileSync(path.join(contents, 'Resources', iconName))), digest(expected), 'Packaged app must contain the project icon, not the Electron default');
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-first-run-'));
   const userData = path.join(root, 'user-data');
   const workspace = path.join(root, '选择的工作区 with spaces');

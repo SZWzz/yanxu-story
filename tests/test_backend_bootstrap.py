@@ -113,6 +113,26 @@ def _client(module):
     return TestClient(module.app)
 
 
+@pytest.mark.parametrize("installed", ["0.5.99a2", None])
+def test_config_reports_installed_harness_metadata_not_the_required_pin(main_module, monkeypatch, installed):
+    import importlib.metadata
+
+    original = importlib.metadata.version
+
+    def version(distribution):
+        if distribution != "yanxu-harness":
+            return original(distribution)
+        if installed is None:
+            raise importlib.metadata.PackageNotFoundError(distribution)
+        return installed
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    response = _client(main_module).get("/api/config")
+    assert response.status_code == 200
+    assert response.json()["harnessVersion"] == installed
+    assert response.json()["version"] == main_module.config["app"]["version"]
+
+
 def test_import_succeeds_without_built_frontend(tmp_path):
     """backend.main 的导入不得依赖构建产物是否存在。
 

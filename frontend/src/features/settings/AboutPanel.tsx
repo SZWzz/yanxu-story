@@ -4,7 +4,7 @@ import { Button } from '../../components/ui/Button';
 import { fetchAppConfig } from '../../services/config';
 import { checkForAppUpdates, PROJECT_GITHUB_URL, PROJECT_RELEASES_URL, type AppUpdateResult } from '../../services/appUpdates';
 
-type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string } | { kind: 'failed' };
+type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string; harnessVersion: string | null } | { kind: 'failed' };
 
 function updateMessage(result: AppUpdateResult): string {
   if (result.kind === 'failed') return result.message;
@@ -29,7 +29,10 @@ export function AboutPanel() {
     void fetchAppConfig(controller.signal).then((result) => {
       if (!live) return;
       setVersion(result.kind === 'ok' && result.config.version.trim()
-        ? { kind: 'ready', version: result.config.version.trim() } : { kind: 'failed' });
+        ? {
+          kind: 'ready', version: result.config.version.trim(),
+          harnessVersion: typeof result.config.harnessVersion === 'string' ? result.config.harnessVersion.trim() || null : null,
+        } : { kind: 'failed' });
     }).catch(() => { if (live) setVersion({ kind: 'failed' }); });
     return () => { live = false; controller.abort(); };
   }, [reload]);
@@ -59,15 +62,23 @@ export function AboutPanel() {
         </div>
       </header>
 
-      <dl className="space-y-3 text-ui">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-6 gap-y-3 text-ui">
+        <div className="contents">
           <dt className="text-ink-2">当前版本</dt>
-          <dd data-testid="about-version" className="font-mono text-ink">
-            {version.kind === 'ready' ? `v${version.version.replace(/^[vV]/, '')}` : version.kind === 'loading' ? '正在读取…' : '版本信息暂时无法读取'}
+          <dd className="flex min-w-0 flex-wrap items-center gap-3 text-ink">
+            <span data-testid="about-version" className="break-all font-mono">
+              {version.kind === 'ready' ? `v${version.version.replace(/^[vV]/, '')}` : version.kind === 'loading' ? '正在读取…' : '版本信息暂时无法读取'}
+            </span>
+            {version.kind === 'failed' ? <Button size="sm" variant="quiet" onClick={() => setReload((value) => value + 1)}>重新读取版本</Button> : null}
           </dd>
-          {version.kind === 'failed' ? <Button size="sm" variant="quiet" onClick={() => setReload((value) => value + 1)}>重新读取版本</Button> : null}
         </div>
-        <div className="flex items-center gap-6"><dt className="text-ink-2">开源协议</dt><dd className="text-ink">MIT</dd></div>
+        <div className="contents">
+          <dt className="text-ink-2">Harness 版本</dt>
+          <dd data-testid="about-harness-version" className="min-w-0 break-all font-mono text-ink">
+            {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
+          </dd>
+        </div>
+        <div className="contents"><dt className="text-ink-2">开源协议</dt><dd className="text-ink">MIT</dd></div>
       </dl>
 
       <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-6">

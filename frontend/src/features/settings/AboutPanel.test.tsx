@@ -22,12 +22,30 @@ beforeEach(() => {
 });
 
 it('shows the runtime version and project links without checking for updates on open', async () => {
+  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: '0.5.0a1' } });
   render(<AboutPanel />);
   expect(await screen.findByText('v0.6.0a1')).toBeTruthy();
+  expect(screen.getByText('Harness 版本')).toBeTruthy();
+  expect(screen.getByTestId('about-harness-version').textContent).toBe('v0.5.0a1');
   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' }).getAttribute('href')).toBe(PROJECT_GITHUB_URL);
   expect(screen.getByRole('link', { name: '查看所有版本' }).getAttribute('href')).toBe(PROJECT_RELEASES_URL);
   expect(checkForAppUpdates).not.toHaveBeenCalled();
+});
+
+it('uses the installed Harness version returned by the server', async () => {
+  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: ' v0.5.99a2 ' } });
+  render(<AboutPanel />);
+  await screen.findByText('v0.5.99a2');
+  expect(screen.getByTestId('about-harness-version')).toHaveProperty('textContent', 'v0.5.99a2');
+});
+
+it.each([undefined, null, ''])('keeps the app version usable when Harness metadata is unavailable: %s', async (harnessVersion) => {
+  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion } });
+  render(<AboutPanel />);
+  await screen.findByText('v0.6.0a1');
+  expect(screen.getByTestId('about-harness-version').textContent).toBe('暂时无法读取');
+  expect(screen.getByRole('button', { name: '检查更新' })).toHaveProperty('disabled', false);
 });
 
 it.each([
