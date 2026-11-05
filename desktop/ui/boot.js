@@ -10,6 +10,7 @@
 
 const api = window.yanxuDesktop;
 const nodes = {
+  shell: document.querySelector('[data-role="shell"]'),
   panel: document.querySelector('[data-role="panel"]'),
   title: document.querySelector('[data-role="title"]'),
   lede: document.querySelector('[data-role="lede"]'),
@@ -19,6 +20,7 @@ const nodes = {
   detail: document.querySelector('[data-role="detail"]'),
   actions: document.querySelector('[data-role="actions"]'),
   footnote: document.querySelector('[data-role="footnote"]'),
+  quit: document.querySelector('[data-action="quit"]'),
 };
 
 function button(label, action, tone) {
@@ -51,8 +53,16 @@ function showPath(value) {
   nodes.pathValue.textContent = value || '';
 }
 
+function setPhase(phase) {
+  nodes.shell.dataset.phase = phase;
+  nodes.panel.setAttribute('aria-busy', String(phase === 'booting' || phase === 'starting'));
+}
+
 function render(status) {
   const phase = status && status.phase ? status.phase : 'booting';
+  setPhase(api ? phase : 'unavailable');
+  nodes.footnote.textContent = '';
+  showPath('');
   nodes.notice.hidden = !status || !status.notice;
   nodes.notice.textContent = (status && status.notice) || '';
   nodes.detail.hidden = true;
@@ -68,7 +78,7 @@ function render(status) {
   if (phase === 'first-run') {
     nodes.title.textContent = '先确认工作区位置';
     nodes.lede.textContent =
-      'Yanxu Story 会把项目、文稿和 .storyide 状态保存在这个文件夹里。确认之前不会创建目录，也不会启动本地引擎。';
+      '项目和文稿都保存在你选择的文件夹里。先选好位置，再开始写作。';
     showPath(status.defaultWorkspaceRoot);
     setActions([
       {
@@ -86,16 +96,14 @@ function render(status) {
   }
 
   if (phase === 'starting' || phase === 'booting') {
-    nodes.title.textContent = '正在启动本地引擎…';
-    nodes.lede.textContent = '页面会在本地服务通过健康检查后显示；这一步可能要几秒。';
-    showPath(status.workspaceRoot);
-    setActions([{ label: '取消并退出', action: (desktop) => desktop.quit() }]);
-    nodes.footnote.textContent = '首次启动需要加载数据库和索引。';
+    nodes.title.textContent = '正在打开工作区…';
+    nodes.lede.textContent = '正在准备本地写作环境，请稍候。';
+    setActions([]);
     return;
   }
 
   if (phase === 'stopping') {
-    nodes.title.textContent = '正在停止本地引擎…';
+    nodes.title.textContent = '正在关闭工作区…';
     nodes.lede.textContent = '如果有正在进行的写入，会先等它结束。';
     showPath(status.workspaceRoot);
     setActions([]);
@@ -117,7 +125,7 @@ function render(status) {
     }
     actions.push({ label: '选择其他工作区…', action: (desktop) => desktop.switchWorkspace() });
     setActions(actions);
-    nodes.footnote.textContent = '失败状态不会被当成空工作区：这里显示的就是后端实际报告的原因。';
+    nodes.footnote.textContent = '可以重试，或选择其他工作区。';
     return;
   }
 
@@ -136,16 +144,20 @@ async function boot() {
     const status = await api.getStatus();
     render(status);
   } catch (error) {
+    setPhase('error');
+    showPath('');
+    nodes.notice.hidden = true;
+    nodes.footnote.textContent = '';
     nodes.title.textContent = '无法连接桌面工作区';
     nodes.lede.textContent = '桌面连接未建立，请重试，或退出后重新打开。';
     nodes.detail.hidden = false;
     nodes.detail.textContent = String((error && error.message) || error);
     setActions([
       { label: '重新连接', tone: 'primary', action: () => boot() },
-      { label: '退出', action: (desktop) => desktop.quit() },
     ]);
   }
 }
 
+nodes.quit.addEventListener('click', () => { if (api) api.quit(); });
 if (api) api.onStatus(render);
 boot();

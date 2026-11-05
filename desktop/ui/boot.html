@@ -9,15 +9,14 @@
     <link rel="stylesheet" href="boot.css" />
   </head>
   <body>
-    <main class="shell" role="main">
+    <main class="shell" data-role="shell" data-phase="booting" role="main">
       <header class="brand">
-        <span class="brand-mark" aria-hidden="true">Y</span>
+        <img class="brand-mark" data-role="logo" src="../assets/icon.png" width="104" height="104" alt="" />
         <span class="brand-name">Yanxu Story</span>
-        <span class="brand-tag" data-role="mode">桌面版</span>
       </header>
 
-      <section class="panel" data-role="panel" aria-live="polite">
-        <h1 class="title" data-role="title">正在准备桌面工作区…</h1>
+      <section class="panel" data-role="panel" aria-live="polite" aria-busy="true" aria-labelledby="boot-title">
+        <h1 class="title" id="boot-title" data-role="title">正在打开工作区…</h1>
         <p class="lede" data-role="lede"></p>
 
         <p class="path" data-role="path" hidden>
@@ -32,7 +31,7 @@
       </section>
 
       <footer class="foot">
-        <span data-role="footnote">本地优先：项目数据保存在你选择的文件夹里。</span>
+        <span data-role="footnote"></span>
         <button type="button" class="link" data-action="quit">退出</button>
       </footer>
     </main>

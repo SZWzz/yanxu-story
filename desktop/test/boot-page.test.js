@@ -27,7 +27,7 @@ test('the real main-process allow-list accepts encoded installed paths', async (
 
 test('a rejected startup status becomes a recoverable error instead of a permanent spinner', async () => {
   const nodes = new Map();
-  function element() { return { hidden: false, dataset: {}, textContent: '', replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
+  function element() { return { hidden: false, dataset: {}, textContent: '', setAttribute(name, value) { this[name] = value; }, replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
   const document = { querySelector: (selector) => { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); }, createElement: element };
   let subscriptions = 0;
   let fail = true;
