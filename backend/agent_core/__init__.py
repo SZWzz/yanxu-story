@@ -42,6 +42,7 @@ _ALIASED_MODULES = (
     "cancellation",
     "events",
     "messages",
+    "outcome",
     "queues",
     "stream",
     "tool_execution",

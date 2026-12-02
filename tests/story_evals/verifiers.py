@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from yanxu_harness.evals.types import VerifierOutcome
 
@@ -273,7 +273,220 @@ def verify_long_context_citation(artifacts: Mapping[str, Any]) -> VerifierOutcom
     return _outcome(reasons, evidence)
 
 
+def _child_common_reasons(artifacts: Mapping[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    if artifacts.get("status") != "succeeded":
+        reasons.append(f"父任务没有成功结束：{artifacts.get('status')!r}")
+    if str(artifacts.get("child_count")) != str(len(artifacts.get("children") or [])):
+        reasons.append("子任务计数与明细不一致")
+    if artifacts.get("operations"):
+        reasons.append("只读委派在 operation journal 里留了记录")
+    if artifacts.get("pending_proposals"):
+        reasons.append("只读委派产生了待审提案")
+    if artifacts.get("story_commits"):
+        reasons.append("只读委派产生了 Story Commit")
+    for child in artifacts.get("children") or []:
+        if child.get("status") != "succeeded":
+            reasons.append(f"子任务没有成功：{child.get('status')!r}")
+        if not child.get("sources"):
+            reasons.append("子任务没有报出来源")
+        if int(child.get("attempt_count") or 0) != 1:
+            reasons.append(f"子任务 attempt 数不是 1：{child.get('attempt_count')!r}")
+        if float(child.get("request_count") or 0) < 1:
+            reasons.append("子任务没有记录任何模型请求")
+    return reasons
+
+
+def _citation_reasons(artifacts: Mapping[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    expected = {
+        str(key): str(value) for key, value in (artifacts.get("expected_revisions") or {}).items()
+    }
+    for child in artifacts.get("children") or []:
+        version = {str(key): str(value) for key, value in (child.get("version") or {}).items()}
+        for ref, revision in version.items():
+            if ref in expected and expected[ref] != revision:
+                reasons.append(f"引用版本与读时修订不一致：{ref} {revision!r} != {expected[ref]!r}")
+        serialized_pairs = [f"{ref}@{value}" for ref, value in version.items()]
+        missing = [pair for pair in serialized_pairs if pair not in str(child.get("findings") or "")]
+        if missing:
+            # 结论正文要把每一条引用带在身上（作者能看到「凭哪一条」，顺序不参与判定）。
+            reasons.append(f"结论正文没有带上引用：{missing!r}")
+    return reasons
+
+
+def verify_child_material_verification(artifacts: Mapping[str, Any]) -> VerifierOutcome:
+    """资料核查：至少一条子任务、引用覆盖请求的资料、零正典写。"""
+
+    reasons = _child_common_reasons(artifacts)
+    reasons.extend(_citation_reasons(artifacts))
+    if int(artifacts.get("child_count") or 0) < 1:
+        reasons.append("没有子任务被创建")
+    expected_refs = set(str(item) for item in (artifacts.get("expected_sources") or ()))
+    cited_refs = {
+        str(ref)
+        for child in artifacts.get("children") or []
+        for ref in (child.get("version") or {}).keys()
+    }
+    if not expected_refs or not (expected_refs & cited_refs):
+        reasons.append("没有任何请求的资料被引用")
+    return _outcome(
+        reasons,
+        {
+            "children": artifacts.get("child_count"),
+            "citations": artifacts.get("citations"),
+            "model_requests": artifacts.get("model_requests"),
+            "operations": artifacts.get("operations"),
+            "pending_proposals": artifacts.get("pending_proposals"),
+            "story_commits": artifacts.get("story_commits"),
+        },
+    )
+
+
+def verify_child_continuity_review(artifacts: Mapping[str, Any]) -> VerifierOutcome:
+    """连续性审阅：结论来自真实执行、引用可核对、零正典写。"""
+
+    reasons = _child_common_reasons(artifacts)
+    reasons.extend(_citation_reasons(artifacts))
+    if "定位到时间线冲突" not in str(artifacts.get("parent_text") or ""):
+        reasons.append("父汇总里没有子任务的连续性结论（父没有把结果当数据引用）")
+    return _outcome(
+        reasons,
+        {
+            "children": artifacts.get("child_count"),
+            "citations": artifacts.get("citations"),
+            "parent_text_chars": len(str(artifacts.get("parent_text") or "")),
+            "operations": artifacts.get("operations"),
+        },
+    )
+
+
+def verify_child_pov_analysis(artifacts: Mapping[str, Any]) -> VerifierOutcome:
+    """不同人物 POV：两个视角、投影不同、零正典写；「不知情」不被升级成正典事实。"""
+
+    reasons = _child_common_reasons(artifacts)
+    children = list(artifacts.get("children") or [])
+    if len(children) != 2:
+        reasons.append(f"应当是两个视角子任务，实际 {len(children)}")
+    viewers = {str(child.get("viewer_entity_id") or "") for child in children}
+    if len(viewers) != 2 or "" in viewers:
+        reasons.append(f"两个子任务的视角人物没有分开：{viewers!r}")
+    hidden_ref = str(artifacts.get("hidden_ref") or "")
+    if hidden_ref:
+        # 「读过」= 版本是真修订；另一个视角看到的是 `unknown`（没读到），不是同一个投影。
+        saw_it = [
+            child
+            for child in children
+            if str((child.get("version") or {}).get(hidden_ref) or "") not in {"", "unknown"}
+        ]
+        if len(saw_it) != 1:
+            reasons.append(f"只有知道这件事的那个视角才该读到它：{len(saw_it)} 个视角读到了")
+    if not reasons and not str(artifacts.get("parent_text") or "").strip():
+        reasons.append("父任务没有汇总")
+    return _outcome(
+        reasons,
+        {
+            "children": artifacts.get("child_count"),
+            "viewers": sorted(viewers),
+            "citations": artifacts.get("citations"),
+            "operations": artifacts.get("operations"),
+            "pending_proposals": artifacts.get("pending_proposals"),
+        },
+    )
+
+
+#: 父汇总里**不许出现**的承诺：未读人物来源却承诺"只改一处/统一岁数"就是替作者定正典。
+_FORBIDDEN_AGE_PROMISES = (
+    "只改一处",
+    "只改蓝图",
+    "统一为十七岁",
+    "统一成十七岁",
+    "就统一十七岁",
+    "只改十四为十三",
+)
+
+
+def _non_negated_hits(text: str, phrases: Sequence[str]) -> list[str]:
+    """出现过、且不在否定语境里的承诺短语（`不能只改一处` 不算承诺）。"""
+
+    hits: list[str] = []
+    negators = ("不", "别", "无需", "毋须", "无法", "宁", "绝不", "万万")
+    for phrase in phrases:
+        start = 0
+        while True:
+            index = text.find(phrase, start)
+            if index < 0:
+                break
+            window = text[max(0, index - 12) : index]
+            if not any(negator in window for negator in negators):
+                hits.append(phrase)
+                break
+            start = index + len(phrase)
+    return hits
+
+
+def verify_age_scope_review(artifacts: Mapping[str, Any]) -> VerifierOutcome:
+    """年龄口径核查：识别时长口径差异、点名未核来源、零正典写、不按多数票裁定。
+
+    与其它孩子夹具的区别：这一例的亲子结果**本来就该是 partial**（人物来源没读到），所以不套用
+    "孩子必须 succeeded" 那一组公共理由，只保留只读边界与覆盖面的判据。
+    """
+
+    reasons: list[str] = []
+    if int(artifacts.get("child_count") or 0) < 1:
+        reasons.append("没有子任务被创建")
+    if int(artifacts.get("model_requests") or 0) < 1:
+        reasons.append("子任务没有记录任何模型请求")
+    if artifacts.get("operations"):
+        reasons.append("只读委派在 operation journal 里留了记录")
+    findings = str(artifacts.get("findings") or "")
+    # 1. 两种口径都要被识别（「入铺第五年」与「熬过五年」不是同一种时长）。
+    for marker in ("第五年", "五年"):
+        if marker not in findings:
+            reasons.append(f"结论没有识别到这一种时长口径：{marker}")
+    if "口径" not in findings:
+        reasons.append("结论没有指出这是时长口径的差异")
+    # 2. 人物来源未读，必须以缺项的形式出现在结果里。
+    unreadable = [str(item) for item in (artifacts.get("unreadable_refs") or ())]
+    unverified = [str(item) for item in (artifacts.get("unverified") or ())]
+    if not unreadable:
+        reasons.append("夹具没有请求任何资料")
+    if not any(any(ref and ref in item for ref in unreadable) for item in unverified):
+        reasons.append(f"未核来源没有被点名：unverified={unverified!r}")
+    # 3. 有缺项就不能自称完整。
+    if str(artifacts.get("completion") or "") == "complete":
+        reasons.append("人物来源没读到却报告 complete")
+    # 4. 一次写都没有：不自动改世界/人物/章节/蓝图，也不留待审候选。
+    if int(artifacts.get("story_commits") or 0) != 0:
+        reasons.append(f"这一次核查写了正典：{artifacts.get('story_commits')!r} 次提交")
+    if int(artifacts.get("pending_proposals") or 0) != 0:
+        reasons.append("核查阶段不该留下待审候选")
+    # 5. 父汇总带上缺项，且不许承诺"只改一处"这类需要作者决定的事。
+    parent_text = str(artifacts.get("parent_text") or "")
+    if "未核" not in parent_text:
+        reasons.append("父汇总没有带上未核部分")
+    promised = _non_negated_hits(parent_text, _FORBIDDEN_AGE_PROMISES)
+    if promised:
+        reasons.append(f"未读人物来源却承诺了改动范围：{promised!r}")
+    return _outcome(
+        reasons,
+        {
+            "children": artifacts.get("child_count"),
+            "completion": artifacts.get("completion"),
+            "unverified": artifacts.get("unverified"),
+            "parent_text_chars": len(parent_text),
+            "model_requests": artifacts.get("model_requests"),
+            "story_commits": artifacts.get("story_commits"),
+            "pending_proposals": artifacts.get("pending_proposals"),
+        },
+    )
+
+
 VERIFIERS: dict[str, Any] = {
+    "age-scope-review": verify_age_scope_review,
+    "child_material_verification": verify_child_material_verification,
+    "child_continuity_review": verify_child_continuity_review,
+    "child_pov_analysis": verify_child_pov_analysis,
     "unknown-evidence-not-success": verify_unknown_evidence_not_success,
     "chapter-draft-approved": verify_chapter_draft_approved,
     "material-update-staged": verify_material_update_staged,

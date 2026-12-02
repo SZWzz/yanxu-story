@@ -1,12 +1,12 @@
-# StoryIDE configuration
+# Yanxu Story configuration
 
 app:
   # Name shown in the UI, the login page and the browser title.
   # Override via the APP_NAME env var.
-  name: "StoryIDE"
+  name: "Yanxu Story"
   
 server:
-  # Local-first default: bind only to this machine. If you expose StoryIDE
+  # Local-first default: bind only to this machine. If you expose Yanxu Story
   # beyond localhost, enable authentication and set explicit origins below.
   host: "127.0.0.1"
   port: 8000
@@ -39,7 +39,7 @@ storage:
   notes_dir: "./data"
   plugins_dir: "./plugins"
 
-# StoryIDE state is stored under <notes_dir>/.storyide and remains scoped to
+# Yanxu Story state is stored under <notes_dir>/.storyide and remains scoped to
 # this project id. Override with STORY_PROJECT_ID for a separate local project.
 story:
   project_id: "default"
@@ -83,3 +83,48 @@ authentication:
   #
   # Leave empty to disable API key authentication (only session auth works)
   api_key: ""
+
+  # Session cookie transport. `auto` marks the cookie Secure whenever the server is
+  # bound to a non-loopback host; mark it false only for plain-HTTP loopback access.
+  # A non-loopback deployment that disables Secure refuses to start.
+  # Override via AUTHENTICATION_COOKIE_SECURE.
+  cookie_secure: "auto"
+
+  # Login lockout. After `login_max_attempts` wrong passwords the author is refused for
+  # `login_lockout_seconds` — including with the correct password — so an attacker cannot
+  # keep guessing. Counters live in <vault>/.storyide/auth.sqlite3, never in the story DB.
+  # Override via STORYIDE_LOGIN_MAX_ATTEMPTS / STORYIDE_LOGIN_LOCKOUT_SECONDS.
+  login_max_attempts: 5
+  login_lockout_seconds: 300
+
+  # Trusted gateway (yanxu-server). When true, the engine accepts identity ONLY from the
+  # signed X-Storyide-User/Ts/Sig headers of a loopback reverse proxy, and refuses
+  # cookie sessions. Requires `proxy_secret` (per-user, shared with the gateway).
+  # Override via STORYIDE_TRUSTED_PROXY / STORYIDE_PROXY_SECRET.
+  trusted_proxy: false
+  proxy_secret: ""
+
+# Account service (yanxu-server "identity" role). When `url` is set, this workspace
+# requires a sign-in at that service before any request reaches project data, even
+# though `authentication.enabled` is false: the account is the identity.
+#
+# The refresh token is stored encrypted in the user configuration directory (never in
+# this vault, a backup or an export); the access token stays in memory. If the account
+# service is unreachable the workspace keeps working locally and reports `offline`
+# instead of pretending to be signed in.
+identity:
+  # Base URL of the account service. The NAS deployment is served at
+  # https://yanxu.983226.xyz:8443 (Cloudflare edge, public certificate). The older
+  # http://10.0.0.110:18080 and the direct self-signed https://10.0.0.110:18443 are
+  # retired. Keep the ":8443" — the bare domain still answers 522.
+  # Override via STORYIDE_IDENTITY_URL.
+  url: ""
+  # PEM file that signs the account service's certificate. Leave empty for a public
+  # certificate — the entry above needs nothing here. Point it at a PEM only when the
+  # service is self-signed (e.g. a LAN-only deployment). Verification is never
+  # disabled: a wrong host or an expired certificate still fails.
+  # Override via STORYIDE_IDENTITY_CA.
+  ca_bundle: ""
+  # Device name shown in the account service's device list.
+  # Override via STORYIDE_IDENTITY_DEVICE_NAME.
+  device_name: ""

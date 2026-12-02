@@ -18,7 +18,7 @@ from .agent_tool_workspace import workspace_root
 
 
 def skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
-    return SkillRuntime(workspace_root(ctx), available_tools=ctx.available_tool_names)
+    return SkillRuntime(workspace_root(ctx), deployable_tools=ctx.deployable_tool_names)
 
 
 def list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:

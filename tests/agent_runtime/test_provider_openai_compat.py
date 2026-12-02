@@ -752,7 +752,7 @@ def test_the_wire_carries_the_client_identity_headers() -> None:
         call_stream(fn_for(fixture), [UserMessage(content="问")])
     headers = requests_of("chat/completions")[-1]["headers"]
     assert headers["http-referer"] == "https://storyide.local"
-    assert headers["x-title"] == "Yanxu"
+    assert headers["x-title"] == "Yanxu Story"
     assert headers["user-agent"] == "Yanxu/0.6.0"
 
 

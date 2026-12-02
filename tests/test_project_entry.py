@@ -91,11 +91,12 @@ def test_story_project_delete_requires_confirmation_and_removes_project_document
     assert deleted.json()["deleted"] is True
     assert deleted.json()["project_id"] == "alpha"
     assert client.get("/api/story/projects").json()["projects"] == []
-    assert client.get("/api/story/project?project_id=alpha").status_code == 400
+    assert client.get("/api/story/project?project_id=alpha").status_code == 404
+    # 项目删掉之后写实体也是 404（项目不存在），不是 400 —— 与读接口同一个契约。
     assert client.post(
         "/api/story/entities?project_id=alpha",
         json={"kind": "character", "name": "Should not return"},
-    ).status_code == 400
+    ).status_code == 404
     assert client.get("/api/story/projects").json()["projects"] == []
     assert not (tmp_path / ".storyide" / "projects" / "alpha").exists()
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,7 +123,9 @@ def _deployment_context(
         run_id="run",
         attempt_id="attempt",
         store=None,
-        notes_root=Path("."),
+        # 纯路由测试不写盘，但别把**仓库根目录**当默认值 —— 一旦哪天这个
+        # helper 被改成会写盘，污染的就是工作树（见 tests/test_test_write_scope.py）。
+        notes_root=Path(tempfile.mkdtemp()),
         context_snapshot=snapshot,
         tool_call_id="discover-1",
         available_tool_names=frozenset(available_tool_names),

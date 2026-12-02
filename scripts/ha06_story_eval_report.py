@@ -42,6 +42,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if str(TESTS_DIR) not in sys.path:
         sys.path.insert(0, str(TESTS_DIR))
+    # 仓库根也要进 `sys.path`：文档里那条命令是 `python scripts/ha06_story_eval_report.py`，不带
+    # `PYTHONPATH`。这是本仓库脚本的既有规范（`scripts/ha04_dry_run_report.py`、
+    # `scripts/ha05_child_resume_probe.py` 同样先插 `REPO`）—— 不插的话独立子进程会
+    # `No module named 'backend'`，而那正是文档入口失效的形状（HR06 §8.2）。
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
     try:
         from story_evals import STORY_CASES, run_case, story_case_set_digest
         from story_evals.compare import COMPARISON_VERSION, compare_reports

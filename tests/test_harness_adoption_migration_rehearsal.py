@@ -218,3 +218,223 @@ def test_an_unknown_outcome_cannot_be_promoted_to_success():
     for status in ("completed", "failed", "canceled", "suspended"):
         with pytest.raises(ValueError):
             unknown.with_terminal(status)
+
+
+def test_child_run_identity_migrates_legacy_rows_without_reviving_them(tmp_path):
+    """SA01a：旧关系行增量补齐 run/attempt 对象；缺证据的旧 `running` **不洗回 planned**。
+
+    做法：在真库上把 29 的形状退回 28（丢掉新列、attempt 表与版本号），保留一条 `running`
+    旧行；重开后要求：
+
+    * 列与 attempt 表补齐、版本抬到当前值；
+    * 旧行的 `run_id` 用**它自己的** child id 回填（不拼父 id）、根绑定回填出父任务；
+    * 旧的 `running` 行落一条 `outcome_unknown` 的 legacy attempt，状态仍是 running —— 以后要
+      重做只能在同一 child 下新建 attempt；
+    * 再开一次不改写这些行。
+    """
+
+    from backend.agent_child_scope import build_scope_fact
+    from backend.agent_store_schema import AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION
+    from backend.schema_versions import AGENT_SCHEMA_VERSION
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(story)
+    session = journal.create_session(authorization_mode="auto")
+    turn = journal.create_turn(session["id"], request_id="identity-migration", prompt="整理")
+    row, created = journal.register_child_run(
+        child_run_id="child-migration-legacy",
+        parent_turn_id=turn["id"],
+        parent_attempt_id=str(turn["current_attempt_id"]),
+        parent_run_id="run-migration-legacy",
+        parent_task_id=turn["id"],
+        spawn_identity="spawn:sha256:" + "1" * 64,
+        call_id="call-migration-legacy",
+        instruction="整理",
+        budget_reserved=2.0,
+        scope_fact=build_scope_fact({"scope": "author"}),
+    )
+    assert created
+    journal.update_child_run(row["child_run_id"], status="running", expected_statuses=("planned",))
+
+    database = story.agent_db_path
+    with sqlite3.connect(database) as connection:
+        for column in (
+            "run_id", "root_task_id", "attempt_count", "current_attempt_id",
+            "fence", "cancel_version", "deadline_at",
+        ):
+            connection.execute(f"ALTER TABLE agent_v2_child_runs DROP COLUMN {column}")
+        connection.execute("DROP TABLE agent_v2_child_attempts")
+        connection.execute(
+            "UPDATE agent_v2_schema_meta SET schema_version = ? WHERE id = 1",
+            (AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION,),
+        )
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    migrated = reopened.get_child_run("child-migration-legacy")
+    assert migrated["run_id"] == "childrun_child-migration-legacy", migrated["run_id"]
+    assert migrated["root_task_id"] == turn["id"]
+    assert migrated["status"] == "running", "缺证据的旧 running 行不能被洗回 planned"
+    assert int(migrated["attempt_count"]) == 1
+    attempts = reopened.list_child_attempts("child-migration-legacy")
+    assert len(attempts) == 1
+    assert attempts[0]["status"] == "outcome_unknown", attempts[0]
+    assert attempts[0]["attempt_id"] == migrated["current_attempt_id"]
+    assert int(attempts[0]["fence"]) == 1
+    with sqlite3.connect(database) as connection:
+        version = int(
+            connection.execute("SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1").fetchone()[0]
+        )
+    assert version == AGENT_SCHEMA_VERSION
+
+    # 再开一次：legacy attempt 与绑定字段一字不变（迁移可重入）。
+    again = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    assert again.list_child_attempts("child-migration-legacy") == attempts
+    assert again.get_child_run("child-migration-legacy")["run_id"] == "childrun_child-migration-legacy"
+
+
+def test_a_half_upgraded_child_identity_schema_is_refused(tmp_path):
+    """半升级（列在、表不在）必须明确拒绝，不能拿半个新形状当当前形状写下去。"""
+
+    from backend.agent_store_schema import AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    AgentStore(story)
+    database = story.agent_db_path
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE agent_v2_child_attempts")
+        connection.execute(
+            "UPDATE agent_v2_schema_meta SET schema_version = ? WHERE id = 1",
+            (AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION,),
+        )
+    with pytest.raises(Exception) as raised:
+        AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    assert "incomplete" in str(raised.value) or "partially" in str(raised.value), raised.value
+
+
+def test_child_scope_fact_columns_migrate_incrementally_and_stay_idempotent(tmp_path):
+    """HR01/HR03：新增的「范围事实 + 原始预算请求」列要能在**旧库**上增量补齐，连开两次不留第二份痕迹。
+
+    旧行补不出一份可核验事实是**合法的历史状态**（驱动按不可核验处理），所以这里要证的是
+    「列补上了、版本抬到当前值、旧行原样保留、再开一次不变」，而不是给旧行编一个范围。
+    """
+
+    from backend.agent_child_scope import build_scope_fact
+    from backend.agent_store_schema import (
+        AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION,
+        AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION,
+    )
+    from backend.schema_versions import AGENT_SCHEMA_VERSION
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(story)
+    session = journal.create_session(authorization_mode="auto")
+    turn = journal.create_turn(session["id"], request_id="scope-migration", prompt="整理")
+    fact = build_scope_fact({"scope": "author"})
+    row, created = journal.register_child_run(
+        child_run_id="child-migration-1",
+        parent_turn_id=turn["id"],
+        parent_attempt_id=str(turn["current_attempt_id"]),
+        parent_run_id="run-migration-1",
+        parent_task_id=turn["id"],
+        spawn_identity="spawn:sha256:" + "0" * 64,
+        call_id="call-migration-1",
+        instruction="整理",
+        budget_reserved=2.0,
+        scope_fact=fact,
+    )
+    assert created and row["scope_fact"] == fact
+    assert float(row["budget_requested"]) == 2.0
+
+    database = story.agent_db_path
+    with sqlite3.connect(database) as connection:
+        sqlite_version = tuple(int(part) for part in sqlite3.sqlite_version.split(".")[:2])
+        assert sqlite_version >= (3, 35), f"DROP COLUMN 需要 SQLite ≥ 3.35：{sqlite3.sqlite_version}"
+        for column in ("scope_fact_json", "scope_fingerprint", "budget_requested"):
+            connection.execute(f"ALTER TABLE agent_v2_child_runs DROP COLUMN {column}")
+        connection.execute(
+            "UPDATE agent_v2_schema_meta SET schema_version = ? WHERE id = 1",
+            (AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION - 1,),
+        )
+
+    # 第一次重开：逐个迁移补齐三列并抬版本号；旧行的范围事实是「历史没有」，不是被编出来一份。
+    reopened_story = StoryStateStore(tmp_path, project_id="alpha")
+    reopened = AgentStore(reopened_story)
+    with sqlite3.connect(database) as connection:
+        columns = {
+            str(item[1])
+            for item in connection.execute("PRAGMA table_info(agent_v2_child_runs)").fetchall()
+        }
+        version = int(
+            connection.execute("SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1").fetchone()[0]
+        )
+    assert {"scope_fact_json", "scope_fingerprint", "budget_requested"} <= columns
+    assert version == AGENT_SCHEMA_VERSION
+    migrated_row = reopened.get_child_run("child-migration-1") or {}
+    assert migrated_row.get("scope_fact") in (None, {})
+    assert migrated_row.get("scope_fingerprint") in (None, "")
+    # 旧行回填：没有「原始请求」这一格时用已批准的预留顶上（旧语义里两者同一格），不清零。
+    assert float(migrated_row.get("budget_requested") or 0.0) == 2.0
+
+    # 第二次重开：既不重放迁移，也不改写那条旧行。
+    before = (sorted(columns), version, _migration_rows(database))
+    second_story = StoryStateStore(tmp_path, project_id="alpha")
+    AgentStore(second_story)
+    with sqlite3.connect(database) as connection:
+        columns_again = {
+            str(item[1])
+            for item in connection.execute("PRAGMA table_info(agent_v2_child_runs)").fetchall()
+        }
+        version_again = int(
+            connection.execute("SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1").fetchone()[0]
+        )
+    assert (sorted(columns_again), version_again, _migration_rows(database)) == before
+    assert float(
+        (AgentStore(StoryStateStore(tmp_path, project_id="alpha")).get_child_run("child-migration-1") or {}).get(
+            "budget_requested"
+        )
+        or 0.0
+    ) == 2.0
+
+def test_child_policy_version_migrates_as_an_unknown_for_old_rows(tmp_path):
+    """SA-AC17：`policy_version` 列增量补齐；旧行留空串（策略版本未知），不冒充当前策略。"""
+
+    import sqlite3
+
+    from backend.agent_child_scope import build_scope_fact
+    from backend.agent_store_schema import AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION
+    from backend.schema_versions import AGENT_SCHEMA_VERSION
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(story)
+    session = journal.create_session(authorization_mode="auto")
+    turn = journal.create_turn(session["id"], request_id="policy-migration", prompt="整理")
+    row, created = journal.register_child_run(
+        child_run_id="child-policy-1",
+        parent_turn_id=turn["id"],
+        parent_attempt_id=str(turn["current_attempt_id"]),
+        parent_run_id="run-policy-1",
+        parent_task_id=turn["id"],
+        spawn_identity="spawn:sha256:" + "4" * 64,
+        call_id="call-policy-1",
+        instruction="整理",
+        budget_reserved=1.0,
+        scope_fact=build_scope_fact({"scope": "author"}),
+    )
+    assert created
+    database = story.agent_db_path
+    with sqlite3.connect(database) as connection:
+        connection.execute("ALTER TABLE agent_v2_child_runs DROP COLUMN policy_version")
+        connection.execute(
+            "UPDATE agent_v2_schema_meta SET schema_version = ? WHERE id = 1",
+            (AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION - 1,),
+        )
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    migrated = reopened.get_child_run("child-policy-1") or {}
+    assert "policy_version" in migrated, migrated
+    assert migrated["policy_version"] == "", "旧行不该被编一个策略版本"
+    with sqlite3.connect(database) as connection:
+        version = int(
+            connection.execute("SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1").fetchone()[0]
+        )
+    assert version == AGENT_SCHEMA_VERSION

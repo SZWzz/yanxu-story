@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
@@ -13,6 +14,13 @@ from typing import Any
 
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from .agent_memory import AgentMemoryStore
+from .delivery_paths import (
+    DELIVERY_EXTENSIONS,
+    delivery_root,
+    explain_delivery_path,
+    relative_delivery_path,
+    resolve_delivery_path,
+)
 from .document_store import DocumentStore
 from .story_rag_index_repository import RagIndexRepository
 from .provider_credentials import secret_file_paths
@@ -212,6 +220,11 @@ _OPTIONAL_COUNTED_TABLES = (
     "story_blueprint_revisions",
     "story_blueprint_drafts",
     "story_blueprint_operations",
+    "story_creation_guides",
+    "story_creation_guide_operations",
+    # 全书字数目标（2026-11-24 创作者缺失功能 2）。它是作者手设的长期目标，
+    # 不是缓存 —— 恢复后丢了，作者会以为「我明明设过 40 万字」。
+    "story_word_count_target",
 )
 
 
@@ -335,6 +348,27 @@ def _backup_connection(source: sqlite3.Connection, destination: Path) -> None:
             raise BackupError(f"database snapshot integrity check failed: {destination.name}")
     finally:
         target.close()
+
+
+def _make_restored_agent_database_self_contained(database: Path) -> None:
+    """把恢复出来的 agent.sqlite3 收敛成**自包含**的日志模式。
+
+    备份镜像只有一个主文件；而 WAL 模式的数据库在缺少 `-shm`/`-wal` 旁文件时**不能被
+    只读连接打开**（`sqlite3.connect("file:...?mode=ro")` 直接报 `unable to open database
+    file`）。`agent_database.ensure_agent_database` 恰恰用只读连接核对“这个库到底有没有
+    迁移标记”，于是：一旦控制面把 agent.sqlite3 切到 WAL（H50-04 打开控制库就会），恢复
+    就会在还原完成到一半时失败。恢复出来的是一份**新副本**，把它写回 DELETE 模式是安全的；
+    应用下次按自己的需要再切回 WAL。
+    """
+
+    connection = sqlite3.connect(database)
+    try:
+        mode = connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+        connection.commit()
+        if mode is None or str(mode[0]).lower() != "delete":
+            raise BackupError(f"restored Agent database kept a sidecar journal mode: {mode}")
+    finally:
+        connection.close()
 
 
 def _strip_legacy_agent_tables(database: Path) -> None:
@@ -494,6 +528,74 @@ def _count_snapshot_table(connection: sqlite3.Connection, table: str, project_id
     )
 
 
+def backup_directory(store: StoryStateStore, notes_root: str | Path) -> Path:
+    """备份落在 `<vault>/.storyide/backups/` —— 与库同级，不散在项目目录里。"""
+
+    vault = Path(notes_root).expanduser().resolve()
+    return vault / ".storyide" / "backups"
+
+
+def backup_age_seconds(store: StoryStateStore, notes_root: str | Path) -> float | None:
+    """最近一次备份距今多少秒；一次都没有时返回 `None`。
+
+    2026-11-28 审计 A2：以前没有任何地方能回答「上次备份是多久以前」，
+    于是备份停在 20 天前也没人知道。
+    """
+
+    directory = backup_directory(store, notes_root)
+    if not directory.is_dir():
+        return None
+    newest = 0.0
+    for path in directory.glob("*.zip"):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    if newest <= 0:
+        return None
+    return max(0.0, time.time() - newest)
+
+
+def backup_is_stale(
+    store: StoryStateStore,
+    notes_root: str | Path,
+    *,
+    max_age_seconds: float = 24 * 3600,
+) -> bool:
+    """备份是否该做了：没有备份、或比 `max_age_seconds` 更旧。"""
+
+    age = backup_age_seconds(store, notes_root)
+    if age is None:
+        return True
+    return age > max_age_seconds
+
+
+def ensure_fresh_backup(
+    store: StoryStateStore,
+    notes_root: str | Path,
+    *,
+    max_age_seconds: float = 24 * 3600,
+) -> bool:
+    """备份过期就补一次；返回「这次有没有真的备份」。
+
+    2026-11-28 审计 A2：以前只有手动触发，作者不点就永远不备份 ——
+    实测备份停在 20 天前，story 库从 166MB 涨到 200MB。
+    启动时调这个，把「该备份了」变成「已经备份了」。
+
+    失败不抛：备份失败不该让应用起不来，但会返回 False 让调用方记日志。
+    """
+
+    if not backup_is_stale(store, notes_root, max_age_seconds=max_age_seconds):
+        return False
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    destination = backup_directory(store, notes_root) / f"auto-{stamp}.zip"
+    try:
+        create_story_backup(store, notes_root, destination)
+    except Exception:  # noqa: BLE001 - 备份失败不该让应用起不来
+        return False
+    return True
+
+
 def create_story_backup(
     store: StoryStateStore,
     notes_root: str | Path,
@@ -507,10 +609,11 @@ def create_story_backup(
     leaked = [path for path in secret_file_paths() if path.is_file() and notes_root in path.resolve().parents]
     if leaked:
         raise BackupError(
-            "provider credentials must live outside the vault: "
+            "secret material (provider or MCP) must live outside the vault: "
             + ", ".join(str(path) for path in leaked)
             + " would be archived as writing; move it out or point"
-            " STORYIDE_PROVIDER_CONFIG_FILE / OPENCODE_AUTH_FILE outside it"
+            " STORYIDE_PROVIDER_CONFIG_FILE / STORYIDE_MCP_CONFIG_FILE /"
+            " STORYIDE_MCP_SECRETS_FILE / OPENCODE_AUTH_FILE outside it"
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination in {
@@ -598,20 +701,26 @@ def create_story_backup(
                 delivery_rows = []
         finally:
             connection.close()
-        delivery_root = (store.vault_root / ".storyide" / "deliveries" / store.project_id).resolve()
+        delivery_directory = delivery_root(store.vault_root, store.project_id)
         delivery_filenames: set[str] = set()
         for artifact_id, artifact_format, artifact_path in delivery_rows:
-            path = Path(str(artifact_path or "")).expanduser()
-            resolved = path.resolve()
-            if not resolved.is_file():
+            # 库里存的是相对 vault 根的路径；解析器负责把它变成"确实存在、且在本项目
+            # 交付目录里"的绝对路径（P0-2）。以前这里直接 `Path(...).resolve()`，
+            # 于是相对路径会被当成相对**进程 cwd**，整个备份被拒。
+            resolved, why = explain_delivery_path(store.vault_root, store.project_id, artifact_path)
+            if resolved is None:
+                if why == "outside":
+                    raise BackupError(
+                        f"delivery artifact path is not a direct child of this project's delivery directory: {artifact_id}"
+                    )
                 raise BackupError(f"delivery artifact file is missing: {artifact_id}")
             if resolved == destination:
                 raise BackupError("backup destination must differ from a delivery artifact")
-            if resolved.parent != delivery_root:
+            if resolved.parent != delivery_directory:
                 raise BackupError(
                     f"delivery artifact path is not a direct child of this project's delivery directory: {artifact_id}"
                 )
-            expected_suffix = {"markdown": ".md", "html": ".html"}.get(str(artifact_format))
+            expected_suffix = DELIVERY_EXTENSIONS.get(str(artifact_format))
             suffix = resolved.suffix.lower()
             if expected_suffix is None or suffix != expected_suffix:
                 raise BackupError(f"delivery artifact format does not match its file: {artifact_id}")
@@ -831,6 +940,9 @@ def restore_story_backup(
         shutil.copy2(staging / "story.sqlite3", restored_root / ".storyide" / "story.sqlite3")
         if has_agent_database:
             shutil.copy2(staging / "agent.sqlite3", restored_root / ".storyide" / "agent.sqlite3")
+            _make_restored_agent_database_self_contained(
+                restored_root / ".storyide" / "agent.sqlite3"
+            )
         if has_knowledge_database:
             shutil.copy2(
                 staging / "knowledge.sqlite3",
@@ -862,7 +974,7 @@ def restore_story_backup(
                     delivery_directory = restored_root / ".storyide" / "deliveries" / project_id
                     delivery_directory.mkdir(parents=True, exist_ok=True)
                 for artifact_id, entry in validated_delivery_files.items():
-                    expected_suffix = {"markdown": ".md", "html": ".html"}.get(restored_formats[artifact_id])
+                    expected_suffix = DELIVERY_EXTENSIONS.get(restored_formats[artifact_id])
                     if expected_suffix is None or Path(entry["filename"]).suffix.lower() != expected_suffix:
                         raise BackupError("backup delivery filename does not match restored format")
                     source = staging / entry["member"]
@@ -871,7 +983,8 @@ def restore_story_backup(
                     shutil.copy2(source, output)
                     updated = connection.execute(
                         "UPDATE delivery_artifacts SET artifact_path = ? WHERE id = ? AND project_id = ?",
-                        (str(target / ".storyide" / "deliveries" / project_id / entry["filename"]), artifact_id, project_id),
+                        # 恢复出来的库也存相对路径 —— 否则"恢复到别处"立刻重演 P0-2。
+                        (relative_delivery_path(project_id, entry["filename"]), artifact_id, project_id),
                     )
                     if int(updated.rowcount or 0) != 1:
                         raise BackupError(f"restored delivery artifact record is missing: {artifact_id}")

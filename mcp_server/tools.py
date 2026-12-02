@@ -1,5 +1,5 @@
 """
-MCP Tool definitions for StoryIDE.
+MCP Tool definitions for Yanxu Story.
 
 Defines all available tools, their schemas, and descriptions.
 Following MCP specification for tool definitions.
@@ -36,7 +36,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_notes",
-        "description": "List workspace documents with their metadata (title, path, last modified date, size). Use this to get an overview of the StoryIDE writing workspace or browse its documents.",
+        "description": "List workspace documents with their metadata (title, path, last modified date, size). Use this to get an overview of the Yanxu Story writing workspace or browse its documents.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -107,7 +107,7 @@ TOOLS: list[dict[str, Any]] = [
     # =========================================================================
     {
         "name": "get_graph",
-        "description": "Get the StoryIDE document graph showing relationships between workspace documents. Returns nodes and edges for links between them.",
+        "description": "Get the Yanxu Story document graph showing relationships between workspace documents. Returns nodes and edges for links between them.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -116,7 +116,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_backlinks",
-        "description": "Get all workspace documents that link to a specific document (backlinks/reverse links). Use this to discover references and document relationships in the StoryIDE workspace.",
+        "description": "Get all workspace documents that link to a specific document (backlinks/reverse links). Use this to discover references and document relationships in the Yanxu Story workspace.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -134,7 +134,7 @@ TOOLS: list[dict[str, Any]] = [
     # =========================================================================
     {
         "name": "create_note",
-        "description": "Create a new document or update an existing one. The document is saved as a Markdown file in the StoryIDE workspace.",
+        "description": "Create a new document or update an existing one. The document is saved as a Markdown file in the Yanxu Story workspace.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -296,7 +296,7 @@ TOOLS: list[dict[str, Any]] = [
     # =========================================================================
     {
         "name": "health_check",
-        "description": "Check if the StoryIDE server is running and healthy. Use this to verify connectivity.",
+        "description": "Check if the Yanxu Story server is running and healthy. Use this to verify connectivity.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -306,7 +306,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_config",
         "description": (
-            "Get StoryIDE server configuration: app name, version, "
+            "Get Yanxu Story server configuration: app name, version, "
             "whether search is enabled, authentication mode, autosave delay. "
             "Useful for confirming what server you're connected to and what "
             "features are available before calling other tools."
@@ -348,11 +348,11 @@ PROJECT_SCOPED_TOOLS = {
 TOOLS.extend([
     {
         "name": "search_story",
-        "description": "Search confirmed StoryIDE story objects in one project. This is read-only and returns stable entity, chapter, fact, or thread references.",
+        "description": "Search confirmed Yanxu Story story objects in one project. This is read-only and returns stable entity, chapter, fact, or thread references.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "StoryIDE project ID. Required to prevent cross-project reads."},
+                "project_id": {"type": "string", "description": "Yanxu Story project ID. Required to prevent cross-project reads."},
                 "query": {"type": "string", "description": "Text to search in story objects."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum results."},
             },
@@ -361,11 +361,11 @@ TOOLS.extend([
     },
     {
         "name": "get_unified_graph",
-        "description": "Read the project-scoped StoryIDE graph combining documents, tags, chapters, entities, facts, relationships, threads, and optional RAG neighborhoods.",
+        "description": "Read the project-scoped Yanxu Story graph combining documents, tags, chapters, entities, facts, relationships, threads, and optional RAG neighborhoods.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "StoryIDE project ID."},
+                "project_id": {"type": "string", "description": "Yanxu Story project ID."},
                 "view": {"type": "string", "enum": ["documents", "story", "unified", "rag"], "description": "Graph projection to return."},
                 "query": {"type": "string", "description": "Optional label or RAG query."},
                 "tag": {"type": "string", "description": "Optional tag filter."},
@@ -378,11 +378,11 @@ TOOLS.extend([
     },
     {
         "name": "preview_story_context",
-        "description": "Build a bounded, source-traceable StoryIDE context bundle for review. It never changes notes or canon and does not call an AI provider.",
+        "description": "Build a bounded, source-traceable Yanxu Story context bundle for review. It never changes notes or canon and does not call an AI provider.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "StoryIDE project ID."},
+                "project_id": {"type": "string", "description": "Yanxu Story project ID."},
                 "scene": {"type": "string", "enum": ["chapter_generation", "relationship_analysis", "continuity_review", "outline_direction"], "description": "Context assembly scene."},
                 "chapter_id": {"type": "string", "description": "Optional current chapter stable ID."},
                 "query": {"type": "string", "description": "Optional lexical/RAG query."},
@@ -405,7 +405,7 @@ for _tool in TOOLS:
             "project_id",
             {
                 "type": "string",
-                "description": "StoryIDE project ID. Required to prevent cross-project reads or writes.",
+                "description": "Yanxu Story project ID. Required to prevent cross-project reads or writes.",
             },
         )
         _required = _tool["inputSchema"].setdefault("required", [])

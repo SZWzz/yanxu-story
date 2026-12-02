@@ -18,6 +18,16 @@ from ..errors import story_http_error
 api_router = APIRouter()
 
 
+@api_router.get("/story/projects/{project_id}/onboarding", tags=["Story"])
+async def story_project_onboarding(project_id: str):
+    from ...project_onboarding import project_readiness
+
+    try:
+        return project_readiness(current_runtime(), project_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 def ensure_story_project_document_structure(project_id: str) -> str:
     """Provision the author-visible document root for a newly known project."""
 
@@ -55,5 +65,41 @@ async def delete_story_project(project_id: str, data: dict | None = None):
 async def claim_story_project(project_id: str, data: dict):
     try:
         return _claim_project(current_runtime(), project_id, data)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/projects/{project_id}/creation-guide", tags=["Story"])
+async def story_creation_guide(project_id: str, session_id: str | None = None):
+    from ...project_context import existing_context_for_runtime
+    from ...story_creation_guidance import read_creation_guide
+
+    try:
+        context = existing_context_for_runtime(current_runtime(), project_id)
+        return read_creation_guide(context.story_store, context.notes_root, session_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/projects/{project_id}/creation-guide/actions", tags=["Story"])
+async def story_creation_guide_action(project_id: str, data: dict):
+    from ...project_context import existing_context_for_runtime
+    from ...story_creation_guidance import creation_guide_action
+
+    try:
+        context = existing_context_for_runtime(current_runtime(), project_id)
+        return creation_guide_action(context.story_store, context.notes_root, data)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/projects/{project_id}/creation-guide/operations/{operation_id}", tags=["Story"])
+async def story_creation_guide_operation(project_id: str, operation_id: str, session_id: str):
+    from ...project_context import existing_context_for_runtime
+    from ...story_creation_guidance import creation_guide_operation
+
+    try:
+        context = existing_context_for_runtime(current_runtime(), project_id)
+        return creation_guide_operation(context.story_store, session_id, operation_id)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc

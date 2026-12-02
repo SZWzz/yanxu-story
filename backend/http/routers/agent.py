@@ -44,6 +44,7 @@ from ...agent_contracts import (
     public_artifact,
 )
 from ...agent_diagnostics import AgentDiagnosticsService
+from ...agent_runtime.harness_runtime import HarnessRuntimeMismatch
 from ...agent_host import get_story_agent_service
 from ...agent_memory import AgentMemoryConflict, AgentMemoryStore
 from ...agent_task_service import AgentTaskService
@@ -323,6 +324,14 @@ def _agent_http_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=400, detail=str(error))
     if isinstance(error, StoryStateError):
         return story_http_error(error)
+    if isinstance(error, HarnessRuntimeMismatch):
+        # 2026-11-24 harness 连接层审计 P1：这是**部署错误**，不是运行时故障。
+        # 503（服务不可用）而不是 500（服务内部错误），并且把完整诊断传出去 ——
+        # 它写了装了什么、要求什么、缺哪项、怎么修，吞掉等于没写。
+        return HTTPException(
+            status_code=503,
+            detail={"code": "harness_runtime_mismatch", "message": str(error)},
+        )
     return HTTPException(status_code=500, detail="Agent service failed")
 
 
@@ -1095,6 +1104,11 @@ async def continue_agent_recovery_candidate(
             "created": submission.created,
             "session": submission.session,
             "turn": submission.turn,
+            # `turn` 可以是 `null`（提交还在 `waiting_predecessor` / `preparing` /
+            # `compacting`）。没有这一格，调用方只能盲取 `["turn"]["id"]` 然后
+            # 拿到 `TypeError: 'NoneType' object is not subscriptable` ——
+            # 错误信息指不到「还在准备中」这个事实。
+            "submission": submission.preparation,
             "artifact": public_artifact(candidate, include_content=False)
             if candidate is not None
             else None,
@@ -1621,11 +1635,19 @@ async def stream_agent_events(
             ):
                 if await request.is_disconnected():
                     break
+                # 唤醒帧**没有 sequence**：它不是一个事件位置，只是「去重读」的信号。
+                # 以前这里直接 `int(event["sequence"])`，唤醒帧会让整个流抛 TypeError 断掉
+                # （`plan-authoring.spec.ts` 的「已暂停」永远等不到，因为流已经死了）。
+                sequence = event.get("sequence")
+                if sequence is None:
+                    payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                    yield f"event: {event['type']}\ndata: {payload}\n\n"
+                    continue
                 cursor_id = service.encode_event_cursor(
                     resolved_project_id,
                     session_id,
                     stream_context["epoch"],
-                    int(event["sequence"]),
+                    int(sequence),
                 )
                 payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
                 yield f"id: {cursor_id}\nevent: {event['type']}\ndata: {payload}\n\n"
@@ -1701,6 +1723,42 @@ async def cancel_agent_turn_child_runs(
     try:
         return await get_story_agent_service().cancel_child_runs(
             _agent_project_id(project_id), session_id, turn_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/cancel", tags=["Agent"])
+async def cancel_agent_child_run(
+    session_id: str,
+    turn_id: str,
+    child_run_id: str,
+    project_id: str | None = None,
+):
+    """取消**单个**只读子任务：兄弟与父任务不受影响；重复调用幂等。"""
+
+    try:
+        return await get_story_agent_service().cancel_child_run(
+            _agent_project_id(project_id), session_id, turn_id, child_run_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/result", tags=["Agent"])
+async def read_agent_child_result(
+    session_id: str,
+    turn_id: str,
+    child_run_id: str,
+    project_id: str | None = None,
+    offset: int = 0,
+    limit: int = 20000,
+):
+    """分片读回长结论（行里只有有界预览）；摘要与归属都在服务端核对。"""
+
+    try:
+        return await get_story_agent_service().read_child_result(
+            _agent_project_id(project_id), session_id, turn_id, child_run_id, offset=offset, limit=limit
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc

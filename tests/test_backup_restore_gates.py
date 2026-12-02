@@ -1253,6 +1253,59 @@ def test_backup_destination_cannot_overwrite_a_delivery_artifact(tmp_path):
     assert destination.read_bytes() == original
 
 
+def test_backup_accepts_every_declared_delivery_format(tmp_path):
+    """导出 EPUB/DOCX 之后备份必须还能做（P0-2 连带缺口）。
+
+    后缀表以前有三份副本（`story_narrative` 的 `extension`、`story_backup` 的两处
+    `expected_suffix`）。2026-11-24 加 epub/docx 时只改了一份 —— 于是作者导出 EPUB
+    之后备份**整体失败**：`delivery artifact format does not match its file`。
+    """
+
+    from backend.story_narrative import DELIVERY_FORMATS
+
+    for delivery_format in sorted(DELIVERY_FORMATS):
+        project_id = f"gate-format-{delivery_format}"
+        store = _project(tmp_path, project_id)
+        ChapterDocumentAdapter(tmp_path, store).create(
+            note_path="opening.md", title="开篇", content="正文", status="completed"
+        )
+        delivery = NarrativeStore(store).create_delivery(format=delivery_format, title=f"{delivery_format} 交付")
+        original = Path(delivery["artifact_path"]).read_bytes()
+
+        archive = create_story_backup(store, tmp_path, tmp_path / f"{delivery_format}.zip")
+        manifest = _manifest(archive)
+        assert delivery["id"] in manifest["delivery_files"], f"{delivery_format} 没有进备份清单"
+
+        shutil.rmtree(tmp_path / ".storyide" / "deliveries" / project_id)
+        restored = tmp_path / f"restored-{delivery_format}"
+        restore_story_backup(archive, restored, project_id=project_id)
+
+        reopened = StoryStateStore(restored, project_id=project_id)
+        restored_delivery = NarrativeStore(reopened).get_delivery(delivery["id"])
+        assert Path(restored_delivery["artifact_path"]).read_bytes() == original, f"{delivery_format} 恢复后字节不一致"
+        assert restored_delivery["has_file"] is True
+
+
+def test_backup_still_refuses_a_filename_that_does_not_match_its_format(tmp_path):
+    """放宽的是"哪些后缀合法"，不是"后缀要不要对得上"。"""
+
+    store = _project(tmp_path, "gate-format-mismatch")
+    ChapterDocumentAdapter(tmp_path, store).create(
+        note_path="opening.md", title="开篇", content="正文", status="completed"
+    )
+    delivery = NarrativeStore(store).create_delivery(format="markdown", title="后缀不符")
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE delivery_artifacts SET format = 'epub' WHERE id = ? AND project_id = ?",
+            (delivery["id"], store.project_id),
+        )
+
+    destination = tmp_path / "mismatch.zip"
+    with pytest.raises(BackupError, match="delivery artifact format does not match its file"):
+        create_story_backup(store, tmp_path, destination)
+    assert not destination.exists()
+
+
 def test_a_legacy_archive_without_delivery_file_members_still_restores(tmp_path):
     store = _project(tmp_path, "gate-legacy-delivery")
     adapter = ChapterDocumentAdapter(tmp_path, store)

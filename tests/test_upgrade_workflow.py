@@ -105,6 +105,38 @@ def test_upgrade_writes_recoverable_backup_and_migrated_copy_without_touching_so
     assert [item["name"] for item in restored.list_entities(kind="character")] == ["示例人物"]
 
 
+def test_an_upgraded_copy_reads_its_own_delivery_files(tmp_path: Path):
+    """升级副本必须读自己的交付文件，不是源 vault 的（P0-2 连带缺口）。
+
+    `upgrade_vault` 一直会复制交付文件，但从不重写 `artifact_path` —— 于是"升级成功"
+    的副本里，交付下载 100% 失败，和 P0-2 是同一个症状换了个触发方式。
+    """
+
+    from backend.story_documents import ChapterDocumentAdapter
+    from backend.story_narrative import NarrativeStore
+    from backend.upgrade import upgrade_vault
+
+    source = tmp_path / "来源 vault"
+    store = StoryStateStore(source, project_id="alpha")
+    ChapterDocumentAdapter(source, store).create(
+        note_path="01.md", title="第一章", content="# 第一章\n她推门进来。\n", status="completed"
+    )
+    delivery = NarrativeStore(store, notes_root=source).create_delivery(format="markdown", title="交付")
+    body = Path(delivery["artifact_path"]).read_bytes()
+
+    target = tmp_path / "升级后 vault"
+    upgrade_vault(source, target, tmp_path / "升级前.sqlite3", project_id="alpha")
+
+    upgraded = StoryStateStore(target, project_id="alpha")
+    reopened = NarrativeStore(upgraded, notes_root=target).get_delivery(delivery["id"])
+    resolved = Path(reopened["artifact_path"])
+
+    assert resolved.is_file(), f"升级副本解析不到交付文件：{resolved}"
+    assert resolved.is_relative_to(target), f"升级副本读的是源 vault：{resolved}"
+    assert resolved.read_bytes() == body
+    assert reopened["has_file"] is True
+
+
 def test_failed_upgrade_keeps_source_and_leaves_no_target(tmp_path: Path, monkeypatch):
     from backend import upgrade
 

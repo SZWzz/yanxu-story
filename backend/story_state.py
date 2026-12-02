@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+from .agent_database import TimedConnection
 from .story_timeline_rules import (
     EPISODE_OCCURRENCES,
     EPISODE_ORIGINS,
@@ -434,11 +435,25 @@ class StoryStateStore:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    def get_word_count_target(self) -> dict[str, int | None] | None:
+        """全书字数目标（2026-11-24 创作者缺失功能 2）。"""
+        from .word_count import get_word_count_target
+
+        return get_word_count_target(self)
+
+    def set_word_count_target(self, *, words: int | None, characters: int | None) -> None:
+        """设/清全书字数目标。两个都传 `None` 就是清空。"""
+        from .word_count import set_word_count_target
+
+        set_word_count_target(self, words=words, characters=characters)
+
     def _open_agent_connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.agent_db_path, factory=_ClosingConnection)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        # 慢查询日志（2026-11-23 后端审计 P2-2）：`agent_v2_events` 98,590 行、
+        # `agent.sqlite3` 392MB，此前没有任何 SQL 耗时埋点。包一层只观察，不改写结果。
+        return TimedConnection(connection)
 
     def _remember_agent_store(self, store: Any) -> None:
         with self._agent_store_lock:
@@ -566,6 +581,9 @@ class StoryStateStore:
                     base_revision_id TEXT,
                     content_hash TEXT NOT NULL DEFAULT '',
                     content_length INTEGER NOT NULL DEFAULT 0,
+                    -- 2026-11-28 审计事故：以前只存 hash，正文只在磁盘 —— 一次误写就永久丢失。
+                    -- 现在每次修订都存下当时的正文，「历史版本」才真的能回去。
+                    content TEXT NOT NULL DEFAULT '',
                     author TEXT NOT NULL DEFAULT 'author',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(chapter_id) REFERENCES chapters(id) ON DELETE CASCADE
@@ -1091,6 +1109,15 @@ class StoryStateStore:
                 self._insert_legacy_relationship_episode(connection, str(row[0]), str(row[1] or "active"))
 
             initialize_extension_schema(connection)
+            from .project_onboarding import initialize_onboarding
+
+            initialize_onboarding(connection)
+            # P0-2：交付产物的路径以前存的是绝对路径，vault 一搬家就指向不存在的地方。
+            # 放在 `initialize_extension_schema` 之后 —— `delivery_artifacts` 由它建。
+            self._migrate_delivery_paths(connection)
+            # 2026-11-28：`chapter_revisions` 加 `content` 列。老库没有这一列，
+            # 补上之后历史修订的正文是空的（当时没存），但**新修订会存**。
+            self._migrate_chapter_revision_content(connection)
             connection.execute(
                 """
                 INSERT INTO schema_meta (key, value)
@@ -1099,6 +1126,62 @@ class StoryStateStore:
                 """,
                 (str(SCHEMA_VERSION),),
             )
+
+    def _migrate_chapter_revision_content(self, connection: sqlite3.Connection) -> None:
+        """给 `chapter_revisions` 补 `content` 列（2026-11-28）。
+
+        老库的修订只有 hash，正文当时没存 —— 补列之后那些行是空串，
+        但**新修订会存**。不假装能补回历史正文：那需要 Agent 恰好读过它。
+        """
+
+        columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(chapter_revisions)")
+        }
+        if "content" in columns:
+            return
+        connection.execute(
+            "ALTER TABLE chapter_revisions ADD COLUMN content TEXT NOT NULL DEFAULT ''"
+        )
+
+    def _migrate_delivery_paths(self, connection: sqlite3.Connection) -> None:
+        """Rewrite legacy absolute delivery paths to vault-relative ones (P0-2).
+
+        ``delivery_artifacts.artifact_path`` used to hold the absolute path of the
+        machine that created it. A vault that moved (a new directory, an upgrade copy,
+        a restore elsewhere) then pointed at a file that no longer exists there while
+        the bytes sat in the new ``.storyide/deliveries/<project>/`` — download 400,
+        backup refused, upgraded copy reading the source vault.
+
+        Only rows whose file can actually be found under *this* vault's delivery root
+        are rewritten; a row whose file is genuinely gone keeps its old value, because
+        inventing a location is worse than reporting one as missing. The marker makes
+        this run once per database.
+        """
+
+        from .delivery_paths import relative_delivery_path, resolve_delivery_path
+
+        if not self._table_exists(connection, "delivery_artifacts"):
+            return
+        marker = "delivery_paths_relative"
+        if connection.execute("SELECT 1 FROM schema_meta WHERE key = ?", (marker,)).fetchone() is not None:
+            return
+        rows = connection.execute(
+            "SELECT id, artifact_path FROM delivery_artifacts WHERE project_id = ?", (self.project_id,)
+        ).fetchall()
+        for artifact_id, stored in rows:
+            resolved = resolve_delivery_path(self.vault_root, self.project_id, stored)
+            if resolved is None:
+                continue
+            relative = relative_delivery_path(self.project_id, resolved.name)
+            if str(stored or "") == relative:
+                continue
+            connection.execute(
+                "UPDATE delivery_artifacts SET artifact_path = ? WHERE id = ? AND project_id = ?",
+                (relative, artifact_id, self.project_id),
+            )
+        connection.execute(
+            "INSERT INTO schema_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING", (marker,)
+        )
 
     def _migrate_knowledge_revisions(self, connection: sqlite3.Connection) -> None:
         """Split source provenance from opaque write tokens without changing record IDs.
@@ -1491,8 +1574,8 @@ class StoryStateStore:
     def _chapter_revision(row: sqlite3.Row) -> dict[str, Any]:
         return dict(row)
 
-    def create_chapter(self, *, note_path: str, title: str, content_hash: str='', content_length: int=0, status: str='planned', pov_entity_id: str | None=None, participant_entity_ids: Iterable[str] | None=None, contract: Mapping[str, Any] | None=None, author: str='author') -> dict[str, Any]:
-        return story_chapter_repository.create_chapter(self, note_path=note_path, title=title, content_hash=content_hash, content_length=content_length, status=status, pov_entity_id=pov_entity_id, participant_entity_ids=participant_entity_ids, contract=contract, author=author)
+    def create_chapter(self, *, note_path: str, title: str, content_hash: str='', content_length: int=0, content: str='', status: str='planned', pov_entity_id: str | None=None, participant_entity_ids: Iterable[str] | None=None, contract: Mapping[str, Any] | None=None, author: str='author') -> dict[str, Any]:
+        return story_chapter_repository.create_chapter(self, note_path=note_path, title=title, content_hash=content_hash, content_length=content_length, content=content, status=status, pov_entity_id=pov_entity_id, participant_entity_ids=participant_entity_ids, contract=contract, author=author)
 
     def get_chapter(self, chapter_id: str) -> dict[str, Any] | None:
         return story_chapter_repository.get_chapter(self, chapter_id=chapter_id)
@@ -1506,6 +1589,26 @@ class StoryStateStore:
     @staticmethod
     def _note_path_key(value: str) -> list[Any]:
         # 路径里的数字段按数值比：`0010` 要排在 `0002` 之后，字符串序会把它排到前面。
+        # 中文章号也归成数字；文稿树、前文上下文和交付应沿同一章序。
+        def chapter_number(match: re.Match[str]) -> str:
+            prefix, raw, suffix = match.groups()
+            digits = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+                      "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+            if not any(unit in raw for unit in "十百千万"):
+                return prefix + "第" + "".join(str(digits[char]) for char in raw) + suffix
+            total = section = digit = 0
+            for char in raw:
+                if char in digits:
+                    digit = digits[char]
+                elif char == "万":
+                    total += (section + digit) * 10_000
+                    section = digit = 0
+                else:
+                    section += (digit or 1) * {"十": 10, "百": 100, "千": 1000}[char]
+                    digit = 0
+            return f"{prefix}第{total + section + digit}{suffix}"
+
+        value = re.sub(r"(^|/)第([零〇一二两三四五六七八九十百千万]+)([章回节卷])", chapter_number, value)
         return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
 
     def chapter_sequence(self, *, status: str | None=None) -> list[dict[str, Any]]:
@@ -3105,6 +3208,11 @@ class StoryStateStore:
             return None
         lower = float("-inf") if start is None else start
         return lower <= at_rank and (stop is None or at_rank < stop)
+
+    def record_type_of(self, record_id: str) -> str | None:
+        """这个 id 在本项目里属于哪一类记录（读不到/跨项目都回 `None`）。"""
+
+        return story_scope_repository.record_type_of(self, record_id=record_id)
 
     def record_scope(self, *, record_type: str, record_id: str, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:
         return story_scope_repository.record_scope(self, record_type=record_type, record_id=record_id, viewer_entity_id=viewer_entity_id, at_position_id=at_position_id, reader_position_id=reader_position_id)

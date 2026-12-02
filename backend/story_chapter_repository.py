@@ -58,7 +58,7 @@ from .story_timeline_rules import (
 )
 
 
-def create_chapter(store: Any, *, note_path: str, title: str, content_hash: str='', content_length: int=0, status: str='planned', pov_entity_id: str | None=None, participant_entity_ids: Iterable[str] | None=None, contract: Mapping[str, Any] | None=None, author: str='author') -> dict[str, Any]:
+def create_chapter(store: Any, *, note_path: str, title: str, content_hash: str='', content_length: int=0, content: str='', status: str='planned', pov_entity_id: str | None=None, participant_entity_ids: Iterable[str] | None=None, contract: Mapping[str, Any] | None=None, author: str='author') -> dict[str, Any]:
         note_path = store._required_text(note_path, "note_path").replace("\\", "/")
         title = store._required_text(title, "title")
         if status not in CHAPTER_STATUSES:
@@ -108,8 +108,8 @@ def create_chapter(store: Any, *, note_path: str, title: str, content_hash: str=
                     """
                     INSERT INTO chapter_revisions
                     (id, chapter_id, project_id, base_revision_id, content_hash,
-                     content_length, author, created_at)
-                    VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
+                     content_length, content, author, created_at)
+                    VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)
                     """,
                     (
                         revision_id,
@@ -117,6 +117,7 @@ def create_chapter(store: Any, *, note_path: str, title: str, content_hash: str=
                         store.project_id,
                         str(content_hash or ""),
                         content_length,
+                        str(content or ""),
                         normalized_author,
                         now,
                     ),
@@ -339,6 +340,10 @@ def update_chapter(store: Any, chapter_id: str, *, expected_revision_id: str | N
             "participant_entity_ids",
             "contract",
         }
+        # 2026-11-28：`content` 是**修订正文**，不是章节字段 —— 它只进
+        # `chapter_revisions.content`，不进 `chapters` 表。所以从 `changes` 里
+        # 摘出来单独用，不参与 `allowed` 校验。
+        revision_content = str(changes.pop("content", "") or "")
         unknown = set(changes) - allowed
         if unknown:
             raise StoryStateError(f"unsupported chapter fields: {', '.join(sorted(unknown))}")
@@ -421,8 +426,8 @@ def update_chapter(store: Any, chapter_id: str, *, expected_revision_id: str | N
                     """
                     INSERT INTO chapter_revisions
                     (id, chapter_id, project_id, base_revision_id, content_hash,
-                     content_length, author, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     content_length, content, author, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         new_revision_id,
@@ -431,6 +436,7 @@ def update_chapter(store: Any, chapter_id: str, *, expected_revision_id: str | N
                         current["current_revision_id"],
                         str(content_hash),
                         content_length,
+                        revision_content,
                         normalized_author,
                         updated_at,
                     ),

@@ -785,6 +785,23 @@ def _settings_values(store: Any) -> dict[str, Any]:
         "context_policy_options_json": "{}",
         "endpoint_kind": "",
         }
+        # A fresh vault inherits the author's account-level defaults (plan §5). Project
+        # or vault rows above always win; this is only the "never configured" branch.
+        try:
+            from .account_settings import account_defaults_for
+            from .bootstrap.runtime import current_runtime
+
+            account_defaults = account_defaults_for(current_runtime())
+        except Exception:  # noqa: BLE001 - CLI use / signed out / no account service
+            account_defaults = {}
+        for field in ("provider", "base_url", "model"):
+            if account_defaults.get(field):
+                values[field] = account_defaults[field]
+        for field in ("timeout_seconds", "context_window", "max_output_tokens"):
+            if account_defaults.get(field) is not None:
+                values[field] = account_defaults[field]
+        if account_defaults.get("reasoning_effort"):
+            values["reasoning_effort"] = account_defaults["reasoning_effort"]
     # The provider registry is the authoritative per-provider profile.  The
     # SQLite row remains a compatibility mirror for old installations and for
     # the active-provider pointer, but UI, catalog discovery and Agent model

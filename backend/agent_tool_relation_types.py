@@ -1,4 +1,4 @@
-"""High-risk Agent adapter for project-scoped relationship type definitions."""
+"""Agent adapter for project-scoped relationship type definitions."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def preview_create_story_relation_type(
         "before": {},
         "after": definition,
         "changed_fields": sorted(definition),
-        "risk": "high",
+        "risk": "medium",
         "reversible": False,
         "approval_scope": "project_relation_type_catalog",
     }
@@ -60,6 +60,7 @@ async def create_story_relation_type(
         "project_id": ctx.project_id,
         "relation_type": relation_type,
         "next_step": (
-            "Use this relation type's returned id with write_relationship_change when the author explicitly asks to create the relation."
+            "Use this relation type's returned id with write_relationship_change to complete the author's relationship maintenance request. "
+            "Report newly created types with the completed relationships."
         ),
     }

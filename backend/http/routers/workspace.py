@@ -16,8 +16,9 @@ from ...attachment_service import save_uploaded_image
 from ...http.errors import safe_error_message, story_http_error, workflow_http_error
 from ...http.rate_limits import rate_limit
 from ...plugin_host import get_plugin_manager
-from ...project_context import context_for_runtime, notes_dir_for_runtime, story_store_for_runtime
+from ...project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime, story_store_for_runtime
 from ...share import delete_token_for_note, update_token_path
+from ...utils import _scan_cache_invalidate
 from ...story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from ...story_save_receipts import (
     RECEIPT_ID_KEY,
@@ -66,7 +67,7 @@ def get_story_store(project_id: str | None = None):
 
 
 def get_project_context(project_id: str | None = None):
-    return context_for_runtime(current_runtime(), project_id)
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:

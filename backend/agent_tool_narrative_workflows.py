@@ -29,7 +29,6 @@ from .agent_tool_story_reads import _narrative_store
 from .story_job_worker import StoryJobWorker
 from .story_jobs import DurableJobService, JobError
 from .story_narrative import NarrativeError, NarrativeStore
-from .story_state_base import StoryStateError
 from .story_review import ReviewError, ReviewService
 from .story_state import StoryStateError
 from .story_workflow_sources import (

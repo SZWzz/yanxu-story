@@ -1,6 +1,12 @@
 fastapi>=0.115.0
-uvicorn[standard]==0.24.0
-python-multipart==0.0.6
+# 0.53.0 与开发/测试环境一致（全部套件在它上面绿），也是 MCP extra 的下限：
+# `mcp==2.3.0` 要求 `uvicorn>=0.31.1`，旧的 0.24.0 pin 会让 extra 无法解析（YMC07 实测
+# ResolutionImpossible）。基础镜像同样受益：部署版本不再落后于被测试的版本。
+uvicorn[standard]==0.53.0
+# 0.0.32 是开发/测试环境实际在跑的版本（全部套件都在它上面绿），也是 MCP extra 的下限：
+# `mcp==2.3.0` 要求 `python-multipart>=0.0.9`，旧的 0.0.6 pin 会让 extra 无法解析（YMC07 实测
+# ResolutionImpossible）。基础镜像装这一版不引入任何新依赖。
+python-multipart==0.0.32
 markdown==3.5.1
 pypdf==6.20.0
 pyyaml==6.0.1
@@ -18,6 +24,7 @@ starlette>=0.46.0
 # 独立 Agent Harness（本地工作名 yanxu-harness）：核心循环、消息、流、队列和取消都来自这个包，
 # 旧路径 backend/agent_core 只是同名模块对象的别名。版本**钉死**，发行物随仓库提供在
 # `vendor/harness/`（digest 在 `scripts/harness_artifact_pins.py`）：本地/CI/容器一律先用
-# `scripts/build_harness_wheel.py` 把那一份放进 wheelhouse，再从这里安装。不依赖 PyPI 上的同名包，
+# `scripts/build_harness_wheel.py` 把那一份放进 wheelhouse，再从这里安装。`0.5.0a1` 起该版本
+# 也在正式 PyPI 上，但安装仍只吃仓库里那一份已核对字节，不跟索引漂移。
 # 也不再从项目内 `packages/agent-harness` 现场打包。
-yanxu-harness==0.3.0a1
+yanxu-harness==0.5.0a1

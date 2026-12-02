@@ -305,6 +305,27 @@ def _running_counts(
             values,
         ).fetchone()
         count += int(row[0] if row else 0)
+    if _has_table(agent_db, "agent_v2_child_attempts") and _has_table(agent_db, "agent_v2_child_runs"):
+        # 子运行占的是**同一个**执行池：只读子任务在跑 = 一个活跃运行。不把它们算进来的话，
+        # 「容量 1」的部署会变成「父 + 任意多个孩子」并行，池限就成了假绿。
+        clauses = ["attempt.status = 'running'", "attempt.lease_expires_at > ?"]
+        values = [now]
+        if project_id is not None:
+            clauses.append("attempt.project_id = ?")
+            values.append(project_id)
+        if session_id is not None and _has_table(agent_db, "agent_v2_turns"):
+            clauses.append(
+                "run.parent_turn_id IN (SELECT id FROM agent_v2_turns WHERE session_id = ? AND project_id = ?)"
+            )
+            values.extend((session_id, project_id))
+        row = agent_db.execute(
+            f"SELECT COUNT(*) FROM agent_v2_child_attempts AS attempt "
+            f"JOIN agent_v2_child_runs AS run "
+            f"ON run.project_id = attempt.project_id AND run.child_run_id = attempt.child_run_id "
+            f"WHERE {' AND '.join(clauses)}",
+            values,
+        ).fetchone()
+        count += int(row[0] if row else 0)
     if session_id is None and _has_table(story_db, "story_jobs"):
         clauses = ["status = 'running'", "lease_expires_at > ?"]
         values = [now]

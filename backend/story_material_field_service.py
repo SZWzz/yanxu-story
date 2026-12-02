@@ -36,7 +36,7 @@ from .story_material_field_repository import (
     upsert_value,
     values_for_entity,
 )
-from .story_material_type_rules import is_custom_type_id, kinds_for_type_key
+from .story_material_type_rules import kinds_for_type_key
 from .story_material_field_rules import (
     clean_reference_target_id,
     FIELD_PATCH_KEYS,

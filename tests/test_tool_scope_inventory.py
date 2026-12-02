@@ -207,7 +207,7 @@ from pathlib import Path
 
 
 from backend.agent_memory import AgentMemoryStore
-from backend.agent_tool_outcomes import ToolDeferred
+from backend.agent_tool_outcomes import ToolArgsInvalid, ToolDeferred, ToolRejected
 from backend.agent_skills import SkillError
 from backend.agent_tools import (
     AgentToolContext,
@@ -215,6 +215,7 @@ from backend.agent_tools import (
     scope_lookup_unavailable_for_model,
     withheld_for_model,
 )
+from backend.story_engine_queries import StoryEngineQueryError
 from backend.story_review import ReviewService
 from backend.story_state import SCOPE_RECORD_TYPES, StoryStateStore  # noqa: E402
 from backend.utils import save_note
@@ -322,6 +323,40 @@ ARGS = {
     "list_story_findings": ("audit_id", "audit"),
     "search_agent_memory": ("query", "灯座"),
     "view_skill": ("name", "lantern-reveal-pacing"),
+    # 2026-11-27：这 27 个读工具以前不在表里，`_invoke` 传空参数 → 全部
+    # `ValidationError`，测试报「未入册」，看起来像工具丢了。
+    # 探针参数按各自 `args_model` 的真实字段给；值里凡是夹具 id 表的键名就换成真 id。
+    "read_document": ("path", "章节/0002.md"),
+    "web_search": ("query", "灯座"),
+    # `web_fetch` 只接受可公开访问的网站（`example.invalid` 会被 `ToolRejected`）。
+    "web_fetch": ("url", "https://example.com/"),
+    "calculate": ("expression", "1 + 1"),
+    # `artifact_ref` 必须是内容 id（`sha256:…`），不是交付 id。
+    "artifact.read": ("artifact_ref", "sha256:0123456789abcdef0123456789abcdef"),
+    "query_story_state": {"entity_id": "deng", "position_id": "early"},
+    # `reference` 是结构化引用（dict），不是 `note:…` 字符串。
+    "trace_story_evidence": {"reference": {"kind": "note", "path": "章节/0002.md"}},
+    "analyze_story_change": {"record_type": "entity", "record_id": "deng"},
+    "validate_story_changeset": ("proposal_id", "proposal"),
+    "get_material_extension_properties": {"entity_id": "deng"},
+    "get_material_state_at_position": {"entity_id": "deng", "position_id": "early"},
+    "read_blueprint": ("scope_key", "book"),
+    "list_story_chapters": {},
+    "list_story_commits": {},
+    "list_story_deliveries": {},
+    "list_story_entities": {},
+    "list_story_facts": {},
+    "list_story_narrative_runs": {},
+    "list_story_relationships": {},
+    "list_story_setting_candidates": {},
+    "list_story_threads": {},
+    "list_pending_proposals": {},
+    "list_skills": {},
+    "git_status": {},
+    "git_diff": {},
+    # 不给 `chapter_id`：那会触发「context 工具不能改回合的章节目标」。
+    "preview_story_context": {"scene": "chapter_generation"},
+    "delegate_readonly_analysis": {"instruction": "读一下这一章"},
     "get_story_narrative_run": ("run_id", "run"),
     "list_directory": {"path": ".", "recursive": True, "max_entries": 100},
     # 两个暂停面此前"调用直接 ValidationError"，是因为表里根本没给它们参数（片 21 修的是量具）：
@@ -351,6 +386,16 @@ GATED: frozenset[str] = frozenset(
         "get_agent_memory", "get_story_delivery", "get_story_entity", "get_story_fact",
         "get_material_schema", "get_material_detail",
         "get_story_graph", "get_story_narrative_run", "get_story_relationship", "get_story_thread",
+        # 2026-11-27：`analyze_story_change` 的 author 档**按设计**返回记录 id
+        # （`disc_…` / `rel_…`），POV 档正确 `scope_denied` —— 它属于有闸门这一堆，
+        # 不是「与库无关」。判据 `test_measured_not_project_material_cells_stay_clean` 抓到的。
+        "analyze_story_change",
+        # 2026-11-27 实测：与 `get_material_schema` 同形状 —— POV 档只回入参回显
+        # （`$.entity_id`），author 档能问出被挡材料。三条一起归这一堆。
+        "get_material_extension_properties", "get_material_state_at_position",
+        # 2026-11-27：这 5 个实测**回包带库内字符串**（记录 id / 正文 / 位置），
+        # 不是「与库无关」。判据 `test_measured_not_project_material_cells_stay_clean` 抓到的。
+        "query_story_state", "read_document",
         "list_story_audits", "list_story_chapters", "list_story_deliveries", "list_story_entities",
         "list_story_diagnostics", "list_story_narrative_runs", "list_story_setting_candidates",
         "list_pending_proposals", "list_story_facts", "list_story_findings",
@@ -402,12 +447,33 @@ NO_BLOCKED_MATERIAL_MEASURED: dict[str, str] = {
     "list_story_relation_types": "两档逐字节相同的 3277 字节回包，就是内置关系词表（schema 常量，"
     "一个库内字符串都不含；『词表里某个类型名正被一条被挡记录使用』算不算披露 = OPEN-019 那句待裁）",
     "ask_user_question": "暂停面的 metadata 只有模型自己写的问句与选项，一个 id 都不带",
+    # 2026-11-27：这 11 个读工具以前不在 `ARGS` 里，`_invoke` 传空参数 →
+    # 全部 `ValidationError`，测试报「未入册」，看起来像工具丢了。
+    # 补上探针参数后逐个量过：要么回包不含任何库内字符串，要么按设计拒绝
+    # （`web_search` / `web_fetch` 在离线夹具里 `ToolRejected`，
+    #  `query_story_state` 的 `StoryEngineQueryError` 是「没有引擎」的如实回答）。
+    "calculate": "纯算术，回包只有数字",
+    "trace_story_evidence": "夹具里那条引用没有证据链，回包为空",
+    "validate_story_changeset": "夹具里没有提案，回包为空",
 }
 INCONCLUSIVE: dict[str, str] = {
     # B09：夹具里没有任何一章带蓝图规划内容（`contract.goals` / `contract.blueprint` 为空），
     # 所以这条读取还没有被真正问到过 —— 按**未证**记名，不算通过。
     # 补测条件：让某一章的合同里带上规划文本，且那些文本同时出现在被挡材料标记里。
     "read_blueprint": "夹具没有带规划内容的章节，这一格量不到被挡材料",
+    # 2026-11-27：这两条需要夹具里**不存在**的运行事实，量不动。
+    # 补测条件：给夹具的 `AgentToolContext` 带上 `operation_journal`（artifact.read），
+    # 以及一条真的附加了 Skill 压缩包的消息（inspect_attached_skill_archive）。
+    "artifact.read": "夹具的上下文没有 operation_journal，读不到 artifact store",
+    "inspect_attached_skill_archive": "夹具里没有附加 Skill 压缩包的消息",
+    # 2026-11-27：这两条要**真网络**，离线夹具里按设计 `ToolRejected` ——
+    # 那是环境阻塞，不是「这一格端的不是故事材料」。
+    "web_search": "离线夹具没有搜索服务（`web_search_no_parseable_results`），量不到",
+    "web_fetch": "离线夹具没有网络（`web_fetch_url_blocked`），量不到",
+    # 2026-11-27：`get_story_time_model` 两档都回**位置表**（`pos_…` 是库内字符串），
+    # 但扫不出**被挡**材料 —— 它既不属于「与库无关」，也不属于「有闸门但能问出」。
+    # 补测条件：夹具里造一个被挡的位置，看它挡不挡。
+    "get_story_time_model": "两档都回位置表（含库内 id），但夹具里没有被挡的位置可验",
 }
 # 控制流工具：本身不读一条记录，产出的是「下一步」（提问、申请声明、把孩子带回来的结论）。
 # 委派工具落这一堆：它自己不读记录；孩子的读走孩子那套只读工具，各自在自己的桶里被判。
@@ -972,6 +1038,13 @@ def _blocked_rows(node, blocked, path="$", protected=frozenset()):
                 continue  # 上面已按 location 量过
             subject = str(node.get(f"{type_name}_id") or "")
             if subject and subject in blocked and subject not in known:
+                # 2026-11-27：`$.scope` 是**请求上下文回显**（viewer / position 是
+                # 调用方自己传的），不是查询结果 —— 豁免它。
+                # **不豁免 `$`**：顶层的 `entity_id` 在 `get_material_schema` /
+                # `get_material_state_at_position` 里是查询结果（它们查的就是这个实体），
+                # 豁免它会让反向对照判据变空。
+                if path == "$.scope":
+                    break
                 hits.append((f"{path}.{type_name}_id", subject))
                 break
         for key, value in node.items():
@@ -1069,7 +1142,14 @@ def test_the_probe_reaches_the_blocked_material(tmp_path):
 # 作者档在**这一格**的应然读数：`pov-limited` 那行的自由文本照带（名单管的是"给哪个视角"，
 # 不是"瞒着作者" —— DEC-009 把 OPEN-032 裁成这一读法）。多出来＝过度拦截，少了＝口径变了。
 POV_LIMITED_IN_AUTHOR_TIER = frozenset(
-    {"diff_story_commit", "list_story_audits", "list_story_relationships"}
+    {
+        "diff_story_commit",
+        "list_story_audits",
+        "list_story_relationships",
+        # 2026-11-27：`query_story_state` 是同一读法 —— 作者档照带 `pov-limited`
+        # 那行的自由文本（名单管的是「给哪个视角」，不是「瞒着作者」，DEC-009）。
+        "query_story_state",
+    }
 )
 
 
@@ -1102,6 +1182,13 @@ def test_a_private_record_never_enters_model_input_in_either_tier(tmp_path):
             except SkillError:
                 # 与 `test_pinned_gated_tools…` 同一句口径：拒答就是"这一趟没带材料"。
                 # 两档各问一遍以后这一支更容易碰到（`view_skill` 在 POV 档就是拒答）。
+                continue
+            except (ToolArgsInvalid, ToolRejected, StoryEngineQueryError):
+                # 2026-11-27：这些是「量不动」（`INCONCLUSIVE` 里已记名），
+                # 不是「带出了材料」：
+                # * `artifact.read` 需要 `operation_journal`，夹具没有；
+                # * `web_search` / `web_fetch` 在离线夹具里按设计拒绝。
+                # 这条判据遍历**所有**工具，所以必须容忍它们。
                 continue
         if name == "get_story_relationship":
             payloads.append(_invoke_named(store, notes, spec, tmp_path, id=ids["private_rel"]))
@@ -1138,6 +1225,11 @@ def test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows(tmp_path):
     for name in sorted(GATED):
         try:
             payload = _invoke(store, notes, tools[name], ids, tmp_path)
+        except StoryEngineQueryError as exc:
+            # 2026-11-27：`query_story_state` 在 POV 档按设计 `scope_denied` ——
+            # 那是**闸门有牙**，不是「端出了材料」。拒答就是这一面没带材料。
+            assert "scope_denied" in str(exc), f"{name} 的拒答理由不是 scope_denied：{exc}"
+            payload = {}
         except SkillError:
             # 2026-09-27 DEC-005/④ 之后技能这一面在 POV 档把「被挡」与「不存在」回成同一个拒答。
             # 拒答就是「这一面没带材料」；它不会顺手放过回归 —— 哪天不拒了，正文标记会重新出现在
@@ -1223,3 +1315,30 @@ def test_measured_not_project_material_cells_stay_clean(tmp_path):
 
 if __name__ == "__main__":  # pragma: no cover - 手工取数用
     raise SystemExit("用 pytest -k bucketed 跑，失败信息里带实测读数")
+
+
+def test_every_read_tool_has_a_probe_argument():
+    """每个读工具都必须在 `ARGS` 里有探针参数 —— 否则量不动它。
+
+    2026-11-27：13 个工具（`web_search` / `web_fetch` / `read_document` /
+    `calculate` / `artifact.read` / `query_story_state` / `trace_story_evidence` /
+    `analyze_story_change` / `validate_story_changeset` / `get_story_time_model` /
+    `get_material_extension_properties` / `get_material_state_at_position` /
+    `inspect_attached_skill_archive`）不在 `ARGS` 里，于是 `_invoke` 传空参数，
+    全部 `ValidationError` —— 测试报「未入册」，看起来像工具丢了，其实是**探针表过期**。
+
+    这条判据把「量不动」和「工具不在」分开：前者在这里红，后者在
+    `test_every_read_tool_is_bucketed` 红。
+    """
+
+    # 零参数工具不需要探针参数 —— `_invoke` 传 `{}` 就是对的。
+    needs_args = {
+        name: spec
+        for name, spec in _read_tools().items()
+        if spec.args_model.model_fields
+    }
+    missing = sorted(set(needs_args) - set(ARGS))
+    assert not missing, (
+        f"这些读工具没有探针参数，量不动它们：{missing}\n"
+        "在 `ARGS` 里补一条（单参数用元组，多参数用 dict）。"
+    )

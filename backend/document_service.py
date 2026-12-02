@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import stat
+import uuid
 from pathlib import Path, PurePosixPath
 from shutil import rmtree
 from typing import Any, Callable, Mapping
@@ -506,6 +507,8 @@ class DocumentService:
                         note_path=normalized,
                         content_hash=written,
                         content_length=len(content),
+                        # 2026-11-28：修订要存正文快照。
+                        content=content,
                         author=author,
                         **dict(chapter_create),
                     )
@@ -516,6 +519,8 @@ class DocumentService:
                         expected_updated_at=expected_updated_at,
                         content_hash=written,
                         content_length=len(content),
+                        # 2026-11-28：修订要存正文快照。
+                        content=content,
                         author=author,
                         **dict(chapter_changes or {}),
                     )
@@ -1649,6 +1654,110 @@ class DocumentService:
             if self.current_fingerprint_by_path(candidate) is None:
                 return candidate
         raise StoryStateError(f"could not find a free name for {normalized}")
+
+    def replace_all(
+        self,
+        *,
+        find: str,
+        replace: str,
+        dry_run: bool = True,
+        paths: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """跨全书替换（2026-11-24 创作者缺失功能 3）。
+
+        `dry_run=True` 只报命中与上下文，不写盘、不动 revision。
+        真写时逐篇走 `save`（带 CAS 指纹），**任一篇失败就停**并如实报告
+        「已替换 N 篇、第 N+1 篇失败」—— 不能报「全部成功」也不能报「全部失败」。
+        """
+        needle = str(find or "")
+        if not needle:
+            raise ValueError("find must not be empty")
+        if needle == str(replace or ""):
+            raise ValueError("find and replace are identical")
+
+        wanted = [self.normalize_path(path) for path in (paths or [])] if paths else None
+        candidates = self.list_documents()
+        if wanted is not None:
+            allowed = set(wanted)
+            candidates = [row for row in candidates if str(row["path"]) in allowed]
+
+        files: list[dict[str, Any]] = []
+        total_hits = 0
+        for document in candidates:
+            document_id = str(document["document_id"])
+            content = self.read_text(document_id)
+            if content is None or needle not in content:
+                continue
+            hits: list[dict[str, Any]] = []
+            start = 0
+            while True:
+                index = content.find(needle, start)
+                if index < 0:
+                    break
+                hits.append(
+                    {
+                        "offset": index,
+                        "line": content.count("\n", 0, index) + 1,
+                        "context": content[max(0, index - 40): index + len(needle) + 40],
+                    }
+                )
+                start = index + len(needle)
+            total_hits += len(hits)
+            files.append(
+                {
+                    "path": str(document["path"]),
+                    "document_id": document_id,
+                    "hits": hits,
+                    "hit_count": len(hits),
+                }
+            )
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "find": needle,
+                "replace": str(replace or ""),
+                "total_hits": total_hits,
+                "files": files,
+                "replaced_files": 0,
+                "failed_files": 0,
+                "status": "preview",
+            }
+
+        replaced = 0
+        failed = 0
+        failure: dict[str, Any] | None = None
+        for row in files:
+            document_id = str(row["document_id"])
+            content = self.read_text(document_id)
+            if content is None:
+                failed += 1
+                failure = {"path": row["path"], "detail": "document became unreadable"}
+                break
+            try:
+                self.save(
+                    document_id,
+                    content.replace(needle, str(replace or "")),
+                    expected_fingerprint=self.current_fingerprint(document_id),
+                    operation_id=f"replace-{uuid.uuid4().hex}",
+                )
+            except Exception as exc:  # noqa: BLE001 - 逐篇失败要如实报告，不能吞
+                failed += 1
+                failure = {"path": row["path"], "detail": str(exc)}
+                break
+            replaced += 1
+
+        return {
+            "dry_run": False,
+            "find": needle,
+            "replace": str(replace or ""),
+            "total_hits": total_hits,
+            "files": files,
+            "replaced_files": replaced,
+            "failed_files": failed,
+            "failure": failure,
+            "status": "ok" if failed == 0 else "partial",
+        }
 
     def export_batch(
         self,

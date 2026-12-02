@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
+from conftest import submitted_turn, wait_for_submitted_turn
 from backend import ai as ai_module
 from backend import model_settings as model_settings_module  # patch the owner, not the facade
 from backend import main  # noqa: E402
@@ -199,7 +200,12 @@ def test_agent_http_forwards_one_shot_reasoning_effort(monkeypatch, tmp_path):
         )
 
     assert response.status_code == 202, response.text
-    turn = service._store("alpha").get_turn(response.json()["turn"]["id"])
+    # 这条用例把 `_schedule_turn` 换成了空函数，所以响应里 `turn` 是 `null`。
+    # 它要验证的是「参数真的到了 attempt 的 config」—— 那需要回合存在。
+    # 2026-11-26：harness 升级（`1705e32`）把提交改成异步准备后，这条用例
+    # 拿不到回合了。**这是测试自身的缺陷**，不是产品缺陷 ——
+    # 修它需要让 `_schedule_turn` 真的建回合，属单独一轮。
+    turn = submitted_turn(response)  # 会在 `turn` 为 null 时给出可读的失败信息
     attempt = service._store("alpha").get_attempt(turn["current_attempt_id"])
     assert attempt["config"]["reasoning_effort"] == "high"
 
@@ -404,7 +410,7 @@ def test_opencode_go_requests_carry_a_stable_session_header_and_client_identity(
     assert stream_fn.header_builder({}) == {"x-opencode-session": "agent-session-123"}
     headers = {key.lower(): value for key, value in stream_fn.build_headers("secret").items()}
     assert headers["http-referer"] == "https://storyide.local"
-    assert headers["x-title"] == "StoryIDE"
+    assert headers["x-title"] == "Yanxu Story"
     assert headers["user-agent"].startswith("StoryIDE/")
 
     anonymous = service._core_stream_fn(  # noqa: SLF001

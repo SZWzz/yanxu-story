@@ -376,22 +376,30 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
     ToolCapability("story.direction", "故事走向", "提出故事方向問題，保持作者控制。",
                    ("ask_story_direction",), phases=("read", "generate"), context_priority=18,
                    effect_tags=("author_question",)),
-    ToolCapability("materials.read", "故事资料阅读", "读取人物、关系、事实、扩展属性、故事线、规则、项目时间约定与指定时点的资料状态。",
+    ToolCapability("materials.read", "故事资料基础阅读", "搜索故事资料，读取项目规则、资料结构与指定资料详情。",
                    ("search_story", "get_story_project", "get_story_rules", "get_material_schema",
-                    "get_material_detail", "get_material_extension_properties",
-                    "get_story_time_model", "get_material_state_at_position",
-                    "list_story_entities",
-                    "get_story_entity", "list_story_relationships", "list_story_relation_types",
-                    "get_story_relationship", "list_story_facts", "get_story_fact", "list_story_threads",
-                    "get_story_thread", "get_story_graph", "list_pending_proposals", "query_story_state",
-                    "trace_story_evidence", "analyze_story_change"),
+                    "get_material_detail", "get_material_extension_properties", "list_pending_proposals"),
                    context_priority=20),
+    ToolCapability("materials.read.entities", "人物与实体阅读", "按需列出或读取故事实体和实体关系图。",
+                   ("list_story_entities", "get_story_entity", "get_story_graph"),
+                   context_priority=21, requires=("materials.read",)),
+    ToolCapability("materials.read.relationships", "人物关系阅读", "读取关系类型、关系清单与指定关系详情。",
+                   ("list_story_relationships", "list_story_relation_types", "get_story_relationship"),
+                   context_priority=22, requires=("materials.read.entities",)),
+    ToolCapability("materials.read.timeline", "故事时间线阅读", "读取项目时间模型、指定位置资料状态与事件先后查询。",
+                   ("get_story_time_model", "get_material_state_at_position", "query_story_state"),
+                   context_priority=23, requires=("materials.read",)),
+    ToolCapability("materials.read.plot", "故事线与伏笔阅读", "读取事实、故事线、伏笔及其证据。",
+                   ("list_story_facts", "get_story_fact", "list_story_threads", "get_story_thread",
+                    "trace_story_evidence", "analyze_story_change"),
+                   context_priority=24, requires=("materials.read",)),
     ToolCapability("materials.propose", "资料提案", "创建等待作者审阅的资料变更候选。",
                    ("stage_entity_change", "stage_relationship_change", "stage_fact_change",
                     "stage_material_change", "stage_thread_change", "stage_story_changeset",
                     "validate_story_changeset"),
                    phases=("propose",), context_priority=35,
-                   effect_tags=("reviewable_candidate", "candidate_write"), requires=("materials.read",),
+                   effect_tags=("reviewable_candidate", "candidate_write"),
+                   requires=("materials.read", "materials.read.entities"),
                    mutation_domains=("story.material.proposals",),
                    forbidden_substitutes=("workspace.command", "workspace.write", "chapter.edit")),
     ToolCapability("materials.proposal.reject", "驳回故事资料提案", "只将当前项目中精确指定的待审故事资料提案标记为已驳回，不修改正典。",
@@ -399,13 +407,13 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    effect_tags=("candidate_write",), requires=("materials.read",),
                    mutation_domains=("story.material.proposal_status",),
                    forbidden_substitutes=("workspace.command", "workspace.write", "chapter.edit")),
-    ToolCapability("materials.write", "故事资料与类型写入", "按作者明确指令维护故事资料及项目时间约定、故事位置和显式先后关系；自定义关系类型和扩展字段定义须单独高风险授权。",
+    ToolCapability("materials.write", "故事资料与类型写入", "按作者指令维护故事资料及项目时间约定、故事位置和显式先后关系；整理或补全关系时可按需新增关系类型，先查目录并复用已有类型；扩展字段定义仍须单独高风险授权。",
                    ("write_entity_change", "write_relationship_change", "create_story_relation_type",
                     "create_material_extension_field", "write_fact_change",
                     "write_material_change", "write_thread_change", "write_story_time_model",
                     "create_story_position", "add_story_position_precedence"),
                    phases=("apply",), context_priority=35,
-                   effect_tags=("canon_write", "schema_write"), requires=("materials.read",),
+                   effect_tags=("canon_write", "schema_write"), requires=("materials.read.relationships",),
                    mutation_domains=("story.material.canon", "story.material.schema"),
                    forbidden_substitutes=("workspace.command", "workspace.write", "chapter.edit")),
     ToolCapability("materials.apply", "采用故事资料提案", "将作者在当前对话中明确批准的正典资料提案写入故事资料库。",
@@ -552,9 +560,36 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "materials_read", "查询故事资料", "查询故事资料与人物、关系、事实、故事线等结构化信息。",
         ("顾宁是什么身份", "顾宁和林舟是什么关系", "查一下这条故事线"),
         ("新增一个人物", "把两人的关系改成敌对"), "read", ("materials.read",),
-        optional_capabilities=("story.context", "story.semantics"),
+        optional_capabilities=("materials.read.entities", "materials.read.relationships",
+                               "materials.read.timeline", "materials.read.plot",
+                               "story.context", "story.semantics"),
         memory_subjects=("character", "relationship", "world"), source_pipeline=("material_search",),
         context_priority=22,
+    ),
+    WorkflowProfile(
+        "materials_read_relationships", "核对人物关系", "读取相关章节与结构化关系记录，核对人物之间的关联。",
+        ("查第三章人物关系", "看看第三章里几个人是什么关系", "核对第三章人物之间的关联",
+         "第三章涉及的人物彼此有什么关系"),
+        ("把两人的关系改成敌对", "新增一条人物关系"), "read",
+        ("chapter.read", "materials.read.relationships"),
+        memory_subjects=("chapter", "character", "relationship"),
+        source_pipeline=("chapter_read", "relationship_list", "relationship_detail"), context_priority=20,
+    ),
+    WorkflowProfile(
+        "materials_read_timeline", "核对事件顺序", "读取章节正文与项目时间状态，核对事件的先后顺序。",
+        ("查第三章事件的时间顺序", "核对事件先后", "梳理故事时序"),
+        ("调整事件顺序", "创建新的故事位置"), "read",
+        ("chapter.read", "materials.read.timeline"),
+        memory_subjects=("chapter", "timeline"),
+        source_pipeline=("chapter_read", "time_model", "story_state_query"), context_priority=21,
+    ),
+    WorkflowProfile(
+        "materials_read_foreshadowing", "查阅伏笔与故事线", "读取章节正文、故事线和证据记录，核对伏笔及前后照应。",
+        ("检查第三章的伏笔及其前后照应", "查线索回收", "查看故事线"),
+        ("新增一条伏笔", "修改故事线"), "read",
+        ("chapter.read", "materials.read.plot"),
+        memory_subjects=("chapter", "plot", "foreshadowing"),
+        source_pipeline=("chapter_read", "story_thread_list", "story_thread_detail"), context_priority=22,
     ),
     WorkflowProfile(
         "materials_propose", "提出资料变更", "对故事资料简介、人物档案、世界档案、关系、事实或故事线提出作者可审阅的变更。",
@@ -574,8 +609,8 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         context_priority=31, effect_tags=("reviewable_candidate", "candidate_write"),
     ),
     WorkflowProfile(
-        "materials_write", "直接修改故事资料", "作者明确要求新增或修改资料时按当前授权写入；普通正典资料写入记录 Story Commit，自定义关系类型和扩展字段定义属于项目结构变更并需单独高风险授权。只有明确要求提案、候选或待审时才暂存。",
-        ("完善本书的世界设定以及地点设定", "更新已有地点档案", "给两个人物建立关系", "新建侄子关系类型", "给人物新建一个修为扩展属性", "更新人物的修为扩展属性"),
+        "materials_write", "直接修改故事资料", "作者要求新增、修改、整理或补全资料时按当前授权写入；普通正典资料写入记录 Story Commit，关系整理所需的新类型可随任务新增并在结果说明，优先复用目录；扩展字段定义仍需单独高风险授权。只有明确要求提案、候选或待审时才暂存。",
+        ("完善本书的世界设定以及地点设定", "更新已有地点档案", "整理并补全人物关系", "给两个人物建立关系", "新建侄子关系类型", "给人物新建一个修为扩展属性", "更新人物的修为扩展属性"),
         ("把这份修改整理成待审提案", "讨论是否应该修改这条事实"), "apply",
         ("materials.write",), optional_capabilities=("materials.read",),
         memory_subjects=("character", "relationship", "world", "plot"),
@@ -772,6 +807,9 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "chapter_apply": ("story.chapter.canon",),
     "story_direction": ("story.plot",),
     "materials_read": ("story.material",),
+    "materials_read_relationships": ("story.material", "story.chapter.canon"),
+    "materials_read_timeline": ("story.material", "story.chapter.canon"),
+    "materials_read_foreshadowing": ("story.material", "story.chapter.canon"),
     "materials_propose": ("story.material",),
     "materials_write": ("story.material",),
     "materials_apply": ("story.material",),
@@ -801,7 +839,20 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "context_compare": ("story.context",),
 }
 ROUTING_PROFILES = tuple(
-    replace(profile, object_domains=_PROFILE_OBJECT_DOMAINS[profile.id])
+    replace(
+        profile,
+        object_domains=_PROFILE_OBJECT_DOMAINS[profile.id],
+        # 只读委派是**跳任务**的能力：任何 `read`/`generate` 阶段的分析任务都可能想把一件事
+        # 交给子任务（资料核查、连续性审阅、视角分析）。原先它没被任何 profile 列为可选能力，
+        # 于是真实 Provider 那条路的工具声明里根本没有 `delegate_readonly_analysis` —— 模型永远
+        # 发不出这个动作（`apply`/`propose` 不挂：写与非只读路径仍然拿不到它）。
+        optional_capabilities=(
+            profile.optional_capabilities
+            if profile.phase not in {"read", "generate"}
+            or "agent.delegation" in profile.optional_capabilities
+            else (*profile.optional_capabilities, "agent.delegation")
+        ),
+    )
     for profile in ROUTING_PROFILES
 )
 
@@ -1067,16 +1118,36 @@ def _relationship_proposal_phrase(text: str) -> str:
 
 _MANAGED_INTENT_PROFILES = frozenset({
     "chapter_read", "chapter_generate", "chapter_apply", "materials_read", "materials_propose", "materials_write",
-    "materials_apply", "materials_reject",
+    "materials_apply", "materials_reject", "materials_read_relationships", "materials_read_timeline",
+    "materials_read_foreshadowing",
 })
 _MATERIAL_TOPIC = re.compile(
-    r"(?:人物|角色)[^，,。；;！？!?\n]{0,16}(?:设定|资料|档案|关系|经历|性格|目标)|"
+    r"(?:人物|角色)[^，,。；;！？!?\n]{0,20}(?:设定|资料|档案|关系|关联|联系|经历|性格|目标)|"
+    r"(?:人物之间|角色之间|彼此)[^，,。；;！？!?\n]{0,20}(?:关系|关联|联系)|"
     r"(?:人物|角色)[^，,。；;！？!?\n]{0,20}(?:扩展属性|扩展字段|自定义属性|资料字段)|"
     r"(?:主角|人物|角色)[^，,。；;！？!?\n]{0,12}(?:背景|动机|经历|性格|目标)|"
     r"(?:世界观|世界设定|世界档案|世界规则|故事资料|故事线|地点资料|地点档案|地点设定|"
     r"人物资料|人物档案|人物关系|人物设定|角色资料|角色档案|角色关系|角色设定|"
-    r"童年经历|人物背景|魔法规则|人物提案|角色提案|新增人物|新建人物|创建人物|经历|性格|关系|事实|资料库|正典资料|当前提案|这份提案)"
+    r"童年经历|人物背景|魔法规则|人物提案|角色提案|新增人物|新建人物|创建人物|经历|性格|关系|关联|联系|事实|资料库|正典资料|当前提案|这份提案|"
+    r"时间线|时间顺序|先后顺序|事件先后|时序|时间模型|伏笔|前后照应|线索回收|故事线|线索)"
 )
+_RELATIONSHIP_READ_CUES = ("人物关系", "角色关系", "人物之间", "角色之间", "彼此", "关联", "关系", "联系")
+_TIMELINE_READ_CUES = ("时间线", "时间顺序", "先后顺序", "事件先后", "时序", "时间模型", "时间约定")
+_FORESHADOWING_READ_CUES = ("伏笔", "前后照应", "线索回收", "故事线", "线索")
+
+
+def _specialized_material_read_profile(clause: str) -> str:
+    """Choose a narrow read chain for requests whose subject has a dedicated schema."""
+
+    if any(cue in clause for cue in _RELATIONSHIP_READ_CUES):
+        return "materials_read_relationships"
+    if any(cue in clause for cue in _TIMELINE_READ_CUES):
+        return "materials_read_timeline"
+    if any(cue in clause for cue in _FORESHADOWING_READ_CUES):
+        return "materials_read_foreshadowing"
+    return ""
+
+
 _MATERIAL_CHANGE_CUES = (
     "补充", "补上", "补全", "补齐", "完善", "新增", "新建", "创建", "建立", "添加", "增加",
     "修改", "更新", "调整", "改成", "改为", "加入", "加进", "记录", "记下", "重新提出", "提出", "重提", "整理", "生成", "删除", "移除",
@@ -1094,16 +1165,16 @@ _MATERIAL_ADOPTION_CUES = (
 _MATERIAL_READ_CUES = (
     "读取", "阅读", "读", "查看", "查一下", "查询", "查", "看看", "看一下", "看", "了解",
     "检索", "分析", "讨论", "说明", "解释", "总结", "介绍", "审阅", "比较", "对照", "对比",
-    "告诉我", "有哪些问题", "有什么问题", "有哪些", "是什么身份", "是什么关系", "关系是什么", "现在是什么", "当前是什么", "现状", "区别",
+    "告诉我", "有哪些问题", "有什么问题", "有哪些", "是什么身份", "是什么关系", "有什么关系", "关系是什么", "核对", "梳理", "现在是什么", "当前是什么", "现状", "区别",
     "什么影响", "有什么影响",
     "怎么", "如何",
 )
 _CHAPTER_READ_CUES = (
     "读取", "阅读", "读", "查看", "查一下", "查询", "查", "看看", "看一下", "看", "打开",
-    "比较", "对照", "对比", "检查", "总结",
+    "比较", "对照", "对比", "检查", "核对", "总结",
 )
 _MATERIAL_QUESTION_CUES = (
-    *_MATERIALS_APPLY_QUESTION_CUES, "如果", "假如", "如何", "怎么", "会怎样", "有什么影响", "区别",
+    *_MATERIALS_APPLY_QUESTION_CUES, "如果", "假如", "如何", "怎么", "会怎样", "有什么影响", "有什么关系", "区别",
 )
 _MATERIAL_REFERENCE_CUES = ("刚才", "上面", "上述", "已批准", "批准的", "确认的", "同意的", "这批", "提案", "候选", "草案", "待审变更")
 _INTENT_ACTION_LOOKAHEAD = "|".join(
@@ -1424,10 +1495,11 @@ def _analyze_author_intents(
             and not accepted_apply
             and not accepted_reject
         ):
+            specialized_read_profile = _specialized_material_read_profile(clause)
             if material_read:
                 rejection = _intent_action_rejection(clause, read_start, question=recap_only)
                 record(
-                    "materials_read", clause_index, "story.material", material_read,
+                    specialized_read_profile or "materials_read", clause_index, "story.material", material_read,
                     "conflict" if rejection else "explicit", rejection,
                 )
             elif (
@@ -1437,13 +1509,21 @@ def _analyze_author_intents(
                 and _HISTORICAL_INTENT_CUE.search(clause) is None
                 and _HYPOTHETICAL_INTENT_CUE.search(clause) is None
             ):
-                record("materials_read", clause_index, "story.material", "topic", "weak")
+                record(specialized_read_profile or "materials_read", clause_index, "story.material", "topic", "weak")
 
         chapter_read, chapter_read_start = _find_intent_cue(clause, _CHAPTER_READ_CUES)
         static_chapter_read = "章节正文" in clause
         chapter_body_target = any(cue in clause for cue in ("正文", "段落", "章节内容", "章节文本"))
         blueprint_without_body = "story.blueprint" in domains and not chapter_body_target
-        if has_chapter and (chapter_read or static_chapter_read) and not accepted_chapter_apply and not blueprint_without_body:
+        specialized_chapter_read = (
+            has_chapter and bool(_specialized_material_read_profile(clause))
+        )
+        if (
+            has_chapter
+            and (chapter_read or static_chapter_read or specialized_chapter_read)
+            and not accepted_chapter_apply
+            and not blueprint_without_body
+        ):
             operation = chapter_read or "chapter_content"
             rejection = _intent_action_rejection(clause, chapter_read_start) if chapter_read else ""
             record(
@@ -1722,6 +1802,13 @@ def route_agent_tools(
         profile = profile_by_id[profile_id]
         for capability_id in profile.required_capabilities:
             include(capability_id, profile.phase)
+    # 只读委派是**跳任务**能力：`read`/`generate` 阶段的分析任务都可能想把一件事交给子任务
+    # （资料核查、连续性审阅、视角分析）。它不能只写在某个 profile 的 `optional_capabilities` 里 ——
+    # 可选能力只参与「被替代能力」的剔除，不进 closure，于是真实 Provider 那一路的工具声明里
+    # 永远没有 `delegate_readonly_analysis`（只有脚本流看得见）。这里按能力自己声明的阶段
+    # 直接纳入：`apply`/`propose` 的写路径仍然拿不到它。
+    if profile_ids and phase in {"read", "generate"}:
+        include("agent.delegation", phase)
     if context_reader_slot == "preview":
         include("story.context.preview", "read")
     direct_capabilities = required | optional
@@ -1842,15 +1929,79 @@ def route_agent_tools(
             if definition.name not in selected_names:
                 selected_names.append(definition.name)
 
+    if mode == "routed":
+        # 外部工具（MCP，YMC16）的可见性由**部署/项目授权**决定，不由提示词规则决定：
+        # 它们没有本地 capability id，而 `routed` 只选 `_TOOL_CAPABILITY_ID` 里的名字，
+        # 于是生产默认配置下作者已授权的工具永远进不了首批声明（实测：回合成功、零远端调用、
+        # 模型拿到 "Tool not found"）。这里把它们按冻结绑定补进选中的集合。
+        #
+        # 三条边界仍然成立：声明 ≠ 授权（写工具每次仍需具体预览批准，读仍要过
+        # `tool_not_declared`）；只补 registry 里真的注册过（即项目 grant 附上）的定义；
+        # 名字与效果全部来自冻结绑定，远端 hints/描述不参与。
+        for definition in definition_rows:
+            if getattr(definition, "category", "") != "mcp.external":
+                continue
+            if not getattr(definition, "binding_metadata", None):
+                continue
+            if definition.name not in rows_by_name:
+                continue
+            if definition.name not in selected_names:
+                selected_names.append(definition.name)
+
     reason = (
         "task_capability_unavailable"
         if unavailable_required
         else ("authorization_hidden_capability" if hidden_required else ("" if profile_ids else "no_rule_match"))
     )
+    # Specialized profiles narrow the actual capability closure, but retain
+    # the long-standing read intent label in the public decision for existing
+    # traces and consumers. This alias is reporting-only; it must not re-expand
+    # the optional groups from the former broad profile.
+    reported_profile_ids = profile_ids
+    legacy_read_alias = False
+    if any(
+        item in profile_ids
+        for item in ("materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing")
+    ) and "materials_read" not in profile_ids:
+        reported_profile_ids = (*profile_ids, "materials_read")
+        legacy_read_alias = True
+    reported_object_evidence = list(object_evidence_rows)
+    if legacy_read_alias:
+        source_evidence = next(
+            (
+                item for item in object_evidence_rows
+                if item.profile_id in {
+                    "materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing",
+                }
+            ),
+            None,
+        )
+        if source_evidence is not None:
+            reported_object_evidence.append(ObjectEvidence(
+                "materials_read",
+                source_evidence.object_domain,
+                f"legacy_alias:{source_evidence.evidence_ref}",
+            ))
+    explicit_profile_ids = {
+        item.profile_id for item in rule_match_evidence
+        if item.evidence_level == "explicit" and not item.rejected_reason
+    }
+    weak_profile_ids = {
+        item.profile_id for item in rule_match_evidence
+        if item.evidence_level == "weak" and not item.rejected_reason
+    }
+    if legacy_read_alias:
+        specialized_read_profiles = {
+            "materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing",
+        }
+        if explicit_profile_ids & specialized_read_profiles:
+            explicit_profile_ids.add("materials_read")
+        if weak_profile_ids & specialized_read_profiles:
+            weak_profile_ids.add("materials_read")
     return RoutingDecision(
         mode=mode,
         phase=phase,
-        profile_ids=profile_ids,
+        profile_ids=reported_profile_ids,
         capability_ids=tuple(sorted(closure)),
         optional_capability_ids=tuple(sorted(optional - closure)),
         tool_names=tuple(selected_names),
@@ -1863,16 +2014,12 @@ def route_agent_tools(
         context_reader_slot=context_reader_slot,
         unavailable_capability_ids=unavailable_required,
         capability_states=tuple(capability_states),
-        object_evidence=tuple(object_evidence_rows),
+        object_evidence=tuple(reported_object_evidence),
         explicit_profile_ids=tuple(
-            profile_id for profile_id in profile_ids
-            if any(item.profile_id == profile_id and item.evidence_level == "explicit" and not item.rejected_reason
-                   for item in rule_match_evidence)
+            profile_id for profile_id in reported_profile_ids if profile_id in explicit_profile_ids
         ),
         weak_profile_ids=tuple(
-            profile_id for profile_id in profile_ids
-            if any(item.profile_id == profile_id and item.evidence_level == "weak" and not item.rejected_reason
-                   for item in rule_match_evidence)
+            profile_id for profile_id in reported_profile_ids if profile_id in weak_profile_ids
         ),
         rule_match_evidence=rule_match_evidence,
         semantic_rejections=tuple(semantic_rejections),

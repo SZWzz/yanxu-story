@@ -8,11 +8,80 @@ call runs immediately or becomes an author interaction.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Iterable, Literal, Mapping
 
 
 AuthorizationMode = Literal["ask", "auto", "full"]
 AUTHORIZATION_MODES = frozenset({"ask", "auto", "full"})
+
+
+def authorization_mode_guidance(definitions: Iterable[object], mode: str | None) -> str:
+    """Render a bounded, deployment-scoped explanation from the real policy decisions.
+
+    This is prompt guidance only. It does not declare a tool, approve a call, or
+    replace the authorization gateway. The high-risk set is derived by asking
+    the policy about each supplied definition in ``auto`` mode.
+    """
+
+    normalized = normalize_authorization_mode(mode)
+    rows = tuple(
+        definition for definition in definitions
+        if not bool(getattr(definition, "legacy", False))
+        and bool(getattr(definition, "model_visible", True))
+    )
+    decisions = {str(getattr(row, "name", "")): decide_tool_authorization(row, normalized) for row in rows}
+    auto_decisions = {str(getattr(row, "name", "")): decide_tool_authorization(row, "auto") for row in rows}
+
+    def names_for(predicate: object) -> list[str]:
+        check = predicate
+        return sorted(
+            name for name, decision in decisions.items()
+            if callable(check) and check(name, decision)
+        )
+
+    def bounded_names(values: list[str], limit: int = 16) -> str:
+        if not values:
+            return "none"
+        shown = ", ".join(values[:limit])
+        return f"{shown} (+{len(values) - limit} more)" if len(values) > limit else shown
+
+    read_only_count = sum(decision.reason == "read_only" for decision in decisions.values())
+    author_action_names = names_for(lambda _name, decision: decision.reason == "author_confirmation_required")
+    high_risk_names = sorted(
+        name for name, decision in auto_decisions.items()
+        if decision.reason == "high_risk_requires_approval"
+    )
+    lines = [
+        f"Authorization guidance derived from {len(rows)} deployed tool definitions and the server policy for mode {normalized!r}:",
+        f"- Read-only tools ({read_only_count}) do not need a write approval.",
+    ]
+    if normalized == "ask":
+        approval_names = names_for(lambda _name, decision: decision.requires_user_approval)
+        routine_approval = sorted(set(approval_names) - set(high_risk_names) - set(author_action_names))
+        lines.append(f"- This mode asks the author before ordinary registered mutations: {bounded_names(routine_approval)}.")
+        lines.append(f"- High-risk tools remain separately gated by policy: {bounded_names(high_risk_names)}.")
+    elif normalized == "auto":
+        grant_names = names_for(lambda _name, decision: decision.reason == "author_project_grant")
+        lines.append(
+            f"- The session grant covers {len(grant_names)} routine project-scoped mutations; use them only for the author's current request."
+        )
+        lines.append(f"- High-risk tools require approval: {bounded_names(high_risk_names)}.")
+    else:
+        grant_names = names_for(lambda _name, decision: decision.reason == "full_access_grant")
+        lines.append(
+            f"- Full mode grants the registered tools allowed by policy ({len(grant_names)} ordinary tools), within existing project and command safeguards."
+        )
+    if author_action_names:
+        lines.append(
+            "- These tools still require a concrete, current author confirmation bound to their preview: "
+            + bounded_names(author_action_names)
+            + ". A route choice or model statement is not that confirmation."
+        )
+    lines.append(
+        "- A skill or capability-discovery result is guidance/declaration only: it does not grant execution permission. "
+        "Only tools in the current batch may be called; the server rechecks every call. Do not add a second review after a completed action."
+    )
+    return "\n".join(lines)
 
 
 def normalize_authorization_mode(value: str | None, *, default: AuthorizationMode = "auto") -> AuthorizationMode:
@@ -53,6 +122,10 @@ def decide_tool_authorization(definition: object, mode: str | None) -> ToolAutho
     category = str(getattr(definition, "category", "") or "")
     effects = {str(item) for item in (getattr(definition, "side_effects", ()) or ())}
 
+    if "mcp_external" in effects and access != "read":
+        # 外部副作用工具：ask/auto/full 三模式都要作者对**这一次**的具体预览批准。
+        # 这是本方案对外部操作的保守政策，不改变已有本地工具的三模式。
+        return ToolAuthorization(normalized, False, True, "external_action_requires_approval")
     if access == "author_action":
         # Adoption of stored proposals is a canon write. The route only decides
         # that the tool is declared and reachable; it is never the approval.
@@ -80,3 +153,27 @@ def decide_tool_authorization(definition: object, mode: str | None) -> ToolAutho
     if access in {"propose", "mutate"} and risk in {"low", "medium"}:
         return ToolAuthorization(normalized, True, False, "author_project_grant")
     return ToolAuthorization(normalized, False, True, "tool_scope_requires_approval")
+
+
+def live_authorization_mode(context: object) -> AuthorizationMode:
+    """读**此刻**的授权模式，而不是回合开始时的快照。
+
+    授权模式是「这一刻的许可」：作者可能在审批卡上停几分钟，期间把 `ask` 改成
+    `full`。一个回合里有很多次工具调用，每一次都该按最新的值判定。
+
+    拿不到会话（老 context、测试夹具）时退回 context 里那份 —— 那是回合开始时的
+    值，比「默认 auto」更接近事实。
+    """
+
+    fallback = normalize_authorization_mode(getattr(context, "authorization_mode", None))
+    store = getattr(context, "agent_store", None)
+    session_id = str(getattr(context, "session_id", "") or "")
+    if store is None or not session_id:
+        return fallback
+    try:
+        session = store.get_session(session_id)
+    except Exception:  # noqa: BLE001 - 读不到就用快照，不阻断工具调用
+        return fallback
+    if not isinstance(session, Mapping):
+        return fallback
+    return normalize_authorization_mode(session.get("authorization_mode") or fallback)

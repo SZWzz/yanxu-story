@@ -66,7 +66,7 @@ def _missing_asset_warnings() -> list[str]:
 def main() -> None:
     """Installed ``storyide`` entry: serve with no arguments, manage vaults explicitly."""
 
-    if Path(sys.argv[0]).name.lower() in {"storyide", "storyide.exe"}:
+    if Path(sys.argv[0]).name.lower() in {"yanxu-story", "yanxu-story.exe", "storyide", "storyide.exe"}:
         raise SystemExit(cli_main(sys.argv[1:]))
     _run_server()
 
@@ -78,7 +78,7 @@ def _run_server() -> None:
 
     host, port = resolve_bind()
     display_host = "localhost" if host in {"127.0.0.1", "::1"} else host
-    print(f"📝 砚叙故事台 · Yanxu → http://{display_host}:{port}  (Ctrl+C to stop)", flush=True)
+    print(f"📝 Yanxu Story → http://{display_host}:{port}  (Ctrl+C to stop)", flush=True)
     for line in _missing_asset_warnings():
         print(f"WARNING: {line}", flush=True)
 
@@ -90,7 +90,7 @@ def _run_server() -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="storyide", description="Yanxu（砚叙故事台）local-first writing workspace")
+    parser = argparse.ArgumentParser(prog="yanxu-story", description="Yanxu Story local-first writing workspace")
     commands = parser.add_subparsers(dest="command")
 
     diagnose = commands.add_parser("diagnose", help="read schema metadata without opening a Store")
@@ -107,8 +107,25 @@ def _parser() -> argparse.ArgumentParser:
     upgrade.add_argument("--target", required=True, help="new output vault directory; it must not exist")
     upgrade.add_argument("--backup", required=True, help="new pre-upgrade .sqlite3 backup outside the source vault")
 
+    owner = commands.add_parser(
+        "vault-owner",
+        help="show which account owns this vault; change it with --rebind (engine stopped)",
+    )
+    owner.add_argument("--vault-root", "--vault", dest="vault_root")
+    owner.add_argument("--project-id")
+    action = owner.add_mutually_exclusive_group()
+    action.add_argument("--rebind", action="store_true", help="move the vault to --user")
+    action.add_argument("--bind", action="store_true", help="claim an unbound vault for --user")
+    action.add_argument(
+        "--claim-secrets",
+        action="store_true",
+        help="copy this machine's shared key registry into --user's namespace (keys never leave the machine)",
+    )
+    owner.add_argument("--user", help="account id, e.g. usr_…")
+    owner.add_argument("--reason", default="", help="why the owner changed (required with --rebind)")
+
     restore = commands.add_parser("restore", help="restore a project ZIP backup into a new vault directory")
-    restore.add_argument("backup", help="Yanxu project backup .zip")
+    restore.add_argument("backup", help="Yanxu Story project backup .zip")
     restore.add_argument("--target", required=True, help="new or empty target directory")
     restore.add_argument("--project-id")
     return parser
@@ -130,6 +147,47 @@ def _explicit_vault(vault_root: str, project_id: str | None) -> tuple[Path, str]
     return Path(vault_root).expanduser().resolve(), str(resolved_project)
 
 
+def _vault_owner_command(args) -> int:
+    """Show or change the vault's owning account.
+
+    Deliberately local-only: there is no HTTP route for this, because being able to move
+    a workspace between accounts over the network would defeat the check it protects.
+    """
+
+    from .vault_owner import bind_owner_in_vault, read_owner_in_vault, rebind_owner_in_vault
+
+    try:
+        if getattr(args, "claim_secrets", False):
+            from .provider_credentials import claim_legacy_credentials
+
+            if not args.user:
+                print("storyide: --user usr_… is required", file=sys.stderr, flush=True)
+                return 2
+            claimed = claim_legacy_credentials(args.user)
+            _print_report({"status": "claimed", "user": args.user, **claimed})
+            return 0
+        if args.vault_root:
+            root, _project_id = _explicit_vault(args.vault_root, args.project_id)
+        else:
+            root, _project_id = _configured_vault(args.project_id)
+        if not args.rebind and not args.bind:
+            _print_report({"status": "ok", "vault": str(root), **read_owner_in_vault(root).public()})
+            return 0
+        if not args.user:
+            print("storyide: --user usr_… is required", file=sys.stderr, flush=True)
+            return 2
+        if args.bind:
+            owner = bind_owner_in_vault(root, user_id=args.user, source="provisioning")
+            _print_report({"status": "bound", "vault": str(root), **owner.public()})
+            return 0
+        owner = rebind_owner_in_vault(root, args.user, reason=args.reason)
+        _print_report({"status": "rebound", "vault": str(root), **owner.public()})
+        return 0
+    except Exception as exc:  # noqa: BLE001 - the CLI reports, never tracebacks at the author
+        print(f"storyide: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return 2
+
+
 def _print_report(report: dict) -> None:
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2), flush=True)
 
@@ -141,6 +199,9 @@ def cli_main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         _run_server()
         return 0
+
+    if args.command == "vault-owner":
+        return _vault_owner_command(args)
 
     try:
         from .upgrade import UpgradeError, diagnose_database, preflight_upgrade, upgrade_vault

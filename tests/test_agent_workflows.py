@@ -21,6 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
+from conftest import submitted_turn, wait_for_submitted_turn
 from backend.agent_service import AgentService  # noqa: E402
 from backend.document_service import DocumentService  # noqa: E402
 from backend.project_context import ProjectContextRegistry  # noqa: E402
@@ -1021,9 +1022,13 @@ def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkey
         },
     )
     assert accepted.status_code == 202, accepted.text
-    assert accepted.json()["turn"]["context"]["workflow"] == "continuity_check"
+    # 提交是异步准备的：轮询到它落地，而不是假设响应里已经有回合。
+    landed = wait_for_submitted_turn(
+        client, session, "req-route-workflow", project_id=project_id
+    )
+    assert landed["context"]["workflow"] == "continuity_check"
     # 作者附的东西不能因为多了一个字段就被丢掉：引用与批注仍在同一份 context 里。
-    assert accepted.json()["turn"]["context"]["note"] == "作者附的东西"
+    assert landed["context"]["note"] == "作者附的东西"
 
     refused = client.post(
         f"/api/agent/sessions/{session}/messages?project_id={project_id}",

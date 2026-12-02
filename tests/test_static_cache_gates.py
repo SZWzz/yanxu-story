@@ -31,6 +31,8 @@ def static_app(tmp_path):
     app = FastAPI()
     app.mount("/static", main.VersionedStaticFiles(directory=tmp_path, check_dir=False), name="static")
     with TestClient(app) as client:
+        # 测试要能改文件内容来验证 ETag 变化，所以把目录一起交出去。
+        client.app_dir = tmp_path
         yield client
 
 
@@ -124,3 +126,48 @@ def test_the_workspace_html_names_only_assets_the_server_can_answer(client):
     for url in referenced:
         asset = client.get(url)
         assert asset.status_code == 200, url
+
+
+def test_fixed_path_assets_revalidate_instead_of_downloading_again(static_app):
+    """固定路径的大资源（logo、theme-boot、manifest）必须能命中 304。
+
+    2026-11-23 第三轮审计 P1：`VersionedStaticFiles` 只给带哈希的 assets 加
+    `immutable`，而 `logo.svg`（82KB）、`logo-dark.svg`（91KB）、`theme-boot.js`、
+    `manifest.json` 这些**固定路径**完全没有 `Cache-Control` —— 浏览器每次刷新都
+    重新下载 82KB 的 logo。
+
+    它们不能拿 `immutable`（名字里没有内容哈希，改了地址也不变），但可以拿
+    `no-cache` + `ETag`：每次发条件请求，没变就 304（几十字节），变了才重下。
+    """
+
+    (static_app.app_dir / "logo.svg").write_text("<svg>logo</svg>\n", encoding="utf-8")
+    (static_app.app_dir / "theme-boot.js").write_text("document.title='x';\n", encoding="utf-8")
+
+    for url in ("/static/logo.svg", "/static/theme-boot.js"):
+        first = static_app.get(url)
+        assert first.status_code == 200, url
+        assert first.headers.get("cache-control") == "no-cache", (
+            f"{url} 没有 Cache-Control，浏览器每次刷新都会重新下载"
+        )
+        etag = first.headers.get("etag")
+        assert etag, f"{url} 没有 ETag，无法做条件请求"
+
+        again = static_app.get(url, headers={"if-none-match": etag})
+        assert again.status_code == 304, f"{url} 带 If-None-Match 时没有返回 304"
+        assert again.content == b"", f"{url} 的 304 不该带正文"
+
+
+def test_a_fixed_path_asset_that_changed_is_downloaded_again(static_app):
+    """304 的前提是「字节没变」；改了内容必须给新 ETag 与 200。"""
+
+    target = static_app.app_dir / "logo.svg"
+    target.write_text("<svg>v1</svg>\n", encoding="utf-8")
+    first = static_app.get("/static/logo.svg")
+    etag = first.headers["etag"]
+
+    target.write_text("<svg>v2</svg>\n", encoding="utf-8")
+    again = static_app.get("/static/logo.svg", headers={"if-none-match": etag})
+
+    assert again.status_code == 200
+    assert again.headers["etag"] != etag
+    assert "v2" in again.text

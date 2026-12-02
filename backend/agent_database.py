@@ -4,14 +4,68 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import tempfile
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .story_state_base import StoryStateError
+
+# 同 `request_timing`：uvicorn 只给 `uvicorn.*` 配 handler，root 没有。
+logger = logging.getLogger("uvicorn.error.slow_query")
+
+#: 超过这个毫秒数就用 WARNING。本地 SQLite 读接口实测 3–35ms，写接口偶发 200ms+，
+#: 所以 500ms 是「真的慢了」而不是「正常抖动」。
+DEFAULT_SLOW_QUERY_MS = 500.0
+
+#: 日志里 SQL 的最大长度。够看清是哪条语句，又不会把整段 DDL 刷进日志。
+_SQL_LOG_LIMIT = 300
+
+
+class TimedConnection:
+    """只观察 `execute` 的耗时，不改写结果（2026-11-23 后端审计 P2-2）。
+
+    **刻意不记参数值**：绑定参数可能含作者正文，日志不该成为第二个数据副本。
+    """
+
+    def __init__(self, connection: sqlite3.Connection, slow_ms: float = DEFAULT_SLOW_QUERY_MS) -> None:
+        self._connection = connection
+        self._slow_ms = float(slow_ms)
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        started = time.perf_counter()
+        try:
+            return self._connection.execute(sql, parameters)
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            if elapsed_ms >= self._slow_ms:
+                shape = " ".join(str(sql).split())[:_SQL_LOG_LIMIT]
+                logger.warning("slow SQL %.1fms: %s", elapsed_ms, shape)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    # `_connect()` 的调用方普遍写成 `with self._connect() as connection:`，
+    # 所以包装层必须转发上下文协议，否则整个存储层立刻炸。
+    def __enter__(self) -> "TimedConnection":
+        self._connection.__enter__()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> Any:
+        return self._connection.__exit__(*exc_info)
+
+
+@contextmanager
+def timed_connection(
+    connection: sqlite3.Connection, *, slow_ms: float = DEFAULT_SLOW_QUERY_MS
+) -> Iterator[TimedConnection]:
+    """包一层慢查询日志。用法：`with timed_connection(conn) as c: c.execute(...)`。"""
+    yield TimedConnection(connection, float(slow_ms))
 
 
 _MIGRATION_KEY = "legacy-agent-tables-v1"
@@ -31,6 +85,25 @@ _AGENT_PROFILES_DDL = """CREATE TABLE agent_profiles (
 
 def _quoted(value: str) -> str:
     return '"' + str(value).replace('"', '""') + '"'
+
+
+def read_agent_session_identity(database: Path, project_id: str, session_id: str) -> dict[str, Any] | None:
+    """Read only the session's project/target identity, without initializing a DB."""
+    database = Path(database).resolve()
+    if not database.is_file():
+        return None
+    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        connection.row_factory = sqlite3.Row
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_v2_sessions'").fetchone():
+            return None
+        row = connection.execute(
+            "SELECT id, project_id, chapter_id FROM agent_v2_sessions WHERE project_id=? AND id=?",
+            (project_id, session_id),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        connection.close()
 
 
 def _lock_for(path: Path) -> threading.RLock:
@@ -302,7 +375,9 @@ def ensure_agent_database(story_store: Any) -> Path:
                     reader.close()
                 source_digest = _file_digest(snapshot)
                 _copy_agent_tables(snapshot, staged, source_digest)
-                with staged.open("rb") as handle:
+                # Windows fsync uses CRT _commit, which rejects a read-only
+                # descriptor. Keep the durability barrier before atomic publish.
+                with staged.open("r+b") as handle:
                     os.fsync(handle.fileno())
                 os.replace(staged, target)
                 try:
@@ -361,6 +436,120 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
                 f"DELETE FROM {quoted} WHERE project_id = ?", (project_id,)
             )
             deleted[table] = count
+        # Harness 控制面（plan/task/binding/outbox/manifest）用 `namespace` 而不是
+        # `project_id`，上面的前缀循环永远碰不到它们；不补这一段，删项目后计划、验收与
+        # manifest 都会留在库里（既是残留，也是跨项目隔离问题）。
+        namespace_tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            ).fetchall()
+            if not str(row[0]).startswith(_AGENT_TABLE_PREFIXES)
+        ]
+        # 先记下这个 namespace 的 task/run 身份：控制面里 `runs`/`events`/`task_claims`/
+        # `claim_counters` 没有 namespace 列，只能事后按这些 id 清（否则删项目会留下孤儿行）。
+        orphan_task_ids: set[str] = set()
+        orphan_run_ids: set[str] = set()
+        if "tasks" in {str(row[0]) for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()}:
+            task_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "namespace" in task_columns:
+                select = "SELECT task_id" + (", run_id" if "run_id" in task_columns else "") + " FROM tasks WHERE namespace = ?"
+                for row in connection.execute(select, (project_id,)).fetchall():
+                    orphan_task_ids.add(str(row[0]))
+                    if len(row) > 1 and row[1]:
+                        orphan_run_ids.add(str(row[1]))
+
+        for table in namespace_tables:
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if "namespace" not in columns:
+                continue
+            count = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM {quoted} WHERE namespace = ?", (project_id,)
+                ).fetchone()[0]
+            )
+            if count:
+                connection.execute(f"DELETE FROM {quoted} WHERE namespace = ?", (project_id,))
+                deleted[f"{table}(namespace)"] = count
+
+        def _purge(table: str, column: str, values: set[str]) -> None:
+            if not values:
+                return
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if column not in columns:
+                return
+            marks = ",".join("?" for _ in values)
+            rows = tuple(sorted(values))
+            cursor = connection.execute(
+                f"DELETE FROM {quoted} WHERE {_quoted(column)} IN ({marks})", rows
+            )
+            if cursor.rowcount:
+                deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+
+        # `budgets`/`inbox_counters` 按 task_id；`typed_budget_coverage` 按 owner_namespace；
+        # `leases` 的键是资源字符串（`run:<id>` / `task:<id>`），按 id 子串清。
+        _purge("budgets", "task_id", orphan_task_ids)
+        _purge("budgets", "root_task_id", orphan_task_ids)
+        _purge("inbox_counters", "task_id", orphan_task_ids)
+        for table, column, value in (
+            ("typed_budget_coverage", "owner_namespace", project_id),
+        ):
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if column in columns:
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted} WHERE {_quoted(column)} = ?", (value,)
+                )
+                if cursor.rowcount:
+                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+        for resource_id in tuple(sorted(orphan_run_ids | orphan_task_ids)):
+            cursor = connection.execute(
+                "DELETE FROM leases WHERE resource LIKE ?", (f"%{resource_id}%",)
+            )
+            if cursor.rowcount:
+                deleted["leases(orphan)"] = deleted.get("leases(orphan)", 0) + int(cursor.rowcount)
+
+        # 宿主阶段事实表没有 namespace 列，键是 reservation_id：孤儿判定靠"账上还有没有这笔预留"。
+        for table in ("dispatch_phase_facts", "step_context_manifests"):
+            quoted = _quoted(table)
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                continue
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if "reservation_id" in columns:
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted} WHERE reservation_id NOT IN"
+                    " (SELECT reservation_id FROM budgets)"
+                )
+                if cursor.rowcount:
+                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+
+        _purge("runs", "run_id", orphan_run_ids)
+        _purge("events", "run_id", orphan_run_ids)
+        _purge("task_claims", "task_id", orphan_task_ids)
+        _purge("claim_counters", "task_id", orphan_task_ids)
+
         violations = connection.execute("PRAGMA foreign_key_check").fetchall()
         if violations:
             raise StoryStateError("Agent project deletion failed its foreign-key check")
@@ -372,5 +561,45 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
     except Exception:
         connection.rollback()
         raise
+    finally:
+        connection.close()
+
+def read_control_schema(path: str | Path) -> dict[str, Any]:
+    """只读报告 Harness 控制面 schema 是否已存在（不建库、不建表、不迁移）。
+
+    `backend/agent_control_store.py` 需要这条事实来判断"能不能开启控制能力"，
+    但数据库连接只允许出现在持久层（守卫 `test_only_the_persistence_layer_opens_a_database_connection`），
+    所以探测本身留在这里，调用方只拿结果。
+    """
+
+    database = Path(path)
+    if not database.is_file():
+        return {"present": False, "tables": [], "control_schema_version": None}
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        tables = sorted(
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        )
+        version: int | None = None
+        if "control_meta" in tables:
+            row = connection.execute(
+                "SELECT value FROM control_meta WHERE key = 'control_schema_version'"
+            ).fetchone()
+            if row is not None:
+                try:
+                    version = int(row[0])
+                except (TypeError, ValueError):
+                    version = None
+        meta: dict[str, str] = {}
+        if "control_meta" in tables:
+            for key, value in connection.execute("SELECT key, value FROM control_meta").fetchall():
+                meta[str(key)] = str(value)
+        return {
+            "present": True,
+            "tables": tables,
+            "control_schema_version": version,
+            "meta": meta,
+        }
     finally:
         connection.close()

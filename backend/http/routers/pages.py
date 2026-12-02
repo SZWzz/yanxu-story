@@ -15,10 +15,21 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from ...auth.service import (
+    audit_identity_failure,
+    login_attempt,
+    revoke_session,
+    session_is_valid,
+    start_identity_session,
+    trusted_proxy_enabled,
+)
+from ...remote.identity import IdentityError
+from ...remote.identity_service import identity_configured, register as register_identity, sign_in
 from ...bootstrap.runtime import current_runtime
-from ...http.dependencies import auth_enabled, require_auth, verify_password
+from ...http.dependencies import auth_enabled, require_auth
 from ...http.rate_limits import rate_limit
 from ...themes import get_theme_css
+from ..login_page import login_theme_for, render_login_page
 from .system import UI_NOT_BUILT
 
 _HASHED_ASSET_RE = re.compile(r"^(?:/static)?/assets/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)*$")
@@ -33,6 +44,11 @@ class VersionedStaticFiles(StaticFiles):
     """Serve content-addressed UI assets with immutable cache headers."""
 
     IMMUTABLE = "public, max-age=31536000, immutable"
+    # 固定路径（logo、theme-boot、manifest、favicon）名字里没有内容哈希，改了地址也不变，
+    # 所以不能承诺 immutable；但也不能什么都不给 —— 那样浏览器每次刷新都重新下载
+    # 82KB 的 logo（2026-11-23 第三轮审计 P1）。`no-cache` 让浏览器每次发条件请求，
+    # Starlette 的 ETag 逻辑负责回 304（几十字节），字节真变了才重下。
+    REVALIDATE = "no-cache"
 
     async def check_config(self) -> None:
         """Tolerate an unbuilt bundle and answer 404 for absent static files."""
@@ -47,6 +63,9 @@ class VersionedStaticFiles(StaticFiles):
         content_hashed = path.startswith("/vendor/mermaid/chunks/") or _HASHED_ASSET_RE.match(path)
         if "v" in query or content_hashed:
             response.headers["Cache-Control"] = self.IMMUTABLE
+        elif status_code == 200:
+            # 只有 200 才谈缓存：304 沿用首次响应的头，404 不该被缓存。
+            response.headers["Cache-Control"] = self.REVALIDATE
         return response
 
 
@@ -153,34 +172,218 @@ async def service_worker(request: Request):
     )
 
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client is not None else ""
+
+
+def _user_agent(request: Request) -> str:
+    return request.headers.get("user-agent", "")
+
+
+def _trusted_user(request: Request) -> str:
+    """The identity injected by the gateway, when the trusted proxy is enabled."""
+
+    return str(getattr(request.state, "storyide_user", "") or "")
+
+
+def _session_authenticated(request: Request) -> bool:
+    """A cookie only counts while its server-side session row is alive."""
+
+    if not request.session.get("authenticated"):
+        return False
+    return session_is_valid(current_runtime(), str(request.session.get("sid") or ""))
+
+
+def _login_locked_page(mode: str, retry_after: int) -> HTMLResponse:
+    """A 429 the author can read, in the same shell as the form they just used."""
+
+    seconds = max(1, int(retry_after))
+    runtime = current_runtime()
+    body = render_login_page(
+        app_name=str(runtime.config["app"]["name"]),
+        mode=mode,
+        error="locked",
+        theme=login_theme_for(runtime),
+        version=str(runtime.config["app"]["version"]),
+        locked=True,
+        retry_after=seconds,
+    )
+    return HTMLResponse(
+        body,
+        status_code=429,
+        headers={"Retry-After": str(seconds), "Cache-Control": "no-store"},
+    )
+
+
+def _identity_sign_in(runtime, request: Request, *, email: str, password: str):
+    try:
+        sign_in(runtime, str(email or "").strip(), str(password or ""))
+    except IdentityError as exc:
+        audit_identity_failure(
+            runtime,
+            exc.code,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            detail=str(getattr(exc, "detail", "") or ""),
+        )
+        if exc.code == "vault_owned_by_another_account":
+            # This workspace belongs to another account: not a password problem.
+            return RedirectResponse(
+                url="/login?error=vault_owned_by_another_account", status_code=303
+            )
+        if exc.code == "locked":
+            return _login_locked_page("login", exc.retry_after or 60)
+        if exc.code == "tls_config":
+            # The certificate the client was told to trust is unusable: say so instead of
+            # reporting the account service as merely unreachable.
+            return RedirectResponse(url="/login?error=identity_tls", status_code=303)
+        if exc.code == "offline":
+            return RedirectResponse(url="/login?error=identity_offline", status_code=303)
+        if exc.code == "invalid_credentials":
+            return RedirectResponse(url="/login?error=invalid_credentials", status_code=303)
+        return RedirectResponse(url="/login?error=identity_error", status_code=303)
+
+    sid = start_identity_session(
+        runtime,
+        ip=_client_ip(request),
+        user_agent=_user_agent(request),
+    )
+    request.session.clear()
+    request.session["authenticated"] = True
+    request.session["sid"] = sid
+    return RedirectResponse(url="/", status_code=303)
+
+
 @auth_router.get("/login", response_class=HTMLResponse, include_in_schema=False)
 async def login_page(request: Request, error: str = None):
-    """Serve the login page or clearly report that the UI bundle is missing."""
+    """Serve the sign-in page for whichever authentication mode this runtime uses."""
     if not auth_enabled():
         return RedirectResponse(url="/", status_code=303)
-    if request.session.get("authenticated"):
+    if trusted_proxy_enabled(current_runtime()):
+        # Identity comes from the gateway; a local form would only mint a session the
+        # engine then refuses to honour.
+        return RedirectResponse(url="/", status_code=303)
+    if _session_authenticated(request):
         return RedirectResponse(url="/", status_code=303)
 
-    login_path = Path(request.app.state.static_root) / "login.html"
-    if not login_path.is_file():
-        return ui_not_built_response()
-    async with aiofiles.open(login_path, "r", encoding="utf-8") as file:
-        content = await file.read()
-    content = render_app_name_html(content)
-    content = content.replace("__DEFAULT_THEME__", runtime_default_theme())
+    runtime = current_runtime()
+    identity = identity_configured(runtime)
+    register_mode = identity and request.query_params.get("mode") == "register"
+    content = render_login_page(
+        app_name=str(runtime.config["app"]["name"]),
+        mode="register" if register_mode else ("login" if identity else "password"),
+        error=str(error or ""),
+        theme=login_theme_for(runtime),
+        version=str(runtime.config["app"]["version"]),
+    )
     return html_page_response(content, request)
 
 
 @auth_router.post("/login", include_in_schema=False)
-async def login(request: Request, password: str = Form(...)):
-    """Authenticate the submitted password using an app-scoped session."""
+@rate_limit("10/minute")
+async def login(request: Request, password: str = Form(...), email: str = Form("")):
+    """Sign in: through the account service in identity mode, otherwise by password.
+
+    Identity mode delegates the actual credential check to the NAS and opens a local
+    session on success. The local password path keeps its lockout semantics: three
+    outcomes only — a fresh session, "wrong password", or "locked".
+    """
+
     if not auth_enabled():
         return RedirectResponse(url="/", status_code=303)
-    if verify_password(password):
+    if trusted_proxy_enabled(current_runtime()):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "code": "proxy_identity_only",
+                "message": "This deployment signs in through the gateway, not the engine.",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    runtime = current_runtime()
+    if identity_configured(runtime):
+        return _identity_sign_in(runtime, request, email=email, password=password)
+    result = login_attempt(
+        current_runtime(),
+        password,
+        ip=_client_ip(request),
+        user_agent=_user_agent(request),
+        user_id=_trusted_user(request),
+    )
+    if result.status == "ok":
         request.session.clear()
         request.session["authenticated"] = True
+        request.session["sid"] = result.sid
         return RedirectResponse(url="/", status_code=303)
+    if result.status == "locked":
+        return _login_locked_page("password", result.retry_after)
     return RedirectResponse(url="/login?error=incorrect_password", status_code=303)
+
+
+@auth_router.post("/register", include_in_schema=False)
+@rate_limit("10/minute")
+async def register(
+    request: Request,
+    email: str = Form(""),
+    password: str = Form(""),
+    invite_code: str = Form(""),
+    display_name: str = Form(""),
+):
+    """Redeem an invite code at the account service and open a local session."""
+
+    if not auth_enabled():
+        return RedirectResponse(url="/", status_code=303)
+    if trusted_proxy_enabled(current_runtime()):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "code": "proxy_identity_only",
+                "message": "This deployment signs in through the gateway, not the engine.",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    runtime = current_runtime()
+    if not identity_configured(runtime):
+        return RedirectResponse(url="/login", status_code=303)
+    try:
+        register_identity(
+            runtime,
+            str(email or "").strip(),
+            str(password or ""),
+            str(invite_code or "").strip(),
+            str(display_name or "").strip(),
+        )
+    except IdentityError as exc:
+        audit_identity_failure(
+            runtime,
+            exc.code,
+            ip=_client_ip(request),
+            user_agent=_user_agent(request),
+            detail=str(getattr(exc, "detail", "") or ""),
+        )
+        if exc.code == "vault_owned_by_another_account":
+            return RedirectResponse(
+                url="/login?error=vault_owned_by_another_account", status_code=303
+            )
+        if exc.code == "locked":
+            return _login_locked_page("register", exc.retry_after or 60)
+        if exc.code in {"invalid_invite", "email_taken", "weak_password"}:
+            return RedirectResponse(url=f"/login?error={exc.code}", status_code=303)
+        if exc.code == "tls_config":
+            return RedirectResponse(url="/login?error=identity_tls", status_code=303)
+        if exc.code == "offline":
+            return RedirectResponse(url="/login?error=identity_offline", status_code=303)
+        return RedirectResponse(url="/login?error=identity_error", status_code=303)
+
+    sid = start_identity_session(
+        runtime,
+        ip=_client_ip(request),
+        user_agent=_user_agent(request),
+    )
+    request.session.clear()
+    request.session["authenticated"] = True
+    request.session["sid"] = sid
+    return RedirectResponse(url="/", status_code=303)
 
 
 @auth_router.get("/logout", include_in_schema=False)
@@ -191,7 +394,17 @@ async def logout_get_not_allowed():
 
 @auth_router.post("/logout", include_in_schema=False)
 async def logout(request: Request):
-    """Clear the current local session."""
+    """Revoke this session server-side, then clear the cookie."""
+
+    if auth_enabled():
+        sid = str(request.session.get("sid") or "")
+        if sid:
+            revoke_session(
+                current_runtime(),
+                sid,
+                ip=_client_ip(request),
+                user_agent=_user_agent(request),
+            )
     request.session.clear()
     return RedirectResponse(url="/login", status_code=303)
 
@@ -201,6 +414,10 @@ async def logout(request: Request):
 async def catch_all(full_path: str, request: Request):
     """Serve the SPA build for protected non-API browser routes."""
     if full_path.startswith("api/") or full_path.startswith("static/"):
+        raise HTTPException(status_code=404, detail="Not found")
+    # Machine surfaces are never SPA routes. When authentication closes them (A0-6) the
+    # URLs must 404 rather than fall through to the catch-all and answer 200 with HTML.
+    if full_path.lstrip("/") in {"api", "openapi.json", "docs", "redoc"}:
         raise HTTPException(status_code=404, detail="Not found")
 
     static_root = Path(request.app.state.static_root)

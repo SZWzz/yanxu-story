@@ -11,6 +11,7 @@ def test_page_route_families_are_split_and_main_independent():
     assert [route.path for route in pages.auth_router.routes] == [
         "/login",
         "/login",
+        "/register",
         "/logout",
         "/logout",
     ]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Quick start script for StoryIDE
+Quick start script for Yanxu Story
 Run this to start the application without Docker
 """
 
@@ -84,7 +84,7 @@ def main():
     host = get_host()
     port = get_port()
     display_host = "localhost" if host in {"127.0.0.1", "::1"} else host
-    print(f"📝 StoryIDE → http://{display_host}:{port}  (Ctrl+C to stop)")
+    print(f"📝 Yanxu Story → http://{display_host}:{port}  (Ctrl+C to stop)")
     print()
 
     subprocess.call([

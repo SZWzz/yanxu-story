@@ -35,11 +35,9 @@ from .story_state import (
     RELATION_CONFIDENCES,
     RELATION_SOURCES,
     RELATION_STATUSES,
-    RELATION_TYPES,
     RELATION_VISIBILITIES,
     THREAD_STATUSES,
     StoryStateError,
-    canonical_relation_type,
 )
 from .story_review import ReviewError, ReviewService
 from .utils import get_note_content
@@ -648,7 +646,7 @@ async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelations
     required = ("source_entity_id", "target_entity_id", "relation_type")
     if any(not str(values.get(key) or "").strip() for key in required):
         raise StoryStateError("relationship requires source_entity_id, target_entity_id, and relation_type")
-    values["relation_type"] = canonical_relation_type(values["relation_type"])
+    values["relation_type"], _spec = ctx.store.resolve_relation_type(values["relation_type"])
     if values["status"] not in RELATION_STATUSES:
         raise StoryStateError(f"unsupported relationship status: {values['status']}")
     if values["visibility"] not in RELATION_VISIBILITIES:
@@ -755,14 +753,13 @@ async def _read_material_state_at_position(
     scope = _tool_scope(ctx)
     blocked = _record_verdict(ctx, scope, "entity", str(entity["id"]))
     if blocked is not None:
-        return {
-            "project_id": ctx.project_id,
-            "entity_id": str(entity["id"]),
-            "position_id": args.position_id,
-            "scope": scope,
-            "withheld": [blocked],
-            "fields": [],
-        }
+        # 2026-11-27：被挡时**不许回显实体 id / position id**。同族的
+        # `get_material_schema` 挡下时回 `{"available": false, ...}`，
+        # 而这里以前把两个 id 都端在顶层 —— 调用方本来不该知道它们存在。
+        # 判据 `tests/test_tool_scope_inventory.py#test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows` 抓到的。
+        from .agent_tool_scope_filters import _DIRECT_SCOPE_LOOKUP_UNAVAILABLE
+
+        return dict(_DIRECT_SCOPE_LOOKUP_UNAVAILABLE)
 
     result = ctx.store.story_state_at_position(args.entity_id, args.position_id)
     from .story_material_field_service import MaterialFieldService

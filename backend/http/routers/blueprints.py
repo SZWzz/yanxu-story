@@ -32,7 +32,7 @@ from ...http.story_json_budget import (
     BLUEPRINT_JSON_BYTES,
     StoryRecordBudgetRoute,
 )
-from ...project_context import context_for_runtime
+from ...project_context import context_for_runtime, existing_context_for_runtime
 from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
 from ...story_blueprint_service import (
     BlueprintConflict,
@@ -62,7 +62,7 @@ api_router = APIRouter(prefix="/story/blueprints", route_class=BlueprintDetailRo
 def get_project_context(project_id: str | None = None):
     """Resolve a project context through the active app runtime."""
 
-    return context_for_runtime(current_runtime(), project_id)
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_blueprint_service(project_id: str | None = None) -> BlueprintService:

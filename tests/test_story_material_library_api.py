@@ -122,7 +122,7 @@ def test_the_library_never_leaks_another_project(
     # 未知项目今天由 story_store_for_runtime 抛 StoryStateError → story_http_error 映射成 400，
     # 与既有 17 个 story 路由同形。计划 §3.3 的 404 not_found 归 AM14 的错误码统一（那里才有 MaterialError）。
     missing = material_api_client.get(LIBRARY_URL, params={"project_id": "nowhere"})
-    assert missing.status_code == 400
+    assert missing.status_code == 404
     assert "nowhere" in missing.text
 
 

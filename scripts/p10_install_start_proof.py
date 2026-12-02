@@ -232,9 +232,10 @@ def main() -> int:
         eps_code = (
             "import json\n"
             "from importlib.metadata import entry_points\n"
-            "eps = {e.name: e for e in entry_points(group='console_scripts')}\n"
+            "eps = {e.name: e for e in entry_points(group='console_scripts') "
+            "if e.dist and e.dist.metadata.get('Name', '').lower().replace('_', '-') == 'yanxu-story'}\n"
             "out = {}\n"
-            "for name in ('storyide', 'storyide-mcp'):\n"
+            "for name in ('yanxu-story', 'storyide', 'storyide-mcp'):\n"
             "    e = eps.get(name)\n"
             "    if e is None:\n"
             "        out[name] = ['<未声明>', 'MISSING']\n"
@@ -252,15 +253,20 @@ def main() -> int:
         except Exception:
             entry_points_loaded = {}
         claim(
-            "两条 console script 都从中立目录 load 成可调用对象",
-            len(entry_points_loaded) == 2
+            "三条 console script 都从中立目录 load 成可调用对象",
+            len(entry_points_loaded) == 3
             and all(isinstance(v, list) and len(v) == 3 and v[1] is True for v in entry_points_loaded.values()),
             entry_points_loaded,
         )
         claim(
             "`storyide` load 到的是发行物里的 backend.cli（不是仓库根那个装不出去的 run.py）",
-            entry_points_loaded.get("storyide", [None, None, None])[2] == "backend.cli",
+            (entry_points_loaded.get("storyide") or [None, None, None])[2] == "backend.cli",
             entry_points_loaded.get("storyide"),
+        )
+        claim(
+            "`yanxu-story` load 到的是发行物里的 backend.cli",
+            (entry_points_loaded.get("yanxu-story") or [None, None, None])[2] == "backend.cli",
+            entry_points_loaded.get("yanxu-story"),
         )
         probe_code = (
             "import backend.main as m, backend.agent_core.agent_loop as loop, backend.agent_runtime.runner as runner\n"

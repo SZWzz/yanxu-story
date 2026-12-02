@@ -166,6 +166,8 @@ class ChapterDocumentAdapter:
                 title=title,
                 content_hash=content_fingerprint(actual_content),
                 content_length=len(actual_content),
+                # 2026-11-28：修订要存正文快照，否则「历史版本」只是个 hash。
+                content=actual_content,
                 status=status,
                 pov_entity_id=pov_entity_id,
                 participant_entity_ids=participant_entity_ids,

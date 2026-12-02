@@ -43,6 +43,17 @@ def _settings_path() -> Path:
     return credentials_path.with_name(f"{credentials_path.stem}.web-search.json")
 
 
+def _readable_settings_path() -> Path:
+    path = _settings_path()
+    if path.exists():
+        return path
+    from .provider_credentials import base_credentials_path
+
+    credentials_path = base_credentials_path()
+    legacy = credentials_path.with_name(f"{credentials_path.stem}.web-search.json")
+    return legacy if legacy.exists() else path
+
+
 def _default_config() -> dict[str, str]:
     return {"provider": "auto", "searxng_base_url": ""}
 
@@ -76,7 +87,7 @@ def _normalize_searxng_url(value: Any) -> str:
 
 
 def _read_config() -> dict[str, str]:
-    path = _settings_path()
+    path = _readable_settings_path()
     if not path.exists():
         return _default_config()
     try:
@@ -96,7 +107,7 @@ def _read_config() -> dict[str, str]:
 
 
 def read_web_search_config() -> dict[str, str]:
-    path = _settings_path()
+    path = _readable_settings_path()
     with _FILE_LOCK, _exclusive_store_lock(path):
         return _read_config()
 

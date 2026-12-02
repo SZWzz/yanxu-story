@@ -18,7 +18,7 @@ from ...export import (
 from ...http.errors import safe_error_message
 from ...http.offline_assets import vendor_assets_unavailable, vendored_assets_ready
 from ...http.rate_limits import rate_limit
-from ...project_context import context_for_runtime, notes_dir_for_runtime
+from ...project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
 from ...share import (
     ShareSlugError,
     create_share_token,
@@ -38,7 +38,7 @@ api_router = APIRouter()
 public_router = APIRouter()
 
 def get_project_context(project_id: str | None = None):
-    return context_for_runtime(current_runtime(), project_id)
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_project_notes_dir(project_id: str | None = None) -> str:

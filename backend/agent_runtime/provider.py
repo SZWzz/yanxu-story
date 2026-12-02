@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import json
 import queue
+import re
 import socket
 import threading
 from dataclasses import dataclass, field, replace
@@ -55,6 +56,7 @@ from backend.provider_protocols import (
 )
 from ..agent_context_policy import ContextPolicy, DEFAULT_RESERVE_TOKENS, resolve_context_policy
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
+from .stream_diagnostics import StreamDiagnostics
 
 __all__ = [
     "CAPABILITY_MATRIX",
@@ -216,6 +218,39 @@ def capability_for(provider: str) -> ProviderCapability:
     return replace(_UNKNOWN, provider=name or "unknown")
 
 
+_TOOL_ALIAS_PREFIX = "yanxu_tool_"
+
+
+def _wire_tool_name(name: str) -> str:
+    """Keep canonical identities in the host; use a stable portable name on the wire.
+
+    Reserve the alias namespace too: an actual tool named like an alias must
+    never take another tool's identity. Names do not depend on declaration order
+    or the current tool subset, so restored/removed calls replay identically.
+    """
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) and not name.startswith(_TOOL_ALIAS_PREFIX):
+        return name
+    return _TOOL_ALIAS_PREFIX + hashlib.sha256(name.encode("utf-8")).hexdigest()[:48]
+
+
+def _tool_name_map(transcript: list[Any]) -> dict[str, str]:
+    """Request-local reverse map; fail closed on any alias collision."""
+    names = [tool.name for tool in get_current_tools(transcript)]
+    names.extend(
+        block.name
+        for message in transcript if getattr(message, "role", None) == "assistant"
+        for block in (getattr(message, "content", ()) or ())
+        if getattr(block, "type", None) == "toolCall"
+    )
+    inverse: dict[str, str] = {}
+    for name in names:
+        alias = _wire_tool_name(name)
+        if alias in inverse and inverse[alias] != name:
+            raise ValueError("Provider tool name alias collision")
+        inverse[alias] = name
+    return inverse
+
+
 @dataclass
 class _Parser:
     """SSE → core 帧的解析状态。"""
@@ -223,6 +258,7 @@ class _Parser:
     model_id: str
     provider: str
     api: str = "openai-chat-completions"
+    tool_names: dict[str, str] = field(default_factory=dict)
     text: list[str] = field(default_factory=list)
     thinking: list[str] = field(default_factory=list)
     calls: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -295,7 +331,11 @@ class _Parser:
         for index in sorted(self.calls):
             slot = self.calls[index]
             arguments, _broken = _parse_arguments(slot["arguments"])
-            content.append(ToolCall(id=slot["id"] or f"call-{index}", name=slot["name"], arguments=arguments))
+            content.append(ToolCall(
+                id=slot["id"] or f"call-{index}",
+                name=self.tool_names.get(slot["name"], slot["name"]),
+                arguments=arguments,
+            ))
         stop_reason = StopReason.PENDING
         if terminal:
             stop_reason = _FINISH_TO_STOP.get(self.raw_finish or "", StopReason.STOP if self.saw_frame else StopReason.ERROR)
@@ -391,6 +431,11 @@ class OpenAICompatStream:
         self._final: AssistantMessage | None = None
         self._emitted_start = False
         self._thread: threading.Thread | None = None
+        self._transport = StreamDiagnostics()
+
+    @property
+    def transport_diagnostics(self) -> dict[str, Any]:
+        return self._transport.snapshot()
 
     # --- 生产端（工作线程） ----------------------------------------------------
 
@@ -427,12 +472,18 @@ class OpenAICompatStream:
         if wake is not None:
             wake.set()
 
-    def _fail(self, message: str, *, code: str = "provider_failed", aborted: bool = False) -> None:
+    def _fail(self, message: str, *, code: str = "provider_failed", aborted: bool = False,
+              diagnostic_reason: str | None = None) -> None:
         """终态失败：保留已经到达的部分内容，但 `stopReason` 明确写 error/aborted。
 
         `code` 落进 `error_message` 的前缀（`provider_failure` 那一格的形状），宿主服务层
         据此把可重试的 provider 故障与「模型说胡话」分开 —— 没有它，作者读到的是一句散文。
         """
+        reason = diagnostic_reason or (
+            "cancelled" if aborted else "timeout" if code == "provider_timeout"
+            else "transport_error" if code == "provider_unavailable" else "provider_error"
+        )
+        self._transport.finish(reason, self._parser)
         final = replace(
             self._parser.snapshot(terminal=True),
             stop_reason=StopReason.ABORTED if aborted else StopReason.ERROR,
@@ -602,12 +653,14 @@ class OpenAICompatStream:
                         return ("stop", None)
 
     def _aborted(self) -> AssistantMessage:
+        self._transport.finish("cancelled", self._parser)
         if self._final is None:
             self._final = replace(self._parser.snapshot(terminal=True), stop_reason=StopReason.ABORTED,
                                   error_message=_safe("cancelled while reading the provider stream"))
         return self._final
 
     def _fail_eof(self) -> AssistantMessage:
+        self._transport.finish("reader_ended", self._parser)
         if self._final is None:
             self._final = replace(self._parser.snapshot(terminal=True), stop_reason=StopReason.ERROR,
                                   error_message=_safe(provider_failure(
@@ -687,7 +740,8 @@ class OpenAICompatStreamFn:
         先把消息转成 wire 形状再用它推工具集会推空 —— 工具声明住在 core 的 system 消息上，
         转成 wire 之后那份信息就不在参数里了（第一版正是这么漏掉 tools 的）。
         """
-        messages = [_to_wire_message(m) for m in transcript]
+        _tool_name_map(transcript)
+        messages = _to_wire_messages(transcript)
         model_id = self.model_name or getattr(model, "id", "") or ""
         if self.endpoint_kind == OPENAI_RESPONSES:
             payload = _responses_payload(model_id, transcript, options)
@@ -699,7 +753,7 @@ class OpenAICompatStreamFn:
                 {
                     "type": "function",
                     "function": {
-                        "name": declaration.name,
+                        "name": _wire_tool_name(declaration.name),
                         "description": declaration.description,
                         "parameters": dict(declaration.parameters or {}),
                     },
@@ -759,10 +813,12 @@ class OpenAICompatStreamFn:
 
     async def __call__(self, model: Any, context: Any, options: Any = None) -> OpenAICompatStream:
         options = dict(options or {})
+        transcript = list(getattr(context, "messages", []))
         parser = _Parser(
             model_id=getattr(model, "id", "") or self.model_name,
             provider=self.provider,
             api=self.endpoint_kind,
+            tool_names=_tool_name_map(transcript),
         )
         stream = OpenAICompatStream(
             parser,
@@ -773,7 +829,6 @@ class OpenAICompatStreamFn:
         loop = asyncio.get_running_loop()
         stream.attach(loop, asyncio.Event())
 
-        transcript = list(getattr(context, "messages", []))
         try:
             payload = self.build_payload(model, transcript, options)
         except RequestBudgetExceeded as exc:
@@ -810,9 +865,11 @@ class OpenAICompatStreamFn:
             parts.hostname, port, timeout=self.timeout_seconds
         )
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        stream._transport.begin()
         try:
             connection.request("POST", parts.path or "/", body=body, headers=headers)
             response = connection.getresponse()
+            stream._transport.headers(response, headers.get("Authorization", "").removeprefix("Bearer "))
             if response.status != 200:
                 detail = _read_bounded(response)
                 # **分类吃原文，外发吃红过的那一份**：额度那几条判据靠正文里的英文标记，
@@ -821,12 +878,13 @@ class OpenAICompatStreamFn:
                 stream._fail(
                     f"{guidance}（provider returned HTTP {response.status}: {error_preview(detail)}）",
                     code=code,
+                    diagnostic_reason="http_error",
                 )
                 return
             if not _is_event_stream(response.getheader("content-type")):
                 stream._fail("模型服务没有按流式应答这次请求（provider answered a non-stream content type for a "
                              f"streaming request: {response.getheader('content-type') or '<missing>'}）",
-                             code="provider_failed")
+                             code="provider_failed", diagnostic_reason="protocol_error")
                 return
             self._pump_sse(stream, response, token)
         except (TimeoutError, socket.timeout) as exc:
@@ -865,11 +923,13 @@ class OpenAICompatStreamFn:
                 # 「done 或 error 收尾」的契约走，静默结束会被读成「说完了」。
                 stream._finished = True
                 stream._fail("模型服务没说完就收线了（provider stream ended without a terminal frame (EOF)）",
-                                         code="provider_failed")
+                                         code="provider_failed", diagnostic_reason="eof")
                 return
+            stream._transport.received(raw)
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             if line == "":
                 if data_lines:
+                    stream._transport.pending(0)
                     outcome = self._dispatch(stream, "\n".join(data_lines))
                     data_lines = []
                     if outcome == "done":
@@ -885,20 +945,24 @@ class OpenAICompatStreamFn:
             if not line.startswith("data:"):
                 continue  # 不认的字段（event:/id:/retry:）不影响正文
             data_lines.append(line[5:].lstrip())
+            stream._transport.pending(sum(map(len, data_lines)) + len(data_lines) - 1)
 
     def _dispatch(self, stream: OpenAICompatStream, data: str) -> str:
         parser = stream._parser
         if data.strip() == "[DONE]":
+            stream._transport.frame(done=True)
             return self._finish_stream(stream)
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
+            stream._transport.frame()
             stream._fail(f"模型服务送来的流里有一段读不出来的 JSON（provider sent unparseable json in the "
-                                     f"stream: {exc}）", code="provider_failed")
+                                     f"stream: {exc}）", code="provider_failed", diagnostic_reason="protocol_error")
             return "error"
+        stream._transport.frame(payload)
         if not isinstance(payload, dict):
             stream._fail("模型服务送来的流里有一帧不是对象（provider sent a non-object chunk in the stream）",
-                                     code="provider_failed")
+                                     code="provider_failed", diagnostic_reason="protocol_error")
             return "error"
         if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS and isinstance(payload.get("error"), Mapping):
             error = payload["error"]
@@ -934,7 +998,7 @@ class OpenAICompatStreamFn:
         snapshot = parser.snapshot(terminal=True)
         if snapshot.stop_reason is StopReason.ERROR:
             stream._fail("模型服务一个字都没说就收线了（provider stream ended before the first frame (EOF)）",
-                         code="provider_failed")
+                         code="provider_failed", diagnostic_reason="protocol_error")
             return "error"
         broken = [
             index
@@ -946,8 +1010,10 @@ class OpenAICompatStreamFn:
                 "模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
                 f"not parse as JSON (indexes {sorted(broken)})）",
                 code="provider_failed",
+                diagnostic_reason="protocol_error",
             )
             return "error"
+        stream._transport.finish("terminal", parser)
         stream._push("done", snapshot)
         return "done"
 
@@ -1238,7 +1304,8 @@ def build_wire_payload(
     context_policy_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the canonical OpenAI-compatible payload used by both gates."""
-    messages = [_to_wire_message(message) for message in transcript]
+    _tool_name_map(transcript)
+    messages = _to_wire_messages(transcript)
     wire_model = str(model_name or getattr(model, "id", "") or "")
     payload: dict[str, Any] = {"model": wire_model, "messages": messages, "stream": True}
     provider_name = normalize_provider_name(provider or getattr(model, "provider", "") or "")
@@ -1256,7 +1323,7 @@ def build_wire_payload(
         {
             "type": "function",
             "function": {
-                "name": declaration.name,
+                "name": _wire_tool_name(declaration.name),
                 "description": declaration.description,
                 "parameters": dict(declaration.parameters or {}),
             },
@@ -1284,10 +1351,17 @@ def build_wire_payload(
     return payload
 
 
-def _to_wire_message(message: Any) -> dict[str, Any]:
+def _to_wire_messages(transcript: list[Any]) -> list[dict[str, Any]]:
+    # Empty system entries can carry tool deltas. Keep them in the transcript
+    # for get_current_tools, but do not send them as empty provider instructions.
+    return [entry for message in transcript if (entry := _to_wire_message(message)) is not None]
+
+
+def _to_wire_message(message: Any) -> dict[str, Any] | None:
     role = getattr(message, "role", None)
     if role == "system":
-        return {"role": "system", "content": content_text(getattr(message, "content", "") or "")}
+        text = content_text(getattr(message, "content", "") or "")
+        return {"role": "system", "content": text} if text.strip() else None
     if role == "user":
         return {"role": "user", "content": content_text(getattr(message, "content", ""))}
     if role == "assistant":
@@ -1298,7 +1372,7 @@ def _to_wire_message(message: Any) -> dict[str, Any]:
         if calls:
             entry["tool_calls"] = [
                 {"id": call.id, "type": "function",
-                 "function": {"name": call.name, "arguments": json.dumps(call.arguments or {}, ensure_ascii=False)}}
+                 "function": {"name": _wire_tool_name(call.name), "arguments": json.dumps(call.arguments or {}, ensure_ascii=False)}}
                 for call in calls
             ]
         return entry
@@ -1317,6 +1391,8 @@ def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[st
         role = getattr(message, "role", None)
         if role in {"system", "user"}:
             text = content_text(getattr(message, "content", "") or "")
+            if role == "system" and not text.strip():
+                continue
             input_items.append({
                 "role": role,
                 "content": [{"type": "input_text", "text": text}],
@@ -1332,7 +1408,7 @@ def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[st
                     input_items.append({
                         "type": "function_call",
                         "call_id": str(getattr(block, "id", "") or ""),
-                        "name": str(getattr(block, "name", "") or ""),
+                        "name": _wire_tool_name(str(getattr(block, "name", "") or "")),
                         "arguments": json.dumps(getattr(block, "arguments", {}) or {}, ensure_ascii=False),
                     })
         elif role == "toolResult":
@@ -1348,7 +1424,7 @@ def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[st
     tools = [
         {
             "type": "function",
-            "name": declaration.name,
+            "name": _wire_tool_name(declaration.name),
             "description": declaration.description,
             "parameters": dict(declaration.parameters or {}),
         }
@@ -1369,7 +1445,7 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
         role = getattr(message, "role", None)
         if role == "system":
             text = content_text(getattr(message, "content", "") or "")
-            if text:
+            if text.strip():
                 systems.append(text)
         elif role == "user":
             messages.append({
@@ -1387,7 +1463,7 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
                     content.append({
                         "type": "tool_use",
                         "id": str(getattr(block, "id", "") or ""),
-                        "name": str(getattr(block, "name", "") or ""),
+                        "name": _wire_tool_name(str(getattr(block, "name", "") or "")),
                         "input": dict(arguments) if isinstance(arguments, Mapping) else {},
                     })
             if content:
@@ -1409,7 +1485,7 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
         payload["system"] = "\n\n".join(systems)
     tools = [
         {
-            "name": declaration.name,
+            "name": _wire_tool_name(declaration.name),
             "description": declaration.description,
             "input_schema": dict(declaration.parameters or {}),
         }

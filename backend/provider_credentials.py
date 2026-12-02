@@ -70,13 +70,37 @@ def normalize_provider_name(provider: Any) -> str:
     return _PROVIDER_ALIASES.get(normalized, normalized)
 
 
-def provider_credentials_path() -> Path:
-    """Return the global provider registry path.
+def account_secrets_namespace() -> str:
+    """The account whose local secret namespaces this process is using.
 
-    Tests and managed deployments can provide an explicit path.  The default
-    remains outside the project/vault so provider credentials cannot be copied
-    by project backups.
+    Secrets never leave the machine (author decision, plan §6): the account id only picks
+    a directory. When nobody is signed in the namespace is empty and the legacy,
+    machine-wide files stay the read/write target — that is the local-password mode.
     """
+
+    try:
+        from .bootstrap.runtime import current_runtime
+
+        runtime = current_runtime()
+    except Exception:  # noqa: BLE001 - CLI/scripts may run without an app runtime
+        return ""
+    account = str(getattr(runtime, "identity_account_id", "") or "").strip()
+    if account:
+        return account
+    try:
+        from .remote.identity_service import current_tokens
+
+        tokens = current_tokens(runtime)
+    except Exception:  # noqa: BLE001 - identity may be unconfigured
+        return ""
+    if tokens is None:
+        return ""
+    runtime.identity_account_id = tokens.user_id
+    return str(tokens.user_id or "")
+
+
+def base_credentials_path() -> Path:
+    """The machine-wide registry location, before any per-account namespace."""
 
     explicit = os.getenv(_CONFIG_FILE_ENV, "").strip()
     if explicit:
@@ -94,8 +118,105 @@ def provider_credentials_path() -> Path:
     return Path.home() / ".config" / "storyide" / "agent" / "providers.json"
 
 
+def provider_credentials_path() -> Path:
+    """Return the provider registry path for the signed-in account.
+
+    Tests and managed deployments can provide an explicit base path
+    (``STORYIDE_PROVIDER_CONFIG_FILE``).  The default remains outside the
+    project/vault so provider credentials cannot be copied by project backups;
+    the account segment is appended to *either* base so a deployment cannot
+    accidentally fall back to one shared file.
+    """
+
+    base = base_credentials_path()
+    account = account_secrets_namespace()
+    if not account:
+        return base
+    return base.parent / "accounts" / account / base.name
+
+
+
 def _master_key_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}.key")
+
+
+#: 加密文件存储的通用 primitive。MCP 秘密命名空间（`backend/mcp_secrets.py`）复用同一套
+#: 加密、原子替换与跨进程文件锁，而不是再造一份；这里只是把模块私有的实现显式导出，
+#: 语义与 provider 注册表当前用的完全一致（没有第二条代码路径）。
+def atomic_write_private_file(path: Path, content: str | bytes, *, mode: int = 0o600) -> None:
+    """Atomically replace ``path`` with ``content`` under owner-only permissions."""
+
+    _atomic_write(path, content, mode=mode)
+
+
+def encrypted_store_lock(path: Path) -> Iterator[None]:
+    """Serialize updates of one encrypted store across threads and processes."""
+
+    return _exclusive_store_lock(path)
+
+
+def encrypted_file_cipher(
+    path: Path, *, create: bool, key_env: str = _MASTER_KEY_ENV
+) -> Fernet:
+    """The Fernet used for one encrypted store (same key-file rule as providers)."""
+
+    return _fernet_for(path, create=create, key_env=key_env)
+
+
+def _read_paths() -> list[Path]:
+    """Files to read, lowest priority first: legacy machine-wide, then the account."""
+
+    account_path = provider_credentials_path()
+    base = base_credentials_path()
+    paths: list[Path] = []
+    if base != account_path and base.exists():
+        paths.append(base)
+    paths.append(account_path)
+    return paths
+
+
+def legacy_registry_exists() -> bool:
+    return base_credentials_path().exists()
+
+
+def claim_legacy_credentials(account: str) -> dict[str, int]:
+    """Copy the machine-wide registry into one account's namespace.
+
+    The legacy file is left untouched: other vaults on this machine may still rely on it,
+    and a claim is about *this* account taking ownership of the entries, not deleting the
+    shared file. Reads are a merge, so the account copy wins from now on.
+    """
+
+    account = str(account or "").strip()
+    if not account:
+        raise ProviderCredentialError("claiming legacy credentials needs an account id")
+    base = base_credentials_path()
+    if not base.exists():
+        return {"providers": 0}
+    target = base.parent / "accounts" / account / base.name
+    with _STORE_LOCK, _exclusive_store_lock(target):
+        payload = _read_raw(base)
+        credentials = _decrypt_entries(base, payload)
+        profiles = _provider_profiles_from_payload(payload)
+        secret_versions = _secret_versions_from_payload(payload)
+        disabled = {
+            normalize_provider_name(item)
+            for item in payload.get("disabled", [])
+            if normalize_provider_name(item)
+        }
+        if target.exists():
+            existing = _read_raw(target)
+            kept = _decrypt_entries(target, existing)
+            credentials = {**credentials, **{k: v for k, v in kept.items() if v}}
+            profiles = {**profiles, **_provider_profiles_from_payload(existing)}
+        _write_provider_credentials_with_disabled(
+            target,
+            credentials,
+            profiles=profiles,
+            secret_versions=secret_versions,
+            disabled=disabled,
+        )
+    return {"providers": len(credentials)}
 
 
 def secret_file_paths() -> list[Path]:
@@ -108,9 +229,20 @@ def secret_file_paths() -> list[Path]:
 
     registry = provider_credentials_path()
     paths = [registry, _master_key_path(registry)]
+    base = base_credentials_path()
+    paths.extend([base, _master_key_path(base)])
+    accounts_root = base.parent / "accounts"
+    if accounts_root.is_dir():
+        for candidate in sorted(accounts_root.glob(f"*/{base.name}")):
+            paths.extend([candidate, _master_key_path(candidate)])
     opencode = os.getenv("OPENCODE_AUTH_FILE", "").strip()
     if opencode:
         paths.append(Path(opencode).expanduser())
+    # MCP 秘密是第二个加密命名空间（`mcp_secrets.py` 用同一套 primitive）。它在导入本模块时
+    # 反过来 import 这里的 primitive，所以这里只能在**调用时**取，不能放到模块导入期。
+    from .mcp_secrets import mcp_secret_file_paths
+
+    paths.extend(mcp_secret_file_paths())
     return paths
 
 
@@ -230,8 +362,8 @@ def _exclusive_store_lock(path: Path) -> Iterator[None]:
                     pass
 
 
-def _fernet_for(path: Path, *, create: bool) -> Fernet:
-    configured = os.getenv(_MASTER_KEY_ENV, "").strip()
+def _fernet_for(path: Path, *, create: bool, key_env: str = _MASTER_KEY_ENV) -> Fernet:
+    configured = os.getenv(key_env, "").strip()
     if configured:
         try:
             return Fernet(configured.encode("ascii"))
@@ -388,21 +520,28 @@ def _normalize_provider_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def read_provider_credentials() -> dict[str, str]:
-    """Read all provider credentials without exposing them to public APIs."""
+    """Read all provider credentials without exposing them to public APIs.
 
-    path = provider_credentials_path()
+    The account namespace wins over the machine-wide legacy file, so an upgraded
+    deployment keeps its existing keys readable while new writes never touch the shared
+    file again.
+    """
+
+    merged: dict[str, str] = {}
     with _STORE_LOCK:
-        payload = _read_raw(path)
-        return _decrypt_entries(path, payload)
+        for path in _read_paths():
+            merged.update(_decrypt_entries(path, _read_raw(path)))
+    return merged
 
 
 def read_provider_profiles() -> dict[str, dict[str, Any]]:
     """Read non-secret provider profiles from the same registry as API keys."""
 
-    path = provider_credentials_path()
+    merged: dict[str, dict[str, Any]] = {}
     with _STORE_LOCK:
-        payload = _read_raw(path)
-        return _provider_profiles_from_payload(payload)
+        for path in _read_paths():
+            merged.update(_provider_profiles_from_payload(_read_raw(path)))
+    return merged
 
 
 def get_provider_api_key(provider: str) -> str:
@@ -418,9 +557,12 @@ def get_provider_secret_version(provider: str) -> int:
     name = normalize_provider_name(provider)
     if not name:
         return 0
-    path = provider_credentials_path()
     with _STORE_LOCK:
-        return _secret_versions_from_payload(_read_raw(path)).get(name, 0)
+        versions = [
+            _secret_versions_from_payload(_read_raw(path)).get(name, 0)
+            for path in _read_paths()
+        ]
+    return max(versions) if versions else 0
 
 
 def provider_credential_fingerprint(provider: str, source: str, credential: str) -> str:
@@ -464,15 +606,14 @@ def is_provider_disabled(provider: str) -> bool:
     name = normalize_provider_name(provider)
     if not name:
         return False
-    path = provider_credentials_path()
     with _STORE_LOCK:
-        payload = _read_raw(path)
-        disabled = payload.get("disabled", [])
-        return (
-            any(normalize_provider_name(item) == name for item in disabled)
-            if isinstance(disabled, list)
-            else False
-        )
+        for path in _read_paths():
+            disabled = _read_raw(path).get("disabled", [])
+            if isinstance(disabled, list) and any(
+                normalize_provider_name(item) == name for item in disabled
+            ):
+                return True
+    return False
 
 
 def _write_provider_credentials_with_disabled(

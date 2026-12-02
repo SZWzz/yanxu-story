@@ -12,6 +12,7 @@ from threading import Barrier
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import submitted_turn, wait_for_submitted_turn
 from backend import main
 from backend.agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from backend.story_backup import create_story_backup, restore_story_backup
@@ -271,7 +272,7 @@ def test_task_batch_binds_selected_item_to_existing_turn_and_attempt(client, tmp
         json=request,
     )
     assert repeated.status_code == 200
-    assert repeated.json()["turn"]["id"] == turn["id"]
+    assert submitted_turn(repeated)["id"] == turn["id"]
     refreshed = store.get_task_batch(task["task_id"], batch["batch_id"])
     assert refreshed is not None
     assert [item["turn_id"] for item in refreshed["items"]] == [turn["id"], None, None]
@@ -319,7 +320,9 @@ def test_task_batch_binding_enforces_scope_and_request_idempotency(client, tmp_p
         f"/api/agent/sessions/{session['id']}/messages?project_id=alpha", json=request
     )
     assert submitted.status_code == 202
-    turn_id = submitted.json()["turn"]["id"]
+    turn_id = wait_for_submitted_turn(
+        client, session["id"], request["request_id"], project_id="alpha"
+    )["id"]
 
     second_batch = client.post(
         f"/api/agent/tasks/{task['task_id']}/batches?project_id=alpha",

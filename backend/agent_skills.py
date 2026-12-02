@@ -27,6 +27,7 @@ from typing import Any, Iterable, Mapping
 import yaml
 
 from .agent_limits import bounded_value
+from .resource_paths import resource_root
 from .agent_skill_routing import (
     SKILL_CATEGORIES,
     SKILL_CATEGORY_DEFINITIONS,
@@ -300,6 +301,9 @@ class SkillRuntime:
         self,
         workspace_root: Path,
         *,
+        deployable_tools: Iterable[str] | None = None,
+        # Compatibility alias for existing embedders. New host code must pass
+        # the server-filtered deployment set, never the current batch set.
         available_tools: Iterable[str] | None = None,
         platform: str | None = None,
         skill_roots: Iterable[Path] | None = None,
@@ -311,11 +315,22 @@ class SkillRuntime:
         if not self.workspace_root.exists() or not self.workspace_root.is_dir():
             raise SkillError("skill workspace is not available")
         self.platform = _normalize_platform(platform)
-        self.available_tools = None if available_tools is None else frozenset(str(item) for item in available_tools)
+        normalized_deployable = (
+            None if deployable_tools is None else frozenset(str(item) for item in deployable_tools)
+        )
+        normalized_legacy = (
+            None if available_tools is None else frozenset(str(item) for item in available_tools)
+        )
+        if normalized_deployable is not None and normalized_legacy is not None and normalized_deployable != normalized_legacy:
+            raise ValueError("deployable_tools and the legacy available_tools alias disagree")
+        self.deployable_tools = (
+            normalized_deployable if normalized_deployable is not None else normalized_legacy
+        )
+        self.available_tools = self.deployable_tools
         self.max_skill_chars = max(1_000, int(max_skill_chars))
         self.max_resource_chars = max(1_000, int(max_resource_chars))
         project_roots = list(skill_roots or project_skill_roots(self.workspace_root))
-        app_root = Path(__file__).resolve().parent.parent / "skills"
+        app_root = resource_root() / "skills"
         roots = project_roots + list(builtin_roots or (app_root,))
         self._roots: list[tuple[Path, str]] = []
         seen: set[Path] = set()
@@ -391,12 +406,11 @@ class SkillRuntime:
         normalized_platforms = tuple(_normalize_platform(item) for item in platforms)
         if normalized_platforms and self.platform not in normalized_platforms:
             raise _SkillSkipped("platform_incompatible")
-        if (
-            require_available_tools
-            and self.available_tools is not None
-            and any(item not in self.available_tools for item in requires_tools)
-        ):
-            raise _SkillSkipped("required_tool_unavailable")
+        if require_available_tools and requires_tools:
+            if self.deployable_tools is None:
+                raise _SkillSkipped("deployment_availability_unknown")
+            if any(item not in self.deployable_tools for item in requires_tools):
+                raise _SkillSkipped("required_tool_unavailable")
         fingerprint = _sha256_file(skill_file)
         return _SkillRecord(
             name=str(frontmatter["name"]),
@@ -430,6 +444,10 @@ class SkillRuntime:
                 continue
             for directory in children:
                 if not directory.is_dir() or directory.is_symlink() or directory.name in seen_names:
+                    continue
+                # Python creates this beside the installed ``skills`` package
+                # after import. It is runtime cache, never an authored Skill.
+                if directory.name in {"__pycache__", ".pytest_cache"}:
                     continue
                 # Higher-priority roots shadow lower-priority roots even when
                 # the higher-priority entry is invalid or platform-ineligible.
@@ -535,10 +553,16 @@ class SkillRuntime:
         }
         if relative.as_posix() == "SKILL.md":
             result["metadata"] = record.descriptor()
-            if self.available_tools is not None:
+            if self.deployable_tools is not None:
                 result["missing_required_tools"] = [
-                    item for item in record.requires_tools if item not in self.available_tools
+                    item for item in record.requires_tools if item not in self.deployable_tools
                 ]
+                result["required_tool_availability"] = (
+                    "available" if not result["missing_required_tools"] else "deployment_hidden"
+                )
+            elif record.requires_tools:
+                result["missing_required_tools"] = None
+                result["required_tool_availability"] = "unknown"
         return result
 
     def system_prompt_index(self, *, include_project_skills: bool = True) -> str:

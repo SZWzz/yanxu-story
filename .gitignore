@@ -99,3 +99,19 @@ frontend/vendor/source-han/
 /docs/implementation/f02-sidebar-after/*.png
 # F04 unknown 那一趟的截图：同一口径，入库的只有旁边那份逐格读数 JSON。
 /docs/implementation/f04-unknown-proof/*.png
+
+# Electron desktop shell: installed dependencies and build outputs are never committed.
+# The frozen sidecar under desktop/resources/ is millions of bytes of Python runtime;
+# CI rebuilds it per platform/architecture (desktop/scripts/build-sidecar.py).
+/desktop/node_modules/
+/desktop/out/
+/desktop/build/
+/desktop/resources/
+
+# 工具产物与临时数据（2026-11-25 盘点 463 个未跟踪文件时发现）：
+# 这三样都是**本机状态**，不是源码 —— 入库会让每次跑工具都产生 diff。
+# `.playwright-mcp/` 是 Playwright MCP 的截图/日志/页面快照（14MB）；
+# `vault/` 是临时 vault（含 story.sqlite3）；`.pi/` 是 goal 账本。
+/.playwright-mcp/
+/vault/
+/.pi/

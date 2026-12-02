@@ -22,6 +22,7 @@ from backend.story_state import StoryStateStore
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core_script import core_script  # noqa: E402
+from tests.agent_runtime.test_child_run_identity import suspend_parent_attempt  # noqa: E402
 
 
 _CHILD_IDS = itertools.count(1)
@@ -53,6 +54,9 @@ def _setup(tmp_path: Path):
         worker_id="worker",
         lease_token=attempt["lease_token"],
         authorization_mode="auto",
+        # HR01：只读子任务的登记要有一份可核验的**服务端范围事实**。这个夹具是作者直属入口
+        # （不带 POV），所以显式声明作者档 —— 不能靠「快照为空」隐式落回作者档。
+        context_snapshot={"scope": "author"},
     )
     return story, journal, turn, entity, context
 
@@ -110,9 +114,22 @@ def test_a_read_only_child_runs_with_its_own_context_and_returns_a_sourced_resul
     assert payload["source"]["child_run_id"].startswith("child-run-")
     assert payload["source"]["parent_turn_id"] == turn["id"]
     assert payload["version"] == {entity["id"]: str(entity["revision_id"])}
-    assert payload["authorization"]["tools"] == ["get_material_detail"]
+    # RB02：闭包里多了服务端装配的读回依赖（同一份理由机器可读），业务集没有变。
+    assert payload["authorization"]["tools"] == ["artifact.read", "get_material_detail"]
+    assert payload["authorization"]["dependency_tools"] == {
+        "artifact.read": "bounded-tool-result-readback"
+    }
     assert payload["authorization"]["dropped_tools"] == ["write_chapter"]
-    assert payload["budget"] == {"reserved": 2.0, "used": 1.0, "unit": "model_requests"}
+    # RB03：额度是四个分开的事实（requested/granted/charged/remaining），不再是「预留/已用」两格。
+    assert payload["budget"] == {
+        "requested": 2.0,
+        "granted": 2.0,
+        "charged": 1.0,
+        "remaining": 1.0,
+        "unit": "model_requests",
+        "limited_by_cap": False,
+        "finalization_used": False,
+    }, payload["budget"]
 
     # 独立上下文：子运行的请求里带着任务说明与资料正文，但不带父任务的 transcript。
     sent = stream.calls[0].messages
@@ -134,13 +151,29 @@ def test_a_read_only_child_runs_with_its_own_context_and_returns_a_sourced_resul
 
 
 def test_a_child_never_receives_write_tools_or_the_delegation_tool(tmp_path):
-    _story, journal, _turn, _entity, context = _setup(tmp_path)
-    runner, _stream = _runner(tmp_path, journal, context)
+    _story, journal, _turn, entity, context = _setup(tmp_path)
+    # RB03 之后：完整交付必须有**读到了什么**的结构证据，所以这一例把资料真的绑进去。
+    runner, _stream = _runner(
+        tmp_path,
+        journal,
+        context,
+        scope_refs=(entity["id"],),
+        material_reader=lambda ref: context.store.get_entity(ref),
+    )
     payload = _run(
-        runner.delegate(_request(tools=("get_material_detail", "write_chapter", "run_command")))
+        runner.delegate(
+            _request(
+                material_refs=(entity["id"],),
+                tools=("get_material_detail", "write_chapter", "run_command"),
+            )
+        )
     )
     assert payload["status"] == "succeeded", payload
-    assert payload["authorization"]["tools"] == ["get_material_detail"]
+    # RB02：闭包里多了服务端装配的读回依赖（同一份理由机器可读），业务集没有变。
+    assert payload["authorization"]["tools"] == ["artifact.read", "get_material_detail"]
+    assert payload["authorization"]["dependency_tools"] == {
+        "artifact.read": "bounded-tool-result-readback"
+    }
     # 委派工具根本不在父任务可见集里，因此也不在交集的可能性里。
     assert READONLY_DELEGATION_TOOL not in payload["authorization"]["tools"]
     assert set(payload["authorization"]["dropped_tools"]) == {"write_chapter", "run_command"}
@@ -160,11 +193,19 @@ def test_a_repeated_delegation_reuses_the_recorded_child(tmp_path):
 
 
 def test_the_reserved_budget_bounds_the_child_turns(tmp_path):
-    _story, journal, _turn, _entity, context = _setup(tmp_path)
-    runner, stream = _runner(tmp_path, journal, context)
-    payload = _run(runner.delegate(_request(budget=1.0)))
+    _story, journal, _turn, entity, context = _setup(tmp_path)
+    runner, stream = _runner(
+        tmp_path,
+        journal,
+        context,
+        # 额度只有一格时那一格就是收尾请求：答案要指名读到的资料才算完整交付（RB03）。
+        answer=f"额度内收尾：{entity['id']} 已核。",
+        scope_refs=(entity["id"],),
+        material_reader=lambda ref: context.store.get_entity(ref),
+    )
+    payload = _run(runner.delegate(_request(material_refs=(entity["id"],), budget=1.0)))
     assert payload["status"] == "succeeded", payload
-    assert payload["budget"]["reserved"] == 1.0
+    assert payload["budget"]["granted"] == 1.0
     assert len(stream.calls) == 1, "轮数上限没有跟着预留额度收紧"
 
 

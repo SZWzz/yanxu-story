@@ -147,7 +147,7 @@ def reasoning_effort_options(
 # 客户端身份三件：一些 relay 按 X-Title / User-Agent 做限流与归因，缺了会被当成陌生客户端。
 CLIENT_IDENTITY_HEADERS: dict[str, str] = {
     "HTTP-Referer": "https://storyide.local",
-    "X-Title": "Yanxu",
+    "X-Title": "Yanxu Story",
     "User-Agent": "Yanxu/0.6.0",
 }
 
@@ -752,7 +752,7 @@ def _opencode_go_headers(request: ModelRequest) -> Mapping[str, str]:
         session_id = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
     return {
         "HTTP-Referer": "https://storyide.local",
-        "X-Title": "Yanxu",
+        "X-Title": "Yanxu Story",
         "User-Agent": "Yanxu/0.6.0",
         "x-opencode-session": session_id,
     }

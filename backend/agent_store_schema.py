@@ -16,6 +16,7 @@ import uuid
 from typing import Any, Mapping
 
 from .agent_store_util import _attempt_usage_json, _json, _now
+from .schema_versions import AGENT_MCP_BINDING_SCHEMA_VERSION
 from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSION
 from .story_state import StoryStateError, StoryStateStore
 
@@ -100,6 +101,39 @@ AGENT_DRAFT_WRITING_TASK_SCHEMA_VERSION = 25
 # 单独放一张内容寻址表 —— 原文不进作者成果列表；随会话删除级联、随项目前缀扫描删除、
 # 随 agent 库快照进备份。同一原件在同一会话里只存一份。
 AGENT_TOOL_OUTPUT_SCHEMA_VERSION = 26
+
+
+# HR01（R1）：只读子任务的**资料范围事实**必须成为持久事实 —— 「同一条孩子换个进程/迟到重新
+# 领取，还按父任务那一刻的 POV/时点判」不能靠内存里的委派参数。事实无凭据、有界、带指纹。
+AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION = 27
+
+
+# HR03（R3）：准入要区分「原始请求的额度」与「实际批准/预留的额度」——否则同一次委派在额度被
+# 消费/释放之后重放会被误判成「参数变了」。请求值只有落库才能证明。
+AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION = 28
+
+#: 29：子运行变成**独立持久对象**——自己的 run id / attempt 行（含 lease、fencing、
+#: 自有 history/checkpoint 引用、逐 attempt 用量）、取消版本、根任务绑定与绝对期限。
+#: 关系行继续是唯一准入 owner；执行身份另立对象，不再拿父 run id 拼字符串。
+AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION = 29
+
+#: 30：根任务预算（一个持久的 `limit/used/outstanding_reserved` 账本）与预算预留/结算表。
+#: 父自身、全部子代、重试/恢复/摘要共用同一根余额；预留先于外部派发，结算幂等。
+AGENT_ROOT_BUDGET_SCHEMA_VERSION = 30
+
+#: 31：子关系行绑定**策略版本**（首版策略随接纳固定；改策略不改写历史孩子）。
+AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION = 31
+
+#: 32（RB01）：子运行的**完整原始历史**归档。旧实现把 attempt 的 `history_json` 用
+#: `bounded_value(..., 48_000)` 当成权威历史，实际只留了 7 条消息、末条结构也不完整。
+#: 这一版把权威换到**子运行自己的**归档（owner = child run + attempt）：消息级、幂等、分块、
+#: 带 head 指纹与完整性状态；attempt 行只留有界预览与引用。旧行（有 history、无归档）标
+#: `legacy_incomplete`，不补造、不复活。
+AGENT_CHILD_ARCHIVE_SCHEMA_VERSION = 32
+
+
+#: 33：项目级 MCP grant。表只存授权与冻结的绑定事实，不存任何调用结果或秘密。
+AGENT_MCP_BINDING_SCHEMA_VERSION = AGENT_MCP_BINDING_SCHEMA_VERSION
 
 
 AGENT_SCHEMA_VERSION = CURRENT_AGENT_SCHEMA_VERSION
@@ -241,7 +275,19 @@ def create_child_run_tables(connection: sqlite3.Connection) -> None:
             material_refs_json TEXT NOT NULL DEFAULT '[]',
             tools_json TEXT NOT NULL DEFAULT '[]',
             dropped_tools_json TEXT NOT NULL DEFAULT '[]',
+            dependency_tools_json TEXT NOT NULL DEFAULT '{}',
             result_schema_json TEXT NOT NULL DEFAULT '{}',
+            scope_fact_json TEXT NOT NULL DEFAULT '',
+            scope_fingerprint TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            root_task_id TEXT NOT NULL DEFAULT '',
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            current_attempt_id TEXT NOT NULL DEFAULT '',
+            fence INTEGER NOT NULL DEFAULT 0,
+            cancel_version INTEGER NOT NULL DEFAULT 0,
+            deadline_at TEXT NOT NULL DEFAULT '',
+            policy_version TEXT NOT NULL DEFAULT '',
+            budget_requested REAL NOT NULL DEFAULT 0,
             budget_unit TEXT NOT NULL DEFAULT 'model_requests',
             budget_reserved REAL NOT NULL DEFAULT 0,
             budget_used REAL NOT NULL DEFAULT 0,
@@ -264,6 +310,339 @@ def create_child_run_tables(connection: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_runs_status "
         "ON agent_v2_child_runs(project_id, status)"
     )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_child_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            child_run_id TEXT NOT NULL,
+            attempt_no INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'running',
+            worker_id TEXT NOT NULL DEFAULT '',
+            lease_token TEXT NOT NULL DEFAULT '',
+            lease_expires_at TEXT NOT NULL DEFAULT '',
+            fence INTEGER NOT NULL DEFAULT 0,
+            usage_json TEXT,
+            history_json TEXT,
+            checkpoint_json TEXT,
+            error_code TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT,
+            UNIQUE(project_id, child_run_id, attempt_no),
+            FOREIGN KEY(child_run_id) REFERENCES agent_v2_child_runs(child_run_id) ON DELETE CASCADE
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_attempts_run "
+        "ON agent_v2_child_attempts(project_id, child_run_id, attempt_no)"
+    )
+
+
+def create_child_archive_tables(connection: sqlite3.Connection) -> None:
+    """子运行的原始历史归档（RB01）：owner 是 (child_run, attempt)，不是父 session。
+
+    为什么另立两张表而不是复用 `agent_v2_transcript_*`：那两张表的 owner 是
+    `session_id`，而孩子**共用**父会话 —— 直接写进去就等于把子消息混进父对话流，
+    还会让父子争抢同一个 session head（CAS 冲突）。列/分块/hash 的形状与父侧一致，
+    编解码复用同一份 `_normalize_transcript_entry`，不是第二套 codec。
+    """
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_child_transcript_entries (
+            project_id TEXT NOT NULL,
+            child_run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            source_locator TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT '',
+            tool_call_id TEXT,
+            payload_json TEXT NOT NULL DEFAULT '',
+            payload_bytes INTEGER NOT NULL DEFAULT 0,
+            payload_sha256 TEXT NOT NULL DEFAULT '',
+            chunk_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, child_run_id, attempt_id, entry_id)
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_transcript_sequence "
+        "ON agent_v2_child_transcript_entries(project_id, child_run_id, attempt_id, sequence)"
+    )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_child_transcript_chunks (
+            project_id TEXT NOT NULL,
+            child_run_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            payload BLOB NOT NULL,
+            payload_bytes INTEGER NOT NULL,
+            payload_sha256 TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project_id, child_run_id, attempt_id, entry_id, chunk_index)
+        )"""
+    )
+
+
+def create_child_artifact_grant_tables(connection: sqlite3.Connection) -> None:
+    """工具结果原文的**签发/授权**关系（RB02）：内容 hash 不是授权凭据。
+
+    为什么不能只看 `agent_v2_tool_outputs`：那张表按 `(project, session, artifact)` 存字节，而孩子与
+    父共用 session —— 「这条字节在这个会话里存在」不等于「这个孩子可以读它」。所以每一笔原文落地都
+    记一条 owner：父侧工具结果记 `owner_kind='session'`（它本来就是父会话自己的东西），孩子侧记
+    `owner_kind='child'` 并记录 child run / attempt / call / 工具名 / 范围指纹 / 来源版本。
+    读取时按 owner 核验，不把 hash 当通行证；同一份字节可以被两个 owner 分别引用，**授权不合并**。
+    """
+
+    create_child_run_tables(connection)
+    create_tool_output_tables(connection)
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_child_artifact_grants (
+            project_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            owner_kind TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            child_run_id TEXT NOT NULL DEFAULT '',
+            attempt_id TEXT NOT NULL DEFAULT '',
+            call_id TEXT NOT NULL DEFAULT '',
+            tool_name TEXT NOT NULL DEFAULT '',
+            scope_fingerprint TEXT NOT NULL DEFAULT '',
+            source_version TEXT NOT NULL DEFAULT '',
+            char_length INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, session_id, artifact_id, owner_kind, owner_id)
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_child_artifact_grants_run "
+        "ON agent_v2_child_artifact_grants(project_id, child_run_id, artifact_id)"
+    )
+    # 旧数据：这一版之前的原文只能按原来的会话隔离读。回填 `session` owner 保持旧行为
+    # （"首次启动允许继续查看已存结果"），但**不**给任何孩子发授权 —— 旧引用不会变成新的读权限。
+    connection.execute(
+        """INSERT OR IGNORE INTO agent_v2_child_artifact_grants
+               (project_id, session_id, artifact_id, owner_kind, owner_id, char_length, created_at)
+           SELECT project_id, session_id, artifact_id, 'session', session_id, char_length, created_at
+           FROM agent_v2_tool_outputs"""
+    )
+
+
+def migrate_child_archive(connection: sqlite3.Connection) -> None:
+    """32：建子归档表、给 attempt 加归档 head/完整性列，并把旧历史如实标成不完整。
+
+    旧 attempt 只有 `history_json`（可能已被 48K 裁过），没有归档 —— 它**不**被当成完整历史：
+    `archive_complete = 0` 且原因写 `legacy_incomplete`。不补造、不重跑、不把旧预览当权威。
+    """
+
+    create_child_run_tables(connection)
+    create_child_archive_tables(connection)
+    create_child_artifact_grant_tables(connection)
+    attempt_columns = {
+        str(row[1])
+        for row in connection.execute('PRAGMA table_info("agent_v2_child_attempts")').fetchall()
+    }
+    additions = {
+        "archive_head_revision": "INTEGER NOT NULL DEFAULT 0",
+        "archive_committed_sequence": "INTEGER NOT NULL DEFAULT 0",
+        "archive_head_sha256": "TEXT NOT NULL DEFAULT ''",
+        "archive_entry_count": "INTEGER NOT NULL DEFAULT 0",
+        "archive_complete": "INTEGER NOT NULL DEFAULT 0",
+        "archive_incomplete_reason": "TEXT NOT NULL DEFAULT ''",
+        "history_preview_truncated": "INTEGER NOT NULL DEFAULT 0",
+        #: RB02：读回依赖的机器可读来源理由（旧行回填空对象）。
+        "dependency_tools_json": "TEXT NOT NULL DEFAULT '{}'",
+    }
+    for name, ddl in additions.items():
+        if name not in attempt_columns:
+            connection.execute(f"ALTER TABLE agent_v2_child_attempts ADD COLUMN {name} {ddl}")
+    connection.execute(
+        """UPDATE agent_v2_child_attempts
+        SET archive_complete = 0,
+            archive_incomplete_reason = CASE
+                WHEN archive_incomplete_reason != '' THEN archive_incomplete_reason
+                ELSE 'legacy_incomplete'
+            END
+        WHERE archive_entry_count = 0
+          AND COALESCE(history_json, '') NOT IN ('', '[]', 'null')"""
+    )
+    connection.execute(
+        """UPDATE agent_v2_child_attempts
+        SET archive_complete = 1
+        WHERE archive_entry_count = 0
+          AND COALESCE(history_json, '') IN ('', '[]', 'null')"""
+    )
+
+
+def create_mcp_binding_tables(connection: sqlite3.Connection) -> None:
+    """33：项目级 MCP grant。
+
+    一行 = 一个项目对一个外部服务（`server_id`）的授权：是否启用、工具级绑定、明确的
+    效果声明与 policy revision。它**不是** operation 账本，也不存秘密、连接或调用结果；
+    服务被删除时只把 `enabled` 置 0 并把 `revision` 推进一步，历史行与冻结绑定都保留。
+    """
+
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_v2_mcp_bindings (
+            project_id TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            revision INTEGER NOT NULL DEFAULT 1,
+            policy_revision TEXT NOT NULL DEFAULT '1',
+            bindings_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, server_id)
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_mcp_bindings_server "
+        "ON agent_v2_mcp_bindings(project_id, server_id)"
+    )
+
+
+def migrate_mcp_binding(connection: sqlite3.Connection) -> None:
+    """32 → 33：只建新表，不改既有列、不重写旧行。"""
+
+    create_mcp_binding_tables(connection)
+
+
+def migrate_child_run_identity(connection: sqlite3.Connection) -> None:
+    """29：把旧关系行增量升级成「独立运行对象」，并按证据回填 attempt。
+
+    三条纪律：
+
+    * 新增列/表幂等，可重入；
+    * 旧行的 `run_id` 用**它自己的** child id 确定性回填（绝不拼父 id）；旧 attempt
+      id 同理，重复迁移只会是同一条；
+    * 缺证据的旧 `running/unknown` **不洗回 `planned`**：给它们落一条
+      `outcome_unknown` 的 legacy attempt（保留旧用量），以后要重做只能在同一 child 下
+      新建 attempt。
+    """
+
+    create_child_run_tables(connection)
+    child_run_columns = {
+        str(row[1])
+        for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+    }
+    additions = {
+        "run_id": "TEXT NOT NULL DEFAULT ''",
+        "root_task_id": "TEXT NOT NULL DEFAULT ''",
+        "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+        "current_attempt_id": "TEXT NOT NULL DEFAULT ''",
+        "fence": "INTEGER NOT NULL DEFAULT 0",
+        "cancel_version": "INTEGER NOT NULL DEFAULT 0",
+        "deadline_at": "TEXT NOT NULL DEFAULT ''",
+    }
+    for name, ddl in additions.items():
+        if name not in child_run_columns:
+            connection.execute(f"ALTER TABLE agent_v2_child_runs ADD COLUMN {name} {ddl}")
+    connection.execute(
+        "UPDATE agent_v2_child_runs SET run_id = 'childrun_' || child_run_id WHERE run_id = ''"
+    )
+    connection.execute(
+        "UPDATE agent_v2_child_runs SET root_task_id = parent_task_id WHERE root_task_id = ''"
+    )
+    rows = connection.execute(
+        "SELECT child_run_id, status, budget_used, error_code, created_at, updated_at "
+        "FROM agent_v2_child_runs WHERE attempt_count = 0 AND current_attempt_id = ''"
+    ).fetchall()
+    for row in rows:
+        child_run_id = str(row["child_run_id"])
+        status = str(row["status"])
+        if status == "planned":
+            # 还没人领过：不造证据。
+            continue
+        attempt_id = f"childattempt_legacy_{child_run_id}"
+        attempt_status = status if status in {
+            "succeeded", "failed", "cancelled", "outcome_unknown",
+        } else "outcome_unknown"
+        usage = None
+        used = float(row["budget_used"] or 0.0)
+        if used > 0:
+            usage = json.dumps({"model_requests": used}, ensure_ascii=False)
+        completed_at = str(row["updated_at"]) if attempt_status != "running" else None
+        connection.execute(
+            """INSERT OR IGNORE INTO agent_v2_child_attempts
+            (attempt_id, project_id, child_run_id, attempt_no, status, worker_id,
+             lease_token, lease_expires_at, fence, usage_json, history_json, checkpoint_json,
+             error_code, created_at, updated_at, completed_at)
+            SELECT ?, project_id, child_run_id, 1, ?, '', '', '', 1, ?, NULL, NULL, ?, ?, ?, ?
+            FROM agent_v2_child_runs WHERE child_run_id = ?""",
+            (
+                attempt_id, attempt_status, usage, str(row["error_code"] or ""),
+                str(row["created_at"]), str(row["updated_at"]), completed_at, child_run_id,
+            ),
+        )
+        connection.execute(
+            "UPDATE agent_v2_child_runs SET attempt_count = 1, current_attempt_id = ?, fence = 1 "
+            "WHERE child_run_id = ? AND attempt_count = 0 AND current_attempt_id = ''",
+            (attempt_id, child_run_id),
+        )
+
+
+def create_root_budget_tables(connection: sqlite3.Connection) -> None:
+    """根任务预算与预留：一个根一份余额，每次派发前预留，结算幂等。"""
+
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_root_budgets (
+            project_id TEXT NOT NULL,
+            root_task_id TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT 'model_requests',
+            limit_amount REAL NOT NULL,
+            used REAL NOT NULL DEFAULT 0,
+            outstanding_reserved REAL NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(project_id, root_task_id, unit)
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE IF NOT EXISTS agent_v2_budget_reservations (
+            reservation_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            root_task_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            unit TEXT NOT NULL DEFAULT 'model_requests',
+            amount REAL NOT NULL,
+            state TEXT NOT NULL DEFAULT 'reserved',
+            settled_amount REAL,
+            dispatch_identity TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(project_id, dispatch_identity)
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_budget_reservations_root "
+        "ON agent_v2_budget_reservations(project_id, root_task_id, created_at)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_v2_budget_reservations_state "
+        "ON agent_v2_budget_reservations(project_id, root_task_id, state)"
+    )
+
+
+def migrate_child_policy_version(connection: sqlite3.Connection) -> None:
+    """31：给关系行加策略版本列。旧行保持空串 = 「策略版本未知」，不冒充当前策略。"""
+
+    columns = {
+        str(row[1])
+        for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+    }
+    if "policy_version" not in columns:
+        connection.execute(
+            "ALTER TABLE agent_v2_child_runs ADD COLUMN policy_version TEXT NOT NULL DEFAULT ''"
+        )
+
+
+def migrate_root_budget(connection: sqlite3.Connection) -> None:
+    """30：建根预算表；已有父子关系行的预留不改写（新账本从空开始，旧预留仍按原有列可见）。"""
+
+    create_root_budget_tables(connection)
 
 
 def create_task_batch_tables(connection: sqlite3.Connection) -> None:
@@ -702,6 +1081,20 @@ _TOOL_OUTPUT_COLUMNS = frozenset({
 })
 
 
+#: `agent_v2_child_attempts` 的 RB01 归档列（preflight 用它区分"迁移跑到一半"与"完整但版本号被调低"）。
+_CHILD_ARCHIVE_COLUMNS = frozenset(
+    {
+        "archive_head_revision",
+        "archive_committed_sequence",
+        "archive_head_sha256",
+        "archive_entry_count",
+        "archive_complete",
+        "archive_incomplete_reason",
+        "history_preview_truncated",
+    }
+)
+
+
 def create_tool_output_tables(connection: sqlite3.Connection) -> None:
     """C4 原文表：内容寻址、按 (project, session) 隔离、随会话删除级联。
 
@@ -906,6 +1299,18 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
         }
         if "context_state_json" not in event_state_columns:
             raise StoryStateError("Agent context state schema is incomplete")
+    if version < AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION and "agent_v2_child_runs" in tables:
+        child_run_columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+        }
+        if {"scope_fact_json", "scope_fingerprint"} & child_run_columns:
+            # 和工具输出那一格同一条纪律：两列都在 = 已经具备这份 schema（新库先建表再抬版本号
+            # 就是这个形状）；只有一半才是「迁移跑到一半」。
+            if not {"scope_fact_json", "scope_fingerprint"} <= child_run_columns:
+                raise StoryStateError(
+                    "Agent child scope fact schema is partially upgraded; refusing to modify this database"
+                )
     if version < AGENT_SESSION_KNOWLEDGE_SCHEMA_VERSION and session_knowledge_tables & tables:
         raise StoryStateError("Agent session knowledge schema is partially upgraded; refusing to modify this database")
     if version < AGENT_CONTEXT_PREPARATION_SCHEMA_VERSION and context_preparation_tables & tables:
@@ -927,12 +1332,17 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "Agent tool output schema is partially upgraded; refusing to modify this database"
             )
     present_transcript_tables = transcript_archive_tables & tables
-    if (
-        version < AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION
-        and present_transcript_tables
-        and present_transcript_tables != transcript_archive_tables
-    ):
+    if version < AGENT_TRANSCRIPT_ARCHIVE_SCHEMA_VERSION and present_transcript_tables and present_transcript_tables != transcript_archive_tables:
         raise StoryStateError("Agent transcript archive schema is partially upgraded; refusing to modify this database")
+    if version < AGENT_CHILD_ARCHIVE_SCHEMA_VERSION and "agent_v2_child_attempts" in tables:
+        present_child_archive = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_child_attempts")').fetchall()
+        }
+        if _CHILD_ARCHIVE_COLUMNS & present_child_archive and not _CHILD_ARCHIVE_COLUMNS <= present_child_archive:
+            raise StoryStateError(
+                "Agent child archive schema is partially upgraded; refusing to modify this database"
+            )
     if version == 1 and (task_tables | batch_tables | {batch_control_table}) & tables:
         raise StoryStateError("Agent task schema is partially upgraded; refusing to modify this database")
     if version >= 2:
@@ -1025,6 +1435,44 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "result_json", "result_source_json", "result_version_json",
                 "error_code", "created_at", "updated_at",
             }
+        if version >= AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION:
+            if "agent_v2_child_runs" not in tables:
+                raise StoryStateError("Agent child scope fact schema is incomplete")
+            required_columns.setdefault("agent_v2_child_runs", set()).update(
+                {"scope_fact_json", "scope_fingerprint"}
+            )
+        if version >= AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION:
+            required_columns.setdefault("agent_v2_child_runs", set()).add("budget_requested")
+        if version >= AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION:
+            if "agent_v2_child_attempts" not in tables:
+                raise StoryStateError("Agent child run identity schema is incomplete")
+            required_columns.setdefault("agent_v2_child_runs", set()).update(
+                {
+                    "run_id", "root_task_id", "attempt_count", "current_attempt_id",
+                    "fence", "cancel_version", "deadline_at",
+                }
+            )
+            required_columns["agent_v2_child_attempts"] = {
+                "attempt_id", "project_id", "child_run_id", "attempt_no", "status",
+                "worker_id", "lease_token", "lease_expires_at", "fence",
+                "usage_json", "history_json", "checkpoint_json", "error_code",
+                "created_at", "updated_at", "completed_at",
+            }
+        if version >= AGENT_ROOT_BUDGET_SCHEMA_VERSION:
+            for required_table in ("agent_v2_root_budgets", "agent_v2_budget_reservations"):
+                if required_table not in tables:
+                    raise StoryStateError("Agent root budget schema is incomplete")
+            required_columns["agent_v2_root_budgets"] = {
+                "project_id", "root_task_id", "unit", "limit_amount", "used",
+                "outstanding_reserved", "created_at", "updated_at",
+            }
+            required_columns["agent_v2_budget_reservations"] = {
+                "reservation_id", "project_id", "root_task_id", "task_id", "unit",
+                "amount", "state", "settled_amount", "dispatch_identity", "note",
+                "created_at", "updated_at",
+            }
+        if version >= AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION:
+            required_columns.setdefault("agent_v2_child_runs", set()).add("policy_version")
         if version >= AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION:
             required_columns.setdefault("agent_v2_artifacts", set()).add("parent_artifact_id")
         if version >= AGENT_ATTEMPT_USAGE_SCHEMA_VERSION:
@@ -1187,6 +1635,13 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "project_id", "session_id", "snapshot_id", "head_revision",
                 "committed_sequence", "head_sha256", "source_turn_id",
                 "source_attempt_id", "created_at",
+            }
+        if version >= AGENT_MCP_BINDING_SCHEMA_VERSION:
+            if "agent_v2_mcp_bindings" not in tables:
+                raise StoryStateError("Agent MCP binding schema is incomplete")
+            required_columns["agent_v2_mcp_bindings"] = {
+                "project_id", "server_id", "enabled", "revision",
+                "policy_revision", "bindings_json", "created_at", "updated_at",
             }
         incomplete = []
         for table, required in required_columns.items():
@@ -1529,6 +1984,89 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
                 (AGENT_TOOL_OUTPUT_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_TOOL_OUTPUT_SCHEMA_VERSION:
+            child_run_columns = {
+                str(row[1])
+                for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+            }
+            for name in ("scope_fact_json", "scope_fingerprint"):
+                if name not in child_run_columns:
+                    connection.execute(
+                        f"ALTER TABLE agent_v2_child_runs ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                    )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_SCOPE_FACT_SCHEMA_VERSION:
+            child_run_columns = {
+                str(row[1])
+                for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+            }
+            if "budget_requested" not in child_run_columns:
+                connection.execute(
+                    "ALTER TABLE agent_v2_child_runs ADD COLUMN budget_requested REAL NOT NULL DEFAULT 0"
+                )
+                # 老行回填：没有请求值的历史行，用已批准的预留当请求值（两者在旧语义下同一格）。
+                connection.execute(
+                    "UPDATE agent_v2_child_runs SET budget_requested = budget_reserved "
+                    "WHERE budget_requested = 0 AND budget_reserved > 0"
+                )
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_BUDGET_REQUEST_SCHEMA_VERSION:
+            migrate_child_run_identity(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_RUN_IDENTITY_SCHEMA_VERSION:
+            migrate_root_budget(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_ROOT_BUDGET_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_ROOT_BUDGET_SCHEMA_VERSION:
+            migrate_child_policy_version(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_POLICY_VERSION_SCHEMA_VERSION:
+            migrate_child_archive(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_CHILD_ARCHIVE_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
+        if current_version == AGENT_CHILD_ARCHIVE_SCHEMA_VERSION:
+            migrate_mcp_binding(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_MCP_BINDING_SCHEMA_VERSION, _now()),
             )
             preflight_task_schema(connection)
             connection.commit()

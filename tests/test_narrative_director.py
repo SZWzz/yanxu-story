@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 from threading import Event, Thread
 
@@ -1806,6 +1807,44 @@ def test_the_delivery_list_reports_a_file_name_and_a_byte_size(tmp_path):
     assert row["byte_size"] > 0
     # 路径本身仍然不出接口：界面拿文件名与大小，下载走 /download。
     assert "artifact_path" in row  # 服务端内部字段仍在（下载要用），但界面不读它
+
+
+def test_a_delivery_whose_file_is_gone_does_not_claim_to_be_fresh(tmp_path):
+    """文件不在磁盘上时，"与当前稿件一致"这句话没有意义（P0-2）。
+
+    以前 `_delivery_freshness` 从不看文件，于是删掉产物之后仍报 fresh ——
+    界面会同时说"这份交付与当前稿件一致"和"文件已不在磁盘上"。
+    """
+
+    store, _adapter, chapter = make_chapter(tmp_path, title="第一章")
+    store.update_chapter(chapter["id"], status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(format="markdown", title="交付快照")
+
+    assert narrative.get_delivery(artifact["id"])["freshness"] == {"state": "fresh", "reason": ""}
+
+    Path(artifact["artifact_path"]).unlink()
+    gone = narrative.get_delivery(artifact["id"])
+
+    assert gone["has_file"] is False
+    assert gone["freshness"] == {"state": "unverifiable", "reason": "artifact_file_missing"}
+
+
+def test_the_delivery_list_says_whether_the_file_is_actually_there(tmp_path):
+    """`has_file` 是界面唯一该读的那一格 —— 以前它按"路径非空"算，永远为真。"""
+
+    store, _adapter, chapter = make_chapter(tmp_path, title="第一章")
+    store.update_chapter(chapter["id"], status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(format="markdown", title="交付快照")
+
+    row = next(item for item in narrative.list_deliveries() if item["id"] == artifact["id"])
+    assert row["has_file"] is True
+
+    Path(artifact["artifact_path"]).unlink()
+    gone = next(item for item in narrative.list_deliveries() if item["id"] == artifact["id"])
+    assert gone["has_file"] is False
+    assert gone["byte_size"] is None
 
 
 def test_narrative_rows_are_included_in_story_commit_restore(tmp_path):

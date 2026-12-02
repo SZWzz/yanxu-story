@@ -60,8 +60,11 @@ def _context(store, journal, *, project_id="alpha", authorization_mode="auto", s
         run_id=attempt["run_id"],
         attempt_id=attempt["id"],
         store=store,
-        notes_root=store.root if hasattr(store, "root") else Path("."),
-        workspace_root=Path("."),
+        # `StoryStateStore` 没有 `.root`，所以旧写法永远回退到 `Path(".")` ——
+        # 那是**仓库根目录**，测试会把 `人物.md` / `世界.md` 写进工作树
+        # （2026-11-25 盘点未跟踪文件时发现根目录那份 27KB 的 `人物.md` 就是这么来的）。
+        notes_root=store.vault_root,
+        workspace_root=store.vault_root,
         authorization_mode=authorization_mode,
         operation_journal=journal,
         defer_unapproved=True,

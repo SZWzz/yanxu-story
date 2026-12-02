@@ -33,8 +33,10 @@ from ..agent_core.agent_loop import (
     PrepareNextTurnContext,
     run_agent_loop,
     run_agent_loop_continue,
+    run_agent_loop_result,
     validate_max_turns,
 )
+from ..agent_core.outcome import LoopSuspended, RunStatus
 from ..agent_core.events import MessageEnd, MessageStart, ToolExecutionEnd
 from ..agent_core.messages import content_text, create_initial_system_message, get_current_tools, to_tool_declaration
 from ..agent_core.types import (
@@ -48,7 +50,7 @@ from ..agent_core.types import (
     UserMessage,
     message_from_json,
 )
-from ..agent_harness import ExecutionPlan, HarnessEvent, build_execution_plan
+from ..agent_harness import ExecutionPlan, HarnessEvent, build_execution_plan, plan_mutation_guidance
 from ..agent_store import AgentConflict
 from ..agent_tool_provenance import policy_fingerprint, policy_for_context
 from ..agent_tools import (
@@ -81,8 +83,17 @@ from .tool_exposure import (
     tool_exposure_fingerprints,
 )
 from .tool_semantic_router import ToolSemanticRouter
-from .tools import STOP_RUN_KEY, SUSPEND_KEY, argument_validator_for, core_tools, stop_for_suspension, stop_run_payload
+from .tools import (
+    STOP_RUN_KEY,
+    SUSPEND_KEY,
+    argument_validator_for,
+    core_tools,
+    stop_for_suspension,
+    stop_run_payload,
+    unknown_run_payload,
+)
 from .provider import build_wire_payload, provider_failure
+from .stream_diagnostics import public_stream_diagnostics
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 
 __all__ = ["CoreHarness", "CoreRunOutcome"]
@@ -203,6 +214,103 @@ class _RunDeadlineStream:
 
     async def __aiter__(self):
         yield {"type": "error"}
+
+    async def result(self) -> AssistantMessage:
+        return self._result
+
+
+class _MeteredStream:
+    """把"一次真实派发"接到 typed 预算：成功消费后 settle，流里炸了就 unknown。
+
+    为什么包一层而不是在 `report_usage` 里结算：`report_usage` 只在拿到终态消息时跑，
+    连接中断/迭代器抛错那条路根本不经过它 —— 那正是"请求已经发出去、结果不可证"的形状，
+    必须落 `unknown` 继续占额，而不是悄悄释放。
+    """
+
+    def __init__(self, inner: Any, *, meter: Any, reservation: Any) -> None:
+        self._inner = inner
+        self._meter = meter
+        self._reservation = reservation
+        self._settled = False
+
+    def __aiter__(self):
+        return self._iterate()
+
+    async def _iterate(self):
+        try:
+            async for frame in self._inner:
+                yield frame
+        except BaseException as exc:  # noqa: BLE001 - 任何中断都是"结果不可证"
+            await self._mark_unknown(f"{type(exc).__name__}")
+            raise
+
+    async def _mark_unknown(self, reason: str) -> None:
+        if self._settled:
+            return
+        self._settled = True
+        try:
+            await self._meter.unknown(self._reservation, f"dispatch outcome unknown: {reason}")
+        except Exception:  # noqa: BLE001 - 记账失败不许掩盖原始失败
+            pass
+
+    async def result(self) -> Any:
+        try:
+            final = await self._inner.result()
+        except BaseException as exc:  # noqa: BLE001
+            await self._mark_unknown(f"{type(exc).__name__}")
+            raise
+        if not self._settled:
+            self._settled = True
+            try:
+                await self._meter.settle(self._reservation)
+            except Exception:  # noqa: BLE001 - 结算失败不改写这次请求已经发生的事实
+                pass
+        return final
+
+
+class _DispatchRefusedStream:
+    """宿主闸门拒绝派发时的核心流：不碰 Provider，给循环一个明确的失败终态。
+
+    闸门回的是 `代码: 人话`（例如 `child-budget-exhausted: ...`），`_finish` 因此按同一条路
+    取出那个码；**不是**「跑完了但没答案」，也不是重试 —— 拒绝的事实已经落账。
+    """
+
+    def __init__(self, model: Any, refusal: str) -> None:
+        code, _, detail = str(refusal).partition(":")
+        message = f"{code.strip()}: {detail.strip()}" if detail.strip() else str(refusal)
+        self._result = AssistantMessage(
+            provider=str(getattr(model, "provider", "") or ""),
+            model=str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
+            stop_reason=StopReason.ERROR,
+            error_message=message,
+        )
+
+    async def __aiter__(self):
+        yield {"type": "error"}
+
+    async def result(self) -> AssistantMessage:
+        return self._result
+
+
+class _CancelledBeforeDispatchStream:
+    """取消已经落地时的核心流：**不再派发**，给循环一个明确的取消终态。
+
+    包内契约把「取消」的检查放在模型流与工具批次上（`_drive_loop` 只在回合边界看信号，
+    工具批次被打断之后同一回合的动作链还会走到下一次请求），所以宿主这一层的派发闸门必须
+    自己看信号：已经取消就不再发请求，回一个 `ABORTED` 终态（`_finish` 把它落成 `canceled`）。
+    这不是失败，也不是「跑完了」：它是「这一跑被取消，请求没有发出去」。
+    """
+
+    def __init__(self, model: Any, reason: str = "") -> None:
+        self._result = AssistantMessage(
+            provider=str(getattr(model, "provider", "") or ""),
+            model=str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
+            stop_reason=StopReason.ABORTED,
+            error_message=reason or "cancelled: 这一跑已取消，不再派发新的模型请求。",
+        )
+
+    async def __aiter__(self):
+        yield {"type": "aborted"}
 
     async def result(self) -> AssistantMessage:
         return self._result
@@ -941,6 +1049,9 @@ def _routing_trace_record(
 
 
 class CoreHarness:
+    #: 当前这一跑的取消信号（派发闸门用）；`None` = 这一跑没有取消信号。
+    _active_cancellation_token: Any = None
+
     """本构建唯一的活动模型循环：kwargs 与服务层调用点同名，返回值是宿主的中立形状。"""
 
     def __init__(
@@ -952,6 +1063,7 @@ class CoreHarness:
         enabled_extensions: Sequence[str] | None = None,
         projector_factory: Callable[[], EventProjector] = EventProjector,
         max_turns: int | None = None,
+        max_mutations: int | None = None,
         model: Any = None,
         routing_mode: str = "off",
         routing_strategy: str = "rules",
@@ -960,6 +1072,10 @@ class CoreHarness:
         on_tool_batch_complete: Callable[[AssistantMessage, Sequence[ToolResultMessage]], Any] | None = None,
         context_projector: Callable[[Sequence[Any], Sequence[Any], Any, Mapping[str, Any], Any], Any] | None = None,
         run_deadline_seconds: float | None = None,
+        dispatch_guard: Callable[[], str] | None = None,
+        dispatch_meter: Any = None,
+        prepare_next_turn: Callable[[Any], Any] | None = None,
+        tool_policy: Callable[[Mapping[str, Any]], Sequence[str] | None] | None = None,
     ) -> None:
         # 起跑之前先核对"现在 import 到的这个发行物"就是被验收过的那一个：装错版本时
         # 随机 `TypeError` 或静默改语义都不算明确状态。进程内只算一次（见模块文档）。
@@ -973,12 +1089,30 @@ class CoreHarness:
         self.enabled_extensions = None if enabled_extensions is None else list(enabled_extensions)
         self.projector_factory = projector_factory
         self.max_turns = max_turns
+        # Optional host policy; ordinary author tasks have no fixed write-count
+        # cap. Request/token/deadline and progress guards remain independent.
+        self.max_mutations = max_mutations
         self.routing_mode = routing_mode if routing_mode in {"off", "shadow", "routed"} else "off"
         self.routing_strategy = routing_strategy if routing_strategy in {"rules", "hybrid"} else "rules"
         self.semantic_router = semantic_router
         self.semantic_priority = semantic_priority if semantic_priority in {"off", "rules_only", "rules_first", "decision_first"} else "rules_first"
         self.on_tool_batch_complete = on_tool_batch_complete
         self.context_projector = context_projector
+        #: **每次**模型派发前的宿主闸门：返回 `""` 放行，返回一条机器码则**不发请求**并以该码
+        #: 结束这一跑。子任务的「逐次占用划拨」就装在这里（父任务不装）。
+        self.dispatch_guard = dispatch_guard
+        #: H50-08：一次真实模型派发一份 typed reservation（None = 未启用）。
+        self.dispatch_meter = dispatch_meter
+        #: 子任务（RB01/RB03）的宿主钩子：每一轮结算后、下一次请求**之前**调一次。
+        #: 它只拿 `PrepareNextTurnContext`（当轮消息 + 已提交对话 + 新消息），返回 `None`
+        #: 表示"这一轮不改任何东西"。用它做消息级归档；它不改变工具集 —— 工具收紧走
+        #: `tool_policy`（那需要同步重算 manifest，见 `_narrow_exposure`）。
+        self.prepare_next_turn = prepare_next_turn
+        #: 服务端**逐请求**的工具集策略：入参是当下事实（声明的名字、已派发次数、上限），
+        #: 返回允许的名字集合（必须是当前集合的子集）或 `None`（不改）。收紧时同步重建
+        #: manifest 与声明指纹，于是"声明 / manifest / 网关 / wire 一致"是同一个动作的结果，
+        #: 不是两处各写一遍的约定。
+        self.tool_policy = tool_policy
         #: 一次运行的**墙钟期限**（秒）。None/<=0 = 不设期限（与本次改动之前一样）。
         #: PTR-R2 在包内管「恢复 + 剩馀调用 + 后续模型请求处于同一个期限/取消边界」；
         #: 宿主路径上对应的是这里：同一个绝对 `deadline_at` 管住派发前的闸门与在途工作
@@ -1069,6 +1203,21 @@ class CoreHarness:
                 exposure_manifest=exposure.to_record(),
             )
         history = _as_core_messages(message_history or ())
+        # Old sessions retain the former host instruction in their immutable
+        # history. Supersede that count policy for a new turn without rewriting
+        # the archive, replacing other instructions, or weakening resume hashes.
+        policy_prefix = "Current host mutation policy (supersedes prior turn count limits): "
+        for message in reversed(history):
+            if not isinstance(message, SystemMessage):
+                continue
+            text = content_text(message.content)
+            if text.startswith(policy_prefix):
+                if text != policy_prefix + plan_mutation_guidance(plan):
+                    history.append(SystemMessage(content=policy_prefix + plan_mutation_guidance(plan)))
+                break
+            if "mutating tool calls in this batch; continue in a smaller follow-up task after that budget is used." in text:
+                history.append(SystemMessage(content=policy_prefix + plan_mutation_guidance(plan)))
+                break
         face = _RunFace(
             projector=projector,
             # 续跑用的历史自带那条 system（envelope/checkpoint 的形状），再补一条就是把指令说两遍。
@@ -1084,9 +1233,11 @@ class CoreHarness:
         self._active_user_messages = [UserMessage(content=prompt)] if prompt else []
         # 显式给定的绝对期限优先（恢复/resume 用它沿用原时刻）；否则按配置起算。
         self._deadline_at = deadline_at if deadline_at is not None else self._initial_deadline()
+        # 派发闸门要在每个动作之前看取消：取消信号的生命周期与这一跑相同（`_deadline_at` 同一种做法）。
+        self._active_cancellation_token = cancellation_token
         watchdog = self._arm_deadline(cancellation_token)
         try:
-            new_messages = await run_agent_loop(
+            loop_result = await run_agent_loop_result(
                 [UserMessage(content=prompt)] if prompt else [],
                 state,
                 self._config(
@@ -1097,8 +1248,13 @@ class CoreHarness:
                 cancellation_token,
                 self._emit(face, on_event),
             )
-            outcome = await self._finish(face, new_messages, on_event)
+            if loop_result.status is RunStatus.SUSPENDED:
+                # 与列表入口保持同一契约：暂停既不是失败也不是完成，交给上层按 durable
+                # interaction 续跑。这里抛同一个异常，旧路径的行为一字不改。
+                raise LoopSuspended(loop_result)
+            outcome = await self._finish(face, loop_result.messages, on_event, loop_result=loop_result)
         finally:
+            self._active_cancellation_token = None
             if watchdog is not None:
                 watchdog.cancel()
         self._sync_exposure_runtime_state(exposure_state)
@@ -1127,10 +1283,27 @@ class CoreHarness:
         checkpoint = load_checkpoint(journal, turn_id)
         if checkpoint is None:
             raise AgentConflict("这一回合没有 checkpoint，谈不上恢复")
-        # The host checkpoints instructions before narrowing tool exposure. Skill
-        # metadata depends on that host-visible set; validate against the same
-        # context while keeping execution bound to the saved exposure below.
-        instruction_tool_names = context.available_tool_names
+        # Skill eligibility uses the host-visible deployment set. The executable
+        # tool batch is restored separately from the checkpoint exposure below.
+        candidate_tools = core_tools_for(self.registry, context, enabled=self.enabled_extensions)
+        candidate_names = {tool.name for tool in candidate_tools}
+        from ..agent_authorization import authorization_mode_guidance
+
+        candidate_definitions = [
+            definition
+            for definition in self.registry.visible_definitions(context)
+            if definition.name in candidate_names
+        ]
+        context = replace(
+            context,
+            deployable_tool_names=frozenset(candidate_names),
+            context_snapshot={
+                **context.context_snapshot,
+                "_authorization_mode_guidance": authorization_mode_guidance(
+                    candidate_definitions, context.authorization_mode
+                ),
+            },
+        )
         exposure: ToolExposureManifest | None = None
         if checkpoint.exposure_manifest is not None:
             try:
@@ -1151,8 +1324,6 @@ class CoreHarness:
             if not str(context.run_id or ""):
                 raise AgentConflict("core 续跑缺少当前 run_id")
             exposure = replace(exposure, run_id=context.run_id)
-            candidate_tools = core_tools_for(self.registry, context, enabled=self.enabled_extensions)
-            candidate_names = {tool.name for tool in candidate_tools}
             selected_names = set(exposure.selected_tool_names)
             if not selected_names or not selected_names <= candidate_names:
                 raise AgentConflict("checkpoint exposure contains tools that are no longer visible")
@@ -1187,14 +1358,39 @@ class CoreHarness:
             # Pre-routing checkpoint: validate and resume with the legacy full visible
             # tool set. Never run the router while restoring an old paused batch.
             fingerprint = tools_fingerprint(self.registry, context)
+        if exposure is not None:
+            runtime_state = {
+                "discovery_calls": exposure.discovery_calls,
+                "expansion_count": exposure.expansion_count,
+                "pending_capability_requests": {},
+            }
+            # Rebuild routing metadata from the immutable saved exposure before
+            # checking the instruction fingerprint; a resumed batch must hash
+            # the same prompt catalog it was suspended with.
+            context = self._attach_routing_metadata(
+                context,
+                exposure,
+                candidate_names={tool.name for tool in candidate_tools},
+                registry_definitions=self.registry.definitions(),
+                runtime_state=runtime_state,
+                declaration_budget=declaration_budget_tokens(
+                    getattr(getattr(self, "model", None), "context_window", None)
+                ),
+                capacity_limited_groups={
+                    item[0]
+                    for item in exposure.capability_availability
+                    if len(item) == 3 and item[2] == "capacity_limit"
+                },
+            )
         context, execution_plan, loop_guard, initial_mutations = await self._begin(
             context, planning_prompt, on_event
         )
         stable_snapshot = dict(context.context_snapshot)
         stable_snapshot.pop("resume_recovery_mode", None)
         stable_context = replace(context, context_snapshot=stable_snapshot)
-        instruction_context = replace(stable_context, available_tool_names=instruction_tool_names)
-        current_instructions_fingerprint = fingerprint_value(self._instructions(instruction_context, None))
+        current_instructions_fingerprint = fingerprint_value(
+            self._instructions(stable_context, execution_plan)
+        )
         current_policy_fingerprint = policy_fingerprint(policy_for_context(stable_context))
         current_config_fingerprint = str(
             stable_snapshot.get("resume_config_fingerprint") or stable_snapshot.get("config_fingerprint") or ""
@@ -1218,28 +1414,6 @@ class CoreHarness:
                     + ", ".join(unexposed_pending)
                 )
         if exposure is not None:
-            runtime_state = {
-                "discovery_calls": exposure.discovery_calls,
-                "expansion_count": exposure.expansion_count,
-                "pending_capability_requests": {},
-            }
-            context = self._attach_routing_metadata(
-                context,
-                exposure,
-                candidate_names={tool.name for tool in candidate_tools},
-                registry_definitions=self.registry.definitions(),
-                runtime_state=runtime_state,
-                declaration_budget=declaration_budget_tokens(
-                    getattr(getattr(self, "model", None), "context_window", None)
-                ),
-                # A resumed turn reuses the persisted batch as-is; the capacity
-                # gap is whatever the original manifest recorded.
-                capacity_limited_groups={
-                    item[0]
-                    for item in exposure.capability_availability
-                    if len(item) == 3 and item[2] == "capacity_limit"
-                },
-            )
             tools = core_tools(self.registry, context, definitions=sorted(exposure.selected_tool_names))
         # 与 `run` 同一个锚点：续跑的耗时也要从工具投影之前算起。
         projector = self.projector_factory()
@@ -1405,15 +1579,19 @@ class CoreHarness:
         # 续跑不注入新的用户消息：暂停前的作者输入已经在 face.history 里，投影器会用
         # 「最后一条 user 消息」的兜底路径保留它。
         self._active_user_messages = []
-        new_messages = await run_agent_loop_continue(
-            state,
-            self._config(
-                tools, reasoning_effort, on_event=on_event,
-                exposure_context=context, exposure_state=exposure_state,
-            ),
-            cancellation_token,
-            self._emit(face, on_event),
-        )
+        self._active_cancellation_token = cancellation_token
+        try:
+            new_messages = await run_agent_loop_continue(
+                state,
+                self._config(
+                    tools, reasoning_effort, on_event=on_event,
+                    exposure_context=context, exposure_state=exposure_state,
+                ),
+                cancellation_token,
+                self._emit(face, on_event),
+            )
+        finally:
+            self._active_cancellation_token = None
         outcome = await self._finish(face, new_messages, on_event)
         self._sync_exposure_runtime_state(exposure_state)
         final_exposure = exposure_state["manifest"]
@@ -1430,7 +1608,9 @@ class CoreHarness:
         planning_text: str | None,
         on_event: EventSink,
     ) -> tuple[AgentToolContext, ExecutionPlan, ToolLoopGuard, int]:
-        execution_plan = build_execution_plan(planning_text, context.context_snapshot)
+        execution_plan = build_execution_plan(
+            planning_text, context.context_snapshot, max_mutations=self.max_mutations,
+        )
         loop_guard = context.loop_guard or ToolLoopGuard()
         initial_mutations = max(0, int(context.context_snapshot.get("completed_mutations") or 0))
         loop_guard.configure_plan(
@@ -1479,11 +1659,28 @@ class CoreHarness:
     ) -> tuple[AgentToolContext, list[Any], ToolExposureManifest]:
         candidates = core_tools_for(self.registry, context, enabled=self.enabled_extensions)
         candidate_names = {tool.name for tool in candidates}
+        # Freeze the deployment-eligible set before the exposure narrows the
+        # model's first request. Skill dependencies use this server fact.
+        context = replace(context, deployable_tool_names=frozenset(candidate_names))
         candidate_definitions = [
             definition
             for definition in self.registry.visible_definitions(context)
             if definition.name in candidate_names
         ]
+        # Tell the model what the current server policy actually does for this
+        # deployment. This is explanatory text only; the gateway still decides
+        # every call, and the current-batch manifest remains authoritative.
+        from ..agent_authorization import authorization_mode_guidance
+
+        context = replace(
+            context,
+            context_snapshot={
+                **context.context_snapshot,
+                "_authorization_mode_guidance": authorization_mode_guidance(
+                    candidate_definitions, context.authorization_mode
+                ),
+            },
+        )
         persisted = context.context_snapshot.get("_agent_tool_exposure_manifest")
         previous: ToolExposureManifest | None = None
         routing_trace: dict[str, Any] | None = None
@@ -1661,8 +1858,15 @@ class CoreHarness:
                 )
             proposed_names = candidate_names & set(decision.tool_names)
             selected_names = proposed_names if self.routing_mode == "routed" else candidate_names
+            preferred_read_capabilities = (
+                self._required_read_capability_order(decision.profile_ids)
+                if self.routing_mode == "routed" and decision.phase == "read"
+                else ()
+            )
             selected_names, capacity_limited_groups = self._fit_declarations_to_window(
-                selected_names, candidate_definitions
+                selected_names,
+                candidate_definitions,
+                preferred_capability_ids=preferred_read_capabilities,
             )
             routing_mode = self.routing_mode
             exposure_version = 0
@@ -1889,10 +2093,21 @@ class CoreHarness:
             )
             for item in ROUTING_CAPABILITIES
         }
+        instruction_names = context.context_snapshot.get("_tool_routing_instruction_names")
+        if not isinstance(instruction_names, (list, tuple, set, frozenset)):
+            instruction_names = manifest.initial_tool_names or context.available_tool_names
+        if not isinstance(instruction_names, (list, tuple, set, frozenset)):
+            instruction_names = manifest.selected_tool_names
         return replace(
             context,
             context_snapshot={
                 **dict(context.context_snapshot),
+                # Instructions are fingerprinted at pause and must remain
+                # stable when a later capability request adds declarations.
+                # Keep this initial-batch view separately from the live tools.
+                "_tool_routing_instruction_names": sorted(
+                    str(name) for name in instruction_names if isinstance(name, str)
+                ),
                 "tool_exposure_manifest": manifest.to_record(),
                 "_tool_routing_capability_tools": capability_tools,
                 "_tool_routing_capability_policy": capability_policy,
@@ -2018,10 +2233,33 @@ class CoreHarness:
             return closure_names
 
         requested = sorted(set(str(item) for item in requested_groups))
+        # `materials.read` was the public catch-all declaration before read
+        # tools were split into narrower first-batch capabilities. Keep an
+        # explicit request for that old group useful; new callers can request
+        # the narrower groups directly, and ordinary routed turns stay narrow.
+        compatibility_expansions = {
+            "materials.read": (
+                "materials.read.entities",
+                "materials.read.relationships",
+                "materials.read.timeline",
+                "materials.read.plot",
+            ),
+        }
         accepted_names: set[str] = set()
         for group in requested:
-            candidate_closure = closure(group)
-            if candidate_closure is None:
+            previous_expansions = set(expanded_capabilities)
+            targets = (group, *compatibility_expansions.get(group, ()))
+            candidate_closure: set[str] = set()
+            for target in targets:
+                target_closure = closure(target)
+                if target_closure is None:
+                    candidate_closure = set()
+                    expanded_capabilities.difference_update(
+                        expanded_capabilities - previous_expansions
+                    )
+                    break
+                candidate_closure.update(target_closure)
+            if not candidate_closure:
                 outcomes[group] = False
                 continue
             outcomes[group] = True
@@ -2380,8 +2618,97 @@ class CoreHarness:
             prepare_context=self._prepare_context(on_event, reasoning_effort),
         )
         if exposure_context is not None and exposure_state is not None:
-            config.prepare_next_turn = lambda completed: self._prepare_next_routed_turn(completed, exposure_state)
+            config.prepare_next_turn = lambda completed: self._prepare_next_turn(completed, exposure_state)
         return config
+
+    def _prepare_next_turn(
+        self,
+        completed: PrepareNextTurnContext,
+        exposure_state: dict[str, Any],
+    ) -> Mapping[str, Any] | None:
+        """下一轮开始前的宿主动作（RB01/RB03）：能力拓展 → 工具收紧 → 宿主钩子。
+
+    顺序是有意的：能力拓展先（它只增不减，且已有自己的 manifest 重建），然后才是**收尾**
+    的收紧（只在最后一请求发生），最后叫宿主自己的钩子（归档）。收尾收紧与能力拓展在同一轮
+    里冲突时以收紧为准 —— 最后一请求必须不能再开新读取。
+        """
+
+        routed = self._prepare_next_routed_turn(completed, exposure_state)
+        if routed is not None:
+            return routed
+        snapshot: dict[str, Any] | None = None
+        if self.tool_policy is not None:
+            manifest = exposure_state.get("manifest")
+            context = exposure_state.get("tool_context")
+            if isinstance(manifest, ToolExposureManifest) and isinstance(context, AgentToolContext):
+                try:
+                    allowed = self.tool_policy(
+                        {
+                            "declared_tool_names": tuple(manifest.selected_tool_names),
+                            "tools": tuple(core_tools(
+                                self.registry,
+                                replace(context, available_tool_names=frozenset(manifest.selected_tool_names)),
+                                definitions=sorted(manifest.selected_tool_names),
+                            )),
+                            "completed": completed,
+                            "max_turns": self.max_turns,
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - 策略自己炸了不许默默放行探索
+                    allowed = ()
+                if allowed is not None and set(allowed) != set(manifest.selected_tool_names):
+                    narrowed_context, narrowed_tools, narrowed_manifest = self._narrow_exposure(
+                        context, manifest, allowed
+                    )
+                    exposure_state["tool_context"] = narrowed_context
+                    exposure_state["manifest"] = narrowed_manifest
+                    exposure_state["capability_status_rows"] = []
+                    snapshot = {"context": replace(completed.context, tools=narrowed_tools)}
+        if self.prepare_next_turn is not None:
+            host = self.prepare_next_turn(completed)
+            if host:
+                snapshot = {**(snapshot or {}), **dict(host)}
+        return snapshot
+
+    def _narrow_exposure(
+        self,
+        context: AgentToolContext,
+        manifest: ToolExposureManifest,
+        allowed_names: Sequence[str],
+    ) -> tuple[AgentToolContext, list[Any], ToolExposureManifest]:
+        """把这一次请求的声明/可执行工具收窄到一个**子集**，并同步重算 manifest 指纹。
+
+    为什么必须重算：驱动器每一轮都会拿"transcript 里的声明"与 manifest 对比
+    （`tool_exposure_conflict`），只改音不重算就是自己把自己拒掉。收紧只允许沿现有集合向下
+    （不是新授权），所以这里不重新路由、不碰能力可用性，只重算 `selected_tool_names` 与三个指纹。
+        """
+
+        selected = set(str(name) for name in allowed_names)
+        if not selected <= set(manifest.selected_tool_names):
+            raise RuntimeError("tool_policy may only narrow the declared tool set")
+        picked = replace(context, available_tool_names=frozenset(selected))
+        tools = core_tools(self.registry, picked, definitions=sorted(selected))
+        definitions = [
+            definition
+            for definition in self.registry.visible_definitions(picked)
+            if definition.name in selected
+        ]
+        declaration_fp, contract_fp, schema_bytes, schema_tokens = tool_exposure_fingerprints(
+            definitions=definitions,
+            tool_specs=tools,
+            selected_tool_names=sorted(selected),
+        )
+        narrowed = replace(
+            manifest,
+            selected_tool_names=tuple(sorted(selected)),
+            declarations_fingerprint=declaration_fp,
+            execution_contract_fingerprint=contract_fp,
+            schema_bytes=schema_bytes,
+            schema_estimated_tokens=schema_tokens,
+            exposure_version=manifest.exposure_version + 1,
+            request_sequence=0,
+        )
+        return picked, tools, narrowed
 
     def _output_continuation_follow_ups(self, face: _RunFace) -> Callable[[], Any]:
         """Boundedly continue plain-text responses that ended at the provider output limit."""
@@ -2405,10 +2732,40 @@ class CoreHarness:
 
         return get_follow_ups
 
+    @staticmethod
+    def _required_read_capability_order(profile_ids: Sequence[str]) -> tuple[str, ...]:
+        """Order the current read request's required capabilities before optional groups."""
+
+        profiles = {item.id: item for item in ROUTING_PROFILES}
+        capabilities = {item.id: item for item in ROUTING_CAPABILITIES}
+        ordered: list[str] = []
+        seen: set[str] = set()
+
+        def include(capability_id: str) -> None:
+            if capability_id in seen:
+                return
+            capability = capabilities.get(capability_id)
+            if capability is None:
+                return
+            for dependency in capability.requires:
+                include(dependency)
+            seen.add(capability_id)
+            ordered.append(capability_id)
+
+        for profile in sorted(
+            (profiles[item] for item in profile_ids if item in profiles and profiles[item].phase == "read"),
+            key=lambda item: (item.context_priority, item.id),
+        ):
+            for capability_id in profile.required_capabilities:
+                include(capability_id)
+        return tuple(ordered)
+
     def _fit_declarations_to_window(
         self,
         selected_names: set[str],
         candidate_definitions: Sequence[Any],
+        *,
+        preferred_capability_ids: Sequence[str] = (),
     ) -> tuple[set[str], set[str]]:
         """Keep the first batch inside the model window, and report what was dropped.
 
@@ -2429,9 +2786,20 @@ class CoreHarness:
         if sum(cost.get(name, 0) for name in selected_names) <= budget:
             return selected_names, set()
 
-        capability_order = sorted(
-            ROUTING_CAPABILITIES, key=lambda item: (item.context_priority, item.id)
-        )
+        capability_by_id = {item.id: item for item in ROUTING_CAPABILITIES}
+        preferred = [
+            capability_by_id[item]
+            for item in dict.fromkeys(preferred_capability_ids)
+            if item in capability_by_id
+        ]
+        preferred_ids = {item.id for item in preferred}
+        capability_order = [
+            *preferred,
+            *sorted(
+                (item for item in ROUTING_CAPABILITIES if item.id not in preferred_ids),
+                key=lambda item: (item.context_priority, item.id),
+            ),
+        ]
         keep: set[str] = {name for name in ALWAYS_ON_TOOL_NAMES if name in selected_names}
         used = sum(cost.get(name, 0) for name in keep)
         dropped: set[str] = set()
@@ -2590,6 +2958,42 @@ class CoreHarness:
         """Gate every core dispatch, including injected deterministic streams."""
 
         async def dispatch(model: Any, context: Any, options: Any = None) -> Any:
+            cancellation = _cancellation_requested(self._active_cancellation_token)
+            if cancellation is not None:
+                # 取消（跨进程的账本取消也算）在**请求发出之前**生效：不派发，回取消终态。
+                await on_event(
+                    HarnessEvent(
+                        "request_budget",
+                        "canceled_before_dispatch",
+                        {
+                            "dispatch_attempted": False,
+                            "reason": cancellation,
+                            "deadline_at": self._deadline_at,
+                        },
+                    )
+                )
+                return _CancelledBeforeDispatchStream(model, cancellation)
+            refusal = ""
+            if self.dispatch_guard is not None:
+                try:
+                    refusal = str(self.dispatch_guard() or "")
+                except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把请求发出去
+                    refusal = f"dispatch_guard_failed: {type(exc).__name__}"
+            if refusal:
+                code, _, detail = refusal.partition(":")
+                await on_event(
+                    HarnessEvent(
+                        "request_budget",
+                        "dispatch_refused",
+                        {
+                            "dispatch_attempted": False,
+                            "code": code.strip(),
+                            "detail": detail.strip(),
+                            "deadline_at": self._deadline_at,
+                        },
+                    )
+                )
+                return _DispatchRefusedStream(model, refusal)
             if self._deadline_expired():
                 # 期限到点：**不发**请求。超限的跑不许以「完成」收尾（PTR-R2 的宿主面）。
                 await on_event(
@@ -2639,6 +3043,51 @@ class CoreHarness:
             )
             if not accepted:
                 return BudgetRejectedStream(model, report)
+            reservation: Any = None
+            if self.dispatch_meter is not None:
+                try:
+                    reservation = await self.dispatch_meter.reserve(
+                        dispatch_identity=f"{model_request_id}:1",
+                        request_instance=model_request_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 预算拒绝也是"没派发"，不许发出去
+                    from .dispatch_metering import refusal_code
+
+                    code = refusal_code(exc)
+                    detail = str(exc)
+                    await on_event(
+                        HarnessEvent(
+                            "request_budget",
+                            "dispatch_refused",
+                            {
+                                "dispatch_attempted": False,
+                                "code": code,
+                                "detail": detail,
+                                "deadline_at": self._deadline_at,
+                            },
+                        )
+                    )
+                    return _DispatchRefusedStream(model, f"{code}: {detail}")
+                if reservation is None:
+                    # R-H50-02：`None` 是"这一笔没有派发权"，不是"随便发"。
+                    # 已结算/未知/已被别的执行者抢到的同一个 dispatch 身份只能读回或阻塞，
+                    # 绝不能在这里再调一次 Provider（模型请求 id 是新的就要用新身份）。
+                    await on_event(
+                        HarnessEvent(
+                            "request_budget",
+                            "dispatch_refused",
+                            {
+                                "dispatch_attempted": False,
+                                "code": "dispatch_replayed",
+                                "detail": "this dispatch identity has no fresh permission to call the provider",
+                                "deadline_at": self._deadline_at,
+                            },
+                        )
+                    )
+                    return _DispatchRefusedStream(
+                        model,
+                        "dispatch_replayed: this dispatch identity has no fresh permission to call the provider",
+                    )
             result = self.stream_fn(model, context, resolved_options)
             initial_stream = await result if inspect.isawaitable(result) else result
 
@@ -2655,6 +3104,19 @@ class CoreHarness:
                 )
 
                 async def report_usage(final: AssistantMessage) -> None:
+                    diagnostics = public_stream_diagnostics(getattr(stream, "transport_diagnostics", None))
+                    if diagnostics:
+                        await on_event(
+                            HarnessEvent(
+                                "provider_stream_diagnostics",
+                                "closed",
+                                {
+                                    **diagnostics,
+                                    "model_request_id": model_request_id,
+                                    "request_ordinal": request_ordinal,
+                                },
+                            )
+                        )
                     usage = getattr(final, "usage", None)
                     input_tokens = getattr(usage, "input", None)
                     if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) and input_tokens >= 0:
@@ -2673,6 +3135,10 @@ class CoreHarness:
                 return _RequestUsageStream(stream, report_usage)
 
             initial_stream = await track_dispatch(initial_stream, 1)
+            if reservation is not None:
+                initial_stream = _MeteredStream(
+                    initial_stream, meter=self.dispatch_meter, reservation=reservation
+                )
             retry_fingerprint: list[str | None] = [None]
             retry_dispatched = [False]
 
@@ -2812,6 +3278,30 @@ class CoreHarness:
                         )
                     )
                     return None
+                # RB03 / RB-AC14：重发也是一次**真实**派发，它必须与首次派发过同一道预算闸门。
+                # 不加这一步，context overflow 重发就是一条"免费线路"（额度只记首次，实际已发出两次）。
+                retry_refusal = ""
+                if self.dispatch_guard is not None:
+                    try:
+                        retry_refusal = str(self.dispatch_guard() or "")
+                    except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把重发发出去
+                        retry_refusal = f"dispatch_guard_failed: {type(exc).__name__}"
+                if retry_refusal:
+                    code, _, detail = retry_refusal.partition(":")
+                    await on_event(
+                        HarnessEvent(
+                            "request_budget",
+                            "dispatch_refused",
+                            {
+                                **retry_report,
+                                "reason": "retry_dispatch_refused",
+                                "dispatch_attempted": False,
+                                "code": code.strip(),
+                                "detail": detail.strip(),
+                            },
+                        )
+                    )
+                    return None
                 await on_event(HarnessEvent("request_budget", "accepted", retry_report))
                 retry_dispatched[0] = True
                 retry_result = self.stream_fn(model, retry_context, resolved_options)
@@ -2898,11 +3388,26 @@ class CoreHarness:
         face: _RunFace,
         new_messages: Sequence[Any],
         on_event: EventSink,
+        *,
+        loop_result: Any = None,
     ) -> CoreRunOutcome:
         transcript: list[Any] = [*face.leading, *face.history, *new_messages]
         terminal = _terminal(new_messages)
         pending = _pending_batch(new_messages)
 
+        if terminal is None and loop_result is not None and loop_result.status is RunStatus.CANCELLED:
+            # 0.5.0a1 在**请求前**就退出了：这一跑没有任何消息，也没有一条 aborted 的
+            # assistant 终态可以读。旧写法会落到下面“模型没吐正文也算 completed”那一格，
+            # 等于把一次取消报成完成 —— 所以取消改从结构化结果（LoopResult）取，并显式
+            # 发一条 `run_canceled`，否则前端等一个永远不会来的终态事件。
+            message = str(loop_result.detail or "cancelled: 这一跑已取消，未派发模型请求。")
+            await on_event(HarnessEvent("run_canceled", "canceled", {"message": message}))
+            return CoreRunOutcome(
+                status="canceled",
+                messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
+                detail={"code": "canceled", "message": message},
+            )
         if terminal is not None and terminal.stop_reason is StopReason.ABORTED:
             return CoreRunOutcome(
                 status="canceled",
@@ -2942,6 +3447,19 @@ class CoreHarness:
                         if face.output_continuations
                         else "模型输出达到长度上限；残稿已保留供查看，不能作为完整成果应用。"
                     ),
+                },
+            )
+        unknown = unknown_run_payload(new_messages)
+        if unknown is not None:
+            # 可能已经发生的外部效果：终态是 outcome_unknown，不是 failed。
+            return CoreRunOutcome(
+                status="outcome_unknown",
+                messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
+                detail={
+                    "code": "outcome_unknown",
+                    "message": str(unknown.get("message") or "")[:600],
+                    "operation_id": str(unknown.get("operation_id") or ""),
                 },
             )
         stopped = stop_run_payload(new_messages)
@@ -3023,6 +3541,19 @@ def _as_core_messages(history: Sequence[Any]) -> list[Any]:
         else:
             messages.append(item)
     return messages
+
+
+def _cancellation_requested(token: Any) -> str | None:
+    """取消信号的读法：`cancelled` 为真就回一条给作者看的理由，否则 `None`。
+
+    只按鸭子形状读（`cancelled`/`reason`）——孩子的信号是一个每次读都同步查账本的适配器，
+    这里再包一层判断只会把「取消落地到下一次派发」之间的窗口放大。
+    """
+
+    if token is None or not bool(getattr(token, "cancelled", False)):
+        return None
+    reason = str(getattr(token, "reason", "") or "").strip()
+    return f"cancelled: {reason}" if reason else "cancelled: 这一跑已取消，不再派发新的模型请求。"
 
 
 def _terminal(messages: Sequence[Any]) -> AssistantMessage | None:

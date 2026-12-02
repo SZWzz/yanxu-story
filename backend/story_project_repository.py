@@ -58,23 +58,28 @@ from .story_timeline_rules import (
 
 
 def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
+        from .project_onboarding import new_project_instance
+
         now = _now()
         with store._connect() as connection:
             if create_if_missing:
                 connection.execute(
                     """
-                    INSERT INTO projects (id, name, is_implicit, created_at, updated_at)
-                    VALUES (?, ?, 1, ?, ?)
+                    INSERT INTO projects (id, name, is_implicit, created_at, updated_at, onboarding_instance, onboarding_fresh, creation_guide_fresh)
+                    VALUES (?, ?, 1, ?, ?, ?, 1, 1)
                     ON CONFLICT(id) DO NOTHING
                     """,
-                    (store.project_id, "Untitled Story", now, now),
+                    (store.project_id, "Untitled Story", now, now, new_project_instance(connection, store.project_id, store.default_project_id)),
                 )
             row = connection.execute(
                 "SELECT * FROM projects WHERE id = ?", (store.project_id,)
             ).fetchone()
             if row is None:
                 raise StoryStateError(f"project not found: {store.project_id}")
-        return dict(row)
+        project = dict(row)
+        # Creative freshness controls guidance, not the author's story content.
+        project.pop("creation_guide_fresh", None)
+        return project
 
 
 def list_projects(store: Any, *, ensure_default: bool=True) -> list[dict[str, Any]]:
@@ -121,6 +126,8 @@ def project_has_story_data(store: Any, project_id: str | None=None) -> bool:
 
 
 def create_project(store: Any, *, project_id: str, name: str, description: str='') -> dict[str, Any]:
+        from .project_onboarding import new_project_instance
+
         project_id = store._validate_project_id(project_id)
         name = store._required_text(name, "name")
         now = _now()
@@ -129,10 +136,10 @@ def create_project(store: Any, *, project_id: str, name: str, description: str='
                 try:
                     connection.execute(
                         """
-                        INSERT INTO projects (id, name, description, is_implicit, created_at, updated_at)
-                        VALUES (?, ?, ?, 0, ?, ?)
+                        INSERT INTO projects (id, name, description, is_implicit, created_at, updated_at, onboarding_instance, onboarding_fresh, creation_guide_fresh)
+                        VALUES (?, ?, ?, 0, ?, ?, ?, 1, 1)
                         """,
-                        (project_id, name, str(description or "").strip(), now, now),
+                        (project_id, name, str(description or "").strip(), now, now, new_project_instance(connection, project_id, store.default_project_id)),
                     )
                 except sqlite3.IntegrityError:
                     legacy = connection.execute(
@@ -212,6 +219,8 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             raise StoryStateError("default project cannot be deleted")
 
         deletion_priority = (
+            "story_creation_guide_operations",
+            "story_creation_guides",
             # 蓝图四表（B05）：草稿/版本/操作先于 heads 删，逐表计数才说实话。
             "story_blueprint_drafts",
             "story_blueprint_revisions",

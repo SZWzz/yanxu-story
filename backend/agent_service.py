@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
+import math
 import re
 import os
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from threading import RLock
-from time import monotonic
+from time import monotonic, time
 from typing import Any, Iterable, Sequence
 
 from .agent_core.cancellation import CancellationToken
+from .agent_child_policy import DEFAULT_ROOT_REQUEST_LIMIT
 from .agent_context_compaction import (
     IncompleteToolBatchError,
     SummaryReductionError,
@@ -40,7 +44,8 @@ from .agent_harness import (
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
 from .agent_capability_status import stable_capability_request_id
 from .agent_memory import AgentMemoryStore, partition_memory_sources
-from .agent_core.types import AssistantMessage, Model, StopReason, ToolCall, ToolResultMessage, UserMessage
+from .agent_core.messages import content_text
+from .agent_core.types import AssistantMessage, Model, StopReason, SystemMessage, ToolCall, ToolResultMessage, UserMessage
 from .agent_runtime.checkpoint import (
     as_record,
     checkpoint_from_legacy_batch,
@@ -58,13 +63,14 @@ from .agent_runtime.history import (
     migrate_sessions,
 )
 from .agent_runtime.provider import OpenAICompatStreamFn, build_wire_payload
-from .agent_runtime.request_budget import RequestBudgetExceeded
+from .agent_runtime.request_budget import BudgetRejectedStream, RequestBudgetExceeded
 from .agent_runtime.decision_model_router import (
     DECISION_CACHE_TTL_SECONDS,
     DecisionModelSemanticRouter,
 )
 from yanxu_harness.decisions import DecisionCache
 from .provider_openai import agent_session_title_reasoning_effort, reasoning_effort_options
+from .agent_runtime.harness_runtime import HarnessRuntimeMismatch
 from .agent_runtime.runner import CoreHarness
 from .agent_runtime.selection import decide_engine
 from .model_settings import resolve_provider_api_key
@@ -536,6 +542,174 @@ def summary_wait_budget(
     return allowed, source
 
 
+class _RootRequestBudgetGuard:
+    """根任务请求额度的派发前预留：一次真实请求一个 typed reservation，结算幂等。
+
+    AC31/32：权威是 Harness 的 typed 账；句柄由 `AgentService` 按项目持有（persistent），
+    这里只使用、不开关连接。
+    """
+
+    def __init__(
+        self,
+        ledger: Any,
+        *,
+        root_task_id: str,
+        task_id: str,
+        limit: float,
+        amount: float = 1.0,
+        token_bounds: tuple[int, int] | None = None,
+    ) -> None:
+        self._ledger = ledger
+        self.root_task_id = str(root_task_id)
+        self.task_id = str(task_id)
+        self._limit = float(limit)
+        self._amount = float(amount)
+        self._token_bounds = (
+            (int(token_bounds[0]), int(token_bounds[1])) if token_bounds else None
+        )
+
+    async def reserve(self) -> dict[str, Any] | None:
+        reservation = await self._ledger.reserve(
+            root_task_id=self.root_task_id,
+            dispatch_identity=f"request:{self.root_task_id}:{self.task_id}:{uuid.uuid4().hex}",
+            amount=int(max(1.0, self._amount)),
+        )
+        if reservation is None:
+            return None
+        token_reservations: list[Any] = []
+        if self._token_bounds:
+            for unit, amount in (
+                ("input_tokens", self._token_bounds[0]),
+                ("output_tokens", self._token_bounds[1]),
+            ):
+                token_reservation = await self._ledger.reserve(
+                    root_task_id=self.root_task_id,
+                    dispatch_identity=(
+                        f"request:{self.root_task_id}:{self.task_id}:{unit}:"
+                        f"{uuid.uuid4().hex}"
+                    ),
+                    amount=amount,
+                    unit=unit,
+                )
+                if token_reservation is None:
+                    # token 硬限拿不到派发权：整笔请求不发，退回已占的额度。
+                    await self._ledger.settle(
+                        str(getattr(reservation, "reservation_id", "")),
+                        release=True,
+                        note="token budget unavailable",
+                    )
+                    for held in token_reservations:
+                        await self._ledger.settle(
+                            str(getattr(held, "reservation_id", "")),
+                            release=True,
+                            note="token budget unavailable",
+                        )
+                    return None
+                token_reservations.append(token_reservation)
+        return {
+            "reservation_id": str(getattr(reservation, "reservation_id", "")),
+            "state": str(getattr(reservation, "state", "")),
+            "token_reservation_ids": [
+                str(getattr(item, "reservation_id", "")) for item in token_reservations
+            ],
+        }
+
+    async def balance(self) -> dict[str, Any] | None:
+        return await self._ledger.balance(root_task_id=self.root_task_id, limit=self._limit)
+
+    async def settle(self, reservation: Mapping[str, Any], *, unknown: bool = False) -> None:
+        reservation_id = str(reservation.get("reservation_id") or "")
+        if not reservation_id:
+            return
+        await self._ledger.settle(
+            reservation_id,
+            actual=None if unknown else int(max(1.0, self._amount)),
+            unknown=unknown,
+            note="dispatch did not report a clean completion" if unknown else "",
+        )
+        token_ids = list(reservation.get("token_reservation_ids") or ())
+        if token_ids and self._token_bounds:
+            # 配置窗口/输出是**可信上界**，按上界记账是保守硬限；unknown 继续占额。
+            for token_id, amount in zip(
+                token_ids, self._token_bounds, strict=False
+            ):
+                await self._ledger.settle(
+                    str(token_id),
+                    actual=None if unknown else int(amount),
+                    unknown=unknown,
+                    note="token budget upper bound" if not unknown else "token outcome unknown",
+                )
+
+    async def release(self, reservation: Mapping[str, Any], *, note: str = "") -> None:
+        """请求没有真正发出（例如包内路由器拒绝派发）：退回预占，不记消耗。"""
+
+        reservation_id = str(reservation.get("reservation_id") or "")
+        if not reservation_id:
+            return
+        await self._ledger.settle(reservation_id, release=True, note=str(note or ""))
+        for token_id in reservation.get("token_reservation_ids") or ():
+            await self._ledger.settle(str(token_id), release=True, note=str(note or ""))
+
+
+class _RootBudgetStream:
+    """预留过的模型流：正常读完按已消耗结算，中途失败按未知保留（绝不退款）。"""
+
+    def __init__(self, stream: Any, guard: _RootRequestBudgetGuard, reservation: Mapping[str, Any]) -> None:
+        self._stream = stream
+        self._guard = guard
+        self._reservation = dict(reservation)
+
+    @property
+    def transport_diagnostics(self) -> Any:
+        return getattr(self._stream, "transport_diagnostics", None)
+
+    async def __aiter__(self):
+        settled = False
+        try:
+            async for frame in self._stream:
+                # 终态帧到齐就结算（在 yield 之前）：消费方拿到 done/error 后立刻关掉生成器
+                # 会发出 GeneratorExit，那时再 await 已经晚了，旧实现因此把成功回合记成 unknown。
+                kind = frame.get("type") if isinstance(frame, dict) else None
+                if kind in {"done", "error"} and not settled:
+                    await self._guard.settle(self._reservation)
+                    settled = True
+                yield frame
+        except GeneratorExit:
+            # 消费方提前放弃：预留继续挂着（conservative，不退额）。
+            raise
+        except BaseException:
+            if not settled:
+                await self._guard.settle(self._reservation, unknown=True)
+                settled = True
+            raise
+        if not settled:
+            await self._guard.settle(self._reservation)
+
+    async def result(self) -> Any:
+        return await self._stream.result()
+
+
+class _RootBudgetRefusedStream:
+    """根额度不够时的本地拒绝流：不发请求，但给一个作者/日志能读懂的明确终态。"""
+
+    def __init__(self, model: Any, *, root_task_id: str, available: float, limit: float) -> None:
+        self._result = AssistantMessage(
+            provider=str(getattr(model, "provider", "") or ""),
+            model=str(getattr(model, "id", "") or ""),
+            stop_reason=StopReason.ERROR,
+            error_message=(
+                f"root_budget_exhausted: 根任务额度已用尽（已用/占用已到上限 {limit}，可用 {available}）；"
+                "不再发出新的模型请求。请新建任务或调整根额度。"
+            ),
+        )
+
+    async def __aiter__(self):
+        yield {"type": "error"}
+
+    async def result(self) -> Any:
+        return self._result
+
+
 class AgentService:
     """Durable session API plus in-process stream fan-out."""
 
@@ -555,12 +729,17 @@ class AgentService:
         tool_semantic_router: Any = None,
         semantic_settings_store_provider: Callable[[], Any] | None = None,
         agent_run_deadline_seconds: float | None = None,
+        agent_root_request_limit: float | None = None,
+        # YMC03：本 app 唯一的 MCP 连接 owner。None = 不接外部工具（本地行为不变）；
+        # 生产由 `agent_host` 传入 app runtime 上的那一个。
+        mcp_runtime: Any = None,
     ) -> None:
         self.store_provider = store_provider
         self.notes_root_provider = notes_root_provider
         self.workspace_root_provider = workspace_root_provider or notes_root_provider
         self.stream_fn_factory = stream_fn_factory
         self.registry_factory = registry_factory
+        self.mcp_runtime = mcp_runtime
         configured_routing_mode = str(
             tool_routing_mode or os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_MODE", "shadow")
         ).strip().lower()
@@ -593,16 +772,50 @@ class AgentService:
             raise ValueError("STORYIDE_AGENT_RUN_DEADLINE_SECONDS must be a number of seconds") from exc
         if self.agent_run_deadline_seconds is not None and self.agent_run_deadline_seconds <= 0:
             raise ValueError("STORYIDE_AGENT_RUN_DEADLINE_SECONDS must be positive or unset")
+        # 根任务请求额度（SA01c，冻结默认值 32）：父自身、全部孩子、重试/恢复/摘要共享它。
+        # 部署可以给更小的上限；传进来或环境变量里更大的值不会抬高已存在根的上限。
+        configured_root_limit = (
+            agent_root_request_limit
+            if agent_root_request_limit is not None
+            else os.environ.get("STORYIDE_AGENT_ROOT_REQUEST_LIMIT")
+        )
+        try:
+            self.agent_root_request_limit = (
+                DEFAULT_ROOT_REQUEST_LIMIT
+                if configured_root_limit in (None, "")
+                else float(configured_root_limit)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("STORYIDE_AGENT_ROOT_REQUEST_LIMIT must be a number of requests") from exc
+        if not math.isfinite(self.agent_root_request_limit) or self.agent_root_request_limit <= 0:
+            raise ValueError("STORYIDE_AGENT_ROOT_REQUEST_LIMIT must be finite and positive")
+        try:
+            self.plan_draft_timeout_seconds = float(
+                os.environ.get("STORYIDE_PLAN_DRAFT_TIMEOUT_SECONDS", "90")
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("STORYIDE_PLAN_DRAFT_TIMEOUT_SECONDS must be a number") from exc
+        if not math.isfinite(self.plan_draft_timeout_seconds) or self.plan_draft_timeout_seconds <= 0:
+            raise ValueError("STORYIDE_PLAN_DRAFT_TIMEOUT_SECONDS must be finite and positive")
         # Apply reuses the conditional-write service rather than writing files itself:
         # `document_operations` is the one idempotency boundary in this repo, and a
         # second write path would be a second journal nobody reconciles.
         self.document_service_factory = document_service_factory
         self.heartbeat_interval = max(0.01, float(heartbeat_interval))
         self._stores: dict[str, AgentStore] = {}
+        #: AC31/32：按项目持有的 typed 预算句柄（控制库连接复用；服务关闭时统一关闭）。
+        self._budget_ledgers: dict[str, tuple[Any, Any]] = {}
+        # planstep 产品回合（AC20）：turn_id -> attempt/lease/身份；步骤终态后清理。
+        self._planstep_turns: dict[tuple[str, str], dict[str, Any]] = {}
+        self._budget_ledger_lock: Any = None
         self._recovered_projects: set[str] = set()
         self._compression_recovered_projects: set[str] = set()
         self._submission_recovered_projects: set[str] = set()
         self._submission_tasks: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
+        #: 只读子任务驱动：每个项目至多一个在飞的驱动任务（不另开第二套池）。
+        self._child_driver_tasks: dict[str, asyncio.Task[Any]] = {}
+        #: 同一项目的「领孩子」pass 串行：显式调用与定时提醒不能各领一半、各结算一次。
+        self._child_run_locks: dict[str, asyncio.Lock] = {}
         self._context_compression_tokens: dict[tuple[str, str], CancellationToken] = {}
         self._task_host = AgentTaskHost()
         self._admission_lock = RLock()
@@ -699,6 +912,8 @@ class AgentService:
             event = recovered.get("_recovery_event")
             if isinstance(event, Mapping):
                 self._publish(project_id, str(recovered.get("session_id") or ""), dict(event))
+        # 启动/重新观察项目时，把崩溃前在册（或孤儿）的只读子任务交给驱动；能不能领到要池里的槽位。
+        self.schedule_child_driver(project_id)
         if project_id not in self._compression_recovered_projects:
             store.recover_incomplete_context_compressions()
             self._compression_recovered_projects.add(project_id)
@@ -740,26 +955,20 @@ class AgentService:
             store.update_session_authorization_mode(session_id, normalize_authorization_mode(mode))
         ) or {}
 
-    def list_project_skills(
+    def _skill_tool_context(
         self,
         project_id: str,
         session_id: str | None,
-        *,
-        context: Mapping[str, Any] | None = None,
-        query: str = "",
-    ) -> dict[str, Any]:
-        """Return only safe, currently visible project Skill descriptors."""
-
-        from .agent_tool_schemas import ListSkillsArgs
-        from .agent_tool_skills import list_skills
+        context: Mapping[str, Any] | None,
+    ) -> AgentToolContext:
+        """Build the same project, task-scope, and deployment view for every Skill entry point."""
 
         store = self._store(project_id)
         session = store.get_session(session_id) if session_id else None
         if session_id and session is None:
             raise KeyError("agent session not found")
-        # The homepage has no conversation yet. Use the same project-level
-        # catalog with empty session defaults so Skills can be selected before
-        # the first message creates a session.
+        # The homepage has no conversation yet. Use project-level defaults so
+        # Skills can be selected before the first message creates a session.
         session = session or {"id": "", "context": {}, "chapter_id": None}
         requested = self._validate_context(context)
         target_selection = requested.get("target_selection")
@@ -781,8 +990,6 @@ class AgentService:
                 key in requested for key in ("context_version", "knowledge_mode")
             ),
         )
-        workspace_root = Path(self.workspace_root_provider(project_id)).resolve()
-        notes_root = Path(self.notes_root_provider(project_id)).resolve()
         tool_context = AgentToolContext(
             project_id=project_id,
             session_id=session_id or "",
@@ -790,11 +997,34 @@ class AgentService:
             run_id="skill-catalog",
             attempt_id="skill-catalog",
             store=store.story_store,
-            notes_root=notes_root,
+            notes_root=Path(self.notes_root_provider(project_id)).resolve(),
             agent_store=store,
-            workspace_root=workspace_root,
+            workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
             context_snapshot=snapshot,
+            authorization_mode=normalize_authorization_mode(session.get("authorization_mode")),
         )
+        from .agent_runtime.extensions import core_tools_for
+
+        deployment_tools = core_tools_for(self.registry_factory(), tool_context)
+        return replace(
+            tool_context,
+            deployable_tool_names=frozenset(tool.name for tool in deployment_tools),
+        )
+
+    def list_project_skills(
+        self,
+        project_id: str,
+        session_id: str | None,
+        *,
+        context: Mapping[str, Any] | None = None,
+        query: str = "",
+    ) -> dict[str, Any]:
+        """Return only safe, currently visible project Skill descriptors."""
+
+        from .agent_tool_schemas import ListSkillsArgs
+        from .agent_tool_skills import list_skills
+
+        tool_context = self._skill_tool_context(project_id, session_id, context)
         catalog = list_skills(
             tool_context,
             ListSkillsArgs(query=str(query or "")[:200], limit=50),
@@ -1128,13 +1358,28 @@ class AgentService:
             async def ignore_event(_event: HarnessEvent) -> None:
                 return None
 
-            stream_fn = self._core_stream_fn(
-                store.story_store,
-                provider_snapshot,
-                provider=provider_id,
-                model=model_id,
-                session_id=session_id,
-                project_id=project_id,
+            stream_fn = self._budgeted_stream_fn(
+                self._core_stream_fn(
+                    store.story_store,
+                    provider_snapshot,
+                    provider=provider_id,
+                    model=model_id,
+                    session_id=session_id,
+                    project_id=project_id,
+                ),
+                # 摘要同属父任务的根余额；作者手动触发的预演归到本会话最近一个任务。
+                (
+                    (
+                        await self._root_budget_guard(
+                            project_id,
+                            session_id=session_id,
+                            root_task_id=latest_turn_id,
+                            task_id=latest_turn_id,
+                        )
+                        if (latest_turn_id := str((store.list_turns(session_id) or [{}])[-1].get("id") or ""))
+                        else None
+                    )
+                ),
             )
             deadline = monotonic() + policy.summary_deadline_seconds
             provider_calls = 0
@@ -1362,17 +1607,12 @@ class AgentService:
 
         remaining = MAX_SELECTED_SKILL_CHARS
         resolved: list[dict[str, str]] = []
-        workspace_root = Path(self.workspace_root_provider(project_id)).resolve()
+        skill_context = self._skill_tool_context(project_id, session_id, context)
         for selection in selections:
             name = str(selection.get("name") or "").strip()
             fingerprint = str(selection.get("fingerprint") or "").strip().lower()
             try:
-                catalog = self.list_project_skills(
-                    project_id,
-                    session_id,
-                    context=context,
-                    query=name,
-                )
+                catalog = self.list_project_skills(project_id, session_id, context=context, query=name)
                 visible = next(
                     (
                         item for item in catalog["items"]
@@ -1382,7 +1622,10 @@ class AgentService:
                 )
                 if visible is None:
                     raise SkillError("skill unavailable or changed")
-                viewed = SkillRuntime(workspace_root).view_skill(name)
+                viewed = SkillRuntime(
+                    Path(skill_context.workspace_root),
+                    deployable_tools=skill_context.deployable_tool_names,
+                ).view_skill(name)
                 if str(viewed.get("fingerprint") or "") != fingerprint:
                     raise SkillError("skill unavailable or changed")
             except (SkillError, OSError, ValueError) as exc:
@@ -3214,7 +3457,7 @@ class AgentService:
         turn_id: str,
         operation_id: str,
         *,
-        decision: str,
+        decision: str | None,
     ) -> dict[str, Any]:
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
@@ -3228,6 +3471,22 @@ class AgentService:
                 "operation": public_operation(operation),
                 "turn": store.public_turn(store.get_turn(turn_id) or turn),
             }
+        preview = operation.get("preview") if isinstance(operation.get("preview"), Mapping) else {}
+        external_binding = preview.get("mcp_binding") if isinstance(preview, Mapping) else None
+        if isinstance(external_binding, Mapping):
+            # 外部（MCP）操作：作者点的是"去核对"，不是"判定"。结论由服务端用批准的只读工具
+            # 取到的业务证据决定；证据不足就保持 unknown，绝不把点击当成成功。
+            return await self._reconcile_external_operation(
+                project_id,
+                session_id,
+                turn_id,
+                operation_id,
+                operation=operation,
+                binding=external_binding,
+                decision=decision,
+            )
+        if decision not in {"applied", "not_applied"}:
+            raise AgentConflict("reconcile needs an applied/not_applied decision for this operation")
         if operation.get("tool_name") == "apply_story_proposals":
             if decision not in {"applied", "not_applied"}:
                 raise AgentConflict("unsupported story changeset reconciliation decision")
@@ -3564,6 +3823,645 @@ class AgentService:
             "secret_version": int(settings.get("secret_version") or 0),
             "secret_fingerprint": str(settings.get("secret_fingerprint") or ""),
         }
+
+    # -- HUP-04：批准后的 Plan 走宿主唯一执行槽 -------------------------------------
+
+    async def build_plan_execution_envelope(self, project_id: str):
+        """服务端为 Plan 盖章用的执行边界（与执行时同一批贡献算出的指纹）。"""
+
+        from .agent_runtime.plan_service_runtime import build_plan_execution_wiring
+
+        store = self._store(project_id)
+        wiring = await build_plan_execution_wiring(
+            story_store=store.story_store,
+            notes_root=self.notes_root_provider(project_id),
+            registry=self.registry_factory(),
+            namespace=project_id,
+        )
+        try:
+            return wiring.envelope
+        finally:
+            await wiring.aclose()
+
+    async def run_plan(
+        self,
+        project_id: str,
+        plan_id: str,
+        *,
+        max_steps: int = 8,
+        cancellation_token: Any = None,
+    ) -> list[Any]:
+        """执行一个**已批准** Plan 的 ready 步骤；每一步都经 CoreHarness 与持久账本。
+
+        这是产品入口（HTTP 批准后由 `AgentTaskHost` 调度，测试直接 await）。它不选模型：
+        Provider/模型来自服务端配置快照；没有可用 Provider 时在 claim **之前**拒绝，
+        不留下"已占额但从未派发"的半个 Task。
+        """
+
+        from .agent_control_store import AgentControlStore
+        from .agent_runtime.plan_service_runtime import (
+            build_plan_execution_wiring,
+            build_plan_step_executor,
+            run_plan_to_completion,
+        )
+
+        store = self._store(project_id)
+        control = AgentControlStore(
+            store.story_store, enable_orchestration=True, enable_typed_budgets=True
+        )
+        try:
+            port = control.require_orchestration()
+            snapshot = await port.read_plan(project_id, plan_id)
+            if snapshot is None:
+                raise KeyError(f"no plan {plan_id!r} in project {project_id!r}")
+            settings = self._provider_snapshot(project_id)
+            provider = str(settings.get("provider") or "")
+            model_id = str(settings.get("model") or "")
+            if self.stream_fn_factory is None:
+                # 提前解析 = Provider 不可用在任何 claim 之前失败（失败要落在作者眼前，
+                # 不是留下一个 running Task 等恢复）。
+                resolve_agent_endpoint(store.story_store, settings)
+            model = Model(
+                id=model_id,
+                provider=provider,
+                context_window=settings.get("context_window"),
+                max_output_tokens=settings.get("max_output_tokens"),
+            )
+            wiring = await build_plan_execution_wiring(
+                story_store=store.story_store,
+                notes_root=self.notes_root_provider(project_id),
+                registry=self.registry_factory(),
+                namespace=project_id,
+            )
+            try:
+                executor = build_plan_step_executor(
+                    service=self,
+                    wiring=wiring,
+                    store=store,
+                    control_port=port,
+                    settings=settings,
+                    project_id=project_id,
+                    plan_id=plan_id,
+                    model=model,
+                    provider=provider,
+                    cancellation_token=cancellation_token,
+                    max_steps=max_steps,
+                )
+                return await run_plan_to_completion(executor, plan_id)
+            finally:
+                await wiring.aclose()
+        finally:
+            control.close()
+
+    def begin_planstep_turn(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        plan_id: str,
+        revision: int,
+        step_id: str,
+        instruction: str,
+    ) -> dict[str, Any]:
+        """为一个 Plan 步骤先取得共享执行准入，再建 planstep 产品回合（AC20 / R-HUP-01）。
+
+        准入与产品回合是同一件事：`agent_v2_attempts` 里那条 `running` 租约就是共享执行槽
+        的持久证据，checkpoint / 具体工具审批 / 恢复也都挂在这条回合上。拿不到槽位时**显式
+        拒绝**（`PlanStepExecutionUnavailable`），调用方必须等待/收敛，不能退回“无产品回合”
+        的执行路径。
+        """
+
+        from .agent_runtime.plan_execution import PlanStepExecutionUnavailable
+
+        store = self._store(project_id)
+        settings = self._provider_snapshot(project_id)
+        created = store.create_turn(
+            session_id,
+            request_id=f"planstep:{plan_id}:{step_id}:{uuid.uuid4().hex}",
+            prompt=str(instruction or ""),
+            context={
+                "kind": "planstep",
+                "plan_id": str(plan_id),
+                "revision": int(revision),
+                "step_id": str(step_id),
+            },
+            provider=str(settings.get("provider") or ""),
+            model=str(settings.get("model") or ""),
+            config=dict(settings),
+        )
+        turn_id = str(created.get("id") or "")
+        attempt_id = str(created.get("current_attempt_id") or "")
+        if not turn_id or not attempt_id:
+            raise PlanStepExecutionUnavailable("the planstep product turn has no attempt")
+        try:
+            claimed = store.claim_attempt(
+                attempt_id, worker_id=self.worker_id, lease_seconds=1800.0
+            )
+        except BaseException:
+            # 准入异常也可能留下半条产品回合：收掉它，别让一个没有结算者的 turn 占着槽。
+            try:
+                store.close_planstep_turn(
+                    turn_id,
+                    status="failed",
+                    error_code="planstep_admission_failed",
+                    error_message="the product attempt could not be admitted",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        if claimed is None:
+            try:
+                store.drop_queued_turn(turn_id)
+            except Exception:  # noqa: BLE001
+                pass
+            raise PlanStepExecutionUnavailable(
+                "the shared execution slot is occupied; this plan step did not dispatch"
+            )
+        self._planstep_turns[(project_id, turn_id)] = {
+            "attempt_id": attempt_id,
+            "lease_token": str(claimed.get("lease_token") or ""),
+            "run_id": str(created.get("run_id") or claimed.get("run_id") or ""),
+        }
+        return {"turn_id": turn_id, "attempt_id": attempt_id}
+
+    def attach_planstep_binding(
+        self,
+        project_id: str,
+        turn_id: str,
+        *,
+        binding: Any,
+        task: Any,
+    ) -> None:
+        """把 claim 之后的 binding/task/run 身份补进已建好的产品回合。"""
+
+        store = self._store(project_id)
+        turn = store.get_turn(str(turn_id)) or {}
+        context = dict(turn.get("context") or {})
+        context.update(
+            {
+                "kind": "planstep",
+                "plan_id": str(binding.plan_id),
+                "revision": int(getattr(binding, "revision", context.get("revision") or 1)),
+                "step_id": str(binding.step_id),
+                "binding_id": str(binding.binding_id),
+                "task_id": str(binding.task_id),
+                "run_id": str(binding.run_id),
+            }
+        )
+        store.update_turn(str(turn_id), context=context)
+        meta = self._planstep_turns.get((project_id, str(turn_id)))
+        if meta is not None:
+            meta["run_id"] = str(binding.run_id)
+
+    def admit_planstep_resume(self, project_id: str, turn_id: str) -> dict[str, Any]:
+        """恢复一个 planstep 回合前重新取得共享执行准入（R-HUP-02）。
+
+        批准会在 `resolve_interaction` 里生成一条新的 `queued` attempt；它从没占过槽。
+        这里和首次执行用同一把尺子：拿不到槽位就显式拒绝，绝不带着已释放的旧 lease
+        去写第二次挂起。
+        """
+
+        from .agent_runtime.plan_execution import PlanStepExecutionUnavailable
+
+        store = self._store(project_id)
+        turn = store.get_turn(str(turn_id)) or {}
+        attempt_id = str(turn.get("current_attempt_id") or "")
+        if not attempt_id:
+            raise PlanStepExecutionUnavailable("the planstep turn has no current attempt")
+        claimed = store.claim_attempt(
+            attempt_id, worker_id=self.worker_id, lease_seconds=1800.0
+        )
+        if claimed is None:
+            raise PlanStepExecutionUnavailable(
+                "the shared execution slot is occupied; the planstep resume did not dispatch"
+            )
+        meta = self._planstep_turns.get((project_id, str(turn_id)))
+        run_id = str(
+            claimed.get("run_id")
+            or (meta or {}).get("run_id")
+            or (turn.get("context") or {}).get("run_id")
+            or ""
+        )
+        self._planstep_turns[(project_id, str(turn_id))] = {
+            "attempt_id": attempt_id,
+            "lease_token": str(claimed.get("lease_token") or ""),
+            "run_id": run_id,
+        }
+        return {"turn_id": str(turn_id), "attempt_id": attempt_id, "run_id": run_id}
+
+
+    async def persist_planstep_suspension(
+        self,
+        project_id: str,
+        *,
+        turn_id: str,
+        binding: Any,
+        context: Any,
+        registry: Any,
+        outcome: Any,
+    ) -> dict[str, Any] | None:
+        """把挂起的步骤批次写成 planstep 回合的 pending/checkpoint（AC20 的审批入口）。"""
+
+        state = self._planstep_turns.get((project_id, str(turn_id)))
+        if state is None:
+            return None
+        pending = self._pending_with_previews(
+            getattr(outcome, "pending", None), registry=registry, context=context
+        )
+        if pending is None:
+            return None
+        store = self._store(project_id)
+        messages = list(getattr(outcome, "messages", ()) or ())
+        checkpoint = self._core_checkpoint(
+            registry=registry,
+            context=context,
+            # 用触发这次步骤的 run（context.run_id）而不是 CoreHarness 内部生成的 id：
+            # exposure manifest 的 identity 校验比对的就是 context.run_id。
+            run_id=str(context.run_id or state["run_id"]),
+            messages=messages,
+            pending=pending,
+            exposure_manifest=getattr(outcome, "exposure_manifest", None),
+        )
+        persisted = store.persist_deferred_interaction(
+            turn_id=str(turn_id),
+            attempt_id=state["attempt_id"],
+            pending=pending,
+            result_history=core_history_json(messages),
+            checkpoint=checkpoint,
+            usage=dict(getattr(outcome, "usage", {}) or {}),
+            worker_id=self.worker_id,
+            lease_token=state["lease_token"],
+        )
+        state["lease_token"] = ""
+        session_id = str(persisted.get("session_id") or context.session_id)
+        for event in persisted.get("events") or []:
+            self._publish(project_id, session_id, event)
+        public_pending = persisted.get("pending_interaction")
+        return dict(public_pending) if isinstance(public_pending, Mapping) else pending
+
+    def planstep_attempt_id(self, project_id: str, turn_id: str) -> str:
+        """planstep 回合当前的 attempt（恢复时 resolve_interaction 会生成新的）。"""
+
+        turn = self._store(project_id).get_turn(str(turn_id)) or {}
+        return str(turn.get("current_attempt_id") or "")
+
+    def planstep_interactions_resolved(self, project_id: str, turn_id: str) -> bool:
+        """planstep 回合里的每个 pending 交互是否都已由作者定论。"""
+
+        try:
+            items = self._store(project_id).list_interactions(str(turn_id))
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(items) and all(str(item.get("status")) == "resolved" for item in items)
+
+    def close_planstep_turn(
+        self,
+        project_id: str,
+        turn_id: str,
+        *,
+        status: str,
+        text: str = "",
+        error_code: str = "",
+        error_message: str = "",
+    ) -> None:
+        self._planstep_turns.pop((project_id, str(turn_id)), None)
+        try:
+            self._store(project_id).close_planstep_turn(
+                str(turn_id),
+                status=status,
+                text=text,
+                error_code=error_code,
+                error_message=error_message,
+            )
+        except Exception:  # noqa: BLE001 - 回合投影写失败不能回滚步骤事实
+            return
+
+    async def resolve_plan_step_interaction(
+        self,
+        project_id: str,
+        plan_id: str,
+        step_id: str,
+        *,
+        approved: bool,
+        interaction_id: str | None = None,
+        tool_call_id: str | None = None,
+        reason: str = "",
+        schedule: bool = True,
+    ) -> dict[str, Any]:
+        """作者对 Plan 步骤里的具体工具审批做决定：写交互事实并唤醒计划驱动。"""
+
+        store = self._store(project_id)
+        turn_id = ""
+        for (candidate_project, candidate_turn), meta in list(self._planstep_turns.items()):
+            if candidate_project != project_id:
+                continue
+            turn = store.get_turn(candidate_turn) or {}
+            context = turn.get("context") if isinstance(turn.get("context"), Mapping) else {}
+            if (
+                str(context.get("plan_id") or "") == str(plan_id)
+                and str(context.get("step_id") or "") == str(step_id)
+            ):
+                turn_id = candidate_turn
+                break
+        if not turn_id:
+            # 进程重启后内存映射为空：从计划 run 快照里的 planstep_turn_id 找回。
+            try:
+                from .agent_control_store import AgentControlStore
+
+                control = AgentControlStore(
+                    store.story_store,
+                    enable_orchestration=True,
+                    enable_typed_budgets=True,
+                )
+                try:
+                    port = control.require_orchestration()
+                    for binding in await port.read_plan_bindings(project_id, plan_id):
+                        if str(binding.step_id) != str(step_id):
+                            continue
+                        run = await port.load_run(str(binding.run_id))
+                        candidate = str((run.state or {}).get("planstep_turn_id") or "") if run else ""
+                        if candidate and store.get_turn(candidate) is not None:
+                            turn_id = candidate
+                            self._planstep_turns[(project_id, candidate)] = {
+                                "attempt_id": "",
+                                "lease_token": "",
+                                "run_id": str(binding.run_id),
+                            }
+                            break
+                finally:
+                    control.close()
+            except Exception:  # noqa: BLE001 - 找不到就是显式的 not found
+                turn_id = ""
+        if not turn_id:
+            raise KeyError("plan step interaction not found")
+        items = store.list_interactions(turn_id)
+        target = next(
+            (
+                item
+                for item in items
+                if (interaction_id and str(item.get("id")) == str(interaction_id))
+                or (tool_call_id and str(item.get("tool_call_id")) == str(tool_call_id))
+            ),
+            None,
+        )
+        if target is None:
+            raise KeyError("plan step interaction not found")
+        # 具体审批的决定必须带上 pending 项里的 preview/args 基线；否则恢复时会被判成
+        # `approval_revalidation_required`，批准等于没批。
+        resolution = resolve_pending_decision(
+            items,
+            pending_kind="approval",
+            interaction_id=str(target.get("id") or ""),
+            tool_call_id=str(target.get("tool_call_id") or ""),
+            approved=bool(approved),
+            answer=None,
+            reason=str(reason or ""),
+        )
+        store.resolve_interaction(
+            turn_id=turn_id,
+            interaction_id=str(target.get("id") or ""),
+            tool_call_id=str(resolution.tool_call_id or target.get("tool_call_id") or ""),
+            version=int(target.get("version") or 0) or None,
+            decision=resolution.decision,
+        )
+        if schedule:
+            self.start_plan_execution(project_id, plan_id)
+        return {"turn_id": turn_id, "interaction_id": str(target.get("id") or ""), "approved": bool(approved)}
+
+    async def draft_plan(
+        self,
+        project_id: str,
+        session_id: str,
+        goal: str,
+        *,
+        title: str = "",
+        max_steps: int = 8,
+        cancellation_token: Any = None,
+    ) -> dict[str, Any]:
+        """HUP-08：用一次真实、受根预算约束的模型请求拟一份**候选**。
+
+        模型只产出文本；结构校验、step id、依赖与验收预设都由服务端做。候选不落计划库，
+        作者在界面里审阅/编辑后才提交。Provider 不可用或输出不合格都是显式失败。
+        """
+
+        from .agent_control_store import AgentControlStore
+        from .agent_plan_draft import PlanDraftError, draft_prompt, parse_plan_draft
+        from .agent_runtime.dispatch_metering import TypedDispatchMeter
+        from .agent_runtime.runner import CoreHarness as _CoreHarness
+        from .agent_tools import AgentToolRegistry
+        from yanxu_harness.tasks.budgets import BudgetLimit, BudgetOwnerRef, BudgetPolicySnapshot
+        from yanxu_harness.tasks.types import TaskAdmission, TaskStatus
+
+        store = self._store(project_id)
+        if store.get_session(str(session_id)) is None:
+            raise KeyError("agent session not found")
+        settings = self._provider_snapshot(project_id)
+        provider = str(settings.get("provider") or "")
+        model_id = str(settings.get("model") or "")
+        if self.stream_fn_factory is None:
+            # 与 Plan 执行同一条尺子：Provider 不可用在任何模型调用/预算之前失败。
+            resolve_agent_endpoint(store.story_store, settings)
+        prompt = draft_prompt(goal, title=title, max_steps=max_steps)
+
+        # AC32：计划候选走 typed 根账本（同一规范 reservation），不再只记宿主
+        # `agent_v2_root_budgets`。任务身份按会话固定，重复拟稿累计在同一 owner 上。
+        draft_task_id = f"plan-draft:{session_id}"
+        control = AgentControlStore(
+            store.story_store, enable_orchestration=True, enable_typed_budgets=True
+        )
+        try:
+            budget = control.require_typed_budgets()
+        except BaseException:
+            control.close()
+            raise
+        owner = BudgetOwnerRef(kind="task_root", namespace=project_id, owner_id=draft_task_id)
+        try:
+            # typed 账本要求派发身份能解析到真实 Task（`required_budget_scopes` 读 task 表）。
+            # 拟稿是宿主的真实执行单元，admit 一次即可；同 id/同内容重复提交是幂等的。
+            await budget.admit_task(
+                TaskAdmission(
+                    namespace=project_id,
+                    session_id=str(session_id),
+                    task_id=draft_task_id,
+                    run_id=draft_task_id,
+                    root_task_id=draft_task_id,
+                )
+            )
+            if await budget.read_budget_policy(owner) is None:
+                await budget.put_budget_policy(
+                    BudgetPolicySnapshot(
+                        owner=owner,
+                        session_id=str(session_id),
+                        policy_version="v1",
+                        limits=(
+                            BudgetLimit(
+                                unit="model_requests",
+                                limit=int(max(1.0, float(self.agent_root_request_limit))),
+                                mode="hard",
+                            ),
+                        ),
+                    )
+                )
+        except BaseException:
+            control.close()
+            raise
+        meter = TypedDispatchMeter(budget, task_id=draft_task_id, run_id=draft_task_id)
+        stream_fn = self._core_stream_fn(
+            store.story_store,
+            settings,
+            provider=provider,
+            model=model_id,
+            session_id=str(session_id),
+            project_id=project_id,
+        )
+        context = AgentToolContext(
+            project_id=project_id,
+            session_id=str(session_id),
+            turn_id=draft_task_id,
+            run_id=draft_task_id,
+            attempt_id="",
+            store=store.story_store,
+            notes_root=Path(self.notes_root_provider(project_id)).resolve(),
+            agent_store=store,
+            workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
+            operation_journal=store,
+            authorization_mode="ask",
+            context_snapshot={"scope": "author"},
+            model_provider=provider,
+            model_id=model_id,
+        )
+        harness = _CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=stream_fn,
+            model=Model(
+                id=model_id,
+                provider=provider,
+                context_window=settings.get("context_window"),
+                max_output_tokens=settings.get("max_output_tokens"),
+            ),
+            max_turns=2,
+            run_deadline_seconds=self.agent_run_deadline_seconds,
+            dispatch_meter=meter,
+        )
+
+        async def noop(_event: Any) -> None:
+            return None
+
+        try:
+            outcome = await asyncio.wait_for(
+                harness.run(
+                    prompt=prompt,
+                    context=context,
+                    on_event=noop,
+                    settings_snapshot=dict(settings),
+                    cancellation_token=cancellation_token,
+                ),
+                timeout=self.plan_draft_timeout_seconds,
+            )
+        except asyncio.TimeoutError as exc:
+            raise PlanDraftError(
+                "plan_draft_timeout", "拟计划超时了；没有生成候选，可以重试或手工填写。"
+            ) from exc
+        finally:
+            control.close()
+
+        async def _close_draft_task(succeeded: bool) -> None:
+            try:
+                control2 = AgentControlStore(
+                    store.story_store, enable_orchestration=True, enable_typed_budgets=True
+                )
+                try:
+                    port2 = control2.require_typed_budgets()
+                    task = await port2.read_task(draft_task_id)
+                    if task is not None and not task.is_terminal:
+                        await port2.save_task(
+                            task.transition(
+                                TaskStatus.COMPLETED if succeeded else TaskStatus.FAILED,
+                                reason="work_completed" if succeeded else "work_failed",
+                                at=time.time(),
+                            )
+                        )
+                finally:
+                    control2.close()
+            except Exception:  # noqa: BLE001 - 收尾失败不改写候选结论
+                return
+
+        if str(getattr(outcome, "status", "")) != "completed":
+            await _close_draft_task(False)
+            detail = dict(getattr(outcome, "detail", None) or {})
+            code = str(detail.get("code") or "plan_draft_failed")
+            raise PlanDraftError(
+                f"plan_draft_{code}" if not code.startswith("plan_draft_") else code,
+                str(detail.get("message") or "模型没有完成这次拟定；没有生成候选。"),
+            )
+        await _close_draft_task(True)
+        return parse_plan_draft(
+            str(getattr(outcome, "output", "") or ""), goal=goal, max_steps=max_steps
+        )
+
+    def start_plan_execution(self, project_id: str, plan_id: str, *, max_steps: int = 8) -> bool:
+        """非阻塞入口：同一 (project, plan) 只允许一个驱动；重复调用返回 False。"""
+
+        token = CancellationToken(f"plan:{project_id}:{plan_id}")
+
+        async def run(project: str, plan: str) -> Any:
+            try:
+                return await self.run_plan(
+                    project, plan, max_steps=max_steps, cancellation_token=token
+                )
+            except Exception as exc:  # noqa: BLE001 - 失败要落成作者可见的控制事实
+                logger.warning(
+                    "plan dispatch failed project=%s plan=%s type=%s detail=%s",
+                    project,
+                    plan,
+                    type(exc).__name__,
+                    str(exc)[:400],
+                )
+                await self._record_plan_dispatch_failure(project, plan, exc)
+                return None
+
+        return self._task_host.schedule_plan(project_id, plan_id, run_plan=run)
+
+    async def _record_plan_dispatch_failure(self, project_id: str, plan_id: str, exc: Exception) -> None:
+        """派发前失败（Provider 不可用、部署漂移…）：暂停计划并写明原因。
+
+        暂停是控制事实：不会自动重试，作者修好配置后可以恢复/继续执行。这里吞掉二级失败
+        （控制库不可用），因为调度器本来就不是本次失败的根因。
+        """
+
+        from .agent_control_store import AgentControlStore
+
+        reason = f"dispatch_failed: {type(exc).__name__}: {exc}"[:500]
+        try:
+            store = self._store(project_id)
+            control = AgentControlStore(
+                store.story_store, enable_orchestration=True, enable_typed_budgets=True
+            )
+            try:
+                port = control.require_orchestration()
+                snapshot = await port.read_plan(project_id, plan_id)
+                if snapshot is None:
+                    return
+                if snapshot.record.status.value not in {"approved", "executing"}:
+                    return
+                await port.pause_plan(
+                    project_id,
+                    plan_id,
+                    reason=reason,
+                    expected_control_version=snapshot.record.control_version,
+                    request_id=f"dispatch-failed:{plan_id}:{snapshot.record.control_version}",
+                    principal=f"author:{project_id}",
+                )
+            finally:
+                control.close()
+        except Exception:  # noqa: BLE001
+            return
+
+    async def wait_for_plan(self, project_id: str, plan_id: str, *, timeout: float = 300.0) -> Any:
+        return await self._task_host.wait_plan(project_id, plan_id, timeout=timeout)
+
+    def has_session(self, project_id: str, session_id: str) -> bool:
+        return self._store(project_id).get_session(str(session_id)) is not None
 
     def has_message_request(self, project_id: str, session_id: str, request_id: str) -> bool:
         """Whether an idempotent message request already has a durable record."""
@@ -4374,8 +5272,11 @@ class AgentService:
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
-        authorization_mode = normalize_authorization_mode(session.get("authorization_mode"))
-        provider_snapshot["authorization_mode"] = authorization_mode
+        # 2026-11-27：**不把 `authorization_mode` 固化进 `provider_snapshot`**。
+        # 它是「这一刻的许可」，不是历史事实 —— 作者在对话中改了模式，
+        # 当前回合就该立刻按新模式判定。固化会让「改了也不生效」
+        # （真实 vault 实测：attempt 里是 `ask`、session 已是 `full`）。
+        # 运行时统一从 session 读（见 `_run_attempt` 里那一段）。
         # Attachment authority is issued by the upload route, never by free-form
         # browser context. The stable references are also bound into idempotency.
         turn_context.pop("skill_archive_attachments", None)
@@ -4450,6 +5351,11 @@ class AgentService:
             ),
         )
         turn_context["query"] = prompt
+        from .story_creation_guidance import prepare_creation_snapshot
+        turn_context["_creation_guidance"] = prepare_creation_snapshot(
+            store.story_store, Path(self.notes_root_provider(project_id)), session_id,
+            prompt=prompt, request_id=request_id, context=turn_context,
+        )
         context_window = int(provider_snapshot.get("context_window") or 0) or None
         max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
         requested_preparation_id = str(turn_context.get("context_preparation_id") or "").strip()
@@ -4644,6 +5550,7 @@ class AgentService:
             self._schedule_queued_attempts(str(project_id))
 
     async def shutdown(self, *, grace_seconds: float = 5.0) -> None:
+        await self._close_budget_ledgers()
         """Stop scheduling new turns and await this service's in-process tasks.
 
         Tasks that finish during the grace window keep their own durable outcome.
@@ -4652,6 +5559,7 @@ class AgentService:
         """
 
         await self._task_host.shutdown(grace_seconds=grace_seconds)
+        await self._await_child_drivers(grace_seconds=grace_seconds)
 
     async def _wait_for_turn_order(
         self,
@@ -4896,6 +5804,7 @@ class AgentService:
     @staticmethod
     def _validate_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
         value = dict(context or {})
+        value.pop("_creation_guidance", None)  # only the host may freeze creative facts
         try:
             serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
@@ -4908,9 +5817,12 @@ class AgentService:
     def _resume_config_fingerprint(config: Mapping[str, Any]) -> str:
         """Fingerprint the server config fields that affect a resumed request; never hash credentials."""
 
+        # 2026-11-27：`authorization_mode` **不在**这里。它是「这一刻的许可」，
+        # 不是历史事实 —— 作者在对话中改了模式，恢复时不该因为「指纹变了」被拒。
+        # 模型/超时那类字段才是「半途不许偷偷换」的东西。
         fields = (
             "provider", "model", "reasoning_effort", "context_window", "context_window_override",
-            "context_window_source", "max_output_tokens", "authorization_mode", "temperature", "top_p",
+            "context_window_source", "max_output_tokens", "temperature", "top_p",
             "frequency_penalty", "presence_penalty", "base_url",
         )
         return fingerprint_value({key: config[key] for key in fields if key in config})
@@ -5273,6 +6185,273 @@ class AgentService:
     def _migrated_envelope_payload(self, store: AgentStore, session_id: str) -> list[Any]:
         return self._migrated_envelope_or_none(store, session_id) or []
 
+    # -- 根任务预算接线（SA01c） ---------------------------------------------------
+
+    async def _budget_ledger(self, project_id: str) -> Any:
+        """按项目取/开 typed 预算句柄（persistent；不每次派发 open/close）。"""
+
+        from .agent_control_store import AgentControlStore
+        from .agent_runtime.typed_budget import TypedBudgetLedger
+
+        cached = self._budget_ledgers.get(project_id)
+        if cached is not None:
+            return cached[1]
+        if self._budget_ledger_lock is None:
+            self._budget_ledger_lock = asyncio.Lock()
+        async with self._budget_ledger_lock:
+            cached = self._budget_ledgers.get(project_id)
+            if cached is not None:
+                return cached[1]
+            story = self._store(project_id).story_store
+            control = AgentControlStore(
+                story, enable_orchestration=False, enable_typed_budgets=True
+            )
+            port = control.require_typed_budgets()
+            ledger = TypedBudgetLedger(port, namespace=project_id)
+            self._budget_ledgers[project_id] = (control, ledger)
+            return ledger
+
+    async def _close_budget_ledgers(self) -> None:
+        for control, _ledger in list(self._budget_ledgers.values()):
+            try:
+                control.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._budget_ledgers.clear()
+
+    def _ensure_root_budget(self, store: AgentStore, root_task_id: str) -> dict[str, Any]:
+        """每个根任务一份持久余额；已有更低部署上限时取交集。"""
+
+        return store.ensure_root_budget(
+            str(root_task_id), limit=float(self.agent_root_request_limit)
+        )
+
+    def _budgeted_stream_fn(self, stream_fn: Any, guard: Any) -> Any:
+        """把一次真实模型派发包在根预算预留里：派发前预留、结束时结算，同一次请求只记一次。
+
+        预留失败时**不发请求**，交回一个正常的「本地拒绝」流（与请求超窗同一种形状）：
+        父任务因此得到明确失败，而不是被赠送一次收尾调用。
+        """
+
+        if guard is None:
+            return stream_fn
+
+        async def guarded(model: Any, context: Any, options: Any = None) -> Any:
+            reservation = await guard.reserve()
+            if reservation is None:
+                budget = await guard.balance()
+                return _RootBudgetRefusedStream(
+                    model,
+                    root_task_id=str(guard.root_task_id),
+                    available=float((budget or {}).get("available") or 0.0),
+                    limit=float((budget or {}).get("limit") or 0.0),
+                )
+            try:
+                stream = stream_fn(model, context, options)
+                if inspect.isawaitable(stream):
+                    stream = await stream
+            except BaseException:
+                await guard.settle(reservation, unknown=True)
+                raise
+            return _RootBudgetStream(stream, guard, reservation)
+
+        return guarded
+
+    async def _root_budget_guard(
+        self,
+        project_id: str,
+        *,
+        session_id: str,
+        root_task_id: str,
+        task_id: str,
+        token_bounds: tuple[int, int] | None = None,
+    ) -> Any:
+        """这一跑的根预算守卫：typed 句柄按项目持久，每次派发一份 reservation。"""
+
+        ledger = await self._budget_ledger(project_id)
+        await ledger.ensure_root(
+            root_task_id=str(root_task_id),
+            session_id=str(session_id),
+            limit=float(self.agent_root_request_limit),
+            token_bounds=token_bounds,
+        )
+        return _RootRequestBudgetGuard(
+            ledger,
+            root_task_id=str(root_task_id),
+            task_id=str(task_id),
+            limit=float(self.agent_root_request_limit),
+            token_bounds=token_bounds,
+        )
+
+    async def _settle_child_grant(
+        self,
+        store: AgentStore,
+        *,
+        root_task_id: str,
+        spawn_identity: str,
+        state: str,
+        actual: float | None = None,
+        note: str = "",
+        project_id: str = "",
+    ) -> dict[str, Any] | None:
+        """把孩子划拨的预留结算回账本（幂等）；typed 账是权威，旧行只是兼容回读。"""
+
+        await self._settle_typed_grant(
+            project_id or str(getattr(store, "project_id", "") or ""),
+            root_task_id=root_task_id,
+            spawn_identity=spawn_identity,
+            state=state,
+            actual=actual,
+            note=note,
+        )
+        reservation_id = f"grant:{root_task_id}:{spawn_identity}"
+        if store.read_budget_reservation(reservation_id) is None:
+            return None
+        return store.settle_budget_reservation(
+            reservation_id, state=state, settled_amount=actual, note=note
+        )
+
+    async def _settle_typed_grant(
+        self,
+        project_id: str,
+        *,
+        root_task_id: str,
+        spawn_identity: str,
+        state: str,
+        actual: float | None = None,
+        note: str = "",
+    ) -> None:
+        """服务端收尾路径（取消/范围不可证/父取消传播）也要收掉 typed 划拨。"""
+
+        if not project_id or not root_task_id or not spawn_identity:
+            return
+        try:
+            ledger = await self._budget_ledger(project_id)
+            reservation_id = await ledger.find_reserved(
+                root_task_id=str(root_task_id),
+                dispatch_identity=f"grant:{spawn_identity}",
+            )
+            if not reservation_id:
+                return
+            if state == "released":
+                await ledger.settle(
+                    reservation_id, release=True, note=str(note or "grant never dispatched")
+                )
+            elif state == "unknown":
+                await ledger.settle(
+                    reservation_id, unknown=True, note=str(note or "grant outcome unknown")
+                )
+            else:
+                await ledger.settle(
+                    reservation_id,
+                    actual=int(max(0.0, float(actual or 0.0))),
+                    note=str(note or ""),
+                )
+        except Exception:  # noqa: BLE001 - 已在别处结算/项目没有 typed 账：不阻断父等待
+            return
+
+    async def _settle_child_grant_for_row(
+        self, store: AgentStore, row: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> None:
+        """按子运行的终态把它那份根额度结算掉：成功/失败按实际用量，取消/未知不退。"""
+
+        root_task_id = str(row.get("root_task_id") or row.get("parent_task_id") or "")
+        spawn_identity = str(row.get("spawn_identity") or "")
+        if not root_task_id or not spawn_identity:
+            return
+        status = str(payload.get("status") or "")
+        # 记账权威是**逐次派发前的持久占用**：实际发出去多少次就是多少次，抢不到「未知全额」，
+        # 也不会把没发过的请求算成消耗（复验条件 3：不靠截断 actual 制造守恒）。
+        charged = float(store.child_charged_requests(str(row.get("child_run_id") or "")))
+        used = max(float((payload.get("budget") or {}).get("used") or 0.0), charged)
+        if status in {"succeeded", "failed"}:
+            state, actual = "settled", used
+        elif used > 0.0:
+            state, actual = "settled", used
+        else:
+            state, actual = ("released", None) if status == "cancelled" else ("unknown", None)
+        try:
+            await self._settle_child_grant(
+                store,
+                root_task_id=root_task_id,
+                spawn_identity=spawn_identity,
+                state=state,
+                actual=actual,
+                note=f"child {status}",
+            )
+        except Exception:  # noqa: BLE001 - 预留已在别处结算：以账本为准，不阻断结算父等待
+            return
+
+    # -- 只读子任务的持久调度（SA02） ------------------------------------------------
+
+    def schedule_child_driver(self, project_id: str) -> None:
+        """提醒驱动去领在册的只读子任务；不另开不计容量的后台池。
+
+        父任务挂起（释放执行槽）、任一回合结束（槽位空出来）与进程恢复都会提醒一次；
+        真正能不能领由 `claim_child_attempt` 在执行池锁里判——拿不到槽位就什么都不做，
+        等下一次提醒（父任务续跑完/另一个任务结束）。
+        """
+
+        if not self._accepting:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # 同步上下文（例如测试直接调 `_store`）没有可挂的任务：登记状态还在，下一次提醒再跑。
+            return
+        key = str(project_id)
+        existing = self._child_driver_tasks.get(key)
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.create_task(self._drive_child_runs(key))
+        self._child_driver_tasks[key] = task
+
+        def forget(completed: asyncio.Task[Any]) -> None:
+            if self._child_driver_tasks.get(key) is completed:
+                self._child_driver_tasks.pop(key, None)
+
+        task.add_done_callback(forget)
+
+    async def _drive_child_runs(self, project_id: str) -> None:
+        """领并跑完在册的子任务（每次提醒至多几轮，**必须有进展**否则退出）。
+
+        为什么要有「必须有进展」这条：`run_pending_child_runs` 除了领孩子，还会补结算
+        「孩子终态已落、父等待还没结算」那类行。如果某一行因故结算不成功（交互已被别处改成
+        非 pending、载荷不是终态…），它会一直出现在报告里 —— 一个只看「报告非空」的循环就会
+        永远转下去，把事件循环饿死（实测：整套用例跑到一半卡住、CPU 0%）。所以这里只把
+        「真的领到并跑完了一轮」当作继续的条件，并对轮数设上界。
+        """
+
+        try:
+            for _ in range(4):
+                reports = await self.run_pending_child_runs(project_id)
+                if not reports:
+                    return
+                progressed = any(
+                    str((item.get("payload") or {}).get("status") or "")
+                    in {"succeeded", "failed", "cancelled", "outcome_unknown"}
+                    for item in reports
+                )
+                if not progressed:
+                    # 全部是「被别人领走/补结算没成」：把机会留给下一次提醒，不忙等。
+                    return
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - 驱动失败不吞掉：登记在案的事实保留，下一次提醒再试
+            logger.exception("child run driver failed project=%s", project_id)
+
+    async def _await_child_drivers(self, *, grace_seconds: float = 5.0) -> None:
+        tasks = {task for task in self._child_driver_tasks.values() if not task.done()}
+        if not tasks:
+            return
+        _, pending = await asyncio.wait(tasks, timeout=max(0.0, float(grace_seconds)))
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._child_driver_tasks.clear()
+
     def _core_stream_fn(
         self,
         story_store: Any,
@@ -5366,6 +6545,23 @@ class AgentService:
         stable_context_snapshot = dict(context.context_snapshot)
         stable_context_snapshot.pop("resume_recovery_mode", None)
         stable_context = replace(context, context_snapshot=stable_context_snapshot)
+        transcript_instructions = next(
+            (message for message in messages if isinstance(message, SystemMessage)),
+            None,
+        )
+        instruction_text = ""
+        if transcript_instructions is not None:
+            instruction_parts = [content_text(transcript_instructions.content)]
+            instruction_parts.extend(
+                str(value)
+                for key, value in (transcript_instructions.sections or {}).items()
+                # 2026-11-28：**授权指引不进指纹**。它是「这一刻的许可」的说明，
+                # 模式一变它就变 —— 算进指纹会让「卡挂着时改模式」在批准后
+                # 恢复失败（`checkpoint 的指令指纹已变化`）。
+                # 指令指纹该钉的是「模型被告知要做什么」，不是「当前允许它做什么」。
+                if value is not None and key != "_authorization_mode_guidance"
+            )
+            instruction_text = "\n\n".join(part for part in instruction_parts if part)
         return as_record(
             checkpoint_from_pause(
                 run_id=run_id,
@@ -5377,6 +6573,7 @@ class AgentService:
                 registry=registry,
                 instructions_fingerprint=(
                     str(context.context_snapshot.get("instructions_fingerprint") or "")
+                    or (fingerprint_value(instruction_text) if instruction_text else "")
                     or fingerprint_value(instructions_for(stable_context))
                 ),
                 exposure_manifest=exposure_manifest,
@@ -5398,6 +6595,7 @@ class AgentService:
         run_id: str,
         messages: Sequence[Any],
         outcome_status: str,
+        exposure_manifest: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Freeze a fully settled last tool batch so an explicit retry can use P08's assembler."""
         source = list(messages)
@@ -5431,6 +6629,7 @@ class AgentService:
             messages=transcript,
             pending={"items": []},
             outcome_status=outcome_status,
+            exposure_manifest=exposure_manifest,
         )
         payload_json = json.dumps(
             checkpoint.get("payload") or {}, ensure_ascii=False, separators=(",", ":"), default=str
@@ -5818,13 +7017,27 @@ class AgentService:
                 async def ignore_event(_event: HarnessEvent) -> None:
                     return None
 
-                core_stream = self._core_stream_fn(
-                    store.story_store,
-                    dict(attempt_config),
-                    provider=provider_id,
-                    model=model_id,
-                    session_id=session_id,
-                    project_id=project_id,
+                summary_root_task_id = str((store.get_attempt(str(attempt_id)) or {}).get("turn_id") or "")
+                core_stream = self._budgeted_stream_fn(
+                    self._core_stream_fn(
+                        store.story_store,
+                        dict(attempt_config),
+                        provider=provider_id,
+                        model=model_id,
+                        session_id=session_id,
+                        project_id=project_id,
+                    ),
+                    # 运行时摘要也算父任务自己的请求：与主体、重试、恢复共用同一根余额。
+                    (
+                        await self._root_budget_guard(
+                            project_id,
+                            session_id=session_id,
+                            root_task_id=summary_root_task_id,
+                            task_id=summary_root_task_id,
+                        )
+                        if summary_root_task_id
+                        else None
+                    ),
                 )
 
                 async def counted_stream_fn(summary_model: Any, summary_context: Any, options: Any = None) -> Any:
@@ -5994,7 +7207,7 @@ class AgentService:
         setattr(project, "checkpoint_version", int(checkpoint.get("version") or 0) if checkpoint else 0)
         return project
 
-    def _prepare_claimed_run(self, *, attempt_id, claimed, lease_token, model, project_id, provider, resume_prompt, run_id, session_id, store, token, turn, turn_id) -> Any:
+    def _prepare_claimed_run(self, *, attempt_id, claimed, lease_token, model, project_id, provider, resume_prompt, run_id, session_id, store, token, turn, turn_id, budget_guard, budget_ledger, parent_remaining_budget) -> Any:
         """Context-assembly phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
         session = store.get_session(session_id)
         if session is None:
@@ -6448,9 +7661,13 @@ class AgentService:
                 ),
                 "resume_recovery_mode": "question_answer" if resume_prompt else "",
             },
+            # 2026-11-27：**session 优先**。`attempt.config.authorization_mode` 是
+            # 提交那一刻的快照，而授权模式是「这一刻的许可」—— 作者在对话中改了，
+            # 当前回合就该立刻按新模式判定。以前 attempt 优先，于是「改了不生效」。
+            # attempt 那份只作兜底（老数据里可能有，新数据不再写）。
             authorization_mode=normalize_authorization_mode(
-                (attempt.get("config") or {}).get("authorization_mode")
-                or session.get("authorization_mode")
+                session.get("authorization_mode")
+                or (attempt.get("config") or {}).get("authorization_mode")
             ),
             is_cancelled=lambda: token.cancelled,
             worker_id=self.worker_id,
@@ -6499,6 +7716,10 @@ class AgentService:
         semantic_router, routing_strategy, semantic_priority, routing_mode = self._semantic_router_for_run(
             project_id=project_id
         )
+        # AC32：语义路由的模型派发与普通请求共用根 typed 账；没有 guard 时路由器照旧
+        # 只吃自己的包内 DecisionBudget。
+        if semantic_router is not None and hasattr(semantic_router, "bind_budget_guard"):
+            semantic_router.bind_budget_guard(budget_guard)
         runtime_context_projector = self._runtime_context_projector(
             project_id=project_id,
             session_id=session_id,
@@ -6536,17 +7757,24 @@ class AgentService:
                 registry=registry,
                 settings=dict(attempt.get("config") or {}),
                 provider=provider,
+                budget_ledger=budget_ledger,
+                parent_remaining_budget=parent_remaining_budget,
             ),
         )
         harness: Any = CoreHarness(
             registry,
-            stream_fn=self._core_stream_fn(
-                store.story_store,
-                dict(attempt.get("config") or {}),
-                provider=provider,
-                model=model,
-                session_id=session_id,
-                project_id=project_id,
+            stream_fn=self._budgeted_stream_fn(
+                self._core_stream_fn(
+                    store.story_store,
+                    dict(attempt.get("config") or {}),
+                    provider=provider,
+                    model=model,
+                    session_id=session_id,
+                    project_id=project_id,
+                ),
+                # 父自身（含重试/恢复）的每一次真实请求都从根余额里预留；额度用尽时明确失败，
+                # 而不是刷一次免费收尾调用。
+                budget_guard,
             ),
             # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
             # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
@@ -7077,11 +8305,18 @@ class AgentService:
                 run_id=run_id,
                 messages=state.result_history,
                 outcome_status=str(result.status),
+                exposure_manifest=getattr(result, "exposure_manifest", None),
             )
         if isinstance(result.usage, Mapping):
             state.usage.update(dict(result.usage))
         if result.status == "canceled":
             raise CoreRunCanceled()
+        if result.status == "outcome_unknown":
+            detail = dict(result.detail or {})
+            raise CoreRunFailed(
+                "outcome_unknown",
+                str(detail.get("message") or "外部调用的结果未知，需要业务证据核对。"),
+            )
         if result.status == "failed":
             detail = dict(result.detail or {})
             raise CoreRunFailed(
@@ -7179,6 +8414,15 @@ class AgentService:
             )
             for persisted_event in persisted.get("events") or []:
                 self._publish(project_id, session_id, persisted_event)
+            # 父任务这一刻才真正放开执行槽；如果它等的是只读子任务，提醒驱动去领。
+            if str(pending.get("kind") or "") == "child_wait":
+                # 取消/完成可能发生在**父任务挂起之前**（例如作者在孩子刚登记时就取消）：
+                # 那时没有可结算的 pending 行，取消只能先改孩子状态。挂起后立刻把已经终态
+                # 的孩子补结算一次，否则批里那一条永远 pending，兄弟孩子跑完也唤不醒父任务。
+                await self._settle_terminal_children_in_pending(
+                    project_id, store, turn_id
+                )
+                self.schedule_child_driver(project_id)
             return
         # The harness emits the completed stream text before the
         # service finalizes the durable turn. Some result variants
@@ -7339,6 +8583,7 @@ class AgentService:
         }
         if code in degraded_codes and has_partial_text:
             message = f"{message} 已将已显示正文保存为只读恢复候选，可查看或复制。"
+        terminal_status = "outcome_unknown" if code == "outcome_unknown" else "failed"
         logger.exception(
             "StoryIDE agent run failed code=%s exception_type=%s",
             code,
@@ -7347,7 +8592,7 @@ class AgentService:
         try:
             finalized = store.finalize_terminal(
                 attempt_id=attempt_id,
-                status="failed",
+                status=terminal_status,
                 error_code=code,
                 error_message=message,
                 worker_id=self.worker_id,
@@ -7355,11 +8600,11 @@ class AgentService:
                 usage=state.usage or None,
                 run_id=run_id,
                 assistant_text="",
-                event_type="run_failed",
+                event_type=("run_outcome_unknown" if terminal_status == "outcome_unknown" else "run_failed"),
                 payload={
                     "code": code,
                     "message": message,
-                    "retryable": code not in {"invalid_model_output"},
+                    "retryable": False if terminal_status == "outcome_unknown" else code not in {"invalid_model_output"},
                     "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
                     "degraded": code in degraded_codes,
                 },
@@ -7383,6 +8628,113 @@ class AgentService:
                 self._publish(project_id, session_id, finalized["artifact_event"])
         except AgentConflict:
             pass
+
+    async def _reconcile_external_operation(
+        self,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        operation_id: str,
+        *,
+        operation: Mapping[str, Any],
+        binding: Mapping[str, Any],
+        decision: str | None,
+    ) -> dict[str, Any]:
+        """Converge one external `outcome_unknown` with host-configured business evidence."""
+
+        from .agent_runtime.mcp_reconciliation import (
+            McpReconciliationError,
+            reconcile_external_operation,
+            verification_reader,
+        )
+
+        store = self._store(project_id)
+        recipe = binding.get("verification")
+        if not isinstance(recipe, Mapping):
+            raise AgentConflict(
+                "this external operation has no configured verification evidence; "
+                "it stays unknown until the project binding declares how to verify it"
+            )
+        runtime = self.mcp_runtime
+        if runtime is None:
+            raise AgentConflict("the MCP runtime is not available in this deployment, so nothing can be verified")
+        server_id = str(binding.get("server_id") or "")
+        scope = str(binding.get("authorization_scope") or f"project:{project_id}")
+        # 核对只能调用**当前仍然被授权**的只读工具：撤权之后不许再借"核对"的名义去读远端。
+        from . import mcp_grants
+
+        grant = mcp_grants.get_project_grant(store.story_store, project_id, server_id)
+        allowed_read_tools = {
+            str(item["remote_name"])
+            for item in (grant.bindings if grant is not None and grant.enabled else ())
+            if "read" in {str(effect) for effect in item.get("effects") or ()}
+        }
+        read_tool = str(recipe.get("remote_name") or "")
+        if read_tool not in allowed_read_tools:
+            raise AgentConflict(
+                f"insufficient_evidence: the verification tool {read_tool!r} is no longer granted "
+                "read access in this project; the operation stays unknown"
+            )
+        reader = verification_reader(
+            runtime, server_id=server_id, authorization_scope=scope, spec=dict(recipe)
+        )
+        try:
+            outcome = await reconcile_external_operation(
+                store, operation_id, reader=reader
+            )
+        except McpReconciliationError as exc:
+            # 读不到证据 ≠ 有证据。账本保持 unknown，作者看到的是"暂时证不上"。
+            raise AgentConflict(f"insufficient_evidence: {exc}") from exc
+        if outcome.get("decision") == "insufficient":
+            raise AgentConflict(
+                f"insufficient_evidence: {outcome.get('detail') or 'the evidence was not conclusive'}"
+            )
+        updated = store.get_operation(operation_id) or {}
+        event = updated.get("event")
+        if event:
+            self._publish(project_id, session_id, event)
+        await self._notify_session(project_id, session_id)
+        return {
+            "operation": public_operation(updated),
+            "turn": store.public_turn(store.get_turn(turn_id) or {}),
+            "reconciliation": {
+                "decision": str(outcome.get("decision") or ""),
+                "detail": str(outcome.get("detail") or ""),
+                "evidence": dict(outcome.get("evidence") or {}),
+                "requested_decision": decision,
+            },
+        }
+
+    async def _attach_external_tools(
+        self, registry: Any, *, project_id: str, session_id: str
+    ) -> dict[str, Any] | None:
+        """Attach granted MCP tools to this run; a failure is recorded, not raised."""
+
+        runtime = self.mcp_runtime
+        if runtime is None:
+            return None
+        from .agent_runtime.mcp_tools import attach_project_mcp_tools
+
+        try:
+            store = self.store_provider(project_id)
+            return await attach_project_mcp_tools(
+                registry,
+                store=store,
+                project_id=project_id,
+                runtime=runtime,
+            )
+        except Exception as exc:  # noqa: BLE001 - never block the run on external tools
+            return {
+                "servers": [],
+                "tool_aliases": [],
+                "errors": [
+                    {
+                        "server": "",
+                        "code": "attach_failed",
+                        "message": f"{type(exc).__name__}: {exc}"[:300],
+                    }
+                ],
+            }
 
     async def _run_turn(
         self,
@@ -7414,6 +8766,12 @@ class AgentService:
         attempt_count = int(claimed.get("attempt_no") or turn.get("attempt_count") or 1)
         lease_token = str(claimed.get("lease_token") or "")
         resume_prompt: str | None = None
+        # AC31 前置：lease 从**领取成功那一刻**就要被续租，而不是等准备结束。
+        # 准备阶段（上下文/记忆/预算/外部工具）将来会出现真实 await；没有这里，短租约会在
+        # 准备期过期，后续 `update_turn` 被 fence 掉（1M 重启节点就是这么暴露的）。
+        heartbeat_task: asyncio.Task[Any] | None = asyncio.create_task(
+            self._heartbeat_attempt(store, attempt_id, lease_token, token)
+        )
 
         try:
             start_events = store.append_event_batch(
@@ -7438,14 +8796,103 @@ class AgentService:
             # （引擎绑定、历史、记忆检索、注册表、harness）。放在同一个 try 里，
             # 所以掉 lease 时仍然走原来那条 `AgentConflict → 静默返回` 的路。
             await self._hand_over()
-            with store.story_store.connection_scope():
-                session, attempt, history, context, registry, harness, resume_prompt, compression_restore_history = self._prepare_claimed_run(attempt_id=attempt_id, claimed=claimed, lease_token=lease_token, model=model, project_id=project_id, provider=provider, resume_prompt=resume_prompt, run_id=run_id, session_id=session_id, store=store, token=token, turn=turn, turn_id=turn_id)
+            # AC31/32：预算句柄按项目持久；根任务在准备前就登记/建 policy，准备期也能续租。
+            budget_ledger = await self._budget_ledger(project_id)
+            from types import SimpleNamespace as _TokenSettings
+
+            from .agent_runtime.typed_budget import (
+                trusted_token_bounds as _trusted_token_bounds,
+            )
+
+            _token_settings = self._provider_snapshot(project_id)
+            token_bounds = _trusted_token_bounds(
+                _TokenSettings(
+                    context_window=_token_settings.get("context_window"),
+                    max_output_tokens=_token_settings.get("max_output_tokens"),
+                )
+            )
+            await budget_ledger.ensure_root(
+                root_task_id=turn_id,
+                session_id=session_id,
+                limit=float(self.agent_root_request_limit),
+                token_bounds=token_bounds,
+            )
+            budget_guard = _RootRequestBudgetGuard(
+                budget_ledger,
+                root_task_id=turn_id,
+                task_id=turn_id,
+                limit=float(self.agent_root_request_limit),
+                token_bounds=token_bounds,
+            )
+            parent_remaining_budget = (
+                await budget_ledger.balance(
+                    root_task_id=turn_id, limit=float(self.agent_root_request_limit)
+                )
+            )["available"]
+            prefer = self._prepare_claimed_run
+            prepare_kwargs = dict(
+                attempt_id=attempt_id,
+                claimed=claimed,
+                lease_token=lease_token,
+                model=model,
+                project_id=project_id,
+                provider=provider,
+                resume_prompt=resume_prompt,
+                run_id=run_id,
+                session_id=session_id,
+                store=store,
+                token=token,
+                turn=turn,
+                turn_id=turn_id,
+                budget_guard=budget_guard,
+                budget_ledger=budget_ledger,
+                parent_remaining_budget=parent_remaining_budget,
+            )
+            if inspect.iscoroutinefunction(prefer):
+                # async 准备自己管理持久连接；不能把同步的 connection_scope 跨 await 借用。
+                (
+                    session,
+                    attempt,
+                    history,
+                    context,
+                    registry,
+                    harness,
+                    resume_prompt,
+                    compression_restore_history,
+                ) = await prefer(**prepare_kwargs)
+            else:
+                with store.story_store.connection_scope():
+                    (
+                        session,
+                        attempt,
+                        history,
+                        context,
+                        registry,
+                        harness,
+                        resume_prompt,
+                        compression_restore_history,
+                    ) = prefer(**prepare_kwargs)
+            # AC32：工具入口与模型请求共用同一份 typed 账（`dispatches` unit）。
+            from .agent_runtime.typed_budget import ToolDispatchMeter as _ToolDispatchMeter
+
+            context = replace(
+                context,
+                dispatch_meter=_ToolDispatchMeter(budget_ledger, root_task_id=turn_id),
+            )
+            # 外部工具在注册表建好之后、模型第一次请求之前接入：目录发现是异步的，
+            # 而 `_prepare_claimed_run` 是同步的。失败只记录不抛出 —— 外部服务不可用
+            # 不能让普通写作或本地工具停下来。
+            external_report = await self._attach_external_tools(
+                registry, project_id=project_id, session_id=session_id
+            )
             frozen_target = self._chapter_target(project_id, turn)
             frozen_artifact_spec = _artifact_spec(turn, target=frozen_target)
             recovery_source_snapshot = self._recovery_source_snapshot(
                 store, turn, context, frozen_artifact_spec
             )
             durable_context = dict(turn.get("context") or {})
+            if external_report is not None:
+                durable_context["mcp_attachment"] = external_report
             durable_context["recovery_source_snapshot"] = recovery_source_snapshot
             durable_context["recovery_artifact_spec"] = frozen_artifact_spec
             turn = store.update_turn(
@@ -7455,14 +8902,26 @@ class AgentService:
                 worker_id=self.worker_id,
                 lease_token=lease_token,
             )
-        except AgentConflict:
-            return
         except Exception as exc:
-            code, message = self._safe_failure_with_context(
-                exc,
-                provider=provider,
-                model=model,
-            )
+            await self._stop_heartbeat(heartbeat_task)
+            heartbeat_task = None
+            preparation_conflict = isinstance(exc, AgentConflict)
+            if preparation_conflict:
+                # A fenced worker cannot publish a terminal state. An owner with
+                # a live lease must explicitly settle a corrupt/stale checkpoint,
+                # rather than abandon the attempt until recovery calls it unknown.
+                if not store.is_attempt_lease_valid(
+                    attempt_id, worker_id=self.worker_id, lease_token=lease_token
+                ):
+                    return
+                code = "agent_preparation_conflict"
+                message = "任务准备或恢复时发现记录冲突：" + redact_secrets(str(exc))[:600]
+            else:
+                code, message = self._safe_failure_with_context(
+                    exc,
+                    provider=provider,
+                    model=model,
+                )
             if isinstance(exc, AgentEngineBlocked):
                 # 判据说谁都不能跑：代码就是它给的那个原因，不许被压成 `agent_failed`
                 # 再被上层当成「重试一次也许就好了」。
@@ -7482,7 +8941,7 @@ class AgentService:
                     lease_token=lease_token,
                     run_id=run_id,
                     event_type="run_failed",
-                    payload={"code": code, "message": message, "retryable": True},
+                    payload={"code": code, "message": message, "retryable": not preparation_conflict},
                 )
                 self._publish(project_id, session_id, finalized["event"])
             except AgentConflict:
@@ -7504,20 +8963,12 @@ class AgentService:
             thinking_delta_buffer=[],
             thinking_delta_flush_task=None,
             thinking_delta_flush_error=None,
-            heartbeat_task=None,
+            heartbeat_task=heartbeat_task,
             context_consumption_payload={},
             context_consumption_recorded=False,
         )
 
         try:
-            state.heartbeat_task = asyncio.create_task(
-                self._heartbeat_attempt(
-                    store,
-                    attempt_id,
-                    lease_token,
-                    token,
-                )
-            )
             result = await self._drive_harness(
                 store=store,
                 harness=harness,
@@ -7616,6 +9067,8 @@ class AgentService:
             # releases its slot, preserving the AgentService as the runner.
             for queued_project_id in tuple(self._stores):
                 self._schedule_queued_attempts(queued_project_id)
+                # 槽位空出来了：在册的只读子任务也可以去领（容量为 1 时它们排在同一个池里）。
+                self.schedule_child_driver(queued_project_id)
             await self._notify_session(project_id, session_id)
 
     async def _heartbeat_attempt(
@@ -7641,9 +9094,22 @@ class AgentService:
                 attempt_id,
                 worker_id=self.worker_id,
                 lease_token=lease_token,
-                lease_seconds=max(1.0, interval * 4),
+                # 续租窗口必须大于一次同步工作的最长阻塞（1M 上下文构造/序列化会到秒级），
+                # 否则 heartbeat 每 0.1s 把租约缩到 1s，长时间同步段里照样过期。
+                # fencing 不依赖“租约短”：新 worker claim 会替换 token，旧 worker 的下一次写
+                # 立刻被拒；这里只是给崩溃恢复留一个明确的等待窗口。
+                lease_seconds=max(30.0, interval * 4),
             ):
+                # 续租失败 = fence 已被别人取代：停止这一跑，而不是带着失效租约继续写。
+                token.cancel()
                 return
+
+    @staticmethod
+    async def _stop_heartbeat(task: asyncio.Task[Any] | None) -> None:
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     @staticmethod
     def _safe_failure(exc: Exception) -> tuple[str, str]:
@@ -7682,6 +9148,11 @@ class AgentService:
             return "invalid_model_output", "模型返回格式无效，未生成可确认的回答。"
         if isinstance(exc, (ConnectionError, TimeoutError)):
             return "provider_unavailable", "模型服务连接失败，请检查模型配置。"
+        if isinstance(exc, HarnessRuntimeMismatch):
+            # 2026-11-24 harness 连接层审计 P1：这是**部署错误**，不是「模型说胡话」。
+            # 诊断消息写了装了什么、要求什么、缺哪项、怎么修 —— 原样落库，
+            # 否则作者在时间线上只看到「Agent 运行失败」，无从定位。
+            return "harness_runtime_mismatch", str(exc)
         return "agent_failed", "Agent 运行失败，未生成可确认的回答。"
 
     @staticmethod
@@ -7798,6 +9269,8 @@ class AgentService:
         registry: AgentToolRegistry,
         settings: Mapping[str, Any],
         provider: str,
+        budget_ledger: Any = None,
+        parent_remaining_budget: float | None = None,
     ) -> Any:
         """这一跑的只读子任务入口：**登记**由它做，执行交给驱动（`run_pending_child_runs`）。
 
@@ -7809,13 +9282,34 @@ class AgentService:
         import uuid as _uuid
 
         from .agent_child_runner import ReadonlyChildRunner
+        from .agent_child_scope import ChildMaterialScope, build_scope_fact, material_reader
+        from .agent_tool_scope import resolve_turn_scope
 
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
         story_store = store.story_store
-
-        def _may_read(ref: str) -> bool:
-            # 父任务自己的读授权判据：这个引用在本项目的故事库里读得出来才算它可读（跨项目读不到）。
-            return story_store.get_entity(str(ref)) is not None
+        # HR01：范围事实由服务端从**父任务已解析好的范围**算出（模型参数碰不到它），登记与执行
+        # 都走同一份判定。旧的「同项目 get_entity 存在就算可读」不再用作读资格。
+        # 必须用 `resolve_turn_scope` 的结果，而不是快照原始字段：「本章视角」在快照里根本没有那个
+        # id，直接取字段会把 POV 档退化成作者档。
+        snapshot = dict(context.context_snapshot or {})
+        try:
+            resolved = resolve_turn_scope(story_store, snapshot)
+        except Exception:  # noqa: BLE001 - 解不出来就让事实缺 POV，执行时按不可核验处理
+            resolved = {}
+        scope_fact = build_scope_fact({**snapshot, **resolved})
+        scope = ChildMaterialScope(story_store, scope_fact)
+        root_task_id = str(context.turn_id)
+        # SA01c：生产入口的额度必须来自真实根余额。没有余额行时先建一份（默认 32，部署可更低）。
+        parent_remaining = (
+            float(parent_remaining_budget)
+            if parent_remaining_budget is not None
+            else float(self.agent_root_request_limit)
+        )
+        reserver, settler = (
+            self._child_grant_hooks(budget_ledger, root_task_id=root_task_id)
+            if budget_ledger is not None
+            else (None, None)
+        )
 
         return ReadonlyChildRunner(
             registry=registry,
@@ -7826,15 +9320,75 @@ class AgentService:
             stream_fn=None,
             model=None,
             parent_context=context,
+            scope_fact=scope_fact,
             scope_refs=(),
-            scope_validator=_may_read,
-            parent_remaining_budget=float("inf"),
+            scope_validator=scope.allowed,
+            parent_remaining_budget=parent_remaining,
             visible_tool_names=tuple(
                 definition.name for definition in registry.visible_definitions(context)
             ),
             child_run_id_factory=lambda: f"child_{_uuid.uuid4().hex}",
-            material_reader=lambda ref: story_store.get_entity(str(ref)),
+            # 带 `explain` 的读取器：读不到时要能分清「范围没提供」与「这一跑缺项」。
+            material_reader=material_reader(scope),
+            # SA01a：子运行自带根绑定与绝对期限（登记时算一次，之后不刷新）。
+            root_task_id=root_task_id,
+            deadline_at=self._child_deadline_for(store, context),
+            root_budget_limit=float(self.agent_root_request_limit),
+            grant_reserver=reserver,
+            grant_settler=settler,
         )
+
+    def _child_grant_hooks(self, ledger: Any, *, root_task_id: str) -> tuple[Any, Any]:
+        """子任务划拨的 typed 入口：预留占住根额度，结算按孩子真实消耗（AC31/32）。"""
+
+        limit = float(self.agent_root_request_limit)
+
+        async def reserver(spawn_identity: str, amount: float) -> str | None:
+            reservation = await ledger.reserve(
+                root_task_id=str(root_task_id),
+                dispatch_identity=f"grant:{spawn_identity}",
+                amount=int(max(1, int(amount))),
+            )
+            reservation_id = str(getattr(reservation, "reservation_id", ""))
+            return reservation_id or None
+
+        async def settler(spawn_identity: str, state: str, actual: float | None, note: str) -> None:
+            reservation_id = await ledger.find_reserved(
+                root_task_id=str(root_task_id), dispatch_identity=f"grant:{spawn_identity}"
+            )
+            if not reservation_id:
+                return
+            if state == "settled":
+                await ledger.settle(reservation_id, actual=int(actual or 0))
+            elif state == "unknown":
+                await ledger.settle(reservation_id, unknown=True, note=note)
+            else:
+                await ledger.settle(reservation_id, release=True, note=note)
+
+        void = limit  # 保留 limit 读取，便于以后按 owner 覆盖
+        assert void > 0
+        return reserver, settler
+
+    def _child_deadline_for(self, store: AgentStore, context: AgentToolContext) -> str:
+        """子运行的绝对期限 = 父任务这一跑的 `created_at` + 配置的运行期限（没有配置就是空）。
+
+        绝对时刻，不是「现在 + N 秒」：子任务、恢复与新 attempt 都不得把它往后推。
+        """
+
+        seconds = self.agent_run_deadline_seconds
+        if seconds is None or float(seconds) <= 0:
+            return ""
+        attempt = store.get_attempt(str(context.attempt_id or "")) or {}
+        created = str(attempt.get("created_at") or "").strip()
+        if not created:
+            return ""
+        try:
+            started = datetime.fromisoformat(created)
+        except ValueError:
+            return ""
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        return (started + timedelta(seconds=float(seconds))).isoformat()
 
     async def run_pending_child_runs(
         self,
@@ -7850,18 +9404,43 @@ class AgentService:
         （`planned` → `running`），两个 driver 抢同一条孩子只有一个能进；已经终态的直接读回结果。
         """
 
-        store = self._store(project_id)
-        # 孤儿先归队：崩溃留下的 `running` 孩子在宽限期之后放回 `planned`，再被这一趟领走。
-        # 只读子任务重跑不会把效果做两遍（策略层保证工具集全是只读），所以这里不需要将它
-        # 停在未知状态 —— 但宽限期必须够长，免得抢走另一个 worker 正在跑的那一条。
-        requeued = store.requeue_orphaned_child_runs(older_than_seconds=orphan_grace_seconds)
-        reports: list[dict[str, Any]] = []
-        for row in requeued:
-            reports.append(
-                await self._run_one_child_run(project_id, store, row, requeued_as_orphan=True)
+        lock = self._child_run_locks.get(project_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._child_run_locks[project_id] = lock
+        async with lock:
+            return await self._run_pending_child_runs_locked(
+                project_id, limit=limit, orphan_grace_seconds=orphan_grace_seconds
             )
-        for row in store.list_pending_child_runs(limit=limit):
-            reports.append(await self._run_one_child_run(project_id, store, row))
+
+    async def _run_pending_child_runs_locked(
+        self,
+        project_id: str,
+        *,
+        limit: int = 4,
+        orphan_grace_seconds: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        store = self._store(project_id)
+        reports: list[dict[str, Any]] = []
+        # 先把「孩子终态已落、父等待还没结算」这一类补齐（崩溃/抢占留下的窗口）：
+        # 只消费既有结果，不重跑模型、不新增行或额度，而且结算本身幂等。
+        for row in store.list_unsettled_terminal_child_runs():
+            reports.append(await self._settle_terminal_child_run(project_id, store, row))
+        # 可领取 = `planned`，或 lease 已过期的 `running`（失联 attempt）。后者不是「洗回 queued」：
+        # `claim_child_attempt` 会在同一 child 下建**新 attempt**，并把旧 attempt 留成未知。
+        claimable = store.list_claimable_child_runs(
+            limit=limit, orphan_grace_seconds=orphan_grace_seconds
+        )
+        for row in claimable:
+            reports.append(
+                await self._run_one_child_run(
+                    project_id,
+                    store,
+                    row,
+                    requeued_as_orphan=str(row.get("status") or "") == "running",
+                    orphan_grace_seconds=orphan_grace_seconds,
+                )
+            )
         return reports
 
     async def _run_one_child_run(
@@ -7871,36 +9450,63 @@ class AgentService:
         row: Mapping[str, Any],
         *,
         requeued_as_orphan: bool = False,
+        orphan_grace_seconds: float = 300.0,
     ) -> dict[str, Any]:
         from .agent_child_runner import ReadonlyChildRunner
+        from .agent_child_scope import CHILD_SCOPE_UNPROVABLE, ChildMaterialScope, material_reader
 
         child_run_id = str(row.get("child_run_id") or "")
         turn = store.get_turn(str(row.get("parent_turn_id") or "")) or {}
         session_id = str(row.get("session_id") or turn.get("session_id") or "")
+        # HR01：执行/恢复只能按**持久事实**重建父任务那一刻的范围。拿不出可核验事实就不跑模型 ——
+        # 不能按当前默认配置/作者档补算，也不能把「没范围」当成「全部范围」。
+        scope_fact = self._child_scope_fact_for_row(store, row, turn)
+        if scope_fact is None:
+            return await self._fail_unprovable_child_run(
+                project_id, store, row, requeued_as_orphan=requeued_as_orphan
+            )
+        scope = ChildMaterialScope(store.story_store, scope_fact)
         parent_attempt = store.get_attempt(str(row.get("parent_attempt_id") or "")) or {}
         settings = dict(parent_attempt.get("config") or {})
         provider = str(settings.get("provider") or "")
         model_id = str(settings.get("model") or "")
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
-        # 孩子的执行身份与父任务**分开**：它的执行权是那条孩子行上的 CAS，这里的字符串只是让
-        # 孩子自己的工具调用在 provenance 里认得出自己（读工具不写 operation journal）。
+        # 孩子的执行身份与父任务**分开**：独立 run/attempt 对象由 `ReadonlyChildRunner.execute`
+        # 在同一子行上领取（lease/fencing），这里的上下文只是工具调用的 provenance 与取消源。
+        # 读工具不写 operation journal，所以子工具调用不形成业务写入。
         context = AgentToolContext(
             project_id=project_id,
             session_id=session_id,
             turn_id=str(row.get("parent_turn_id") or ""),
-            run_id=f"{row.get('parent_run_id') or ''}:child:{child_run_id}",
-            attempt_id=child_run_id,
+            run_id=str(row.get("run_id") or ""),
+            attempt_id=str(row.get("current_attempt_id") or ""),
             store=store.story_store,
             notes_root=notes_root,
             workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
             operation_journal=store,
             authorization_mode="auto",
+            # 与父任务**同一份** POV/时点/作用域档（不是会话当前设置）：孩子自己的读工具与
+            # 初始资料因此拿的是同一条范围判定。
+            context_snapshot=scope.context_snapshot(),
             # 不设 `worker_id`/`lease_token`：孩子的执行权是那条孩子行上的 CAS，不是父任务的租约。
             # `CoreHarness` 对没有服务租约的调用者本来就不落 exposure manifest（那条分支就是给
             # 「没有服务持久化边界」的调用者留的），而这个子任务跑的全是只读工具。
             model_provider=provider,
             model_id=model_id,
         )
+        # 划拨结算只在孩子**已经领取并跑完**之后才需要账本；这里不提前 await 打开句柄，
+        # 否则会给另一个 driver pass 插队领取的窗口（显式 run_pending_child_runs 会先输）。
+        async def settler(spawn_identity: str, state: str, actual, note: str) -> None:  # noqa: ANN001
+            ledger = await self._budget_ledger(project_id)
+            root_task_id = str(row.get("root_task_id") or "")
+            await ledger.ensure_root(
+                root_task_id=root_task_id,
+                session_id=session_id,
+                limit=float(self.agent_root_request_limit),
+            )
+            _reserver, settle = self._child_grant_hooks(ledger, root_task_id=root_task_id)
+            await settle(spawn_identity, state, actual, note)
+
         runner = ReadonlyChildRunner(
             registry=self.registry_factory(),
             journal=store,
@@ -7921,16 +9527,180 @@ class AgentService:
                 max_output_tokens=settings.get("max_output_tokens"),
             ),
             parent_context=context,
+            scope_fact=scope_fact,
             scope_refs=tuple(str(item) for item in (row.get("material_refs") or ())),
-            # 额度在 `start` 那一刻已经预留（并且已经算进父任务的占用），这里不再二次扣减。
-            parent_remaining_budget=float("inf"),
+            # 孩子的额度已经在登记时从根余额划拨（不再二次扣减）；执行本身不再需父余额。
+            parent_remaining_budget=float(row.get("budget_reserved") or 0.0),
             visible_tool_names=tuple(str(item) for item in (row.get("tools") or ())),
             child_run_id_factory=lambda: child_run_id,
-            material_reader=lambda ref: store.story_store.get_entity(str(ref)),
+            scope_validator=scope.allowed,
+            # 带 `explain` 的读取器：读不到时要能分清「范围没提供」与「这一跑缺项」。
+            material_reader=material_reader(scope),
             call_id=str(row.get("call_id") or ""),
             model_action_id=str(row.get("model_action_id") or ""),
+            grant_settler=settler,
         )
-        payload = await runner.execute(child_run_id)
+        payload = await runner.execute(child_run_id, orphan_grace_seconds=orphan_grace_seconds)
+        settled = await self._settle_child_wait(project_id, store, row, payload)
+        return {
+            "child_run_id": child_run_id,
+            "payload": dict(payload),
+            "parent": settled,
+            "requeued_as_orphan": requeued_as_orphan,
+        }
+
+    async def _settle_terminal_child_run(
+        self,
+        project_id: str,
+        store: AgentStore,
+        row: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """把一条**已经是终态**的孩子的结果结算给父任务（不跑模型）。"""
+
+        from .agent_child_runner import _payload_from_row
+
+        child_run_id = str(row.get("child_run_id") or "")
+        payload = dict(_payload_from_row(row))
+        status = str(payload.get("status") or row.get("status") or "")
+        charged = float(store.child_charged_requests(child_run_id))
+        # 崩溃可能停在「终态已落、划拨还没结算」这一格：按终态与累计消耗补结算（幂等）。
+        # 从未派发的取消必须释放；未知按未知保留；其余按实际用量结清。
+        if status == "outcome_unknown":
+            state, actual = "unknown", None
+        elif status == "cancelled" and charged <= 0.0:
+            state, actual = "released", None
+        else:
+            state, actual = "settled", charged
+        await self._settle_typed_grant(
+            project_id,
+            root_task_id=str(row.get("root_task_id") or row.get("parent_task_id") or ""),
+            spawn_identity=str(row.get("spawn_identity") or ""),
+            state=state,
+            actual=actual,
+            note="terminal child settled without a runner",
+        )
+        try:
+            store.settle_child_grant(
+                child_run_id,
+                state=state,
+                actual=actual,
+                note="terminal child settled without a runner",
+            )
+        except Exception:  # noqa: BLE001 - 已经结清过就以账本为准
+            pass
+        settled = await self._settle_child_wait(project_id, store, row, payload)
+        return {
+            "child_run_id": child_run_id,
+            "payload": payload,
+            "parent": settled,
+            "requeued_as_orphan": False,
+            "settled_terminal": True,
+        }
+
+    def _child_scope_fact_for_row(
+        self,
+        store: AgentStore,
+        row: Mapping[str, Any],
+        turn: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        """这条孩子该按哪份范围事实跑：先读行上的持久事实，再试**原持久父快照**的确定性回填。
+
+        两条都拿不出时回 `None`（= 不可核验）—— 调用方只能走失败/阻塞，不能猜一个范围。
+        """
+
+        from .agent_child_scope import verify_scope_fact
+
+        fact = verify_scope_fact(row.get("scope_fact"))
+        if fact is not None:
+            return fact
+        return self._backfill_child_scope_fact(store, row, turn)
+
+    def _backfill_child_scope_fact(
+        self,
+        store: AgentStore,
+        row: Mapping[str, Any],
+        turn: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        """旧行回填：父提交里的 `scope_snapshot` 是**当时**持久下来的同一份快照。
+
+        可确定性引用它（不可变、服务端写的），所以旧行不是一律判死；但**会话当前设置/默认配置**
+        不是历史事实，这里一律不读。回填出来的事实必须能证明 POV 或显式作者档，否则算不可核验。
+        """
+
+        from .agent_child_scope import build_scope_fact
+
+        request_id = str(turn.get("request_id") or "")
+        session_id = str(row.get("session_id") or turn.get("session_id") or "")
+        if not request_id or not session_id:
+            return None
+        try:
+            submission = store.get_submission_private(session_id, request_id)
+        except Exception:  # noqa: BLE001 - 读不出父快照就只能算不可核验
+            return None
+        snapshot = dict((submission or {}).get("scope_snapshot") or {})
+        source = snapshot.get("context")
+        if not isinstance(source, Mapping):
+            source = snapshot
+        if not isinstance(source, Mapping) or not source:
+            return None
+        candidate = {
+            **source,
+            "chapter_id": source.get("chapter_id") or snapshot.get("chapter_id") or "",
+        }
+        fact = build_scope_fact(candidate)
+        if fact.get("scope") == "pov" and not fact.get("viewer_entity_id"):
+            # 缺视角人物的 POV 档无法证明当时能读什么（也不许降级成作者档）。
+            return None
+        return fact
+
+    async def _fail_unprovable_child_run(
+        self,
+        project_id: str,
+        store: AgentStore,
+        row: Mapping[str, Any],
+        *,
+        requeued_as_orphan: bool,
+    ) -> dict[str, Any]:
+        """没有可核验范围事实的孩子：**不调用模型**，写失败终态并结算父任务在等的那一笔。"""
+
+        from .agent_child_scope import CHILD_SCOPE_UNPROVABLE
+
+        child_run_id = str(row.get("child_run_id") or "")
+        source = {"child_run_id": child_run_id}
+        payload: dict[str, Any] = {
+            "status": "failed",
+            "code": CHILD_SCOPE_UNPROVABLE,
+            "reason": "这条子任务没有可核验的服务端资料范围事实：不按当前默认配置或作者档补算范围，也不调用模型。",
+            "findings": "",
+            "sources": [],
+            "source": source,
+            "version": {},
+        }
+        try:
+            store.update_child_run(
+                child_run_id,
+                status="failed",
+                error_code=CHILD_SCOPE_UNPROVABLE,
+                result={"findings": "", "sources": []},
+                result_source=source,
+                expected_statuses=("planned", "running"),
+            )
+        except Exception:  # noqa: BLE001 - 别人已经把它推到终态了：以账本为准，不覆盖
+            current = store.get_child_run(child_run_id) or {}
+            payload["status"] = str(current.get("status") or "failed")
+            payload["code"] = str(current.get("error_code") or CHILD_SCOPE_UNPROVABLE)
+        # 不可核验的孩子**没发过请求**：这份划拨回到根余额（可证明未曾开始）。
+        root_task_id = str(row.get("root_task_id") or row.get("parent_task_id") or "")
+        if root_task_id:
+            charged = float(store.child_charged_requests(child_run_id))
+            await self._settle_child_grant(
+                store,
+                root_task_id=root_task_id,
+                spawn_identity=str(row.get("spawn_identity") or ""),
+                state="released" if charged <= 0.0 else "settled",
+                actual=None if charged <= 0.0 else charged,
+                note="scope unprovable",
+            )
         settled = await self._settle_child_wait(project_id, store, row, payload)
         return {
             "child_run_id": child_run_id,
@@ -7956,6 +9726,8 @@ class AgentService:
         store.cancel_child_runs(turn_id)
         settled: list[dict[str, Any]] = []
         for row in pending:
+            # 根账本上的那份划拨也要收掉：未派发的释放，已经在跑的按未知保留（不退）。
+            await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
             payload = {
                 "status": "cancelled",
                 "code": "child_cancelled",
@@ -7967,6 +9739,124 @@ class AgentService:
             # 没有在跑的孩子：也许它已经跑完只是还没结算 —— 让驱动按正常路径收尾。
             return {"cancelled": 0, "settled": settled}
         return {"cancelled": len(pending), "settled": settled}
+
+    async def cancel_child_run(
+        self, project_id: str, session_id: str, turn_id: str, child_run_id: str
+    ) -> dict[str, Any]:
+        """作者取消**单个**只读子任务：只收它自己（兄弟与父任务不受影响），重复调用幂等。
+
+        归属在服务端核对：项目/会话/回合/孩子四层都对得上才动；终态的孩子原样回读，不改写。
+        """
+
+        from .agent_contracts import public_child_run
+
+        store = self._store(project_id)
+        turn = store.get_turn(turn_id)
+        if turn is None or str(turn.get("session_id") or "") != str(session_id):
+            raise KeyError("agent turn not found")
+        row = store.get_child_run(child_run_id)
+        if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
+            raise KeyError("child run not found")
+        if str(row.get("status") or "") in {"succeeded", "failed", "cancelled", "outcome_unknown"}:
+            return {"child": public_child_run(row), "changed": False, "settled": None}
+
+        cancelled = store.cancel_child_run(child_run_id, error_code="author_cancelled")
+        await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
+        payload = {
+            "status": "cancelled",
+            "code": "child_cancelled",
+            "reason": "作者取消了这次只读子任务。",
+            "source": {"child_run_id": child_run_id},
+        }
+        settled = await self._settle_child_wait(project_id, store, cancelled, payload)
+        await self._notify_session(project_id, session_id)
+        return {
+            "child": public_child_run(store.get_child_run(child_run_id) or cancelled),
+            "changed": True,
+            "settled": settled,
+        }
+
+    async def read_child_result(
+        self,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        child_run_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 20_000,
+    ) -> dict[str, Any]:
+        """按 ref 分片读回长结论：校验归属与摘要，返回这一段与前一段之后的游标。
+
+        行里只有有界预览；全文在内容寻址的 durable artifact 里（按项目/会话隔离）。
+        摘要对不上就明确冲突，而不是交回一份「看起来像原文」的字节。
+        """
+
+        store = self._store(project_id)
+        turn = store.get_turn(turn_id)
+        if turn is None or str(turn.get("session_id") or "") != str(session_id):
+            raise KeyError("agent turn not found")
+        row = store.get_child_run(child_run_id)
+        if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
+            raise KeyError("child run not found")
+        result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
+        ref = str(result.get("result_ref") or "")
+        if not ref:
+            text = str(result.get("findings") or "")
+            return {
+                "child_run_id": child_run_id,
+                "offset": 0,
+                "limit": len(text),
+                "text": text,
+                "char_length": len(text),
+                "byte_length": len(text.encode("utf-8")),
+                "sha256": "",
+                "complete": True,
+                "next_offset": None,
+                "truncated": bool(result.get("truncated")),
+            }
+        raw = store.get_tool_output(session_id, ref)
+        if raw is None:
+            raise KeyError("child result artifact not found")
+        digest = hashlib.sha256(raw).hexdigest()
+        expected = str(result.get("result_sha256") or ref.removeprefix("sha256:"))
+        if digest != expected:
+            raise AgentConflict("child result artifact does not match its recorded digest")
+        text = raw.decode("utf-8", errors="replace")
+        start = max(0, int(offset))
+        window = max(1, min(int(limit), 200_000))
+        chunk = text[start : start + window]
+        next_offset = start + len(chunk) if start + len(chunk) < len(text) else None
+        return {
+            "child_run_id": child_run_id,
+            "offset": start,
+            "limit": window,
+            "text": chunk,
+            "char_length": len(text),
+            "byte_length": len(raw),
+            "sha256": digest,
+            "complete": next_offset is None,
+            "next_offset": next_offset,
+            "truncated": True,
+        }
+
+    async def _settle_terminal_children_in_pending(
+        self, project_id: str, store: AgentStore, turn_id: str
+    ) -> None:
+        """挂起时补结算：这一回合已经终态的孩子先唤醒一次（幂等）。
+
+        pending 载荷的每项不保证带 `child_run_id`（宿主按调用 id 关联），所以这里按
+        **回合的孩子行**找，而不是逐项取字段；只结算终态行，未开始的交给驱动。
+        """
+
+        terminal = {"succeeded", "failed", "cancelled", "refused", "outcome_unknown"}
+        for row in store.list_child_runs(turn_id):
+            if str(row.get("status") or "") not in terminal:
+                continue
+            try:
+                await self._settle_terminal_child_run(project_id, store, row)
+            except Exception:  # noqa: BLE001 - 结算失败保留 pending，交给下一次驱动
+                continue
 
     async def _settle_child_wait(
         self,
@@ -7988,7 +9878,12 @@ class AgentService:
             return {"woke": False, "reason": "no waiting parent interaction"}
         status = str(interaction.get("status") or "")
         if status in {"resolved", "canceled"}:
-            return {"woke": False, "reason": f"interaction already {status}"}
+            # 挂起补结算（`_settle_terminal_children_in_pending`）可能已经消费了这一笔：
+            # 决定里记着同一个 `child_run_id` 才算「这次结果已送进父任务」；早先因别的原因
+            # 解决（例如没有父任务在等）仍算没唤醒，且绝不重复写决定。
+            decided = interaction.get("decision") if isinstance(interaction.get("decision"), Mapping) else {}
+            already = child_run_id and str(decided.get("child_run_id") or "") == child_run_id
+            return {"woke": bool(already), "reason": "interaction already resolved"}
         if str(payload.get("status") or "") not in {
             "succeeded", "failed", "cancelled", "refused", "outcome_unknown",
         }:
@@ -8000,6 +9895,19 @@ class AgentService:
             "result": {
                 "findings": str(payload.get("findings") or ""),
                 "sources": list(payload.get("sources") or []),
+                # 长结论的全文在 durable artifact 里：父任务/作者按 ref 分片读回。
+                "truncated": bool(payload.get("truncated")),
+                "result_ref": str(payload.get("result_ref") or ""),
+                "result_sha256": str(payload.get("result_sha256") or ""),
+                "result_chars": int(payload.get("result_chars") or 0),
+                # RB03：完成度 / 停止原因 / 已读证据 / 缺项 / 额度四元组 —— 父任务在同一份
+                # 决定里就能看到"查到什么、哪些没查、为什么停、用了几次"。
+                "completion": str(payload.get("completion") or "unknown"),
+                "stop_reason": str(payload.get("stop_reason") or ""),
+                "checked": list(payload.get("checked") or []),
+                "unverified": list(payload.get("unverified") or []),
+                "budget": dict(payload.get("budget") or {}),
+                "completion_downgrades": list(payload.get("completion_downgrades") or []),
             },
             "source": dict(payload.get("source") or {}),
             "version": dict(payload.get("version") or {}),
@@ -8028,6 +9936,11 @@ class AgentService:
                 "child_status": decision["child_status"],
                 "sources": decision["result"]["sources"],
                 "findings_chars": len(decision["result"]["findings"]),
+                # RB03：作者侧事件里也要能看到完成度/停止原因/缺项，而不是只有"成功/失败"。
+                "completion": decision["result"]["completion"],
+                "stop_reason": decision["result"]["stop_reason"],
+                "unverified": decision["result"]["unverified"],
+                "budget": decision["result"]["budget"],
             },
         )
         resume_attempt = resolved.get("resume_attempt")
@@ -8061,6 +9974,9 @@ class AgentService:
         if turn is None or turn["session_id"] != session_id:
             raise KeyError("agent turn not found")
         pending = turn.get("pending_interaction")
+        turn_context = turn.get("context") if isinstance(turn.get("context"), Mapping) else {}
+        planstep = str(turn_context.get("kind") or "") == "planstep"
+        planstep_plan = str(turn_context.get("plan_id") or "")
         if turn["status"] != "waiting_user" or not pending:
             candidate = store.get_interaction(interaction_id) if interaction_id else None
             if candidate is None and tool_call_id:
@@ -8107,13 +10023,17 @@ class AgentService:
             resume_attempt = resolved.get("resume_attempt")
             if resume_attempt:
                 turn = store.get_turn(turn_id) or turn
-                self._schedule_turn(
-                    project_id,
-                    session_id,
-                    turn,
-                    attempt_id=str(resume_attempt["id"]),
-                    run_id=str(resume_attempt.get("run_id") or ""),
-                )
+                if planstep and planstep_plan:
+                    # planstep 不是作者请求：恢复由计划驱动持有，普通排程不能领它。
+                    self.start_plan_execution(project_id, planstep_plan)
+                else:
+                    self._schedule_turn(
+                        project_id,
+                        session_id,
+                        turn,
+                        attempt_id=str(resume_attempt["id"]),
+                        run_id=str(resume_attempt.get("run_id") or ""),
+                    )
                 await self._notify_session(project_id, session_id)
             return store.public_turn(store.get_turn(turn_id) or turn) or {}
         attempt = store.get_attempt(str(turn.get("current_attempt_id") or ""))
@@ -8132,13 +10052,18 @@ class AgentService:
         resume_attempt = resolved.get("resume_attempt")
         if resume_attempt:
             turn = store.get_turn(turn_id) or turn
-            self._schedule_turn(
-                project_id,
-                session_id,
-                turn,
-                attempt_id=str(resume_attempt["id"]),
-                run_id=str(resume_attempt.get("run_id") or ""),
-            )
+            if planstep and planstep_plan:
+                # AC20：具体工具批准后由计划驱动从同一 checkpoint 续跑，
+                # 不再把 planstep 回合交给普通 `_run_turn`。
+                self.start_plan_execution(project_id, planstep_plan)
+            else:
+                self._schedule_turn(
+                    project_id,
+                    session_id,
+                    turn,
+                    attempt_id=str(resume_attempt["id"]),
+                    run_id=str(resume_attempt.get("run_id") or ""),
+                )
         await self._notify_session(project_id, session_id)
         return store.public_turn(store.get_turn(turn_id) or turn) or {}
 
@@ -8394,7 +10319,18 @@ class AgentService:
                     self._publish(project_id, session_id, canceled["event"])
             except AgentConflict:
                 pass
-            await self._notify_session(project_id, session_id)
+        # 父取消传播到所有后代：在册/在跑的孩子一并停住，它们的划拨按「未派发释放 / 已派发未知」收掉；
+        # 已发生的消耗保留（不退款），之后也不允许再派生新孩子。
+        pending_children = [
+            row
+            for row in store.list_child_runs(turn_id)
+            if str(row.get("status") or "") in {"planned", "running"}
+        ]
+        if pending_children:
+            store.cancel_child_runs(turn_id)
+            for row in pending_children:
+                await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
+        await self._notify_session(project_id, session_id)
         return store.public_turn(store.get_turn(turn_id) or turn) or {}
 
     async def events_stream(

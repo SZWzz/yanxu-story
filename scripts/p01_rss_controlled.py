@@ -39,7 +39,14 @@ for _stream in (sys.stdout, sys.stderr):
 CHILD = r"""
 import json, resource, sys, time
 def rss_kib():
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    # `ru_maxrss` 的单位是**平台相关**的：macOS 是字节，Linux 是 KiB。这里把这条规则显式写出来，
+    # 不支持的平台直接拒绝 —— 不把 macOS 那一除 1024 套到 Linux 上（那会把读数缩小 1024 倍）。
+    raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return raw // 1024
+    if sys.platform.startswith("linux"):
+        return raw
+    raise SystemExit("unsupported platform for ru_maxrss units: " + sys.platform)
 t0 = time.perf_counter()
 import backend.main as module
 import_json = round((time.perf_counter() - t0) * 1000, 2)
@@ -68,6 +75,11 @@ LOAD1_CONTENTION = 3.0
 
 #: 单次冷启动的硬上限：起不来就记 invalid，不许把整趟测量拖死。
 CHILD_TIMEOUT_SECONDS = 120
+
+#: 退出码合同（写进报告，调用方不用猜）：比较成立 / 证据不足 / 起不来。
+EXIT_OK = 0
+EXIT_INSUFFICIENT = 2
+EXIT_ENVIRONMENT = 3
 
 #: 只匹配"这是一条构建/测试命令"的写法，而不是"命令里有这个单词"。
 _COMPETING_MARKERS = (
@@ -137,6 +149,14 @@ def _run_once(label: str, root: Path, python: str, run_index: int) -> dict:
             "wall_ms": round((time.perf_counter() - started) * 1000, 1),
             "valid": False, "invalid_reason": f"child timeout after {CHILD_TIMEOUT_SECONDS}s",
         }
+    except OSError as error:
+        shutil.rmtree(vault, ignore_errors=True)
+        return {
+            "tree": label, "root": str(root), "run": run_index,
+            "load1_before": round(load_before, 2), "load1_after": round(_load1(), 2),
+            "wall_ms": round((time.perf_counter() - started) * 1000, 1),
+            "valid": False, "invalid_reason": f"child spawn failed: {type(error).__name__}: {error}",
+        }
     wall = (time.perf_counter() - started) * 1000
     load_after = _load1()
     shutil.rmtree(vault, ignore_errors=True)
@@ -151,7 +171,37 @@ def _run_once(label: str, root: Path, python: str, run_index: int) -> dict:
     if proc.returncode != 0:
         record.update({"valid": False, "invalid_reason": "child failed", "stderr": proc.stderr[-400:]})
         return record
-    record.update(json.loads(proc.stdout.strip().splitlines()[-1]))
+    # 空输出 / 坏 JSON / 不是对象：都是「这一次没测出来」的显式原因，不能当有效样本（原来会直接抛异常
+    # 或把空行当有效）。
+    lines = (proc.stdout or "").strip().splitlines()
+    if not lines:
+        record.update({"valid": False, "invalid_reason": "child produced no output"})
+        return record
+    try:
+        payload = json.loads(lines[-1])
+    except ValueError:
+        record.update({
+            "valid": False,
+            "invalid_reason": "child output is not valid JSON",
+            "stdout": (proc.stdout or "")[-400:],
+        })
+        return record
+    if not isinstance(payload, dict):
+        record.update({"valid": False, "invalid_reason": "child output is not a JSON object"})
+        return record
+    record.update(payload)
+    health = record.get("health_status")
+    if int(health or 0) != 200:
+        record.update({"valid": False, "invalid_reason": f"health check failed: {health!r}"})
+        return record
+    for key in ("rss_after_startup_kib", "rss_after_import_kib"):
+        value = record.get(key)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            record.update({
+                "valid": False,
+                "invalid_reason": f"missing or non-numeric rss sample: {key}={value!r}",
+            })
+            return record
     record["valid"] = True
     load_peak = max(load_before, load_after)
     if load_peak >= LOAD1_CONTENTION:
@@ -190,13 +240,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.runs < 1 or args.max_attempts < 1:
+        # 不合理的组合不静默抬高上限：直接报参数错（退出码 2 + usage）。
+        parser.error("--runs 与 --max-attempts 必须是 >= 1 的整数")
 
     trees = {"baseline": Path(args.baseline).expanduser().resolve(),
              "candidate": Path(args.candidate).expanduser().resolve()}
     for label, root in trees.items():
         if not (root / "backend" / "main.py").is_file():
             print(f"[rss] {label} 树里没有 backend/main.py：{root}", file=sys.stderr)
-            return 2
+            return EXIT_ENVIRONMENT
 
     records: list[dict] = []
     attempts = {"baseline": 0, "candidate": 0}
@@ -204,13 +257,23 @@ def main(argv: list[str] | None = None) -> int:
     # 交错：B,C,B,C,… —— 每一轮两棵树各跑一次，谁先谁后按轮次交替。
     order = ["baseline", "candidate"]
     round_index = 0
-    while min(valid.values()) < args.runs and max(attempts.values()) < args.max_attempts * 2:
+    while True:
+        # **有界退出**：只有还有一棵树「既没够有效次数、又没耗尽尝试」时才继续；两侧都不行时立刻
+        # 汇总（原来用 `max(attempts) < max_attempts * 2` 判外层，任一侧耗尽后就不再增计数，永远空转）。
+        pending = [
+            label for label in trees
+            if valid[label] < args.runs and attempts[label] < args.max_attempts
+        ]
+        if not pending:
+            break
+        sampled = 0
         for label in (order if round_index % 2 == 0 else list(reversed(order))):
-            if valid[label] >= args.runs or attempts[label] >= args.max_attempts:
+            if label not in pending:
                 continue
             attempts[label] += 1
             record = _run_once(label, trees[label], args.python, attempts[label])
             records.append(record)
+            sampled += 1
             if record["valid"]:
                 valid[label] += 1
             flag = "ok " if record["valid"] else "INVALID"
@@ -219,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"load={record.get('load1_before')}/{record.get('load1_after')}"
                   + ("" if record["valid"] else f"  ({record.get('invalid_reason')})"))
         round_index += 1
+        if sampled == 0:  # 保险：不可能发生，但宁可写不足也不要空转
+            break
 
     def tree_values(label: str, key: str) -> list[float]:
         return [r[key] for r in records if r["tree"] == label and r["valid"] and key in r]
@@ -240,6 +305,10 @@ def main(argv: list[str] | None = None) -> int:
             "load1_contention_threshold": LOAD1_CONTENTION,
             "load1_is_recorded_per_run": True,
             "rss_budget_kib": round(RSS_BUDGET_KIB, 1),
+            "rss_unit": "KiB（ru_maxrss 由子进程按平台归一：macOS 字节 //1024、Linux 原值；其他平台拒绝）",
+            "exit_code_contract": {
+                "compared": EXIT_OK, "insufficient": EXIT_INSUFFICIENT, "environment": EXIT_ENVIRONMENT,
+            },
             "vault": "每棵树每次一个一次性临时 vault，跑完删除；未触碰 data/.storyide/",
         },
         "python": args.python,
@@ -258,7 +327,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({k: report[k] for k in ("attempts", "valid_runs", "rss_after_startup_kib", "delta", "verdict")},
                      ensure_ascii=False, indent=1))
     print(f"[rss] 原始记录 → {out}")
-    return 0 if report["verdict"]["status"] != "insufficient" else 0
+    # status ↔ 退出码合同：比较成立 = 0；证据不足 = 2（约定的非零）；起不来 = 3（环境）。
+    return EXIT_INSUFFICIENT if report["verdict"]["status"] == "insufficient" else EXIT_OK
 
 
 def _verdict(startup: dict, delta: dict | None, valid: dict, requested: int) -> dict:

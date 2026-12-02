@@ -42,7 +42,8 @@ def test_r01_contract_probe_records_a_sanitized_temp_vault_snapshot(tmp_path):
 
     assert report["probe_version"] == "r01-contract-v1"
     assert len(routes) >= 200
-    assert [route["path"] for route in routes[10:17]] == [
+    assert routes[8]["path"] == "/register"
+    assert [route["path"] for route in routes[11:18]] == [
         "/api/themes/{theme_id}",
         "/api/locales",
         "/api/locales/{locale_code}",
@@ -51,8 +52,8 @@ def test_r01_contract_probe_records_a_sanitized_temp_vault_snapshot(tmp_path):
         "/health/live",
         "/health/ready",
     ]
-    assert routes[17]["path"] == "/api/config"
-    assert routes[17]["dependencies"] == ["backend.http.dependencies.require_auth"]
+    assert routes[18]["path"] == "/api/config"
+    assert routes[18]["dependencies"] == ["backend.http.dependencies.require_auth"]
     assert any(
         route["path"] == "/api/themes"
         and route["dependencies"] == ["backend.http.dependencies.require_auth"]

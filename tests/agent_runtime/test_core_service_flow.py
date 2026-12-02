@@ -1386,6 +1386,50 @@ def test_active_capability_receipt_survives_provider_timeout_in_public_timeline(
     assert len(stream.calls) == 2, "超时发生在能力正式生效后的下一次模型请求"
 
 
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_four_discovery_calls_do_not_replace_a_real_terminal_outcome_with_agent_failed(tmp_path, provider_fails):
+    from backend.agent_tools import build_story_tool_registry
+    from backend.agent_runtime.tool_exposure import ToolExposureManifest
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    groups = ["materials.read", "materials.read.entities", "materials.read.relationships", "materials.read.plot"]
+    report = "已经核对实体、关系和事实；没有写入资料。"
+    last = _said(_text(""), stop=StopReason.ERROR, error="provider_timeout: fixture timeout") if provider_fails else _said(_text(report))
+    stream = stepping(*[
+        _said(tool_call(f"discover-{i}", "request_tool_capabilities", {"groups": [group]}), stop=StopReason.TOOL_USE)
+        for i, group in enumerate(groups)
+    ], last)
+    service = AgentService(
+        lambda _project: store, lambda _project: tmp_path,
+        stream_fn_factory=lambda **_kwargs: stream, registry_factory=build_story_tool_registry,
+        tool_routing_mode="routed", heartbeat_interval=0.02,
+    )
+    service._provider_snapshot = lambda _project, **_kwargs: {
+        "provider": "fixture", "model": "fixture-1m", "reasoning_effort": "none",
+        "context_window": 1_000_000, "max_output_tokens": 16_384,
+        "context_policy_options": {"global": {}, "models": {}},
+    }
+    journal = AgentStore(store)
+    session = service.create_session("alpha", authorization_mode="ask")
+    turn = _submit_and_wait(service, session["id"], "four-discoveries", "你好", {"succeeded", "failed"})
+    assert turn["status"] == ("failed" if provider_fails else "succeeded"), turn
+    assert turn.get("error_code") == ("provider_timeout" if provider_fails else None), turn
+    stored_turn = journal.get_turn(turn["id"])
+    manifest = ToolExposureManifest.from_record(stored_turn["context"]["_agent_tool_exposure_manifest"])
+    assert manifest.discovery_calls == manifest.routing_trace["discovery"]["calls"] == 4
+    assert manifest.expansion_count == manifest.routing_trace["discovery"]["expansions"] >= 1
+    assert len(stream.calls) == 5
+    events = service.timeline("alpha", session["id"])["events"]
+    if not provider_fails:
+        assert turn["assistant_text"] == report
+        assert len([e for e in events if e["type"] == "run_finished"]) == 1
+        assert len([e for e in events if e["type"] == "assistant_message_completed"]) == 1
+        history = journal.get_attempt(stored_turn["current_attempt_id"])["result_history"]
+        assert history[-1]["content"][0]["text"] == report
+    else:
+        assert [e["payload"]["code"] for e in events if e["type"] == "run_failed"] == ["provider_timeout"]
+
+
 def test_replayed_capability_request_keeps_one_identity_and_two_status_events(tmp_path):
     from backend.agent_tools import build_story_tool_registry
 

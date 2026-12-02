@@ -579,3 +579,56 @@ def test_a_delivery_download_refuses_to_serve_anything_outside_its_own_folder(tm
     moved = client.get(f"/api/story/deliveries/{artifact_id}/download?project_id=default")
     assert moved.status_code >= 400, moved.status_code
     assert "SQLite format" not in moved.text[:200]
+
+
+def test_a_missing_delivery_file_answers_its_own_code_not_a_generic_400(tmp_path, monkeypatch):
+    """「文件没了」和「你请求写错了」是两件事，界面要能分开（P0-2）。
+
+    以前两者都是 400 `invalid_payload`，前端无法区分，于是只能静默。
+    """
+    client = _http(tmp_path, monkeypatch)
+    client.post(
+        "/api/story/chapters",
+        json={"note_path": "01.md", "title": "第一章", "content": "她推门进来。", "status": "completed"},
+    )
+    delivery = client.post("/api/story/deliveries", json={"format": "markdown"})
+    assert delivery.status_code == 200, delivery.text
+    artifact_id = delivery.json()["id"]
+
+    Path(delivery.json()["artifact_path"]).unlink()
+
+    missing = client.get(f"/api/story/deliveries/{artifact_id}/download?project_id=default")
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["detail"]["code"] == "delivery_file_missing"
+
+    unknown = client.get("/api/story/deliveries/delivery_does_not_exist/download?project_id=default")
+    assert unknown.status_code == 404, unknown.text
+    assert unknown.json()["detail"]["code"] == "delivery_artifact_not_found"
+
+
+def test_a_delivery_download_survives_the_vault_being_moved(tmp_path, monkeypatch):
+    """真实 vault 上 4/4 下载 400 的形状：记录里的绝对路径指向旧 vault 根。
+
+    这里把 vault 整个搬走，再要求下载仍然 200 —— 这是 P0-2 的端到端判据。
+    """
+    import shutil
+
+    client = _http(tmp_path, monkeypatch)
+    client.post(
+        "/api/story/chapters",
+        json={"note_path": "01.md", "title": "第一章", "content": "她推门进来。", "status": "completed"},
+    )
+    delivery = client.post("/api/story/deliveries", json={"format": "markdown"})
+    assert delivery.status_code == 200, delivery.text
+    artifact_id = delivery.json()["id"]
+
+    moved = tmp_path / "moved-vault"
+    shutil.move(str(tmp_path / ".storyide"), str(moved / ".storyide"))
+    shutil.move(str(tmp_path / "01.md"), str(moved / "01.md"))
+    from backend import main
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(moved))
+
+    downloaded = client.get(f"/api/story/deliveries/{artifact_id}/download?project_id=default")
+    assert downloaded.status_code == 200, downloaded.text
+    assert "她推门进来" in downloaded.text

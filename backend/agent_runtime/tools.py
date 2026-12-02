@@ -25,11 +25,15 @@ from typing import Any, Mapping, Sequence
 from pydantic import ValidationError
 
 from ..agent_core.types import TextContent, ToolSpec
+from ..agent_tool_contracts import RawArgumentContract, validate_tool_arguments
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred, ToolRejected
 from ..agent_tool_provenance import PROVENANCE_KEY, classify_tool_sources
+from yanxu_harness.errors import OutcomeUnknown
+
 from ..agent_tools import (
     SCOPE_AUDIT_KEY,
     AgentLoopCircuitOpen,
+    AgentOutcomeUnknown,
     AgentPlanBudgetExceeded,
     AgentPlanPhaseViolation,
     AgentToolContext,
@@ -40,12 +44,14 @@ from ..agent_tools import (
 
 __all__ = [
     "STOP_RUN_KEY",
+    "UNKNOWN_RUN_KEY",
     "SUSPEND_KEY",
     "argument_validator_for",
     "core_tools",
     "run_gateway_tool",
     "stop_for_suspension",
     "suspension_payload",
+    "unknown_run_payload",
 ]
 
 
@@ -69,11 +75,39 @@ def args_schema_for_projection(args_model: type[Any]) -> dict[str, Any]:
 # 兼容旧名字：调用点很多，改名不必连带改一圈
 _args_schema_for_projection = args_schema_for_projection
 
+
+#: 原始 JSON Schema 的投影缓存。键是**冻结合同本身**（含版本），不是发现时临时造的类；
+#: 一个发现产出的合同对象被替换后自然不再命中。容量有上限，满了整体清空（schema 小、
+#: 重建便宜，宁可少命中也不让缓存无界）。
+_RAW_SCHEMA_CACHE: dict[tuple[str, RawArgumentContract], dict[str, Any]] = {}
+_RAW_SCHEMA_CACHE_LIMIT = 256
+
+
+def tool_args_schema(definition: Any) -> dict[str, Any]:
+    """The one projection entry point: Pydantic models and raw contracts share it."""
+
+    contract = getattr(definition, "raw_arguments", None)
+    if contract is None:
+        return args_schema_for_projection(definition.args_model)
+    key = (str(contract.version), contract)
+    cached = _RAW_SCHEMA_CACHE.get(key)
+    if cached is None:
+        cached = deepcopy(dict(contract.schema()))
+        if len(_RAW_SCHEMA_CACHE) >= _RAW_SCHEMA_CACHE_LIMIT:
+            _RAW_SCHEMA_CACHE.clear()
+        _RAW_SCHEMA_CACHE[key] = cached
+    return deepcopy(cached)
+
 SUSPEND_KEY = "storyide_suspend"
 # 宿主的「停下整跑」信号在 core 结果里的那一格。core 的执行器按上游形状把任何异常折成
 # `is_error` 结果 —— 对普通工具失败是对的，对停止信号是错的：一次本该立刻结束的跑会一路
 # 烧到轮数上限，作者读到的代码也从 `agent_loop_circuit_open` 变成「达到上限」。
 STOP_RUN_KEY = "storyide_stop_run"
+
+#: 中立结果 unknown 的整停信号。与 `STOP_RUN_KEY` 分开：前者是「这一跑到此为止」的
+#: 安全/计划边界，这里是「效果可能已经发生、没有终态证据」，终态必须是 outcome_unknown
+#: 而不是 failed（failed 会被当成「可以重试/没落地」）。
+UNKNOWN_RUN_KEY = "storyide_outcome_unknown"
 
 
 def _model_text(value: Any) -> str:
@@ -113,6 +147,22 @@ async def run_gateway_tool(
         return {
             "content": [TextContent(text="等待作者回答后继续。")],
             "details": {"kind": deferred.kind, SUSPEND_KEY: metadata},
+            "usage": None,
+            "terminate": True,
+        }
+    except (AgentOutcomeUnknown, OutcomeUnknown) as unknown:
+        # 适配器/桥接层已经判定「可能已派发、没有合法终态」。不许把它折成普通工具失败再让
+        # 模型继续：账本里那一行是 outcome_unknown，这一跑也必须停在这里。
+        return {
+            "content": [TextContent(text="外部调用的结果未知，已停止本次运行；需要业务证据核对。")],
+            "details": {
+                "kind": "outcome_unknown",
+                UNKNOWN_RUN_KEY: {
+                    "code": "outcome_unknown",
+                    "message": str(getattr(unknown, "reason", unknown) or "outcome unknown"),
+                    "operation_id": str(getattr(unknown, "operation_id", "") or ""),
+                },
+            },
             "usage": None,
             "terminate": True,
         }
@@ -194,10 +244,9 @@ def argument_validator_for(registry: AgentToolRegistry):
 
     def validate(tool: ToolSpec, args: dict) -> dict:
         definition = registry.get(tool.name)
-        try:
-            definition.args_model.model_validate(dict(args or {}))
-        except ValidationError as exc:
-            raise ToolArgsInvalid(f"Invalid arguments for {definition.name}: {exc}") from exc
+        # MCP definitions validate against their raw JSON Schema; both branches must
+        # produce the same vocabulary and must never rewrite the model's arguments.
+        validate_tool_arguments(definition, args)
         # 原样回传：归一化是网关里 `args_model.model_validate` 那一步的事。
         # 校验器若把 `model_dump()` 的补全结果交回去，会凭空多出带默认值的键，
         # args 指纹就再也不等于作者批准时看到的那份 —— 每笔批准的写都会被拒。
@@ -243,7 +292,7 @@ def core_tools(
             ToolSpec(
                 name=definition.name,
                 description=definition.description,
-                parameters=_args_schema_for_projection(definition.args_model),
+                parameters=tool_args_schema(definition),
                 label=definition.name,
                 execute=execute,
                 # §5.1#5：能停下来等作者的调用必须串行执行 —— 并行会让一笔还没批的写和后面的
@@ -268,6 +317,16 @@ def suspension_payload(results: Sequence[Any]) -> Mapping[str, Any] | None:
     return None
 
 
+def unknown_run_payload(results: Sequence[Any]) -> Mapping[str, Any] | None:
+    """从一批工具结果里取出「未知结果」整停载荷（账本里那笔必须仍是 outcome_unknown）。"""
+
+    for message in results:
+        details = getattr(message, "details", None)
+        if isinstance(details, Mapping) and details.get(UNKNOWN_RUN_KEY) is not None:
+            return dict(details[UNKNOWN_RUN_KEY])
+    return None
+
+
 def stop_run_payload(results: Sequence[Any]) -> Mapping[str, Any] | None:
     """从一批工具结果里取出宿主那份「停下整跑」载荷（代码与人话都在里面）。"""
     for message in results:
@@ -283,4 +342,5 @@ def stop_for_suspension(turn_end: Any) -> bool:
     return (
         suspension_payload(results) is not None
         or stop_run_payload(results) is not None
+        or unknown_run_payload(results) is not None
     )

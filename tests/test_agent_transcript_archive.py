@@ -407,12 +407,22 @@ def test_large_waiting_history_keeps_the_approval_and_raw_snapshot(tmp_path):
     assert [item["message"] for item in archive["entries"]] == history
 
 
-def test_large_waiting_checkpoint_rehydrates_messages_from_snapshot_after_restart(tmp_path):
+@pytest.mark.parametrize("archived_prefix_count", [0, 588, 1001])
+def test_large_waiting_checkpoint_rehydrates_messages_from_snapshot_after_restart(tmp_path, archived_prefix_count):
     store = _store(tmp_path)
     session = store.create_session(title="large checkpoint")
     turn = store.create_turn(session["id"], request_id="large-checkpoint", prompt="继续")
     attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="worker-checkpoint")
     assert attempt is not None
+
+    if archived_prefix_count:
+        store.append_transcript_entries(
+            session["id"],
+            [
+                {"entry_id": f"prefix-{index}", "message": {"role": "user", "content": f"Earlier {index}"}}
+                for index in range(archived_prefix_count)
+            ],
+        )
 
     args = {"subject": "ent-1", "predicate": "现状", "object": "练气三层"}
     tool_call = ToolCall(id="call-large", name="write_material_change", arguments=args)

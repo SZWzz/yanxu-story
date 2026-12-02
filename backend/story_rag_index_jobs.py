@@ -145,6 +145,27 @@ def enqueue_index_refresh(
             "status": str(existing["status"]),
             "reused": True,
         }
+    if replayed:
+        # 2026-11-28 审计 A1：同一个 `request_id` 重放时，原 job 可能**已经跑完**
+        # （刷新现在是同步执行的），于是 `active_refresh_job` 找不到它。
+        # 以前这里会新建一个 job —— 同一个作者动作变成两次刷新。
+        # 幂等账本说「这个 key 见过」，就该把原 job 还回去。
+        with store.transaction() as connection:
+            row = connection.execute(
+                "SELECT job_id FROM story_job_idempotency "
+                "WHERE project_id = ? AND idempotency_key = ?",
+                (store.project_id, key),
+            ).fetchone()
+        previous_job = (
+            DurableJobService(store).get(str(row["job_id"])) if row is not None else None
+        )
+        if previous_job is not None:
+            return {
+                "project_id": store.project_id,
+                "job_id": str(previous_job["id"]),
+                "status": str(previous_job["status"]),
+                "reused": True,
+            }
 
     job = DurableJobService(store).enqueue(
         task=RAG_INDEX_REFRESH_TASK,

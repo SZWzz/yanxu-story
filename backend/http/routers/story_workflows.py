@@ -12,7 +12,7 @@ from ...http.story_json_budget import (
     check_story_json_write_response,
     require_story_json_write_budget,
 )
-from ...project_context import context_for_runtime, notes_dir_for_runtime
+from ...project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
 from ...project_backup_service import (
     BackupError,
     create_project_backup,
@@ -30,7 +30,7 @@ api_router = APIRouter()
 def get_project_context(project_id: str | None = None):
     """Resolve a project context through the active app runtime."""
 
-    return context_for_runtime(current_runtime(), project_id)
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:

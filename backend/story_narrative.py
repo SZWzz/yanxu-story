@@ -16,10 +16,18 @@ import json
 from pathlib import Path, PurePosixPath
 import random
 import re
+import io
 import uuid
+import zipfile
 from typing import Any, Iterable, Mapping
 
 from .ai import get_model_settings_snapshot, story_task_output_protocol
+from .delivery_paths import (
+    DELIVERY_EXTENSIONS,
+    delivery_root,
+    relative_delivery_path,
+    resolve_delivery_path,
+)
 from .document_service import DocumentService
 from .execution_admission import execution_admission_lock
 from .story_jobs import DurableJobService, JobError
@@ -82,7 +90,11 @@ SETTING_CANDIDATE_STATUSES = {"staged", "applied", "rejected", "stale", "outcome
 NARRATIVE_KINDS = {"setting", "direction", "outline", "draft", "review"}
 NARRATIVE_STATUSES = {"queued", "running", "succeeded", "failed", "canceled", "outcome_unknown", "stale"}
 DRAFT_STATUSES = {"staged", "applied", "rejected", "stale"}
-DELIVERY_FORMATS = {"markdown", "html"}
+#: 交付格式（2026-11-24 创作者缺失功能 1）。`epub` / `docx` 是二进制 ZIP，
+#: 所以 `create_delivery` 的落盘要按格式分文本/字节两条路。
+#: 后缀表不在这里 —— 它在 `delivery_paths.DELIVERY_EXTENSIONS`，只有那一份。
+DELIVERY_FORMATS = set(DELIVERY_EXTENSIONS)
+BINARY_DELIVERY_FORMATS = {"epub", "docx"}
 MAX_DRAFT_CANDIDATE_REVIEW_BYTES = 512 * 1024
 
 
@@ -135,6 +147,12 @@ class NarrativeError(StoryStateError):
     @staticmethod
     def _code_for(message: str) -> str:
         text = str(message).lower()
+        # P0-2：交付产物的两种"不在"各有自己的码。新代码一律显式给码，
+        # 这两条只是老调用点没给码时的兜底。
+        if "delivery artifact" in text and "unavailable" in text:
+            return "delivery_file_missing"
+        if "delivery artifact" in text and "not found" in text:
+            return "delivery_artifact_not_found"
         if "selected card is invalid" in text or "selected_card_id requires" in text:
             return "narrative_card_invalid"
         if "card" in text and "must be selected" in text:
@@ -2604,24 +2622,136 @@ class NarrativeStore:
             "artifact_id": None,
         }
 
+    @staticmethod
+    def _render_epub(title: str, chapters: list[tuple[str, str]]) -> bytes:
+        """最小 EPUB 3（2026-11-24 创作者缺失功能 1）。
+
+        **`mimetype` 必须是第一个条目且不压缩** —— 这是 EPUB 规范的硬要求，
+        写错则所有阅读器拒收。所以它单独 `writestr` 且 `ZIP_STORED`。
+        """
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                zipfile.ZipInfo("mimetype"),
+                "application/epub+zip",
+                compress_type=zipfile.ZIP_STORED,
+            )
+            archive.writestr(
+                "META-INF/container.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+                'media-type="application/oebps-package+xml"/></rootfiles></container>',
+            )
+            items: list[str] = []
+            spine: list[str] = []
+            for index, (chapter_title, content) in enumerate(chapters, start=1):
+                name = f"chapter-{index}.xhtml"
+                body = "".join(
+                    f"<p>{html_escape(paragraph)}</p>"
+                    for paragraph in content.split("\n")
+                    if paragraph.strip()
+                )
+                archive.writestr(
+                    f"OEBPS/{name}",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN">'
+                    f"<head><title>{html_escape(chapter_title)}</title></head>"
+                    f"<body><h2>{html_escape(chapter_title)}</h2>{body}</body></html>",
+                )
+                items.append(
+                    f'<item id="chapter{index}" href="{name}" media-type="application/xhtml+xml"/>'
+                )
+                spine.append(f'<itemref idref="chapter{index}"/>')
+            archive.writestr(
+                "OEBPS/content.opf",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
+                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                f'<dc:identifier id="bookid">urn:uuid:{uuid.uuid4()}</dc:identifier>'
+                f"<dc:title>{html_escape(title)}</dc:title>"
+                "<dc:language>zh-CN</dc:language></metadata>"
+                f'<manifest>{"".join(items)}</manifest>'
+                f'<spine>{"".join(spine)}</spine></package>',
+            )
+        return buffer.getvalue()
+
+    @staticmethod
+    def _render_docx(title: str, chapters: list[tuple[str, str]]) -> bytes:
+        """最小 OOXML（2026-11-24 创作者缺失功能 1）。
+
+        命名空间写错会让 Word 报「文件损坏」，所以四个部件都按 ECMA-376 的最小形状写。
+        """
+        def paragraph(text: str, *, bold: bool = False, size: int = 24) -> str:
+            run_props = f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr>' if bold else f'<w:rPr><w:sz w:val="{size}"/></w:rPr>'
+            return (
+                "<w:p><w:r>" + run_props
+                + f'<w:t xml:space="preserve">{html_escape(text)}</w:t></w:r></w:p>'
+            )
+
+        body: list[str] = [paragraph(title, bold=True, size=36)]
+        for chapter_title, content in chapters:
+            body.append(paragraph(chapter_title, bold=True, size=28))
+            for line in content.split("\n"):
+                if line.strip():
+                    body.append(paragraph(line))
+        document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body>{"".join(body)}</w:body></w:document>'
+        )
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>"
+        )
+        rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>"
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("[Content_Types].xml", content_types)
+            archive.writestr("_rels/.rels", rels)
+            archive.writestr("word/document.xml", document)
+        return buffer.getvalue()
+
     def _render_delivery(
         self,
         preview: Mapping[str, Any],
         *,
         title: str,
         chapter_contents: Mapping[str, str] | None = None,
-    ) -> tuple[str, str]:
-        parts: list[str] = []
+    ) -> tuple[str | bytes, str]:
+        """渲染交付产物。文本格式返回 `str`，二进制格式（epub/docx）返回 `bytes`。"""
+        resolved: list[tuple[str, str]] = []
         for chapter in preview["chapters"]:
             if chapter_contents is None:
                 content = self._chapter_content(chapter) or ""
             else:
                 content = chapter_contents.get(str(chapter["id"]), "")
+            resolved.append((str(chapter["title"]), content))
+
+        if preview["format"] == "epub":
+            return self._render_epub(title, resolved), "application/epub+zip"
+        if preview["format"] == "docx":
+            return (
+                self._render_docx(title, resolved),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+
+        parts: list[str] = []
+        for chapter_title, content in resolved:
             if preview["format"] == "markdown":
-                parts.append(f"## {chapter['title']}\n\n{content.rstrip()}\n")
+                parts.append(f"## {chapter_title}\n\n{content.rstrip()}\n")
             else:
                 escaped = html_escape(content).replace("\n", "<br>\n")
-                parts.append(f"<article><h2>{html_escape(chapter['title'])}</h2><p>{escaped}</p></article>")
+                parts.append(f"<article><h2>{html_escape(chapter_title)}</h2><p>{escaped}</p></article>")
         if preview["format"] == "markdown":
             return f"# {title}\n\n" + "\n".join(parts), "text/markdown; charset=utf-8"
         body = "\n".join(parts)
@@ -2672,12 +2802,16 @@ class NarrativeStore:
             title=resolved_title,
             chapter_contents=chapter_contents,
         )
-        extension = "md" if preview["format"] == "markdown" else "html"
-        destination_root = (self.store.vault_root / ".storyide" / "deliveries" / self.store.project_id).resolve()
+        extension = DELIVERY_EXTENSIONS[preview["format"]]
+        destination_root = delivery_root(self.store.vault_root, self.store.project_id)
         destination_root.mkdir(parents=True, exist_ok=True)
         artifact_id = f"delivery_{uuid.uuid4().hex}"
-        destination = destination_root / f"{artifact_id}.{extension}"
-        destination.write_text(content, encoding="utf-8", newline="")
+        destination = destination_root / f"{artifact_id}{extension}"
+        # epub/docx 是二进制 ZIP：`write_text` 会把它们写坏（2026-11-24 创作者缺失功能 1）。
+        if isinstance(content, bytes):
+            destination.write_bytes(content)
+        else:
+            destination.write_text(content, encoding="utf-8", newline="")
         manifest = {
             "project_id": self.store.project_id,
             "title": resolved_title,
@@ -2716,7 +2850,9 @@ class NarrativeStore:
                     preview["format"],
                     _json(preview),
                     _json(manifest),
-                    str(destination),
+                    # 存相对 vault 根的路径：绝对路径会随 vault 搬家而失效，
+                    # 而文件其实好好躺在新的交付目录里（P0-2）。
+                    relative_delivery_path(self.store.project_id, destination.name),
                     now,
                     now,
                 ),
@@ -2734,8 +2870,9 @@ class NarrativeStore:
                 (artifact_id, self.store.project_id),
             ).fetchone()
         if row is None:
-            raise NarrativeError("delivery artifact not found")
+            raise NarrativeError("delivery artifact not found", code="delivery_artifact_not_found")
         artifact = self._decode_delivery(row)
+        self._resolve_delivery_artifact(artifact)
         artifact["freshness"] = self._delivery_freshness(artifact)
         return artifact
 
@@ -2748,6 +2885,11 @@ class NarrativeStore:
         current_snapshot = self._current_delivery_snapshot()
         artifacts = [self._decode_delivery(row) for row in rows]
         for artifact in artifacts:
+            # P1（2026-11-25）：列表不端 `preflight` —— 界面不读它，而它占单行 80%
+            # （真实 vault：单行 10,511B，其中 preflight 8,395B）。详情接口仍保留它，
+            # 那是「这份交付当时为什么能生成」的证据。
+            artifact.pop("preflight", None)
+            self._resolve_delivery_artifact(artifact)
             artifact["freshness"] = self._delivery_freshness(artifact, current_snapshot)
             # 作者看得懂的两格（Figma 205：`决裂之后.md` / `41 KB`）：文件名与字节数。
             # 路径本身仍不出接口 —— 下载走 `/download`，界面不需要也不该拿到磁盘位置。
@@ -2758,6 +2900,19 @@ class NarrativeStore:
             except OSError:
                 artifact["byte_size"] = None
         return artifacts
+
+    def _resolve_delivery_artifact(self, artifact: dict[str, Any]) -> None:
+        """把库里存的相对路径换成绝对路径，并说明文件到底在不在。
+
+        解析不到时**原样留着存的值** —— 让下载路由去报"文件不在"，
+        而不是在这里编一个不存在的路径。`has_file` 是界面唯一该读的那一格。
+        """
+
+        stored = artifact.get("artifact_path")
+        resolved = resolve_delivery_path(self.store.vault_root, self.store.project_id, stored)
+        artifact["has_file"] = resolved is not None
+        if resolved is not None:
+            artifact["artifact_path"] = str(resolved)
 
     def _current_delivery_snapshot(self) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
         chapters = self._ordered_delivery_chapters()
@@ -2772,6 +2927,10 @@ class NarrativeStore:
         artifact: Mapping[str, Any],
         current_snapshot: tuple[list[dict[str, Any]], dict[str, str | None]] | None = None,
     ) -> dict[str, str]:
+        # 文件不在磁盘上时，"与当前稿件一致"这句话没有意义 —— 以前这里从不看文件，
+        # 于是删掉产物之后 freshness 仍报 fresh（P0-2 实测）。
+        if artifact.get("has_file") is False:
+            return {"state": "unverifiable", "reason": "artifact_file_missing"}
         manifest = artifact.get("manifest") if isinstance(artifact.get("manifest"), Mapping) else {}
         chapters, current_fingerprints = current_snapshot or self._current_delivery_snapshot()
         current_ids = [str(chapter["id"]) for chapter in chapters]

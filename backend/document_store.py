@@ -73,6 +73,9 @@ class DocumentStore:
                 """
             )
             # A vault that was opened before T09 has the table but not the columns.
+            from .project_onboarding import install_usage_trigger
+
+            install_usage_trigger(connection, "documents")
             for column, declaration in (
                 ("trashed_at", "TEXT"),
                 ("trash_id", "TEXT"),

@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from .agent_tool_outcomes import ToolArgsInvalid
 from .story_state import StoryStateStore
 
 
@@ -48,12 +49,20 @@ class AgentToolContext:
     # 等于让作者每按一次「拒绝」就再收到一次同样的审批提示。
     declined_interactions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     operation_journal: Any | None = None
+    # Server-selected tools that this host may declare to this run. This is a
+    # deployment fact; unlike ``available_tool_names`` it does not narrow to
+    # the current provider request or grant execution authority.
+    deployable_tool_names: frozenset[str] | None = None
+    # Tool schemas declared to the current model batch. Tool execution remains
+    # bound to the signed exposure manifest and authorization gateway.
     available_tool_names: frozenset[str] | None = None
     authorization_mode: str = "auto"
     # ToolLoopGuard stays an opaque host dependency to avoid importing the
     # handler module back into this shared contract module.
     loop_guard: Any | None = None
     operation_id: str | None = None
+    #: AC32：工具派发的 typed 计量器（unit=`dispatches`）。None = 这一跑没有接账本。
+    dispatch_meter: Any | None = None
     # Frozen server-side target/source versions from the approved preview.
     # Model arguments may repeat these values but never establish them.
     approval_baseline: Mapping[str, Any] = field(default_factory=dict)
@@ -75,12 +84,28 @@ class AgentToolContext:
 
 
 @dataclass(frozen=True)
+class RawArgumentContract:
+    """An argument contract whose schema is *not* a Pydantic model (MCP).
+
+    ``schema`` returns the frozen JSON Schema document (a fresh copy each call, so a
+    projection cannot mutate the definition); ``validate`` runs the real JSON Schema
+    validator and returns the caller's mapping **unchanged** on success — no defaults
+    filled in, no type coercion, no unknown keys dropped. ``version`` is the frozen
+    definition version, and it is what a schema cache may key on (never a transient
+    model class created by a discovery).
+    """
+
+    schema: Callable[[], Mapping[str, Any]]
+    validate: Callable[[Mapping[str, Any]], Mapping[str, Any]]
+    version: str = ""
+
+
+@dataclass(frozen=True)
 class ToolDefinition:
     """One model-visible tool and its StoryIDE adapter."""
 
     name: str
     description: str
-    args_model: type[BaseModel]
     category: str
     access: ToolAccess
     handler: ToolHandler
@@ -100,6 +125,52 @@ class ToolDefinition:
     # Actual handler effects are catalog metadata, distinct from the approval
     # mode and the route phase that exposed this tool.
     side_effects: tuple[str, ...] = ()
+    #: The old, Pydantic-based argument path. Exactly one of ``args_model`` /
+    #: ``raw_arguments`` is set (enforced below); every validation/schema call site goes
+    #: through the helpers in this module instead of reading either field directly.
+    args_model: type[BaseModel] | None = None
+    #: The raw JSON-Schema path (MCP). Kept separate on purpose: translating arbitrary
+    #: schemas into Pydantic fields is how oneOf/ref/unknown keys silently change.
+    raw_arguments: RawArgumentContract | None = None
+    #: A synchronous, no-I/O refusal a host can run before admission (drift/revocation).
+    #: Forwarded to the harness declaration and executed by the host bridge before the
+    #: gateway records an intent.
+    dispatch_guard: Callable[[Mapping[str, Any]], str | None] | None = None
+    #: Frozen, non-secret facts a recovered run must re-check (MCP: server, original tool
+    #: name, definition version, effects, policy/config/secret revisions, protocol and
+    #: transport). It travels into the operation preview and the checkpoint fingerprint;
+    #: it never carries a credential or a connection handle.
+    binding_metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (self.args_model is None) == (self.raw_arguments is None):
+            raise ValueError(
+                f"{self.name}: exactly one of args_model / raw_arguments must be provided"
+            )
+
+
+def validate_tool_arguments(definition: ToolDefinition, raw_args: Mapping[str, Any]) -> Any:
+    """The single validation entry point (preview, core validator, gateway).
+
+    The Pydantic branch keeps the historical error message and dump; the raw branch
+    returns the model's mapping untouched so the argument fingerprint stays exactly
+    what the model asked for.
+    """
+
+    arguments = dict(raw_args or {})
+    if definition.raw_arguments is not None:
+        try:
+            return definition.raw_arguments.validate(arguments)
+        except ToolArgsInvalid:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the contract raises its own errors
+            raise ToolArgsInvalid(f"{definition.name}: {exc}") from exc
+    model = definition.args_model
+    assert model is not None  # enforced by __post_init__
+    try:
+        return model.model_validate(arguments)
+    except ValidationError as exc:
+        raise ToolArgsInvalid(f"Invalid arguments for {definition.name}: {exc}") from exc
 
 
 def _agent_idempotency_key(ctx: AgentToolContext, suffix: str) -> str:

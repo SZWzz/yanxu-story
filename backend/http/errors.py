@@ -42,7 +42,10 @@ def story_http_error(error: StoryStateError) -> HTTPException:
             status_code=error.status,
             detail={"code": error.code, "message": str(error)},
         )
-    return HTTPException(status_code=400, detail=str(error))
+    message = str(error)
+    if "project not found" in message.lower():
+        return HTTPException(status_code=404, detail={"code": "project_not_found", "message": message})
+    return HTTPException(status_code=400, detail=message)
 
 
 def narrative_http_error(error: Exception) -> HTTPException:
@@ -50,7 +53,13 @@ def narrative_http_error(error: Exception) -> HTTPException:
 
     code = getattr(error, "code", None) or "invalid_payload"
     message = str(error)
-    status_code = 404 if code == "narrative_run_not_found" else 413 if code == "request_too_large" else 409 if code in {
+    status_code = 404 if code in {
+        "narrative_run_not_found",
+        # P0-2：交付产物"记录在、文件没了"与"记录不存在"都是 404 —— 以前前者落到
+        # `invalid_payload` 400，界面分不出"文件没了"和"请求写错了"。
+        "delivery_artifact_not_found",
+        "delivery_file_missing",
+    } else 413 if code == "request_too_large" else 409 if code in {
         "card_stale",
         "stale_result",
         "revision_conflict",
@@ -67,6 +76,8 @@ def workflow_http_error(error: Exception) -> HTTPException:
 
     if isinstance(error, NarrativeError):
         return narrative_http_error(error)
+    if isinstance(error, StoryStateError):
+        return story_http_error(error)
     detail = getattr(error, "code", None) or str(error)
     status_code = getattr(error, "status", None)
     if not isinstance(status_code, int) or status_code < 400:

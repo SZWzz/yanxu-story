@@ -210,6 +210,7 @@ def test_the_old_core_path_is_an_alias_not_a_second_implementation() -> None:
         "cancellation",
         "events",
         "messages",
+        "outcome",
         "queues",
         "stream",
         "tool_execution",
@@ -875,6 +876,9 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
     """
     allowed = {
         "backend/agent_database.py",
+        # A0-4/A0-5：会话、审计与登录冷却住在 <vault>/.storyide/auth.sqlite3，
+        # 与故事库分开；它是持久层，不是业务层。
+        "backend/auth/store.py",
         "backend/story_state.py",
         "backend/story_backup.py",
         "backend/knowledge_store.py",

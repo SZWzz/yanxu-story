@@ -496,6 +496,45 @@ async def import_documents(request: Request, payload: dict, project_id: str | No
         raise _document_write_error(exc) from exc
 
 
+@api_router.post("/documents/replace", tags=["Documents"])
+@rate_limit("10/minute")
+async def replace_documents(request: Request, payload: dict, project_id: str | None = None):
+    """跨全书替换（2026-11-24 创作者缺失功能 3）。
+
+    `dry_run=true` 只报命中与上下文，不写盘。真写时逐篇走 CAS 保存，
+    任一篇失败就停并如实报告 `status: "partial"`。
+    """
+    find = payload.get("find")
+    replace = payload.get("replace")
+    if not isinstance(find, str) or not isinstance(replace, str):
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'invalid_request', 'message': 'find and replace must be strings'},
+        )
+    paths = payload.get("paths")
+    if paths is not None and not isinstance(paths, list):
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'invalid_request', 'message': 'paths must be a list'},
+        )
+    try:
+        service = _document_service(project_id)
+        return service.replace_all(
+            find=find,
+            replace=replace,
+            dry_run=bool(payload.get("dry_run", True)),
+            paths=[str(path) for path in paths] if paths else None,
+        )
+    except ValueError as exc:
+        # 空 `find`、`find == replace` 这类是**请求问题**，不是服务端故障 —— 给 400。
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'invalid_request', 'message': str(exc)},
+        ) from exc
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
 @api_router.post("/documents/export", tags=["Documents"])
 @rate_limit("20/minute")
 async def export_documents(request: Request, payload: dict, project_id: str | None = None):

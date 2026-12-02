@@ -121,7 +121,23 @@ def list_entities(store: Any, *, kind: str | None=None, query: str | None=None, 
                 f"SELECT * FROM entities WHERE {' AND '.join(clauses)} ORDER BY lower(name), id{window}",
                 params,
             ).fetchall()
-        return [store._entity(row) for row in rows]
+        # P1-2（2026-11-25）：列表只端一行摘要。界面把它渲染成 `truncate`（约 30–40 字可见），
+        # 而真实 vault 里最长的一条小传 665 字 —— 剩下 600 多字白传。
+        # 筛选在 SQL 里做（`summary LIKE ?`），所以截断返回值不影响搜索。
+        return [_truncate_summary(store._entity(row)) for row in rows]
+
+
+#: 列表行里 `summary` 的上限。列表只显示一行，200 字足够覆盖任何视口。
+LIST_SUMMARY_LIMIT = 200
+
+
+def _truncate_summary(entity: dict[str, Any]) -> dict[str, Any]:
+    """把列表行的 `summary` 截成前缀。详情接口不走这里，全文仍在。"""
+
+    summary = entity.get("summary")
+    if isinstance(summary, str) and len(summary) > LIST_SUMMARY_LIMIT:
+        entity["summary"] = summary[:LIST_SUMMARY_LIMIT]
+    return entity
 
 
 def list_entity_options(store: Any, *, query: str | None=None, kind: str | None=None, status: str | None='active', limit: int=50, offset: int=0) -> list[dict[str, Any]]:

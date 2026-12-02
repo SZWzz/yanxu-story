@@ -205,6 +205,12 @@ class DecisionModelSemanticRouter:
         self._stop: SemanticRouteOutcome | None = None
         self._dispatch_trace: dict[str, Any] = {}
         self._dispatch_state: tuple[bool, str] = (False, "not_called")
+        self._budget_guard: Any = None
+
+    def bind_budget_guard(self, guard: Any) -> None:
+        """把这一次派发挂到根 typed 账上（AC32）；不设置时行为与旧版一致。"""
+
+        self._budget_guard = guard
 
     @property
     def revision(self) -> str:
@@ -423,6 +429,47 @@ class DecisionModelSemanticRouter:
         }
 
     async def _dispatch_and_parse(
+        self,
+        body: Mapping[str, Any],
+        profiles: tuple[Any, ...],
+        *,
+        input_truncated: bool,
+        cancellation_token: Any,
+    ) -> tuple[SemanticRouteOutcome, bool, str]:
+        guard = self._budget_guard
+        if guard is None:
+            return await self._dispatch_and_parse_unmetered(
+                body, profiles,
+                input_truncated=input_truncated,
+                cancellation_token=cancellation_token,
+            )
+        reservation = await guard.reserve()
+        if reservation is None:
+            return (
+                SemanticRouteOutcome(
+                    "failed", backend_revision=self.revision,
+                    fallback_reason="decision_budget_exhausted",
+                ),
+                False,
+                "not_called",
+            )
+        try:
+            outcome, request_sent, result_source = await self._dispatch_and_parse_unmetered(
+                body, profiles,
+                input_truncated=input_truncated,
+                cancellation_token=cancellation_token,
+            )
+        except BaseException:
+            # 请求可能已经离开本机：保守按未知占用，绝不退款。
+            await guard.settle(reservation, unknown=True)
+            raise
+        if not request_sent:
+            await guard.release(reservation, note="decision request never left the host")
+        else:
+            await guard.settle(reservation, unknown=outcome.status == "timeout")
+        return outcome, request_sent, result_source
+
+    async def _dispatch_and_parse_unmetered(
         self,
         body: Mapping[str, Any],
         profiles: tuple[Any, ...],

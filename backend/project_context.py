@@ -122,12 +122,38 @@ class ProjectContextRegistry:
 
 
 def context_for_runtime(runtime: Any, project_id: str | None = None) -> ProjectContext:
-    """Resolve one context from an app-owned runtime and its vault registry."""
+    """Resolve one context from an app-owned runtime and its vault registry.
+
+    这是**工厂**：任何形状合法的 id 都给 context，不检查项目是否存在。
+    建项目、删项目、恢复、认领这些生命周期流程必须先拿到一个还不存在的项目的
+    context，所以它们必须用这一条。
+
+    读接口请用 `existing_context_for_runtime`（P0-4）。
+    """
 
     return runtime.project_contexts.get(
         runtime.config["storage"]["notes_dir"],
         runtime.project_id if project_id is None else project_id,
     )
+
+
+def existing_context_for_runtime(runtime: Any, project_id: str | None = None) -> ProjectContext:
+    """Like `context_for_runtime`, but an explicitly named project must exist.
+
+    P0-4（2026-11-24 第二轮审计）：`ProjectContextRegistry.get` 对任何**形状合法**的 id
+    都无条件造一个 context，从不检查项目是否存在。于是
+    `GET /api/story/word-count?project_id=probe-ghost` 返回 200，
+    `PUT .../target` 甚至**真的写进了库**（真实 vault 因此多了一行，已清掉）。
+
+    检查**不能**放进 `context_for_runtime`：建项目、删项目、恢复、认领这些流程
+    必须先拿到一个还不存在的项目的 context（实测：`create_project` 会因此 400）。
+    所以分成两个入口 —— 读接口用这个，生命周期流程继续用上面那个。
+    """
+
+    context = context_for_runtime(runtime, project_id)
+    if project_id is not None and project_id != runtime.project_id:
+        context.story_store.get_project(create_if_missing=False)
+    return context
 
 
 def story_store_for_runtime(runtime: Any, project_id: str | None = None) -> StoryStateStore:

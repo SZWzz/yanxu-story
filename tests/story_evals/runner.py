@@ -239,6 +239,8 @@ def run_case(case_id: str, tmp_path: Path) -> dict[str, Any]:
     fixture = story_cases.STORY_FIXTURES[case_id]
     if str(fixture.script.get("kind") or "") == "child_readonly":
         return _run_child_readonly_case(case, fixture, tmp_path)
+    if str(fixture.script.get("kind") or "") == "child_age_scope":
+        return _run_age_scope_case(case, fixture, tmp_path)
     if str(fixture.script.get("kind") or "") == "unknown_evidence":
         return _run_unknown_evidence_case(case, fixture, tmp_path)
 
@@ -579,6 +581,9 @@ def _run_child_readonly_case(case: Any, fixture: Any, tmp_path: Path) -> dict[st
         authorization_mode="auto",
         worker_id="story-eval",
         lease_token=attempt["lease_token"],
+        # HR01：只读子任务登记需要一份可核验的服务端范围事实。故事评测这一例是**作者自己的**
+        # 只读分析（没有 POV 章节），所以显式声明作者档；不靠「快照为空」隐式落回作者档。
+        context_snapshot={"scope": "author"},
     )
     stream = core_script(output_text=str(fixture.script.get("answer") or ""))
     runner = ReadonlyChildRunner(
@@ -625,6 +630,142 @@ def _run_child_readonly_case(case: Any, fixture: Any, tmp_path: Path) -> dict[st
         "tool_result_count": 0,
         "model_requests": len(stream.calls),
         "cited_text": "",
+    }
+    outcome = story_verifiers.VERIFIERS[case.verifier](artifacts)
+    return {
+        "case_id": case.case_id,
+        "case_version": case.version,
+        "case_digest": story_cases.story_case_digest(case),
+        "instructions": case.instructions,
+        "verifier": case.verifier,
+        "verifier_digest": story_verifiers.verifier_digest(case.verifier),
+        "protocol": {
+            "suite": story_cases.STORY_SUITE_NAME,
+            "suite_version": story_cases.STORY_SUITE_VERSION,
+            "schema_version": story_cases.STORY_EVAL_SCHEMA_VERSION,
+            "scripted_provider": story_cases.SCRIPTED_PROVIDER,
+            "scripted_provider_version": story_cases.SCRIPTED_PROVIDER_VERSION,
+            "policy": story_cases.STORY_EVAL_POLICY_VERSION,
+        },
+        "harness_artifact": harness_artifact(),
+        "artifacts": artifacts,
+        "verification": {
+            "passed": outcome.passed,
+            "reasons": list(outcome.reasons),
+            "evidence": dict(outcome.evidence),
+            "infra_error": bool(outcome.infra_error),
+        },
+    }
+
+
+def _run_age_scope_case(case: Any, fixture: Any, tmp_path: Path) -> dict[str, Any]:
+    """脱敏年龄口径案例（RB-AC25）：只读核查，**不写正典**，缺项与口径差异都要有证据。
+
+    现场：世界规则里两种时长口径并存；**人物来源请求了但读不到**。所以
+    `unverified` 必须点名那一份，完成度必须因此降级（不得自称完整），父汇总必须把缺项带上，
+    且**不许**承诺"只改一处"或按多数条目裁定正典。
+    """
+
+    from backend.agent_child_runner import ReadonlyChildRunner
+    from backend.agent_core.types import Model
+    from backend.agent_tools import AgentToolContext, build_story_tool_registry
+
+    notes = tmp_path / "notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for relative, text in fixture.workspace_files:
+        target = notes / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    story = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    entity_ids: list[str] = []
+    for entity in fixture.entities:
+        created = story.create_entity(
+            kind=str(entity.get("kind") or "character"),
+            name=str(entity.get("name") or ""),
+            summary=str(entity.get("summary") or ""),
+        )
+        sync_story_record(notes, story, "entity", story.get_entity(created["id"]))
+        entity_ids.append(created["id"])
+
+    journal = AgentStore(story)
+    session = journal.create_session(authorization_mode="auto")
+    turn = journal.create_turn(session["id"], request_id=f"story-eval-{case.case_id}", prompt=case.instructions)
+    attempt = journal.claim_attempt(turn["current_attempt_id"], worker_id="story-eval")
+    assert attempt is not None
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        run_id=attempt["run_id"],
+        attempt_id=attempt["id"],
+        store=story,
+        notes_root=notes,
+        workspace_root=notes,
+        operation_journal=journal,
+        authorization_mode="auto",
+        worker_id="story-eval",
+        lease_token=attempt["lease_token"],
+        context_snapshot={"scope": "author"},
+    )
+    stream = core_script(
+        call_tools=["get_story_rules"], output_text=str(fixture.script.get("answer") or "")
+    )
+    runner = ReadonlyChildRunner(
+        registry=build_story_tool_registry(),
+        journal=journal,
+        story_store=story,
+        notes_root=notes,
+        stream_fn=stream,
+        model=Model(id="scripted", provider="scripted"),
+        parent_context=context,
+        scope_refs=tuple(entity_ids),
+        parent_remaining_budget=8.0,
+        visible_tool_names=("get_story_rules", "get_material_detail", "write_chapter"),
+        child_run_id_factory=lambda: "child-age-eval-1",
+        # 人物来源这一次读不到：这是案例的**输入**，不是失败。
+        material_reader=lambda _ref: None,
+        call_id="story-eval-call",
+        model_action_id="story-eval-action",
+    )
+    payload = asyncio.run(
+        runner.delegate(
+            {
+                "instruction": str(fixture.script.get("instruction") or case.instructions),
+                "material_refs": tuple(entity_ids),
+                "tools": ("get_story_rules", "get_material_detail", "write_chapter"),
+                "budget": float(fixture.script.get("budget") or 2.0),
+            }
+        )
+    )
+    findings = str(payload.get("findings") or "")
+    unverified = [str(item) for item in (payload.get("unverified") or [])]
+    # 父汇总：父任务拿到的那一份（结论 + 缺项 + 完成度 + 额度），与 `resume_messages` 同形。
+    parent_text = "；".join(
+        [
+            findings,
+            "未核：" + "、".join(unverified) if unverified else "未核：无",
+            f"完成度：{payload.get('completion') or 'unknown'}",
+        ]
+    )
+    artifacts: dict[str, Any] = {
+        "status": str(payload.get("status") or ""),
+        "child_status": str(payload.get("status") or ""),
+        "child_count": len(journal.list_child_runs(turn["id"])),
+        "completion": str(payload.get("completion") or "unknown"),
+        "stop_reason": str(payload.get("stop_reason") or ""),
+        "completion_downgrades": list(payload.get("completion_downgrades") or []),
+        "findings": findings,
+        "unverified": unverified,
+        "checked": list(payload.get("checked") or []),
+        "parent_text": parent_text,
+        "budget": dict(payload.get("budget") or {}),
+        "child_model_requests": len(stream.calls),
+        "model_requests": len(stream.calls),
+        "operations": [str(row.get("status") or "") for row in journal.list_operations(turn["id"])],
+        "story_commits": len(story.list_commits()),
+        "pending_proposals": len(story.list_proposals(status="pending")),
+        "unreadable_refs": [str(item) for item in entity_ids],
+        "world_rule_chars": len((notes / "世界.md").read_text(encoding="utf-8")),
     }
     outcome = story_verifiers.VERIFIERS[case.verifier](artifacts)
     return {

@@ -21,7 +21,7 @@ from pydantic import BaseModel
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent_core"))
 
-from backend.agent_core.types import StopReason, ToolResultMessage
+from backend.agent_core.types import StopReason, TextContent, ToolResultMessage
 from backend.agent_runtime.runner import CoreHarness
 from backend.agent_tools import (
     AgentLoopCircuitOpen,
@@ -67,11 +67,12 @@ def test_three_consecutive_empty_results_open_the_circuit():
 
 
 def test_repeated_non_empty_state_opens_the_circuit_before_the_hard_limit():
-    guard = ToolLoopGuard(max_identical_state_consecutive=2)
+    # Isolate result convergence from the stricter exact-call guard.
+    guard = ToolLoopGuard(max_identical_consecutive=3, max_identical_state_consecutive=2)
 
     guard.before_call("list_story_entities", {})
     guard.observe_result({"entities": [{"id": "ent-1"}]}, read_only=True)
-    guard.before_call("list_story_entities", {"page": 2})
+    guard.before_call("list_story_entities", {})
     with pytest.raises(AgentLoopCircuitOpen, match="无进展|状态"):
         guard.observe_result({"entities": [{"id": "ent-1"}]}, read_only=True)
 
@@ -109,7 +110,7 @@ def test_alternating_states_are_treated_as_oscillation():
     guard = ToolLoopGuard(max_identical_state_consecutive=3)
 
     for index, state in enumerate(("a", "b", "a", "b")):
-        guard.before_call("read_story", {"index": index})
+        guard.before_call("read_story", {"index": index % 2})
         if state == "b" and index == 3:
             with pytest.raises(AgentLoopCircuitOpen, match="振荡"):
                 guard.observe_result({"state": state}, read_only=True)
@@ -153,6 +154,78 @@ def _context(tmp_path, *, loop_guard: ToolLoopGuard | None) -> AgentToolContext:
         notes_root=tmp_path,
         loop_guard=loop_guard,
     )
+
+
+class _EntityReadArgs(BaseModel):
+    entity_id: str
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_distinct_entities_with_identical_empty_relationships_are_valid_reads(tmp_path, parallel):
+    registry = AgentToolRegistry()
+    seen = []
+
+    async def read_relationships(_context, args):
+        seen.append(args.entity_id)
+        # All before_call hooks run before any result when calls are parallel.
+        await asyncio.sleep(0)
+        return {"project_id": "alpha", "relationships": [], "scope": {"scope": "author"}, "withheld": []}
+
+    registry.register(ToolDefinition(
+        name="list_story_relationships", description="Read relationships", args_model=_EntityReadArgs,
+        category="test", access="read", handler=read_relationships,
+    ))
+    context = _context(tmp_path, loop_guard=ToolLoopGuard())
+
+    async def run():
+        if parallel:
+            return await asyncio.gather(*[
+                registry.invoke_tool_neutral("list_story_relationships", context, f"call-{i}", {"entity_id": f"ent-{i}"})
+                for i in range(4)
+            ])
+        return [await registry.invoke_tool_neutral("list_story_relationships", context, f"call-{i}", {"entity_id": f"ent-{i}"}) for i in range(4)]
+
+    results = asyncio.run(run())
+    assert len(results) == 4
+    assert seen == [f"ent-{i}" for i in range(4)]
+    assert all(result["relationships"] == [] for result in results)
+
+
+def test_equal_status_from_different_tools_is_not_the_same_read_state():
+    guard = ToolLoopGuard()
+    for tool in ("get_entity_status", "get_chapter_status"):
+        guard.before_call(tool, {"id": "one"})
+        guard.observe_result({"found": False}, tool_name=tool, read_only=True)
+
+
+def test_different_read_windows_with_equal_content_are_not_a_loop():
+    guard = ToolLoopGuard()
+    for offset in range(4):
+        guard.before_call("artifact.read", {"ref": "sha256:one", "offset": offset})
+        guard.observe_result({"text": "a"}, tool_name="artifact.read", read_only=True)
+
+
+def test_core_can_finish_after_comparing_two_entities_with_no_relationships(tmp_path):
+    registry = AgentToolRegistry()
+
+    async def read_relationships(_context, _args):
+        return {"project_id": "alpha", "relationships": [], "withheld": []}
+
+    registry.register(ToolDefinition(
+        name="list_story_relationships", description="Read relationships", args_model=_EntityReadArgs,
+        category="test", access="read", handler=read_relationships,
+    ))
+    stream = stepping(
+        assistant(tool_call("read-a", "list_story_relationships", {"entity_id": "a"}),
+                  tool_call("read-b", "list_story_relationships", {"entity_id": "b"}), stop=StopReason.TOOL_USE),
+        assistant(TextContent(text="两个实体都还没有关系记录。")),
+    )
+    outcome = asyncio.run(CoreHarness(registry, stream_fn=stream).run(
+        prompt="对比两人的关系", context=_context(tmp_path, loop_guard=ToolLoopGuard()), on_event=_NoEvents(),
+    ))
+    assert outcome.status == "completed", outcome.detail
+    assert len(stream.calls) == 2
+    assert outcome.output == "两个实体都还没有关系记录。"
 
 
 def test_harness_propagates_duplicate_circuit_as_terminal_signal(tmp_path):

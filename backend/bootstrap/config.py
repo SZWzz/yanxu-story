@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 import bcrypt
 import yaml
 
+from ..resource_paths import resource_root
+
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -102,6 +104,18 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     if not isinstance(story, dict):
         raise ConfigError("story must be a mapping")
     search = config.setdefault("search", {})
+    identity = config.setdefault("identity", {})
+    if not isinstance(identity, dict):
+        raise ConfigError("identity must be a mapping")
+    identity.setdefault("url", "")
+    identity.setdefault("device_name", "")
+    identity.setdefault("ca_bundle", "")
+    identity_url = str(identity.get("url") or "").strip().rstrip("/")
+    if identity_url and not identity_url.startswith(("http://", "https://")):
+        raise ConfigError("identity.url must be an http(s) URL or empty")
+    identity["url"] = identity_url
+    identity["device_name"] = str(identity.get("device_name") or "").strip()
+    identity["ca_bundle"] = str(identity.get("ca_bundle") or "").strip()
     ui = config.setdefault("ui", {})
     if not isinstance(search, dict):
         raise ConfigError("search must be a mapping")
@@ -111,7 +125,7 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     ui.setdefault("default_theme", "light")
     ui.setdefault("autosave_delay_ms", 1000)
 
-    app.setdefault("name", "砚叙故事台 · Yanxu")
+    app.setdefault("name", "Yanxu Story")
     app_name = str(app.get("name") or "").strip()
     if not app_name:
         raise ConfigError("app.name must be a non-empty string")
@@ -149,12 +163,56 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     authentication.setdefault("password_hash", "")
     authentication.setdefault("api_key", "")
     authentication.setdefault("secret_key", "")
+    cookie_secure = authentication.setdefault("cookie_secure", "auto")
+    if isinstance(cookie_secure, bool):
+        pass
+    elif str(cookie_secure).strip().lower() in {"auto", "true", "false", "yes", "no", "1", "0", "on", "off"}:
+        authentication["cookie_secure"] = str(cookie_secure).strip().lower()
+    else:
+        raise ConfigError("authentication.cookie_secure must be auto, true or false")
+    for name, default in (("login_max_attempts", 5), ("login_lockout_seconds", 300)):
+        raw_limit = authentication.setdefault(name, default)
+        if isinstance(raw_limit, bool):
+            raise ConfigError(f"authentication.{name} must be an integer")
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"authentication.{name} must be an integer") from exc
+        if limit < 1:
+            raise ConfigError(f"authentication.{name} must be one or greater")
+        authentication[name] = limit
+    trusted_proxy = authentication.setdefault("trusted_proxy", False)
+    if not isinstance(trusted_proxy, bool):
+        raise ConfigError("authentication.trusted_proxy must be a boolean")
+    authentication.setdefault("proxy_secret", "")
     story.setdefault("project_id", "default")
     story_id = str(story.get("project_id") or "default").strip()
     if not story_id:
         story_id = "default"
     story["project_id"] = story_id
     return config
+
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def resolve_cookie_secure(server: Mapping[str, Any], authentication: Mapping[str, Any]) -> bool:
+    """Resolve whether the session cookie must carry ``Secure``.
+
+    ``auto`` follows the bind host: a loopback deployment is normally plain HTTP, so
+    marking the cookie Secure there would make login impossible; anything else is
+    reachable from another machine and must not send a session over cleartext.
+    """
+
+    raw = authentication.get("cookie_secure", "auto")
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw or "auto").strip().lower()
+    if text in {"true", "yes", "1", "on"}:
+        return True
+    if text in {"false", "no", "0", "off"}:
+        return False
+    return str(server.get("host") or "").strip().lower() not in _LOOPBACK_HOSTS
 
 
 def validate_runtime_security(resolved_config: Mapping[str, Any]) -> None:
@@ -171,6 +229,11 @@ def validate_runtime_security(resolved_config: Mapping[str, Any]) -> None:
             f"Refusing non-loopback host '{host or '<empty>'}' with authentication disabled; "
             "bind to loopback or enable authentication with explicit credentials."
         )
+    if bool(authentication.get("trusted_proxy", False)) and not auth_enabled:
+        raise RuntimeError(
+            "authentication.trusted_proxy is enabled while authentication.enabled is false; "
+            "the engine would accept an unsigned identity, so this combination is refused."
+        )
     if not auth_enabled:
         return
 
@@ -180,9 +243,18 @@ def validate_runtime_security(resolved_config: Mapping[str, Any]) -> None:
             "Authentication is enabled but authentication.secret_key is empty or uses a default value. "
             "Set AUTHENTICATION_SECRET_KEY to a random secret before starting."
         )
+    trusted_proxy = bool(authentication.get("trusted_proxy", False))
+    proxy_secret = str(authentication.get("proxy_secret") or "").strip()
+    if trusted_proxy and not proxy_secret:
+        raise RuntimeError(
+            "Authentication is enabled with trusted_proxy but authentication.proxy_secret "
+            "is empty; set STORYIDE_PROXY_SECRET to the gateway's per-user secret."
+        )
     has_password = bool(str(authentication.get("password_hash") or "").strip())
     has_api_key = bool(str(authentication.get("api_key") or "").strip())
-    if not has_password and not has_api_key:
+    # A gateway deployment authenticates at the edge; the engine then needs no local
+    # password of its own, only the shared secret that signs the injected identity.
+    if not has_password and not has_api_key and not trusted_proxy:
         raise RuntimeError(
             "Authentication is enabled but no password or API key is configured. "
             "Set AUTHENTICATION_PASSWORD or AUTHENTICATION_API_KEY before starting."
@@ -191,6 +263,11 @@ def validate_runtime_security(resolved_config: Mapping[str, Any]) -> None:
         raise RuntimeError(
             "Authentication is enabled but CORS allowed_origins contains a wildcard; "
             "set explicit browser origins before starting."
+        )
+    if host not in _LOOPBACK_HOSTS and not resolve_cookie_secure(server, authentication):
+        raise RuntimeError(
+            f"Refusing to serve cookies without Secure on non-loopback host '{host}'; "
+            "set authentication.cookie_secure to auto or true (AUTHENTICATION_COOKIE_SECURE)."
         )
 
 
@@ -224,7 +301,7 @@ def load_config_snapshot(
     """Load and validate config without importing the app or opening a vault."""
 
     env = os.environ if environ is None else environ
-    app_root = Path(source_root or Path(__file__).resolve().parents[2]).expanduser().resolve()
+    app_root = Path(source_root or resource_root()).expanduser().resolve()
     workdir = Path(cwd or Path.cwd()).expanduser().resolve()
     config_path = _startup_file(
         "config.yaml", "STORYIDE_CONFIG_FILE", source_root=app_root, cwd=workdir, environ=env
@@ -251,7 +328,11 @@ def load_config_snapshot(
     version_path = _startup_file("VERSION", source_root=app_root, cwd=workdir, environ=env)
     if version_path is None:
         try:
-            version = importlib.metadata.version("storyide")
+            try:
+                version = importlib.metadata.version("yanxu-story")
+            except importlib.metadata.PackageNotFoundError:
+                # Existing installations may still expose the legacy distribution name.
+                version = importlib.metadata.version("storyide")
         except importlib.metadata.PackageNotFoundError as exc:
             raise FileNotFoundError(
                 "VERSION file not found (checked "
@@ -281,6 +362,31 @@ def load_config_snapshot(
             plain_password.encode("utf-8"), bcrypt.gensalt()
         ).decode("utf-8")
         del config["authentication"]["password"]
+    if "STORYIDE_IDENTITY_URL" in env:
+        config.setdefault("identity", {})["url"] = str(env.get("STORYIDE_IDENTITY_URL", "")).strip()
+    if "STORYIDE_IDENTITY_DEVICE_NAME" in env:
+        config.setdefault("identity", {})["device_name"] = str(
+            env.get("STORYIDE_IDENTITY_DEVICE_NAME", "")
+        ).strip()
+    if "STORYIDE_IDENTITY_CA" in env:
+        config.setdefault("identity", {})["ca_bundle"] = str(
+            env.get("STORYIDE_IDENTITY_CA", "")
+        ).strip()
+    if "STORYIDE_TRUSTED_PROXY" in env:
+        config["authentication"]["trusted_proxy"] = str(env.get("STORYIDE_TRUSTED_PROXY", "")).lower() in {
+            "true",
+            "1",
+            "yes",
+            "on",
+        }
+    if "STORYIDE_PROXY_SECRET" in env:
+        config["authentication"]["proxy_secret"] = str(env.get("STORYIDE_PROXY_SECRET", "")).strip()
+    if "STORYIDE_LOGIN_MAX_ATTEMPTS" in env:
+        config["authentication"]["login_max_attempts"] = str(env.get("STORYIDE_LOGIN_MAX_ATTEMPTS", ""))
+    if "STORYIDE_LOGIN_LOCKOUT_SECONDS" in env:
+        config["authentication"]["login_lockout_seconds"] = str(env.get("STORYIDE_LOGIN_LOCKOUT_SECONDS", ""))
+    if "AUTHENTICATION_COOKIE_SECURE" in env:
+        config["authentication"]["cookie_secure"] = str(env.get("AUTHENTICATION_COOKIE_SECURE", "auto"))
     if "AUTHENTICATION_SECRET_KEY" in env:
         config["authentication"]["secret_key"] = str(env.get("AUTHENTICATION_SECRET_KEY", ""))
     if "AUTHENTICATION_API_KEY" in env:
@@ -288,6 +394,13 @@ def load_config_snapshot(
     for env_key, config_key in (("NOTES_DIR", "notes_dir"), ("PLUGINS_DIR", "plugins_dir")):
         if env_key in env:
             config["storage"][config_key] = str(env.get(env_key, ""))
+    if "AGENT_PLANS_ENABLED" in env:
+        config["storage"]["agent_plans_enabled"] = str(env.get("AGENT_PLANS_ENABLED", "")).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
     if "STORY_PROJECT_ID" in env:
         story_id = str(env.get("STORY_PROJECT_ID", "")).strip()
         if story_id:
@@ -350,7 +463,7 @@ def startup_file(filename: str, env_var: str | None = None) -> Path | None:
     return _startup_file(
         filename,
         env_var,
-        source_root=Path(__file__).resolve().parents[2],
+        source_root=resource_root(),
         cwd=Path.cwd(),
         environ=os.environ,
     )

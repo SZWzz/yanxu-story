@@ -62,6 +62,27 @@ from .story_timeline_rules import (
 )
 
 
+def record_type_of(store: Any, record_id: Any) -> str | None:
+    """这个 id 在**本项目**里属于哪一类记录；读不到或属于别的项目都回 `None`。
+
+    `record_scope` 要一个带类型的引用，而模型/作者递进来的资料引用常常只有一个 id。
+    归一成「类型 + id」这件事只有这一处：猜类型等于让调用方决定按哪张表判范围。
+    """
+
+    clean_id = str(record_id or "").strip()
+    if not clean_id:
+        return None
+    with store._connect() as connection:
+        for record_type, table in SCOPE_RECORD_TYPES.items():
+            row = connection.execute(
+                f"SELECT project_id FROM {table} WHERE id = ?", (clean_id,)  # noqa: S608 - 表名来自白名单
+            ).fetchone()
+            if row is None:
+                continue
+            return record_type if str(row["project_id"]) == str(store.project_id) else None
+    return None
+
+
 def record_scope(store: Any, *, record_type: str, record_id: str, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:
         """**唯一**的范围判定：这条材料在这个视角、这两个位置上能不能进模型输入。
 

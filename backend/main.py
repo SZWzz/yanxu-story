@@ -8,6 +8,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+
+from .http.request_timing import RequestTimingMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.background import BackgroundTask
 import os
@@ -62,12 +64,14 @@ from . import note_index
 from .project_context import (
     ProjectContextRegistry,
     context_for_runtime,
+    existing_context_for_runtime,
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
 from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from .plugins import PluginManager
 from .themes import get_available_themes, get_theme_css
+from .resource_paths import resource_root
 from .share import (
     create_share_token,
     get_share_token,
@@ -98,6 +102,9 @@ from .ai import (
 from .story_jobs import DurableJobService, JobError
 from .story_job_worker import StoryJobWorker
 from .story_narrative import NarrativeError, NarrativeStore
+from .story_appearances import entity_appearances
+from .story_timeline import build_timeline
+from .word_count import project_word_count
 from .story_knowledge import (
     apply_tag_batch,
     build_unified_graph,
@@ -213,7 +220,17 @@ from .http.routers.sharing import (
 )
 from .agent_store import AgentConflict, AgentExpired
 from .agent_memory import AgentMemoryConflict, AgentMemoryStore
-from .bootstrap.config import load_config_snapshot, startup_file as _startup_file, validate_runtime_security
+from .auth.csrf import CsrfOriginMiddleware
+from .auth.proxy import TrustedProxyMiddleware
+from .auth.service import trusted_proxy_enabled
+from .http.machine_surfaces import MachineSurfaceMiddleware
+from .bootstrap.config import (
+    load_config_snapshot,
+    resolve_cookie_secure,
+    startup_file as _startup_file,
+    validate_runtime_security,
+)
+from .agent_runtime.harness_runtime import verify_harness_runtime
 from .bootstrap.lifecycle import LifecycleHooks, create_lifespan
 from .bootstrap.runtime import (
     AppRuntime,
@@ -250,6 +267,10 @@ from .http.routers.system import (
     health_ready,
     health_router,
 )
+from .http.routers.auth_api import api_router as auth_api_router
+from .http.routers.identity_api import api_router as identity_api_router
+from .http.routers.identity_api import public_router as identity_public_router
+from .http.routers.mcp import api_router as mcp_api_router
 from .http.routers.presentation import (
     _locale_leaf_keys,
     _storyide_locale_missing_keys,
@@ -425,6 +446,7 @@ from .http.routers.context import (
     preview_story_context,
     search_story_rag,
 )
+from .http.routers.agent_plans import plan_routes as agent_plans_api_router
 from .http.routers.agent import (
     api_router as agent_api_router,
     _agent_project_id,
@@ -472,7 +494,7 @@ from .agent_contracts import (
     public_artifact,
 )
 
-_APP_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+_APP_SOURCE_ROOT = resource_root()
 _config_snapshot = load_config_snapshot(source_root=_APP_SOURCE_ROOT)
 config_path = _config_snapshot.config_path
 version_path = _config_snapshot.version_path
@@ -520,10 +542,17 @@ tags_metadata = [
 ]
 
 # Initialize app
+# The schema is a deployment map: with authentication on it must not answer to an
+# unauthenticated caller. `/api` is this project's Swagger UI (the default was /docs).
+_auth_required_by_config = bool(config.get('authentication', {}).get('enabled', False)) or bool(
+    config.get('identity', {}).get('url')
+)
+_public_docs_enabled = not _auth_required_by_config
 app = FastAPI(
     title=config['app']['name'],
     version=config['app']['version'],
-    docs_url='/api', # Default is /docs
+    docs_url='/api' if _public_docs_enabled else None,
+    openapi_url='/openapi.json' if _public_docs_enabled else None,
     redoc_url=None,    # Disable ReDoc at /redoc
     openapi_tags=tags_metadata
 )
@@ -551,6 +580,10 @@ logger.info("CORS allowed origins: %s", allowed_origins)
 # gzip header would cost more than it saves.
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
+# 请求耗时日志（2026-11-23 后端审计 P2-1）：uvicorn 的 access log 只记状态码，
+# 不记耗时 —— 线上变慢时无法定位是哪个端点。这条中间件只观察，不改写响应。
+app.add_middleware(RequestTimingMiddleware)
+
 # Session middleware for authentication. Local-only mode gets an ephemeral
 # secret when no persistent secret is configured; authenticated deployments
 # are rejected above until they provide an explicit secret.
@@ -564,7 +597,26 @@ app.add_middleware(
     secret_key=_session_secret,
     max_age=config.get('authentication', {}).get('session_max_age', 604800),  # 7 days default
     same_site='lax',  # Prevents CSRF attacks
-    https_only=False  # Set to True if using HTTPS in production
+    https_only=resolve_cookie_secure(config.get('server', {}), config.get('authentication', {})),
+)
+app.state.session_secret = _session_secret
+# Cookie-authenticated writes must prove their origin; API-key clients are exempt because
+# they never present a browser cookie. Disabled entirely while authentication is off.
+app.add_middleware(
+    CsrfOriginMiddleware,
+    enabled=_auth_required_by_config,
+    allowed_origins=allowed_origins,
+    secret=_session_secret,
+    trusted_proxy=bool(config.get('authentication', {}).get('trusted_proxy', False)),
+)
+app.add_middleware(
+    MachineSurfaceMiddleware,
+    enabled=_auth_required_by_config,
+)
+app.add_middleware(
+    TrustedProxyMiddleware,
+    enabled=bool(config.get('authentication', {}).get('trusted_proxy', False)),
+    secret=str(config.get('authentication', {}).get('proxy_secret') or ''),
 )
 
 # Demo mode - Centralizes all demo-specific restrictions
@@ -591,8 +643,9 @@ AUTOSAVE_DELAY_MS = _runtime_option('autosave_delay_ms')
 
 # Themes directory (single source of truth reused by /api/themes, exports, share view,
 # and the default-theme validation below).
-THEMES_DIR = Path(__file__).parent.parent / "themes"
-LOCALES_DIR = Path(__file__).parent.parent / "locales"
+RESOURCE_ROOT = _APP_SOURCE_ROOT
+THEMES_DIR = RESOURCE_ROOT / "themes"
+LOCALES_DIR = RESOURCE_ROOT / "locales"
 
 # Default UI theme for browsers that do not have a saved preference yet.
 # Priority: DEFAULT_THEME env var > ui.default_theme in config.yaml > 'light'.
@@ -697,7 +750,7 @@ mimetypes.add_type("font/woff", ".woff")
 mimetypes.add_type("font/woff2", ".woff2")
 
 # Keep the static mount registration here so it remains ahead of all page and API routes.
-static_path = resolve_static_root(Path(__file__).parent.parent)
+static_path = resolve_static_root(RESOURCE_ROOT)
 app.state.static_root = static_path
 app.state.themes_dir = THEMES_DIR
 app.state.locales_dir = LOCALES_DIR
@@ -758,6 +811,8 @@ app.add_exception_handler(HTTPException, http_exception_handler)
 
 # Authentication routes are public and retain their position before protected pages.
 app.include_router(auth_pages_router)
+# Sign-in roots must answer before any session exists.
+app.include_router(identity_public_router)
 
 # ============================================================================
 # Routers with Authentication
@@ -785,8 +840,13 @@ def get_global_story_store() -> StoryStateStore:
 
 
 def get_project_context(project_id: str | None = None):
-    """Return a project context from the active app's vault-scoped registry."""
-    return context_for_runtime(current_runtime(), project_id)
+    """Return a project context from the active app's vault-scoped registry.
+
+    P0-4：显式点名的项目必须真的存在（`existing_context_for_runtime`）。
+    8 个 router 各自复制了一份 `get_project_context`，全部指向同一个检查入口。
+    """
+
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
@@ -1354,6 +1414,53 @@ async def create_story_delivery(data: dict, project_id: str | None = None):
         raise workflow_http_error(exc) from exc
 
 
+@api_router.get("/story/entities/{entity_id}/appearances", tags=["Story Delivery"])
+async def get_entity_appearances(entity_id: str, project_id: str | None = None):
+    """该实体在哪些章节有已登记的证据（2026-11-24 创作者缺失功能 5）。
+
+    每条出场带 `via` 标注来源（relationship / cognition / thread）——
+    「关系推断的出场」与「认知登记的出场」证据强度不同，不能混成一句「确定出场」。
+    """
+    try:
+        context = get_project_context(project_id)
+        return entity_appearances(context.story_store, entity_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/timeline", tags=["Story Delivery"])
+async def get_story_timeline(project_id: str | None = None):
+    """按故事时点组织的位置与事件（2026-11-24 创作者缺失功能 4）。只读。"""
+    try:
+        context = get_project_context(project_id)
+        return build_timeline(context.story_store)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/word-count", tags=["Story Delivery"])
+async def get_story_word_count(project_id: str | None = None):
+    """全书字数：逐章 + 合计 + 目标（2026-11-24 创作者缺失功能 2）。"""
+    try:
+        context = get_project_context(project_id)
+        return project_word_count(context.story_store, notes_root=context.vault_root)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/word-count/target", tags=["Story Delivery"])
+async def put_story_word_count_target(data: dict, project_id: str | None = None):
+    """设/清全书字数目标。两个都传 `null` 就是清空。"""
+    try:
+        context = get_project_context(project_id)
+        words = data.get("words")
+        characters = data.get("characters")
+        context.story_store.set_word_count_target(words=words, characters=characters)
+        return {"target": context.story_store.get_word_count_target()}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
 @api_router.get("/story/deliveries", tags=["Story Delivery"])
 async def list_story_deliveries(limit: int = 50, project_id: str | None = None):
     try:
@@ -1374,11 +1481,21 @@ async def get_story_delivery(artifact_id: str, project_id: str | None = None):
 async def download_story_delivery(artifact_id: str, project_id: str | None = None):
     try:
         artifact = get_story_narrative(project_id).get_delivery(artifact_id)
+        # `get_delivery` 已经把库里存的相对路径解析成绝对路径，并给出 `has_file`。
+        # 这里再守一次：记录说自己指向哪不重要，必须仍在自己的交付目录里。
         path = Path(artifact.get("artifact_path") or "").expanduser().resolve()
         root = (get_project_context(project_id).vault_root / ".storyide" / "deliveries" / (project_id or _runtime_project_id())).resolve()
         if root not in path.parents or not path.is_file():
-            raise NarrativeError("delivery artifact file is unavailable")
-        media_type = "text/html" if artifact["format"] == "html" else "text/markdown"
+            # 自己的码：以前这句落到 `invalid_payload` 400，界面分不出"文件没了"和"请求写错了"。
+            raise NarrativeError("delivery artifact file is unavailable", code="delivery_file_missing")
+        # 2026-11-24 创作者缺失功能 1：epub/docx 是二进制，media_type 必须按格式给，
+        # 否则浏览器会把它们当文本下载（或直接显示乱码）。
+        media_type = {
+            "html": "text/html",
+            "markdown": "text/markdown",
+            "epub": "application/epub+zip",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }.get(str(artifact["format"]), "application/octet-stream")
         return FileResponse(path, media_type=media_type, filename=path.name)
     except HTTPException:
         raise
@@ -1399,6 +1516,12 @@ api_router.include_router(story_materials_api_router)
 
 
 api_router.include_router(agent_api_router)
+
+# H50-10：作者计划控制面（默认关闭；config.storage.agent_plans_enabled 为真才提供服务）。
+api_router.include_router(agent_plans_api_router)
+
+# YMC01：外部工具（MCP）设置/发现/项目绑定入口。它是作者设置面，不是 Agent 消息入口。
+api_router.include_router(mcp_api_router)
 
 
 api_router.include_router(presentation_api_router)
@@ -1432,6 +1555,10 @@ app.include_router(public_sharing_router)
 
 # Register routers with the main app
 # Authentication is applied via router dependencies
+# Appended last on purpose: existing routes keep their registration order, which the
+# contract probe records by index.
+api_router.include_router(auth_api_router)
+api_router.include_router(identity_api_router)
 app.include_router(health_router)
 app.include_router(api_router)
 app.include_router(pages_router)
@@ -1440,6 +1567,10 @@ app.include_router(pages_router)
 # Startup appends plugin routes to ``app.router.routes``; keeping this immutable
 # template prevents a later app from inheriting plugins owned by an earlier one.
 _STATIC_APP_ROUTES = tuple(app.router.routes)
+# The schema and Swagger routes belong to whichever app is being built, not to the
+# template: copying them would hand a locked-down factory app the docs routes of a
+# module-level app that was created with authentication off (A0-6).
+_DOCS_ROUTE_PATHS = frozenset({"/openapi.json", "/docs", "/redoc", "/api"})
 
 
 # ============================================================================
@@ -1522,6 +1653,19 @@ async def _start_story_agents() -> None:
         logger.warning("Agent supervisor recovery skipped: %s", exc)
 
 
+def _ensure_startup_backup(runtime: AppRuntime) -> None:
+    """启动时补一次过期备份；失败只记日志，不让应用起不来。"""
+
+    from .story_backup import ensure_fresh_backup
+    from .story_state import StoryStateStore
+
+    notes_root = Path(runtime.config["storage"]["notes_dir"]).expanduser().resolve()
+    store = StoryStateStore(notes_root, project_id=runtime.project_id)
+    created = ensure_fresh_backup(store, notes_root)
+    if created:
+        logger.info("Startup backup created under %s", notes_root / ".storyide" / "backups")
+
+
 @asynccontextmanager
 async def _runtime_lifespan(_application, *, runtime: AppRuntime | None = None):
     """Compatibility facade over the bootstrap-owned runtime lifecycle."""
@@ -1536,6 +1680,12 @@ async def _runtime_lifespan(_application, *, runtime: AppRuntime | None = None):
             active.config['storage']['notes_dir']
         ),
         recover_story_agents=lambda _active: _start_story_agents(),
+        # 2026-11-24 harness 连接层审计 P2：启动时核对发行物，别等作者发第一条消息才炸。
+        # 失败不崩（`create_lifespan` 里只记日志），由 `/health/ready` 报 503。
+        verify_harness=lambda _active: verify_harness_runtime(),
+        # 2026-11-28 审计 A2：备份过期就补一次。以前只有手动触发，
+        # 实测停在 20 天前也没人知道。
+        ensure_backup=lambda active: _ensure_startup_backup(active),
     )
     async with create_lifespan(runtime, hooks)(_application):
         yield
@@ -1558,10 +1708,15 @@ def create_app(snapshot=None) -> FastAPI:
             yield
 
     settings = runtime.config
+    auth_required_by_config = bool(settings.get('authentication', {}).get('enabled', False)) or bool(
+        settings.get('identity', {}).get('url')
+    )
+    public_docs_enabled = not auth_required_by_config
     application = FastAPI(
         title=settings['app']['name'],
         version=settings['app']['version'],
-        docs_url='/api',
+        docs_url='/api' if public_docs_enabled else None,
+        openapi_url='/openapi.json' if public_docs_enabled else None,
         redoc_url=None,
         openapi_tags=tags_metadata,
         lifespan=lifespan,
@@ -1569,7 +1724,11 @@ def create_app(snapshot=None) -> FastAPI:
     application.state.static_root = static_path
     application.state.themes_dir = THEMES_DIR
     application.state.locales_dir = LOCALES_DIR
-    application.router.routes.extend(copy.copy(route) for route in _STATIC_APP_ROUTES)
+    application.router.routes.extend(
+        copy.copy(route)
+        for route in _STATIC_APP_ROUTES
+        if getattr(route, "path", "") not in _DOCS_ROUTE_PATHS
+    )
     application.exception_handlers.update(app.exception_handlers)
     allowed_origins = settings.get('server', {}).get(
         'allowed_origins', ["http://127.0.0.1:8000"]
@@ -1590,7 +1749,26 @@ def create_app(snapshot=None) -> FastAPI:
         secret_key=session_secret,
         max_age=settings.get('authentication', {}).get('session_max_age', 604800),
         same_site='lax',
-        https_only=False,
+        https_only=resolve_cookie_secure(
+            settings.get('server', {}), settings.get('authentication', {})
+        ),
+    )
+    application.state.session_secret = session_secret
+    application.add_middleware(
+        CsrfOriginMiddleware,
+        enabled=auth_required_by_config,
+        allowed_origins=allowed_origins,
+        secret=session_secret,
+        trusted_proxy=bool(settings.get('authentication', {}).get('trusted_proxy', False)),
+    )
+    application.add_middleware(
+        MachineSurfaceMiddleware,
+        enabled=auth_required_by_config,
+    )
+    application.add_middleware(
+        TrustedProxyMiddleware,
+        enabled=bool(settings.get('authentication', {}).get('trusted_proxy', False)),
+        secret=str(settings.get('authentication', {}).get('proxy_secret') or ''),
     )
     application.add_middleware(RuntimeBindingMiddleware, runtime=runtime)
     application.state.limiter = create_limiter(enabled=runtime.demo_mode)

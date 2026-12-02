@@ -227,3 +227,44 @@ def test_author_verdict_is_never_accepted_by_the_belief_projection():
     )
 
     assert projection is None
+
+
+def test_explicit_context_read_prepares_the_ordinary_unprepared_bundle(tmp_path):
+    from backend.agent_service import AgentService
+
+    store, notes, _relationship = _private_story(tmp_path)
+    note = notes / 'review-context.md'
+    note.write_text('REVIEW_CONTEXT_SENTINEL_4861', encoding='utf-8')
+    snapshot = {'scope': 'author', 'source_ids': ['note:review-context.md'], 'context_token_budget': 2400}
+    placeholder = AgentService._ordinary_context_bundle(
+        snapshot, {}, context_char_budget=6000, context_token_budget=2400,
+    )
+    context = AgentToolContext(
+        project_id='alpha', session_id='session-1', turn_id='turn-1', run_id='run-1',
+        attempt_id='attempt-1', store=store, notes_root=notes,
+        context_snapshot={**snapshot, 'prepared_context_bundle': placeholder},
+    )
+    result = asyncio.run(get_current_context(context, object()))
+    assert 'REVIEW_CONTEXT_SENTINEL_4861' in result['model_input']
+    assert result['fingerprint']
+    assert result['budget']['used_tokens'] > 0
+    assert PRIVATE_SENTINEL not in result['model_input']
+
+
+def test_explicit_context_read_keeps_an_actual_prepared_snapshot_frozen(tmp_path):
+    store, notes, _relationship = _private_story(tmp_path)
+    note = notes / 'frozen-context.md'
+    note.write_text('FROZEN_CONTEXT_SENTINEL_2741', encoding='utf-8')
+    prepared = build_context(notes, store, scene='continuity_review', scope='author',
+                             source_ids=['note:frozen-context.md'], max_chars=6000, max_tokens=2400)
+    note.write_text('LATER_SOURCE_SENTINEL_8492', encoding='utf-8')
+    context = AgentToolContext(
+        project_id='alpha', session_id='session-1', turn_id='turn-1', run_id='run-1',
+        attempt_id='attempt-1', store=store, notes_root=notes,
+        context_snapshot={'scope': 'author', 'prepared_context_bundle': prepared},
+    )
+    result = asyncio.run(get_current_context(context, object()))
+    assert result['model_input'] == prepared['model_input']
+    assert 'FROZEN_CONTEXT_SENTINEL_2741' in result['model_input']
+    assert 'LATER_SOURCE_SENTINEL_8492' not in result['model_input']
+    assert result['fingerprint'] == prepared['fingerprint']

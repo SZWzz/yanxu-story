@@ -1,0 +1,209 @@
+name: Desktop installers
+
+# Internal test builds for the Electron shell. Auto-update is out of
+# scope; signing credentials are not wired in, so every artifact produced here is
+# an **unsigned test build** and must be described as one.
+#
+# The sidecar is architecture-specific and PyInstaller cannot cross-compile, so
+# each job builds on a runner of its own architecture:
+#   - macos-14         → arm64 (.dmg + .zip)
+#   - macos-15-intel   → x64   (.dmg + .zip)
+#   - windows-latest   → x64   (NSIS assisted installer + .zip)
+#
+#   - ubuntu-22.04    → x64   (portable .zip)
+#
+# Nothing here publishes a release; artifacts are uploaded per run.
+
+on:
+  push:
+    branches: ['codex/alpha-build-*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label recorded in the artifact manifest"
+        required: false
+        default: "0.6.0a1"
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
+          python -m pip install -r desktop/requirements-sidecar.txt
+
+      - name: Build the browser workspace
+        run: |
+          python scripts/vendor_assets.py
+          npm ci --prefix frontend --no-audit --no-fund
+          npm --prefix frontend run build
+
+      - name: Build the frozen sidecar
+        run: |
+          python desktop/scripts/build-sidecar.py --clean
+          python - <<'PY'
+          import json, pathlib
+          info = json.loads(pathlib.Path("desktop/resources/sidecar/build-info.json").read_text(encoding="utf-8"))
+          print("sidecar build info:", info["machine"], info["python"])
+          expected_machine = {"arm64": "arm64", "x64": "x86_64"}["${{ matrix.arch }}"]
+          assert info["machine"] == expected_machine, info
+          assert pathlib.Path("desktop/resources/sidecar/_internal/frontend/dist/index.html").is_file()
+          PY
+          python desktop/scripts/smoke-sidecar.py
+
+      - name: Package and make
+        run: |
+          npm ci --prefix desktop --no-audit --no-fund
+          npm --prefix desktop run make -- --arch=${{ matrix.arch }}
+
+      - name: Verify packaged first-run UI
+        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/MacOS/Yanxu Story"
+
+      - name: Verify packaged Agent task list and message round trip
+        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/Resources/sidecar/yanxu-sidecar"
+
+      - name: Verify installers exist
+        run: python desktop/scripts/verify-artifacts.py --platform darwin --arch ${{ matrix.arch }}
+
+      - name: Record artifacts
+        run: python desktop/scripts/write-artifact-manifest.py --arch ${{ matrix.arch }} --platform-name darwin --note "ad-hoc signed internal test build; no Developer ID, not notarized"
+        env:
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yanxu-story-macos-${{ matrix.arch }}
+          path: |
+            desktop/out/make/**/*.dmg
+            desktop/out/make/**/*.zip
+            desktop/out/make/artifact-manifest.json
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
+          python -m pip install -r desktop/requirements-sidecar.txt
+
+      - name: Build the browser workspace
+        run: |
+          python scripts/vendor_assets.py
+          npm ci --prefix frontend --no-audit --no-fund
+          npm --prefix frontend run build
+
+      - name: Build the frozen sidecar
+        run: python desktop/scripts/build-sidecar.py --clean
+
+      - name: Smoke-test the packaged sidecar
+        run: python desktop/scripts/smoke-sidecar.py
+
+      - name: Package and make
+        run: |
+          npm ci --prefix desktop --no-audit --no-fund
+          npm --prefix desktop run make -- --arch=x64
+
+      - name: Verify packaged first-run UI
+        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"
+
+      - name: Verify packaged Agent task list and message round trip
+        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-win32-x64/resources/sidecar/yanxu-sidecar.exe"
+
+      - name: Verify installers exist
+        run: python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
+
+      - name: Record artifacts
+        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name win32 --note "unsigned internal test build; SmartScreen will warn"
+        env:
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yanxu-story-windows-x64
+          path: |
+            desktop/out/make/**/*.exe
+            desktop/out/make/**/*.zip
+            desktop/out/make/artifact-manifest.json
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 portable
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
+          python -m pip install -r desktop/requirements-sidecar.txt
+      - name: Build browser and frozen sidecar
+        run: |
+          python scripts/vendor_assets.py
+          npm ci --prefix frontend --no-audit --no-fund
+          npm --prefix frontend run build
+          python desktop/scripts/build-sidecar.py --clean
+          python desktop/scripts/smoke-sidecar.py
+      - name: Package portable archive
+        run: |
+          npm ci --prefix desktop --no-audit --no-fund
+          npm --prefix desktop run make -- --arch=x64
+          python desktop/scripts/verify-artifacts.py --platform linux --arch x64
+      - name: Verify packaged first-run UI
+        run: xvfb-run -a node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-linux-x64/Yanxu Story"
+      - name: Verify packaged Agent task list and message round trip
+        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-linux-x64/resources/sidecar/yanxu-sidecar"
+      - name: Record artifacts
+        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
+        env:
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yanxu-story-linux-x64
+          path: |
+            desktop/out/make/**/*.zip
+            desktop/out/make/artifact-manifest.json
+          if-no-files-found: error

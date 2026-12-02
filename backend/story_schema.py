@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from .story_blueprint_schema import initialize_blueprint_schema
+from .story_creation_guidance import initialize_creation_guide_schema
 from .story_material_preferences_schema import MATERIAL_PREFERENCES_SCHEMA
 from .story_material_schema import (
     MATERIAL_FIELD_SCHEMA,
@@ -472,6 +473,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(MATERIAL_OPERATION_SCHEMA)
     # 蓝图四表与本文件其余 DDL 同属一个初始化 owner：服务构造与读取都不建表。
     initialize_blueprint_schema(connection)
+    initialize_creation_guide_schema(connection)
     _add_column_if_missing(
         connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"
     )

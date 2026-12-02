@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 # 「两份差一点的相同工装」那个老问题。
 sys.path.insert(0, str(ROOT / "tests" / "agent_runtime"))
 
+from conftest import submitted_turn, wait_for_submitted_turn
 from backend import main  # noqa: E402
 from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_core.cancellation import CancellationToken  # noqa: E402
@@ -1115,7 +1116,10 @@ def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(mo
             json={"request_id": "http-1", "content": "你好"},
         )
         assert accepted.status_code == 202
-        assert accepted.json()["turn"]["status"] == "queued"
+        landed = wait_for_submitted_turn(client, session_id, "http-1", project_id="alpha")
+        # 轮询到它落地时可能已经开跑（`running`）—— 断言的是「它真的建出来了」，
+        # 不是「它停在某个具体状态」。
+        assert landed["status"] in {"queued", "running"}
 
         for _ in range(100):
             timeline_response = client.get(

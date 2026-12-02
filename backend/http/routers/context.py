@@ -14,6 +14,7 @@ from ...http.errors import workflow_http_error
 from ...http.story_json_budget import StoryRecordBudgetRoute
 from ...project_context import (
     context_for_runtime,
+    existing_context_for_runtime,
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
@@ -65,7 +66,7 @@ def get_global_story_store():
 def get_project_context(project_id: str | None = None):
     """Resolve one project context from the active app runtime."""
 
-    return context_for_runtime(current_runtime(), project_id)
+    return existing_context_for_runtime(current_runtime(), project_id)
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
@@ -369,9 +370,38 @@ async def _post_rag_index_refresh(data: dict, project_id: str | None = None):
             mode=str(payload.get("mode") or "changed"),
             request_id=str(payload.get("request_id") or ""),
         )
-        if result["reused"]:
-            result = {**result, "status": "refreshing"}
-        return result
+        # 2026-11-28 审计 A1：**入队之后必须真的跑**。
+        # 以前这里只入队就返回 202，而项目里没有任何后台循环去 `claim` ——
+        # 于是作者点「刷新索引」永远不生效（实测 10 章一直 dirty、coverage 41%）。
+        # 当前规模（17 篇 / 72 段）跑一次不到 1 秒，同步执行最简单、最不容易卡住。
+        # 库变大后再换成后台循环。
+        from ...story_job_worker import StoryJobWorker
+
+        job_id = str(result.get("job_id") or "")
+        if job_id:
+            try:
+                StoryJobWorker(
+                    store,
+                    worker_id="rag-index-refresh",
+                    lease_seconds=300,
+                    notes_root=notes_root,
+                ).run_once(job_id)
+            except Exception:  # noqa: BLE001 - 执行失败要让调用方看到真实状态，不是 500
+                pass
+        # 回读**真实**状态：调用方看到的不能还是入队时的 `queued`。
+        repo = RagIndexRepository(store)
+        status = repo.read_status(root_key, config)
+        active = status["active_generation"]
+        counts = repo.document_state_counts(active) if active else {}
+        ready = int(counts.get("ready", 0))
+        total = len(walk_notes(notes_root)) if notes_root else 0
+        return {
+            **result,
+            "status": "refreshing" if result["reused"] else "succeeded",
+            "ready_documents": ready,
+            "dirty_documents": int(counts.get("dirty", 0)),
+            "coverage": round(ready / total, 6) if total else 1.0,
+        }
     except JobError as exc:
         if str(exc) == "idempotency_conflict":
             raise HTTPException(

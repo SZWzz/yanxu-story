@@ -46,57 +46,27 @@ class ExecutionPlan:
     requires_verification: bool = False
 
 
-def _plan_mutation_budget(
-    text: str,
-    *,
-    direction_request: bool,
-    separators: int,
-) -> int:
-    """Set a bounded mutation budget from the requested work shape.
+def plan_mutation_guidance(plan: ExecutionPlan) -> str:
+    """Describe the current host policy without inventing a write-count cap."""
 
-    The budget limits mutating tool calls, not model requests.  A fixed value
-    made legitimate batch work fail during a repair (for example, six story
-    lines plus the source document after one rejected state value).  Keep the
-    default conservative, reserve explicit headroom for multi-record work,
-    and retain a hard upper bound so a verbose prompt cannot disable the
-    circuit.
-    """
-
-    budget = DEFAULT_PLAN_MUTATION_BUDGET
-    if direction_request:
-        budget += 2
-    if separators >= 2:
-        budget += 2
-    if any(
-        marker in text
-        for marker in (
-            "全部",
-            "全量",
-            "所有",
-            "批量",
-            "逐条",
-            "多条",
-            "多个",
-            "多份",
-            "同步",
-        )
-    ):
-        budget += 4
-
-    # An explicit numeric collection size is a useful lower bound for the
-    # operation count, with room for the final document sync and verification.
-    counts = [
-        int(value)
-        for value in re.findall(r"(?<!\d)(\d+)\s*(?:条|个|项|份|处|篇)", text)
-    ]
-    if counts:
-        budget = max(budget, max(counts) + 8)
-    return min(MAX_PLAN_MUTATION_BUDGET, max(DEFAULT_PLAN_MUTATION_BUDGET, budget))
+    policy = (
+        f"The server permits at most {plan.max_mutations} mutating tool attempts in this batch; "
+        "attempts are not committed changes. Report committed progress and remaining work if stopped. "
+        if plan.max_mutations is not None
+        else "There is no fixed mutation-count cap for this task. "
+    )
+    return (
+        policy
+        + "Complete only the author's authorized scope within the server's request/token/time budgets; "
+        "stop if there is no observable progress."
+    )
 
 
 def build_execution_plan(
     prompt: str | None,
     context: Mapping[str, Any] | None = None,
+    *,
+    max_mutations: int | None = None,
 ) -> ExecutionPlan:
     """Classify a turn before the model loop starts.
 
@@ -106,10 +76,18 @@ def build_execution_plan(
     question keeps the low-latency path.
     """
 
+    # Only an explicit host policy may bound mutation attempts. Prompt length
+    # and punctuation do not measure the size of an author-confirmed task.
+    if max_mutations is not None and (
+        isinstance(max_mutations, bool)
+        or not isinstance(max_mutations, int)
+        or max_mutations < 0
+    ):
+        raise ValueError("max_mutations must be a nonnegative integer or None")
     text = str(prompt or "").strip()
     context = context or {}
     if not text:
-        return ExecutionPlan("direct", reason="empty_prompt")
+        return ExecutionPlan("direct", reason="empty_prompt", max_mutations=max_mutations)
     inspection_terms = (
         "读取", "查看", "查找", "检索", "分析", "检查", "搜索", "read", "inspect", "search", "analy",
     )
@@ -140,7 +118,7 @@ def build_execution_plan(
         )
     )
     if not complex_request:
-        return ExecutionPlan("direct", reason="single_step_request")
+        return ExecutionPlan("direct", reason="single_step_request", max_mutations=max_mutations)
 
     steps = [
         "inspect: 读取当前选区、章节上下文和相关设定，确认事实与目标",
@@ -161,11 +139,7 @@ def build_execution_plan(
         "plan_execute",
         tuple(steps),
         reason="multi_step_or_mutating_request",
-        max_mutations=_plan_mutation_budget(
-            text,
-            direction_request=direction_request,
-            separators=separators,
-        ),
+        max_mutations=max_mutations,
         requires_inspection=True,
         requires_verification=True,
     )
@@ -178,8 +152,6 @@ EventSink = Callable[[HarnessEvent], Any | Awaitable[Any]]
 # 是 `AgentLoopConfig.max_turns`：服务层派单时递进去（`agent_service._run_turn`）。
 DEFAULT_REQUEST_LIMIT = 48
 DEFAULT_PER_REQUEST_INPUT_TOKENS_LIMIT = 40_000
-DEFAULT_PLAN_MUTATION_BUDGET = 12
-MAX_PLAN_MUTATION_BUDGET = 24
 # Keep the ordinary Agent request in the empirically useful 4–16K range.
 # Model metadata remains the separate provider ceiling, never the default target.
 DEFAULT_OUTPUT_RESERVE_TOKENS = DEFAULT_RESERVE_TOKENS
@@ -354,7 +326,9 @@ _STORY_MATERIAL_PROPOSAL_TOOLS = frozenset({
 def _instruction_tool_names(context: AgentToolContext) -> frozenset[str] | None:
     """Return the tool set bound to this prompt, or None when it is not known."""
 
-    names: Any = context.available_tool_names
+    names: Any = context.context_snapshot.get("_tool_routing_instruction_names")
+    if names is None:
+        names = context.available_tool_names
     if names is None:
         names = context.context_snapshot.get("_tool_routing_selected_names")
     if names is None:
@@ -382,15 +356,27 @@ def instructions_for(
         return tool_set_unknown or bool(selected_tool_names.intersection(names))
 
     authorization_mode = str(context.authorization_mode or "auto")
-    authorization_guidance = {
+    fallback_authorization_guidance = {
         "ask": "The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.",
         "auto": "The author has pre-authorized routine project-scoped mutations, including direct story-material writes; high-risk operations may still request approval. Use stage tools only when the author asks for a proposal or reviewable candidate. The hardened command tool is exposed only in full access. Do not ask for a second review after success.",
         "full": "The author has enabled full access to registered Yanxu tools within the server-enforced project and command boundaries. Do not add a second review step after success.",
     }.get(authorization_mode, "The author must approve mutating tools before they run.")
+    derived_authorization_guidance = snapshot.get("_authorization_mode_guidance")
+    authorization_guidance = fallback_authorization_guidance
+    if isinstance(derived_authorization_guidance, str) and derived_authorization_guidance.strip():
+        authorization_guidance += "\n" + derived_authorization_guidance.strip()
     base_instructions = f"{base}\nAuthorization mode: {authorization_mode}. {authorization_guidance}"
+    from .story_creation_guidance import creation_guidance_instructions
+    base_instructions += creation_guidance_instructions(snapshot)
     if tool_is_relevant("stage_relationship_change", "write_relationship_change"):
         base_instructions += (
             "\nFor a new structured relationship, call list_story_relation_types first and use its canonical id."
+            " Reuse an equivalent active type, respecting its direction and endpoint kinds. If none fits the author's relationship maintenance request, "
+            "use create_story_relation_type under the active authorization mode, then continue with the returned id; "
+            "do not require a separate request naming the new type. Use request_tool_capabilities for materials.read.relationships "
+            "if the catalog reader is missing, and materials.write if an authorized write tool is missing. "
+            "Read-only analysis and candidate-only work must not create types. "
+            "Report newly created types and only the relationships that tools confirmed as saved."
         )
     if tool_is_relevant("stage_entity_change", "write_entity_change"):
         base_instructions += (
@@ -417,7 +403,9 @@ def instructions_for(
     # groups this deployment may declare to this session.
     discoverable_ids = context.context_snapshot.get("_tool_routing_eligible_groups")
     if isinstance(discoverable_ids, (list, tuple, set, frozenset)) and discoverable_ids:
-        declared_names = context.context_snapshot.get("_tool_routing_selected_names")
+        declared_names = context.context_snapshot.get("_tool_routing_instruction_names")
+        if declared_names is None:
+            declared_names = context.context_snapshot.get("_tool_routing_selected_names")
         declared_names = declared_names if isinstance(declared_names, (list, tuple, set, frozenset)) else ()
         capacity_limited = context.context_snapshot.get("_tool_routing_capacity_limited_groups")
         capacity_limited = capacity_limited if isinstance(capacity_limited, (list, tuple, set, frozenset)) else ()
@@ -680,15 +668,15 @@ def instructions_for(
         else:
             base_instructions += (
                 "\nExecution mode: plan_execute. Follow the ordered phases below. Do not mutate before inspect, "
-                f"and do not claim completion before verify. The server permits at most {plan.max_mutations} "
-                "mutating tool calls in this batch; continue in a smaller follow-up task after that budget is used.\n"
+                "and do not claim completion before verify. "
+                + plan_mutation_guidance(plan) + "\n"
                 + "\n".join(f"- {step}" for step in plan.steps)
             )
 
     try:
         index = SkillRuntime(
             context.workspace_root or context.notes_root,
-            available_tools=context.available_tool_names,
+            deployable_tools=context.deployable_tool_names,
         ).system_prompt_index(
             # 索引走的是系统指令那条路，不经过工具结果那个网关出口 ⇒ 这一格要自己接同一个判定
             include_project_skills=not _project_skill_material_hidden(context)

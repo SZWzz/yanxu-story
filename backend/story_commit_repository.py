@@ -259,8 +259,10 @@ def diff_commit(store: Any, base_commit_id: str, *, target_commit_id: str | None
             if (target_snapshot.get("project") or {}).get("id") != store.project_id:
                 raise StoryStateError("commit belongs to another project")
 
-        before_project = base_snapshot.get("project") or {}
-        after_project = target_snapshot.get("project") or {}
+        # Early guidance builds included this control flag in project snapshots.
+        # Keep those immutable snapshots readable without a false story diff.
+        before_project = {key: value for key, value in (base_snapshot.get("project") or {}).items() if key != "creation_guide_fresh"}
+        after_project = {key: value for key, value in (target_snapshot.get("project") or {}).items() if key != "creation_guide_fresh"}
         return {
             "project_id": store.project_id,
             "base_commit_id": base_commit_id,
@@ -507,8 +509,8 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                         """
                         INSERT INTO chapter_revisions
                         (id, chapter_id, project_id, base_revision_id, content_hash,
-                         content_length, author, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                         content_length, content, author, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             store._required_text(revision.get("id"), "chapter_revision.id"),
@@ -517,6 +519,7 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                             revision.get("base_revision_id"),
                             str(revision.get("content_hash") or ""),
                             int(revision.get("content_length", 0)),
+                            str(revision.get("content") or ""),
                             store._required_text(revision.get("author", "author"), "chapter_revision.author"),
                             revision.get("created_at", _now()),
                         ),

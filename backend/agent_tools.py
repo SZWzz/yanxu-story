@@ -34,7 +34,7 @@ from .agent_chapter_drafts import (
     stage_chapter_draft_segment as _stage_chapter_draft_segment_store,
 )
 
-from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
+from .agent_authorization import decide_tool_authorization, live_authorization_mode, normalize_authorization_mode
 from .agent_capability_status import stable_capability_request_id, status_fields
 from .agent_tool_registry import (
     MAX_CONTEXT_TOOL_RESULT_CHARS,
@@ -45,6 +45,7 @@ from .agent_tool_blueprints import (
     read_blueprint as _read_blueprint,
     stage_blueprint_proposal as _stage_blueprint_proposal,
 )
+from .agent_runtime.neutral_result import neutral_outcome
 from .agent_tool_contracts import (
     AgentToolContext,
     ToolAccess,
@@ -52,6 +53,7 @@ from .agent_tool_contracts import (
     ToolHandler,
     ToolPreview,
     _agent_idempotency_key,
+    validate_tool_arguments,
 )
 from .agent_tool_context import (
     _arg_list_or_turn,
@@ -412,13 +414,11 @@ from .story_state import (
     RELATION_CONFIDENCES,
     RELATION_SOURCES,
     RELATION_STATUSES,
-    RELATION_TYPES,
     RELATION_VISIBILITIES,
     RELATION_TYPE_ALIASES_BY_ID,
     THREAD_STATUSES,
     StoryStateError,
     StoryStateStore,
-    canonical_relation_type,
 )
 from .utils import get_note_content
 MAX_TOOL_ARGS_CHARS = 240_000
@@ -468,6 +468,22 @@ class AgentLoopCircuitOpen(RuntimeError):
         super().__init__(self.message)
 
 
+class AgentOutcomeUnknown(RuntimeError):
+    """A dispatched tool call whose effect may have happened, with no terminal evidence.
+
+    Not a failure to retry and not a rollback claim: the run stops, the operation stays
+    ``outcome_unknown`` until business evidence (YMC05) settles it, and no later tool or
+    model turn runs on top of it.
+    """
+
+    code = "outcome_unknown"
+
+    def __init__(self, operation_id: str, detail: str = "") -> None:
+        self.operation_id = str(operation_id or "")
+        self.message = str(detail or "the tool call may have reached the outside world")
+        super().__init__(self.message)
+
+
 class AgentPlanBudgetExceeded(RuntimeError):
     """The current execution plan has used its server-owned mutation budget."""
 
@@ -477,8 +493,9 @@ class AgentPlanBudgetExceeded(RuntimeError):
         self.limit = max(0, int(limit))
         self.completed = max(0, int(completed))
         self.message = (
-            f"Agent 本轮已完成 {self.completed} 个变更，达到计划变更预算（{self.limit}），"
-            "已停止继续写入。请基于当前进度发送更小的后续任务。"
+            f"Agent 本轮已使用 {self.completed} 次写入尝试，达到计划变更预算（{self.limit}），"
+            "已停止继续写入。尝试次数不等于成功提交数；已成功提交的变更保留，"
+            "剩余任务尚未完成。请基于当前进度发送更小的后续任务。"
         )
         super().__init__(self.message)
 
@@ -606,6 +623,7 @@ class ToolLoopGuard:
         *,
         tool_name: str = "",
         read_only: bool = False,
+        raw_args: Mapping[str, Any] | None = None,
     ) -> None:
         if read_only:
             self._inspection_complete = True
@@ -654,7 +672,16 @@ class ToolLoopGuard:
                 self._identical_state_consecutive = 0
                 self._state_history.clear()
             else:
-                state_fingerprint = _tool_args_hash(result)
+                # Equal payloads from different entities, searches or read
+                # windows are separate observations. In a parallel batch the
+                # latest before_call belongs to another call, so the gateway
+                # must supply this result's own arguments explicitly. The
+                # fallback retains the sequential guard-only calling style.
+                signature = (
+                    f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
+                    if raw_args is not None else self._last_signature
+                )
+                state_fingerprint = _tool_args_hash((signature, result))
                 if state_fingerprint == self._last_state_fingerprint:
                     self._identical_state_consecutive += 1
                 else:
@@ -706,6 +733,7 @@ def _offloaded_tool_result(
     journal = getattr(tool_context, "operation_journal", None)
     if journal is None or not tool_context.session_id:
         return None
+    from .agent_child_scope import child_artifact_scope
     from .agent_runtime.tool_output_store import bounded_view_for_result
     content = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
     try:
@@ -717,6 +745,9 @@ def _offloaded_tool_result(
             call_id=str(tool_call_id or definition.name),
             tool_name=definition.name,
             result_cap=definition.max_result_chars,
+            # RB02：孩子那一跑的原文签给**这一个孩子**（同一事务里落签发记录），
+            # 父任务自己的结果签给会话。
+            child=child_artifact_scope(tool_context),
         )
     except Exception:  # noqa: BLE001 - "存不进去"是这条结果的失败，不是回合的失败
         return None
@@ -833,7 +864,7 @@ def _author_constraint_rejection(definition: ToolDefinition, constraints: frozen
     effects = set(definition.side_effects or ())
     if "no_write" in constraints:
         return "author_constraint_no_write: the author explicitly forbade writing in this turn"
-    if "canon_write" in effects and "candidate_only" in constraints:
+    if effects.intersection({"canon_write", "schema_write"}) and "candidate_only" in constraints:
         return "author_constraint_candidate_only: the author asked for a reviewable candidate instead of a canon write"
     if "candidate_write" in effects and "no_candidate" in constraints:
         return "author_constraint_no_candidate: the author explicitly forbade staging a candidate this turn"
@@ -1111,7 +1142,7 @@ class AgentToolRegistry:
                 raise ValueError("tool arguments are not valid JSON") from exc
         else:
             parsed_args = dict(raw_args or {})
-        args = definition.args_model.model_validate(parsed_args)
+        args = validate_tool_arguments(definition, parsed_args)
         preview: Mapping[str, Any]
         if definition.preview is None:
             preview = {
@@ -1123,12 +1154,15 @@ class AgentToolRegistry:
             }
         else:
             preview = definition.preview(context, args)
+        binding_metadata = dict(getattr(definition, "binding_metadata", None) or {})
         result = {
             "operation_id": operation_id,
             "tool_name": definition.name,
             "category": definition.category,
             "access": definition.access,
             **dict(preview),
+            # 作者审批卡片与 operation 记录看到同一份冻结绑定（不含凭据/连接句柄）。
+            **({"mcp_binding": binding_metadata} if binding_metadata else {}),
         }
         return _freeze_approval_baseline(result, parsed_args)
 
@@ -1170,10 +1204,8 @@ class AgentToolRegistry:
         """
         if serialized_size(raw_args) > MAX_TOOL_ARGS_CHARS:
             raise ToolRejected(f"payload_too_large: tool arguments exceed {MAX_TOOL_ARGS_CHARS} characters")
-        try:
-            args = _definition.args_model.model_validate(raw_args)
-        except ValidationError as exc:
-            raise ToolArgsInvalid(f"Invalid arguments for {_definition.name}: {exc}") from exc
+        args = validate_tool_arguments(_definition, raw_args)
+        inspected_receipt: Mapping[str, Any] | None = None
         if tool_context.loop_guard is not None:
             # A model can have the current target in a previous turn's
             # history and still skip the fresh read required by the
@@ -1187,7 +1219,14 @@ class AgentToolRegistry:
                 and not tool_context.loop_guard.inspection_complete
             ):
                 try:
-                    _definition.preview(tool_context, args)
+                    if tool_context.operation_journal is not None and _definition.requires_approval:
+                        inspected_receipt = tool_context.operation_journal.find_applied_operation(
+                            turn_id=tool_context.turn_id,
+                            tool_name=_definition.name,
+                            args_hash=_tool_args_hash(raw_args),
+                        )
+                    if inspected_receipt is None:
+                        _definition.preview(tool_context, args)
                 except Exception as exc:
                     raise ToolRejected(_tool_failure_message(exc)) from exc
                 tool_context.loop_guard.mark_server_inspection()
@@ -1199,9 +1238,11 @@ class AgentToolRegistry:
                 raise AgentPlanPhaseViolation(
                     "Agent 在读取本章上下文前尝试生成故事走向问题，已阻止本次提问。"
                 )
+        # 2026-11-28：**现读**模式，不用回合开始时的快照。作者可能在审批卡上
+        # 停几分钟、期间把 `ask` 改成 `full` —— 那之后的调用该按新模式判定。
         authorization = decide_tool_authorization(
             _definition,
-            normalize_authorization_mode(tool_context.authorization_mode),
+            live_authorization_mode(tool_context),
         )
         constraint_rejection = _author_constraint_rejection(
             _definition, _author_constraints(tool_context)
@@ -1210,15 +1251,28 @@ class AgentToolRegistry:
             # An explicit author boundary is not a routing decision: it holds
             # even after capability discovery made this tool available.
             raise ToolRejected(constraint_rejection)
-        if _definition.access != "read":
-            # Plan §4: executing a tool that this turn never declared is a
-            # protocol inconsistency, not an approval question. The manifest is
-            # the server-owned record of what the model was allowed to see.
+        # Plan §4 / YMC16：执行一个「本回合从未声明」的工具是协议不一致，不是审批问题。清单是
+        # 服务端记录「模型被允许看见什么」的唯一凭据。**外部工具（MCP）读写都受这条约束**：
+        # 远端调用即使只读也带着凭据与网络成本，未声明就不该发出去；本地读工具维持既有行为
+        # （它们不改变授权面，且历史回合里被裁剪的声明不应让已发生的读无法重放）。
+        enforce_declaration = _definition.access != "read" or _definition.category == "mcp.external"
+        if enforce_declaration:
             declared = tool_context.context_snapshot.get("tool_exposure_manifest")
             selected = declared.get("selected_tool_names") if isinstance(declared, Mapping) else None
             if isinstance(selected, (list, tuple)) and _definition.name not in selected:
                 raise ToolRejected(
                     f"tool_not_declared: {_definition.name} is not part of this turn's declared batch"
+                )
+        if _definition.access != "read" and tool_context.operation_journal is not None:
+            # 本回合已经有一笔「效果未知」的写：在它拿到业务证据之前，任何后续写都不发。
+            # 读仍然允许（证据核对要读），模型也不会在这一跑里被继续驱动。
+            has_unknown = getattr(
+                tool_context.operation_journal, "has_unknown_outcome_operation", None
+            )
+            if callable(has_unknown) and has_unknown(tool_context.turn_id):
+                raise ToolRejected(
+                    "outcome_unknown: an earlier write in this turn may have happened; "
+                    "reconcile it with business evidence before dispatching more writes"
                 )
         if _definition.access != "read" and tool_context.is_cancelled is not None and tool_context.is_cancelled():
             # 作者按了停止之后，**还没开始**的写不许开始。放在授权判定之后、`create_operation`
@@ -1300,7 +1354,16 @@ class AgentToolRegistry:
                     args=raw_args,
                 )
                 try:
-                    approval_preview = self.preview_call(
+                    # An already-applied intent has a durable receipt. Its old
+                    # preconditions may no longer hold precisely because it
+                    # succeeded (e.g. a newly created type now exists). Reuse
+                    # that preview; the common receipt path below never writes.
+                    applied = inspected_receipt or journal.find_applied_operation(
+                        turn_id=tool_context.turn_id,
+                        tool_name=_definition.name,
+                        args_hash=expected_args_hash,
+                    )
+                    approval_preview = applied["preview"] if applied is not None else self.preview_call(
                         _definition.name,
                         tool_context,
                         raw_args,
@@ -1362,12 +1425,20 @@ class AgentToolRegistry:
                 # a new ID. Similar names or partially matching arguments do
                 # not qualify.
                 result = prior_applied.get("result")
+                if isinstance(result, Mapping) and result.get("reconciled_as") == "applied":
+                    # 业务证据已经证明这一笔落地：给模型一份可读回执，绝不重新派发远端写。
+                    result = {
+                        "status": "applied",
+                        "reconciled_from_evidence": True,
+                        "evidence": dict(result.get("evidence") or {}),
+                    }
                 if tool_context.loop_guard is not None:
                     tool_context.loop_guard.mark_server_verification()
                     tool_context.loop_guard.observe_result(
                         result,
                         tool_name=_definition.name,
                         read_only=False,
+                        raw_args=raw_args,
                     )
                 if serialized_size(result) > _definition.max_result_chars:
                     offloaded = _offloaded_tool_result(
@@ -1377,6 +1448,19 @@ class AgentToolRegistry:
                 return _bounded(result, _definition.max_result_chars)
             prior_identity = journal.get_operation(operation_id)
             prior_result = (prior_identity or {}).get("result")
+            if (
+                prior_identity is not None
+                and str(prior_identity.get("status") or "") == "reconciled"
+                and isinstance(prior_result, Mapping)
+                and prior_result.get("reconciled_as") == "applied"
+            ):
+                # 业务证据已经证明这一笔落地：复用回执，绝不再派发一次。
+                receipt = {
+                    "status": "applied",
+                    "reconciled_from_evidence": True,
+                    "evidence": dict(prior_result.get("evidence") or {}),
+                }
+                return _bounded(receipt, _definition.max_result_chars)
             if (
                 prior_identity is not None
                 and str(prior_identity.get("status") or "") == "reconciled"
@@ -1404,6 +1488,14 @@ class AgentToolRegistry:
                     "authorization_reason": authorization.reason,
                     "authorization_grant": "session" if not authorization.requires_user_approval else "author",
                 }
+            binding_metadata = dict(getattr(_definition, "binding_metadata", None) or {})
+            if binding_metadata:
+                # 冻结绑定进 operation metadata（不含任何凭据/连接句柄）：恢复时拿它和当前
+                # 目录/配置/授权 scope 逐项比对，不一致就结构化拒绝，而不是沿用旧审批。
+                approval_preview = {
+                    **dict(approval_preview),
+                    "mcp_binding": binding_metadata,
+                }
             operation = journal.create_operation(
                 operation_id=operation_id,
                 turn_id=tool_context.turn_id,
@@ -1422,12 +1514,6 @@ class AgentToolRegistry:
                 if tool_context.loop_guard is not None:
                     tool_context.loop_guard.mark_server_verification()
                 return operation.get("result")
-            journal.update_operation(
-                operation_id,
-                status="running",
-                expected_statuses=("planned",),
-                **lease_kwargs(),
-            )
             baseline = approval_preview.get("approval_baseline")
             if "approval_baseline" not in approval_preview:
                 # Persisted approvals from before preview integrity hashes still
@@ -1441,12 +1527,32 @@ class AgentToolRegistry:
                 approval_baseline=dict(baseline) if isinstance(baseline, Mapping) else {},
             )
         if tool_context.loop_guard is not None:
-            # 计数放在授权之后：被挂起、被拒、参数不对的那一笔**没有写**。
-            # 把它算成一次写，会让「写完必须核对」那道门在一笔根本没发生的写之后拦住收尾。
-            tool_context.loop_guard.before_call(
-                _definition.name,
-                raw_args,
-                mutating=_definition.access != "read",
+            # Admission counts attempts after authorization/preview validation,
+            # not commits. A later stale-version rejection still consumes one.
+            # Keep intent planned until this gate passes: a stopped call has
+            # never reached the handler and must not look like an in-flight write.
+            try:
+                tool_context.loop_guard.before_call(
+                    _definition.name,
+                    raw_args,
+                    mutating=_definition.access != "read",
+                )
+            except (AgentLoopCircuitOpen, AgentPlanBudgetExceeded, AgentPlanPhaseViolation) as stop:
+                if journal is not None and operation_id and lease_is_valid():
+                    journal.update_operation(
+                        operation_id,
+                        status="failed",
+                        error={"code": stop.code, "message": str(stop)},
+                        expected_statuses=("planned",),
+                        **lease_kwargs(),
+                    )
+                raise
+        if journal is not None and operation_id:
+            journal.update_operation(
+                operation_id,
+                status="running",
+                expected_statuses=("planned",),
+                **lease_kwargs(),
             )
         operation_status: str | None = None
         try:
@@ -1470,6 +1576,85 @@ class AgentToolRegistry:
                 result = await result
             if _definition.auto_commit_on_approval and operation_id:
                 result = _commit_approved_story_proposal(tool_context, result)
+            # YMC04：唯一 settle 处先读**中立结果**。`handler` 返回值不是「成功」的同义词 ——
+            # MCP 适配器用返回值表达 failed/unknown，这里必须按它写入账本并投影，而不是
+            # 一律记 applied 再把对象 `str()` 给模型。
+            neutral = neutral_outcome(result)
+            if neutral is not None:
+                projected = (
+                    neutral.result
+                    if neutral.succeeded and neutral.result is not None
+                    else {"content": [], "detail": neutral.detail}
+                )
+                if journal is not None and operation_id and lease_is_valid():
+                    if neutral.succeeded:
+                        journal.update_operation(
+                            operation_id,
+                            status="applied",
+                            result=_operation_result(projected),
+                            expected_statuses=("running",),
+                            **lease_kwargs(),
+                        )
+                        operation_status = "applied"
+                    elif neutral.unknown:
+                        journal.update_operation(
+                            operation_id,
+                            status="outcome_unknown",
+                            result=_operation_result(projected),
+                            error={
+                                "code": "outcome_unknown",
+                                "message": neutral.detail[:600],
+                            },
+                            expected_statuses=("running",),
+                            **lease_kwargs(),
+                        )
+                        operation_status = "outcome_unknown"
+                    else:
+                        journal.update_operation(
+                            operation_id,
+                            status="failed",
+                            result=_operation_result(projected),
+                            error={
+                                "code": str(neutral.state),
+                                "message": neutral.detail[:600],
+                            },
+                            expected_statuses=("running",),
+                            **lease_kwargs(),
+                        )
+                        operation_status = "failed"
+                if neutral.unknown:
+                    raise AgentOutcomeUnknown(operation_id or tool_call_id, neutral.detail)
+                if not neutral.succeeded:
+                    if neutral.state == "cancelled":
+                        raise ToolCancelled(neutral.detail or "cancelled before dispatch")
+                    if neutral.state == "deferred":
+                        raise ToolDeferred(
+                            neutral.detail or "waiting for the author",
+                            metadata=dict(neutral.details or {}),
+                        )
+                    if neutral.state == "invalid_args":
+                        raise ToolArgsInvalid(neutral.detail or f"{_definition.name}: invalid arguments")
+                    raise ToolRejected(neutral.detail or f"{_definition.name} failed")
+                if tool_context.loop_guard is not None:
+                    tool_context.loop_guard.observe_result(
+                        projected,
+                        tool_name=_definition.name,
+                        read_only=_definition.access == "read",
+                        raw_args=raw_args,
+                    )
+                if serialized_size(projected) > _definition.max_result_chars:
+                    offloaded = _offloaded_tool_result(
+                        projected,
+                        tool_context=tool_context,
+                        definition=_definition,
+                        tool_call_id=tool_call_id,
+                    )
+                    return (
+                        offloaded
+                        if offloaded is not None
+                        else payload_too_large(_definition.max_result_chars)
+                    )
+                return _bounded(projected, _definition.max_result_chars)
             if journal is not None and operation_id:
                 if not lease_is_valid():
                     raise ToolRejected("approved operation lease is no longer active")
@@ -1513,6 +1698,7 @@ class AgentToolRegistry:
                     result,
                     tool_name=_definition.name,
                     read_only=_definition.access == "read",
+                    raw_args=raw_args,
                 )
             if serialized_size(result) > _definition.max_result_chars:
                 offloaded = _offloaded_tool_result(
@@ -1524,6 +1710,10 @@ class AgentToolRegistry:
             # This is a harness-level stop signal, not a recoverable
             # tool failure.  Let the service finalize the run with a
             # dedicated code instead of giving the model another retry.
+            raise
+        except AgentOutcomeUnknown:
+            # 中立 unknown 已经写进账本（outcome_unknown）。它是整停信号，不是可重试的工具失败，
+            # 不许被下面的通用失败转换折成 ToolRejected。
             raise
         except ToolOutcome as exc:
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
@@ -1688,7 +1878,7 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
                 if normalized_after.get("relation_type"):
                     normalized_after = {
                         **normalized_after,
-                        "relation_type": canonical_relation_type(normalized_after["relation_type"]),
+                        "relation_type": ctx.store.resolve_relation_type(normalized_after["relation_type"])[0],
                     }
             elif isinstance(args, StageFactChangeArgs):
                 normalized_after = _fact_values(current or None, args)
@@ -1867,7 +2057,7 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
     )
     return {
         "operation": "storyide_domain_action",
-        "summary": "执行一项经过作者审批的 StoryIDE 项目操作",
+        "summary": "执行一项经过作者审批的 Yanxu Story 项目操作",
         "target": str(target),
         "risk": "medium",
         "request": bounded_value(data, 4_000),
@@ -2882,6 +3072,8 @@ async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any)
             "instruction": str(getattr(args, "instruction", "") or ""),
             "material_refs": tuple(str(item) for item in (getattr(args, "material_refs", None) or ())),
             "tools": tuple(str(item) for item in (getattr(args, "tools", None) or ())),
+            "viewer_entity_id": str(getattr(args, "viewer_entity_id", "") or ""),
+            "story_position_id": str(getattr(args, "story_position_id", "") or ""),
             "budget": float(getattr(args, "budget", 4.0) or 4.0),
             # 这一笔调用的身份与它所在的模型动作批次：委派身份（spawn）要它们才分得开
             # 「同一段文字出现在另一个动作里」。
@@ -2899,6 +3091,12 @@ async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any)
             "sources": list(started.get("sources") or []),
             "source": dict(started.get("source") or {}),
             "version": dict(started.get("version") or {}),
+            # RB03：完成度 / 缺项 / 已读证据 / 额度与终态并列回给父任务。
+            "completion": str(started.get("completion") or "unknown"),
+            "stop_reason": str(started.get("stop_reason") or ""),
+            "checked": list(started.get("checked") or []),
+            "unverified": list(started.get("unverified") or []),
+            "budget": dict(started.get("budget") or {}),
         }
     if status != "waiting":
         raise ToolRejected(f"委派没有登记成功：{status or '未知状态'}")

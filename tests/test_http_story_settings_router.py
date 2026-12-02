@@ -9,15 +9,17 @@ def test_story_settings_routes_live_in_a_main_independent_router():
     from backend.http.routers.story_settings import api_router
 
     assert [(route.path, sorted(route.methods or [])) for route in api_router.routes] == [
-        ("/story/scaffold", ["POST"]),
-        ("/story/rules", ["GET"]),
-        ("/story/project", ["GET"]),
-        ("/story/project", ["PUT"]),
-        ("/story/model-settings", ["GET"]),
-        ("/story/model-settings", ["PUT"]),
-        ("/story/model-settings/providers", ["GET"]),
-        ("/story/model-settings/models", ["POST"]),
-        ("/story/ai/test", ["POST"]),
+        ("/story/scaffold", ['POST']),
+        ("/story/rules", ['GET']),
+        ("/story/project", ['GET']),
+        ("/story/project", ['PUT']),
+        ("/story/model-settings", ['GET']),
+        ("/story/model-settings", ['PUT']),
+        ("/story/web-search-settings", ['GET']),
+        ("/story/web-search-settings", ['PUT']),
+        ("/story/model-settings/providers", ['GET']),
+        ("/story/model-settings/models", ['POST']),
+        ("/story/ai/test", ['POST']),
     ]
 
     source_path = Path(__file__).resolve().parents[1] / "backend/http/routers/story_settings.py"

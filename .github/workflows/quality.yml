@@ -36,7 +36,12 @@ jobs:
       # `scripts/harness_artifact_pins.py`) and stages it, then pip resolves it from that
       # wheelhouse (plan §6).
       - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
-      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx ruff
+      # 后端静态检查（2026-11-23 后端审计 P1）：此前 CI 只有前端 lint，15.7 万行 Python
+      # 没有任何静态闸门。口径与前端一致 —— 只挡会改变行为的规则（未定义名、重复定义、
+      # 语法错误），风格类记名不挡门（见 ruff.toml 的 ignore 与理由）。
+      # 这一步在 pytest 之前：静态问题比测试失败更容易定位。
+      - run: python -m ruff check backend
       # 套件里有两扇门量的是**构建产物**：`tests/test_032_branding.py` 要 `frontend/dist/index.html`
       # 里带着品牌契约，`tests/test_static_cache_gates.py` 要 `/` 真能给出 200 + no-cache + ETag。
       # 不构建就是这两扇门在 CI 里一格都没跑（2026-09-24 实测：一个 FileNotFoundError、一个 503≠200）。
@@ -84,7 +89,12 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip setuptools wheel
       - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
-      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx sqlite-vec==0.1.9
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx ruff sqlite-vec==0.1.9
+      # 后端静态检查（2026-11-23 后端审计 P1）：此前 CI 只有前端 lint，15.7 万行 Python
+      # 没有任何静态闸门。口径与前端一致 —— 只挡会改变行为的规则（未定义名、重复定义、
+      # 语法错误），风格类记名不挡门（见 ruff.toml 的 ignore 与理由）。
+      # 这一步在 pytest 之前：静态问题比测试失败更容易定位。
+      - run: python -m ruff check backend
       - name: native distance and fallback gates (no skip counts as pass)
         env:
           STORYIDE_REQUIRE_NATIVE: "1"
@@ -117,7 +127,12 @@ jobs:
       # `scripts/harness_artifact_pins.py`) and stages it, then pip resolves it from that
       # wheelhouse (plan §6).
       - run: python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
-      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx
+      - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt pytest pytest-asyncio httpx ruff
+      # 后端静态检查（2026-11-23 后端审计 P1）：此前 CI 只有前端 lint，15.7 万行 Python
+      # 没有任何静态闸门。口径与前端一致 —— 只挡会改变行为的规则（未定义名、重复定义、
+      # 语法错误），风格类记名不挡门（见 ruff.toml 的 ignore 与理由）。
+      # 这一步在 pytest 之前：静态问题比测试失败更容易定位。
+      - run: python -m ruff check backend
       - run: python -m pytest -q
 
   frontend:
@@ -137,6 +152,9 @@ jobs:
       - run: python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
       - run: npm ci --prefix frontend --no-audit --no-fund
       - run: npm --prefix frontend run typecheck
+      # lint 只挡 error（未使用变量、漏掉的 hook 依赖、`any`）；37 条 warning 是
+      # 既有的 exhaustive-deps 提示，记名不挡门（2026-11-23 审计 P2-10）。
+      - run: npm --prefix frontend run lint
       - run: npm --prefix frontend test
       # `build` re-runs the typecheck gate and emits frontend/dist, which is the
       # exact directory the backend serves (resolve_static_root).

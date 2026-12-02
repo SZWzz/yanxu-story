@@ -281,3 +281,42 @@ def test_trace_truncation_counts_omitted_details_and_preserves_execution_identit
     assert stored_trace["final"]["tool_names"] == ["read_chapter", "get_current_context"]
     assert record["selected_tool_names"] == list(manifest.selected_tool_names)
     assert record["execution_contract_fingerprint"] == manifest.execution_contract_fingerprint
+
+
+def _manifest_with_discovery_trace(calls=0, expansions=0):
+    registry = build_story_tool_registry()
+    decision = route_agent_tools("读一下第三章", registry.visible_definitions(), mode="routed")
+    trace = _routing_trace_record(
+        context=SimpleNamespace(attempt_id="attempt-a"), decision=decision,
+        semantic_outcome=None, semantic_called=False, router=None,
+        routing_mode="routed", routing_strategy="rules", semantic_strategy="rules_only",
+        history_evidence=["current_author"], duration_ms=0, catalog_version="capability-catalog-v2",
+        discovery_state={"calls": calls, "expansions": expansions, "pending_capability_requests": []},
+    )
+    return replace(_sample_manifest(), discovery_calls=calls, expansion_count=expansions, routing_trace=trace)
+
+
+@pytest.mark.parametrize("calls,expansions", [(4, 3), (1000, 1000)])
+def test_discovery_trace_round_trip_accepts_the_same_counts_as_the_manifest(calls, expansions):
+    manifest = _manifest_with_discovery_trace(calls, expansions)
+    record = manifest.to_record()
+    restored = type(manifest).from_record(record)
+    assert restored.discovery_calls == restored.routing_trace["discovery"]["calls"] == calls
+    assert restored.expansion_count == restored.routing_trace["discovery"]["expansions"] == expansions
+    assert restored.to_record() == record
+    baseline = _sample_manifest()
+    assert restored.selected_tool_names == baseline.selected_tool_names
+    assert restored.declarations_fingerprint == baseline.declarations_fingerprint
+    assert restored.execution_contract_fingerprint == baseline.execution_contract_fingerprint
+
+
+@pytest.mark.parametrize("field", ["calls", "expansions"])
+@pytest.mark.parametrize("value", [-1, True, 1001, 1.5, "4"])
+def test_discovery_trace_counts_still_reject_invalid_or_unbounded_values(field, value):
+    manifest = _manifest_with_discovery_trace()
+    record = manifest.to_record()
+    record["routing_trace"]["discovery"][field] = value
+    with pytest.raises(ValueError):
+        type(manifest).from_record(record)
+    with pytest.raises(ValueError):
+        replace(manifest, routing_trace=record["routing_trace"]).to_record()

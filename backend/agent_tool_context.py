@@ -71,6 +71,16 @@ async def get_current_context(
             # A frozen bundle is authoritative only for the scope that produced
             # it. Keep this refusal independent of source names and prose.
             raise StoryStateError("prepared context scope does not match the active scope")
+        retrieval = prepared.get("retrieval")
+        if (
+            not prepared.get("fingerprint")
+            and isinstance(retrieval, Mapping)
+            and retrieval.get("status") == "not_requested"
+        ):
+            # Ordinary turns carry an unprepared placeholder, not a frozen bundle.
+            # This explicit read is the point where scoped context may be built.
+            prepared = None
+    if isinstance(prepared, Mapping):
         # The host already rebuilt and validated this exact bundle before the provider
         # started. Reusing it prevents a later source edit from silently changing the
         # bytes behind the preview during the same run.

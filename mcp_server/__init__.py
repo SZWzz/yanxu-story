@@ -29,8 +29,11 @@ def _read_version() -> str:
       3. fallback string — so the server still starts cleanly in odd setups
     """
     try:
-        from importlib.metadata import version
-        return version("storyide")
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            return version("yanxu-story")
+        except PackageNotFoundError:
+            return version("storyide")
     except Exception:
         pass
     try:

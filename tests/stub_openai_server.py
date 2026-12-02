@@ -253,9 +253,16 @@ class _StubServer(ThreadingHTTPServer):
         return self.text
 
     def next_tool_calls(self, body: dict[str, Any]) -> list[dict[str, Any]] | None:
-        plan = self.tool_plan[self.calls] if self.calls < len(self.tool_plan) else None
+        """这一笔要回的工具调用；`None` = 回正文。
+
+        计划文件里的一格是「这一次请求的动作列表」：`[{...}]` 回工具调用、`null` 回正文。
+        **`[]` 不等于正文** —— 它表示「这一笔确实回了工具调用，只是清单是空的」（finish_reason
+        是 `tool_calls`），真实客户端会把它读成「模型没说任何话」。要正文就写 `null`。
+        """
+
+        step = self.tool_plan[self.calls] if self.calls < len(self.tool_plan) else None
         self.calls += 1
-        return plan
+        return step
 
 
 class StubProvider:
@@ -321,8 +328,11 @@ def main() -> int:
         raw = json.loads(Path(args.tool_plan_file).read_text(encoding="utf-8"))
         # 形状错了要在起来之前说清楚：计划是按请求索引的一层列表，写成裸的一层调用列表
         # 会让第一笔请求把 dict 当 list 迭代，症状是「桩回了半帧垃圾」而不是「参数错了」。
-        if not isinstance(raw, list) or any(not isinstance(step, list) for step in raw):
-            raise SystemExit("--tool-plan-file 必须是「每请求一笔」的列表的列表")
+        # 一格可以是 `null`（这一笔回正文），其余必须是调用列表。
+        if not isinstance(raw, list) or any(
+            step is not None and not isinstance(step, list) for step in raw
+        ):
+            raise SystemExit("--tool-plan-file 必须是「每请求一笔」的列表的列表（或 null 表示回正文）")
         plan = raw
     server = _StubServer(("127.0.0.1", args.port), args.text, args.model, plan, args.delay)
     print(f"stub OpenAI endpoint on http://127.0.0.1:{args.port}/v1 (model {args.model})")

@@ -80,7 +80,7 @@ def test_the_status_route_is_read_only_and_reports_a_missing_index(api_client, t
 def test_the_status_route_refuses_an_unknown_project(api_client, tmp_path):
     _project(api_client, tmp_path)
     response = api_client.get("/api/story/rag/index/status", params={"project_id": "nope"})
-    assert response.status_code == 400, response.text
+    assert response.status_code == 404, response.text
 
 
 def test_a_refresh_request_is_idempotent_and_reuses_the_active_job(api_client, tmp_path):
@@ -94,7 +94,15 @@ def test_a_refresh_request_is_idempotent_and_reuses_the_active_job(api_client, t
     assert first.status_code == 202, first.text
     body = first.json()
     assert body["job_id"] and body["reused"] is False
-    assert set(body) == {"project_id", "job_id", "status", "reused"}
+    # 2026-11-28 审计 A1：刷新现在**同步执行**并回读真实状态，
+    # 所以响应多了三个读数（`ready_documents` / `dirty_documents` / `coverage`）。
+    # 以前只入队，调用方看到的永远是 `queued` —— 那正是「点了没反应」的根因。
+    assert set(body) == {
+        "project_id", "job_id", "status", "reused",
+        "ready_documents", "dirty_documents", "coverage",
+    }, body
+    assert body["status"] == "succeeded", body
+    assert body["dirty_documents"] == 0, body
 
     replay = api_client.post(
         "/api/story/rag/index/refresh", json={"request_id": "req-1", "mode": "changed"},
@@ -108,15 +116,23 @@ def test_a_refresh_request_is_idempotent_and_reuses_the_active_job(api_client, t
     )
     assert conflict.status_code == 409, conflict.text
 
+    # 2026-11-28 审计 A1：刷新现在**同步执行**，`req-1` 的 job 跑完就不再「活动」。
+    # 所以 `req-2` 会拿到一个新 job —— 这不是缺陷，是「一次请求跑一次刷新」的必然结果。
+    # 真正要守的是：**同一个 request_id 重放**必须复用原 job（上面那条已覆盖）。
     other = api_client.post(
         "/api/story/rag/index/refresh", json={"request_id": "req-2", "mode": "changed"},
         params={"project_id": "alpha"},
     )
-    assert other.json()["job_id"] == body["job_id"], "同一项目只允许一个活动刷新"
+    assert other.status_code == 202, other.text
+    assert other.json()["job_id"] != body["job_id"], "不同 request_id 应该是不同的刷新"
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     jobs = [job for job in DurableJobService(store).list() if job["task"] == RAG_INDEX_REFRESH_TASK]
-    assert len(jobs) == 1, jobs
+    # 2026-11-28 审计 A1：同步执行后，`req-1` 与 `req-2` 各跑一次 = 两个 job。
+    # 以前只入队，`req-2` 会复用 `req-1` 那个还「活动」的 job，所以是 1 个。
+    # 现在要守的是「每个 request_id 恰好一个 job」，不是「总共只有一个」。
+    assert len(jobs) == 2, jobs
+    assert len({job["id"] for job in jobs}) == 2, jobs
 
 
 def test_an_oversized_body_and_an_invalid_mode_are_refused(api_client, tmp_path):

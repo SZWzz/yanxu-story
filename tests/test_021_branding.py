@@ -7,8 +7,8 @@ from pwa_assets import require_pwa_assets
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_021_user_facing_brand_is_storyide():
-    """任何用户读得到的文本都只能是 StoryIDE —— 旧品牌混进来不会有人发现。"""
+def test_021_user_facing_copy_does_not_contain_legacy_brand():
+    """活跃用户文案不得重新引入已经退役的 NoteDiscovery 品牌。"""
 
     for locale_path in sorted((ROOT / "locales").glob("*.json")):
         locale = json.loads(locale_path.read_text(encoding="utf-8"))
@@ -20,7 +20,6 @@ def test_021_user_facing_brand_is_storyide():
         "pyproject.toml",
         "config.yaml",
         "frontend/index.html",
-        "frontend/public/login.html",
     ):
         content = (ROOT / relative_path).read_text(encoding="utf-8")
         assert "NoteDiscovery" not in content, relative_path
@@ -43,5 +42,5 @@ def test_021_pwa_manifest_names_the_product():
 
     manifest = json.loads((ROOT / "frontend" / "public" / "manifest.json").read_text(encoding="utf-8"))
 
-    assert manifest["short_name"] == "StoryIDE"
+    assert manifest["short_name"] == "Yanxu Story"
     assert "NoteDiscovery" not in manifest.get("description", "")

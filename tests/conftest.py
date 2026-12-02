@@ -1,6 +1,58 @@
 import pytest
 
 
+def submitted_turn(response, *, what: str = "提交响应"):
+    """从提交响应里取 `turn`；`null` 时把**准备状态**写进错误信息。
+
+    `POST /api/agent/sessions/{id}/messages` 的 `turn` 可以是 `null`：
+    提交还在 `waiting_predecessor` / `preparing` / `compacting`（异步准备）。
+    直接 `response.json()["turn"]["id"]` 会得到
+    `TypeError: 'NoneType' object is not subscriptable` —— 错误信息指不到
+    「还在准备中」这个事实，读的人会以为是产品坏了。
+
+    用法：`turn = submitted_turn(response)`。
+    需要等它准备完的用例用 `wait_for_submitted_turn(client, ...)`。
+    """
+
+    body = response.json()
+    turn = body.get("turn")
+    if turn is not None:
+        return turn
+    preparation = body.get("submission") or {}
+    status = preparation.get("status") or "unknown"
+    raise AssertionError(
+        f"{what}没有回合：提交还在 {status}（`turn` 为 null）。"
+        f"用 `wait_for_submitted_turn(client, session_id, request_id)` 等它准备完，"
+        f"或显式断言这个状态。"
+    )
+
+
+def wait_for_submitted_turn(client, session_id: str, request_id: str, *, project_id: str,
+                             timeout: float = 30.0, what: str = "提交"):
+    """轮询 `/submissions/{request_id}` 直到提交落地，返回它的 `turn`。
+
+    提交是**异步准备**的（`waiting_predecessor` / `preparing` / `compacting`）。
+    测试该按产品的节奏等，而不是假设它同步完成。
+    """
+
+    import time
+
+    deadline = time.monotonic() + timeout
+    last = "unknown"
+    while time.monotonic() < deadline:
+        response = client.get(
+            f"/api/agent/sessions/{session_id}/submissions/{request_id}",
+            params={"project_id": project_id},
+        )
+        if response.status_code == 200:
+            body = response.json()
+            if body.get("turn") is not None:
+                return body["turn"]
+            last = str(body.get("status") or last)
+        time.sleep(0.05)
+    raise AssertionError(f"{what}在 {timeout}s 内没有落地（最后状态：{last}）")
+
+
 @pytest.fixture(autouse=True)
 def isolate_provider_credentials(monkeypatch, tmp_path):
     """Keep provider credential tests out of the developer's real config."""
@@ -12,6 +64,15 @@ def isolate_provider_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENCODE_AUTH_FILE", str(tmp_path / "opencode-auth.json"))
     monkeypatch.delenv("STORYIDE_API_KEY", raising=False)
     monkeypatch.delenv("STORYIDE_PROVIDER_CONFIG_KEY", raising=False)
+    # MCP 的服务定义与秘密同样住在用户级配置目录（YMC01）。不给它们临时路径，
+    # 一次设置用例就会改写开发者本机的真实服务清单或凭据。
+    monkeypatch.setenv(
+        "STORYIDE_MCP_CONFIG_FILE", str(tmp_path / "agent" / "mcp-servers.json")
+    )
+    monkeypatch.setenv(
+        "STORYIDE_MCP_SECRETS_FILE", str(tmp_path / "agent" / "mcp-secrets.json")
+    )
+    monkeypatch.delenv("STORYIDE_MCP_CONFIG_KEY", raising=False)
 
 
 @pytest.fixture()

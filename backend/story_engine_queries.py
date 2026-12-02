@@ -250,6 +250,14 @@ class StoryEngineQueryService:
             entity = self._without_unverified_evidence(entity)
             position = self._without_unverified_evidence(position)
             timeline = self._without_unverified_evidence(timeline)
+            if timeline is not None and not active_scope.filtered:
+                # 2026-11-27：**作者档也要挡 `private`**（DEC-007）。
+                # 那一类记录连作者档也不进模型输入 —— 它写的是「作者自己知道
+                # 但不想让模型拿去当材料」的东西。以前只在 `filtered` 时过滤，
+                # 于是 author 档把 `private` 关系的正文整条端了出来
+                # （判据 `tests/test_tool_scope_inventory.py#
+                # test_a_private_record_never_enters_model_input_in_either_tier` 抓到的）。
+                timeline = self._withhold_private_records(timeline)
             cognition = self._without_unverified_evidence(cognition)
             disclosures = self._without_unverified_evidence(disclosures)
             proposals = self._without_unverified_evidence(proposals)
@@ -715,6 +723,51 @@ class StoryEngineQueryService:
             if len(visible) >= limit:
                 break
         return visible, len(visible) >= limit or len(rows) >= limit
+
+    @staticmethod
+    def _withhold_private_records(timeline: Mapping[str, Any]) -> dict[str, Any]:
+        """作者档也要挡 `private`（DEC-007）。
+
+        那一类记录**连作者档也不进模型输入** —— 它写的是「作者自己知道但不想让模型
+        拿去当材料」的东西。以前这里只在 `filtered` 时过滤，于是 author 档把
+        `private` 关系的正文整条端了出来。
+
+        只挡 `private`：其余照旧（作者本来就该看到全部）。
+        """
+
+        def is_private(row: Any) -> bool:
+            """`visibility` 躺在**记录本身**里（`row["relationship"]["visibility"]`），
+            不在外层包装上 —— 第一版查了外层，于是什么都没挡住。"""
+
+            if not isinstance(row, Mapping):
+                return False
+            for key in ("relationship", "episode", "event", "fact"):
+                inner = row.get(key)
+                if isinstance(inner, Mapping) and str(inner.get("visibility") or "") == "private":
+                    return True
+            return str(row.get("visibility") or "") == "private"
+
+        result = dict(timeline)
+        for key in ("relationships", "unplaced_relationships"):
+            rows = []
+            for original in timeline.get(key) or []:
+                if not isinstance(original, Mapping):
+                    continue
+                if is_private(original):
+                    continue
+                row = dict(original)
+                row["episodes"] = [
+                    item for item in original.get("episodes") or [] if not is_private(item)
+                ]
+                at_position = original.get("at_position")
+                if isinstance(at_position, Mapping):
+                    at_position = dict(at_position)
+                    if is_private(at_position.get("episode")):
+                        at_position.pop("episode", None)
+                    row["at_position"] = at_position
+                rows.append(row)
+            result[key] = rows
+        return result
 
     @staticmethod
     def _filter_timeline(

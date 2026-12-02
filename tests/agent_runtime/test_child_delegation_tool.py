@@ -122,25 +122,23 @@ def test_the_model_can_delegate_and_the_parent_sees_the_childs_result(tmp_path):
             "alpha", session["id"], request_id="delegate-tool", content="整理林默的资料冲突"
         )
         turn_id = submitted.turn["id"]
-        waiting = await settle(turn_id, {"waiting_user", "failed", "succeeded", "cancelled"})
-        assert waiting["status"] == "waiting_user", waiting
+        # SA02 之后生产接线会在父任务挂起时自动把在册的孩子领走，所以这里等的是**整链终态**；
+        # 挂起这一格仍可从孩子的登记状态与交互行取证。
+        settled = await settle(turn_id, {"succeeded", "failed", "cancelled"})
+        assert settled["status"] == "succeeded", settled
         assert stream.requested == ["delegate_readonly_analysis"]
 
         rows = journal.list_child_runs(turn_id)
         assert len(rows) == 1, rows
         row = rows[0]
-        # 父任务挂起时孩子只是**登记**在册：父任务没有在自己的执行槽里跑它。
-        assert row["status"] == "planned"
+        # 孩子从头到尾只被创建一次，且父任务没有在自己的执行槽里跑它：它有自己的 run/attempt。
+        assert row["status"] == "succeeded", row
         assert tuple(row["tools"]) == ("get_material_detail",)
         assert row["budget_reserved"] == 2.0
         assert row["spawn_identity"]
         assert [item["kind"] for item in journal.list_interactions(turn_id)] == ["child_wait"]
-
-        reports = await service.run_pending_child_runs("alpha")
-        assert len(reports) == 1 and reports[0]["payload"]["status"] == "succeeded", reports
-        assert reports[0]["parent"]["woke"] is True, reports[0]
-        resumed = await settle(turn_id, {"succeeded", "failed", "waiting_user"})
-        assert resumed["status"] == "succeeded", resumed
+        attempts = journal.list_child_attempts(str(row["child_run_id"]))
+        assert len(attempts) == 1 and attempts[0]["status"] == "succeeded", attempts
         # 恢复那一跑的声明里必须有委派工具（挂起的那一笔就是它）——数量与顺序都要对得上：
         # 第一次父任务请求、子任务那一跑、恢复后的父任务请求。
         assert stream.requests[-1]["results"] == [stream.DELEGATION_TOOL], stream.requests[-1]
@@ -266,13 +264,27 @@ def test_the_timeline_shows_the_child_run_without_internal_identities(tmp_path):
 
 
 def test_the_http_cancel_route_stops_the_child_and_wakes_the_parent(tmp_path, monkeypatch):
-    """界面取消入口的服务端那一半：路由 → 孩子停 → 父任务收尾。"""
+    """界面取消入口的服务端那一半：孩子在跑 → 路由取消 → 孩子停 → 父任务收尾。"""
 
     from backend.http.routers import agent as agent_routes
 
+    class _SlowChild(_DelegateThenAnswer):
+        """子任务那一跑先卡一下，给取消留一个确定的窗口（第一次调用是父任务，第二次是孩子）。"""
+
+        def __init__(self, entity_id: str, *, child_delay: float = 0.6) -> None:
+            super().__init__(entity_id)
+            self._calls = 0
+            self.child_delay = child_delay
+
+        async def __call__(self, model, context, options=None):  # type: ignore[override]
+            self._calls += 1
+            if self._calls == 2:
+                await asyncio.sleep(self.child_delay)
+            return await super().__call__(model, context, options)
+
     story = StoryStateStore(tmp_path / "vault", project_id="alpha")
     entity = story.create_entity(kind="character", name="林默", summary="守塔人")
-    stream = _DelegateThenAnswer(entity["id"])
+    stream = _SlowChild(entity["id"])
     service, story, journal, notes = _service(tmp_path, stream)
     # 路由拿的是进程级服务；这一跑用临时 vault，所以把解析器指向它（不碰全局实例本身）。
     monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
@@ -283,21 +295,20 @@ def test_the_http_cancel_route_stops_the_child_and_wakes_the_parent(tmp_path, mo
             "alpha", session["id"], request_id="delegate-http", content="整理林默的资料冲突"
         )
         turn_id = submitted.turn["id"]
-        for _ in range(600):
-            turn = next(
-                row
-                for row in service.timeline("alpha", session["id"])["turns"]
-                if row["id"] == turn_id
-            )
-            if turn["status"] == "waiting_user":
+        # 等孩子被真正领走（在生产接线里由共享执行池里的驱动领取）。
+        for _ in range(800):
+            rows = journal.list_child_runs(turn_id)
+            running = rows and rows[0]["status"] == "running"
+            if running and journal.list_child_attempts(str(rows[0]["child_run_id"])):
                 break
             await asyncio.sleep(0.01)
-        assert turn["status"] == "waiting_user", turn
+        else:
+            raise AssertionError(f"孩子一直没被领走：{journal.list_child_runs(turn_id)}")
 
         cancelled = await agent_routes.cancel_agent_turn_child_runs(
             session_id=session["id"], turn_id=turn_id, project_id="alpha"
         )
-        for _ in range(600):
+        for _ in range(800):
             current = next(
                 row
                 for row in service.timeline("alpha", session["id"])["turns"]

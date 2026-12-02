@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import backend.main as main
+from conftest import submitted_turn, wait_for_submitted_turn
 from backend.agent_service import _artifact_spec, _incomplete_artifact_spec
 from backend.agent_store import MAX_ARTIFACT_CONTENT_CHARS, AgentConflict, AgentStore
 from backend.schema_versions import AGENT_SCHEMA_VERSION
@@ -861,9 +862,12 @@ def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_bindin
 
     assert created.status_code == 202, created.text
     assert replayed.status_code == 200, replayed.text
-    assert replayed.json()["turn"]["id"] == created.json()["turn"]["id"]
+    # `continue` 的 request_id 是服务端生成的 —— 从响应里读，不要猜。
+    request_id = str((created.json().get("submission") or {}).get("request_id") or "")
+    first = wait_for_submitted_turn(client, session["id"], request_id, project_id=project_id)
+    assert submitted_turn(replayed)["id"] == first["id"]
     assert created.json()["artifact"]["source_manifest"]["recovery"]["resolution_state"] == "continued"
-    assert "recovery_continuation" not in created.json()["turn"]["context"]
+    assert "recovery_continuation" not in submitted_turn(created)["context"]
     assert store.get_artifact(artifact_id)["source_manifest"]["recovery"]["resolution_state"] == "continued"
 
 

@@ -847,8 +847,8 @@ def test_context_preview_rejects_unknown_project_and_unsupported_scene(monkeypat
         "/api/story/context/preview?project_id=missing",
         json={"scene": "chapter_generation", "max_chars": 300},
     )
-    assert response.status_code == 400
-    assert "project not found" in response.json()["detail"]
+    assert response.status_code == 404
+    assert "project not found" in response.json()["detail"]["message"]
 
     _project(client)
     response = client.post(

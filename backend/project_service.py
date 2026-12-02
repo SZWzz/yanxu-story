@@ -85,7 +85,13 @@ def list_projects(runtime: Any) -> dict[str, Any]:
             visible.append(
                 {**project, **_project_tallies(connection, project["id"], agent_connection)}
             )
-    return {"projects": visible, "unclaimed_projects": unclaimed}
+    # 桌面版与浏览器版用同一个目录响应显示工作区位置：前端不必为了「项目会建在哪」
+    # 再发一次请求，也不可能把一个与后端不同的路径说成当前工作区。
+    return {
+        "projects": visible,
+        "unclaimed_projects": unclaimed,
+        "workspace_root": str(runtime.vault_root),
+    }
 
 
 def create_project(runtime: Any, data: Mapping[str, Any]) -> dict[str, Any]:

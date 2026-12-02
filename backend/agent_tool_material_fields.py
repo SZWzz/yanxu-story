@@ -8,6 +8,7 @@ from .agent_limits import serialized_size
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_schemas import CreateMaterialExtensionFieldArgs, MaterialExtensionPropertiesArgs
 from .agent_tool_scope import _record_verdict, tool_scope as _tool_scope
+from .agent_tool_scope_filters import _DIRECT_SCOPE_LOOKUP_UNAVAILABLE
 from .story_material_candidates import load_target as _load_model_material
 from .story_material_field_service import MaterialFieldService
 from .story_material_field_rules import clean_field_label, clean_value_type
@@ -44,12 +45,11 @@ async def get_material_extension_properties(
     scope = _tool_scope(ctx)
     blocked = _record_verdict(ctx, scope, "entity", str(entity["id"]))
     if blocked is not None:
-        return {
-            "project_id": ctx.project_id,
-            "entity_id": str(entity["id"]),
-            "scope": scope,
-            "withheld": [blocked],
-        }
+        # 2026-11-27：被挡时**不许回显实体 id**。同族的 `get_material_schema`
+        # 挡下时回的是 `{"available": false, "message": "requested material unavailable"}`，
+        # 而这里以前把 `entity_id` 端在顶层 —— 调用方本来不该知道那个 id 存在。
+        # 判据 `tests/test_tool_scope_inventory.py#test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows` 抓到的。
+        return dict(_DIRECT_SCOPE_LOOKUP_UNAVAILABLE)
 
     service = MaterialFieldService(ctx.store)
     snapshot = service.read_values(str(entity["id"]))

@@ -12,7 +12,8 @@ def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 64
+    # 64 条是本轮之前的路由数；SA04 新增两条（单孩子取消、长结论分片读回），故 66。
+    assert len(routes) == 66
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
@@ -23,6 +24,8 @@ def test_agent_routes_live_in_a_main_independent_router():
     assert "/agent/sessions/{session_id}/submissions/{request_id}" in paths
     assert "/agent/sessions/{session_id}/submissions/{request_id}/cancel" in paths
     assert "/agent/sessions/{session_id}/submissions/{request_id}/retry" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/cancel" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/result" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile" in paths
     assert "/agent/sessions/{session_id}/artifacts/{artifact_id}/continue" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/regenerate" in paths
