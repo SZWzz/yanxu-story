@@ -88,6 +88,7 @@ describe('workspace location hints', () => {
     })!;
 
     expect(sessionStillPresent(hint, [{ id: 'task_1' }])).toBe(true);
+    expect(sessionStillPresent(hint, [{ id: 'task_1', archived: true }])).toBe(false);
     expect(sessionStillPresent(hint, [{ id: 'other' }])).toBe(false);
     expect(sessionStillPresent(hint, [])).toBe(false);
   });

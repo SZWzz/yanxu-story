@@ -6,6 +6,7 @@ import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * 审批过期（TTL）那一格第一次在屏幕上被测（#45）。
@@ -123,15 +124,15 @@ function forceExpireThePendingCard(): void {
 test('审批卡挂到过期：屏幕上收成一个说得出原因的显式状态，且什么都没落库', async ({ page }) => {
   test.setTimeout(240_000);
   const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
-    // 不传 authorization_mode：过期这条路也要走在服务端默认的 ask 上。
-    data: { title: TITLE },
+    // 新会话默认已是 auto（DEV-20261011-001）；过期这条路显式用 ask。
+    data: { title: TITLE, authorization_mode: 'ask' },
   });
   expect(created.status()).toBe(200);
   const session = (await created.json()) as { id: string };
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(TITLE);
+  await fillSidebarSearch(page, TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -210,7 +211,7 @@ test('审批卡挂到过期：屏幕上收成一个说得出原因的显式状�
   const approvalResponse = page
     .waitForResponse((res) => /\/interaction$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
     .catch(() => null);
-  await reasked.getByRole('button', { name: '批准', exact: true }).click();
+  await page.getByTestId('interaction-detail').getByRole('button', { name: '批准', exact: true }).click();
   const approved = await approvalResponse;
   expect(approved?.status(), `重新批准拿到了 ${approved?.status()}`).toBe(200);
 

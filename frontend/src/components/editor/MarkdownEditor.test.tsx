@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
+import { undo, isolateHistory } from '@codemirror/commands';
 import { ChangeSet, Text } from '@codemirror/state';
 
 import { MarkdownEditor, forgetEditorState } from './MarkdownEditor';
@@ -9,11 +10,16 @@ function press(view: EditorView, key: string, init: Partial<KeyboardEventInit> =
   fireEvent.keyDown(view.contentDOM, { key, bubbles: true, cancelable: true, ...init });
 }
 
+// 每个间谍按它要顶替的**那一个**回调签名定型：`ReturnType<typeof vi.fn>` 是
+// `Mock<Procedure | Constructable>`，赋给 `(scrollTop: number) => void` 这类具体签名时 tsc 会报
+// TS2322（本轮 HR07 实测：前端 typecheck 因此有 4 条错误、`npm run build` 直接不跑 vite，
+// 浏览器门也因 dist 过期拒绝启动）。这里只收紧类型，不改任何断言。
+type EditorProps = Parameters<typeof MarkdownEditor>[0];
 interface Spies {
-  onChange: ReturnType<typeof vi.fn>;
-  onSelect: ReturnType<typeof vi.fn>;
-  onScrollTop: ReturnType<typeof vi.fn>;
-  onSave: ReturnType<typeof vi.fn>;
+  onChange: Mock<NonNullable<EditorProps['onChange']>>;
+  onSelect: Mock<NonNullable<EditorProps['onSelect']>>;
+  onScrollTop: Mock<NonNullable<EditorProps['onScrollTop']>>;
+  onSave: Mock<NonNullable<EditorProps['onSave']>>;
 }
 
 function mountEditor(overrides: Partial<Parameters<typeof MarkdownEditor>[0]> = {}) {
@@ -23,7 +29,7 @@ function mountEditor(overrides: Partial<Parameters<typeof MarkdownEditor>[0]> = 
     onScrollTop: vi.fn(),
     onSave: vi.fn(),
   };
-  const props: Parameters<typeof MarkdownEditor>[0] = {
+  const props: EditorProps = {
     documentId: 'd1',
     value: '正文',
     scrollTop: 0,
@@ -52,6 +58,41 @@ beforeEach(() => {
 });
 
 describe('MarkdownEditor surface', () => {
+  it('rebinds callbacks when cached documents return in a new editor view without losing undo', () => {
+    const oldSink = vi.fn();
+    const old = mountEditor({ onChange: oldSink });
+    old.view.dispatch({ changes: { from: 0, insert: '先写' } });
+    old.rerender(<MarkdownEditor documentId="d2" value="第二篇" scrollTop={0} onChange={oldSink} onSave={vi.fn()} onSelect={vi.fn()} onScrollTop={vi.fn()} editRequest={null} />);
+    old.unmount();
+    oldSink.mockClear();
+    const currentSink = vi.fn();
+    const current = mountEditor({ documentId: 'd1', value: '先写正文', onChange: currentSink });
+    current.view.dispatch({ changes: { from: 0, insert: '回来' }, annotations: isolateHistory.of('full') });
+    expect(currentSink).toHaveBeenCalledWith('回来先写正文', expect.anything());
+    expect(oldSink).not.toHaveBeenCalled();
+    expect(undo(current.view)).toBe(true);
+    expect(current.view.state.doc.toString()).toBe('先写正文');
+    expect(undo(current.view)).toBe(true);
+    expect(current.view.state.doc.toString()).toBe('正文');
+  });
+
+  it('toggles optional line numbers without rebuilding the view or losing undo and selection', () => {
+    const onChange = vi.fn(), onSelect = vi.fn(), onScrollTop = vi.fn(), onSave = vi.fn();
+    const props: EditorProps = { documentId: 'd1', value: '原文', scrollTop: 0, onChange, onSelect, onScrollTop, onSave, editRequest: null };
+    const { rerender } = render(<MarkdownEditor {...props} />);
+    const view = mountedView();
+    expect(document.querySelector('.cm-lineNumbers')).toBeNull();
+    view.dispatch({ changes: { from: 2, insert: '续写' }, selection: { anchor: 3 } });
+    rerender(<MarkdownEditor {...props} value="原文续写" showLineNumbers />);
+    expect(mountedView()).toBe(view);
+    expect(document.querySelector('.cm-lineNumbers')).toBeTruthy();
+    expect(view.state.selection.main.anchor).toBe(3);
+    rerender(<MarkdownEditor {...props} value="原文续写" showLineNumbers={false} />);
+    expect(document.querySelector('.cm-lineNumbers')).toBeNull();
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe('原文');
+  });
+
   it('mounts one CodeMirror instance that carries the draft', () => {
     const { view } = mountEditor({ value: '第一章正文' });
     expect(view.state.doc.toString()).toBe('第一章正文');
@@ -213,8 +254,9 @@ describe('editor transaction reporting', () => {
     const { spies, view } = mountEditor({ value: '正文' });
     view.dispatch({ changes: { from: 0, insert: '写' } });
 
-    const edit = spies.onChange.mock.calls.at(-1)?.[1];
+    const edit = spies.onChange.mock.calls.at(-1)![1];
     expect(edit).toBeDefined();
+    if (!edit) throw new Error('The editor did not report the change transaction');
     expect(edit.beforeText).toBe('正文');
     expect(edit.afterText).toBe('写正文');
     expect(edit.programmatic).toBe(false);
@@ -232,6 +274,7 @@ describe('editor transaction reporting', () => {
     press(view, 'z', { ctrlKey: true });
 
     const edit = spies.onChange.mock.calls.at(-1)?.[1];
+    if (!edit) throw new Error('Undo did not report the change transaction');
     expect(edit.afterText).toBe('A正文');
     expect(edit.programmatic).toBe(false);
     expect(edit.changes.apply(Text.of('A正文B'.split('\n'))).toString()).toBe('A正文');
@@ -252,7 +295,7 @@ describe('editor transaction reporting', () => {
     rerender(<MarkdownEditor {...props} value="Agent 写入的正文" />);
 
     expect(view.state.doc.toString()).toBe('Agent 写入的正文');
-    const edit = onChange.mock.calls.at(-1)?.[1];
+    const edit = onChange.mock.calls.at(-1)![1];
     expect(edit?.programmatic).toBe(true);
     expect(edit?.afterText).toBe('Agent 写入的正文');
   });

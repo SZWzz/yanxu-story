@@ -866,6 +866,49 @@ export interface MaterialCandidateApplyResult {
   preview_hash: string;
 }
 
+function isStoryEntityRow(value: unknown): value is StoryEntityRow {
+  const row = value as Partial<StoryEntityRow> | null;
+  return Boolean(
+    row
+    && typeof row === 'object'
+    && typeof row.id === 'string'
+    && typeof row.project_id === 'string'
+    && typeof row.kind === 'string'
+    && typeof row.name === 'string'
+    && typeof row.summary === 'string'
+    && Array.isArray(row.aliases)
+    && row.aliases.every((alias) => typeof alias === 'string')
+    && typeof row.status === 'string'
+    && typeof row.metadata === 'object'
+    && row.metadata !== null
+    && !Array.isArray(row.metadata)
+    && typeof row.revision_id === 'string'
+    && (row.source_stamp === null || typeof row.source_stamp === 'string')
+    && typeof row.created_at === 'string'
+    && typeof row.updated_at === 'string'
+  );
+}
+
+function candidateApplyResultOf(payload: unknown): MaterialCandidateApplyResult | null {
+  const row = payload as Partial<MaterialCandidateApplyResult> | null;
+  if (
+    !row
+    || typeof row !== 'object'
+    || typeof row.replayed !== 'boolean'
+    || typeof row.proposal_id !== 'string'
+    || typeof row.selection_proposal_id !== 'string'
+    || typeof row.story_commit_id !== 'string'
+    || !isStoryEntityRow(row.entity)
+    || !Array.isArray(row.applied_paths)
+    || !row.applied_paths.every((path) => typeof path === 'string')
+    || !Array.isArray(row.pending_suggestions)
+    || typeof row.preview_hash !== 'string'
+  ) {
+    return null;
+  }
+  return row as MaterialCandidateApplyResult;
+}
+
 function candidateRowOf(payload: unknown): MaterialCandidateRow | null {
   const typed = payload as Partial<MaterialCandidateRow> | null;
   if (!typed || typeof typed.proposal_id !== 'string' || typeof typed.entity_id !== 'string') {
@@ -974,12 +1017,7 @@ export function applyMaterialCandidate(
       preview_hash: args.previewHash,
       operation_id: args.operationId,
     },
-    (payload) => {
-      const row = payload as Partial<MaterialCandidateApplyResult> | null;
-      return typeof row === 'object' && row !== null && typeof row.story_commit_id === 'string'
-        ? (row as MaterialCandidateApplyResult)
-        : null;
-    },
+    candidateApplyResultOf,
   );
 }
 

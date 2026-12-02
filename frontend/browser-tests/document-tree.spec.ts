@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T10: the document workspace against the real backend.
@@ -23,6 +24,9 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  // 首次运行会先弹初始化弹窗挡住侧栏；以前这条文件靠字母序里更早的 spec 顺手建好作品，
+  // 单独跑就红（2026-11-23 补上自己的前置）。
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   // `title` is what TestInfo actually carries; the case titles here are distinct.
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 12);
@@ -108,7 +112,7 @@ test('creating a folder, importing a file and opening it all reach the server', 
   await row.click();
   // T11 replaced the textarea with CodeMirror: the draft is text content now.
   await expect(page.getByRole('textbox', { name: '文档正文' })).toHaveText(new RegExp(`导入-${stamp}`));
-  await expect(page.getByRole('list', { name: '已打开文档' })).toContainText(`导入-${stamp}.md`);
+  await expect(page.getByRole('list', { name: '已打开文档' }).getByRole('button', { name: `导入-${stamp}（导入-${stamp}.md）`, exact: true })).toBeVisible();
 
   // Move it into the folder through the same call the menu's item makes, then prove the
   // tree reads the new path back instead of keeping the row it had.
@@ -178,7 +182,7 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
   await folder.focus();
   await folder.press('Delete');
 
-  const dialog = page.getByRole('dialog', { name: '移入回收区？' });
+  const dialog = page.getByRole('alertdialog', { name: '移入回收区？' });
   await expect(dialog).toBeVisible();
   // The claim under test is that the dialog shows the *backend's* numbers, so the
   // expectation is read from the same 409 the browser got rather than hard-coded:
@@ -197,6 +201,7 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
   await folder.press('Delete');
   await dialog.getByRole('button', { name: '确认移入回收区' }).click();
   await expect(folder).toBeHidden();
+  await expect(dialog).toBeHidden();
 
   const afterDelete = await (await request.get(`/api/notes?project_id=${project}`)).json();
   expect(afterDelete.folders).not.toContain(folderPath);
@@ -204,12 +209,12 @@ test('a non-empty folder asks for confirmation with the backend’s numbers, the
     `${folderPath}/回收-${stamp}.md`,
   );
 
-  const panel = page.getByRole('button', { name: /回收区/ });
+  const panel = page.getByRole('button', { name: /^回收区/ });
   await expect(panel).toBeVisible();
   await panel.click();
-  // exact: a file whose name happens to contain 恢复 gives its row menu the same
-  // substring, and this suite shares one project across files.
-  await page.getByRole('button', { name: '恢复', exact: true }).click();
+  const trashFolderRow = page.getByTitle(folderPath, { exact: true }).locator('xpath=..');
+  await expect(trashFolderRow).toHaveCount(1);
+  await trashFolderRow.getByRole('button', { name: '恢复', exact: true }).click();
 
   await expect(folder).toBeVisible();
   const restored = await (await request.get(`/api/notes?project_id=${project}`)).json();
@@ -303,7 +308,7 @@ test('a leaf deletes without asking, and nothing in the flow errors', async ({ p
 
   // A single document has no children to warn about, so it goes straight to the trash.
   await expect(page.getByRole('treeitem', { name: /单文件/ })).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '移入回收区？' })).toHaveCount(0);
+  await expect(page.getByRole('alertdialog', { name: '移入回收区？' })).toHaveCount(0);
   const listing = await (await request.get(`/api/notes?project_id=${project}`)).json();
   expect(listing.notes.map((item: { path: string }) => item.path)).not.toContain(`单文件-${stamp}.md`);
 
@@ -335,23 +340,40 @@ test('新建文稿：建出来就进重命名态，命名之后服务端真有�
   await expect(page.getByRole('treeitem', { name: new RegExp(name) })).toBeVisible();
 });
 
-test('草稿树：展开时按比例占 216px，收起后宽度还给正文（Figma 017）', async ({ page }) => {
+test('草稿树在宽窗口并排、窄窗口覆盖，收起目录把宽度还给正文', async ({ page }) => {
+  // 2026-11-22 审计 P1-1：判据是**窗口**宽度，不是文稿栏自己多宽。
+  // 旧规则下 1440 窗口的文稿栏（676px）被当成"窄"，树变成浮层压住正文首行 269px。
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkspace(page);
-  await page.getByRole('button', { name: '刷新', exact: true }).click();
-
   const tree = page.getByTestId('dock-tree');
   await expect(tree).toBeVisible();
-  const expanded = await tree.boundingBox();
-  expect(expanded, '草稿树没有几何尺寸').not.toBeNull();
-  // 文稿栏默认 676（1176 × 0.575），216 是设计给这一档的比例宽度。
-  expect(Math.round(expanded!.width)).toBe(216);
+  await expect(tree).toHaveCSS('position', 'static');
+  await expect(tree).not.toHaveAttribute('role', 'dialog');
+  await expect(page.getByTestId('dock-tree-scrim')).toHaveCount(0);
 
+  // 并排时正文首行不被树压住：树的右边缘在正文左边缘左边。
+  const treeBox = (await tree.boundingBox())!;
+  const paperBox = (await page.getByTestId('manuscript-paper').boundingBox())!;
+  expect(treeBox.x + treeBox.width).toBeLessThanOrEqual(paperBox.x + 1);
+
+  const sideBySidePaper = paperBox.width;
   await page.getByRole('button', { name: '收起草稿树' }).click();
-  await expect(page.getByTestId('dock-tree')).toHaveCount(0);
-  // 收起的入口还在（不然作者找不回来）。
-  const expand = page.getByRole('button', { name: '展开草稿树' });
-  await expect(expand).toBeVisible();
-  await expand.click();
-  await expect(page.getByTestId('dock-tree')).toBeVisible();
+  await expect(tree).toHaveCount(0);
+  expect((await page.getByTestId('manuscript-paper').boundingBox())!.width).toBeGreaterThan(sideBySidePaper);
+
+  // 放大文稿后仍是并排（窗口没变窄）。
+  await page.getByRole('button', { name: '展开草稿树' }).click();
+  await page.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(tree).toBeVisible();
+  await expect(tree).toHaveCSS('position', 'static');
+
+  // 窗口真的窄下来才覆盖，并且带遮罩与对话框语义。
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect(tree).toHaveCSS('position', 'absolute');
+  await expect(tree).toHaveAttribute('role', 'dialog');
+  await expect(page.getByTestId('dock-tree-scrim')).toBeVisible();
+
+  // 覆盖层有出口：Escape 收起。
+  await page.keyboard.press('Escape');
+  await expect(tree).toHaveCount(0);
 });

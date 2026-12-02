@@ -60,6 +60,289 @@ test.afterAll(async () => {
   await backend?.stop();
 });
 
+test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、关闭后回焦', async ({ page }, info) => {
+  const modelWrites: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/model-settings')) modelWrites.push(request.url());
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`${backend.origin}/`);
+  const prompt = page.getByRole('textbox', { name: '创作要求' });
+  await prompt.fill('保留中的输入草稿');
+
+  const trigger = page.locator('[data-model-picker-fallback]');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '选择模型' });
+  await expect(dialog).toBeVisible();
+  const pickerSurface = dialog.getByTestId('model-picker-dialog');
+  await expect.poll(async () => (await pickerSurface.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(328);
+  const compactBounds = await pickerSurface.boundingBox();
+  expect(compactBounds).not.toBeNull();
+  expect(compactBounds!.width).toBeGreaterThanOrEqual(328);
+  expect(compactBounds!.width).toBeLessThanOrEqual(344);
+  const list = dialog.getByRole('listbox', { name: '模型' });
+  const currentModel = list.getByRole('option', { name: 'stub-writer' });
+  const detailPane = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
+  await expect(detailPane).toBeHidden();
+  await currentModel.focus();
+  await expect(detailPane).toBeHidden();
+  await page.screenshot({ path: info.outputPath('model-list-initial.png'), animations: 'disabled' });
+  await currentModel.hover();
+  await expect(detailPane).toBeVisible();
+  const currentModelBounds = await currentModel.boundingBox();
+  const listBounds = await pickerSurface.boundingBox();
+  const detailBounds = await detailPane.boundingBox();
+  const triggerBounds = await trigger.boundingBox();
+  expect(currentModelBounds).not.toBeNull();
+  expect(listBounds).not.toBeNull();
+  expect(detailBounds).not.toBeNull();
+  expect(triggerBounds).not.toBeNull();
+  expect(detailBounds!.x + detailBounds!.width).toBeLessThanOrEqual(listBounds!.x);
+  expect(listBounds!.y + listBounds!.height).toBeGreaterThanOrEqual(detailBounds!.y + detailBounds!.height - 1);
+  expect(detailBounds!.width).toBeGreaterThanOrEqual(256);
+  expect(detailBounds!.width).toBeLessThanOrEqual(272);
+  expect(Math.abs(detailBounds!.y - currentModelBounds!.y)).toBeLessThanOrEqual(8);
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  const spaceAbove = triggerBounds!.y - 8;
+  const spaceBelow = viewportHeight - triggerBounds!.y - triggerBounds!.height - 8;
+  const opensAbove = spaceAbove >= listBounds!.height || spaceAbove >= spaceBelow;
+  const expectedListTop = Math.max(
+    8,
+    Math.min(
+      opensAbove ? triggerBounds!.y - listBounds!.height - 8 : triggerBounds!.y + triggerBounds!.height + 8,
+      viewportHeight - listBounds!.height - 8,
+    ),
+  );
+  expect(Math.abs(listBounds!.y - expectedListTop)).toBeLessThanOrEqual(12);
+  await detailPane.hover();
+  // Cross the leave delay to verify the pointer can stay in the flyout itself.
+  await page.waitForTimeout(240);
+  await expect(detailPane).toBeVisible();
+  await page.screenshot({ path: info.outputPath('model-options-hover.png'), animations: 'disabled' });
+  const search = dialog.getByRole('searchbox', { name: '搜索模型' });
+  await search.hover();
+  await expect(detailPane).toBeHidden();
+  await currentModel.hover();
+  await expect(detailPane).toBeVisible();
+  if (process.env.HU10_CAPTURE_MODEL_PICKER === '1') {
+    await page.screenshot({
+      path: join(repoRoot, 'docs/implementation/heroui-adoption-screenshots/model-picker-heroui-after.png'),
+    });
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(currentModel).toBeVisible();
+  await expect.poll(async () => {
+    const bounds = await pickerSurface.boundingBox();
+    return bounds ? bounds.x + bounds.width : Number.POSITIVE_INFINITY;
+  }).toBeLessThanOrEqual(390);
+  const narrowBounds = await pickerSurface.boundingBox();
+  const narrowDetailBounds = await detailPane.boundingBox();
+  expect(narrowBounds).not.toBeNull();
+  expect(narrowDetailBounds).not.toBeNull();
+  expect(narrowBounds!.x).toBeGreaterThanOrEqual(8);
+  expect(narrowBounds!.x + narrowBounds!.width).toBeLessThanOrEqual(390);
+  expect(narrowBounds!.y).toBeGreaterThanOrEqual(0);
+  expect(narrowBounds!.y + narrowBounds!.height).toBeLessThanOrEqual(844);
+  expect(narrowDetailBounds!.x).toBeGreaterThanOrEqual(8);
+  expect(narrowDetailBounds!.x + narrowDetailBounds!.width).toBeLessThanOrEqual(390);
+  expect(narrowDetailBounds!.width).toBeGreaterThanOrEqual(256);
+  expect(narrowDetailBounds!.width).toBeLessThanOrEqual(272);
+  expect(narrowDetailBounds!.y).toBeGreaterThanOrEqual(8);
+  expect(narrowDetailBounds!.y + narrowDetailBounds!.height).toBeLessThanOrEqual(844);
+  if (process.env.HU10_CAPTURE_MODEL_PICKER === '1') {
+    await page.screenshot({
+      path: join(repoRoot, 'docs/implementation/heroui-adoption-screenshots/model-picker-heroui-narrow-after.png'),
+    });
+  }
+
+  await search.hover();
+  await expect(detailPane).toBeHidden();
+  await currentModel.focus();
+  await currentModel.press('ArrowRight');
+  await expect(detailPane).toBeVisible();
+  await expect.poll(() => detailPane.evaluate(element => element.contains(document.activeElement))).toBe(true);
+  await search.fill('stub');
+  await expect(currentModel).toBeVisible();
+  await search.fill('no-such-model');
+  await expect(dialog.getByText('没有匹配的模型。')).toBeVisible();
+  await expect(prompt).toHaveValue('保留中的输入草稿');
+
+  const bounds = await dialog.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.y).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(prompt).toHaveValue('保留中的输入草稿');
+  expect(modelWrites).toEqual([]);
+});
+
+test.describe('模型选择器触屏交互', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test('触屏点击当前模型打开二级设置，手指离开后保持可操作', async ({ page }, info) => {
+    const writes: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/model-settings')) writes.push(request.url());
+    });
+    await page.goto(backend.origin);
+    const trigger = page.locator('[data-model-picker-fallback]');
+    await trigger.tap();
+    const dialog = page.getByRole('dialog', { name: '选择模型' });
+    const row = dialog.getByRole('option', { name: 'stub-writer' });
+    const detail = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
+    await expect(row).toBeVisible();
+    await expect(detail).toBeHidden();
+    await row.tap();
+    await expect(detail).toBeVisible();
+    // Explicitly cross the mouse-leave delay: touch release must not close it.
+    await page.waitForTimeout(240);
+    await expect(detail).toBeVisible();
+    await page.screenshot({ path: info.outputPath('model-options-touch.png'), animations: 'disabled' });
+    expect(writes).toEqual([]);
+  });
+});
+
+test('Agent 授权方式使用非模态单选 Popover，保留说明、草稿并关闭后回焦', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`${backend.origin}/`);
+  const prompt = page.getByRole('textbox', { name: '创作要求' });
+  await page.getByRole('complementary', { name: '项目与创作任务' })
+    .getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+  await expect(page.getByTestId('authorization-mode-trigger')).toBeEnabled({ timeout: 30_000 });
+  await prompt.fill('创建授权方式控件验证用的临时会话。');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
+    timeout: 60_000,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prompt.fill('授权选择期间保留的草稿');
+
+  const trigger = page.getByTestId('authorization-mode-trigger');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '授权模式' });
+  await expect(dialog).toBeVisible();
+  const group = dialog.getByRole('radiogroup', { name: '授权模式' });
+  await expect(group.getByRole('radio')).toHaveCount(3);
+  await expect(group.getByRole('radio', { name: '帮我批准' })).toBeChecked();
+  await expect(group).toContainText('普通写入前先请求你批准；高风险操作始终单独确认。');
+  await expect(group).toContainText('允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。');
+
+  const bounds = await dialog.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.y).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(prompt).toHaveValue('授权选择期间保留的草稿');
+});
+
+test('Agent 知识范围在窄视口使用非模态单选 Popover，保留草稿并关闭后回焦', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`${backend.origin}/`);
+  const prompt = page.getByRole('textbox', { name: '创作要求' });
+  await page.getByRole('complementary', { name: '项目与创作任务' })
+    .getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+  await expect(page.getByTestId('authorization-mode-trigger')).toBeEnabled({ timeout: 30_000 });
+  await prompt.fill('创建知识范围控件验证用的临时会话。');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
+    timeout: 60_000,
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prompt.fill('知识范围选择期间保留的草稿');
+  const trigger = page.getByTestId('pov-status');
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+
+  const dialog = page.getByRole('dialog', { name: '选择本次知识范围' });
+  await expect(dialog).toBeVisible();
+  const group = dialog.getByRole('radiogroup', { name: '人物视角' });
+  await expect(group.getByRole('radio')).toHaveCount(1);
+  await expect(group.getByRole('radio').first()).toBeChecked();
+  await expect(group).toContainText('按作者可用资料回答');
+  await expect(dialog.getByRole('searchbox', { name: '搜索人物视角' })).toBeVisible();
+
+  const bounds = await dialog.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.y).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(prompt).toHaveValue('知识范围选择期间保留的草稿');
+});
+
+test('Agent 参考进度在窄视口保留空值语义、草稿并关闭后回焦', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`${backend.origin}/`);
+  const prompt = page.getByRole('textbox', { name: '创作要求' });
+  await page.getByRole('complementary', { name: '项目与创作任务' })
+    .getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+  await expect(page.getByTestId('authorization-mode-trigger')).toBeEnabled({ timeout: 30_000 });
+  await prompt.fill('创建参考进度控件验证用的临时会话。');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
+    timeout: 60_000,
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prompt.fill('参考进度选择期间保留的草稿');
+  const trigger = page.getByTestId('reference-panel-toggle');
+  await expect(trigger).toBeEnabled();
+  await trigger.click();
+
+  const panel = page.getByRole('dialog', { name: '本次参考资料详情' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveAttribute('aria-modal', 'false');
+  await expect(panel.getByRole('button', { name: '更新资料' })).toBeVisible();
+  const storyProgress = panel.getByTestId('reference-progress-story');
+  await expect(storyProgress).toBeVisible();
+  await storyProgress.click();
+  const storyOptions = page.getByRole('listbox');
+  await expect(storyOptions.getByRole('option', { name: '不限定故事进度' })).toBeVisible();
+  await storyOptions.getByRole('option', { name: '不限定故事进度' }).click();
+
+  const readerProgress = panel.getByTestId('reference-progress-reader');
+  await expect(readerProgress).toBeVisible();
+  await readerProgress.click();
+  const readerOptions = page.getByRole('listbox');
+  await expect(readerOptions.getByRole('option', { name: '与故事进度相同' })).toBeVisible();
+  await readerOptions.getByRole('option', { name: '与故事进度相同' }).click();
+
+  const bounds = await panel.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.y).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
+
+  await readerProgress.click();
+  await expect(readerOptions.getByRole('option', { name: '与故事进度相同' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(readerOptions).toBeHidden();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(prompt).toHaveValue('参考进度选择期间保留的草稿');
+});
+
 async function noteText(path: string): Promise<string> {
   const response = await backend.api.get(`/api/notes/${encodeURIComponent(path)}?project_id=${project}`);
   expect(response.status()).toBe(200);

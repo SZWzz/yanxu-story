@@ -45,8 +45,10 @@ describe('WorldRuleBindingSection', () => {
     const onEntityReloaded = vi.fn();
     render(<WorldRuleBindingSection projectId="alpha" entity={RULE} onEntityReloaded={onEntityReloaded} />);
 
-    const ownerSelect = await screen.findByRole('combobox', { name: '所属世界' });
-    fireEvent.change(ownerSelect, { target: { value: WORLD.id } });
+    const ownerSelect = await screen.findByRole('button', { name: /绑定的世界/ });
+    expect(ownerSelect.tagName).toBe('BUTTON');
+    fireEvent.click(ownerSelect);
+    fireEvent.click(await screen.findByRole('option', { name: WORLD.name }));
     fireEvent.click(screen.getByRole('button', { name: '保存所属世界' }));
 
     await waitFor(() => expect(patchWorldRuleOwner).toHaveBeenCalledWith(
@@ -63,12 +65,14 @@ describe('WorldRuleBindingSection', () => {
     });
     render(<WorldRuleBindingSection projectId="alpha" entity={RULE} onEntityReloaded={vi.fn()} />);
 
-    const ownerSelect = await screen.findByRole('combobox', { name: '所属世界' });
-    fireEvent.change(ownerSelect, { target: { value: WORLD.id } });
+    const ownerSelect = await screen.findByRole('button', { name: /绑定的世界/ });
+    expect(ownerSelect.tagName).toBe('BUTTON');
+    fireEvent.click(ownerSelect);
+    fireEvent.click(await screen.findByRole('option', { name: WORLD.name }));
     fireEvent.click(screen.getByRole('button', { name: '保存所属世界' }));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect((screen.getByRole('combobox', { name: '所属世界' }) as HTMLSelectElement).value).toBe(WORLD.id);
+    expect(screen.getByRole('button', { name: /绑定的世界/ }).textContent).toContain(WORLD.name);
     expect(screen.getByRole('alert').textContent).toContain('版本已变化');
   });
 });

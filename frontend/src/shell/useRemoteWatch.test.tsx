@@ -61,6 +61,14 @@ function mount(): { rerun: () => Promise<void> } {
 }
 
 describe('external change watch', () => {
+  it('never reads another project retained buffer through the current project', async () => {
+    openDocument({ projectId: 'beta' });
+    const { rerun } = mount();
+    await act(async () => { await rerun(); });
+    expect(fetchDocumentVersion).not.toHaveBeenCalled();
+    expect(readDocument).not.toHaveBeenCalled();
+  });
+
   it('adopts a newer version into a clean document and keeps the buffer honest', async () => {
     openDocument();
     vi.mocked(fetchDocumentVersion).mockResolvedValue(version({ fingerprint: 'fp_disk' }) as never);

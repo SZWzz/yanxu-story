@@ -1,0 +1,86 @@
+/**
+ * The Electron shell's narrow bridge.
+ *
+ * In the browser there is no bridge at all: `desktopBridge()` returns null and
+ * every caller must fall back to what the HTTP API reports. Nothing here accepts
+ * or returns a filesystem path chosen by the page — the shell owns folder choice.
+ */
+
+export type DesktopPhase = 'booting' | 'first-run' | 'starting' | 'ready' | 'stopping' | 'error';
+
+export interface DesktopError {
+  code: string;
+  message: string;
+  detail: string;
+}
+
+export interface DesktopStatus {
+  phase: DesktopPhase;
+  isPackaged: boolean;
+  platform: string;
+  workspaceRoot: string | null;
+  defaultWorkspaceRoot: string | null;
+  hadExistingVault: boolean;
+  serverOrigin: string | null;
+  port: number | null;
+  notice: string;
+  error: DesktopError | null;
+  theme?: 'light' | 'dark' | 'system' | null;
+}
+
+export interface DesktopCommandResult {
+  kind: string;
+  status: DesktopStatus;
+}
+
+export interface DesktopBridge {
+  isDesktop: true;
+  platform: string;
+  getStatus(): Promise<DesktopStatus>;
+  initialTheme?: 'light' | 'dark' | 'system' | null;
+  setTheme?(theme: 'light' | 'dark' | 'system'): Promise<{ kind: string }>;
+  confirmDefaultWorkspace(): Promise<DesktopCommandResult>;
+  chooseWorkspace(): Promise<DesktopCommandResult>;
+  switchWorkspace(): Promise<DesktopCommandResult>;
+  restartServer(): Promise<DesktopCommandResult>;
+  retryBoot(): Promise<DesktopCommandResult>;
+  revealWorkspace(): Promise<{ kind: string; detail?: string }>;
+  quit(): Promise<{ kind: string }>;
+  onStatus(callback: (status: DesktopStatus) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    yanxuDesktop?: DesktopBridge;
+  }
+}
+
+export function desktopBridge(): DesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.yanxuDesktop;
+  return bridge && bridge.isDesktop === true ? bridge : null;
+}
+
+export function isDesktopShell(): boolean {
+  return desktopBridge() !== null;
+}
+
+/** Human-readable phase labels; every phase is a state, never a silent spinner. */
+export function desktopPhaseLabel(phase: DesktopPhase): string {
+  switch (phase) {
+    case 'booting':
+      return '正在准备';
+    case 'first-run':
+      return '等待选择工作区';
+    case 'starting':
+      return '启动本地引擎';
+    case 'ready':
+      return '运行中';
+    case 'stopping':
+      return '正在停止';
+    case 'error':
+      return '未启动';
+    default:
+      return '未知状态';
+  }
+}

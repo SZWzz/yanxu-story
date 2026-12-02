@@ -416,6 +416,58 @@ export async function exportBatch(
   };
 }
 
+/**
+ * 跨全书替换（2026-11-24 创作者缺失功能 3）。
+ *
+ * `dryRun=true` 只报命中与上下文，不写盘。真写时逐篇走 CAS 保存，
+ * 任一篇失败就停并返回 `status: "partial"` —— 界面必须如实说「已替换 N 篇」。
+ */
+export interface ReplaceHit {
+  offset: number;
+  line: number;
+  context: string;
+}
+
+export interface ReplaceFile {
+  path: string;
+  document_id: string;
+  hits: ReplaceHit[];
+  hit_count: number;
+}
+
+export interface ReplaceReport {
+  dry_run: boolean;
+  find: string;
+  replace: string;
+  total_hits: number;
+  files: ReplaceFile[];
+  replaced_files: number;
+  failed_files: number;
+  failure?: { path: string; detail: string } | null;
+  status: 'preview' | 'ok' | 'partial';
+}
+
+export type ReplaceResult = { kind: 'ok'; report: ReplaceReport } | Failure | Unauthorized;
+
+export async function replaceInDocuments(
+  projectId: string,
+  input: { find: string; replace: string; dryRun: boolean; paths?: string[] },
+): Promise<ReplaceResult> {
+  const result = await send('POST', `/api/documents/replace?${query(projectId)}`, {
+    body: {
+      find: input.find,
+      replace: input.replace,
+      dry_run: input.dryRun,
+      ...(input.paths ? { paths: input.paths } : {}),
+    },
+  });
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const body = result.body as Partial<ReplaceReport> | null;
+  if (!body || !Array.isArray(body.files)) return { kind: 'failed', detail: '替换响应结构无效' };
+  return { kind: 'ok', report: body as ReplaceReport };
+}
+
 export function downloadText(path: string, content: string): void {
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);

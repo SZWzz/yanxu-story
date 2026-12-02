@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { EditorView } from '@codemirror/view';
 import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
@@ -10,6 +11,9 @@ import { useAgentStore } from '../state/agent';
 import { useTreeStore } from '../state/tree';
 import { readDocument } from '../services/documents';
 import type { AppConfig } from '../services/config';
+import { fetchReadiness } from '../features/onboarding/service';
+
+vi.mock('../features/onboarding/service', () => ({ fetchReadiness: vi.fn() }));
 
 // The shell owns the Agent connection (T14). Without this the layout cases below
 // would race real fetch attempts and reconnect timers.
@@ -137,6 +141,7 @@ vi.mock('../features/blueprint/services', () => ({
 const config: AppConfig = {
   name: 'StoryIDE',
   version: '0.4.0',
+  workspaceRoot: '/tmp/yanxu-test-vault',
   searchEnabled: true,
   demoMode: false,
   alreadyDonated: false,
@@ -177,7 +182,10 @@ function stubRangeMeasurements() {
 }
 
 function renderShell(overrides: Partial<Parameters<typeof ProjectShell>[0]> = {}) {
-  render(
+  // The component also uses the actual browser width to close its narrow drawer.
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: useLayoutStore.getState().viewportWidth });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: useLayoutStore.getState().viewportHeight });
+  return render(
     <ProjectShell
       config={config}
       projectId="alpha"
@@ -192,8 +200,15 @@ function renderShell(overrides: Partial<Parameters<typeof ProjectShell>[0]> = {}
   );
 }
 
+async function chooseProject(name: string) {
+  const switcher = await screen.findByTestId('project-switcher');
+  fireEvent.click(await within(switcher).findByRole('option', { name: new RegExp(name) }));
+  fireEvent.click(within(switcher).getByRole('button', { name: '切换项目' }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(fetchReadiness).mockImplementation(async id => ({ project_id: id, scope: `shell:${id}`, exists: true, is_implicit: false, name: id, eligible: false, saved_chapter_path: null }));
   localStorage.clear();
   useLayoutStore.getState().reset();
   useDocumentsStore.getState().reset();
@@ -204,6 +219,170 @@ beforeEach(() => {
 });
 
 describe('ProjectShell', () => {
+  it('moves first-use initialization into a modal and restores the original homepage after dismissing it', async () => {
+    vi.mocked(fetchReadiness).mockResolvedValueOnce({ project_id: 'alpha', scope: 'shell:new', exists: false, is_implicit: true, name: '', eligible: true, saved_chapter_path: null });
+    renderShell({ projectConfigured: false });
+    await screen.findByRole('dialog', { name: '初始化砚叙' }, { timeout: 5000 });
+    expect(document.querySelector('[aria-label="作品起步指南"]')).toBeNull();
+    expect(screen.queryByText('已有内容？使用创作工具')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^稍后设置$/ }));
+    await screen.findByRole('heading', { name: '可以从这里开始' });
+    expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
+  });
+  it('Ctrl K优先于编辑器快捷键，不删正文，长按重复也不透传到编辑器', async () => {
+    useDocumentsStore.getState().openDocument({ projectId: 'alpha', documentId: 'quick-priority', path: '章节/1.md', content: '这段正文不应被快捷键删除', fingerprint: 'f1' });
+    useLayoutStore.getState().openDock();
+    renderShell();
+    await screen.findByRole('textbox', { name: '文档正文' }, { timeout: 5000 });
+    const editor = mountedEditor();
+    const nativeBinding = vi.fn((event: KeyboardEvent) => { event.preventDefault(); event.stopPropagation(); });
+    editor.contentDOM.addEventListener('keydown', nativeBinding);
+    fireEvent.keyDown(editor.contentDOM, { key: 'k', ctrlKey: true });
+    expect(await screen.findByRole('dialog', { name: '搜索与跳转' })).toBeTruthy();
+    expect(nativeBinding).not.toHaveBeenCalled();
+    fireEvent.keyDown(editor.contentDOM, { key: 'k', ctrlKey: true, repeat: true });
+    expect(nativeBinding).not.toHaveBeenCalled();
+    expect(editor.state.doc.toString()).toBe('这段正文不应被快捷键删除');
+    editor.contentDOM.removeEventListener('keydown', nativeBinding);
+  });
+  it('⌘K打开当前项目快开，取消后回到原编辑器且不改变文稿选区', async () => {
+    useDocumentsStore.getState().openDocument({ projectId: 'alpha', documentId: 'quick-d1', path: '章节/1.md', content: '保留这个选区', fingerprint: 'f1' });
+    useLayoutStore.getState().openDock();
+    renderShell();
+    await screen.findByRole('textbox', { name: '文档正文' }, { timeout: 5000 });
+    const view = mountedEditor();
+    act(() => view.dispatch({ selection: { anchor: 1, head: 4 } }));
+    view.focus();
+    fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    const dialog = await screen.findByRole('dialog', { name: '搜索与跳转' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '搜索与跳转' })).toBeNull());
+    expect(mountedEditor()).toBe(view);
+    expect(view.state.selection.main.from).toBe(1);
+    expect(view.state.selection.main.to).toBe(4);
+  });
+  it('专注模式只改变展示，Escape返回原布局且原编辑器、草稿、选区与撤销保留', async () => {
+    useDocumentsStore.getState().openDocument({ projectId: 'alpha', documentId: 'focus-d1', path: '章节/1.md', content: '原文', fingerprint: 'f1' });
+    useLayoutStore.getState().openDock();
+    renderShell();
+    await screen.findByRole('textbox', { name: '文档正文' });
+    const view = mountedEditor();
+    act(() => view.dispatch({ changes: { from: 2, insert: '专注续写' }, selection: { anchor: 1, head: 3 } }));
+    const before = useLayoutStore.getState().mode;
+    fireEvent.click(screen.getByRole('button', { name: '文稿更多选项' }));
+    fireEvent.click(screen.getByRole('button', { name: '专注写作' }));
+    expect(screen.queryByRole('complementary', { name: '项目与创作任务' })).toBeNull();
+    expect(screen.getByRole('button', { name: '退出专注' })).toBeTruthy();
+    expect(mountedEditor()).toBe(view);
+    expect(view.state.selection.main.from).toBe(1);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '文档正文' }), { key: 'Escape' });
+    expect(screen.getByRole('complementary', { name: '项目与创作任务' })).toBeTruthy();
+    expect(useLayoutStore.getState().mode).toBe(before);
+    expect(mountedEditor()).toBe(view);
+    expect(view.state.doc.toString()).toBe('原文专注续写');
+  });
+  it('opens documents from the idle home as a full writing surface', async () => {
+    useDocumentsStore.getState().openDocument({ projectId: 'alpha', documentId: 'review-d1', path: '章节/第一章.md', content: '作者草稿', fingerprint: 'f' });
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: '继续写作：第一章.md' }));
+    await screen.findByRole('region', { name: '文稿工作区' }, { timeout: 5000 });
+    expect(useLayoutStore.getState().dockMaximized).toBe(true);
+  });
+
+  it('animates the composer into its task position without a forced layout read', () => {
+    const animation = { cancel: vi.fn(), onfinish: null } as unknown as Animation;
+    const animate = vi.fn(() => animation);
+    const animateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    const offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    let forcedComposerLayoutReads = 0;
+    if (offsetHeightDescriptor?.get) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+        configurable: true,
+        get: function (this: HTMLElement) {
+          if (this.querySelector('[data-testid="composer"]')) forcedComposerLayoutReads += 1;
+          return offsetHeightDescriptor.get?.call(this) ?? 0;
+        },
+      });
+    }
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+    let composerRectReads = 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.querySelector('[data-testid="composer"]')) {
+        composerRectReads += 1;
+        return new DOMRect(0, composerRectReads === 1 ? 600 : 500, 400, 100);
+      }
+      return originalGetBoundingClientRect.call(this);
+    });
+
+    function Harness() {
+      const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+      return (
+        <ProjectShell
+          config={config}
+          projectId="alpha"
+          tasks={[{ id: 's1', title: '示例任务', updatedAtLabel: '刚刚' }]}
+          selectedTaskId={selectedTaskId}
+          searchValue=""
+          onSearchChange={vi.fn()}
+          onSelectTask={setSelectedTaskId}
+          onNewTask={vi.fn()}
+        />
+      );
+    }
+
+    try {
+      render(<Harness />);
+      fireEvent.click(screen.getByRole('button', { name: /示例任务/u }));
+
+      expect(animate).toHaveBeenCalledWith(
+        [
+          { transform: 'translate3d(0px, 100px, 0)' },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        { duration: 480, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+      expect(forcedComposerLayoutReads).toBe(0);
+      expect(screen.getByRole('region', { name: '当前任务对话' }).querySelector('textarea')).not.toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      if (animateDescriptor) Object.defineProperty(HTMLElement.prototype, 'animate', animateDescriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+      if (offsetHeightDescriptor) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offsetHeightDescriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight');
+    }
+  });
+
+  it('首次没有位置提示时，单独切换作品也记录新作品与当前工作面', async () => {
+    function SwitchingShell() {
+      const [projectId, setProjectId] = useState('alpha');
+      return <ProjectShell config={config} projectId={projectId} tasks={[]} selectedTaskId={null}
+        searchValue="" onSearchChange={vi.fn()} onSelectTask={vi.fn()} onNewTask={vi.fn()}
+        onSwitchProject={setProjectId} />;
+    }
+    render(<SwitchingShell />);
+    expect(readWorkspaceLocation()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+    await chooseProject('Beta 计划');
+    await waitFor(() => expect(readWorkspaceLocation()).toMatchObject({
+      projectId: 'beta', section: 'task', sessionId: null, blueprintScopeKey: null,
+    }));
+  });
+
+  it('does not overwrite a saved workspace location before App resolves the restore hint', () => {
+    localStorage.setItem('storyide:workspace-location', JSON.stringify({
+      v: 1,
+      projectId: 'alpha',
+      section: 'graph',
+      sessionId: null,
+      blueprintScopeKey: null,
+    }));
+
+    renderShell();
+
+    expect(readWorkspaceLocation()?.section).toBe('graph');
+  });
+
   it('keeps an 8px gutter between the sidebar rail and the main workspace', () => {
     renderShell();
     const root = document.querySelector('[data-resizing]');
@@ -237,8 +416,9 @@ describe('ProjectShell', () => {
         expect(useDocumentsStore.getDraft('review-d1')).toMatchObject({
           draft: currentBody, baseContent: currentBody, baseFingerprint: 'body-v2', dirty: false,
         });
-      expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 7 });
       });
+      await screen.findByLabelText('文档正文', {}, { timeout: 5000 });
+      await waitFor(() => expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 7 }));
       expect(mountedEditor().state.doc.toString()).toBe(currentBody);
     } finally {
       restoreRangeMeasurements();
@@ -322,6 +502,42 @@ describe('ProjectShell', () => {
     }
   });
 
+  it('consumes a cross-workspace path and evidence selection queued before the dock mounts', async () => {
+    const restoreRangeMeasurements = stubRangeMeasurements();
+    const path = '章节/第一章.md';
+    const body = '开篇，密信内容在这里。';
+    vi.mocked(readDocument).mockResolvedValue({
+      kind: 'ok', path, content: body, fingerprint: 'body-v2', truncated: false,
+    });
+    renderShell();
+
+    await act(async () => {
+      await useTreeStore.getState().load('alpha');
+    });
+    try {
+      act(() => {
+        // Story/Timeline callers can queue a path before React mounts the lazy dock.
+        useDocumentsStore.getState().requestOpenPath(path, {
+          start: 3, end: 7, quote: '密信内容', expectedFingerprint: 'body-v2',
+        });
+      });
+      expect(useDocumentsStore.getState().openRequest?.path).toBe(path);
+
+      act(() => useLayoutStore.getState().openDock());
+
+      await waitFor(() => {
+        expect(useDocumentsStore.getState().openRequest).toBeNull();
+        expect(useDocumentsStore.getDraft('review-d1')).toMatchObject({
+          draft: body, baseContent: body, baseFingerprint: 'body-v2', dirty: false,
+        });
+        expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 7 });
+      });
+      expect(useDocumentsStore.getDraft('review-d1')?.draft).toBe(body);
+    } finally {
+      restoreRangeMeasurements();
+    }
+  });
+
   it('starts with the document dock collapsed', () => {
     renderShell();
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
@@ -359,7 +575,7 @@ describe('ProjectShell', () => {
     expect(graphButton.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('moves story and delivery into the left navigation while preserving both document entries', () => {
+  it('moves story and delivery into the left navigation while preserving both document entries', async () => {
     renderShell({
       tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }],
       selectedTaskId: 's1',
@@ -378,14 +594,14 @@ describe('ProjectShell', () => {
 
     fireEvent.click(storyButton);
     expect(storyButton.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+    expect(await screen.findByTestId('story-workspace-content')).toBeTruthy();
 
     fireEvent.click(deliveryButton);
     expect(deliveryButton.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('delivery-workspace-content')).toBeTruthy();
+    expect(await screen.findByTestId('delivery-workspace-content')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /续写第八章/ }));
-    expect(storyButton.getAttribute('aria-pressed')).toBe('false');
+    await waitFor(() => expect(storyButton.getAttribute('aria-pressed')).toBe('false'));
     expect(deliveryButton.getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByTestId('delivery-workspace-content')).toBeNull();
 
@@ -412,7 +628,7 @@ describe('ProjectShell', () => {
     expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
   });
 
-  it('leaves the maximized document before another workspace without creating a split', () => {
+  it('从全屏文稿查故事资料时保留正文并排、草稿和原文稿宽度', async () => {
     useDocumentsStore.getState().openDocument({
       documentId: 'd1',
       path: '章节/第一章.md',
@@ -433,9 +649,10 @@ describe('ProjectShell', () => {
     fireEvent.scroll(view.scrollDOM);
     fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
 
-    expect(useLayoutStore.getState().mode).toBe('task-only');
-    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
+    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(useLayoutStore.getState().dockWidthPx).toBe(700);
+    expect(await screen.findByTestId('story-workspace-content')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
     expect(useDocumentsStore.getDraft('d1')?.draft).toBe('未保存正文');
     expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(true);
 
@@ -517,18 +734,18 @@ describe('ProjectShell', () => {
     expect(leftDock.compareDocumentPosition(conversation) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('greys the dock-side control without adding explanatory text while only one pane is on screen', () => {
+  it('greys the dock-side control without adding explanatory text while only one pane is on screen', async () => {
     useLayoutStore.getState().openDock();
     renderShell();
 
-    const control = screen.getByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
+    const control = await screen.findByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
     expect(control.disabled).toBe(false);
     expect(control.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(screen.getByRole('button', { name: '放大' }));
-    const locked = screen.getByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
+    const locked = await screen.findByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
     expect(locked.disabled).toBe(true);
-    expect(locked.title).toContain('停靠方向等返回任务后再改');
+    expect(locked.parentElement?.title).toContain('停靠方向等返回任务后再改');
     expect(screen.queryByTestId('dock-side-locked')).toBeNull();
   });
 
@@ -660,13 +877,13 @@ describe('ProjectShell', () => {
 describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正文', () => {
   const aTask = [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }];
 
-  it('设置是一整块工作面：打开时焦点进去、Esc 关掉并回到打开它的控件', () => {
+  it('设置是一整块工作面：打开时焦点进去、Esc 关掉并回到打开它的控件', async () => {
     renderShell({ tasks: aTask });
     const opener = screen.getByRole('button', { name: '设置' });
     opener.focus();
     fireEvent.click(opener);
 
-    const page = screen.getByTestId('settings-page');
+    const page = await screen.findByTestId('settings-page');
     // 它不是弹层了：不再报 aria-modal，但焦点还是得进去。
     expect(page.getAttribute('aria-modal')).toBeNull();
     expect(page.contains(document.activeElement)).toBe(true);
@@ -680,16 +897,68 @@ describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正
     expect(document.activeElement).toBe(opener);
   });
 
-  it('设置页自己带出口，点面板里面不会误关', () => {
+  it('设置页自己带出口，点面板里面不会误关', async () => {
     renderShell({ tasks: aTask });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    const page = screen.getByTestId('settings-page');
+    const page = await screen.findByTestId('settings-page');
 
     fireEvent.click(page);
-    expect(screen.getByTestId('settings-page')).toBeTruthy();
+    expect(await screen.findByTestId('settings-page')).toBeTruthy();
 
     fireEvent.click(within(page).getByRole('button', { name: '返回工作区' }));
     expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(true);
+  });
+
+  it('手机打开设置会收起抽屉，返回时焦点落在收起后的设置入口', async () => {
+    act(() => {
+      useLayoutStore.getState().hydrate();
+      useLayoutStore.getState().setViewport(390, 844);
+      useLayoutStore.getState().setSidebarCollapsed(true);
+    });
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '展开任务侧栏' }));
+    screen.getByRole('button', { name: '设置' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '设置' }));
+  });
+
+  it('手机从放大文稿进入设置后切到任务面，保留打开的文稿', async () => {
+    act(() => {
+      useLayoutStore.getState().hydrate();
+      useLayoutStore.getState().setViewport(390, 844);
+      useLayoutStore.getState().openDock();
+      useLayoutStore.getState().toggleDockMaximized();
+    });
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+    expect(useLayoutStore.getState().pane).toBe('task');
+    expect(useLayoutStore.getState().dockOpen).toBe(true);
+    expect(useLayoutStore.getState().dockMaximized).toBe(false);
+  });
+
+  it('任务更多菜单支持方向键和 Escape，关闭后焦点回到入口', async () => {
+    renderShell({ tasks: aTask, selectedTaskId: 's1' });
+    const trigger = screen.getByRole('button', { name: '更多' });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: '更多' });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(items[1], { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: '更多' })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('点击任务更多菜单外部会收起菜单', () => {
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '更多' }));
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu', { name: '更多' })).toBeNull();
   });
 
   it('抽屉里选中一格之后抽屉收起，正文不被自己的列表盖住', () => {
@@ -807,6 +1076,7 @@ describe('B06 步骤 3：设置藏起来但实例留着，脏设置切项目要�
   it('workspace 切换只是把设置收起来，不把作者写的表单扔掉', async () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
     fireEvent.click(screen.getByRole('button', { name: '项目' }));
     const name = (await screen.findByRole('textbox', { name: '项目名字' })) as HTMLInputElement;
     fireEvent.change(name, { target: { value: '改到一半的名字' } });
@@ -830,27 +1100,107 @@ describe('B06 步骤 3：设置藏起来但实例留着，脏设置切项目要�
     const onSwitchProject = vi.fn();
     renderShell({ onSwitchProject });
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
     fireEvent.click(screen.getByRole('button', { name: '项目' }));
     fireEvent.change(await screen.findByRole('textbox', { name: '项目名字' }), {
       target: { value: '改到一半的名字' },
     });
 
     fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
-    fireEvent.click(await screen.findByRole('button', { name: /^Beta 计划/ }));
+    await chooseProject('Beta 计划');
 
     // 明确留在：一个请求都没发出去，设置面重新显示出来让作者保存。
     expect(onSwitchProject).not.toHaveBeenCalled();
     expect(screen.getByTestId('settings-switch-prompt')).toBeTruthy();
+    expect(readWorkspaceLocation()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '留在设置' }));
     expect(screen.queryByTestId('settings-switch-prompt')).toBeNull();
     expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(false);
 
     // 再来一次，这回明确放弃：表单回到服务端那一版，然后才切。
     fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
-    fireEvent.click(await screen.findByRole('button', { name: /^Beta 计划/ }));
+    await chooseProject('Beta 计划');
     fireEvent.click(screen.getByRole('button', { name: '放弃改动并切换' }));
 
     expect(onSwitchProject).toHaveBeenCalledWith('beta');
     expect((screen.getByRole('textbox', { name: '项目名字' }) as HTMLInputElement).value).toBe('灯塔计划');
+  });
+
+  it('关闭项目切换器后把焦点还给打开它的按钮', async () => {
+    renderShell({ onSwitchProject: vi.fn() });
+    const trigger = screen.getByRole('button', { name: '切换项目' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const switcher = await screen.findByTestId('project-switcher');
+    fireEvent.click(await within(switcher).findByRole('button', { name: '关闭' }));
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
+
+/**
+ * 2026-11-22 审计 P2-3：没有 `<main>` 地标，也没有跳过链接。
+ *
+ * 键盘作者原本要先过 15 个侧栏控件才到正文；读屏用户也没有"主要内容"可跳。
+ */
+describe('ProjectShell · 地标与跳过导航', () => {
+  it('有唯一的 main 地标，且跳过链接指向它', () => {
+    renderShell();
+    const mains = document.querySelectorAll('main');
+    expect(mains).toHaveLength(1);
+    expect(mains[0].id).toBe('workspace-main');
+    const skip = screen.getByRole('link', { name: '跳到正文' });
+    expect(skip.getAttribute('href')).toBe('#workspace-main');
+  });
+
+  it('main 里装的是工作面，不是侧栏', () => {
+    renderShell();
+    const main = document.querySelector('main')!;
+    expect(main.contains(document.querySelector('aside[aria-label="项目与创作任务"]'))).toBe(false);
+  });
+});
+
+/**
+ * 2026-11-22 审计 P2-9：`document.title` 从不更新。
+ *
+ * 多标签的作者分不清哪个窗口是哪一章 —— 标题一直是应用名。
+ */
+describe('ProjectShell · 标签页标题', () => {
+  it('选中任务后标题是「任务 · 作品 · 应用名」', () => {
+    renderShell({
+      projectName: '夜航船',
+      tasks: [{ id: 'task-1', title: '第一章 夜航', updatedAtLabel: '刚刚', attention: null, archived: false }],
+      selectedTaskId: 'task-1',
+    });
+    expect(document.title).toBe('第一章 夜航 · 夜航船 · StoryIDE');
+  });
+
+  it('没有选中任务时标题退回「作品 · 应用名」', () => {
+    renderShell({ projectName: '夜航船', tasks: [], selectedTaskId: null });
+    expect(document.title).toBe('夜航船 · StoryIDE');
+  });
+
+  it('作品名缺失时不留空段', () => {
+    renderShell({ tasks: [], selectedTaskId: null });
+    expect(document.title).toBe('StoryIDE');
+  });
+
+  it('切到图谱/蓝图/交付时标题带上工作面', () => {
+    renderShell({ projectName: '夜航船', tasks: [], selectedTaskId: null });
+    expect(document.title).toBe('夜航船 · StoryIDE');
+
+    for (const [label, expected] of [
+      ['图谱', '图谱 · 夜航船 · StoryIDE'],
+      ['蓝图', '蓝图 · 夜航船 · StoryIDE'],
+      ['交付', '交付 · 夜航船 · StoryIDE'],
+      ['故事资料', '故事资料 · 夜航船 · StoryIDE'],
+    ] as const) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      expect(document.title, `切到「${label}」后标题没带工作面`).toBe(expected);
+    }
+
+    // 回任务面时不重复写「任务」。
+    fireEvent.click(screen.getByRole('button', { name: '首页' }));
+    expect(document.title).toBe('夜航船 · StoryIDE');
   });
 });

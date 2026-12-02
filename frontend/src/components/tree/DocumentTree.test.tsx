@@ -173,16 +173,29 @@ describe('DocumentTree', () => {
 
     const row = screen.getAllByRole('treeitem')[0];
     row.focus();
-    fireEvent.click(within(row).getByRole('button', { name: /的操作菜单$/ }));
+    fireEvent.keyDown(within(row).getByRole('button', { name: /的操作菜单$/ }), { key: 'ArrowDown' });
 
     const menu = await screen.findByRole('menu');
-    expect(document.activeElement, '菜单打开了，焦点还在行上：键盘作者进不去').toBe(
-      within(menu).getAllByRole('menuitem')[0],
-    );
+    const menuItems = within(menu).getAllByRole('menuitem');
+    await waitFor(() => expect(document.activeElement, '菜单打开后首项应获得焦点').toBe(menuItems[0]));
 
-    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.keyDown(menuItems[0], { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     expect(document.activeElement).toBe(row);
+  });
+
+  it('moves through the create menu with arrow keys', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['资料.md']));
+    await rendered();
+
+    fireEvent.keyDown(screen.getByRole('button', { name: '新建文稿或目录' }), { key: 'ArrowDown' });
+    const menu = await screen.findByRole('menu', { name: '新建文稿或目录' });
+    const items = within(menu).getAllByRole('menuitem');
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+
+    await waitFor(() => expect(document.activeElement).toBe(items[1]));
   });
 
   it('hands focus into the confirmation dialog and back to the row when it is dismissed', async () => {
@@ -197,12 +210,12 @@ describe('DocumentTree', () => {
     row.focus();
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'Delete' });
 
-    const dialog = await screen.findByRole('dialog');
-    expect(document.activeElement, 'aria-modal 的对话框拿到了焦点却没有进入').toBe(dialog);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.contains(document.activeElement), 'aria-modal 的对话框拿到了焦点却没有进入').toBe(true);
 
-    fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(document.activeElement).toBe(row);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row));
   });
 
   it('keeps the row it came from when the dialog is redrawn while it stays open', async () => {
@@ -219,14 +232,14 @@ describe('DocumentTree', () => {
     const row = screen.getAllByRole('treeitem')[0];
     row.focus();
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'Delete' });
-    await screen.findByRole('dialog');
+    await screen.findByRole('alertdialog');
 
     useTreeStore.setState({ confirmation: { path: '章节', impact, operationId: 'op-2' } });
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy());
 
-    fireEvent.keyDown(document, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(document.activeElement).toBe(row);
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row));
   });
 
   it('shows the impact the backend reported before deleting a non-empty folder', async () => {
@@ -241,7 +254,7 @@ describe('DocumentTree', () => {
     folder.focus();
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'Delete' });
 
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('alertdialog');
     // The numbers sit inside <strong>, so match the dialog's own text rather than a
     // single element's.
     expect(dialog.textContent).toContain('2 份文档');
@@ -270,7 +283,7 @@ describe('DocumentTree', () => {
         confirmChildren: true,
       }),
     );
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
   it('cancels without touching the backend', async () => {
@@ -286,7 +299,7 @@ describe('DocumentTree', () => {
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'Delete' });
     fireEvent.click(await screen.findByRole('button', { name: '取消' }));
 
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(service.trashPath).toHaveBeenCalledTimes(1);
   });
 
@@ -527,6 +540,20 @@ describe('menus and project changes', () => {
 });
 
 describe('tree refresh', () => {
+  it('reuses the ready same-project tree when the dock mounts again', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['perf/章节-0037.md']));
+    const first = render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('treeitem', { name: /perf/ }));
+    await screen.findByRole('treeitem', { name: /章节-0037/ });
+    expect(service.fetchDocumentTree).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    await screen.findByRole('treeitem', { name: /章节-0037/ });
+
+    expect(service.fetchDocumentTree).toHaveBeenCalledTimes(1);
+  });
+
   it('re-reads structure and identity when the author asks, so an externally created file can appear', async () => {
     reset();
     service.fetchDocumentTree.mockResolvedValueOnce(treeResult(['甲.md']));

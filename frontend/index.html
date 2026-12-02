@@ -2,6 +2,9 @@
 <html lang="zh-CN" data-theme="storyide-dark">
   <head>
     <meta charset="UTF-8" />
+    <!-- 主题引导必须在 CSS 之前同步跑：慢网络下 React 的 hydrate 要等 500ms 以上，
+         那段时间页面会先闪一下浅色（2026-11-22 审计 P1-3）。 -->
+    <script src="/static/theme-boot.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <!-- Brand surface. `/static/` is Vite's base and the backend's mount point, so these
@@ -12,7 +15,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
     <link rel="manifest" href="/static/manifest.json" />
-    <meta name="theme-color" content="#2563EB" />
+    <meta name="theme-color" content="#70868B" />
     <meta name="application-name" content="__APP_NAME__" />
     <title>__APP_NAME__</title>
   </head>

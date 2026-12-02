@@ -84,7 +84,9 @@ describe('rendering boundary', () => {
     const users = files
       .filter((file) => codeOf(file).includes('dangerouslySetInnerHTML'))
       .map((file) => relative(SRC, file).replaceAll('\\', '/'));
-    expect(users).toEqual(['components/editor/MarkdownPreview.tsx', 'features/agent/Timeline.tsx']);
+    // 2026-11-23 审计 P3-1：`AnswerBody` 从 `Timeline.tsx` 搬到 `timeline/AnswerCard.tsx`，
+    // 使用者名单跟着搬 —— 注入的仍是 `renderPreview` 的产物，管线没变。
+    expect(users).toEqual(['components/editor/MarkdownPreview.tsx', 'features/agent/timeline/AnswerCard.tsx']);
   });
 
   it('ships no remote font, script or stylesheet URL', () => {

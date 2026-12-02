@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * 界面上那个「授权模式」开关是不是真的接着网关。
@@ -78,15 +79,18 @@ async function candidateCount(): Promise<number> {
 
 test('界面切到「自动执行」：PATCH 被收下、服务端记住这一档，下一笔低风险写就不再弹卡', async ({ page }) => {
   test.setTimeout(180_000);
-  const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, { data: { title: TITLE } });
+  const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
+    // 新会话默认已是 auto（DEV-20261011-001）；这条用例量的是「换档」，
+    // 所以把起点显式钉在 ask 上。
+    data: { title: TITLE, authorization_mode: 'ask' },
+  });
   expect(created.status()).toBe(200);
   const session = (await created.json()) as { id: string; authorization_mode?: string };
-  // 这条用例的前提：不传就是 ask。前提错了后面都白测，所以先把它钉住。
-  expect(session.authorization_mode, '服务端默认不是 ask，测「换档」就没意义').toBe('ask');
+  expect(session.authorization_mode, '起点应为显式 ask，否则换档无从测起').toBe('ask');
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(TITLE);
+  await fillSidebarSearch(page, TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -105,7 +109,7 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
   const patched = page
     .waitForResponse((res) => /\/authorization$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
     .catch(() => null);
-  await modePanel.getByRole('button', { name: /帮我批准/ }).click();
+  await modePanel.getByText('帮我批准', { exact: true }).click();
   expect((await patched)?.status(), '界面上切授权模式被服务端挡回来了').toBe(200);
   await expect(modeTrigger).toHaveAttribute('aria-label', '授权模式：帮我批准');
 

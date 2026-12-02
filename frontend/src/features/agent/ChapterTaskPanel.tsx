@@ -228,7 +228,7 @@ function ChapterTaskPanelView({
           aria-expanded={open}
           aria-controls="chapter-task-panel"
           onClick={togglePanel}
-          className="rounded-full px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          className="rounded-full px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-accent"
         >
           本章任务{chapterRow ? ` · ${chapterRow.title}` : ''}
         </button>

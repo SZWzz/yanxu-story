@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Checkbox } from '@heroui/react';
 
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import {
   createMaterialEntry,
@@ -9,6 +11,8 @@ import {
   type MaterialType,
 } from '../../../services/storyMaterials';
 import { MaterialTypeEditor } from './MaterialTypeEditor';
+
+import '../material-management-heroui.css';
 
 /** 派生一个自定义类型时可以显式选的“基于预设”：不选就是普通资料。 */
 export const MATERIAL_BASE_KIND_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -137,14 +141,18 @@ export function MaterialTypeManager({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-ui font-medium text-ink-2">资料类型</h3>
         <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1 text-meta text-ink-3">
-            <input
-              type="checkbox"
-              checked={includeInactive}
-              onChange={(event) => setIncludeInactive(event.target.checked)}
-            />
-            显示停用的
-          </label>
+          <Checkbox
+            isSelected={includeInactive}
+            onChange={setIncludeInactive}
+            className="text-meta text-ink-3"
+          >
+            <Checkbox.Content className="items-center gap-1">
+              <Checkbox.Control className="size-3.5 rounded-chip">
+                <Checkbox.Indicator />
+              </Checkbox.Control>
+              显示停用的
+            </Checkbox.Content>
+          </Checkbox>
           {onClose ? (
             <Button size="xs" variant="quiet" onClick={onClose}>收起类型管理</Button>
           ) : null}
@@ -196,19 +204,18 @@ export function MaterialTypeManager({
 
       {creatingEntryWith ? (
         <div className="flex flex-wrap items-end gap-1 rounded-chip border border-line bg-inset px-2 py-2" data-testid="material-entry-creator">
-          <label className="text-meta text-ink-3">
-            {`用「${creatingEntryWith.label}」新建资料`}
-            <input
-              autoFocus
-              aria-label="资料名称"
-              className="mt-1 block h-7 w-40 rounded-chip border border-line bg-surface px-1.5 text-ui text-ink"
-              value={entryName}
-              onChange={(event) => {
-                setEntryName(event.target.value);
-                setEntryNotice(null);
-              }}
-            />
-          </label>
+          <ProjectTextField
+            label={`用「${creatingEntryWith.label}」新建资料`}
+            ariaLabel="资料名称"
+            autoFocus
+            className="w-40"
+            inputClassName="h-7 rounded-chip border border-line bg-surface px-1.5 text-ui"
+            value={entryName}
+            onChange={(value) => {
+              setEntryName(value);
+              setEntryNotice(null);
+            }}
+          />
           <Button
             size="xs"
             disabled={busy === `entry:${creatingEntryWith.id}` || !entryName.trim()}

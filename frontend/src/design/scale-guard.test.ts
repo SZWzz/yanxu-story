@@ -17,12 +17,12 @@ const SRC = join(process.cwd(), 'src');
 const CSS_PATH = join(SRC, 'design/globals.css');
 const css = readFileSync(CSS_PATH, 'utf8');
 
-/** 规范 §2.1 的五档。改这里之前先改规范，再改实现。 */
+/** 规范 §2.1 的公共五档与手稿专用档。改这里之前先改规范，再改实现。 */
 const TEXT_SCALE: Record<string, { size: string; lineHeight: string }> = {
   display: { size: '20px', lineHeight: '1.4' },
   title: { size: '17px', lineHeight: '1.4' },
   body: { size: '15px', lineHeight: '1.75' },
-  manuscript: { size: '15px', lineHeight: '1.9' },
+  manuscript: { size: '16px', lineHeight: '1.9' },
   ui: { size: '13px', lineHeight: '1.5' },
   meta: { size: '11px', lineHeight: '1.5' },
 };

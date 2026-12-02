@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Checkbox } from '@heroui/react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import { Button } from '../../../components/ui/Button';
 import type { StoryEntityRow } from '../../../services/story';
 import {
@@ -11,6 +13,8 @@ import {
   type MaterialTemplate,
   type MaterialTemplatePreview as TemplatePreview,
 } from '../../../services/storyMaterials';
+
+import '../material-management-heroui.css';
 
 /**
  * 模板应用（AM18）：模板只补**字段绑定**，不写任何值，也不覆盖旧值。
@@ -156,28 +160,21 @@ export function MaterialTemplatePreview({
   return (
     <div className="mt-2 space-y-1" data-testid="material-template-preview">
       <div className="flex items-center gap-1">
-        <label className="text-meta text-ink-3" htmlFor="material-template-select">
-          模板
-        </label>
-        <select
-          id="material-template-select"
-          aria-label="选择模板"
-          className="h-7 min-w-0 flex-1 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-          value={templateId}
-          onChange={(event) => {
-            setTemplateId(event.target.value);
+        <ProjectSelect
+          label="模板"
+          ariaLabel="选择模板"
+          className="min-w-0 flex-1"
+          triggerClassName="h-7 rounded-chip bg-inset px-1.5"
+          value={templateId || null}
+          placeholder="不用模板"
+          options={templates.map((row) => ({ id: row.id, label: row.label }))}
+          onChange={(next) => {
+            setTemplateId(next ?? '');
             setSelected(null);
             setNotice(null);
             setError(null);
           }}
-        >
-          <option value="">不用模板</option>
-          {templates.map((row) => (
-            <option key={row.id} value={row.id}>
-              {row.label}
-            </option>
-          ))}
-        </select>
+        />
       </div>
       {notice || error ? (
         <div className="flex items-center gap-1">
@@ -201,18 +198,19 @@ export function MaterialTemplatePreview({
           </p>
           <ul className="space-y-1">
             {template.field_ids.map((fieldId) => (
-              <li key={fieldId} className="flex items-center gap-1 text-ui text-ink-2">
-                <input
-                  type="checkbox"
-                  id={`template-field-${fieldId}`}
-                  aria-label={`采用字段${labels.get(fieldId) ?? fieldId}`}
-                  checked={activeSelection.includes(fieldId)}
+              <li key={fieldId} className="text-ui text-ink-2">
+                <Checkbox
+                  isSelected={activeSelection.includes(fieldId)}
                   onChange={() => toggle(fieldId)}
-                />
-                <label htmlFor={`template-field-${fieldId}`}>
-                  {labels.get(fieldId) ?? fieldId}
-                  {preview.existing_fields.includes(fieldId) ? '（已有）' : ''}
-                </label>
+                >
+                  <Checkbox.Content className="items-center gap-1">
+                    <Checkbox.Control className="size-4 rounded-chip">
+                      <Checkbox.Indicator />
+                    </Checkbox.Control>
+                    {labels.get(fieldId) ?? fieldId}
+                    {preview.existing_fields.includes(fieldId) ? '（已有）' : ''}
+                  </Checkbox.Content>
+                </Checkbox>
               </li>
             ))}
           </ul>

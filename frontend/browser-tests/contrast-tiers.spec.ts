@@ -48,7 +48,7 @@ test('F07 对比度分档：两个主题，每一档都量我自己那一格', a
   for (const theme of ['light', 'dark'] as const) {
     await setTheme(page, theme);
     await page.waitForSelector('aside[aria-label="项目与创作任务"]');
-    const row = page.getByRole('button', { name: new RegExp(title) });
+    const row = page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: new RegExp(title) });
     await expect(row).toBeVisible();
     await row.click({ force: true });
     await expect(page.locator('li[data-outcome="failed"]')).toBeVisible({ timeout: 60_000 });

@@ -51,6 +51,13 @@ beforeEach(() => {
 });
 
 describe('EntityAssetSlot', () => {
+  it('can use a compact empty portrait in the dossier without changing uploaded image proportions', async () => {
+    render(<EntityAssetSlot projectId="alpha" recordType="entity" recordId="ent_1" entityKind="character" refreshToken={0} compactEmpty />);
+    const empty = await screen.findByTestId('entity-asset-empty');
+    expect(empty.style.height).toBe('64px');
+    expect(empty.style.width).toBe('64px');
+    expect(screen.getByLabelText('上传立绘')).toBeTruthy();
+  });
   it('asks for the slot the kind owns and keeps the empty box at 72×96', async () => {
     mount('character');
     await waitFor(() => expect(fetchStoryAssets).toHaveBeenCalledWith('alpha', {

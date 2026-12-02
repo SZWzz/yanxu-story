@@ -1,22 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GuideBlueprintTarget } from '../features/creation-guidance/service';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
+import type { AccountView } from '../components/ui/AccountMenu';
 import type { SidebarSessionActionResult } from '../components/ui/ConversationActions';
 import { Button } from '../components/ui/Button';
-import { DocumentDock } from './DocumentDock';
 import { AgentWorkspace } from './AgentWorkspace';
-import { SettingsPage } from '../features/settings/SettingsPage';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
-import { ProjectSwitcher } from '../features/projects/ProjectSwitcher';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
+import { useDocumentsStore } from '../state/documents';
 import { useAgentStore } from '../state/agent';
 import { useThemeStore } from '../state/theme';
 import { useBlueprintStore } from '../features/blueprint/state';
+import type { QuickOpenTarget } from './QuickOpenDialog';
 import { writeWorkspaceLocation } from '../state/workspaceLocation';
 import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/layout';
-import type { WorkspaceSection } from '../domain/workspace';
+import { WORKSPACE_SECTION_LABELS, type WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
+import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
+import {
+  applyLeaveChoice,
+  hasDirtyActiveSection,
+  requestLeave,
+  type MaterialLeaveReason,
+} from '../features/story/material-editing/materialEditCoordinator';
+
+import { useProjectSetup } from '../features/onboarding/useProjectSetup';
+
+function createLazySettingsPage() {
+  return lazy(() => import('../features/settings/SettingsPage').then(({ SettingsPage }) => ({
+    default: SettingsPage,
+  })));
+}
+
+const InitialSettingsPage = createLazySettingsPage();
+
+function createLazyProjectSwitcher() {
+  return lazy(() => import('../features/projects/ProjectSwitcher').then(({ ProjectSwitcher }) => ({
+    default: ProjectSwitcher,
+  })));
+}
+
+const InitialProjectSwitcher = createLazyProjectSwitcher();
+
+function createLazyDocumentDock() {
+  return lazy(() => import('./DocumentDock').then(({ DocumentDock }) => ({
+    default: DocumentDock,
+  })));
+}
+
+const InitialDocumentDock = createLazyDocumentDock();
+const LazyQuickOpenDialog = lazy(() => import('./QuickOpenDialog').then(module => ({ default: module.QuickOpenDialog })));
+const LazyProjectSetupDialog = lazy(() => import('../features/onboarding/ProjectSetupDialog').then(module => ({ default: module.ProjectSetupDialog })));
 
 /**
  * Three-pane shell: project/task rail, agent conversation, document workspace.
@@ -26,10 +62,19 @@ import type { AppConfig } from '../services/config';
  */
 export function ProjectShell({
   config,
+  account = null,
+  accountLoading = false,
+  onAccountLogout,
+  onAccountRelogin,
+  onAccountSwitch,
+  onAccountRecheck,
   projectId,
   tasks,
   selectedTaskId,
   initialSection = null,
+  onAuthorNavigate,
+  locationRestorePending = false,
+  onRetryTasks,
   searchValue,
   onSearchChange,
   archive = 'active',
@@ -43,20 +88,37 @@ export function ProjectShell({
   onLoadMoreTasks,
   onSelectTask,
   onNewTask,
+  onHome,
+  newTaskPending = false,
   onSwitchProject,
   onProjectsChanged,
   conversationCount,
   documentCount,
   projectName,
+  projectConfigured = true,
+  hasConfiguredProjects = false,
 }: {
   config: AppConfig;
+  account?: AccountView | null;
+  accountLoading?: boolean;
+  onAccountLogout?: () => void;
+  onAccountRelogin?: () => void;
+  onAccountSwitch?: () => void;
+  onAccountRecheck?: () => void;
   projectId: string;
   /** 轨道顶部显示的项目名（来自项目目录，不是应用名）。 */
   projectName?: string;
+  /** App supplies catalog-backed project identity; legacy shell callers already own a configured project. */
+  projectConfigured?: boolean;
+  hasConfiguredProjects?: boolean;
   tasks: readonly SidebarTask[];
   selectedTaskId: string | null;
   /** 刷新后恢复的工作面；null = 没有可信提示，走默认 task。 */
   initialSection?: WorkspaceSection | null;
+  /** Explicit navigation cancels a pending App restoration; async reads never call this. */
+  onAuthorNavigate?: () => void;
+  locationRestorePending?: boolean;
+  onRetryTasks?: () => void;
   searchValue: string;
   onSearchChange: (value: string) => void;
   archive?: ArchiveFilter;
@@ -70,6 +132,8 @@ export function ProjectShell({
   onLoadMoreTasks?: () => void;
   onSelectTask: (taskId: string) => void;
   onNewTask: () => void;
+  onHome?: () => void;
+  newTaskPending?: boolean;
   /** 切到另一个项目：所有前端请求都显式带 project_id，所以由 App 持有活动项目。 */
   onSwitchProject?: (projectId: string) => void;
   onProjectsChanged?: () => void;
@@ -80,6 +144,12 @@ export function ProjectShell({
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [focusProject, setFocusProject] = useState<string | null>(null);
+  const [quickOpenFor, setQuickOpenFor] = useState<string | null>(null);
+  const [quickNavigationError, setQuickNavigationError] = useState<string | null>(null);
+  const quickOpener = useRef<HTMLElement | null>(null);
+  const navigationEpoch = useRef(0);
+  const [returnWriting, setReturnWriting] = useState<{ projectId: string; documentId: string; label: string; focused: boolean; maximized: boolean; section: WorkspaceSection } | null>(null);
   /**
    * 设置面板是「藏着但不拆」（B06 步骤 3）：切工作面只是把展示收起来，同一个项目的
    * 实例与作者已经填的表单原地留着；换项目才重新挂一份。`hidden` + `inert` 保它
@@ -114,6 +184,9 @@ export function ProjectShell({
 
   // 位置提示只写 ID：项目 + 工作面 + 会话 + 蓝图作用域。不存正文/版本。
   useEffect(() => {
+    // App waits for config/catalog before it can trust the prior location. Do not let
+    // this shell's temporary task default erase that hint before the restore decision.
+    if (!initialSectionApplied.current || locationRestorePending) return;
     writeWorkspaceLocation({
       projectId,
       section: workspaceSection,
@@ -121,7 +194,7 @@ export function ProjectShell({
       blueprintScopeKey:
         workspaceSection === 'blueprint' ? useBlueprintStore.getState().scopeKey : null,
     });
-  }, [projectId, workspaceSection, selectedTaskId]);
+  }, [projectId, workspaceSection, selectedTaskId, locationRestorePending]);
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
   const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
@@ -130,6 +203,7 @@ export function ProjectShell({
   const toggleDockSide = useLayoutStore((state) => state.toggleDockSide);
   const mode = useLayoutStore((state) => state.mode);
   const pane = useLayoutStore((state) => state.pane);
+  const focused = focusProject === projectId && dockOpen && (mode !== 'single-pane' || pane === 'document');
   const viewportWidth = useLayoutStore((state) => state.viewportWidth);
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const setViewport = useLayoutStore((state) => state.setViewport);
@@ -145,26 +219,64 @@ export function ProjectShell({
   const [dragging, setDragging] = useState(false);
   const regionRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLElement>(null);
+  const settingsRegionRef = useRef<HTMLDivElement>(null);
+  const switcherOpener = useRef<HTMLElement | null>(null);
+  const switcherWasOpen = useRef(false);
   /** 弹层关掉之后焦点要回到打开它的那个控件，否则键盘作者得从头 Tab 一遍才能继续干活。 */
   const settingsOpener = useRef<HTMLElement | null>(null);
 
   function openSettings() {
+    initialSectionApplied.current = true;
+    onAuthorNavigate?.();
+    navigationEpoch.current += 1;
     settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 设置占的是中栏：文稿全屏/单栏时先让它成为可见主面，否则导航看起来没反应（UI-03）。
+    // 最大化只**取消最大化**（保留文稿面板与草稿），不是关掉文稿。
+    const layout = useLayoutStore.getState();
+    if (layout.mode === 'maximized') toggleDockMaximized();
+    if (useLayoutStore.getState().mode === 'single-pane') showTaskPane();
     setSettingsMountedFor(projectId);
     setSettingsOpen(true);
+    if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
   }
+
+  const setup = useProjectSetup(projectId, config.workspaceRoot, !hasConfiguredProjects);
+  const requireProject = useCallback(() => {
+    if (projectConfigured || (setup.facts?.exists && !setup.facts.is_implicit)) return true;
+    setup.open();
+    return false;
+  }, [projectConfigured, setup.facts, setup.open]);
 
   function closeSettings() {
     setSettingsOpen(false);
-    settingsOpener.current?.focus();
+    // Collapsing the mobile drawer replaces its expanded navigation buttons.
+    const opener = settingsOpener.current;
+    if (opener?.isConnected) opener.focus();
+    else regionRef.current?.querySelector<HTMLButtonElement>('aside[aria-label="项目与创作任务"] button[aria-label="设置"]')?.focus();
     settingsOpener.current = null;
   }
 
+  const setSettingsPageRef = useCallback((element: HTMLElement | null) => {
+    settingsRef.current = element;
+    if (!element || !settingsOpen) return;
+    const activeElement = document.activeElement;
+    if (activeElement === settingsRegionRef.current || activeElement === settingsOpener.current) {
+      element.focus();
+    }
+  }, [settingsOpen]);
+
   useEffect(() => {
     if (!settingsOpen) return;
-    settingsRef.current?.focus();
+    const activeElement = document.activeElement;
+    if (
+      activeElement === settingsOpener.current ||
+      activeElement === settingsRegionRef.current ||
+      activeElement === document.body
+    ) {
+      (settingsRef.current ?? settingsRegionRef.current)?.focus();
+    }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeSettings();
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="alertdialog"]')) closeSettings();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -172,51 +284,216 @@ export function ProjectShell({
 
   // 换项目就是换一份工作区：旧项目的脏标记与挂载点不能跟过去。
   useEffect(() => {
+    setFocusProject(null);
     setSettingsDirty(false);
     setSettingsMountedFor(null);
     setPendingSwitch(null);
+    setSettingsOpen(false);
+    settingsOpener.current = null;
   }, [projectId]);
 
+  useEffect(() => {
+    if (switcherWasOpen.current && !switcherOpen) switcherOpener.current?.focus();
+    switcherWasOpen.current = switcherOpen;
+  }, [switcherOpen]);
+
+  const openProjectSwitcher = useCallback(() => {
+    const active = document.activeElement;
+    switcherOpener.current = active instanceof HTMLElement ? active : null;
+    setSwitcherOpen(true);
+  }, []);
+
+  const closeProjectSwitcher = useCallback(() => {
+    setSwitcherOpen(false);
+  }, []);
+  const openQuickOpen = useCallback(() => {
+    navigationEpoch.current += 1;
+    setQuickNavigationError(null);
+    const candidate = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    quickOpener.current = candidate?.closest('details:not([open])') ? regionRef.current?.querySelector<HTMLElement>('.cm-content') ?? null : candidate;
+    setQuickOpenFor(projectId);
+  }, [projectId]);
+  const closeQuickOpen = useCallback((restore = true) => {
+    setQuickOpenFor(null);
+    if (restore) requestAnimationFrame(() => { if (quickOpener.current?.isConnected) quickOpener.current.focus(); });
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') && quickOpenFor !== projectId) return;
+      if (quickOpenFor === projectId) closeQuickOpen(); else openQuickOpen();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [projectId, quickOpenFor, openQuickOpen, closeQuickOpen]);
+  useEffect(() => { navigationEpoch.current += 1; setQuickOpenFor(null); setReturnWriting(null); setQuickNavigationError(null); }, [projectId]);
+
   /**
-   * 切项目的唯一入口。设置里有未保存的改动时不静默丢：留在原地，把「保存还是放弃」
-   * 摆到作者面前。
+   * 离开资料面这件事**只在这里问一次**（UI-01/HUP-01）。
+   *
+   * 资料面的编辑区都挂在 `materialEditCoordinator` 上，所以导航不必知道具体字段：
+   * 有未保存输入就弹同一张四选一对话框；没有就同步放行，保持点一下就切的手感。
+   * 连点只会产生一次询问；等待期间项目已经换了，这次导航作废（迟到保存不能把人带走）。
+   */
+  const liveProjectId = useRef(projectId);
+  liveProjectId.current = projectId;
+  const leaveInFlight = useRef<Promise<boolean> | null>(null);
+
+  const leaveMaterials = useCallback(
+    (reason: MaterialLeaveReason): Promise<boolean> => {
+      if (!hasDirtyActiveSection()) return Promise.resolve(true);
+      if (leaveInFlight.current !== null) return Promise.resolve(false);
+      const expected = projectId;
+      const pending = (async () => {
+        const choice = await requestLeave(reason);
+        const left = await applyLeaveChoice(choice);
+        return left && liveProjectId.current === expected;
+      })();
+      leaveInFlight.current = pending;
+      void pending.finally(() => {
+        if (leaveInFlight.current === pending) leaveInFlight.current = null;
+      });
+      return pending;
+    },
+    [projectId],
+  );
+
+  /**
+   * 切项目的唯一入口。资料面与设置里的未保存改动都不静默丢：先问资料，再问设置。
    */
   const requestProjectSwitch = useCallback(
     (next: string) => {
       if (next === projectId) return;
-      if (settingsDirty) {
-        setPendingSwitch(next);
+      const perform = () => {
+        if (settingsDirty) {
+          setPendingSwitch(next);
+          return;
+        }
+        // 明确换作品也属于作者导航；首次无位置提示时从这里开始保存位置。
+        initialSectionApplied.current = true;
+        onSwitchProject?.(next);
+      };
+      // 干净路径保持同步：没有脏编辑区时不多等一个微任务。
+      if (!hasDirtyActiveSection()) {
+        perform();
         return;
       }
-      onSwitchProject?.(next);
+      void (async () => {
+        if (await leaveMaterials('switch-project')) perform();
+      })();
     },
-    [onSwitchProject, projectId, settingsDirty],
+    [leaveMaterials, onSwitchProject, projectId, settingsDirty],
   );
 
-  const activateWorkspace = useCallback(
+  /** 有未保存输入才变成异步（先问）；干净的常见路径仍然同步换面。 */
+  const withMaterialGuard = useCallback(
+    (reason: MaterialLeaveReason, action: () => void) => {
+      if (!hasDirtyActiveSection()) {
+        action();
+        return;
+      }
+      void (async () => {
+        if (await leaveMaterials(reason)) action();
+      })();
+    },
+    [leaveMaterials],
+  );
+
+  /** 换面时保留写作上下文；查资料只取消文稿最大化。 */
+  const enterWorkspace = useCallback(
     (section: WorkspaceSection) => {
+      onAuthorNavigate?.();
+      navigationEpoch.current += 1;
+      setFocusProject(null);
       // 作者已经自己选过工作面了：迟到的刷新提示一律作废。
       initialSectionApplied.current = true;
       setWorkspaceSection(section);
       // 从设置里点工作面：设置占的就是中栏那块，不关掉就看不到自己刚选的面。
       setSettingsOpen(false);
       const layout = useLayoutStore.getState();
-      if (layout.mode === 'maximized') closeDock();
+      if (layout.mode === 'maximized') {
+        if (section === 'story' && useDocumentsStore.getState().activeDocumentId) {
+          toggleDockMaximized();
+          showTaskPane();
+        } else closeDock();
+      }
       else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
       // 选中的工作区需要可见：从窄屏抽屉进入资料/交付后收起遮挡正文的抽屉。
       if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
     },
-    [closeDock, setSidebarCollapsed, showTaskPane],
+    [closeDock, onAuthorNavigate, setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+  );
+
+  const activateWorkspace = useCallback(
+    (section: WorkspaceSection) => {
+      withMaterialGuard('switch-workspace', () => enterWorkspace(section));
+    },
+    [enterWorkspace, withMaterialGuard],
   );
 
   const openDocumentsFullscreen = useCallback(() => {
-    // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
-    initialSectionApplied.current = true;
-    setSettingsOpen(false);
-    openDock();
-    if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
-    if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
-  }, [openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized]);
+    if (!requireProject()) return;
+    withMaterialGuard('switch-workspace', () => {
+      navigationEpoch.current += 1;
+      onAuthorNavigate?.();
+      // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
+      initialSectionApplied.current = true;
+      setSettingsOpen(false);
+      openDock();
+      if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
+      if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
+    });
+  }, [onAuthorNavigate, openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized, withMaterialGuard, requireProject]);
+  const chooseQuickOpen = useCallback((target: QuickOpenTarget) => {
+    closeQuickOpen(false);
+    withMaterialGuard('switch-workspace', () => {
+      const documents = useDocumentsStore.getState();
+      const current = documents.openDocuments.find(document => document.documentId === documents.activeDocumentId && (!document.projectId || document.projectId === projectId));
+      if (current && (target.kind === 'material' || target.path !== current.path)) setReturnWriting({ projectId, documentId: current.documentId, label: current.path.split('/').pop()?.replace(/\.md$/i, '') ?? current.path, focused, maximized: useLayoutStore.getState().dockMaximized, section: workspaceSection });
+      if (target.kind === 'material') {
+        const epoch = ++navigationEpoch.current;
+        void import('../state/story').then(({ useStoryStore }) => {
+          if (liveProjectId.current !== projectId || navigationEpoch.current !== epoch) return;
+          useStoryStore.getState().setFace('entities');
+          useStoryStore.getState().requestEntityOpen(target.id);
+          enterWorkspace('story');
+        }).catch(() => {
+          if (liveProjectId.current === projectId && navigationEpoch.current === epoch) setQuickNavigationError('资料界面暂时无法加载，请重新打开搜索后再试。');
+        });
+      } else {
+        documents.requestOpenPath(target.path);
+        openDocumentsFullscreen();
+      }
+    });
+  }, [closeQuickOpen, withMaterialGuard, projectId, focused, workspaceSection, enterWorkspace, openDocumentsFullscreen]);
+  const returnToWriting = useCallback(() => {
+    if (!returnWriting || returnWriting.projectId !== projectId) return;
+    withMaterialGuard('switch-workspace', () => {
+      navigationEpoch.current += 1;
+      const target = useDocumentsStore.getState().openDocuments.find(document => document.documentId === returnWriting.documentId && (!document.projectId || document.projectId === projectId));
+      if (!target) { setReturnWriting(null); return; }
+      useDocumentsStore.getState().setActive(target.documentId);
+      setSettingsOpen(false);
+      setWorkspaceSection(returnWriting.section);
+      openDock();
+      if (useLayoutStore.getState().dockMaximized !== returnWriting.maximized) toggleDockMaximized();
+      if (useLayoutStore.getState().mode === 'single-pane') showDocumentPane();
+      setFocusProject(returnWriting.focused ? projectId : null);
+      setReturnWriting(null);
+      requestAnimationFrame(() => regionRef.current?.querySelector<HTMLElement>('.cm-content')?.focus());
+    });
+  }, [returnWriting, projectId, withMaterialGuard, openDock, toggleDockMaximized, showDocumentPane]);
+
+  const openGuideBlueprint = useCallback((target: GuideBlueprintTarget) => {
+    withMaterialGuard('switch-workspace', () => {
+      void useBlueprintStore.getState().loadCurrent(projectId, target.scopeKey);
+      useBlueprintStore.getState().requestReview(projectId, target.scopeKey, target.draftId);
+      enterWorkspace('blueprint');
+    });
+  }, [projectId, withMaterialGuard, enterWorkspace]);
 
   const openChapterBlueprint = useCallback(
     (chapterId: string) => {
@@ -227,6 +504,15 @@ export function ProjectShell({
     },
     [activateWorkspace, projectId],
   );
+
+  /**
+   * 交付预检说"还没有章节"时的就近入口（2026-11-22 审计 P2-1）：
+   * 全书蓝图才有「新建章节」，所以先把作用域切回全书再切面。
+   */
+  const openBookBlueprint = useCallback(() => {
+    void useBlueprintStore.getState().loadCurrent(projectId, 'book');
+    activateWorkspace('blueprint');
+  }, [activateWorkspace, projectId]);
 
   /**
    * 文稿侧的就近动作（B13）：只**预填**一句话，然后把人送到 agent 那一面。
@@ -255,16 +541,33 @@ export function ProjectShell({
 
   const selectTask = useCallback(
     (taskId: string) => {
-      onSelectTask(taskId);
-      activateWorkspace('task');
+      // 先收起窄屏抽屉，再走材质保护：保护若弹出确认/异步等待，收起仍然立即生效，
+      // 390px 下正文不会等确认期间被 240px 栏挤到 126px。
+      if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setSidebarCollapsed(true);
+      }
+      withMaterialGuard('switch-workspace', () => {
+        onSelectTask(taskId);
+        enterWorkspace('task');
+      });
     },
-    [activateWorkspace, onSelectTask],
+    [enterWorkspace, onSelectTask, setSidebarCollapsed, withMaterialGuard],
   );
 
   const createTask = useCallback(() => {
-    activateWorkspace('task');
-    onNewTask();
-  }, [activateWorkspace, onNewTask]);
+    if (!requireProject()) return;
+    withMaterialGuard('switch-workspace', () => {
+      enterWorkspace('task');
+      onNewTask();
+    });
+  }, [enterWorkspace, onNewTask, withMaterialGuard, requireProject]);
+
+  const goHome = useCallback(() => {
+    withMaterialGuard('switch-workspace', () => {
+      enterWorkspace('task');
+      onHome?.();
+    });
+  }, [enterWorkspace, onHome, withMaterialGuard]);
 
   // The connection is owned here rather than inside the conversation pane: maximising
   // the document workspace unmounts that pane, and an author who is reading a file
@@ -295,13 +598,13 @@ export function ProjectShell({
     (mode === 'split' ||
       mode === 'maximized' ||
       (mode === 'single-pane' && pane === 'document'));
-  const showTask =
+  const showTask = !focused && (
     mode === 'single-pane'
       ? pane === 'task'
       : mode === 'maximized'
         ? false
-        : !dockOpen || mode === 'split';
-  const showSeparator = mode === 'split' && showDock;
+        : !dockOpen || mode === 'split');
+  const showSeparator = mode === 'split' && showDock && !focused;
   const rightSideRail =
     !sidebarIsDrawer &&
     !settingsOpen &&
@@ -318,6 +621,25 @@ export function ProjectShell({
     (showTask && workspaceSection === 'graph' && !darkGraphUsesV2Canvas);
 
   const selected = tasks.find((task) => task.id === selectedTaskId) ?? null;
+
+  /**
+   * 标签页标题跟着当前工作面走（2026-11-22 审计 P2-9）。
+   *
+   * 原来 `document.title` 从不更新：开着某一章时标签页还是应用名，多标签的作者
+   * 分不清哪个窗口是哪一章。格式 `任务 · 作品 · 应用名`，缺哪段就省哪段。
+   */
+  useEffect(() => {
+    const parts = [
+      selected?.title?.trim() || null,
+      // `task` 是默认面，标题里不重复写「任务」；其余面带上名字，
+      // 否则多标签的作者分不清哪个窗口是图谱、哪个是蓝图。
+      workspaceSection === 'task' ? null : WORKSPACE_SECTION_LABELS[workspaceSection],
+      projectName?.trim() || null,
+      config.name,
+    ].filter((part): part is string => Boolean(part));
+    const next = parts.join(' · ');
+    if (document.title !== next) document.title = next;
+  }, [selected?.title, workspaceSection, projectName, config.name]);
   // The panes divide what is left after the rail, not the whole window — and a rail that
   // floats as a drawer takes nothing at all.
   const roomPx = mainWidth(viewportWidth, sidebarCollapsed || sidebarIsDrawer);
@@ -388,25 +710,36 @@ export function ProjectShell({
     />
   ) : null;
 
-  const dockNode = showDock ? (
+  const keepWritingMounted = returnWriting?.projectId === projectId && dockOpen;
+  const dockNode = showDock || keepWritingMounted ? (
     <div
-      className="min-w-0 shrink-0"
-      style={{ width: mode === 'maximized' ? '100%' : dockWidthPx }}
+      hidden={!showDock}
+      inert={!showDock}
+      className={showDock ? 'min-w-0 shrink-0' : 'hidden'}
+      style={{ width: focused || mode === 'maximized' ? '100%' : dockWidthPx }}
     >
-      <DocumentDock
-        projectId={projectId}
-        autosaveDelayMs={config.autosaveDelayMs}
-        maximized={mode === 'maximized'}
-        onToggleMaximize={toggleDockMaximized}
-        onOpenBlueprint={openChapterBlueprint}
-        onDiscussChapter={discussChapter}
-        onReviewChapter={reviewChapter}
-        onClose={closeDock}
-        treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
-        dockSide={dockSide}
-        onToggleDockSide={toggleDockSide}
-        dockSideLockedReason={dockSideLockedReason}
-      />
+      <LazyFeatureRegion area="文稿" onReturn={closeDock}>
+        <Suspense fallback={<LazyFeatureLoading area="文稿" onReturn={closeDock} />}>
+          <InitialDocumentDock
+            projectId={projectId}
+            focused={focused}
+            onToggleFocus={() => setFocusProject(current => current === projectId ? null : projectId)}
+            onReturnWriting={returnWriting?.projectId === projectId && !showTask ? returnToWriting : undefined}
+            onQuickOpen={openQuickOpen}
+            autosaveDelayMs={config.autosaveDelayMs}
+            maximized={mode === 'maximized'}
+            onToggleMaximize={toggleDockMaximized}
+            onOpenBlueprint={openChapterBlueprint}
+            onDiscussChapter={discussChapter}
+            onReviewChapter={reviewChapter}
+            onClose={() => { setFocusProject(null); closeDock(); }}
+            treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
+            dockSide={dockSide}
+            onToggleDockSide={toggleDockSide}
+            dockSideLockedReason={dockSideLockedReason}
+          />
+        </Suspense>
+      </LazyFeatureRegion>
     </div>
   ) : null;
 
@@ -417,9 +750,17 @@ export function ProjectShell({
       data-theme-frame={useFramePageSurface ? 'legacy-page' : 'theme-v2-canvas'}
       className={`flex h-dvh gap-2 p-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
     >
+      {/* 跳过导航（2026-11-22 审计 P2-3）：键盘作者原本要先过 15 个侧栏控件才到正文。
+          只在获得焦点时可见，不占版面。 */}
+      <a
+        href="#workspace-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-control focus:bg-surface focus:px-3 focus:py-2 focus:text-ui focus:text-ink focus:shadow-overlay focus:outline-none focus:ring-2 focus:ring-accent"
+      >
+        跳到正文
+      </a>
       {/* 窄窗口里展开侧栏是一层浮起来的抽屉：240px 栏 + 360px 正文放不下 390px 的窗口
           （F01 量到那一档本来就有 6px 页面级横溢）。点遮罩收起，作者永远有一条出路。 */}
-      {sidebarIsDrawer ? (
+      {sidebarIsDrawer && !focused ? (
         <button
           type="button"
           aria-label="关闭任务侧栏"
@@ -428,15 +769,26 @@ export function ProjectShell({
         />
       ) : null}
       <div
+        hidden={focused}
+        inert={focused}
         data-rail-mode={sidebarIsDrawer ? 'drawer' : 'inline'}
         data-rail-side={rightSideRail ? 'right' : 'left'}
+        data-rail-collapsed={sidebarCollapsed}
+        // The rail keeps one palette even when the active workspace changes frame family.
+        data-theme-frame="theme-v2-canvas"
         className={
-          sidebarIsDrawer
+          focused ? 'hidden' : sidebarIsDrawer
             ? 'fixed inset-y-0 left-0 z-30 w-60 shadow-overlay'
-            : `shrink-0 overflow-hidden rounded-window bg-page shadow-card ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
+            : `shrink-0 overflow-hidden rounded-window bg-page shadow-card transition-[width] duration-[220ms] ease-[cubic-bezier(0.23,1,0.32,1)] ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
         }
       >
         <SidebarNav
+          account={account}
+          accountLoading={accountLoading}
+          onAccountLogout={onAccountLogout}
+          onAccountRelogin={onAccountRelogin}
+          onAccountSwitch={onAccountSwitch}
+          onAccountRecheck={onAccountRecheck}
           projectName={projectName ?? config.name}
           tasks={tasks}
           selectedTaskId={selectedTaskId}
@@ -446,14 +798,18 @@ export function ProjectShell({
           onCollapsedChange={setSidebarCollapsed}
           onSelectTask={selectTask}
           onNewTask={createTask}
+          onHome={goHome}
+          newTaskPending={newTaskPending}
           onOpenDocuments={openDocumentsFullscreen}
           onOpenSettings={openSettings}
           settingsOpen={settingsOpen}
           documentsOpen={showDock}
           documentsOnlyPane={showDock && !showTask}
-          onOpenProjectSwitcher={() => setSwitcherOpen(true)}
+          onOpenProjectSwitcher={openProjectSwitcher}
+          onQuickOpen={openQuickOpen}
           taskCount={conversationCount}
-          documentCount={documentCount}          searchValue={searchValue}
+          documentCount={documentCount}
+          searchValue={searchValue}
           onSearchChange={onSearchChange}
           archive={archive}
           onArchiveChange={onArchiveChange}
@@ -461,13 +817,15 @@ export function ProjectShell({
           onDeleteTask={onDeleteTask}
           loading={tasksLoading}
           error={tasksError}
+          onRetry={onRetryTasks}
           hasMore={hasMoreTasks}
           loadingMore={loadingMoreTasks}
           onLoadMore={onLoadMoreTasks}
         />
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <main id="workspace-main" tabIndex={-1} className="flex min-w-0 flex-1 flex-col focus:outline-none">
+        {quickNavigationError ? <p role="alert" className="shrink-0 px-3 py-2 text-ui text-red">{quickNavigationError}<Button size="xs" variant="quiet" onClick={openQuickOpen}>重新打开搜索</Button></p> : null}
         <div className="flex min-h-0 min-w-0 flex-1 gap-2">
         {dockSide === 'left' ? dockNode : null}
         {dockSide === 'left' ? separatorNode : null}
@@ -477,43 +835,60 @@ export function ProjectShell({
           // 收起来（hidden + inert），实例与表单留在原地（B06 步骤 3）。
           settingsMountedFor === projectId ? (
           <div
-            className={settingsOpen ? 'min-w-0 flex-1' : 'min-w-0 hidden'}
-            hidden={!settingsOpen}
-            inert={!settingsOpen}
+            className={settingsOpen && !focused ? 'min-w-0 flex-1' : 'min-w-0 hidden'}
+            hidden={!settingsOpen || focused}
+            inert={!settingsOpen || focused}
             data-testid="settings-pane"
+            ref={settingsRegionRef}
+            tabIndex={-1}
           >
-            <SettingsPage
-              projectId={projectId}
-              projectName={config.name}
-              onClose={closeSettings}
-              visible={settingsOpen}
-              onDirtyChange={setSettingsDirty}
-              discardToken={settingsDiscardToken}
-              ref={settingsRef}
-            />
+            <LazyFeatureRegion
+              area="设置"
+              onReturn={closeSettings}
+            >
+              <Suspense fallback={<LazyFeatureLoading area="设置" onReturn={closeSettings} />}>
+                <InitialSettingsPage
+                  projectId={projectId}
+                  projectName={config.name}
+                  onClose={closeSettings}
+                  visible={settingsOpen}
+                  onDirtyChange={setSettingsDirty}
+                  discardToken={settingsDiscardToken}
+                  ref={setSettingsPageRef}
+                />
+              </Suspense>
+            </LazyFeatureRegion>
           </div>
         ) : null}
         {showTask && !settingsOpen ? (
           <div
-            className="min-w-0 flex-1"
+            className="flex min-w-0 flex-1 flex-col"
             style={
               mode === 'split' ? { maxWidth: conversationWidth(roomPx, dockWidthPx) } : undefined
             }
           >
+            {returnWriting?.projectId === projectId && workspaceSection === 'story' ? <nav aria-label="查阅返回" className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-ui text-ink-2"><span className="min-w-0 truncate">查阅资料 · 文稿已保留</span><Button size="sm" variant="quiet" aria-label="返回写作文稿" onClick={returnToWriting}>返回《{returnWriting.label}》</Button></nav> : null}
+            <div className="min-h-0 flex-1">
             <AgentWorkspace
               config={config}
               projectId={projectId}
+              projectName={projectName}
               sessionId={selectedTaskId}
               taskTitle={selected?.title ?? null}
               workspaceSection={workspaceSection}
               onOpenDocuments={openDock}
+              onOpenWritingDocuments={openDocumentsFullscreen}
               onSelectTask={onSelectTask}
               onOpenSettings={openSettings}
               onWorkspaceSelect={activateWorkspace}
               onNewTask={createTask}
               browsedChapterId={browsedChapterId}
               onOpenBlueprint={openChapterBlueprint}
+              onOpenBlueprintBook={openBookBlueprint}
+              onOpenGuideBlueprint={openGuideBlueprint}
+              onRequireProject={requireProject}
             />
+            </div>
           </div>
         ) : null}
 
@@ -523,7 +898,7 @@ export function ProjectShell({
 
       {/* 单栏时的切换条是**占位底栏**（Figma 203：346×44，居中一个 对话/文稿 分段），
           不再是浮在正文上的小药丸 —— F 线实测它压住输入区控制行（y958–984 vs y948–976）。 */}
-      {mode === 'single-pane' && dockOpen ? (
+      {mode === 'single-pane' && dockOpen && !focused ? (
         <nav
           aria-label="工作面切换"
           className="flex h-11 shrink-0 items-center justify-center border-t border-line"
@@ -537,7 +912,7 @@ export function ProjectShell({
           />
         </nav>
       ) : null}
-      </div>
+      </main>
 
       {/* 设置里有未保存的改动、而作者要切项目：留在原地把选择摆出来（B06 步骤 3）。 */}
       {pendingSwitch ? (
@@ -567,6 +942,7 @@ export function ProjectShell({
               setSettingsDiscardToken((token) => token + 1);
               setSettingsDirty(false);
               setPendingSwitch(null);
+              initialSectionApplied.current = true;
               onSwitchProject?.(next);
             }}
           >
@@ -580,22 +956,28 @@ export function ProjectShell({
         <div
           role="presentation"
           data-testid="project-switcher-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setSwitcherOpen(false);
-          }}
-          className="fixed inset-0 z-40 flex items-start justify-center bg-canvas/70 p-8"
+          className="fixed inset-0 z-40 flex items-start justify-center p-8"
         >
-          <ProjectSwitcher
-            currentProjectId={projectId}
-            onClose={() => setSwitcherOpen(false)}
-            onSwitched={(next) => {
-              setSwitcherOpen(false);
-              requestProjectSwitch(next);
-            }}
-            onChanged={() => onProjectsChanged?.()}
-          />
+          <div className="w-full max-w-[560px]">
+            <LazyFeatureRegion area="项目" onReturn={closeProjectSwitcher}>
+              <Suspense fallback={<LazyFeatureLoading area="项目" onReturn={closeProjectSwitcher} />}>
+                <InitialProjectSwitcher
+                  currentProjectId={projectId}
+                  onClose={closeProjectSwitcher}
+                  onSwitched={(next: string) => {
+                    closeProjectSwitcher();
+                    requestProjectSwitch(next);
+                  }}
+                  onChanged={() => { onProjectsChanged?.(); setup.retry(); }}
+                  onOpenSetup={() => { closeProjectSwitcher(); setup.open(); }}
+                />
+              </Suspense>
+            </LazyFeatureRegion>
+          </div>
         </div>
       ) : null}
+      {quickOpenFor === projectId ? <LazyFeatureRegion area="搜索" onReturn={() => closeQuickOpen()}><Suspense fallback={<LazyFeatureLoading area="搜索" onReturn={() => closeQuickOpen()} />}><LazyQuickOpenDialog key={projectId} projectId={projectId} projectName={projectName ?? config.name} onClose={() => closeQuickOpen()} onChoose={chooseQuickOpen} /></Suspense></LazyFeatureRegion> : null}
+      {setup.visible ? <LazyFeatureRegion area="初始化" onReturn={setup.dismiss}><Suspense fallback={<div role="dialog" aria-modal="true" aria-label="正在加载初始化设置" className="fixed inset-0 z-50 grid place-content-center bg-canvas/90 text-ui text-ink-2">正在准备初始化设置…<Button className="mt-3" onClick={setup.dismiss}>稍后设置</Button></div>}><LazyProjectSetupDialog key={setup.facts?.scope ?? `${config.workspaceRoot}:${projectId}`} setup={setup} projectId={projectId} workspaceRoot={config.workspaceRoot} onProjectsChanged={() => onProjectsChanged?.()} onOpenProject={requestProjectSwitch} /></Suspense></LazyFeatureRegion> : null}
     </div>
   );
 }

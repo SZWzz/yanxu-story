@@ -32,7 +32,6 @@ metadata:
     requires_tools:
       - get_current_context
       - read_chapter
-      - write_chapter
 ---
 
 # Humanized Chinese Prose

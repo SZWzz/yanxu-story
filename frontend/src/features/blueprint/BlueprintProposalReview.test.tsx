@@ -234,3 +234,58 @@ describe('BlueprintProposalReview', () => {
     expect(await screen.findByText('基础版本已变化')).toBeTruthy();
   });
 });
+
+it('聊天深链读取指定草案内容，打开不产生采用请求', async () => {
+  vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+    kind: 'ok', value: { ...proposal(), content: { ...current.content, kind: 'book', premise: '旧物里的最后一句话' } as BlueprintCurrent['content'], dependency: {} },
+  });
+  render(<BlueprintProposalReview projectId="alpha" scopeKey="book" current={current}
+    targetDraftId="draft_ai_1" onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} />);
+  expect(await screen.findByText('旧物里的最后一句话')).toBeTruthy();
+  expect(adoptBlueprintDraft).not.toHaveBeenCalled();
+});
+
+it('指定草案来自其他作用域时拒绝显示，不按列表第一份代替', async () => {
+  vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+    kind: 'ok', value: { ...proposal(), scope_key: 'chapter:other', content: current.content, dependency: {} },
+  });
+  render(<BlueprintProposalReview projectId="alpha" scopeKey="book" current={current}
+    targetDraftId="draft_ai_1" onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} />);
+  expect(await screen.findByText(/无法定位所选蓝图草案/)).toBeTruthy();
+  expect(adoptBlueprintDraft).not.toHaveBeenCalled();
+});
+
+it('作者采用指定草案后重新核对预览，不继续显示尚未采用', async () => {
+  const detail = { ...proposal(), content: current.content, dependency: {} };
+  vi.mocked(fetchBlueprintDraft).mockResolvedValueOnce({ kind: 'ok', value: detail })
+    .mockResolvedValue({ kind: 'ok', value: { ...detail, status: 'adopted' } });
+  const view = render(<BlueprintProposalReview projectId="alpha" scopeKey="book" current={current}
+    targetDraftId="draft_ai_1" onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} />);
+  await screen.findByText('以下是所选草案，尚未采用。');
+  view.rerender(<BlueprintProposalReview projectId="alpha" scopeKey="book"
+    current={{ ...current, adopted_revision_id: 'new-revision' }} targetDraftId="draft_ai_1"
+    onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} />);
+  expect(await screen.findByText('这份草案已处理，请核对当前采用版本。')).toBeTruthy();
+});
+
+it('显式草案深链将焦点交给实际预览，方便键盘继续审阅', async () => {
+  vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+    kind: 'ok', value: { ...proposal(), content: current.content, dependency: {} },
+  });
+  render(<BlueprintProposalReview projectId="alpha" scopeKey="book" current={current}
+    targetDraftId="draft_ai_1" onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} />);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('selected-blueprint-proposal')));
+});
+
+it('草案详情迟到时不打断作者已经开始的编辑', async () => {
+  let resolve!: (value: Awaited<ReturnType<typeof fetchBlueprintDraft>>) => void;
+  vi.mocked(fetchBlueprintDraft).mockImplementation(() => new Promise(r => { resolve = r; }));
+  render(<><input aria-label="作者正在编辑" /><BlueprintProposalReview projectId="alpha" scopeKey="book" current={current}
+    targetDraftId="draft_ai_1" onCopyToEdit={vi.fn(async () => null)} onRefresh={vi.fn()} /></>);
+  const input = screen.getByRole('textbox', { name: '作者正在编辑' });
+  input.focus();
+  fireEvent.input(input, { target: { value: '这句话还没写完' } });
+  resolve({ kind: 'ok', value: { ...proposal(), content: current.content, dependency: {} } });
+  await screen.findByTestId('selected-blueprint-proposal');
+  expect(document.activeElement).toBe(input);
+});

@@ -1,5 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Checkbox, Modal } from '@heroui/react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import {
   createRelationType,
@@ -9,6 +13,8 @@ import {
   type StoryRelationTypeOption,
 } from '../../../services/story';
 import { storyEntityKindLabel } from '../storyLabels';
+
+import '../material-management-heroui.css';
 
 type Direction = 'directed' | 'symmetric';
 type Draft = {
@@ -50,16 +56,21 @@ function KindChoices({
       <legend className="px-1 text-ui font-medium text-ink-2">{label}</legend>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
         {ENTITY_KINDS.map((kind) => (
-          <label key={kind} className="flex min-w-0 items-center gap-2 text-ui text-ink-2">
-            <input
-              type="checkbox"
-              checked={selected.includes(kind)}
-              onChange={(event) => onChange(event.target.checked
-                ? [...selected, kind]
-                : selected.filter((value) => value !== kind))}
-            />
-            <span className="truncate">{storyEntityKindLabel(kind)}</span>
-          </label>
+          <Checkbox
+            key={kind}
+            isSelected={selected.includes(kind)}
+            onChange={(checked) => onChange(checked
+              ? [...selected, kind]
+              : selected.filter((value) => value !== kind))}
+            className="min-w-0 text-ui text-ink-2"
+          >
+            <Checkbox.Content className="items-center gap-2">
+              <Checkbox.Control className="size-4 rounded-chip">
+                <Checkbox.Indicator />
+              </Checkbox.Control>
+              <span className="truncate">{storyEntityKindLabel(kind)}</span>
+            </Checkbox.Content>
+          </Checkbox>
         ))}
       </div>
       <p className="mt-2 text-meta text-ink-3">留空表示不限制资料类型。</p>
@@ -83,6 +94,11 @@ export function RelationTypeManager({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) opener.current?.focus();
+  }, [open]);
 
   const replaceType = (next: StoryRelationTypeOption) => [
     ...types.filter((type) => type.id !== next.id), next,
@@ -180,27 +196,37 @@ export function RelationTypeManager({
 
   return (
     <>
-      <Button size="xs" variant="quiet" aria-haspopup="dialog" onClick={() => { setError(null); setOpen(true); }}>
+      <Button size="xs" variant="quiet" aria-haspopup="dialog" onClick={(event) => {
+        opener.current = event.currentTarget;
+        setError(null);
+        setOpen(true);
+      }}>
         管理关系类型
       </Button>
-      {open ? (
-        <div className="fixed inset-0 z-[70] grid place-items-center bg-black/35 p-4" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !saving) setOpen(false);
-        }}>
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="relation-type-manager-title"
-            className="flex max-h-[min(88vh,760px)] w-full max-w-[720px] flex-col overflow-hidden rounded-window border border-line bg-surface shadow-xl"
+      <Modal.Backdrop
+          isOpen={open}
+          onOpenChange={(next) => { if (!saving) setOpen(next); }}
+          isDismissable={!saving}
+          isKeyboardDismissDisabled={saving}
+          className="fixed inset-0 z-[70] bg-black/35 p-4"
+        >
+          <Modal.Container
+            scroll="inside"
+            size="lg"
+            className="max-h-[min(88vh,760px)] w-full max-w-[720px]"
           >
-            <header className="flex items-center gap-3 border-b border-line px-5 py-4">
+            <Modal.Dialog
+              aria-labelledby="relation-type-manager-title"
+              className="flex max-h-[min(88vh,760px)] w-full flex-col overflow-hidden rounded-window border border-line bg-surface shadow-xl"
+            >
+            <Modal.Header className="flex items-center gap-3 border-b border-line px-5 py-4">
               <div className="min-w-0 flex-1">
                 <h2 id="relation-type-manager-title" className="text-title font-semibold text-ink">关系类型</h2>
                 <p className="mt-1 text-ui text-ink-3">只影响当前项目。停用类型仍保留已有关系记录。</p>
               </div>
-              <Button size="xs" variant="quiet" onClick={() => setOpen(false)}>关闭</Button>
-            </header>
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+              <Button size="xs" variant="quiet" disabled={saving} onClick={() => setOpen(false)}>关闭</Button>
+            </Modal.Header>
+            <Modal.Body className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
               <div className="flex items-center gap-2">
                 <h3 className="min-w-0 flex-1 text-ui font-medium text-ink">自定义类型</h3>
                 <Button size="xs" onClick={openCreate}>新增关系类型</Button>
@@ -237,38 +263,40 @@ export function RelationTypeManager({
               {editing !== undefined ? (
                 <section aria-label={editing ? `编辑 ${editing.label}` : '新增关系类型'} className="space-y-3 rounded-card border border-line bg-canvas p-4">
                   <h3 className="text-ui font-medium text-ink">{editing ? '编辑关系类型' : '新增关系类型'}</h3>
-                  <label className="block text-ui text-ink-2">
-                    类型名称
-                    <input
-                      aria-label="类型名称"
-                      className="mt-1 block w-full rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink outline-none focus:border-accent"
-                      value={draft.label}
-                      maxLength={80}
-                      onChange={(event) => setDraft((current) => ({ ...current, label: event.target.value }))}
-                    />
-                  </label>
-                  <label className="block text-ui text-ink-2">
-                    别名
-                    <textarea
-                      aria-label="别名"
-                      className="mt-1 block min-h-16 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink outline-none focus:border-accent"
-                      placeholder="每行一个，也可以用逗号分隔"
-                      value={draft.aliasesText}
-                      onChange={(event) => setDraft((current) => ({ ...current, aliasesText: event.target.value }))}
-                    />
-                  </label>
-                  <label className="block max-w-[280px] text-ui text-ink-2">
-                    关系方向
-                    <select
-                      aria-label="关系方向"
-                      className="mt-1 block w-full rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink"
-                      value={draft.direction}
-                      onChange={(event) => setDraft((current) => ({ ...current, direction: event.target.value as Direction }))}
-                    >
-                      <option value="directed">有向（起点指向终点）</option>
-                      <option value="symmetric">双向（两端对等）</option>
-                    </select>
-                  </label>
+                  <ProjectTextField
+                    label="类型名称"
+                    ariaLabel="类型名称"
+                    maxLength={80}
+                    className="w-full text-ui text-ink-2"
+                    inputClassName="rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink"
+                    value={draft.label}
+                    onChange={(value) => setDraft((current) => ({ ...current, label: value }))}
+                  />
+                  <ProjectTextAreaField
+                    label="别名"
+                    ariaLabel="别名"
+                    className="w-full text-ui text-ink-2"
+                    textareaClassName="min-h-16 rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink"
+                    placeholder="每行一个，也可以用逗号分隔"
+                    value={draft.aliasesText}
+                    onChange={(value) => setDraft((current) => ({ ...current, aliasesText: value }))}
+                  />
+                  <ProjectSelect
+                    label="关系方向"
+                    ariaLabel="关系方向"
+                    className="max-w-[280px]"
+                    triggerClassName="rounded-control bg-surface px-3 py-2"
+                    value={draft.direction}
+                    options={[
+                      { id: 'directed', label: '有向（起点指向终点）' },
+                      { id: 'symmetric', label: '双向（两端对等）' },
+                    ]}
+                    onChange={(next) => {
+                      if (next === 'directed' || next === 'symmetric') {
+                        setDraft((current) => ({ ...current, direction: next }));
+                      }
+                    }}
+                  />
                   <div className="grid gap-3 md:grid-cols-2">
                     <KindChoices label="允许起点资料类型" selected={draft.sourceKinds} onChange={(sourceKinds) => setDraft((current) => ({ ...current, sourceKinds }))} />
                     <KindChoices label="允许终点资料类型" selected={draft.targetKinds} onChange={(targetKinds) => setDraft((current) => ({ ...current, targetKinds }))} />
@@ -284,10 +312,10 @@ export function RelationTypeManager({
               ) : null}
               {error && editing === undefined ? <p role="alert" className="rounded-control border border-red/30 bg-red/5 p-3 text-ui text-red">{error}</p> : null}
               {notice ? <p role="status" className="text-ui text-green">{notice}</p> : null}
-            </div>
-          </section>
-        </div>
-      ) : null}
+            </Modal.Body>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
     </>
   );
 }

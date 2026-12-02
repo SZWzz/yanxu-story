@@ -8,6 +8,13 @@ const OPTIONS = ['ask', 'auto', 'full'] as const;
 const attr = (node: Element, name: string) => node.getAttribute(name);
 
 describe('SegmentedControl', () => {
+  it('can associate each tab with its corresponding panel', () => {
+    render(<SegmentedControl ariaLabel="连接设置分类" options={OPTIONS} value="ask" onChange={vi.fn()} idPrefix="connection" />);
+    const tab = screen.getByRole('tab', { name: 'ask' });
+    expect(tab.id).toBe('connection-tab-ask');
+    expect(tab.getAttribute('aria-controls')).toBe('connection-panel-ask');
+  });
+
   it('fires onChange from a click and from arrow keys', () => {
     const onChange = vi.fn();
     render(

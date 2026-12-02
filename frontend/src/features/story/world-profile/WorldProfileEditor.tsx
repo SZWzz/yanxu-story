@@ -1,28 +1,15 @@
 import type { StoryEntityRow } from '../../../services/story';
-import { fetchWorldProfile, patchWorldProfile } from '../../../services/storyWorldProfile';
-import { StructuredProfileEditor } from '../profile/StructuredProfileEditor';
-import { WORLD_PROFILE_FIELDS } from './worldProfileFields';
+import { PROFILE_EDITORS } from '../profile/profileEditorRegistry';
 
-export function WorldProfileEditor({
-  projectId,
-  entity,
-  onEntityReloaded,
-}: {
+/**
+ * 2026-11-23 审计 P3-2：这份 wrapper 原来有 28 行，与另外四份只差文案与读写函数。
+ * 现在逻辑全在 `profileEditorRegistry` 的配置表里，这里只保留按 kind 取组件的入口
+ * （现有 import 与测试不用改）。
+ */
+export const WorldProfileEditor = PROFILE_EDITORS.world.component;
+
+export type WorldProfileEditorProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
-}) {
-  return (
-    <StructuredProfileEditor
-      projectId={projectId}
-      entity={entity}
-      title="世界资料"
-      description="补充世界整体的时代、地理与社会背景；具体规则由世界规则资料分别维护。"
-      saveLabel="保存世界资料"
-      fields={WORLD_PROFILE_FIELDS}
-      fetchProfile={fetchWorldProfile}
-      patchProfile={patchWorldProfile}
-      onEntityReloaded={onEntityReloaded}
-    />
-  );
-}
+};

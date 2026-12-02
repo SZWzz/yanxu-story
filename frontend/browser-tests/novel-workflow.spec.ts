@@ -117,6 +117,8 @@ test.describe('T20 §10.1 必跑链路', () => {
       page.locator(`[role="treeitem"][data-path=${JSON.stringify(target)}]`);
     // 点目录是"切换"而不是"展开"，所以按 aria-expanded 决定要不要点。
     const ensureFolderOpen = async () => {
+      const expandTree = page.getByRole('button', { name: '展开草稿树', exact: true });
+      if (await expandTree.isVisible()) await expandTree.click();
       const folder = rowByPath(createdFolder);
       await expect(folder).toBeVisible();
       if ((await folder.getAttribute('aria-expanded')) !== 'true') await folder.click();
@@ -239,6 +241,7 @@ test.describe('T20 §10.1 必跑链路', () => {
     await target.click();
     await page.getByRole('button', { name: '收起文稿工作区', exact: true }).click();
     await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await ensureFolderOpen();
     await expect(target).toBeVisible();
     // 走行菜单而不是 Delete 键：点过一行也会把文档打开，Delete 落在编辑器焦点上就变成
     // 删字符，而不是删文件 —— 上一版正是这样把"没删掉"读成了缺陷。
@@ -250,7 +253,9 @@ test.describe('T20 §10.1 必跑链路', () => {
     await page.getByRole('button', { name: /^回收区/ }).click();
     // 面板里第一条不一定是我这一份：整条链路共用一个 vault，别的文件也进过回收区。
     // 按条目自己显示的 `title=path` 定位，再点它那一行的恢复。
-    const trashEntry = page.locator('li').filter({ has: page.locator(`span[title="${path}"]`) });
+    const trashEntry = page.locator('li')
+      .filter({ has: page.getByRole('button', { name: '恢复', exact: true }) })
+      .filter({ has: page.locator(`span[title="${path}"]`) });
     await expect(trashEntry).toHaveCount(1);
     await trashEntry.getByRole('button', { name: /^恢复$/ }).click();
     await page.getByRole('button', { name: '刷新', exact: true }).click();

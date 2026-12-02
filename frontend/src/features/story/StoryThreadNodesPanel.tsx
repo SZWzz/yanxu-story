@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import {
   createThreadNode,
   deleteThreadNode,
@@ -428,24 +431,22 @@ export function StoryThreadNodesPanel({
           <p role="status" className="text-meta text-red">故事时点读不到，不能核对进展所属章节：{positions.detail}</p>
         ) : null}
         {nodes.kind === 'ok' && nodes.rows.length > 0 ? (
-          <label className="grid max-w-sm gap-1 text-meta text-ink-2">
-            按章节筛选进展
-            <select
-              aria-label="按章节筛选进展"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={chapterFilter}
-              disabled={chapters.kind !== 'ok' || positions.kind !== 'ok'}
-              onChange={(event) => {
-                setChapterFilter(event.target.value);
-                setNodePageStart(0);
-              }}
-            >
-              <option value="">全部章节</option>
-              {chapters.kind === 'ok' ? chapters.rows.map((chapter) => (
-                <option key={chapter.id} value={chapter.id}>{chapter.title}</option>
-              )) : null}
-            </select>
-          </label>
+          <ProjectSelect
+            label="按章节筛选进展"
+            ariaLabel="按章节筛选进展"
+            value={chapterFilter}
+            disabled={chapters.kind !== 'ok' || positions.kind !== 'ok'}
+            placeholder="全部章节"
+            className="max-w-sm"
+            options={[
+              { id: '', label: '全部章节' },
+              ...(chapters.kind === 'ok' ? chapters.rows.map((chapter) => ({ id: chapter.id, label: chapter.title })) : []),
+            ]}
+            onChange={(chapterId) => {
+              setChapterFilter(chapterId ?? '');
+              setNodePageStart(0);
+            }}
+          />
         ) : null}
         {chapterFilter && nodesWithoutKnownPosition > 0 ? (
           <p role="status" className="text-meta text-ink-3">
@@ -541,15 +542,12 @@ export function StoryThreadNodesPanel({
                   </div>
                   {removingNodeId === node.id ? (
                     <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-                      <label className="grid gap-1 text-ink-2">
-                        移除进展提交说明（Story Commit）
-                        <input
-                          aria-label="进展移除提交说明"
-                          className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                          value={removeNodeMessage}
-                          onChange={(input) => setRemoveNodeMessage(input.target.value)}
-                        />
-                      </label>
+                      <ProjectTextField
+                        label="移除进展提交说明（Story Commit）"
+                        ariaLabel="进展移除提交说明"
+                        value={removeNodeMessage}
+                        onChange={setRemoveNodeMessage}
+                      />
                       <Button
                         size="sm"
                         disabled={saving || nodeNeedsReconcile || !removeNodeMessage.trim()}
@@ -664,85 +662,76 @@ export function StoryThreadNodesPanel({
           ) : <p className="text-meta text-ink-3">读取当前故事线的事件引用中…</p>}
         </section>
         <div className="grid gap-2 rounded-chip bg-inset p-2 sm:grid-cols-2">
-          <label className="grid gap-1 text-meta text-ink-2">
-            进展阶段
-            <select
-              aria-label="进展阶段"
-              className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={form.stage}
-              onChange={(event) => setForm((current) => ({ ...current, stage: event.target.value as (typeof THREAD_NODE_STAGES)[number] }))}
-            >
-              {THREAD_NODE_STAGES.map((stage) => <option key={stage} value={stage}>{STAGE_LABELS[stage]}</option>)}
-            </select>
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2">
-            关联事件（可选）
-            <select
-              aria-label="关联事件"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={form.eventId}
-              disabled={events.kind !== 'ok'}
-              onChange={(event) => setForm((current) => ({ ...current, eventId: event.target.value }))}
-            >
-              <option value="">不关联现有事件</option>
-              {eventChoices.map((event) => (
-                <option key={event.id} value={event.id}>
-                  {event.title} · {event.occurrence === 'planned' ? '计划中' : '已发生'}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2">
-            故事位置（故事内顺序，可选）
-            <select
-              aria-label="进展故事时点"
-              className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={form.positionId}
-              disabled={positions.kind !== 'ok'}
-              onChange={(event) => setForm((current) => ({ ...current, positionId: event.target.value }))}
-            >
-              <option value="">未标位置</option>
-              {(positions.kind === 'ok' ? positions.rows : []).map((position) => (
-                <option key={position.id} value={position.id}>{position.label}</option>
-              ))}
-            </select>
-          </label>
+          <ProjectSelect
+            label="进展阶段"
+            ariaLabel="进展阶段"
+            value={form.stage}
+            options={THREAD_NODE_STAGES.map((stage) => ({ id: stage, label: STAGE_LABELS[stage] }))}
+            onChange={(stage) => setForm((current) => ({
+              ...current, stage: (stage ?? 'plant') as (typeof THREAD_NODE_STAGES)[number],
+            }))}
+          />
+          <ProjectSelect
+            label="关联事件（可选）"
+            ariaLabel="关联事件"
+            value={form.eventId}
+            disabled={events.kind !== 'ok'}
+            placeholder="不关联现有事件"
+            options={[
+              { id: '', label: '不关联现有事件' },
+              ...eventChoices.map((event) => ({
+                id: event.id,
+                label: `${event.title} · ${event.occurrence === 'planned' ? '计划中' : '已发生'}`,
+              })),
+            ]}
+            onChange={(eventId) => setForm((current) => ({ ...current, eventId: eventId ?? '' }))}
+          />
+          <ProjectSelect
+            label="故事位置（故事内顺序，可选）"
+            ariaLabel="进展故事时点"
+            value={form.positionId}
+            disabled={positions.kind !== 'ok'}
+            placeholder="未标位置"
+            options={[
+              { id: '', label: '未标位置' },
+              ...(positions.kind === 'ok' ? positions.rows.map((position) => ({ id: position.id, label: position.label })) : []),
+            ]}
+            onChange={(positionId) => setForm((current) => ({ ...current, positionId: positionId ?? '' }))}
+          />
           {selectedEvent ? (
             <p className="self-end pb-1 text-meta text-ink-3">
               这条进展将跟随事件记为“{selectedEvent.occurrence === 'planned' ? '计划中，尚未发生' : '已发生'}”。
             </p>
           ) : (
-            <label className="grid gap-1 text-meta text-ink-2">
-              是否已经发生
-              <select
-                aria-label="进展发生状态"
-                className="rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-                value={form.occurrence}
-                onChange={(event) => setForm((current) => ({ ...current, occurrence: event.target.value as 'occurred' | 'planned' }))}
-              >
-                <option value="occurred">已发生</option>
-                <option value="planned">计划中，尚未发生</option>
-              </select>
-            </label>
+            <ProjectSelect
+              label="是否已经发生"
+              ariaLabel="进展发生状态"
+              value={form.occurrence}
+              options={[
+                { id: 'occurred', label: '已发生' },
+                { id: 'planned', label: '计划中，尚未发生' },
+              ]}
+              onChange={(occurrence) => setForm((current) => ({
+                ...current, occurrence: (occurrence ?? 'occurred') as 'occurred' | 'planned',
+              }))}
+            />
           )}
-          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-            进展说明
-            <textarea
-              aria-label="进展说明"
-              className="min-h-14 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={form.note}
-              onChange={(event) => setForm((current) => ({ ...current, note: event.target.value }))}
-            />
-          </label>
-          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-            {editingNodeId ? '本次进展修改说明（Story Commit）' : '本次进展提交说明（Story Commit）'}
-            <textarea
-              aria-label="进展提交说明"
-              className="min-h-12 resize-y rounded-chip border border-line bg-surface px-2 py-1 text-ui text-ink"
-              value={form.message}
-              onChange={(event) => setForm((current) => ({ ...current, message: event.target.value }))}
-            />
-          </label>
+          <ProjectTextAreaField
+            label="进展说明"
+            ariaLabel="进展说明"
+            className="sm:col-span-2"
+            value={form.note}
+            onChange={(note) => setForm((current) => ({ ...current, note }))}
+            rows={3}
+          />
+          <ProjectTextAreaField
+            label={editingNodeId ? '本次进展修改说明（Story Commit）' : '本次进展提交说明（Story Commit）'}
+            ariaLabel="进展提交说明"
+            className="sm:col-span-2"
+            value={form.message}
+            onChange={(message) => setForm((current) => ({ ...current, message }))}
+            rows={2}
+          />
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
             <Button size="sm" disabled={saving || nodeNeedsReconcile || nodes.kind !== 'ok' || !form.message.trim()} onClick={() => void saveNode()}>
               {saving ? '正在保存…' : editingNodeId ? '保存进展' : '登记进展'}

@@ -21,6 +21,10 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
+  // 默认 30s 对两条已知慢的 spec 太紧（2026-11-26 实测：`capability-status` 25.6s、
+  // `perf-budget` 26.3s —— 离 30s 只差 4s，机器稍慢就红，而失败信息只会说「超时」）。
+  // 60s 是给它们留余量，不是掩盖问题：真正该快的 spec 仍在几秒内完成。
+  timeout: 60_000,
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     trace: 'retain-on-failure',

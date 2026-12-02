@@ -13,7 +13,8 @@ const FOLDER = '章节';
 const FALLBACK_TITLE = '未命名章节';
 const MAX_TITLE_CHARS = 120;
 // Windows 与 macOS 都不接受的字符，另加路径分隔符与控制字符。
-// eslint-disable-next-line no-control-regex
+// 控制字符是**故意**要匹配的（文件名里出现它们会坏掉），所以不需要 no-control-regex 豁免：
+// 当前 lint 配置只上 `tseslint.configs.recommended`，不含 ESLint core 的 recommended。
 const UNSAFE = /[\\/:*?"<>|\u0000-\u001f]/gu;
 
 export function chapterTitleFromInput(raw: string): string {

@@ -49,7 +49,7 @@ export function BlueprintEditor({
   /** 采用/冲突之后重读 current（采用版本真的变了才刷新界面）。 */
   onRefresh: () => void;
   /** 工作面把阅读内容与操作放在同一张卡；独立编辑器保持原来的嵌入方式。 */
-  presentation?: { heading: string; alignment: ReactNode; onOpenDocument?: () => void };
+  presentation?: { heading: string; alignment: ReactNode; onOpenDocument?: () => void; chapterActions?: ReactNode };
 }) {
   const scopeKey = scopeKeyOf(current);
   const identity = blueprintEditorIdentity(projectId, scopeKey);
@@ -121,6 +121,7 @@ export function BlueprintEditor({
         if (existing && editorDraftDirty(existing)) return;
         state.seed(identity, {
           content: local.content,
+          baseContent: current.content,
           baseContentHash: local.baseFingerprint ?? current.content_hash,
           baseAdoptedRevisionId: current.adopted_revision_id,
         }, { replace: true });
@@ -311,6 +312,7 @@ export function BlueprintEditor({
             采用此版本
           </Button> : null}
           {presentation?.onOpenDocument ? <Button className="h-8 rounded-control! text-ink-2" size="sm" variant="quiet" onClick={presentation.onOpenDocument}>打开正文</Button> : null}
+          {presentation?.chapterActions}
           {buffer?.unknown ? (
             <Button size="sm" variant="quiet" onClick={() => { void reconcile(); }}>核对操作结果</Button>
           ) : null}
@@ -367,7 +369,7 @@ export function BlueprintEditor({
           )}
         </div>
       ) : null}
-      {presentation && !editing ? <BlueprintContentView content={current.content} /> : null}
+      {presentation && !editing ? <BlueprintContentView key={`${projectId}:${scopeKey}`} content={current.content} /> : null}
       {!editing && dirty ? (
         <p className="mt-2 text-ui text-orange" role="status">
           本地还有未保存的蓝图修改；保存后才能采用。

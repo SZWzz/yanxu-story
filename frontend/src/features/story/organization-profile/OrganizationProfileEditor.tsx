@@ -1,28 +1,15 @@
 import type { StoryEntityRow } from '../../../services/story';
-import { fetchOrganizationProfile, patchOrganizationProfile } from '../../../services/storyOrganizationProfile';
-import { StructuredProfileEditor } from '../profile/StructuredProfileEditor';
-import { ORGANIZATION_PROFILE_FIELDS } from './organizationProfileFields';
+import { PROFILE_EDITORS } from '../profile/profileEditorRegistry';
 
-export function OrganizationProfileEditor({
-  projectId,
-  entity,
-  onEntityReloaded,
-}: {
+/**
+ * 2026-11-23 审计 P3-2：这份 wrapper 原来有 28 行，与另外四份只差文案与读写函数。
+ * 现在逻辑全在 `profileEditorRegistry` 的配置表里，这里只保留按 kind 取组件的入口
+ * （现有 import 与测试不用改）。
+ */
+export const OrganizationProfileEditor = PROFILE_EDITORS.organization.component;
+
+export type OrganizationProfileEditorProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
-}) {
-  return (
-    <StructuredProfileEditor
-      projectId={projectId}
-      entity={entity}
-      title="组织档案"
-      description="记录组织的宗旨、正式结构与运作方式；成员、总部和隶属关系由资料关系维护。"
-      saveLabel="保存组织档案"
-      fields={ORGANIZATION_PROFILE_FIELDS}
-      fetchProfile={fetchOrganizationProfile}
-      patchProfile={patchOrganizationProfile}
-      onEntityReloaded={onEntityReloaded}
-    />
-  );
-}
+};

@@ -1,45 +1,49 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
+import { AlertDialog } from '@heroui/react';
 
 import { Button } from '../../../components/ui/Button';
 import { deleteStoryEntity, fetchEntity } from '../../../services/story';
 import type { StoryEntityRow } from '../../../services/story';
 
+import '../material-management-heroui.css';
+
 type Notice = { tone: 'error' | 'info'; text: string } | null;
 
-/** Owns confirmation, deletion transport outcomes, and explicit reconciliation. */
-export function EntityDeletionAction({
-  projectId,
-  entity,
-  onEntityReloaded,
-  onDeleted,
-}: {
+interface EntityDeletionProps {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
   onDeleted: () => void;
-}) {
+}
+
+/** The detail menu and library use the same deletion confirmation and transport states. */
+export function EntityDeletionAction(props: EntityDeletionProps) {
   const [confirmationOpen, setConfirmationOpen] = useState(false);
+  const menuItemRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!confirmationOpen) menuItemRef.current?.focus();
+  }, [confirmationOpen]);
+
+  return <>
+    <button ref={menuItemRef} type="button" role="menuitem"
+      className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-red hover:bg-red-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      onClick={() => setConfirmationOpen(true)}>删除资料</button>
+    {confirmationOpen ? <EntityDeletionDialog {...props} onCancel={() => setConfirmationOpen(false)} /> : null}
+  </>;
+}
+
+/** Owns confirmation, deletion transport outcomes, and explicit reconciliation. */
+export function EntityDeletionDialog({ projectId, entity, onEntityReloaded, onDeleted, onCancel }:
+  EntityDeletionProps & { onCancel: () => void }) {
   const [busy, setBusy] = useState(false);
   const [needsReconciliation, setNeedsReconciliation] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [deleteTarget, setDeleteTarget] = useState(entity);
-  const menuItemRef = useRef<HTMLButtonElement | null>(null);
-  const cancelRef = useRef<HTMLButtonElement | null>(null);
-  const dialogRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (confirmationOpen) cancelRef.current?.focus();
-  }, [confirmationOpen]);
-
   useEffect(() => setDeleteTarget(entity), [entity]);
 
   const cancel = () => {
     if (busy) return;
-    setConfirmationOpen(false);
-    setNotice(null);
-    setNeedsReconciliation(false);
-    menuItemRef.current?.focus();
+    onCancel();
   };
 
   const reconcile = async () => {
@@ -104,77 +108,42 @@ export function EntityDeletionAction({
     setNotice({ tone: 'error', text: `删除资料失败：${result.detail}` });
   };
 
-  const onDialogKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === 'Escape' && !busy) {
-      event.preventDefault();
-      cancel();
-      return;
-    }
-    if (event.key !== 'Tab') return;
-    const controls = Array.from(
-      dialogRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [],
-    );
-    if (controls.length < 2) return;
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
   return (
-    <>
-      <button
-        ref={menuItemRef}
-        type="button"
-        role="menuitem"
-        className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-red hover:bg-red-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        onClick={() => {
-          setNotice(null);
-          setNeedsReconciliation(false);
-          setConfirmationOpen(true);
-        }}
+      <AlertDialog.Backdrop
+        isOpen
+        isDismissable={false}
+        isKeyboardDismissDisabled={busy}
+        onOpenChange={(next) => { if (!next) cancel(); }}
+        className="fixed inset-0 z-[70] bg-black/35 p-4"
       >
-        删除资料
-      </button>
-      {confirmationOpen && typeof document !== 'undefined' ? createPortal(
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/35 p-4">
-          <section
-            ref={dialogRef}
-            role="alertdialog"
-            aria-modal="true"
+        <AlertDialog.Container size="sm" className="w-full max-w-md">
+          <AlertDialog.Dialog
             aria-labelledby="entity-delete-title"
             aria-describedby="entity-delete-description"
-            tabIndex={-1}
-            onKeyDown={onDialogKeyDown}
-            className="w-full max-w-md rounded-control border border-line bg-surface p-4 shadow-overlay"
+            className="w-full rounded-control border border-line bg-surface p-4 shadow-overlay"
           >
-            <h2 id="entity-delete-title" className="text-title font-semibold text-ink">删除故事资料</h2>
-            <p className="mt-2 text-ui text-ink-2">
-              确认删除“{deleteTarget.name}”吗？此操作会删除资料本身、人物档案（如有），以及它关联的关系、事实、认知、披露、可见名单和图片挂载，并从故事线成员中移除。
-            </p>
-            <p id="entity-delete-description" className="mt-2 text-ui text-ink-3">
-              资料设定文档块会一并清理；章节正文和图片文件会保留。仍绑定规则的世界需要先解除绑定。
-            </p>
-            {notice ? (
-              <p role={notice.tone === 'error' ? 'alert' : 'status'} className={`mt-3 text-ui ${notice.tone === 'error' ? 'text-red' : 'text-ink-2'}`}>
-                {notice.text}
+            <AlertDialog.Header>
+              <AlertDialog.Heading id="entity-delete-title" className="text-title font-semibold text-ink">
+                删除故事资料
+              </AlertDialog.Heading>
+            </AlertDialog.Header>
+            <AlertDialog.Body>
+              <p className="mt-2 text-ui text-ink-2">
+                确认删除“{deleteTarget.name}”吗？此操作会删除资料本身、人物档案（如有），以及它关联的关系、事实、认知、披露、可见名单和图片挂载，并从故事线成员中移除。
               </p>
-            ) : null}
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                ref={cancelRef}
-                type="button"
-                disabled={busy}
-                onClick={cancel}
-                className="h-[27px] rounded-full bg-surface px-3 text-ui text-ink shadow-btn hover:bg-inset focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-              >
+              <p id="entity-delete-description" className="mt-2 text-ui text-ink-3">
+                资料设定文档块会一并清理；章节正文和图片文件会保留。仍绑定规则的世界需要先解除绑定。
+              </p>
+              {notice ? (
+                <p role={notice.tone === 'error' ? 'alert' : 'status'} className={`mt-3 text-ui ${notice.tone === 'error' ? 'text-red' : 'text-ink-2'}`}>
+                  {notice.text}
+                </p>
+              ) : null}
+            </AlertDialog.Body>
+            <AlertDialog.Footer className="mt-4 flex justify-end gap-2">
+              <Button autoFocus size="sm" variant="quiet" disabled={busy} onClick={cancel}>
                 取消
-              </button>
+              </Button>
               {needsReconciliation ? (
                 <Button size="sm" variant="accent" disabled={busy} onClick={() => void reconcile()}>
                   {busy ? '正在读取…' : '重新读取核对'}
@@ -184,11 +153,9 @@ export function EntityDeletionAction({
                   {busy ? '正在删除…' : '确认删除'}
                 </Button>
               )}
-            </div>
-          </section>
-        </div>,
-        document.body,
-      ) : null}
-    </>
+            </AlertDialog.Footer>
+          </AlertDialog.Dialog>
+        </AlertDialog.Container>
+      </AlertDialog.Backdrop>
   );
 }

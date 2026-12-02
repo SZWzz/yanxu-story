@@ -94,7 +94,9 @@ describe('StructuredProfileEditor 阅读态优先', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
 
-    expect(await screen.findByRole('textbox', { name: '环境' })).toHaveProperty('value', '常年海雾');
+    const environment = await screen.findByRole('textbox', { name: '环境' });
+    expect(environment).toHaveProperty('value', '常年海雾');
+    expect(environment.classList.contains('textarea')).toBe(true);
     expect(screen.getByRole('textbox', { name: '进入限制' })).toHaveProperty('value', '');
   });
 

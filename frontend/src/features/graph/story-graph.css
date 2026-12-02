@@ -1,0 +1,13 @@
+@import '@xyflow/react/dist/style.css';
+
+[data-testid='graph-canvas'] {
+  --story-graph-edge: var(--ink-3);
+}
+
+[data-testid='graph-canvas'] .graph-node-muted {
+  opacity: 0.2;
+}
+[data-testid='graph-canvas'] .graph-node-muted:hover,
+[data-testid='graph-canvas'] .graph-node-muted:focus-within {
+  opacity: 1;
+}

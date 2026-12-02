@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { AlertDialog } from '@heroui/react';
 
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
 import { useHistoryStore } from '../../state/history';
 import type { CommitRow } from '../../services/history';
+
+import './material-management-heroui.css';
 
 /**
  * The story history face (T18「历史的工作面」，§10.1 链路里「Story Commit」那一步).
@@ -69,18 +73,15 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
   const [message, setMessage] = useState('');
   const [creating, setCreating] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void load(projectId);
     return () => forgetProject(projectId);
   }, [projectId, load, forgetProject]);
 
-  // Same rule as the tree's delete dialog: the confirmation takes focus, and gives it back
-  // to the button the author came from — otherwise keyboard users lose their place.
+  // HeroUI owns modal focus while open; return the author to the row action after closing.
   useEffect(() => {
-    if (pending) dialogRef.current?.focus();
-    else opener.current?.focus();
+    if (!pending) opener.current?.focus();
   }, [pending]);
 
   const askRestore = (row: CommitRow, trigger: HTMLElement) => {
@@ -109,12 +110,15 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-ui" data-testid="history-panel">
       <div className="flex items-end gap-2 border-b border-line pb-2">
-        <input
-          aria-label="本版说明"
-          className="min-w-0 flex-1 rounded-chip border border-line bg-inset px-2 py-1"
+        <ProjectTextField
+          label="本版说明"
+          ariaLabel="本版说明"
+          labelClassName="sr-only"
+          className="min-w-0 flex-1"
+          inputClassName="rounded-chip border border-line bg-inset px-2 py-1"
           placeholder="记一句话：这一版为什么值得留下"
           value={message}
-          onChange={(event) => setMessage(event.target.value)}
+          onChange={setMessage}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
             event.preventDefault();
@@ -200,44 +204,56 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
       </ul>
 
       {pending ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="确认回到这一版"
-          tabIndex={-1}
-          ref={dialogRef}
-          className="rounded-control border border-line bg-surface p-3 shadow-md"
+        <AlertDialog.Backdrop
+          isOpen
+          isDismissable={false}
+          isKeyboardDismissDisabled
+          onOpenChange={(next) => { if (!next) setPending(null); }}
+          className="fixed inset-0 z-50 bg-ink/30 p-4"
         >
-          <p className="font-medium">回到「{pending.message}」这一版？</p>
-          <p className="mt-1 text-ui text-ink-2">
-            恢复只回退结构化状态（设定、关系、事实、章节登记、提案与生成记录），
-            <span className="font-medium">不会</span>改写任何 Markdown 正文文件；正文仍是你现在写的这一份。
-            服务端会先自动存一版当前的结构化状态，再回到那一版。
-          </p>
-          <div className="mt-2 flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setPending(null);
-                closeDiff();
-              }}
+          <AlertDialog.Container size="sm" className="w-full max-w-lg">
+            <AlertDialog.Dialog
+              aria-label="确认回到这一版"
+              className="w-full rounded-control border border-line bg-surface p-3 shadow-md"
             >
-              先不恢复
-            </Button>
-            <Button
-              size="sm"
-              disabled={restoring !== null}
-              onClick={() => {
-                const target = pending;
-                setPending(null);
-                void restore(target.id);
-              }}
-            >
-              确认回到这一版
-            </Button>
-          </div>
-        </div>
+              <AlertDialog.Header>
+                <AlertDialog.Heading className="font-medium">
+                  回到「{pending.message}」这一版？
+                </AlertDialog.Heading>
+              </AlertDialog.Header>
+              <AlertDialog.Body className="mt-1 text-ui text-ink-2">
+                <p>
+                  恢复只回退结构化状态（设定、关系、事实、章节登记、提案与生成记录），
+                  <span className="font-medium">不会</span>改写任何 Markdown 正文文件；正文仍是你现在写的这一份。
+                  服务端会先自动存一版当前的结构化状态，再回到那一版。
+                </p>
+              </AlertDialog.Body>
+              <AlertDialog.Footer className="mt-2 flex items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setPending(null);
+                    closeDiff();
+                  }}
+                >
+                  先不恢复
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={restoring !== null}
+                  onClick={() => {
+                    const target = pending;
+                    setPending(null);
+                    void restore(target.id);
+                  }}
+                >
+                  确认回到这一版
+                </Button>
+              </AlertDialog.Footer>
+            </AlertDialog.Dialog>
+          </AlertDialog.Container>
+        </AlertDialog.Backdrop>
       ) : null}
     </div>
   );

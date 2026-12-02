@@ -27,6 +27,8 @@ export type BlueprintStatus =
   | 'failed';
 
 interface BlueprintWorkspaceState {
+  reviewRequest: { projectId: string; scopeKey: string; draftId?: string; token: number } | null;
+  requestReview: (projectId: string, scopeKey: string, draftId?: string) => void;
   projectId: string | null;
   scopeKey: string;
   /** 项目 epoch：切项目/遗忘/重置时 +1，两条读取流都据此作废。 */
@@ -51,7 +53,9 @@ interface BlueprintWorkspaceState {
 let currentInFlight: AbortController | null = null;
 let chaptersInFlight: AbortController | null = null;
 
+let reviewToken = 0;
 const EMPTY = {
+  reviewRequest: null as BlueprintWorkspaceState['reviewRequest'],
   projectId: null as string | null,
   scopeKey: 'book',
   generation: 0,
@@ -84,6 +88,7 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
       generation: switched ? get().generation + 1 : get().generation,
       projectId,
       scopeKey,
+      ...(!sameScope ? { reviewRequest: null } : {}),
       currentEpoch: epoch,
       current: sameScope ? get().current : null,
       currentStatus: 'loading',
@@ -181,6 +186,10 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
       nextCursor: null,
     });
     return [];
+  },
+
+  requestReview: (projectId, scopeKey, draftId) => {
+    set({ reviewRequest: { projectId, scopeKey, draftId, token: ++reviewToken } });
   },
 
   selectScope: async (projectId, scopeKey) => {

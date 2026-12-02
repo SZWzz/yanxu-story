@@ -6,8 +6,19 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 test.use({ viewport: { width: 1440, height: 900 } });
+// 这条 spec 有 4 处 `expect.poll` + 多次鼠标拖拽，默认 30s 在全量跑（92 个 spec 串行、
+// 共享后端已跑十几分钟）时不够 —— 单独跑 2.0s，全量跑会超 30s。
+// 显式给 120s：不是掩盖问题，是承认「这条测试本身就要做很多事」。
+test.setTimeout(120_000);
+
+// 首次运行会先弹初始化弹窗挡住侧栏；以前这条文件靠字母序里更早的 spec 顺手建好作品，
+// 单独跑就红（2026-11-23 补上自己的前置）。
+test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 test('图谱工作面从轨道进入，读全项目图，并且不带输入区', async ({ page, request }) => {
   await page.goto('/');
@@ -20,9 +31,10 @@ test('图谱工作面从轨道进入，读全项目图，并且不带输入区',
   const face = page.getByRole('region', { name: '图谱工作面' });
   await expect(face).toBeVisible();
   await expect(face.getByRole('heading', { level: 1, name: '图谱' })).toBeVisible();
-  await expect(face.getByRole('tablist', { name: '图谱范围' })).toBeVisible();
-  await expect(face.getByRole('tab', { name: '全项目' })).toHaveAttribute('aria-selected', 'true');
-  await expect(face.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeVisible();
+  await expect(face.getByRole('radiogroup', { name: '图谱范围' })).toBeVisible();
+  await expect(face.getByRole('radio', { name: '全项目' })).toHaveAttribute('aria-checked', 'true');
+  // UI-10：作者文案只陈述当前视图的显示上限（数字来自服务端），不再说内部实现。
+  await expect(face.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeVisible();
 
   // 页头上的数与服务端这一次的响应一致，不是写死的。
   const summary = await face.getByTestId('graph-summary').textContent();
@@ -84,6 +96,21 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
   await expect.poll(() => viewport.getAttribute('style')).not.toBe(beforePan);
 
   const sourceButton = face.getByRole('button', { name: sourceName, exact: true });
+  await face.getByRole('button', { name: '连接资料' }).click();
+  await face.getByRole('button', { name: /画布关系类型/ }).click();
+  await page.getByRole('option', { name: '朋友' }).click();
+  await sourceButton.click();
+  await expect(face.getByText(`已选起点：${sourceName}。再选一份资料作为目标。`)).toBeVisible();
+  await face.getByRole('button', { name: targetName, exact: true }).click();
+  await expect(face.getByText('关系已保存，正在更新图谱。')).toBeVisible();
+  await expect.poll(async () => {
+    const result = await (await request.get(
+      `/api/story/graph?project_id=${encodeURIComponent(projectId)}`,
+    )).json();
+    return result.edges.some((edge: { source: string; target: string; type: string }) =>
+      edge.source === sourceRecord.id && edge.target === targetRecord.id && edge.type === 'friend');
+  }).toBe(true);
+
   const sourceNode = sourceButton.locator('xpath=../..');
   const beforeNodeDrag = await sourceNode.getAttribute('style');
   const sourceBox = await sourceButton.boundingBox();
@@ -95,20 +122,81 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
   await expect.poll(() => sourceNode.getAttribute('style')).not.toBe(beforeNodeDrag);
   const savedPositions = await page.evaluate((key) => localStorage.getItem(key), `storyide:graph-layout:v1:${projectId}`);
   expect(JSON.parse(savedPositions ?? '{}')[`entity:${sourceRecord.id}`]).toMatchObject({ x: expect.any(Number), y: expect.any(Number) });
+});
 
-  await face.getByRole('button', { name: '连接资料' }).click();
-  await face.getByRole('combobox', { name: '画布关系类型' }).selectOption('friend');
-  const targetNode = face.getByRole('button', { name: targetName, exact: true }).locator('xpath=../..');
-  await sourceNode.locator('.react-flow__handle[data-handleid="source"]').dragTo(
-    targetNode.locator('.react-flow__handle[data-handleid="target"]'),
-    { steps: 8 },
-  );
-  await expect(face.getByText('关系已保存，正在更新图谱。')).toBeVisible();
-  await expect.poll(async () => {
-    const result = await (await request.get(
-      `/api/story/graph?project_id=${encodeURIComponent(projectId)}`,
-    )).json();
-    return result.edges.some((edge: { source: string; target: string; type: string }) =>
-      edge.source === sourceRecord.id && edge.target === targetRecord.id && edge.type === 'friend');
-  }).toBe(true);
+/**
+ * 2026-11-22 审计 P1-4：图谱缺「清单替代」，触屏目标 19–28px。
+ *
+ * `docs/FUTURE_WORK.md:46` 明文要求保留「图的清单替代」；PRODUCT.md 要求窄屏可读。
+ * 画布本身是 `role="application"`，读屏与键盘用户需要一条不依赖空间位置的读法。
+ */
+test('图谱有清单视图：节点与关系都能按文字读，数量与服务端一致', async ({ page, request }) => {
+  const config = await (await request.get('/api/config')).json();
+  const projectId = config.story.projectId as string;
+  const stamp = Date.now();
+  const a = `清单甲-${stamp}`;
+  const b = `清单乙-${stamp}`;
+  const created = await Promise.all([a, b].map((name) => request.post(
+    `/api/story/entities?project_id=${encodeURIComponent(projectId)}`,
+    { data: { kind: 'character', name, summary: '清单视图验收' } },
+  )));
+  expect(created[0].status()).toBe(200);
+  expect(created[1].status()).toBe(200);
+  const [first, second] = await Promise.all(created.map((r) => r.json() as Promise<{ id: string }>));
+  const relation = await request.post(`/api/story/relationships?project_id=${encodeURIComponent(projectId)}`, {
+    data: { source_entity_id: first.id, target_entity_id: second.id, relation_type: 'friend' },
+  });
+  expect(relation.status()).toBe(200);
+
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toContainText('项目', { timeout: 10_000 });
+  await page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '图谱' }).click();
+  const face = page.getByRole('region', { name: '图谱工作面' });
+  await expect(face).toBeVisible();
+
+  // 切到清单视图。
+  await face.getByRole('radio', { name: '清单' }).click();
+  const list = face.getByTestId('graph-list');
+  await expect(list).toBeVisible();
+
+  // 节点表：两条新资料都在，且带类型。
+  const nodes = list.getByTestId('graph-list-node');
+  await expect(nodes.filter({ hasText: a })).toHaveCount(1);
+  await expect(nodes.filter({ hasText: b })).toHaveCount(1);
+
+  // 关系表：刚建的那条在，两端名字都在。
+  const edges = list.getByTestId('graph-list-edge');
+  await expect(edges.filter({ hasText: a }).filter({ hasText: b })).toHaveCount(1);
+
+  // 数量与服务端投影一致（不是界面自己数的）。
+  const graph = await (await request.get(`/api/story/graph?project_id=${encodeURIComponent(projectId)}`)).json() as {
+    nodes: unknown[]; edges: unknown[];
+  };
+  await expect(nodes).toHaveCount(graph.nodes.length);
+  await expect(edges).toHaveCount(graph.edges.length);
+
+  // 清单里点一条节点，仍然能回到画布并选中它（清单不是第二套导航）。
+  await nodes.filter({ hasText: a }).getByRole('button').click();
+  await expect(face.getByRole('radio', { name: '画布' })).toHaveAttribute('aria-checked', 'true');
+  await expect(face.getByRole('complementary', { name: '选中节点' })).toContainText(a);
+});
+
+test.describe('图谱触屏目标（390 coarse）', () => {
+  // `pointer: coarse` 由 `hasTouch` 决定，不是视口宽度 —— 只设 viewport 量到的还是细指针。
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('图谱触屏目标不小于 44px', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toContainText('项目', { timeout: 10_000 });
+  await page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '图谱' }).click();
+  const face = page.getByRole('region', { name: '图谱工作面' });
+  await expect(face).toBeVisible();
+
+  // 范围切换与视图切换：粗指针下都要 44px。
+  expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+  for (const name of ['全项目', '按视角人物', '画布', '清单']) {
+    const box = (await face.getByRole('radio', { name }).boundingBox())!;
+    expect(box.height, `「${name}」只有 ${box.height}px`).toBeGreaterThanOrEqual(44);
+  }
+  });
 });

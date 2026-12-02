@@ -112,15 +112,32 @@ test('流式落地不抢焦点、也不动作者滚到的位置', async ({ page 
   // `scrollIntoView` / 强制 focus（`grep` 只找到编辑器恢复滚动位置与树的键盘导航两处有意为之），
   // 但"没有"要靠一次真到达来证明，不靠我读代码读得安心。
   await page.setViewportSize({ width: 1440, height: 480 });
-  await ask(page, '不抢焦点', '这一段的到达不该把光标与视口抢走。');
+  const sessionId = await ask(page, '不抢焦点', '先写一段长文，让记录区可以滚动。');
+  const answers = page.locator('[data-testid="answer-body"]');
+  await expect(answers.last()).toContainText(ANSWER.slice(-24), { timeout: 60_000 });
   const box = page.getByRole('textbox', { name: '创作要求' });
-  await box.click();
   const scroller = page.locator('ol[aria-label="任务记录"]');
-  await scroller.evaluate((el) => {
-    el.scrollTop = 0;
-  });
+  await expect.poll(() => scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await box.fill('第二段到达时，保留我刚才停下的位置。');
 
-  await expect(page.locator('[data-testid="answer-body"]').last()).toBeVisible({ timeout: 60_000 });
+  // 先回到底部，再用真实滚轮往上读；随后才开始下一次流式回复。
+  await scroller.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const scrollerBox = await scroller.boundingBox();
+  expect(scrollerBox).not.toBeNull();
+  await page.mouse.move(scrollerBox!.x + scrollerBox!.width / 2, scrollerBox!.y + scrollerBox!.height / 2);
+  await page.mouse.wheel(0, -1_000);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(0);
+  await expect(box).toBeFocused();
+
+  const previousAnswerCount = await answers.count();
+  const sent = await backend.api.post(`/api/agent/sessions/${sessionId}/messages?project_id=${project}`, {
+    data: { request_id: `f04-typo-${stamp += 1}`, content: '继续写完刚才那段。' },
+  });
+  expect(sent.status() === 202 || sent.ok()).toBe(true);
+  await expect(answers).toHaveCount(previousAnswerCount + 1, { timeout: 60_000 });
+  await expect(answers.last()).toContainText(ANSWER.slice(-24), { timeout: 60_000 });
   await page.waitForTimeout(800);
   const after = await scroller.evaluate((el) => ({
     scrollTop: el.scrollTop,

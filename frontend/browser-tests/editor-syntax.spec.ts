@@ -115,6 +115,12 @@ test('语法主题记号：标记退淡、正文唯一主角、accent 只给链�
   const machine = await styleOf('<!--');
   expect(machine!.color, '机器标记没有退到最淡').toBe(reference.ink3);
 
+  // Line numbers are an explicit writing preference, off by default.
+  await page.getByRole('button', { name: '文稿更多选项', exact: true }).click();
+  const lineNumbers = page.getByRole('button', { name: '显示行号', exact: true });
+  if (await lineNumbers.getAttribute('aria-pressed') !== 'true') await lineNumbers.click();
+  await page.keyboard.press('Escape');
+  await content.click();
   // 当前行行号：提亮 + 加粗 + 左侧 2px accent 标。
   const gutter = await page.evaluate(() => {
     const active = document.querySelector('.cm-activeLineGutter') as HTMLElement | null;

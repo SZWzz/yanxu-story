@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Disclosure } from '@heroui/react';
 import { NavArrowRight } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
@@ -99,20 +100,24 @@ export function BlueprintHistory({
   };
 
   return (
-    <details
+    <Disclosure
       className="group mt-2 rounded-control border border-line bg-surface"
       data-testid="blueprint-history"
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      isExpanded={expanded}
+      onExpandedChange={setExpanded}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-        <NavArrowRight aria-hidden className="size-3 shrink-0 text-ink-3 transition-transform group-open:rotate-90" />
-        <span className="font-medium text-ink">采用历史</span>
-        <span className="min-w-0 flex-1 truncate text-ink-3">查看或恢复旧版本</span>
-        <span className="hidden max-w-48 truncate font-mono text-meta text-ink-3 sm:block" title={current.adopted_revision_id ?? undefined}>
-          当前：{current.adopted_revision_id ? revisionLabel(current.adopted_revision_id) : '无'}
-        </span>
-      </summary>
-      <div className="border-t border-line-soft p-3">
+      <Disclosure.Heading>
+        <Disclosure.Trigger className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          <NavArrowRight aria-hidden className="size-3 shrink-0 text-ink-3 transition-transform group-data-[expanded=true]:rotate-90" />
+          <span className="font-medium text-ink">采用历史</span>
+          <span className="min-w-0 flex-1 truncate text-ink-3">查看或恢复旧版本</span>
+          <span className="hidden max-w-48 truncate font-mono text-meta text-ink-3 sm:block" title={current.adopted_revision_id ?? undefined}>
+            当前：{current.adopted_revision_id ? revisionLabel(current.adopted_revision_id) : '无'}
+          </span>
+        </Disclosure.Trigger>
+      </Disclosure.Heading>
+      <Disclosure.Content>
+      <Disclosure.Body className="border-t border-line-soft p-3">
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-0 flex-1 text-meta text-ink-3">恢复会新增采用版本，原有历史记录保持不变。</p>
           <Button size="sm" variant="quiet" onClick={() => { void load(); }}>刷新</Button>
@@ -120,7 +125,7 @@ export function BlueprintHistory({
         {items === null ? <p role="status" className="mt-2 text-ui text-ink-3">正在读取采用历史…</p> : null}
         {items?.length === 0 ? <p className="mt-2 text-ui text-ink-3">还没有采用过任何版本。</p> : null}
         {items?.length ? (
-          <ul className="mt-2 flex flex-col gap-1.5">
+          <ul className="mt-2 flex flex-col gap-2">
             {items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-control bg-page-v2 px-3 py-2 text-ui">
                 <span className="min-w-0 flex-1 truncate font-mono text-ink" title={item.id}>{revisionLabel(item.id)}</span>
@@ -150,7 +155,8 @@ export function BlueprintHistory({
           </div>
         ) : null}
         {message ? <p role="status" className="mt-2 text-ui text-ink-2">{message}</p> : null}
-      </div>
-    </details>
+      </Disclosure.Body>
+      </Disclosure.Content>
+    </Disclosure>
   );
 }

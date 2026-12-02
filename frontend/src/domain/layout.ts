@@ -12,6 +12,13 @@ export const LAYOUT = {
   dockTreeMaxPx: 220,
   /** 草稿树占文稿栏的比例：Figma 017 在 676px 的栏里要的是 216px。 */
   dockTreeRatio: 0.32,
+  /**
+   * 窗口窄到这个值以下，文件树才浮在正文上（覆盖层）。
+   * 1024 是"两栏真的放不下"的那一档：再宽就该并排，把宽度还给阅读。
+   */
+  dockTreeOverlayWindowPx: 1024,
+  /** 并排时正文至少要有这么宽，否则树退回覆盖层。取对话栏同一档最小宽度。 */
+  dockTreeSideBySideMinPx: 360,
   /** Expanded dock defaults to ~55-60% of the main content remainder. */
   dockDefaultRatio: 0.575,
   narrowBreakpointPx: 1280,
@@ -81,4 +88,23 @@ export function dockTreeWidth(dockWidthPx: number): number {
     LAYOUT.dockTreeMinPx,
     Math.min(LAYOUT.dockTreeMaxPx, wanted, Math.round(dockWidthPx)),
   );
+}
+
+/**
+ * 文件树该不该浮在正文上（覆盖层），判的是**窗口**，不是文稿栏自己多宽。
+ *
+ * 旧规则拿文稿栏宽度 `< 760` 当窄：1440 窗口下文稿栏默认 676px，于是每一台笔记本
+ * 一开文稿就把文件树变成浮层，压住正文首行 269px（2026-11-22 实测）。而 1440 窗口
+ * 明明放得下 220px 树 + 424px 正文 —— 覆盖层本来只该是"窗口真的放不下两栏"时的退路。
+ *
+ * 两个条件都要满足才覆盖：
+ *   1. 窗口窄到放不下并排（`windowPx < dockTreeOverlayWindowPx`）；
+ *   2. 或者文稿栏被作者拖得太窄，树 + 正文最小宽度放不下。
+ * 宽度未知（首帧、隐藏、测量失败）时**不覆盖**：宁可先并排，也不要闪一下浮层。
+ */
+export function shouldOverlayDockTree(windowPx: number, dockWidthPx: number): boolean {
+  if (windowPx <= 0 || dockWidthPx <= 0) return false;
+  if (windowPx < LAYOUT.dockTreeOverlayWindowPx) return true;
+  // 并排时正文至少要有 `dockTreeSideBySideMinPx`；树取它自己的上限，避免"树变窄了正文还是不够"。
+  return dockWidthPx - LAYOUT.dockTreeMaxPx < LAYOUT.dockTreeSideBySideMinPx;
 }

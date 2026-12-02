@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Annotation, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
+import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -8,7 +8,10 @@ import { tags } from '@lezer/highlight';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 
 import type { DocumentEdit, EditorEditRequest } from '../../state/documents';
+import { getEditorState, rememberEditorState } from './editorStateCache';
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
+
+export { forgetEditorState, hasEditorState } from './editorStateCache';
 
 /**
  * The single CodeMirror 6 surface for Markdown drafts (main plan §8: CodeMirror 6
@@ -27,7 +30,10 @@ import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
  */
 
 export interface MarkdownEditorProps {
+  readingPreferences?: import('../../state/writingPreferences').WritingPreferences;
   documentId: string;
+  /** Display preference; reconfigured in the existing editor state. */
+  showLineNumbers?: boolean;
   value: string;
   scrollTop: number;
   /**
@@ -68,17 +74,6 @@ export const externalDocumentReplacement = Annotation.define<boolean>();
  */
 export const storySyncPromotion = Annotation.define<boolean>();
 
-const editorStates = new Map<string, EditorState>();
-
-/** A closed document must not carry its undo stack into a later re-open. */
-export function forgetEditorState(documentId: string) {
-  editorStates.delete(documentId);
-}
-
-export function hasEditorState(documentId: string) {
-  return editorStates.has(documentId);
-}
-
 /**
  * 语法主题记号表（Figma 附录 B · 014）。
  *
@@ -99,6 +94,7 @@ const storyideHighlightStyle = HighlightStyle.define([
   { tag: [tags.link, tags.url], color: 'var(--color-accent-ink)', textDecoration: 'underline' },
   {
     tag: tags.monospace,
+    fontFamily: 'var(--font-mono)',
     color: 'var(--color-ink)',
     backgroundColor: 'var(--color-inset)',
     borderRadius: '3px',
@@ -114,13 +110,14 @@ const editorTheme = EditorView.theme({
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
     overflow: 'auto',
-    fontFamily: 'var(--font-mono)',
+    fontFamily: 'var(--font-sans)',
+    justifyContent: 'center',
     // 手稿是**单独一档**行高（设计规范 §2.1）：连写几小时的那个面，行距比对话更松。
-    // 字号原来靠继承，等于没人负责；这里按 token 写死（15px / 1.9）。
-    fontSize: '15px',
-    lineHeight: '1.9',
+    // 正文使用中文界面字体与16px字号；等宽字仅留给代码与读数。
+    fontSize: 'var(--manuscript-size, inherit)',
+    lineHeight: 'var(--manuscript-leading, 1.9)',
   },
-  '.cm-content': { padding: '10px 12px', caretColor: 'var(--color-orange)' },
+  '.cm-content': { flex: '1 0 0%', minWidth: '0', maxWidth: 'var(--reading-max)', padding: '24px clamp(16px, 3cqi, 40px) 48px', caretColor: 'var(--color-accent)' },
   // 行号栏 36px（设计 102/103）：正文从第 37px 起，正文行宽因此才是量过的那个数。
   '.cm-gutters': {
     display: 'block',
@@ -148,19 +145,27 @@ const editorTheme = EditorView.theme({
   },
 });
 
+const lineNumbersConfig = new Compartment();
+const callbackConfig = new Compartment();
+
 function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[] {
   return [
     history(),
     search(),
     markdown({ base: markdownLanguage }),
-    lineNumbers(),
-    highlightActiveLineGutter(),
+    lineNumbersConfig.of(handlers.current.showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
     syntaxHighlighting(storyideHighlightStyle, { fallback: true }),
     EditorView.lineWrapping,
     editorTheme,
     listContinuationKeymap,
     listIndentKeymap,
     keymap.of([indentWithTab]),
+    callbackConfig.of(buildCallbacks(handlers)),
+  ];
+}
+
+function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[] {
+  return [
     keymap.of([
       {
         key: 'Mod-s',
@@ -178,7 +183,7 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
       // The cached state is the document's undo stack: keep it current on every
       // transaction, or switching tabs and back would drop the history.
       if (update.transactions.length) {
-        editorStates.set(sink.documentId, update.state);
+        rememberEditorState(sink.documentId, update.state);
       }
       // During an IME composition the DOM holds pinyin that is not the author's
       // text yet; reporting it would flap the dirty flag and the recovery draft.
@@ -218,6 +223,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const viewRef = useRef<EditorView | null>(null);
   const handlers = useRef(props);
   handlers.current = props;
+  useEffect(() => { viewRef.current?.requestMeasure(); }, [props.readingPreferences]);
 
   // One view for the lifetime of the dock, so switching documents is a state swap.
   useEffect(() => {
@@ -246,6 +252,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     // scrollTop is intentionally left out: restoring the viewport is this effect's
     // job only when the document actually changes.
   }, [documentId]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: lineNumbersConfig.reconfigure(props.showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []) });
+  }, [documentId, props.showLineNumbers]);
 
   // A settled promotion goes in **before** the external-value effect below, so the
   // minimal change wins: the value effect then sees the document already equal to `value`
@@ -306,13 +318,18 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     handlers.current.onSelectionRequestHandled?.(token);
   }, [documentId, selectionRequest?.token]);
 
-  return <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden" />;
+  return <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden text-manuscript" />;
 }
 
 function stateFor(props: MarkdownEditorProps, handlers: { current: MarkdownEditorProps }) {
-  const cached = editorStates.get(props.documentId);
-  if (cached) return cached;
+  const cached = getEditorState(props.documentId);
+  if (cached) {
+    // Cached history and selection belong to the document; callbacks belong to the live view.
+    const rebound = cached.update({ effects: callbackConfig.reconfigure(buildCallbacks(handlers)) }).state;
+    rememberEditorState(props.documentId, rebound);
+    return rebound;
+  }
   const state = EditorState.create({ doc: props.value, extensions: buildExtensions(handlers) });
-  editorStates.set(props.documentId, state);
+  rememberEditorState(props.documentId, state);
   return state;
 }

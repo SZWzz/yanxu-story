@@ -72,7 +72,8 @@ test('Provider 不可达说清楚是哪一格，改回配置后点重试真的�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(TITLE);
+  await page.getByRole('button', { name: '搜索对话' }).click();
+  await page.getByRole('searchbox', { name: '搜索对话' }).fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -123,7 +124,8 @@ test('首条消息连接中断后保留输入，并用同一请求快照核对�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill('首连恢复这一格');
+  await page.getByRole('button', { name: '搜索对话' }).click();
+  await page.getByRole('searchbox', { name: '搜索对话' }).fill('首连恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '首连恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -173,7 +175,8 @@ test('服务端已接受但回执损坏时仍保留 request id 并幂等重试',
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill('回执损坏恢复这一格');
+  await page.getByRole('button', { name: '搜索对话' }).click();
+  await page.getByRole('searchbox', { name: '搜索对话' }).fill('回执损坏恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '回执损坏恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -197,6 +200,10 @@ test('服务端已接受但回执损坏时仍保留 request id 并幂等重试',
   await expect(page.locator('#composer-error')).toContainText('提交结果未知');
   await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
   await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
+  // The server accepted the first request despite its malformed response. Let that
+  // already-running turn finish before retrying; while it runs, the send control is
+  // correctly used to stop the turn.
+  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
   const retry = page.getByRole('button', { name: '核对并重试原请求' });
   await expect(retry).toBeVisible();
 
@@ -208,7 +215,6 @@ test('服务端已接受但回执损坏时仍保留 request id 并幂等重试',
   expect(requestBodies).toHaveLength(2);
   expect(requestBodies[1]).toEqual(requestBodies[0]);
 
-  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
   await expect(page.getByLabel('创作要求')).toHaveValue('');
   const events = (await (await backend.api.get(`/api/agent/sessions/${session.id}/events?after=0`)).json()) as {
     events: Array<{ type: string; turn_id?: string }>;
@@ -227,7 +233,8 @@ test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', asy
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill('提交后 5xx 恢复这一格');
+  await page.getByRole('button', { name: '搜索对话' }).click();
+  await page.getByRole('searchbox', { name: '搜索对话' }).fill('提交后 5xx 恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '提交后 5xx 恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -252,6 +259,7 @@ test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', asy
   await expect(page.locator('#composer-error')).toContainText('提交结果未知');
   await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
   await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
+  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
   const retry = page.getByRole('button', { name: '核对并重试原请求' });
   await expect(retry).toBeVisible();
 
@@ -263,7 +271,6 @@ test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', asy
   expect(requestBodies).toHaveLength(2);
   expect(requestBodies[1]).toEqual(requestBodies[0]);
 
-  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
   await expect(page.getByLabel('创作要求')).toHaveValue('');
   const events = (await (await backend.api.get(`/api/agent/sessions/${session.id}/events?after=0`)).json()) as {
     events: Array<{ type: string; turn_id?: string }>;

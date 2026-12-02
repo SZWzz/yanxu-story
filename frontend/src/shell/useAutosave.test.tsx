@@ -24,8 +24,8 @@ vi.mock('../services/documents', () => ({
 
 const DELAY = 1_000;
 
-function Harness({ enabled = true }: { enabled?: boolean }) {
-  useAutosave({ projectId: 'alpha', delayMs: DELAY, enabled });
+function Harness({ enabled = true, projectId = 'alpha' }: { enabled?: boolean; projectId?: string }) {
+  useAutosave({ projectId, delayMs: DELAY, enabled });
   return null;
 }
 
@@ -72,6 +72,58 @@ afterEach(() => {
 });
 
 describe('autosave executor', () => {
+  it.each([true, false])('settles an in-flight original-project receipt after switching projects (owned=%s)', async (owned) => {
+    open(owned ? { projectId: 'alpha' } : {});
+    let finish!: (value: SaveResult) => void;
+    vi.mocked(saveDocument).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { rerender } = render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '原项目正文'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 1); });
+    rerender(<Harness projectId="beta" />);
+    await act(async () => { finish(okSave()); });
+    expect(useDocumentsStore.getState().saveStates.d1.phase).toBe('idle');
+    expect(useDocumentsStore.getDraft('d1')?.baseFingerprint).toBe('fp_2');
+    expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(false);
+  });
+
+  it('keeps the retry of an already submitted write bound to its original project', async () => {
+    open({ projectId: 'alpha' });
+    vi.mocked(saveDocument).mockRejectedValueOnce(new TypeError('offline'));
+    const { rerender } = render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '原项目正文'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 1); });
+    rerender(<Harness projectId="beta" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(saveDocument).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(saveDocument).mock.calls.map(call => call[0])).toEqual(['alpha', 'alpha']);
+    expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(false);
+  });
+
+  it('keeps unknown-outcome journal checks bound to their original project', async () => {
+    open({ projectId: 'alpha' });
+    vi.mocked(saveDocument).mockResolvedValueOnce({ kind: 'outcome-unknown', operationId: 'op-fixed', message: 'unknown' });
+    vi.mocked(fetchDocumentOperation).mockResolvedValue({ kind: 'ok', status: 'running', errorCode: null });
+    const { rerender } = render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '原项目正文'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 1); });
+    rerender(<Harness projectId="beta" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(vi.mocked(fetchDocumentOperation).mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(vi.mocked(fetchDocumentOperation).mock.calls.every(call => call[0] === 'alpha')).toBe(true);
+    expect(saveDocument).toHaveBeenCalledTimes(1);
+    expect(useDocumentsStore.getState().saveStates.d1.phase).toBe('unknown');
+  });
+
+  it('does not send a retained buffer through another project save executor', async () => {
+    open({ projectId: 'beta' });
+    useDocumentsStore.getState().updateDraft('d1', '另一项目的私有草稿');
+    render(<Harness />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 100); });
+    expect(saveDocument).not.toHaveBeenCalled();
+    expect(await manualSave('d1')).toEqual({ kind: 'blocked', reason: 'project-mismatch' });
+    expect(useDocumentsStore.getState().openDocuments[0].draft).toBe('另一项目的私有草稿');
+  });
+
   it('waits out the debounce and sends one conditional write', async () => {
     open();
     render(<Harness />);

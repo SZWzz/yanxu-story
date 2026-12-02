@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +23,48 @@ function entity(over: Partial<StoryEntityRow> = {}): StoryEntityRow {
     updated_at: '',
     ...over,
   };
+}
+
+/** 行组件的累计渲染次数（由 `MaterialListRow` 在每次执行时自增）。 */
+async function pageRenderCount(): Promise<number> {
+  return Number(document.body.dataset.rowRenders ?? '0');
+}
+
+/**
+ * 与 `renderLibrary` 同一份 props，但只返回元素，供 `rerender` 用。
+ *
+ * 回调必须是**模块级稳定引用**：每次 `vi.fn()` 都会让 `MaterialListRow` 的 `memo`
+ * 失效，量到的就不是"无关重渲染"而是"回调换了"。
+ */
+const stableCallbacks = {
+  onToggleGroup: vi.fn(),
+  onTreeKeyDown: vi.fn(),
+  onTreeFocus: vi.fn(),
+  onPageStartChange: vi.fn(),
+  onLoadMore: vi.fn(async () => 0),
+  onOpen: vi.fn(),
+  onEdit: vi.fn(),
+};
+const stableTabIndex = () => 0;
+const stableTreeRef = { current: null };
+const stableCollapsed: string[] = [];
+
+function libraryElement(entities: StoryEntityRow[], over: Record<string, unknown> = {}) {
+  return (
+    <MaterialLibrary
+      entities={entities}
+      selectedEntityId={null}
+      collapsedGroups={stableCollapsed}
+      treeRef={stableTreeRef}
+      tabIndexFor={stableTabIndex}
+      emptyText="还没有资料"
+      start={0}
+      hasMore={false}
+      loading={false}
+      {...stableCallbacks}
+      {...over}
+    />
+  );
 }
 
 function renderLibrary(entities: StoryEntityRow[], over: Record<string, unknown> = {}) {
@@ -90,6 +135,15 @@ describe('materialGroups 展示分组', () => {
 });
 
 describe('MaterialLibrary 列表', () => {
+  it('常查资料可在列表直接设为重点，无需打开更多菜单', () => {
+    const onToggleHighlight = vi.fn();
+    renderLibrary([entity()], { onToggleHighlight, highlights: [] });
+    const star = screen.getByRole('button', { name: '将顾宁设为重点' });
+    expect(star.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(star);
+    expect(onToggleHighlight).toHaveBeenCalledExactlyOnceWith('ent_1');
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
   it('按展示分组渲染中文组名与条数，行带原 kind 与实体 ID', () => {
     const place = entity({ id: 'ent_place', kind: 'place', name: '雾港' });
     const location = entity({ id: 'ent_loc', kind: 'location', name: '旧灯塔' });
@@ -137,7 +191,10 @@ describe('MaterialLibrary 列表', () => {
   it('读取失败单独显示，不清掉已经读到的行', () => {
     renderLibrary([entity({ name: '顾宁' })], { error: '网络不可达' });
 
-    expect(screen.getByRole('alert').textContent).toContain('网络不可达');
+    // 2026-11-23 第三轮审计 P2-2：正文说人话，技术细节进 `title`。
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('读不到这一面');
+    expect(alert.querySelector('[title="网络不可达"]')).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: '顾宁' })).toBeTruthy();
   });
 });
@@ -177,19 +234,22 @@ describe('AM15 类型筛选与自定义类型分组', () => {
 
   it('筛选控件列出服务端目录（含已停用标注），选中项报回调用方', () => {
     const onTypeFilterChange = vi.fn();
-    renderLibrary([entity()], { typeOptions: types, typeFilter: null, onTypeFilterChange });
+    const view = renderLibrary([entity()], { typeOptions: types, typeFilter: null, onTypeFilterChange });
 
-    const select = screen.getByLabelText('按类型筛选') as HTMLSelectElement;
-    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
-      '全部类型',
-      '人物',
-      '种族',
-      '旧设定（已停用）',
-    ]);
+    const select = screen.getByRole('button', { name: /按类型筛选/ });
+    fireEvent.click(select);
+    expect(screen.getByRole('option', { name: '全部类型' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '人物' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '种族' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '旧设定（已停用）' })).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: 'mtype_race' } });
+    fireEvent.click(screen.getByRole('option', { name: '种族' }));
     expect(onTypeFilterChange).toHaveBeenCalledWith('mtype_race');
-    fireEvent.change(select, { target: { value: '' } });
+
+    view.unmount();
+    renderLibrary([entity()], { typeOptions: types, typeFilter: 'mtype_race', onTypeFilterChange });
+    fireEvent.click(screen.getByRole('button', { name: /按类型筛选/ }));
+    fireEvent.click(screen.getByRole('option', { name: '全部类型' }));
     expect(onTypeFilterChange).toHaveBeenLastCalledWith(null);
   });
 
@@ -222,5 +282,49 @@ describe('AM15 类型筛选与自定义类型分组', () => {
     renderLibrary([entity()]);
 
     expect(screen.queryByLabelText('按类型筛选')).toBeNull();
+  });
+});
+
+/**
+ * 2026-11-23 审计 P2-3 / P3-4：47 行全渲染，且行组件没有 memo。
+ *
+ * 实测滚动性能已经够（p95 17ms），所以这里**不引入虚拟化库** ——
+ * 只钉两件有实测收益的事：
+ *   1. 离屏行用 `content-visibility: auto` 跳过渲染（零依赖、不改 DOM 结构）；
+ *   2. 行组件 `memo`，父组件因无关状态重渲染时不重算每一行。
+ *
+ * 判据必须量**真的会变的东西**：DOM 节点引用在 React 里本来就复用，
+ * 拿它当"没重算"的证据会永远通过。这里用 `MaterialListRow` 的渲染计数。
+ */
+describe('资料列表的渲染成本', () => {
+  const many = () => Array.from({ length: 47 }, (_, index) => entity({ id: `ent_${index}`, name: `资料${index}` }));
+
+  it('每一行都声明 content-visibility: auto，离屏行跳过渲染', async () => {
+    renderLibrary(many());
+    const rows = await screen.findAllByTestId('story-entity-row');
+    expect(rows).toHaveLength(47);
+    for (const row of rows) {
+      expect(row.className, '行缺少 material-list-row 类').toContain('material-list-row');
+    }
+    const css = readFileSync(join(process.cwd(), 'src', 'design', 'globals.css'), 'utf8');
+    expect(css, 'globals.css 里没有 .material-list-row 的 content-visibility 规则')
+      .toMatch(/\.material-list-row\s*\{[^}]*content-visibility:\s*auto/);
+  });
+
+  it('父组件因无关状态重渲染时，行组件不重算', async () => {
+    // `memo()` 返回的是对象，`vi.spyOn` 抓不到。改用 React 自己的渲染计数：
+    // 给每行一个 `data-render-seq`，重算时自增 —— 这是行组件真的执行了的证据。
+    // 同一份实体数组：`many()` 每次调用都造新对象，那会让 `entity` prop 变化，
+    // 量到的就不是"无关重渲染"而是"数据真的变了"。
+    const entities = many();
+    // 首次与重渲染必须用**同一份** props（含同一批回调），否则量到的是"回调换了"。
+    const { rerender } = render(libraryElement(entities));
+    await screen.findAllByTestId('story-entity-row');
+    const before = await pageRenderCount();
+    rerender(libraryElement(entities, { highlightedIds: new Set(['unrelated']) }));
+    await screen.findAllByTestId('story-entity-row');
+    const after = await pageRenderCount();
+    // 47 行全量重算会是 +47；memo 生效时是 0。
+    expect(after - before, `一次无关重渲染让 ${after - before} 行重算了`).toBe(0);
   });
 });

@@ -47,6 +47,8 @@ export interface EditorDraftBuffer {
 
 export interface EditorDraftSeed {
   content: BlueprintContent;
+  /** 与工作副本比较的基线；本地恢复时与 content 不同。 */
+  baseContent?: BlueprintContent;
   baseContentHash: string;
   baseAdoptedRevisionId: string | null;
   serverDraftId?: string | null;
@@ -148,7 +150,7 @@ function seeded(identity: EditorDraftIdentity, seed: EditorDraftSeed): EditorDra
   return {
     identity,
     content: seed.content,
-    baseContent: seed.content,
+    baseContent: seed.baseContent ?? seed.content,
     baseContentHash: seed.baseContentHash,
     baseAdoptedRevisionId: seed.baseAdoptedRevisionId,
     serverDraftId: seed.serverDraftId ?? null,

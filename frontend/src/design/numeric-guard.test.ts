@@ -53,18 +53,18 @@ const READOUTS: Readout[] = [
   },
   {
     what: '交付 · 产物大小',
-    file: 'features/delivery/DeliveryPanel.tsx',
+    file: 'features/delivery/DeliveryHistoryRow.tsx',
     anchor: '{byteSizeLabel(artifact.byteSize)}',
   },
   {
     what: '交付 · 产物时间',
-    file: 'features/delivery/DeliveryPanel.tsx',
-    anchor: '{updatedLabel(artifact.createdAt)}',
+    file: 'features/delivery/DeliveryHistoryRow.tsx',
+    anchor: '{timestamp}',
   },
   {
     what: '对话 · 尝试与用量',
     file: 'features/agent/Timeline.tsx',
-    anchor: 'data-testid="attempt-usage"',
+    anchor: 'data-testid="turn-usage"',
   },
 ];
 

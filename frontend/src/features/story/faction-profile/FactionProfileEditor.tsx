@@ -1,28 +1,15 @@
 import type { StoryEntityRow } from '../../../services/story';
-import { fetchFactionProfile, patchFactionProfile } from '../../../services/storyFactionProfile';
-import { StructuredProfileEditor } from '../profile/StructuredProfileEditor';
-import { FACTION_PROFILE_FIELDS } from './factionProfileFields';
+import { PROFILE_EDITORS } from '../profile/profileEditorRegistry';
 
-export function FactionProfileEditor({
-  projectId,
-  entity,
-  onEntityReloaded,
-}: {
+/**
+ * 2026-11-23 审计 P3-2：这份 wrapper 原来有 28 行，与另外四份只差文案与读写函数。
+ * 现在逻辑全在 `profileEditorRegistry` 的配置表里，这里只保留按 kind 取组件的入口
+ * （现有 import 与测试不用改）。
+ */
+export const FactionProfileEditor = PROFILE_EDITORS.faction.component;
+
+export type FactionProfileEditorProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
-}) {
-  return (
-    <StructuredProfileEditor
-      projectId={projectId}
-      entity={entity}
-      title="势力档案"
-      description="描述势力的立场、目标、影响范围和行动方式；盟友、对手与成员以资料关系维护。"
-      saveLabel="保存势力档案"
-      fields={FACTION_PROFILE_FIELDS}
-      fetchProfile={fetchFactionProfile}
-      patchProfile={patchFactionProfile}
-      onEntityReloaded={onEntityReloaded}
-    />
-  );
-}
+};

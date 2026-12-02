@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { MoreHoriz } from 'iconoir-react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { MoreHoriz, Star } from 'iconoir-react';
 
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import { cn } from '../../../lib/utils';
 import type { StoryEntityRow } from '../../../services/story';
@@ -22,7 +24,12 @@ import type { MaterialDisplayEntry } from './materialDisplay';
  * 「更多」是一个真的按钮（键盘与触屏都能到），里面有编辑与打开来源文档；来源路径由
  * 调用方解析，行不猜文档位置。
  */
-export function MaterialListRow({
+/**
+ * `memo` 的理由（2026-11-23 审计 P3-4）：47 行时父组件任何一次重渲染都会重算全部行，
+ * 而行的 props 大多没变。`StoryPanel` 的 `openEntityGuarded` / `editEntity` 已用
+ * `useCallback` 稳定，所以这里能真的命中。
+ */
+export const MaterialListRow = memo(function MaterialListRow({
   entity,
   typeLabel,
   selected = false,
@@ -37,6 +44,7 @@ export function MaterialListRow({
   onToggleHighlight,
   onEditTags,
   onCopy,
+  onDelete,
   tags = [],
   displayEntries = [],
   typeIcon = null,
@@ -54,7 +62,8 @@ export function MaterialListRow({
   onOpen: (entityId: string) => void;
   onEdit: (entityId: string) => void;
   onOpenSource?: (entity: StoryEntityRow) => void;
-  onFocus?: () => void;
+  /** 收到这一行的树 key（`entity:<id>`）；由行自己拼，避免父组件传内联箭头。 */
+  onFocus?: (treeKey: string) => void;
   /** 这一条现在是重点（列表里只留一个标记，卡片另外渲染，不重复计数）。 */
   highlighted?: boolean;
   /** 作者要设/取消重点；具体 CAS 与刷新由调用方负责。 */
@@ -63,6 +72,7 @@ export function MaterialListRow({
   onEditTags?: (entityId: string, tags: string[]) => void;
   /** 作者要复制这一条（只复制明确勾选的内容；对话框由调用方渲染）。 */
   onCopy?: (entityId: string) => void;
+  onDelete?: (entity: StoryEntityRow) => void;
   /** 这一行当前已知的标签（来自列表投影；没有就不显示标签行）。 */
   tags?: readonly string[];
   /** 作者勾成列表显示字段的扩展属性值（顺序由调用方按 `display_fields` 给）。 */
@@ -71,7 +81,13 @@ export function MaterialListRow({
   typeIcon?: string | null;
   typeColorToken?: string | null;
 }) {
+  // 渲染计数（2026-11-23 审计 P3-4）：`memo` 是否真的挡住重算，只有行组件自己知道。
+  // 只在测试里读它；生产环境多一次 dataset 写入，代价可忽略。
+  if (typeof document !== 'undefined') {
+    document.body.dataset.rowRenders = String(Number(document.body.dataset.rowRenders ?? '0') + 1);
+  }
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const [tagDraft, setTagDraft] = useState<string | null>(null);
   const rowRef = useRef<HTMLLIElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -80,11 +96,31 @@ export function MaterialListRow({
   const TypeIcon = materialTypeIcon(typeIcon);
   const typeColorClass = materialTypeColorClass(typeColorToken);
 
+  useLayoutEffect(() => {
+    if (!menuOpen || !triggerRef.current || !menuRef.current) return;
+    const placeMenu = () => {
+      if (!triggerRef.current || !menuRef.current) return;
+      const anchor = triggerRef.current.getBoundingClientRect();
+      const menu = menuRef.current.getBoundingClientRect();
+      const left = Math.max(8, Math.min(anchor.right - menu.width, window.innerWidth - menu.width - 8));
+      const top = Math.max(8, anchor.bottom + menu.height + 4 <= window.innerHeight - 8
+        ? anchor.bottom + 4 : anchor.top - menu.height - 4);
+      setMenuPosition((current) => current.top === top && current.left === left ? current : { top, left });
+    };
+    placeMenu();
+    window.addEventListener('scroll', placeMenu, true);
+    window.addEventListener('resize', placeMenu);
+    return () => {
+      window.removeEventListener('scroll', placeMenu, true);
+      window.removeEventListener('resize', placeMenu);
+    };
+  }, [menuOpen]);
+
   useEffect(() => {
     if (!menuOpen) return;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     const dismissOutside = (event: PointerEvent) => {
-      if (!rowRef.current?.contains(event.target as Node)) setMenuOpen(false);
+      if (!rowRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
     document.addEventListener('pointerdown', dismissOutside);
     return () => document.removeEventListener('pointerdown', dismissOutside);
@@ -95,8 +131,8 @@ export function MaterialListRow({
       ref={rowRef}
       role="none"
       className={cn(
-        'flex min-h-13 flex-wrap items-center gap-x-2 rounded-control border-l-2 px-2',
-        selected ? 'border-accent bg-surface' : 'border-transparent hover:bg-hover-2',
+        'material-list-row group/row flex min-h-16 flex-wrap items-center gap-x-1 rounded-control border px-2',
+        selected ? 'border-accent/30 bg-accent-tint' : 'border-transparent hover:bg-hover',
       )}
       data-testid="story-entity-row"
       data-story-result-card
@@ -126,13 +162,13 @@ export function MaterialListRow({
         tabIndex={tabIndex}
         className={cn(
           'flex min-w-0 flex-1 flex-col gap-0.5 whitespace-normal break-words rounded-control py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-          selected ? 'font-medium text-ink' : 'text-ink-2',
+          'text-ink',
         )}
-        onFocus={onFocus}
+        onFocus={() => onFocus?.(treeKey)}
         onClick={() => onOpen(entity.id)}
       >
-        <span className="block truncate text-ui">{entity.name}</span>
-        <span className="flex w-full min-w-0 items-center gap-1 text-meta text-ink-3" data-testid="material-row-meta">
+        <span className="block w-full truncate text-ui font-medium">{entity.name}</span>
+        <span className="flex w-full min-w-0 items-center gap-1 text-ui text-ink-2" data-testid="material-row-meta">
           {highlighted ? (
             <span
               data-testid="material-row-highlight"
@@ -163,6 +199,16 @@ export function MaterialListRow({
           </span>
         ) : null}
       </button>
+      {onToggleHighlight ? (
+        <button
+          type="button"
+          aria-label={highlighted ? `取消${entity.name}的重点` : `将${entity.name}设为重点`}
+          aria-pressed={highlighted}
+          title={highlighted ? '取消重点' : '设为重点'}
+          onClick={() => onToggleHighlight(entity.id)}
+          className={cn('material-row-star grid size-7 shrink-0 place-items-center rounded-control hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent', highlighted ? 'text-accent-ink' : 'text-ink-2')}
+        ><Star className="size-4" fill={highlighted ? 'currentColor' : 'none'} aria-hidden /></button>
+      ) : null}
       <div className="relative shrink-0">
         <button
           ref={triggerRef}
@@ -171,11 +217,11 @@ export function MaterialListRow({
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((open) => !open)}
-          className="grid size-7 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="material-row-more grid size-7 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <MoreHoriz className="size-4" aria-hidden />
         </button>
-        {menuOpen ? (
+        {menuOpen ? createPortal(
           <div
             ref={menuRef}
             role="menu"
@@ -198,7 +244,8 @@ export function MaterialListRow({
                 setMenuOpen(false);
               }
             }}
-            className="absolute top-7 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
+            style={menuPosition}
+            className="fixed z-50 max-h-[calc(100dvh-16px)] w-40 max-w-[calc(100vw-16px)] overflow-auto rounded-control border border-line bg-surface p-1 text-ink shadow-overlay"
           >
             <button
               type="button"
@@ -263,21 +310,27 @@ export function MaterialListRow({
                 打开来源文档
               </button>
             ) : null}
-          </div>
+            {onDelete ? <>
+              <div role="separator" className="my-1 border-t border-line" />
+              <button type="button" role="menuitem"
+                className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-ui text-red hover:bg-red-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                onClick={() => { setMenuOpen(false); onDelete(entity); }}>删除资料</button>
+            </> : null}
+          </div>,
+          document.body,
         ) : null}
       </div>
       {tagDraft !== null ? (
         <div className="w-full border-t border-line py-2" data-testid="material-tag-editor">
-          <label className="block text-meta text-ink-3">
-            {`${entity.name}的标签（顿号或逗号分隔）`}
-            <input
-              autoFocus
-              aria-label={`${entity.name}的标签`}
-              className="mt-1 h-7 w-full rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-              value={tagDraft}
-              onChange={(event) => setTagDraft(event.target.value)}
-            />
-          </label>
+          <ProjectTextField
+            label={`${entity.name}的标签（顿号或逗号分隔）`}
+            ariaLabel={`${entity.name}的标签`}
+            autoFocus
+            className="block text-meta text-ink-3"
+            inputClassName="mt-1 h-7 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+            value={tagDraft}
+            onChange={setTagDraft}
+          />
           <div className="mt-1 flex items-center gap-1">
             <Button
               size="xs"
@@ -295,4 +348,4 @@ export function MaterialListRow({
       ) : null}
     </li>
   );
-}
+});

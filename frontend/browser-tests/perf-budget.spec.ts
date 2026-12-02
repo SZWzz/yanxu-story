@@ -81,6 +81,7 @@ test.beforeAll(async () => {
   api = await apiRequest.newContext({ baseURL: ORIGIN, extraHTTPHeaders: { accept: 'application/json' } });
   await waitForHealth(90);
   project = (await (await api.get('/api/config')).json()).story.projectId;
+  expect((await api.post('/api/story/projects', { data: { project_id: project, name: '性能测量作品' } })).ok()).toBe(true);
 });
 
 test.afterAll(async () => {
@@ -103,9 +104,23 @@ async function importBulkTree(): Promise<void> {
   }
 }
 
+async function revealManuscriptTree(page: import('@playwright/test').Page) {
+  const dock = page.getByRole('region', { name: '文稿工作区' });
+  await expect(dock).toBeVisible();
+  const expand = dock.getByRole('button', { name: '展开草稿树', exact: true });
+  if (await expand.isVisible()) await expand.click();
+  await expect(dock.getByRole('tree', { name: '项目文件' })).toBeVisible();
+}
+
+async function openManuscriptTree(page: import('@playwright/test').Page) {
+  await page.getByRole('button', { name: '打开文稿' }).click();
+  await revealManuscriptTree(page);
+}
+
 test.describe('T20 性能门禁（§10.3）', () => {
   test('1000 个 MD 的树：展开文稿与输入反馈的 P95', async ({ page, browserName }) => {
     test.setTimeout(240_000);
+    page.setDefaultTimeout(10_000);
     await importBulkTree();
     const listed = await api.get(`/api/documents?project_id=${project}&limit=2000`);
     expect((await listed.json()).total).toBe(DOCS);
@@ -141,13 +156,47 @@ test.describe('T20 性能门禁（§10.3）', () => {
 
     const openSamples: number[] = [];
     for (let sample = 1; sample <= OPEN_SAMPLES; sample += 1) {
-      const name = `章节-${String(sample * 37).padStart(4, '0')}`;
-      await page.getByRole('button', { name: '打开文稿' }).click();
-      await expect(tree).toBeVisible();
-      const start = Date.now();
-      await page.getByRole('treeitem', { name: new RegExp(name) }).click();
-      await page.getByRole('textbox', { name: '文档正文' }).waitFor({ state: 'visible' });
-      openSamples.push(Date.now() - start);
+      const index = sample * 37;
+      const path = `perf/章节-${String(index).padStart(4, '0')}.md`;
+      const heading = `章节 ${index}`;
+      await openManuscriptTree(page);
+      // Measure inside the browser from the actual pointer event to the requested
+      // document appearing in CodeMirror. Locator resolution for an accessible name
+      // across 1,000 rows is Playwright harness work, and waiting for a visible editor
+      // can return on the previously active document before this GET has completed.
+      const openMeasurement = page.evaluate(({ targetPath, targetHeading }) => new Promise<number>((resolve, reject) => {
+        const editor = document.querySelector('.cm-content');
+        if (!editor) {
+          reject(new Error('编辑器还没挂载'));
+          return;
+        }
+        let startedAt = 0;
+        const finish = (error?: Error) => {
+          window.clearTimeout(timeout);
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          observer.disconnect();
+          if (error) reject(error);
+          else resolve(performance.now() - startedAt);
+        };
+        const onPointerDown = (event: PointerEvent) => {
+          const row = (event.target as Element | null)?.closest<HTMLElement>(
+            '[role="treeitem"][data-path]',
+          );
+          if (row?.dataset.path === targetPath) startedAt = performance.now();
+        };
+        const observer = new MutationObserver(() => {
+          if (startedAt && editor.textContent?.includes(targetHeading)) finish();
+        });
+        const timeout = window.setTimeout(
+          () => finish(new Error(`文稿 ${targetPath} 未在 10 秒内显示`)),
+          10_000,
+        );
+        observer.observe(editor, { childList: true, characterData: true, subtree: true });
+        document.addEventListener('pointerdown', onPointerDown, true);
+      }), { targetPath: path, targetHeading: heading });
+      await page.locator(`[role="treeitem"][data-path=${JSON.stringify(path)}]`).click();
+      openSamples.push(await openMeasurement);
+      await expect(page.getByRole('textbox', { name: '文档正文' })).toContainText(heading);
       await page.getByRole('button', { name: '收起文稿工作区' }).click();
     }
 
@@ -160,10 +209,12 @@ test.describe('T20 性能门禁（§10.3）', () => {
     expect(seeded.status()).toBe(200);
 
     // 上一段每次取样都把工作区收起过，这里重新展开再刷新列表。
-    await page.getByRole('button', { name: '打开文稿' }).click();
-    await tree.waitFor();
+    await openManuscriptTree(page);
     await page.getByRole('button', { name: '刷新' }).click();
     await expect(page.getByRole('treeitem', { name: new RegExp(bigName) })).toBeVisible();
+    const refreshedFolder = page.getByRole('treeitem', { name: /^perf / });
+    if (await refreshedFolder.getAttribute('aria-expanded') === 'false') await refreshedFolder.click();
+    await expect(page.getByRole('treeitem', { name: /章节-0005/ })).toBeVisible();
 
     // 热态展开：大文档与小文档来回切，每次切换算一次"展开文稿"的耗时。
     const bigOpenSamples: number[] = [];
@@ -171,11 +222,13 @@ test.describe('T20 性能门禁（§10.3）', () => {
     const big = page.getByRole('treeitem', { name: new RegExp(bigName) });
     const editorLocator = page.getByRole('textbox', { name: '文档正文' });
     for (let round = 0; round < 3; round += 1) {
+      await revealManuscriptTree(page);
       await small.click();
-      await editorLocator.waitFor({ state: 'visible' });
+      await expect(editorLocator).toContainText('章节 5');
+      await revealManuscriptTree(page);
       const start0 = Date.now();
       await big.click();
-      await editorLocator.waitFor({ state: 'visible' });
+      await expect(editorLocator).toContainText(bigName);
       bigOpenSamples.push(Date.now() - start0);
     }
 
@@ -230,8 +283,9 @@ test.describe('T20 性能门禁（§10.3）', () => {
     expect(await editor.innerText()).toContain('aaaa');
 
     // 对照：同一链路、同一套等待，只把十万字换成几十行；差值才是文档尺寸的代价。
+    await revealManuscriptTree(page);
     await small.click();
-    await editor.waitFor({ state: 'visible' });
+    await expect(editor).toContainText('章节 5');
     await editor.click();
     const smallDocFeedback = await measureInPage();
 
@@ -312,7 +366,7 @@ test.describe('T20 性能门禁（§10.3）', () => {
 
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.goto(`${ORIGIN}/`);
-    const railEntry = page.getByRole('button', { name: /十万分之一千条/ });
+    const railEntry = page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: /十万分之一千条/ });
     await expect(railEntry).toBeVisible();
 
     const items = page.locator('ol[aria-label="任务记录"] li[data-turn]');

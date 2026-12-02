@@ -102,7 +102,7 @@ export interface AgenticRagSettings {
 
 export interface SemanticRoutingSettings {
   scope: string;
-  strategy: 'rules_only' | 'rules_first' | 'decision_first';
+  strategy: 'off' | 'rules_only' | 'rules_first' | 'decision_first';
   provider: 'typesafe' | 'command-code';
   providerLabel: string;
   baseUrl: string;
@@ -112,10 +112,12 @@ export interface SemanticRoutingSettings {
   timeoutSeconds: number;
   hasApiKey: boolean;
   status: string;
+  routingStatus: string;
   secretStorage: string;
   configuredToolRoutingMode: string;
   toolRoutingModeExplicit: boolean;
   toolRoutingMode: string;
+  toolRoutingModeOverrideReason: string;
   providerCredentials: Record<string, { hasApiKey: boolean; secretStorage: string }>;
 }
 
@@ -340,7 +342,7 @@ function semanticRoutingOf(payload: unknown): SemanticRoutingSettings | null {
   const credentials = (body.provider_credentials ?? {}) as Record<string, Record<string, unknown>>;
   return {
     scope: stringOr(body.scope, 'global'),
-    strategy: body.strategy === 'rules_only' || body.strategy === 'decision_first'
+    strategy: body.strategy === 'off' || body.strategy === 'rules_only' || body.strategy === 'decision_first'
       ? body.strategy
       : 'rules_first',
     provider: body.provider,
@@ -352,10 +354,12 @@ function semanticRoutingOf(payload: unknown): SemanticRoutingSettings | null {
     timeoutSeconds: numberOr(body.timeout_seconds, 5),
     hasApiKey: body.has_api_key === true,
     status: stringOr(body.status, 'missing_api_key'),
+    routingStatus: stringOr(body.routing_status, 'missing_api_key'),
     secretStorage: stringOr(body.secret_storage, 'none'),
     configuredToolRoutingMode: stringOr(body.configured_tool_routing_mode, 'shadow'),
     toolRoutingModeExplicit: body.tool_routing_mode_explicit === true,
     toolRoutingMode: stringOr(body.tool_routing_mode, 'shadow'),
+    toolRoutingModeOverrideReason: stringOr(body.tool_routing_mode_override_reason, 'default'),
     providerCredentials: Object.fromEntries(
       Object.entries(credentials).map(([name, row]) => [
         name,
@@ -564,19 +568,17 @@ export function saveSemanticRoutingSettings(
   projectId: string,
   patch: {
     strategy: SemanticRoutingSettings['strategy'];
-    provider: SemanticRoutingSettings['provider'];
-    model: string;
-    timeoutSeconds: number;
+    provider?: SemanticRoutingSettings['provider'];
+    model?: string;
+    timeoutSeconds?: number;
     apiKey?: string;
     clearApiKey?: boolean;
   },
 ) {
-  const body: Record<string, unknown> = {
-    strategy: patch.strategy,
-    provider: patch.provider,
-    model: patch.model,
-    timeout_seconds: patch.timeoutSeconds,
-  };
+  const body: Record<string, unknown> = { strategy: patch.strategy };
+  if (patch.provider !== undefined) body.provider = patch.provider;
+  if (patch.model !== undefined) body.model = patch.model;
+  if (patch.timeoutSeconds !== undefined) body.timeout_seconds = patch.timeoutSeconds;
   if (patch.apiKey) body.api_key = patch.apiKey;
   if (patch.clearApiKey) body.clear_api_key = true;
   return writeSettings(projectId, `${BASE}/semantic-routing-settings`, body, semanticRoutingOf);

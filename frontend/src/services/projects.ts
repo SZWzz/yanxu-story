@@ -31,6 +31,8 @@ export interface UnclaimedProject {
 export interface ProjectCatalog {
   projects: ProjectSummary[];
   unclaimed: UnclaimedProject[];
+  /** 后端报告的工作区绝对路径；旧服务端没有这个字段时为空。 */
+  workspaceRoot?: string | null;
 }
 
 const BASE = '/api/story/projects';
@@ -88,7 +90,58 @@ function summaryOf(payload: unknown): ProjectSummary | null {
   };
 }
 
-export async function fetchProjectCatalog(): Promise<
+/**
+ * 同一时刻的并发读只发一次请求（2026-11-22 审计 P2-8）。
+ *
+ * 首屏 `App` 与 `ProjectSetupDialog` 会同时要目录，两次都打同一个接口、同一份数据。
+ * 这里只合并**在途**的那一次：读完之后立刻清掉，所以下一次调用仍然真的重新请求
+ * （目录会变，缓存过期数据比多一个往返更糟）。失败也不留 —— 下一次要重新试。
+ */
+let catalogInFlight: Promise<
+  { kind: 'ok'; catalog: ProjectCatalog } | Unauthorized | Failure
+> | null = null;
+
+/**
+ * 刚读完的目录（2026-11-23 第三轮审计 P3）。
+ *
+ * 在途去重挡不住**串行**的重复读：`App` 与 `ProjectSwitcher` 各自 `useEffect` 读一次，
+ * 第一次读完之后第二次又发 —— 冷启动 8 个 API 调用里 2 个是同一个目录请求。
+ *
+ * 这里留一个很短的窗口（1 秒）：同一轮渲染里的重复读合并，但过了窗口仍然真的重新请求
+ * （目录会变，缓存过期数据比多一个往返更糟）。失败**不**进窗口 —— 下一次要重新试。
+ */
+const CATALOG_REUSE_MS = 1000;
+let catalogRecent: {
+  at: number;
+  value: { kind: 'ok'; catalog: ProjectCatalog } | Unauthorized | Failure;
+} | null = null;
+
+export function fetchProjectCatalog(): Promise<
+  { kind: 'ok'; catalog: ProjectCatalog } | Unauthorized | Failure
+> {
+  if (catalogInFlight) return catalogInFlight;
+  if (catalogRecent && Date.now() - catalogRecent.at < CATALOG_REUSE_MS) {
+    return Promise.resolve(catalogRecent.value);
+  }
+  const request = readProjectCatalog()
+    .then((value) => {
+      // 只有成功才进窗口：失败要让下一次重新试。
+      if (value.kind === 'ok') catalogRecent = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      if (catalogInFlight === request) catalogInFlight = null;
+    });
+  catalogInFlight = request;
+  return request;
+}
+
+/** 新建/认领/删除之后必须让下一次读真的打到服务端。 */
+export function invalidateProjectCatalog(): void {
+  catalogRecent = null;
+}
+
+async function readProjectCatalog(): Promise<
   { kind: 'ok'; catalog: ProjectCatalog } | Unauthorized | Failure
 > {
   const result = await send('GET', BASE);
@@ -112,7 +165,10 @@ export async function fetchProjectCatalog(): Promise<
       })
       .filter((row): row is UnclaimedProject => row !== null)
     : [];
-  return { kind: 'ok', catalog: { projects, unclaimed } };
+  const workspaceRoot = typeof body.workspace_root === 'string' && body.workspace_root
+    ? body.workspace_root
+    : null;
+  return { kind: 'ok', catalog: { projects, unclaimed, workspaceRoot } };
 }
 
 export type ProjectWriteResult =

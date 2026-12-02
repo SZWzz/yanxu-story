@@ -45,6 +45,9 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
         signal: local.signal,
         onEvent: (event) => {
           if (cancelled || connectionGeneration !== streamGeneration) return;
+          // 唤醒帧不是持久事件：它只说明「持久日志有新东西，去重读」。
+          // 让它进 projection 会污染 `events`（`plan-authoring.spec.ts` 数的是
+          // 持久 `plan_changed` 事件，唤醒帧会让计数多一条假的）。
           const projection = useAgentStore.getState().ingestEvent(sessionId, event);
           // Artifacts are read from their own endpoint: the frame says one changed, the
           // list is what is true. (The frame itself carries no body on purpose.)
@@ -58,7 +61,20 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             (
               projection.missingFrom !== null ||
               event.type === 'run_waiting' ||
-              event.type === 'recovery_required'
+              event.type === 'recovery_required' ||
+              // 子任务的登记/结果/取消只存服务端事实（行、attempt、来源、额度），事件里只有投影；
+              // 作者看到的面板要的是那一条真事实，所以收到 `child_result` 就重读时间线。
+              event.type === 'child_result' ||
+              // Terminal events omit server-computed answer capabilities and saved
+              // feedback. Refresh once so the completed answer footer is actionable
+              // without requiring an author-initiated page reload.
+              event.type === 'run_finished' ||
+              // Plan 控制变化（批准/拒绝/暂停）挂在一个 `plan-control:` 合成回合上，
+              // 而时间线读模型**故意过滤掉那个回合**（它不是作者回合）。重连时增量
+              // 拉取的 `after` 游标可能已经越过这条事件，于是 `PlanPanel` 永远等不到
+              // 它 —— 界面停在「待你确认」，而服务端事实是「已批准」。
+              // 收到就重读时间线，让 PlanPanel 从权威 DTO 拿状态。
+              event.type === 'plan_changed'
             )
           ) void resync();
         },
@@ -75,7 +91,10 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           if (status === 'failed') {
-            agent.setStreamStatus(sessionId, 'failed', detail ?? undefined);
+            // 网络断开/传输失败是**可恢复**的断线，不是终态：和 'closed' 一样按退避重连。
+            // 以前的写法把 'failed' 当终态，一次断网就会让这个会话永远不再收事件。
+            agent.setStreamStatus(sessionId, 'retry', detail ?? 'stream failed');
+            scheduleReconnect();
             return;
           }
           if (status === 'cursor-expired') {
@@ -90,15 +109,19 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           agent.setStreamStatus(sessionId, 'retry', detail ?? 'stream ended');
-          const delay = RECONNECT_STEPS_MS[Math.min(attempts.current, RECONNECT_STEPS_MS.length - 1)];
-          attempts.current += 1;
-          clearTimer();
-          timer.current = setTimeout(() => {
-            timer.current = null;
-            if (!cancelled) void connect();
-          }, delay);
+          scheduleReconnect();
         },
       });
+    };
+
+    const scheduleReconnect = () => {
+      const delay = RECONNECT_STEPS_MS[Math.min(attempts.current, RECONNECT_STEPS_MS.length - 1)];
+      attempts.current += 1;
+      clearTimer();
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        if (!cancelled) void connect();
+      }, delay);
     };
 
     const resync = async () => {

@@ -11,6 +11,7 @@ import { renderPreview, type PreviewContext } from '../../domain/preview';
  * component only turns a click on one of those markers into an app action.
  */
 export interface MarkdownPreviewProps extends PreviewContext {
+  manuscript?: boolean;
   source: string;
   onOpenDocument: (path: string) => void;
   onOpenAttachment: (path: string) => void;
@@ -19,6 +20,7 @@ export interface MarkdownPreviewProps extends PreviewContext {
 
 export function MarkdownPreview({
   source,
+  manuscript = false,
   currentPath,
   projectId,
   onOpenDocument,
@@ -33,6 +35,7 @@ export function MarkdownPreview({
   return (
     <div
       className="markdown-preview min-h-0 flex-1 overflow-auto rounded-control bg-field px-4 py-3 text-body text-ink shadow-inset-field"
+      style={manuscript ? { fontSize: 'var(--manuscript-size)', lineHeight: 'var(--manuscript-leading)', maxWidth: 'var(--reading-max)', width: '100%', marginInline: 'auto' } : undefined}
       role="document"
       aria-label="Markdown 预览"
       tabIndex={0}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import {
   fetchRelationTypes,
   fetchStoryGraph,
@@ -14,6 +15,10 @@ import { storyRelationTypeLabel } from './storyLabels';
 
 type Focus = Pick<StoryGraphNode, 'id' | 'type' | 'label'>;
 type ReadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string };
+
+const ALL_RELATION_TYPES = '__storyide_all_relationship_types__';
+const UNSPECIFIED_POSITION = '__storyide_any_story_position__';
+const AUTHOR_VIEW = '__storyide_author_view__';
 
 function shortLabel(value: string, max = 22) {
   const chars = [...value];
@@ -156,79 +161,72 @@ export function StoryGraphPanel({
       </header>
 
       <div className="mt-2 flex flex-wrap items-end gap-2 text-ui">
-        <label className="flex min-w-36 flex-col gap-1">
-          关系类型
-          <select
-            aria-label="图谱关系类型"
-            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-            value={relationType}
-            onChange={(event) => setRelationType(event.target.value)}
-          >
-            <option value="">全部关系</option>
-            {types.kind === 'ready' ? types.value.map((item) => (
-              <option key={item.id} value={item.id}>{storyRelationTypeLabel(item.id, types.value)}</option>
-            )) : null}
-          </select>
-        </label>
-        <label className="flex min-w-40 flex-col gap-1">
-          故事时点（关系阶段）
-          <select
-            aria-label="图谱故事时点"
-            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-            value={atPositionId}
-            onChange={(event) => setAtPositionId(event.target.value)}
-          >
-            <option value="">不指定</option>
-            {positions.kind === 'ready' ? positions.value.map((position) => (
-              <option key={position.id} value={position.id}>
-                {position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`}
-              </option>
-            )) : null}
-          </select>
-        </label>
-        <label className="flex min-w-40 flex-col gap-1">
-          读者进度（披露）
-          <select
-            aria-label="图谱读者进度"
-            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-            value={readerPositionId}
-            onChange={(event) => setReaderPositionId(event.target.value)}
-          >
-            <option value="">不指定</option>
-            {positions.kind === 'ready' ? positions.value.map((position) => (
-              <option key={position.id} value={position.id}>
-                {position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`}
-              </option>
-            )) : null}
-          </select>
-        </label>
-        <label className="flex min-w-36 flex-col gap-1">
-          视角人物
-          <select
-            aria-label="图谱视角人物"
-            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-            value={viewerEntityId}
-            onChange={(event) => setViewerEntityId(event.target.value)}
-          >
-            <option value="">作者范围</option>
-            {viewerEntityId && !entityOptions.some((node) => node.id === viewerEntityId) ? (
-              <option value={viewerEntityId}>{viewerEntityId}</option>
-            ) : null}
-            {entityOptions.map((node) => <option key={node.id} value={node.id}>{node.label}</option>)}
-          </select>
-        </label>
-        <label className="flex min-w-28 flex-col gap-1">
-          展开深度
-          <select
-            aria-label="图谱展开深度"
-            className="min-w-0 rounded-chip border border-line bg-surface px-2 py-1"
-            value={depth}
-            onChange={(event) => setDepth(Number(event.target.value))}
-          >
-            <option value={1}>一跳</option>
-            <option value={2}>二跳</option>
-          </select>
-        </label>
+        <ProjectSelect
+          label="关系类型"
+          ariaLabel="图谱关系类型"
+          value={relationType || ALL_RELATION_TYPES}
+          options={[
+            { id: ALL_RELATION_TYPES, label: '全部关系' },
+            ...(types.kind === 'ready' ? types.value.map((item) => ({
+              id: item.id,
+              label: storyRelationTypeLabel(item.id, types.value),
+            })) : []),
+          ]}
+          className="min-w-36"
+          triggerClassName="min-w-0 rounded-chip px-2 py-1"
+          onChange={(next) => setRelationType(next === ALL_RELATION_TYPES ? '' : next ?? '')}
+        />
+        <ProjectSelect
+          label="故事时点（关系阶段）"
+          ariaLabel="图谱故事时点"
+          value={atPositionId || UNSPECIFIED_POSITION}
+          options={[
+            { id: UNSPECIFIED_POSITION, label: '不指定' },
+            ...(positions.kind === 'ready' ? positions.value.map((position) => ({
+              id: position.id,
+              label: position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`,
+            })) : []),
+          ]}
+          className="min-w-40"
+          triggerClassName="min-w-0 rounded-chip px-2 py-1"
+          onChange={(next) => setAtPositionId(next === UNSPECIFIED_POSITION ? '' : next ?? '')}
+        />
+        <ProjectSelect
+          label="读者进度（披露）"
+          ariaLabel="图谱读者进度"
+          value={readerPositionId || UNSPECIFIED_POSITION}
+          options={[
+            { id: UNSPECIFIED_POSITION, label: '不指定' },
+            ...(positions.kind === 'ready' ? positions.value.map((position) => ({
+              id: position.id,
+              label: position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`,
+            })) : []),
+          ]}
+          className="min-w-40"
+          triggerClassName="min-w-0 rounded-chip px-2 py-1"
+          onChange={(next) => setReaderPositionId(next === UNSPECIFIED_POSITION ? '' : next ?? '')}
+        />
+        <ProjectSelect
+          label="视角人物"
+          ariaLabel="图谱视角人物"
+          value={viewerEntityId || AUTHOR_VIEW}
+          options={[
+            { id: AUTHOR_VIEW, label: '作者范围' },
+            ...entityOptions.map((node) => ({ id: node.id, label: node.label })),
+          ]}
+          className="min-w-36"
+          triggerClassName="min-w-0 rounded-chip px-2 py-1"
+          onChange={(next) => setViewerEntityId(next === AUTHOR_VIEW ? '' : next ?? '')}
+        />
+        <ProjectSelect
+          label="展开深度"
+          ariaLabel="图谱展开深度"
+          value={String(depth)}
+          options={[{ id: '1', label: '一跳' }, { id: '2', label: '二跳' }]}
+          className="min-w-28"
+          triggerClassName="min-w-0 rounded-chip px-2 py-1"
+          onChange={(next) => setDepth(next === '2' ? 2 : 1)}
+        />
       </div>
 
       {types.kind === 'loading' || positions.kind === 'loading' ? (

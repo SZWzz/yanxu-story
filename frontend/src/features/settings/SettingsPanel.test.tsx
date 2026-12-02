@@ -1,10 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchProviderModels, fetchProviderOptions } from '../../services/retrieval';
 import { fetchModelSettings, saveModelSettings, testConnection, type ModelSettings } from '../../services/settings';
 import { useSettingsStore } from '../../state/settings';
-import { useThemeStore } from '../../state/theme';
 import { SettingsPanel } from './SettingsPanel';
 
 vi.mock('../../services/retrieval', () => ({
@@ -35,6 +34,27 @@ const settings: ModelSettings = {
   scope: 'global',
 };
 
+async function selectOption(label: string, optionText: string) {
+  const trigger = screen.getByRole('button', { name: new RegExp(label, 'i') });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('true'));
+  const listbox = await screen.findByRole('listbox', { name: new RegExp(label, 'i') });
+  fireEvent.click(within(listbox).getByRole('option', { name: optionText }));
+  await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
+}
+
+async function optionLabels(label: string): Promise<string[]> {
+  const trigger = screen.getByRole('button', { name: new RegExp(label, 'i') });
+  fireEvent.click(trigger);
+  await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('true'));
+  const listbox = await screen.findByRole('listbox', { name: new RegExp(label, 'i') });
+  const options = within(listbox).getAllByRole('option');
+  const labels = options.map((option) => option.textContent ?? '');
+  fireEvent.click(within(listbox).getByRole('option', { selected: true }));
+  await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
+  return labels;
+}
+
 beforeEach(() => {
   useSettingsStore.getState().reset();
   vi.clearAllMocks();
@@ -55,6 +75,85 @@ beforeEach(() => {
 });
 
 describe('settings panel', () => {
+  it('推理选项显示中文，协议值保持原样', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={vi.fn()} />);
+    const effort = await screen.findByRole('button', { name: /推理强度/ });
+    expect(effort.textContent).toContain('关闭');
+    fireEvent.click(effort);
+    expect(await screen.findByRole('option', { name: '低' })).toBeTruthy();
+  });
+
+  it('以作者语言说明已配置但未验证的状态，保留诊断标识', async () => {
+    vi.mocked(fetchModelSettings).mockResolvedValueOnce({ kind: 'ok', settings: { ...settings, status: 'configured_unverified', hasApiKey: true } });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    expect(await screen.findByText('已配置，尚未验证')).toBeTruthy();
+    expect(screen.queryByText('openai · configured_unverified')).toBeNull();
+    expect(screen.getByText('服务商', { exact: true })).toBeTruthy();
+    expect(screen.getByText('模型', { exact: true })).toBeTruthy();
+    expect(screen.getByLabelText(/API 密钥/)).toBeTruthy();
+    expect(screen.getByTestId('model-config-diagnostics').textContent).toContain('openai · configured_unverified');
+  });
+  it('reuses only model settings in initialization, reports dirty input and retains the shared model state', async () => {
+    const dirty = vi.fn();
+    const view = render(<SettingsPanel projectId="alpha" embedded setupOnly onDirtyChange={dirty} onClose={() => {}} />);
+    const model = await screen.findByRole('textbox', { name: /模型/ });
+    expect(screen.queryByRole('tablist', { name: '连接设置分类' })).toBeNull();
+    fireEvent.change(model, { target: { value: 'another-model' } });
+    await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(true));
+    expect(testConnection).not.toHaveBeenCalled();
+    expect(saveModelSettings).not.toHaveBeenCalled();
+    view.unmount();
+    expect(useSettingsStore.getState().projectId).toBe('alpha');
+    expect(useSettingsStore.getState().settings?.model).toBe('gpt-x');
+  });
+  it('keeps technical connection overrides folded without discarding their draft', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    await screen.findByRole('textbox', { name: /模型/ });
+    const disclosure = screen.getByText('高级连接参数').closest('details')!;
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    const input = screen.getByRole('textbox', { name: /服务地址/ });
+    fireEvent.change(input, { target: { value: 'https://draft.example/v1' } });
+    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    expect(disclosure.open).toBe(false);
+    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    expect(screen.getByRole('textbox', { name: /服务地址/ })).toHaveProperty('value', 'https://draft.example/v1');
+    expect(saveModelSettings).not.toHaveBeenCalled();
+  });
+
+  it('按模型、搜索与外部工具分组，切换后保留未保存的模型输入', async () => {
+    vi.mocked(fetchProviderModels).mockResolvedValue({ kind: 'failed', detail: 'offline catalog for draft test' });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    const model = await screen.findByRole('textbox', { name: /模型/ });
+    fireEvent.change(model, { target: { value: '尚未保存的模型' } });
+    const tabs = screen.getByRole('tablist', { name: '连接设置分类' });
+    fireEvent.click(within(tabs).getByRole('tab', { name: '网页搜索' }));
+    expect(screen.queryByRole('textbox', { name: /模型/ })).toBeNull();
+    expect(screen.getByRole('region', { name: '网页搜索设置' })).toBeTruthy();
+    fireEvent.click(within(tabs).getByRole('tab', { name: '外部工具' }));
+    expect(screen.getByRole('region', { name: '外部工具（MCP）' })).toBeTruthy();
+    fireEvent.click(within(tabs).getByRole('tab', { name: '模型连接' }));
+    expect(screen.getByRole('textbox', { name: /模型/ })).toHaveProperty('value', '尚未保存的模型');
+    expect(saveModelSettings).not.toHaveBeenCalled();
+  });
+
+  it('嵌入完整设置页时只保留外层返回入口', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
+    await screen.findByRole('heading', { name: '模型设置', level: 2 });
+    expect(screen.queryByRole('button', { name: /^关闭$/ })).toBeNull();
+  });
+
+  it('uses a keyboard-accessible component provider picker', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const provider = await screen.findByRole('button', { name: /服务商/ });
+    expect(provider.tagName).toBe('BUTTON');
+    provider.focus();
+    fireEvent.keyDown(provider, { key: 'ArrowDown' });
+    expect(await screen.findByRole('listbox')).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'OpenAI' })).toBeTruthy();
+  });
+
   it('loads provider options from the server and refreshes models after switching provider', async () => {
     vi.mocked(fetchProviderModels)
       .mockResolvedValueOnce({
@@ -70,19 +169,28 @@ describe('settings panel', () => {
       });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
 
-    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
-    expect(provider.tagName).toBe('SELECT');
     expect(fetchProviderOptions).toHaveBeenCalledWith('alpha');
 
-    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'sk-openai-only' } });
-    fireEvent.change(provider, { target: { value: 'deepseek' } });
+    fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'sk-openai-only' } });
+    await selectOption('服务商', 'DeepSeek');
     await waitFor(() => expect(fetchProviderModels).toHaveBeenLastCalledWith('alpha', {
       provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash',
     }));
-    expect((screen.getByLabelText('base url') as HTMLInputElement).value).toBe('https://api.deepseek.com');
-    await waitFor(() => expect((screen.getByLabelText('model') as HTMLSelectElement).value).toBe('deepseek-v4-flash'));
-    expect((screen.getByLabelText(/API Key/) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('服务地址') as HTMLInputElement).value).toBe('https://api.deepseek.com');
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('deepseek-v4-flash'));
+    expect((screen.getByLabelText(/API 密钥/) as HTMLInputElement).value).toBe('');
+  });
+
+  it('allows a manual model name when the provider catalog is available', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const model = await screen.findByRole('combobox') as HTMLInputElement;
+    fireEvent.change(model, { target: { value: 'vendor/private-model' } });
+
+    expect(model.value).toBe('vendor/private-model');
+    expect(screen.getByRole('button', { name: /推理强度/ }).textContent).toContain('关闭');
   });
 
   it('uses the draft key to load CommandCode models and follows each model effort list', async () => {
@@ -102,10 +210,10 @@ describe('settings panel', () => {
     });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
 
-    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
-    fireEvent.change(provider, { target: { value: 'command-code' } });
-    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'cmd-draft-key' } });
+    await selectOption('服务商', 'CommandCode');
+    fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'cmd-draft-key' } });
 
     await waitFor(() => expect(fetchProviderModels).toHaveBeenLastCalledWith('alpha', {
       provider: 'command-code',
@@ -113,21 +221,15 @@ describe('settings panel', () => {
       model: 'deepseek/deepseek-v4-flash',
       apiKey: 'cmd-draft-key',
     }));
-    const model = await screen.findByLabelText('model') as HTMLSelectElement;
-    await waitFor(() => expect(Array.from(model.options).map((option) => option.value)).toEqual([
+    expect(await optionLabels('模型')).toEqual([
       'deepseek/deepseek-v4-flash', 'openai/gpt-5.5',
-    ]));
-    const effort = screen.getByLabelText('reasoning effort') as HTMLSelectElement;
-    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
-      'none', 'low', 'high',
-    ]));
+    ]);
+    expect(await optionLabels('推理强度')).toEqual(['关闭', '低', '高']);
 
-    fireEvent.change(effort, { target: { value: 'low' } });
-    fireEvent.change(model, { target: { value: 'openai/gpt-5.5' } });
-    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
-      'none', 'medium',
-    ]));
-    expect(effort.value).toBe('none');
+    await selectOption('推理强度', '低');
+    await selectOption('模型', 'openai/gpt-5.5');
+    expect(await optionLabels('推理强度')).toEqual(['关闭', '中']);
+    expect(screen.getByRole('button', { name: /推理强度/ }).textContent).toContain('关闭');
   });
 
   it('keeps the generic CommandCode effort choices when the model catalog is unavailable', async () => {
@@ -146,21 +248,18 @@ describe('settings panel', () => {
     });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
 
-    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
-    await waitFor(() => expect((screen.getByLabelText('reasoning effort') as HTMLSelectElement).value).toBe('minimal'));
-    fireEvent.change(provider, { target: { value: 'command-code' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: /推理强度/ }).textContent).toContain('极低'));
+    await selectOption('服务商', 'CommandCode');
 
     const notice = await screen.findByTestId('model-catalog-note');
     expect(notice.textContent).toContain('CommandCode catalog is unavailable');
-    const model = screen.getByLabelText('model') as HTMLInputElement;
+    const model = screen.getByLabelText('模型') as HTMLInputElement;
     fireEvent.change(model, { target: { value: 'vendor/unlisted-model' } });
     expect(model.value).toBe('vendor/unlisted-model');
-    const effort = screen.getByLabelText('reasoning effort') as HTMLSelectElement;
-    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
-      'none', 'low', 'medium', 'high', 'xhigh', 'max',
-    ]));
-    expect(effort.value).toBe('none');
+    expect(await optionLabels('推理强度')).toEqual(['关闭', '低', '中', '高', '极高', '最高']);
+    expect(screen.getByRole('button', { name: /推理强度/ }).textContent).toContain('关闭');
   });
 
   it('shows GLM-4.7-Flash thinking as an on/off mode instead of an effort ladder', async () => {
@@ -198,12 +297,10 @@ describe('settings panel', () => {
 
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
 
-    const thinkingMode = await screen.findByLabelText('thinking mode') as HTMLSelectElement;
-    await waitFor(() => expect(Array.from(thinkingMode.options).map((option) => option.textContent)).toEqual([
-      '关闭思考', '开启思考',
-    ]));
+    const thinkingMode = await screen.findByRole('button', { name: /思考模式/ });
+    expect(await optionLabels('思考模式')).toEqual(['关闭思考', '开启思考']);
     expect(screen.getByText('思考模式')).toBeTruthy();
-    expect(thinkingMode.value).toBe('enabled');
+    expect(thinkingMode.textContent).toContain('开启思考');
   });
 
   it('tests the unsaved provider and endpoint draft instead of the previously saved provider', async () => {
@@ -219,11 +316,11 @@ describe('settings panel', () => {
     });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
 
-    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
-    fireEvent.change(provider, { target: { value: 'deepseek' } });
-    await waitFor(() => expect((screen.getByLabelText('model') as HTMLSelectElement).value).toBe('deepseek-v4-flash'));
-    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'sk-deepseek-draft' } });
+    await selectOption('服务商', 'DeepSeek');
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('deepseek-v4-flash'));
+    fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'sk-deepseek-draft' } });
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
 
     await waitFor(() => expect(testConnection).toHaveBeenCalledWith('alpha', {
@@ -243,7 +340,7 @@ describe('settings panel', () => {
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
 
-    const field = screen.getByLabelText(/API Key/) as HTMLInputElement;
+    const field = screen.getByLabelText(/API 密钥/) as HTMLInputElement;
     expect(field.type).toBe('password');
     expect(field.value).toBe('');
     // 状态只说"配过了"，不说内容。
@@ -253,16 +350,20 @@ describe('settings panel', () => {
 
   it('saves only what the author changed, and forgets the typed key afterwards', async () => {
     vi.mocked(saveModelSettings).mockResolvedValue({ kind: 'ok', settings: { ...settings, model: 'gpt-y' } });
+    vi.mocked(fetchProviderModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: { status: 'succeeded', provider: 'openai', models: [], source: 'builtin', metadataSource: 'unknown' },
+    });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText('model')).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText('模型')).toBeTruthy());
 
-    fireEvent.change(screen.getByLabelText('model'), { target: { value: 'gpt-y' } });
-    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'sk-private' } });
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'gpt-y' } });
+    fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'sk-private' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
 
     await waitFor(() => expect(saveModelSettings).toHaveBeenCalled());
     expect(saveModelSettings).toHaveBeenCalledWith('alpha', { model: 'gpt-y', apiKey: 'sk-private' });
-    await waitFor(() => expect((screen.getByLabelText(/API Key/) as HTMLInputElement).value).toBe(''));
+    await waitFor(() => expect((screen.getByLabelText(/API 密钥/) as HTMLInputElement).value).toBe(''));
     expect(screen.getByTestId('settings-panel').textContent).not.toContain('sk-private');
   });
 
@@ -273,7 +374,7 @@ describe('settings panel', () => {
       message: 'provider connection failed',
     });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText('provider')).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: /服务商/ })).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
     await waitFor(() => expect(screen.getByTestId('connection-verdict').textContent).toContain('连不上'));
@@ -283,7 +384,7 @@ describe('settings panel', () => {
   it('names a simulated answer as simulated, and a real one as the provider it is', async () => {
     vi.mocked(testConnection).mockResolvedValueOnce({ kind: 'simulated' });
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText('provider')).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: /服务商/ })).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
     await waitFor(() => expect(screen.getByTestId('connection-verdict').textContent).toContain('模拟'));
@@ -294,18 +395,4 @@ describe('settings panel', () => {
     await waitFor(() => expect(screen.getByTestId('connection-verdict').textContent).toContain('fake/fake-1'));
   });
 
-  it('the theme switch is what actually selects the second token set', async () => {
-    // 深色令牌一直在 globals.css 里，此前没有任何东西挂上 .dark。
-    document.documentElement.classList.remove('dark');
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText('provider')).toBeTruthy());
-
-    fireEvent.click(screen.getByRole('tab', { name: '深色' }));
-    expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(useThemeStore.getState().theme).toBe('dark');
-
-    fireEvent.click(screen.getByRole('tab', { name: '浅色' }));
-    expect(document.documentElement.classList.contains('dark')).toBe(false);
-    document.documentElement.classList.remove('dark');
-  });
 });

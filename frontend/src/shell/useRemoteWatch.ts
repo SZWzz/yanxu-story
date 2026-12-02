@@ -28,6 +28,8 @@ export function useRemoteWatch({ projectId, intervalMs = POLL_INTERVAL_MS }: Rem
 
   const checkOne = useCallback(
     async (documentId: string) => {
+      const owned = useDocumentsStore.getDraft(documentId);
+      if (!owned || (owned.projectId && owned.projectId !== projectId)) return;
       if (checking.current.has(documentId)) return;
       checking.current.add(documentId);
       try {

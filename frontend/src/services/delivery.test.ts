@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDelivery,
   deliveryDownloadHref,
+  fetchWordCount,
   listDeliveries,
   previewDelivery,
+  saveWordCountTarget,
 } from './delivery';
 
 type Call = { method: string; url: string; body: unknown };
@@ -31,6 +33,7 @@ const READY = {
   issues: [],
   chapter_count: 1,
   chapter_order: ['章节/第一章.md'],
+  preflight: { blocking: [], warnings: [] },
 };
 
 const ROW = {
@@ -82,6 +85,20 @@ describe('delivery client', () => {
     expect(result.preview.issues.map((issue) => issue.code)).toEqual(['no_chapters']);
   });
 
+  it('keeps pending proposals as advisory warnings in an otherwise ready preflight', async () => {
+    respond(200, {
+      ...READY,
+      preflight: { blocking: [], warnings: [{ code: 'pending_proposals', count: 2 }] },
+    });
+
+    const result = await previewDelivery('alpha');
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.preview.status).toBe('ready');
+    expect(result.preview.issues).toEqual([]);
+    expect(result.preview.warnings).toEqual([{ code: 'pending_proposals', count: 2 }]);
+  });
+
   it('keeps chapter references so a blocked issue can open its manuscript', async () => {
     respond(200, {
       ...READY,
@@ -130,4 +147,44 @@ describe('delivery client', () => {
       '/api/story/deliveries/delivery%201/download?project_id=alpha',
     );
   });
+});
+
+it('按交付快照的章节ID顺序读取历史标题，不从当前目录或文件名推断', async () => {
+  respond(200, { deliveries: [{ ...ROW, manifest: {
+    project_id: 'alpha', title: '当时的作品名', chapter_order: ['old/a.md', 'old/c.md'],
+    chapters: ['c1', 'c3'], chapter_metadata: { c3: { title: '第三章 潮声' }, c1: { title: '第一章 旧信' } },
+  } }] });
+  expect(await listDeliveries('alpha')).toMatchObject({ kind: 'ok', artifacts: [{
+    title: '当时的作品名', chapterTitles: ['第一章 旧信', '第三章 潮声'], chapterCount: 2,
+  }] });
+});
+
+it.each([
+  { chapter_order: ['第一章.md'] },
+  { chapter_order: ['a.md', 'b.md'], chapters: ['c1', 'c2'], chapter_metadata: { c1: { title: '只有一章的标题' } } },
+  { project_id: 'beta', chapter_order: ['a.md'], chapters: ['c1'], chapter_metadata: { c1: { title: '其他作品的标题' } } },
+])('缺少完整可信范围时保留未知，不把路径当标题', async manifest => {
+  respond(200, { deliveries: [{ ...ROW, manifest }] });
+  expect(await listDeliveries('alpha')).toMatchObject({ kind: 'ok', artifacts: [{ chapterTitles: null }] });
+});
+
+it('新生成交付与历史列表使用同一份标题快照', async () => {
+  respond(200, { ...ROW, manifest: { title: '定稿名', chapter_order: ['a.md'], chapters: ['c1'], chapter_metadata: { c1: { title: '旧标题' } } } });
+  expect(await createDelivery('alpha')).toMatchObject({ kind: 'ok', artifact: { title: '定稿名', chapterTitles: ['旧标题'] } });
+});
+
+// P0-1（2026-11-24 第二轮审计）：字数统计在真实应用上 100% 失败。
+// 前端打的是 `/api/story/deliveries/word-count`，后端注册的是 `/api/story/word-count`。
+// 以前没有任何测试覆盖这两个 URL，所以它一直没被发现。
+it('字数统计打的是后端真正注册的那条路由', async () => {
+  respond(200, { chapters: [], total: { words: 0, characters: 0 }, target: null });
+  await fetchWordCount('alpha');
+  expect(calls.at(-1)!.url).toBe('/api/story/word-count?project_id=alpha');
+});
+
+it('保存字数目标打的是后端真正注册的那条路由', async () => {
+  respond(200, { target: { words: 1000, characters: null } });
+  await saveWordCountTarget('alpha', { words: 1000, characters: null });
+  expect(calls.at(-1)!.url).toBe('/api/story/word-count/target?project_id=alpha');
+  expect(calls.at(-1)!.method).toBe('PUT');
 });

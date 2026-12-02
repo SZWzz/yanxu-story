@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
+import { Checkbox, Modal } from '@heroui/react';
 
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import type { StoryEntityRow } from '../../../services/story';
 import {
@@ -8,6 +10,8 @@ import {
   reconcileMaterialOperation,
   type MaterialCopyPreview,
 } from '../../../services/storyMaterials';
+
+import '../material-management-heroui.css';
 
 /** 可复制的四类内容；引用属性默认**不**勾（它把副本指向别的资料，要先问过作者）。 */
 export const COPY_PATH_LABELS: ReadonlyArray<{ path: string; label: string; defaultOn?: boolean }> = [
@@ -183,97 +187,105 @@ export function MaterialCopyDialog({
   const payload = preview?.copy_payload;
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-ink/30 p-4">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="复制资料"
-        className="w-full max-w-md space-y-2 rounded-window bg-surface p-3 shadow-card"
-      >
-        <h3 className="text-ui font-semibold text-ink">复制「{source.name}」</h3>
-        <div className="flex items-center gap-1">
-          <label className="text-meta text-ink-3" htmlFor="material-copy-name">
-            新名字
-          </label>
-          <input
-            id="material-copy-name"
-            aria-label="新资料名称"
-            className="h-7 min-w-0 flex-1 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-            value={newName}
-            onChange={(event) => {
-              setError(null);
-              invalidate();
-              setNewName(event.target.value);
-            }}
-          />
-        </div>
-        <ul className="space-y-1">
-          {COPY_PATH_LABELS.map((row) => (
-            <li key={row.path} className="flex items-center gap-1 text-ui text-ink-2">
-              <input
-                type="checkbox"
-                id={`copy-path-${row.path}`}
-                aria-label={`复制${row.label}`}
-                checked={paths.includes(row.path)}
-                onChange={() => toggle(row.path)}
-              />
-              <label htmlFor={`copy-path-${row.path}`}>{row.label}</label>
-            </li>
-          ))}
-        </ul>
-        <p className="text-meta text-ink-3">
-          关系、认知、披露、来源、历史、重点与附件都不会复制。
-        </p>
-
-        {payload ? (
-          <div className="space-y-1 rounded-chip border border-line bg-inset p-2" data-testid="material-copy-preview">
-            <p className="text-meta text-ink-2">
-              会复制成「{payload.new_name}」：
-              {[
-                payload.summary ? '简介' : null,
-                payload.profile ? '专属档案' : null,
-                payload.fields.length ? `扩展属性 ${payload.fields.length} 项` : null,
-                payload.reference_fields.length
-                  ? `引用属性 ${payload.reference_fields.length} 项`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join('、') || '（没有勾选任何内容）'}
+    <Modal.Backdrop
+      isOpen
+      isDismissable={!busy}
+      isKeyboardDismissDisabled={busy}
+      onOpenChange={(next) => { if (!next) onClose(); }}
+      className="fixed inset-0 z-50 bg-ink/30 p-4"
+    >
+      <Modal.Container size="sm" scroll="inside" className="w-full max-w-md">
+        <Modal.Dialog aria-label="复制资料" className="flex max-h-[min(88vh,680px)] w-full flex-col rounded-window bg-surface shadow-card">
+          <Modal.Header className="px-3 pt-3">
+            <h3 className="text-ui font-semibold text-ink">复制「{source.name}」</h3>
+          </Modal.Header>
+          <Modal.Body className="min-h-0 space-y-2 overflow-y-auto px-3 py-2">
+            <ProjectTextField
+              label="新名字"
+              ariaLabel="新资料名称"
+              className="w-full"
+              inputClassName="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui"
+              value={newName}
+              onChange={(value) => {
+                setError(null);
+                invalidate();
+                setNewName(value);
+              }}
+            />
+            <ul className="space-y-1">
+              {COPY_PATH_LABELS.map((row) => (
+                <li key={row.path}>
+                  <Checkbox
+                    aria-label={`复制${row.label}`}
+                    isSelected={paths.includes(row.path)}
+                    onChange={() => toggle(row.path)}
+                    className="text-ui text-ink-2"
+                  >
+                    <Checkbox.Content className="items-center gap-1">
+                      <Checkbox.Control className="size-4 rounded-chip">
+                        <Checkbox.Indicator />
+                      </Checkbox.Control>
+                      {row.label}
+                    </Checkbox.Content>
+                  </Checkbox>
+                </li>
+              ))}
+            </ul>
+            <p className="text-meta text-ink-3">
+              关系、认知、披露、来源、历史、重点与附件都不会复制。
             </p>
-          </div>
-        ) : null}
 
-        <div className="flex flex-wrap items-center gap-1">
-          <Button size="xs" variant="quiet" disabled={busy} onClick={() => void openPreview()}>
-            预览复制
-          </Button>
-          <Button
-            size="xs"
-            disabled={busy || !preview}
-            onClick={() => void execute()}
-          >
-            确认复制
-          </Button>
-          {unknown ? (
-            <Button size="xs" variant="quiet" onClick={() => void reconcile()}>
-              核对回执
+            {payload ? (
+              <div className="space-y-1 rounded-chip border border-line bg-inset p-2" data-testid="material-copy-preview">
+                <p className="text-meta text-ink-2">
+                  会复制成「{payload.new_name}」：
+                  {[
+                    payload.summary ? '简介' : null,
+                    payload.profile ? '专属档案' : null,
+                    payload.fields.length ? `扩展属性 ${payload.fields.length} 项` : null,
+                    payload.reference_fields.length
+                      ? `引用属性 ${payload.reference_fields.length} 项`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join('、') || '（没有勾选任何内容）'}
+                </p>
+              </div>
+            ) : null}
+            {notice ? (
+              <p role="status" className="text-meta text-ink-2" data-testid="material-copy-notice">
+                {notice}
+              </p>
+            ) : null}
+            {error ? (
+              <p role="alert" className="text-meta text-red">
+                {error}
+              </p>
+            ) : null}
+          </Modal.Body>
+
+          <Modal.Footer className="flex flex-wrap items-center gap-1 px-3 pb-3 pt-1">
+            <Button size="xs" variant="quiet" disabled={busy} onClick={() => void openPreview()}>
+              预览复制
             </Button>
-          ) : null}
-          <Button size="xs" variant="quiet" onClick={onClose}>
-            关闭复制
-          </Button>
-        </div>
-        {notice ? (
-          <p role="status" className="text-meta text-ink-2" data-testid="material-copy-notice">
-            {notice}
-          </p>
-        ) : null}
-        {error ? (
-          <p role="alert" className="text-meta text-red">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </div>
+            <Button
+              size="xs"
+              disabled={busy || !preview}
+              onClick={() => void execute()}
+            >
+              确认复制
+            </Button>
+            {unknown ? (
+              <Button size="xs" variant="quiet" onClick={() => void reconcile()}>
+                核对回执
+              </Button>
+            ) : null}
+            <Button size="xs" variant="quiet" onClick={onClose}>
+              关闭复制
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
   );
 }

@@ -1,0 +1,2 @@
+/* Keep the settings-only HeroUI styles inside the lazy Settings workspace. */
+@import '../../components/forms/project-fields.css';

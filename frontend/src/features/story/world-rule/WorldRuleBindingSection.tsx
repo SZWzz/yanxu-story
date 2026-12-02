@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import { Button } from '../../../components/ui/Button';
 import {
   fetchEntities,
@@ -143,21 +144,16 @@ export function WorldRuleBindingSection({
           <p className="mt-1 text-meta text-ink-3">世界规则使用专属归属设置，不登记成普通关系。</p>
         </div>
         <div className="flex min-w-[220px] flex-1 items-end gap-2 sm:max-w-[430px]">
-          <label className="min-w-0 flex-1 text-meta text-ink-3">
-            绑定的世界
-            <select
-              aria-label="所属世界"
-              className="mt-1 block w-full rounded-control border border-line bg-inset px-2.5 py-2 text-ui text-ink"
-              value={selectedWorldId}
-              disabled={owner.kind !== 'ok' || worlds.kind !== 'ok' || saving}
-              onChange={(event) => { setSelectedWorldId(event.target.value); setError(null); setNotice(null); }}
-            >
-              <option value="">暂不归属世界</option>
-              {worlds.kind === 'ok' ? worlds.value.map((world) => (
-                <option key={world.id} value={world.id}>{world.label}</option>
-              )) : null}
-            </select>
-          </label>
+          <ProjectSelect
+            className="min-w-0 flex-1"
+            label="绑定的世界"
+            ariaLabel="所属世界"
+            value={selectedWorldId || null}
+            placeholder="暂不归属世界"
+            options={worlds.kind === 'ok' ? worlds.value.map((world) => ({ id: world.id, label: world.label })) : []}
+            disabled={owner.kind !== 'ok' || worlds.kind !== 'ok' || saving}
+            onChange={(next) => { setSelectedWorldId(next ?? ''); setError(null); setNotice(null); }}
+          />
           <Button
             size="sm"
             disabled={owner.kind !== 'ok' || worlds.kind !== 'ok' || alreadySelected || saving}

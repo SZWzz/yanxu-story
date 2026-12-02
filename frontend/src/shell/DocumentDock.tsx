@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
-import { MarkdownEditor, forgetEditorState } from '../components/editor/MarkdownEditor';
+import { forgetEditorState } from '../components/editor/editorStateCache';
 import { MarkdownPreview } from '../components/editor/MarkdownPreview';
+import { ReadingPreferences } from '../components/editor/ReadingPreferences';
+import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
-import { Button } from '../components/ui/Button';
-import { LayoutLeft, LayoutRight, SidebarCollapse, SidebarExpand } from 'iconoir-react';
+import { Button as HeroButton, ToggleButton } from '@heroui/react';
+import { ArrowLeft, EditPencil, Expand, Eye, FloppyDisk, LayoutLeft, LayoutRight, MoreHoriz, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
+import { shouldOverlayDockTree } from '../domain/layout';
+import { handleFocusTrapKey } from '../lib/focusTrap';
 import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
@@ -15,6 +20,15 @@ import { readDocument } from '../services/documents';
 import { fetchChapters } from '../services/story';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
+import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
+
+function createLazyMarkdownEditor() {
+  return lazy(() => import('../components/editor/MarkdownEditor').then(({ MarkdownEditor }) => ({
+    default: MarkdownEditor,
+  })));
+}
+
+const InitialMarkdownEditor = createLazyMarkdownEditor();
 import { useStorySyncNoticeStore } from '../state/storySync';
 import { StorySyncNotice } from '../features/story/StorySyncNotice';
 import { manualSave, useAutosave } from './useAutosave';
@@ -25,6 +39,8 @@ import { evidenceMatchesSourceRevision, locateEvidenceRange } from '../domain/ev
 import type { EvidenceSelection } from '../state/documents';
 
 type Feedback = { tone: 'ok' | 'warn' | 'error'; text: string };
+const toolbarActionClass = 'inline-flex! h-11! min-h-11! sm:h-8! sm:min-h-8! min-w-0! items-center! justify-center! gap-2! rounded-control! px-2! text-ui! font-medium! shadow-none!';
+const toolbarIconClass = 'inline-flex! size-11! sm:size-8! min-w-0! shrink-0 items-center! justify-center! rounded-control! p-0! text-ink-2! shadow-none! hover:bg-hover';
 
 /**
  * The right-hand document workspace. It renders the *one* document state owner
@@ -47,7 +63,15 @@ export function DocumentDock({
   treeWidthPx = 200,
   onToggleDockSide,
   dockSideLockedReason = null,
+  focused = false,
+  onToggleFocus,
+  onReturnWriting,
+  onQuickOpen,
 }: {
+  onQuickOpen?: () => void;
+  onReturnWriting?: () => void;
+  focused?: boolean;
+  onToggleFocus?: () => void;
   projectId: string;
   /** Idle time before a draft is written; `GET /api/config` → autosaveDelayMs. */
   autosaveDelayMs?: number;
@@ -71,6 +95,7 @@ export function DocumentDock({
   dockSideLockedReason?: string | null;
 }) {
   const openDocuments = useDocumentsStore((state) => state.openDocuments);
+  const scopedDocuments = useMemo(() => openDocuments.filter(document => !document.projectId || document.projectId === projectId), [openDocuments, projectId]);
   const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
   const setActive = useDocumentsStore((state) => state.setActive);
   const updateDraft = useDocumentsStore((state) => state.updateDraft);
@@ -95,17 +120,107 @@ export function DocumentDock({
     activeDocumentId ? state.editorEditRequests[activeDocumentId] ?? null : null,
   );
   const [preview, setPreview] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const readingPreferences = useWritingPreferences(state => state.preferences);
   /** 草稿树开合（Figma 017）：这是这一栏自己的摆法，跟文稿栏宽度无关。 */
   const [treeCollapsed, setTreeCollapsed] = useState(false);
+  /**
+   * UI-05：窄窗口里正文优先。文件树不再是常驻侧栏，而是按需覆盖层。
+   *
+   * 判据是**窗口**宽度（`shouldOverlayDockTree`），不是文稿栏自己多宽：旧规则拿
+   * 文稿栏 `< 760` 当窄，1440 窗口下文稿栏默认 676px，于是每一台笔记本一开文稿
+   * 就把树变成浮层、压住正文首行 269px（2026-11-22 实测）。窗口回到宽屏时保持
+   * 作者的显式选择，不偷偷改回去。
+   */
+  const dockRef = useRef<HTMLElement>(null);
+  const narrowRef = useRef(false);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const element = dockRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const applyWidth = (width: number) => {
+      if (width <= 0) return;
+      const next = shouldOverlayDockTree(window.innerWidth, width);
+      const entering = next && !narrowRef.current;
+      narrowRef.current = next;
+      setNarrow(next);
+      if (entering && (window.innerWidth < 480 || useDocumentsStore.getState().activeDocumentId)) setTreeCollapsed(true);
+    };
+    // Decide before the first paint: a reopened manuscript must not flash its directory.
+    const style = getComputedStyle(element);
+    applyWidth(element.getBoundingClientRect().width - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0'));
+    const observer = new ResizeObserver((entries) => applyWidth(entries[0]?.contentRect.width ?? element.clientWidth));
+    observer.observe(element);
+    // 窗口变宽/变窄也要重判：只观察文稿栏会漏掉"窗口从 900 拉到 1440"这一档。
+    const onWindowResize = () => applyWidth(element.clientWidth);
+    window.addEventListener('resize', onWindowResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', onWindowResize);
+    };
+  }, []);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const active = openDocuments.find((document) => document.documentId === activeDocumentId);
+  const active = scopedDocuments.find((document) => document.documentId === activeDocumentId);
   /**
    * 文稿 → 章身份（B13）：只从服务端章节目录的 `note_path` 映射，不用文件名/标题猜。
    * 没有回调（没接蓝图面）就不取、也不画这个动作。
    */
   const [chapterByPath, setChapterByPath] = useState<
-    Record<string, { id: string; title: string; savedRevisionId: string | null }>
+    Record<string, { id: string; title: string; status: string; savedRevisionId: string | null }>
   >({});
+  const [chapterStatusEpoch, setChapterStatusEpoch] = useState(0);
+  const chapterMenu = useRef<HTMLDetailsElement>(null);
+  const toggleFocus = useCallback(() => {
+    if (chapterMenu.current) chapterMenu.current.open = false;
+    onToggleFocus?.();
+    requestAnimationFrame(() => dockRef.current?.querySelector<HTMLElement>('.cm-content')?.focus());
+  }, [onToggleFocus]);
+  useEffect(() => {
+    if (!focused) return;
+    const exit = (event: KeyboardEvent) => {
+      const overlay = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], .cm-search')).some(node => !node.closest('[hidden], [inert]') && getComputedStyle(node).display !== 'none');
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chapterMenu.current?.open || overlay) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleFocus();
+    };
+    window.addEventListener('keydown', exit, true);
+    return () => window.removeEventListener('keydown', exit, true);
+  }, [focused, toggleFocus]);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      const menu = chapterMenu.current;
+      if (!menu?.open || document.querySelector('[role="alertdialog"]') || menu.contains(event.target as Node)) return;
+      menu.open = false;
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, []);
+  /**
+   * 覆盖层态的文件树是一层浮起来的抽屉，必须有出口：Escape 关、Tab 不逃到背后页面。
+   * 并排态（`narrow === false`）不挂这些监听 —— 那时树是版面的一部分，不是浮层。
+   */
+  const treeOverlayOpen = narrow && !treeCollapsed && !focused;
+  const treePanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!treeOverlayOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        // 菜单/对话框自己先处理 Escape；它们开着时这一层不该抢。
+        // 注意排除树自己：覆盖态的树本身就是 `role="dialog"`。
+        const blocking = Array.from(
+          document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]'),
+        ).some((node) => node !== treePanelRef.current && !node.closest('[hidden], [inert]'));
+        if (blocking) return;
+        event.preventDefault();
+        setTreeCollapsed(true);
+        return;
+      }
+      if (handleFocusTrapKey(event, treePanelRef.current)) event.preventDefault();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [treeOverlayOpen]);
   const wantsChapterActions = Boolean(onOpenBlueprint || onDiscussChapter || onReviewChapter);
   useEffect(() => {
     if (!wantsChapterActions) return;
@@ -120,6 +235,7 @@ export function DocumentDock({
               {
                 id: row.id,
                 title: row.title || row.note_path,
+                status: row.status ?? 'planned',
                 savedRevisionId: row.current_revision_id ?? null,
               },
             ]),
@@ -128,14 +244,16 @@ export function DocumentDock({
       })
       .catch(() => {});
     return () => { mounted = false; };
-  }, [wantsChapterActions, projectId]);
+  }, [wantsChapterActions, projectId, chapterStatusEpoch]);
   const chapterForActive = active ? chapterByPath[active.path] ?? null : null;
+  const dockSideHint = dockSideLockedReason
+    ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`;
 
-  useDraftRecovery(projectId, openDocuments);
+  useDraftRecovery(projectId, scopedDocuments);
   useRecoveryCleanup();
   const recheckRemote = useRemoteWatch({ projectId });
   // Paused while a conflict is on screen: the author decides, not the timer.
-  useAutosave({ projectId, delayMs: autosaveDelayMs, enabled: conflictFor === null });
+  useAutosave({ projectId, delayMs: autosaveDelayMs, enabled: !scopedDocuments.some(document => document.documentId === conflictFor) });
 
   // Sync notices are keyed by project: switching projects must not leave the previous
   // project's pending state on screen (nor keep it in memory).
@@ -158,11 +276,13 @@ export function DocumentDock({
         // The path the backend answers with wins over the one the tree row carried: a
         // rename that landed while the tree was stale must not re-open the old name.
         openDocument({
+          projectId,
           documentId: entry.documentId,
           path: result.path,
           content: result.content,
           fingerprint: result.fingerprint,
         });
+        if (narrowRef.current) setTreeCollapsed(true);
         if (documentAtReadStart && !documentAtReadStart.dirty) {
           // Reopening the same tab normally just focuses it. A server read is also an
           // explicit version check: absorb it only if that tab remains on the base
@@ -296,113 +416,152 @@ export function DocumentDock({
   return (
     <section
       id="document-panel"
+      ref={dockRef}
       aria-label="文稿工作区"
-      className="@container flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 text-ink shadow-figma-workspace md:p-4"
+      data-focus-mode={focused ? 'true' : 'false'}
+      style={{ '--manuscript-size': `${readingPreferences.fontSize}px`, '--manuscript-leading': readingPreferences.lineHeight, '--reading-max': `${readingPreferences.width}px` } as CSSProperties}
+      className="@container relative flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 text-ink shadow-figma-workspace md:p-4"
     >
-      <header className="flex min-h-8 shrink-0 items-center gap-2">
-        <Button
-          variant="quiet"
-          size="xs"
-          aria-label="文稿栏停靠方向"
-          aria-pressed={dockSide === 'left'}
-          title={dockSideLockedReason ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`}
-          disabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
-          onClick={() => onToggleDockSide?.()}
-          className="h-8! w-8! shrink-0 rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover"
-        >
-          {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
-        </Button>
-        <Button
-          variant="quiet"
-          size="xs"
+      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-2">
+
+        <ToggleButton
+          variant="ghost"
+          size="sm"
           aria-label={treeCollapsed ? '展开草稿树' : '收起草稿树'}
-          aria-pressed={treeCollapsed}
-          title={treeCollapsed ? '展开草稿树（作者嫌正文太窄时收着）' : '收起草稿树，把宽度还给正文'}
-          onClick={() => setTreeCollapsed((collapsed) => !collapsed)}
-          className="h-8! w-8! shrink-0 rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover"
+          aria-expanded={!treeCollapsed}
+          aria-controls="document-tree-panel"
+          aria-description={treeCollapsed ? '展开草稿树（作者嫌正文太窄时收着）' : '收起草稿树，把宽度还给正文'}
+          isSelected={treeCollapsed}
+          onChange={() => setTreeCollapsed((collapsed) => !collapsed)}
+          className={cn('h-11! w-11! sm:h-8! sm:w-8! shrink-0 rounded-control! bg-field p-0! text-ink-2 shadow-none hover:bg-hover', focused && 'hidden!')}
         >
           <SidebarExpand className={treeCollapsed ? 'size-4' : 'size-4 hidden'} aria-hidden />
           <SidebarCollapse className={treeCollapsed ? 'size-4 hidden' : 'size-4'} aria-hidden />
-        </Button>
+        </ToggleButton>
         <h2 className="text-title font-semibold">文稿</h2>
-        <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto">
-          <Button
-            variant="quiet"
-            size="xs"
-            onClick={() => setPreview((value) => !value)}
-            aria-pressed={preview}
-            disabled={!active}
+        {focused ? <span className="text-meta text-ink-3">专注</span> : null}
+        {onReturnWriting ? <HeroButton variant="ghost" size="sm" onPress={onReturnWriting} aria-label="返回写作文稿" className="min-h-11! text-ui! sm:min-h-8!">返回写作</HeroButton> : null}
+        <div role="group" aria-label="文稿操作" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+          <div className="flex items-center gap-2">
+          <ToggleButton
+            variant="ghost"
+            size="sm"
+            className={cn(toolbarActionClass, 'border border-line bg-field text-ink-2 hover:bg-hover')}
+            onChange={setPreview}
+            isSelected={preview}
+            isDisabled={!active}
           >
-            {preview ? '编辑' : '预览'}
-          </Button>
-          <Button variant="quiet" size="xs" onClick={() => void saveNow()} disabled={!active}>
-            保存
-          </Button>
-          <Button variant="quiet" size="xs" onClick={onToggleMaximize} aria-pressed={maximized}>
-            {maximized ? '返回任务' : '放大'}
-          </Button>
+            {preview ? <EditPencil className="size-4 shrink-0" aria-hidden /> : <Eye className="size-4 shrink-0" aria-hidden />}
+            <span>{preview ? '编辑' : '预览'}</span>
+          </ToggleButton>
+          <HeroButton className={toolbarActionClass} variant="primary" size="sm" onPress={() => void saveNow()} isDisabled={!active}>
+            <FloppyDisk className="size-4 shrink-0" aria-hidden /><span>保存</span>
+          </HeroButton>
+          </div>
+          <div role="group" aria-label="文稿布局" className="flex items-center gap-1 border-l border-line pl-2">
+          <span className="inline-flex" title={focused ? '退出专注写作（Esc）' : maximized ? '返回任务，保留当前文稿' : '放大文稿'}>
+          <ToggleButton className={toolbarIconClass} variant="ghost" size="sm" onChange={focused ? toggleFocus : onToggleMaximize} isSelected={focused || maximized} aria-label={focused ? '退出专注' : maximized ? '返回任务' : '放大'}>
+            {maximized ? <ArrowLeft className="size-4" aria-hidden /> : <Expand className="size-4" aria-hidden />}
+          </ToggleButton>
+          </span>
+          <details ref={chapterMenu} className="relative" onKeyDown={(event) => {
+            if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); event.stopPropagation(); }
+          }}>
+            <summary role="button" aria-label="文稿更多选项" title="文稿更多选项" className="flex size-11 sm:size-8 cursor-pointer list-none items-center justify-center rounded-control text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden"><MoreHoriz className="size-4" aria-hidden /></summary>
+            <div className="absolute top-full right-0 z-30 mt-2 flex max-h-[calc(100dvh-160px)] w-64 max-w-[calc(100vw-80px)] flex-col items-stretch gap-1 overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-2 shadow-overlay [&>button]:h-auto [&>button]:min-h-11 [&>button]:w-full [&>button]:justify-start [&>button]:whitespace-normal [&>button]:py-2">
+          <p className="px-2 text-meta text-ink-3">阅读与布局</p>
+          {onQuickOpen ? <HeroButton variant="ghost" size="sm" onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onQuickOpen(); }} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">搜索与跳转</HeroButton> : null}
+          {onToggleFocus ? <HeroButton variant="ghost" size="sm" isDisabled={!active} onPress={toggleFocus} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">{focused ? '退出专注写作' : '专注写作'}</HeroButton> : null}
+          <ReadingPreferences />
+          <ToggleButton variant="ghost" size="sm" isSelected={showLineNumbers} onChange={setShowLineNumbers} className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!">
+            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? '✓' : ''}</span><span>显示行号</span>
+          </ToggleButton>
+        <span className="block" title={dockSideHint}>
+          <ToggleButton
+            variant="ghost"
+            size="sm"
+            aria-label="文稿栏停靠方向"
+            aria-description={dockSideHint}
+            isSelected={dockSide === 'left'}
+            isDisabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
+            onChange={() => onToggleDockSide?.()}
+            className="flex! h-auto! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! bg-transparent! px-2! py-2! text-ui! text-ink-2 shadow-none hover:bg-hover"
+          >
+            {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
+            停靠在{dockSide === 'left' ? '左侧' : '右侧'}
+          </ToggleButton>
+        </span>
+          {dockSideLockedReason ? <p className="px-2 pb-2 text-meta text-ink-3">仅并排显示时可调整停靠方向。</p> : null}
+          {chapterForActive ? <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">本章操作</p> : null}
           {onOpenBlueprint && chapterForActive ? (
-            <Button
-              variant="quiet"
-              size="xs"
-              onClick={() => onOpenBlueprint(chapterForActive.id)}
+            <HeroButton
+              variant="tertiary"
+              size="sm"
+              onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onOpenBlueprint(chapterForActive.id); }}
               aria-label="打开本章蓝图"
             >
               本章蓝图
-            </Button>
+            </HeroButton>
           ) : null}
           {onDiscussChapter && chapterForActive ? (
-            <Button
-              variant="quiet"
-              size="xs"
-              onClick={() => onDiscussChapter(chapterForActive.id, chapterForActive.title)}
+            <HeroButton
+              variant="tertiary"
+              size="sm"
+              onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onDiscussChapter(chapterForActive.id, chapterForActive.title); }}
               aria-label="讨论本章"
             >
               讨论本章
-            </Button>
+            </HeroButton>
           ) : null}
           {onReviewChapter && chapterForActive ? (
-            <Button
-              variant="quiet"
-              size="xs"
-              onClick={() => onReviewChapter(chapterForActive.id, chapterForActive.savedRevisionId)}
+            <HeroButton
+              variant="tertiary"
+              size="sm"
+              onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onReviewChapter(chapterForActive.id, chapterForActive.savedRevisionId); }}
               aria-label={
                 chapterForActive.savedRevisionId
                   ? `审阅已保存正文 ${chapterForActive.title}（保存版本 ${chapterForActive.savedRevisionId}）`
                   : `审阅已保存正文 ${chapterForActive.title}`
               }
-              title="审的是服务器上已保存的那一版；屏幕上未保存的修改不在这次审阅里。"
+              aria-description="审的是服务器上已保存的那一版；屏幕上未保存的修改不在这次审阅里。"
             >
               {/* 脏稿就在旁边时，按钮自己把这件事说出来，不靠作者去猜。 */}
               {active?.dirty ? '审阅已保存正文（不含未保存修改）' : '审阅已保存正文'}
-            </Button>
+            </HeroButton>
           ) : null}
-          <Button variant="quiet" size="xs" onClick={onClose} aria-label="收起文稿工作区">
-            收起
-          </Button>
-        </span>
+          {chapterForActive ? <ChapterStatusAction projectId={projectId} chapterId={chapterForActive.id} status={chapterForActive.status} onChanged={() => setChapterStatusEpoch((value) => value + 1)} /> : null}
+            </div>
+          </details>
+          <span className="inline-flex" title="收起文稿，保留草稿">
+          <HeroButton className={toolbarIconClass} variant="ghost" size="sm" onPress={onClose} aria-label="收起文稿工作区">
+            <Xmark className="size-4" aria-hidden />
+          </HeroButton>
+          </span>
+          </div>
+        </div>
       </header>
 
-      <DocumentTabs
-        documents={openDocuments}
+      {!focused ? <DocumentTabs
+        documents={scopedDocuments}
+        titles={chapterByPath}
         activeDocumentId={activeDocumentId}
         onSelect={setActive}
         onClose={closeDocument}
-      />
+      /> : null}
 
-      <RemoteChange documentId={activeDocumentId} onRecheck={() => void recheckRemote()} />
+      <RemoteChange documentId={active?.documentId ?? null} onRecheck={() => void recheckRemote()} />
 
       {/* Mounted at the place saving actually happens, and keyed by project + document so
           a notice can never be read under the wrong project. It offers "open the
           manuscript" and a read-only requery — no pairing picker, no auto-repair. */}
       <StorySyncNotice
         projectId={projectId}
-        documentId={activeDocumentId}
+        documentId={active?.documentId ?? null}
         documentPath={active?.path ?? null}
         onOpenManuscript={(path) => void openByPath(path)}
       />
 
-      {recoveryPrompt && (
+      {recoveryPrompt && scopedDocuments.some(document => document.documentId === recoveryPrompt.documentId) && (
         <RecoveryPrompt
           prompt={recoveryPrompt}
           onAccept={() => useDocumentsStore.getState().acceptRecovery()}
@@ -414,26 +573,55 @@ export function DocumentDock({
         />
       )}
 
-      <div className="flex min-h-0 flex-1 gap-3">
-        {treeCollapsed ? null : (
+      <div className="relative flex min-h-0 flex-1 gap-3">
+        {treeOverlayOpen ? (
+          // 覆盖层的遮罩：点它收起目录。它同时是"背后正文此刻不可点"的视觉交代 ——
+          // 没有遮罩时，作者会以为浮层旁边那块正文还能直接编辑。
+          <button
+            type="button"
+            aria-label="收起目录并回到正文"
+            data-testid="dock-tree-scrim"
+            onClick={() => setTreeCollapsed(true)}
+            // `/55` 而不是 `/40`：`prefers-reduced-transparency` 在当前 Chromium 里
+            // 不生效（2026-11-23 实测），所以默认值必须自己够清楚。
+            className="absolute inset-0 z-10 cursor-default rounded-card bg-canvas/55"
+          />
+        ) : null}
+        {treeCollapsed || focused ? null : (
           // No `hidden md:flex` here: below 768px the tree was the only way to reach a
           // file, and hiding it left a narrow-window author with a document workspace
           // they could not open anything in. The header's collapse button is the
           // affordance for making room.
           <div
+            id="document-tree-panel"
+            ref={treePanelRef}
             data-testid="dock-tree"
-            className="flex min-h-0 shrink-0 overflow-hidden"
-            style={{ width: treeWidthPx }}
+            role={narrow ? 'dialog' : undefined}
+            aria-modal={narrow ? true : undefined}
+            aria-label={narrow ? '草稿树' : undefined}
+            className={
+              narrow
+                ? 'absolute inset-y-0 left-0 z-20 flex min-h-0 w-[min(18rem,85%)] shrink-0 overflow-hidden rounded-card border border-line bg-surface shadow-overlay'
+                : 'flex min-h-0 shrink-0 overflow-hidden'
+            }
+            style={narrow ? undefined : { width: treeWidthPx }}
           >
             <DocumentTree projectId={projectId} onOpenDocument={openFromTree} />
           </div>
         )}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card" data-testid="manuscript-paper">
           {active ? (
             <>
+              <header className="shrink-0 border-b border-line-soft">
+                <div className="mx-auto w-full max-w-[var(--reading-max)] px-[clamp(16px,3cqi,40px)] py-4">
+                <h3 className="truncate text-title font-semibold" title={chapterForActive?.title || active.path}>{chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '')}</h3>
+                <p className="mt-1 truncate text-meta text-ink-3" title={active.path}>{active.path}</p>
+                </div>
+              </header>
               {preview ? (
                 <div className="flex min-h-0 flex-1 flex-col p-3">
                   <MarkdownPreview
+                    manuscript
                     source={active.draft}
                     currentPath={active.path}
                     projectId={projectId}
@@ -450,48 +638,56 @@ export function DocumentDock({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-0 flex-1 flex-col pt-4">
-                  <MarkdownEditor
-                    documentId={active.documentId}
-                    value={active.draft}
-                    scrollTop={active.scrollTop}
-                    onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
-                    onSelect={(selection) => setSelection(active.documentId, selection)}
-                    onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
-                    onSave={() => void saveNow()}
-                    selectionRequest={editorSelectionRequest && {
-                      start: editorSelectionRequest.start,
-                      end: editorSelectionRequest.end,
-                      token: editorSelectionRequest.token,
-                    }}
-                    onSelectionRequestHandled={(token) =>
-                      useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
-                    }
-                    editRequest={
-                      editorEditRequest?.documentId === active.documentId ? editorEditRequest : null
-                    }
-                    onEditRequestHandled={(token, outcome) => {
-                      useDocumentsStore.getState().clearEditorEditRequest(active.documentId, token);
-                      if (outcome === 'conflict') {
-                        setFeedback({
-                          tone: 'warn',
-                          text: '规则补写没能自动合入当前正文；你的草稿保持不变',
-                        });
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <Suspense fallback={(
+                    <div
+                      role="status"
+                      aria-label="正文编辑器加载中"
+                      aria-busy="true"
+                      className="flex min-h-0 flex-1 items-center justify-center text-ui text-ink-3"
+                    >
+                      正在加载正文编辑器…
+                    </div>
+                  )}>
+                    <InitialMarkdownEditor
+                      readingPreferences={readingPreferences}
+                      documentId={active.documentId}
+                      showLineNumbers={showLineNumbers}
+                      value={active.draft}
+                      scrollTop={active.scrollTop}
+                      onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
+                      onSelect={(selection) => setSelection(active.documentId, selection)}
+                      onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
+                      onSave={() => void saveNow()}
+                      selectionRequest={editorSelectionRequest && {
+                        start: editorSelectionRequest.start,
+                        end: editorSelectionRequest.end,
+                        token: editorSelectionRequest.token,
+                      }}
+                      onSelectionRequestHandled={(token) =>
+                        useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
                       }
-                    }}
-                  />
+                      editRequest={
+                        editorEditRequest?.documentId === active.documentId ? editorEditRequest : null
+                      }
+                      onEditRequestHandled={(token, outcome) => {
+                        useDocumentsStore.getState().clearEditorEditRequest(active.documentId, token);
+                        if (outcome === 'conflict') {
+                          setFeedback({
+                            tone: 'warn',
+                            text: '规则补写没能自动合入当前正文；你的草稿保持不变',
+                          });
+                        }
+                      }}
+                    />
+                  </Suspense>
                 </div>
               )}
-              <p className="mx-4 flex min-h-8 shrink-0 items-center gap-2 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
+              <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
                 <span>·</span>
                 <span>{stats.words} 词 / {stats.characters} 字</span>
-                <span>·</span>
-                <span>
-                  {active.selection && active.selection.end > active.selection.start
-                    ? `选中 ${active.selection.end - active.selection.start} 字`
-                    : '未选中'}
-                </span>
+                {active.selection && active.selection.end > active.selection.start ? <span>· 选中 {active.selection.end - active.selection.start} 字</span> : null}
                 {feedback && (
                   <span
                     className={cn(
@@ -507,9 +703,15 @@ export function DocumentDock({
               </p>
             </>
           ) : (
-            <p role="status" className="grid min-h-0 flex-1 place-content-center text-ui text-ink-3">
-              没有打开的文档。
-            </p>
+            <WorkspaceEmptyState
+              label="文稿起步提示"
+              title="从一份文稿开始"
+              icon={<Page className="size-8" />}
+              description={treeCollapsed
+                ? '打开目录，选择已有文稿，或通过「＋」新建、导入 Markdown 文稿。'
+                : '从左侧目录打开文稿，或通过目录上方的「＋」新建、导入 Markdown 文稿。'}
+              action={treeCollapsed ? { label: '浏览文稿目录', onClick: () => setTreeCollapsed(false) } : undefined}
+            />
           )}
         </div>
       </div>
@@ -565,12 +767,12 @@ function RecoveryPrompt({
         而服务器版本已经变化。要先看本机版本吗？
       </span>
       <span className="ml-auto flex items-center gap-1">
-        <Button variant="quiet" size="xs" onClick={onAccept}>
+        <HeroButton variant="tertiary" size="sm" onPress={onAccept}>
           用本机草稿
-        </Button>
-        <Button variant="quiet" size="xs" onClick={onDismiss}>
+        </HeroButton>
+        <HeroButton variant="tertiary" size="sm" onPress={onDismiss}>
           保留服务器版本
-        </Button>
+        </HeroButton>
       </span>
     </div>
   );
@@ -581,7 +783,9 @@ function DocumentTabs({
   activeDocumentId,
   onSelect,
   onClose,
+  titles,
 }: {
+  titles: Record<string, { title: string }>;
   documents: DocumentDraft[];
   activeDocumentId: string | null;
   onSelect: (documentId: string) => void;
@@ -592,31 +796,42 @@ function DocumentTabs({
     <ul className="flex min-h-8 shrink-0 flex-nowrap gap-1 overflow-x-auto" aria-label="已打开文档">
       {documents.map((document) => {
         const selected = document.documentId === activeDocumentId;
+        const label = titles[document.path]?.title || document.path.split('/').pop()?.replace(/\.md$/i, '') || document.path;
         return (
           <li key={document.documentId} className="min-w-0 shrink-0">
             <span
               className={cn(
-                'inline-flex h-8 max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
+                'inline-flex min-h-9 max-w-[240px] items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
                 selected ? 'bg-surface text-ink shadow-card' : 'text-ink-2 hover:bg-hover',
               )}
             >
-              <button type="button" onClick={() => onSelect(document.documentId)} className="truncate">
-                {document.path}
-              </button>
+              <HeroButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-pressed={selected}
+                aria-label={`${label}（${document.path}）`}
+                onPress={() => onSelect(document.documentId)}
+                className="min-w-0! justify-start! truncate! p-0! text-ui!"
+              >
+                <span className="truncate" title={document.path}>{label}</span>
+              </HeroButton>
               {document.dirty && (
                 // Dirty reads as text too, not only as a dot or colour.
                 <span aria-label="有未保存修改" className="shrink-0 text-orange">
                   ●
                 </span>
               )}
-              <button
+              <HeroButton
                 type="button"
-                onClick={() => onClose(document.documentId)}
+                size="sm"
+                variant="ghost"
+                onPress={() => onClose(document.documentId)}
                 aria-label={`关闭 ${document.path}`}
-                className="size-4 shrink-0 rounded-full hover:bg-hover-2"
+                className="size-11! sm:size-8! min-w-0! shrink-0 rounded-control! p-0! text-ui! hover:bg-hover-2"
               >
                 ×
-              </button>
+              </HeroButton>
             </span>
           </li>
         );

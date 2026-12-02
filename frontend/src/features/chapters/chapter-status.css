@@ -1,0 +1,5 @@
+@reference '../../design/globals.css';
+@import 'tw-animate-css';
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/alert-dialog.css' layer(components);

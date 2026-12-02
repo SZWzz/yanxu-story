@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'iconoir-react';
+import { Disclosure } from '@heroui/react';
 
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { STORY_SECTION_ACTION_CLASS } from './storyActionStyles';
 
 import {
@@ -52,6 +54,8 @@ const VISIBILITY_REASON: Record<string, string> = {
   'pov-limited': '这条资料只有名单里点名的人能用；其余资料沿用「公开」。',
   private: '这条资料不进任何模型输入，作者档也一样。',
 };
+
+const NO_DISCLOSURE_POSITION = '__storyide_no_disclosure_position__';
 
 export function EntityScopeSections({
   projectId,
@@ -369,24 +373,20 @@ export function EntityScopeSections({
         {visibility === 'pov-limited' && manageOpen && scope.kind === 'ready' ? (
           <div className="mt-2 space-y-2 rounded-control border border-line bg-inset p-2 text-ui" data-testid="visibility-manage">
             <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1 text-ink-2">
-                点名给
-                <select
-                  aria-label="把这条资料点名给"
-                  value={grantCandidate}
-                  onChange={(event) => setGrantCandidate(event.target.value)}
-                  className="h-7 rounded-control bg-field px-1.5 text-ui text-ink"
-                >
-                  <option value="">选一个人物</option>
-                  {entityOptions
-                    .filter((option) => !grantRows.some((row) => row.entity_id === option.id))
-                    .map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.label}
-                      </option>
-                    ))}
-                </select>
-              </label>
+              <ProjectSelect
+                label="点名给"
+                ariaLabel="把这条资料点名给"
+                value={grantCandidate}
+                disabled={grantBusy}
+                placeholder="选一个人物"
+                className="w-auto min-w-36"
+                labelClassName="text-ui text-ink-2"
+                triggerClassName="h-7 rounded-control bg-field px-1.5 text-ui text-ink"
+                options={entityOptions
+                  .filter((option) => !grantRows.some((row) => row.entity_id === option.id))
+                  .map((option) => ({ id: option.id, label: option.label }))}
+                onChange={(value) => setGrantCandidate(value ?? '')}
+              />
               <Button size="xs" disabled={grantBusy || grantCandidate === ''} onClick={() => void grant(grantCandidate)}>
                 加入名单
               </Button>
@@ -462,35 +462,35 @@ export function EntityScopeSections({
         ) : null}
         {disclosureEditId !== null ? (
           <div className="mt-2 grid gap-2 rounded-control border border-line bg-inset p-2 text-ui sm:grid-cols-2" aria-label={disclosureEditId === 'new' ? '登记披露表单' : '编辑披露表单'}>
-            <label className="grid gap-1 text-ink-2">
-              谁知道
-              <select
-                aria-label="披露对象"
-                className="h-8 rounded-control bg-field px-2 text-ink"
-                value={disclosureDraft.audience}
-                disabled={disclosureBusy}
-                onChange={(event) => setDisclosureDraft((current) => ({ ...current, audience: event.target.value }))}
-              >
-                <option value="reader">读者</option>
-                {disclosureAudienceOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>
-            <label className="grid gap-1 text-ink-2">
-              披露位置
-              <select
-                aria-label="披露位置"
-                className="h-8 rounded-control bg-field px-2 text-ink"
-                value={disclosureDraft.positionId}
-                disabled={disclosureBusy || positionsError !== null}
-                onChange={(event) => setDisclosureDraft((current) => ({ ...current, positionId: event.target.value }))}
-              >
-                <option value="">未标位置</option>
-                {positions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
-                {disclosureDraft.positionId !== '' && !positions.some((position) => position.id === disclosureDraft.positionId)
-                  ? <option value={disclosureDraft.positionId}>{positionLabel(disclosureDraft.positionId)}</option>
-                  : null}
-              </select>
-            </label>
+            <ProjectSelect
+              label="谁知道"
+              ariaLabel="披露对象"
+              value={disclosureDraft.audience}
+              disabled={disclosureBusy}
+              options={[
+                { id: 'reader', label: '读者' },
+                ...disclosureAudienceOptions.map(([id, label]) => ({ id, label })),
+              ]}
+              onChange={(audience) => setDisclosureDraft((current) => ({ ...current, audience: audience ?? '' }))}
+            />
+            <ProjectSelect
+              label="披露位置"
+              ariaLabel="披露位置"
+              value={disclosureDraft.positionId || NO_DISCLOSURE_POSITION}
+              disabled={disclosureBusy || positionsError !== null}
+              placeholder="未标位置"
+              options={[
+                { id: NO_DISCLOSURE_POSITION, label: '未标位置' },
+                ...positions.map((position) => ({ id: position.id, label: position.label })),
+                ...(disclosureDraft.positionId !== '' && !positions.some((position) => position.id === disclosureDraft.positionId)
+                  ? [{ id: disclosureDraft.positionId, label: positionLabel(disclosureDraft.positionId), disabled: true }]
+                  : []),
+              ]}
+              onChange={(positionId) => setDisclosureDraft((current) => ({
+                ...current,
+                positionId: positionId === NO_DISCLOSURE_POSITION ? '' : positionId ?? '',
+              }))}
+            />
             {positionsError ? <p role="alert" className="sm:col-span-2 text-red">故事位置读不到：{positionsError}</p> : null}
             {disclosureError ? <p role="alert" className="sm:col-span-2 text-red">披露没有保存：{disclosureError}</p> : null}
             <div className="flex gap-2 sm:col-span-2">
@@ -501,16 +501,21 @@ export function EntityScopeSections({
             </div>
           </div>
         ) : null}
-        <details className="mt-1 text-meta text-ink-3">
-          <summary className="w-fit cursor-pointer list-none rounded-control text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-            查看故事轴与披露轴说明
-          </summary>
-          <div className="mt-1 space-y-1">
-            {visibility === '' ? <p>这一类资料没有逐条可见性；按故事轴与披露轴判。</p> : null}
-            <p>名单是作者侧数据：模型只拿到 visibility 与 pov_grant_count（报数不报名），名字不会进上下文。</p>
-            <p>披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。</p>
-          </div>
-        </details>
+        <Disclosure className="mt-1 text-meta text-ink-3">
+          <Disclosure.Heading>
+            <Disclosure.Trigger className="flex w-fit items-center gap-1 rounded-control text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              查看故事轴与披露轴说明
+              <Disclosure.Indicator />
+            </Disclosure.Trigger>
+          </Disclosure.Heading>
+          <Disclosure.Content>
+            <Disclosure.Body className="mt-1 space-y-1 motion-reduce:transition-none">
+              {visibility === '' ? <p>这一类资料没有逐条可见性；按故事轴与披露轴判。</p> : null}
+              <p>名单是作者侧数据：模型只拿到 visibility 与 pov_grant_count（报数不报名），名字不会进上下文。</p>
+              <p>披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。</p>
+            </Disclosure.Body>
+          </Disclosure.Content>
+        </Disclosure>
         </div>
       </section>
       </div>

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
+import { MaterialReferenceValue } from './MaterialReferenceValue';
+import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 import { fetchEntity, type StoryEntityRow } from '../../../services/story';
 import {
   createMaterialField,
@@ -56,6 +61,8 @@ export function MaterialFieldsSection({
   onEntityReloaded,
   materialTypeKey,
   refreshToken = 0,
+  defaultExpanded = false,
+  compactRead = false,
 }: {
   projectId: string;
   entity: StoryEntityRow;
@@ -64,10 +71,17 @@ export function MaterialFieldsSection({
   materialTypeKey?: string;
   /** 外部（比如把候选建议建成字段）改了字段目录时 +1，让这一块重读。 */
   refreshToken?: number;
+  /** 资料阅读页直接展示扩展设定；独立用法可保留按需加载。 */
+  defaultExpanded?: boolean;
+  /** Writing view: short filled values first; detailed and empty fields stay available on demand. */
+  compactRead?: boolean;
 }) {
   const policy = getEntityPresentationPolicy(entity.kind);
   const canEdit = !policy.readOnlyCompatibility;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultExpanded);
+  const [showAll, setShowAll] = useState(false);
+  const editorRef = useRef<HTMLElement>(null);
+  const [loading, setLoading] = useState(defaultExpanded);
   const [definitions, setDefinitions] = useState<MaterialFieldDefinition[]>([]);
   const [catalog, setCatalog] = useState<MaterialFieldDefinition[]>([]);
   /** 提升为共享的影响预览：先给作者看影响面，再决定要不要提升。 */
@@ -105,11 +119,13 @@ export function MaterialFieldsSection({
     materialTypeKey ?? snapshotTypeKey ?? `builtin:${policy.canonicalKind ?? entity.kind}`;
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     const [valuesResult, fieldsResult] = await Promise.all([
       fetchMaterialValues(projectId, entity.id),
       fetchMaterialFields(projectId, typeKey),
     ]);
+    setLoading(false);
     if (valuesResult.kind !== 'ok') {
       setError(valuesResult.kind === 'failed' ? valuesResult.detail : valuesResult.kind);
       return;
@@ -316,19 +332,25 @@ export function MaterialFieldsSection({
   };
 
   /** 进编辑态前先过协调器：别的编辑区脏就先把作者的选择问清楚。 */
-  const beginEdit = () => {
+  const beginEdit = (focus = false) => {
     // 从这里开始算基线：作者看到的和之后服务端的差就是“变了什么”。
     baseline.current = { definitions, values };
     setConflict(null);
+    const enter = () => {
+      setOpen(true);
+      setEditing(true);
+      if (focus) focusMaterialEditor(editorRef.current);
+    };
     const claim = section.enter();
     if (typeof claim === 'string') {
-      if (claim !== 'blocked') setEditing(true);
+      if (claim !== 'blocked') enter();
       return;
     }
     void claim.then((resolved) => {
-      if (resolved !== 'blocked') setEditing(true);
+      if (resolved !== 'blocked') enter();
     });
   };
+  useMaterialEditAction('attributes', () => beginEdit(true), !loading && open && !error && canEdit && !busy);
 
   const addExisting = async (fieldId: string) => {
     const definition = catalog.find((row) => row.id === fieldId);
@@ -364,15 +386,21 @@ export function MaterialFieldsSection({
     setNotice('新字段已加入这个类型；填上值再保存就会绑定到这条资料。');
   };
 
+  const quickDefinitions = definitions.filter((definition) => {
+    const value = values[definition.id];
+    return definition.value_type !== 'long_text' && value !== undefined && value !== null && value !== '';
+  }).slice(0, 4);
+  const previewDefinitions = quickDefinitions.length ? quickDefinitions : definitions.slice(0, 1);
+  const shownDefinitions = compactRead && !editing && !showAll ? previewDefinitions : definitions;
+
   return (
-    <section aria-labelledby="material-fields-title" className="border-b border-line px-4 py-3" data-testid="material-fields-section">
+    <section ref={editorRef} aria-labelledby="material-fields-title" className="border-t border-line-soft py-4" data-testid="material-fields-section">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="material-fields-title" className="text-ui font-medium text-ink">扩展属性</h3>
         <div className="flex items-center gap-1">
-          {open && canEdit && !editing ? (
-            <Button size="xs" variant="quiet" onClick={() => beginEdit()}>编辑扩展属性</Button>
-          ) : null}
-          <Button size="xs" variant="quiet" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {/* 「编辑」只在展开后的内容里出现（2026-11-22 审计 P2-7）：它原来和「收起」
+              并排，两个按钮一个说"改"一个说"收"，作者得先读一遍才知道点哪个。 */}
+          <Button size="xs" variant="quiet" aria-expanded={open} aria-controls="material-fields-body" onClick={() => setOpen((value) => !value)}>
             {open ? '收起扩展属性' : '展开扩展属性'}
           </Button>
         </div>
@@ -385,42 +413,50 @@ export function MaterialFieldsSection({
       ) : null}
 
       {open ? (
-        <div className="mt-1 space-y-1">
-          {definitions.length === 0 && !editing ? (
+        <div id="material-fields-body" className="mt-1 space-y-1">
+          {canEdit && !editing ? (
+            <div className="flex justify-end">
+              <Button size="xs" variant="quiet" onClick={() => beginEdit()}>编辑扩展属性</Button>
+            </div>
+          ) : null}
+          {loading ? <p role="status" className="text-meta text-ink-2">正在读取扩展属性…</p> : null}
+          {definitions.length === 0 && !editing && !loading && !error ? (
             <p className="text-meta text-ink-3">这条资料还没有扩展属性。</p>
           ) : null}
           <ul className="space-y-1" data-testid="material-field-values">
-            {definitions.map((definition) => (
-              <li key={definition.id} className="flex flex-wrap items-center gap-1 text-ui">
-                <span className="text-meta text-ink-3">{definition.label}</span>
+            {shownDefinitions.map((definition) => (
+              <li key={definition.id} className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-ui ${compactRead && !editing ? 'py-1' : ''}`}>
+                {editing ? null : <span className={compactRead ? 'w-24 shrink-0 text-ui text-ink-2' : 'text-meta text-ink-3'}>{definition.label}</span>}
                 {editing ? (
                   definition.value_type === 'long_text' ? (
-                    <textarea
-                      aria-label={definition.label}
+                    <ProjectTextAreaField
+                      label={definition.label}
+                      className="w-full min-w-40"
                       rows={expandedText.includes(definition.id) ? 6 : 2}
-                      className="w-full min-w-40 rounded-chip border border-line bg-inset px-1.5 py-1 text-ui text-ink"
                       value={drafts[definition.id] ?? ''}
-                      onChange={(event) => {
-                        const value = event.target.value;
+                      onChange={(value) => {
                         setDrafts((current) => ({ ...current, [definition.id]: value }));
                         setError(null);
                       }}
                     />
                   ) : (
-                    <input
-                      aria-label={definition.label}
-                      className="h-7 w-40 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+                    <ProjectTextField
+                      label={definition.label}
+                      className="w-40"
+                      inputClassName="h-7 bg-inset px-1.5"
+                      inputMode={definition.value_type === 'number' ? 'decimal' : undefined}
                       value={drafts[definition.id] ?? ''}
-                      onChange={(event) => {
-                        const value = event.target.value;
+                      onChange={(value) => {
                         setDrafts((current) => ({ ...current, [definition.id]: value }));
                         setError(null);
                       }}
                     />
                   )
                 ) : (
-                  <span data-testid={`material-field-value-${definition.id}`}>
-                    {fieldTextPreview(values[definition.id], {
+                  <span className={compactRead ? 'min-w-0 flex-1 break-words text-body leading-6' : undefined} data-testid={`material-field-value-${definition.id}`}>
+                    {definition.value_type === 'reference' && typeof values[definition.id] === 'string' && values[definition.id] !== '' ? (
+                      <MaterialReferenceValue projectId={projectId} entityId={values[definition.id] as string} />
+                    ) : fieldTextPreview(values[definition.id], {
                       valueType: definition.value_type,
                       expanded: expandedText.includes(definition.id),
                     }).text}
@@ -464,6 +500,11 @@ export function MaterialFieldsSection({
               </li>
             ))}
           </ul>
+          {compactRead && !editing && definitions.length > previewDefinitions.length ? (
+            <Button size="xs" variant="quiet" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+              {showAll ? '只看常用属性' : `查看全部属性（${definitions.length}）`}
+            </Button>
+          ) : null}
 
           {conflict ? (
             <div
@@ -533,17 +574,17 @@ export function MaterialFieldsSection({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-1">
                 {available.length && !adding ? (
-                  <select
-                    aria-label="添加已有属性"
-                    className="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-                    value=""
-                    onChange={(event) => void addExisting(event.target.value)}
-                  >
-                    <option value="">添加已有属性…</option>
-                    {available.map((row) => (
-                      <option key={row.id} value={row.id}>{row.label}</option>
-                    ))}
-                  </select>
+                  <ProjectSelect
+                    label="添加已有属性"
+                    ariaLabel="添加已有属性"
+                    labelClassName="sr-only"
+                    className="w-auto"
+                    triggerClassName="h-7 w-auto rounded-chip bg-inset px-1.5"
+                    value={null}
+                    placeholder="添加已有属性…"
+                    options={available.map((row) => ({ id: row.id, label: row.label }))}
+                    onChange={(fieldId) => { if (fieldId) void addExisting(fieldId); }}
+                  />
                 ) : null}
                 {!adding ? (
                   <Button size="xs" variant="quiet" onClick={() => setAdding(true)}>新建属性</Button>
@@ -551,38 +592,29 @@ export function MaterialFieldsSection({
               </div>
               {adding ? (
                 <div className="flex flex-wrap items-end gap-1" data-testid="material-field-creator">
-                  <label className="text-meta text-ink-3">
-                    属性名
-                    <input
-                      aria-label="属性名"
-                      className="mt-1 block h-7 w-32 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-                      value={newLabel}
-                      onChange={(event) => setNewLabel(event.target.value)}
-                    />
-                  </label>
-                  <label className="text-meta text-ink-3">
-                    属性类型
-                    <select
-                      aria-label="属性类型"
-                      className="mt-1 block h-7 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-                      value={newType}
-                      onChange={(event) => setNewType(event.target.value as MaterialValueType)}
-                    >
-                      {VALUE_TYPE_LABELS.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </label>
+                  <ProjectTextField
+                    label="属性名"
+                    className="w-32"
+                    inputClassName="h-7 bg-inset px-1.5"
+                    value={newLabel}
+                    onChange={setNewLabel}
+                  />
+                  <ProjectSelect
+                    label="属性类型"
+                    className="w-32"
+                    triggerClassName="h-7 rounded-chip bg-inset px-1.5"
+                    value={newType}
+                    options={VALUE_TYPE_LABELS.map((option) => ({ id: option.value, label: option.label }))}
+                    onChange={(next) => { if (next) setNewType(next as MaterialValueType); }}
+                  />
                   {newType === 'number' ? (
-                    <label className="text-meta text-ink-3">
-                      单位
-                      <input
-                        aria-label="单位"
-                        className="mt-1 block h-7 w-20 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-                        value={newUnit}
-                        onChange={(event) => setNewUnit(event.target.value)}
-                      />
-                    </label>
+                    <ProjectTextField
+                      label="单位"
+                      className="w-20"
+                      inputClassName="h-7 bg-inset px-1.5"
+                      value={newUnit}
+                      onChange={setNewUnit}
+                    />
                   ) : null}
                   <Button size="xs" disabled={busy || !newLabel.trim()} onClick={() => void createAndBind()}>
                     加入类型

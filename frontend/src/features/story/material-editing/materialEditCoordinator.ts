@@ -21,7 +21,9 @@ export type MaterialLeaveReason =
   | 'switch-section'
   | 'switch-entity'
   | 'switch-project'
-  | 'close-detail';
+  | 'switch-workspace'
+  | 'close-detail'
+  | 'delete-entity';
 
 export type SectionClaimResult = 'granted' | 'already-active' | 'blocked';
 
@@ -84,6 +86,11 @@ export function activeSection(): MaterialSectionKey | null {
 
 export function isSectionDirty(key: MaterialSectionKey): boolean {
   return dirtySections.has(sectionKeyOf(key));
+}
+
+/** 当前有没有“正在编辑且未保存”的区；跨工作面导航在卸载前用这一个判据。 */
+export function hasDirtyActiveSection(): boolean {
+  return active !== null && dirtySections.has(sectionKeyOf(active));
 }
 
 /** 编辑区把“还有没有未保存输入”报进来；协调器只认这一处说法。 */

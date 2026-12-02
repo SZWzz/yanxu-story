@@ -44,6 +44,7 @@ export function EntityAssetSlot({
   entityKind,
   refreshToken,
   initial,
+  compactEmpty = false,
 }: {
   projectId: string;
   recordType: string;
@@ -52,6 +53,8 @@ export function EntityAssetSlot({
   refreshToken: number;
   /** 空槽里那个字（设计 204 的「沈」）：名字的首字，由调用方给。 */
   initial?: string;
+  /** The reading dossier uses a smaller upload placeholder; attached artwork keeps its original ratio. */
+  compactEmpty?: boolean;
 }) {
   const spec = ASSET_SLOTS[entityKind];
   const [state, setState] = useState<Load>({ kind: 'loading' });
@@ -160,7 +163,7 @@ export function EntityAssetSlot({
             disabled={busy}
             onClick={() => fileRef.current?.click()}
             className="grid place-items-center rounded-chip bg-inset text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-            style={{ width: 72, height: 96 }}
+            style={{ width: compactEmpty ? 64 : 72, height: compactEmpty ? 64 : 96 }}
           >
             {initial ? <span className="text-title text-ink-2">{initial}</span> : null}
             <span className="text-meta">＋ {spec.label}</span>

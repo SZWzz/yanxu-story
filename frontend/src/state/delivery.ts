@@ -29,6 +29,7 @@ interface DeliveryState {
   creating: boolean;
   detail: string;
   notice: string | null;
+  setNotice: (notice: string | null) => void;
   setFormat: (format: string) => void;
   load: (projectId: string) => Promise<void>;
   create: () => Promise<DeliveryOutcome>;
@@ -50,6 +51,8 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     creating: false,
     detail: '',
     notice: null,
+
+    setNotice: (notice) => set({ notice }),
 
     setFormat: (format) => set({ format }),
 

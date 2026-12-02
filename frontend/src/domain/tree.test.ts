@@ -28,6 +28,13 @@ function record(path: string, documentId: string, overrides: Partial<DocumentRec
 const listing = (notes: NotesListing['notes'], folders: string[] = []): NotesListing => ({ notes, folders });
 
 describe('buildTree', () => {
+  it('按中文与数字章号自然排序，并保留重名、前导零和普通文件的确定顺序', () => {
+    const names = ['第十章', '第二章', '第七章', '第一章', '第三章', '第二十一章', '第一百零二章'];
+    expect(buildTree(listing(names.map((n) => note(`${n}.md`))), []).root.map((e) => e.name))
+      .toEqual(['第一章', '第二章', '第三章', '第七章', '第十章', '第二十一章', '第一百零二章']);
+    expect(buildTree(listing(['第10章.md', '第2章.md', '第01章.md', '第1章.md', '附录10.md', '附录2.md'].map((p) => note(p))), []).root.map((e) => e.name))
+      .toEqual(['第01章', '第1章', '第2章', '第10章', '附录2', '附录10']);
+  });
   it('nests files under their folders and attaches the document identity', () => {
     const tree = buildTree(
       listing([note('章节/子目录/第二节.md'), note('章节/第一章.md'), note('资料.md')], ['章节', '章节/子目录']),

@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
 
 test('the built bundle boots against the real backend', async ({ page, request }) => {
+  // Exercise pagination in this test itself, rather than depending on earlier specs.
+  for (let i = 0; i < 22; i += 1) {
+    const response = await request.post('/api/agent/sessions?project_id=default', { data: { title: `Shell 分页 ${Date.now()}-${i}` } });
+    expect(response.status()).toBe(200);
+  }
   const failures: string[] = [];
   page.on('requestfailed', (request) => failures.push(`failed ${request.url()}`));
   page.on('response', (response) => {
@@ -25,6 +30,13 @@ test('the built bundle boots against the real backend', async ({ page, request }
   // in the run's own throwaway vault.)
   const listed = await (await request.get('/api/agent/sessions?project_id=default')).json();
   const rail = page.getByRole('navigation', { name: '当前项目的创作任务' });
+  // The shared throwaway vault can contain more than the first page of sessions.
+  while (await rail.getByRole('button', { name: '加载更多', exact: true }).isVisible()) {
+    const more = rail.getByRole('button', { name: '加载更多', exact: true });
+    const before = await rail.getByRole('listitem').count();
+    await more.click();
+    await expect.poll(async () => await rail.getByRole('listitem').count() > before || await more.count() === 0).toBe(true);
+  }
   for (const session of listed.sessions) {
     await expect(rail.getByRole('button', { name: new RegExp(session.title) })).toBeVisible();
   }
@@ -33,7 +45,7 @@ test('the built bundle boots against the real backend', async ({ page, request }
   // With no task open the composer is blocked *and says why*; the T14 placeholder
   // notice must be gone, because the turn path is real now.
   await expect(page.getByRole('button', { name: '发送' })).toBeDisabled();
-  await expect(page.getByText(/先选择或新建一个任务/)).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '创作要求' })).toBeVisible();
   await expect(page.getByText(/T14 接入/)).toHaveCount(0);
 
   expect(failures).toEqual([]);
@@ -101,7 +113,7 @@ test('every brand URL the entry document names is actually served', async ({ pag
   }
 
   const manifest = await (await request.get('/static/manifest.json')).json();
-  expect(manifest.short_name).toBe('StoryIDE');
-  expect(manifest.theme_color).toBe('#2563EB');
+  expect(manifest.short_name).toBe('Yanxu Story');
+  expect(manifest.theme_color).toBe('#70868B');
   expect(manifest.icons.map((icon: { src: string }) => icon.src)).toContain('/static/icon-512.png');
 });

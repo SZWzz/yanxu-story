@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { reasoningOptionLabel } from '../../lib/reasoningLabels';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Button, ListBox, Radio, RadioGroup, SearchField, Switch } from '@heroui/react';
 
-import { Button } from '../../components/ui/Button';
 import { fetchProviderModels, type ModelCatalog } from '../../services/retrieval';
 import type { ModelSettings } from '../../services/settings';
 import {
@@ -37,26 +37,23 @@ const EDGE = 8;
 const GAP = 8;
 const LIST_WIDTH = 336;
 const OPTIONS_WIDTH = 264;
+const MIN_OPTIONS_WIDTH = 256;
 const PANEL_MAX_HEIGHT = 560;
+
+type PickerPosition = {
+  detailLeft: number;
+  detailTop: number;
+  detailWidth: number;
+  popoverHeight: number;
+  maxHeight: number;
+  detailMaxHeight: number;
+};
 
 function defaultEffort(options: ReasoningOption[], preferred: string): string {
   if (options.some((option) => option.value === preferred)) return preferred;
   return options.find((option) => option.value === 'none')?.value ?? options[0]?.value ?? '';
 }
 
-function effortLabel(option: ReasoningOption): string {
-  if (option.label) return option.label;
-  const labels: Record<string, string> = {
-    minimal: '极低',
-    low: '低',
-    medium: '中',
-    high: '高',
-    xhigh: '极高',
-    max: '最高',
-    ultra: '超高',
-  };
-  return labels[option.value] ?? option.value;
-}
 
 function requestErrorMessage(result: Exclude<Awaited<ReturnType<typeof fetchProviderModels>>, { kind: 'ok' }>): string {
   if (result.kind === 'unauthorized') return '需要登录才能读取服务商模型清单。';
@@ -93,17 +90,6 @@ function readyState(
   };
 }
 
-type PickerPosition = {
-  left: number;
-  top: number;
-  width: number;
-  maxHeight: number;
-  optionsLeft: number;
-  optionsTop: number;
-  optionsWidth: number;
-  optionsMaxHeight: number;
-};
-
 export function ModelPickerDialog({
   projectId,
   settings,
@@ -114,23 +100,16 @@ export function ModelPickerDialog({
   onEditModels,
 }: ModelPickerDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const listPanelRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLElement>(null);
+  const detailRowRef = useRef<HTMLElement | null>(null);
+  const modelRowsRef = useRef(new Map<string, HTMLElement>());
+  const interactionRef = useRef<'mouse' | 'keyboard' | 'touch'>('mouse');
   const searchRef = useRef<HTMLInputElement>(null);
-  const modelRowsRef = useRef(new Map<string, HTMLButtonElement>());
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyRef = useRef(saving);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
-  const [position, setPosition] = useState<PickerPosition>({
-    left: EDGE,
-    top: EDGE,
-    width: LIST_WIDTH,
-    maxHeight: 480,
-    optionsLeft: EDGE,
-    optionsTop: EDGE,
-    optionsWidth: OPTIONS_WIDTH,
-    optionsMaxHeight: 480,
-  });
   const [catalogState, setCatalogState] = useState<CatalogState>(() => {
     const cached = readModelCatalogCache(projectId, settings.provider);
     return cached ? readyState(cached.catalog, cached.savedAt, false) : { kind: 'loading' };
@@ -140,6 +119,14 @@ export function ModelPickerDialog({
     settings.reasoningEffort || settings.effectiveReasoningEffort || 'none',
   );
   const [detailModel, setDetailModel] = useState<string | null>(null);
+  const [position, setPosition] = useState<PickerPosition>({
+    detailLeft: EDGE,
+    detailTop: EDGE,
+    detailWidth: OPTIONS_WIDTH,
+    popoverHeight: 0,
+    maxHeight: 480,
+    detailMaxHeight: 480,
+  });
   const [applying, setApplying] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const busy = saving || applying;
@@ -222,24 +209,26 @@ export function ModelPickerDialog({
   const refreshing = catalogState.kind === 'loading'
     || (catalogState.kind === 'ready' && catalogState.refreshing);
 
-  function close(returnFocus: boolean) {
-    onClose();
-    if (returnFocus) anchor?.focus();
-  }
-
   function clearHideTimer() {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     hideTimerRef.current = null;
   }
 
   function scheduleHideOptions() {
+    if (interactionRef.current === 'touch') return;
     clearHideTimer();
     hideTimerRef.current = setTimeout(() => {
       const active = document.activeElement;
-      if (!dialogRef.current?.contains(active) && !optionsRef.current?.contains(active)) {
+      if (interactionRef.current !== 'keyboard' || (!detailRowRef.current?.contains(active) && !optionsRef.current?.contains(active))) {
         setDetailModel(null);
       }
     }, 180);
+  }
+
+  function showOptions(model: string, row = modelRowsRef.current.get(model) ?? null) {
+    clearHideTimer();
+    detailRowRef.current = row;
+    setDetailModel(model);
   }
 
   async function saveConfiguration(model: string, effort: string, options: ReasoningOption[]) {
@@ -265,7 +254,7 @@ export function ModelPickerDialog({
   }
 
   function selectModel(model: string) {
-    setDetailModel(model);
+    showOptions(model);
     setSaveMessage('');
     if (model === selectedModel) return;
     const options = optionsFor(model);
@@ -296,41 +285,46 @@ export function ModelPickerDialog({
   }
 
   useLayoutEffect(() => {
+    searchRef.current?.focus({ preventScroll: true });
+  }, [anchor]);
+
+  useLayoutEffect(() => {
     if (!anchor) return;
     const updatePosition = () => {
-      const triggerRect = anchor.getBoundingClientRect();
+      const listPanel = listPanelRef.current;
+      if (!listPanel) return;
+
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
-      const width = Math.max(0, Math.min(LIST_WIDTH, viewportWidth - EDGE * 2));
       const maxHeight = Math.max(160, Math.min(PANEL_MAX_HEIGHT, viewportHeight - EDGE * 2));
-      const height = Math.min(dialogRef.current?.offsetHeight || 420, maxHeight);
-      const spaceAbove = triggerRect.top - EDGE;
-      const spaceBelow = viewportHeight - triggerRect.bottom - EDGE;
-      const openAbove = spaceAbove >= height || spaceAbove >= spaceBelow;
-      const proposedTop = openAbove ? triggerRect.top - height - GAP : triggerRect.bottom + GAP;
-      const proposedLeft = triggerRect.right - width;
-      const left = Math.max(EDGE, Math.min(proposedLeft, viewportWidth - width - EDGE));
-      const top = Math.max(EDGE, Math.min(proposedTop, viewportHeight - height - EDGE));
-
-      const rowRect = detailModel ? modelRowsRef.current.get(detailModel)?.getBoundingClientRect() : null;
-      const optionsHeight = Math.min(optionsRef.current?.offsetHeight || 320, maxHeight);
-      const roomLeft = left - EDGE - GAP;
-      const roomRight = viewportWidth - EDGE - (left + width) - GAP;
-      const optionsWidth = Math.max(0, Math.min(OPTIONS_WIDTH, Math.max(roomLeft, roomRight)));
-      const optionsOnLeft = roomLeft >= optionsWidth || roomLeft >= roomRight;
-      const proposedOptionsLeft = optionsOnLeft ? left - optionsWidth - GAP : left + width + GAP;
-      const optionsLeft = Math.max(EDGE, Math.min(proposedOptionsLeft, viewportWidth - optionsWidth - EDGE));
-      const proposedOptionsTop = rowRect?.top ?? top;
-      const optionsTop = Math.max(EDGE, Math.min(proposedOptionsTop, viewportHeight - optionsHeight - EDGE));
+      const listRect = listPanel.getBoundingClientRect();
+      const rowRect = detailRowRef.current?.getBoundingClientRect();
+      const detailHeight = Math.min(optionsRef.current?.offsetHeight || 320, maxHeight);
+      const rowOffset = rowRect ? Math.max(0, rowRect.top - listRect.top) : 0;
+      const popoverHeight = detailModel && rowRect
+        ? Math.min(maxHeight, Math.max(listRect.height, rowOffset + detailHeight))
+        : listRect.height;
+      const roomLeft = listRect.left - EDGE - GAP;
+      const roomRight = viewportWidth - EDGE - listRect.right - GAP;
+      const sideRoom = Math.max(roomLeft, roomRight);
+      const canFitBesideList = sideRoom >= MIN_OPTIONS_WIDTH;
+      const detailWidth = canFitBesideList
+        ? Math.min(OPTIONS_WIDTH, sideRoom)
+        : Math.min(OPTIONS_WIDTH, viewportWidth - EDGE * 2);
+      const detailOnLeft = roomLeft >= detailWidth || roomLeft >= roomRight;
+      const detailX = canFitBesideList
+        ? detailOnLeft ? listRect.left - detailWidth - GAP : listRect.right + GAP
+        : EDGE;
+      const desiredTop = rowRect?.top ?? listRect.top;
+      const detailY = Math.max(EDGE, Math.min(desiredTop, viewportHeight - detailHeight - EDGE));
+      const rootRect = dialogRef.current?.getBoundingClientRect() ?? listRect;
       const next = {
-        left,
-        top,
-        width,
+        detailLeft: detailX - rootRect.left,
+        detailTop: detailY - rootRect.top,
+        detailWidth,
+        popoverHeight,
         maxHeight,
-        optionsLeft,
-        optionsTop,
-        optionsWidth,
-        optionsMaxHeight: maxHeight,
+        detailMaxHeight: maxHeight,
       };
       setPosition((current) => Object.keys(next).every((key) => (
         current[key as keyof PickerPosition] === next[key as keyof PickerPosition]
@@ -338,32 +332,25 @@ export function ModelPickerDialog({
     };
 
     updatePosition();
-    const outside = (event: PointerEvent) => {
-      const target = event.target as Node;
-      const insideDialog = dialogRef.current?.contains(target) || optionsRef.current?.contains(target);
-      if (!anchor.contains(target) && !insideDialog && !busyRef.current) onClose();
+    let frame = 0;
+    const updateAfterPopoverReposition = () => {
+      updatePosition();
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(updatePosition);
     };
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busyRef.current) {
-        event.preventDefault();
-        close(true);
-      }
-    };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', keyboard);
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
+    const resizeObserver = typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver(updatePosition);
+    if (optionsRef.current) resizeObserver?.observe(optionsRef.current);
+    window.addEventListener('resize', updateAfterPopoverReposition);
+    window.addEventListener('scroll', updateAfterPopoverReposition, true);
     return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', keyboard);
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
+      if (frame) window.cancelAnimationFrame(frame);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', updateAfterPopoverReposition);
+      window.removeEventListener('scroll', updateAfterPopoverReposition, true);
     };
-  }, [anchor, onClose, detailModel, catalogState, selectedModel, searchTerm, saveMessage]);
-
-  useLayoutEffect(() => {
-    searchRef.current?.focus({ preventScroll: true });
-  }, [anchor]);
+  }, [anchor, detailModel, detailOptions.length, strengthOptions.length, supportsThinking, catalogState, selectedModel, searchTerm, saveMessage]);
 
   useEffect(() => () => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -381,30 +368,49 @@ export function ModelPickerDialog({
       ? catalogState.refreshing ? '正在刷新…' : savedTimeLabel(catalogState.savedAt)
       : '';
 
-  return createPortal(
-    <>
+  return (
+    <div
+      ref={dialogRef}
+      data-testid="model-picker-dialog"
+      style={{
+        width: `min(${LIST_WIDTH}px, calc(100vw - ${EDGE * 2}px))`,
+        minHeight: detailModel ? `${position.popoverHeight}px` : undefined,
+      }}
+      className="relative inline-block text-ink"
+      onKeyDownCapture={(event) => {
+        if (['Tab', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'ArrowRight'].includes(event.key)) interactionRef.current = 'keyboard';
+      }}
+      onPointerMoveCapture={(event) => { interactionRef.current = event.pointerType === 'touch' ? 'touch' : 'mouse'; }}
+      onPointerDownCapture={(event) => { interactionRef.current = event.pointerType === 'touch' ? 'touch' : 'mouse'; }}
+      onPointerUpCapture={(event) => {
+        if (event.pointerType !== 'touch' || busy) return;
+        for (const [model, row] of modelRowsRef.current) {
+          if (row.contains(event.target as Node)) {
+            showOptions(model, row);
+            break;
+          }
+        }
+      }}
+    >
       <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="false"
-        aria-label="选择模型"
-        style={{ position: 'fixed', left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px`, maxHeight: `${position.maxHeight}px` }}
-        className="z-50 flex flex-col overflow-hidden rounded-card border border-line bg-surface text-ink shadow-card outline-none"
-        data-testid="model-picker-dialog"
-        onPointerEnter={clearHideTimer}
+        ref={listPanelRef}
+        style={{ maxHeight: `${position.maxHeight}px` }}
+        className="flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
         onPointerLeave={scheduleHideOptions}
       >
         <div className="border-b border-line p-3 pb-2">
-          <input
-            ref={searchRef}
-            type="search"
-            aria-label="搜索模型"
-            placeholder="搜索模型…"
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            className="h-9 w-full rounded-control border border-line bg-inset px-3 text-ui text-ink outline-none placeholder:text-ink-3 focus:border-accent focus:ring-2 focus:ring-accent/20"
-          />
+          <SearchField aria-label="搜索模型" value={searchTerm} onChange={setSearchTerm} variant="secondary">
+            <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-control border border-line bg-inset px-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+              <SearchField.SearchIcon className="size-4 shrink-0 text-ink-3" />
+              <SearchField.Input
+                ref={searchRef}
+                aria-label="搜索模型"
+                placeholder="搜索模型…"
+                className="min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:outline-none"
+              />
+              <SearchField.ClearButton aria-label="清空搜索模型" className="shrink-0 text-ink-3" />
+            </SearchField.Group>
+          </SearchField>
         </div>
 
         <div className="flex min-h-9 items-center gap-2 px-3 pt-1">
@@ -437,67 +443,99 @@ export function ModelPickerDialog({
           </p>
         ) : null}
 
-        <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-1" style={{ maxHeight: `${Math.max(96, position.maxHeight - 200)}px` }}>
+        <ListBox
+          aria-label="模型"
+          selectionMode="single"
+          onAction={(key) => { if (typeof key === 'string') showOptions(key); }}
+          selectedKeys={new Set(selectedModel ? [selectedModel] : [])}
+          onSelectionChange={(keys) => {
+            if (keys === 'all') return;
+            const [model] = Array.from(keys);
+            if (typeof model === 'string') selectModel(model);
+          }}
+          style={{ maxHeight: `${Math.max(96, position.maxHeight - 200)}px` }}
+          className="min-h-0 flex-1 overflow-y-auto p-2"
+        >
           {filteredModels.map((model) => {
             const isCurrent = model === selectedModel;
             return (
-              <li key={model}>
-                <button
-                  ref={(node) => {
-                    if (node) modelRowsRef.current.set(model, node);
-                    else modelRowsRef.current.delete(model);
-                  }}
-                  type="button"
-                  data-model-option
-                  data-model-id={model}
-                  aria-pressed={isCurrent}
-                  disabled={busy}
-                  onClick={() => selectModel(model)}
-                  onPointerEnter={() => { clearHideTimer(); setDetailModel(model); }}
-                  onFocus={() => { clearHideTimer(); setDetailModel(model); }}
-                  className={`flex min-h-[40px] w-full items-center justify-between gap-3 rounded-control px-2.5 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${isCurrent ? 'bg-inset text-ink' : 'text-ink-2 hover:bg-hover'}`}
-                >
-                  <span className="min-w-0 break-all">{model}</span>
-                  {isCurrent ? <span aria-label="当前模型" className="shrink-0 text-accent">✓</span> : null}
-                </button>
-              </li>
+              <ListBox.Item
+                key={model}
+                id={model}
+                ref={(element) => {
+                  if (element) modelRowsRef.current.set(model, element);
+                  else modelRowsRef.current.delete(model);
+                }}
+                textValue={model}
+                isDisabled={busy}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === 'touch') return;
+                  interactionRef.current = 'mouse';
+                  showOptions(model, event.currentTarget);
+                }}
+                onPointerLeave={scheduleHideOptions}
+                onBlur={scheduleHideOptions}
+                onFocus={(event) => {
+                  if (interactionRef.current === 'keyboard') showOptions(model, event.currentTarget);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  showOptions(model, event.currentTarget);
+                  window.requestAnimationFrame(() => {
+                    const target = optionsRef.current?.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]');
+                    (target ?? optionsRef.current)?.focus();
+                  });
+                }}
+                className={`flex min-h-10 w-full items-center justify-between gap-3 rounded-control px-2.5 text-left text-ui text-ink-2 transition-colors data-[focused=true]:bg-hover data-[disabled=true]:opacity-50 ${isCurrent ? 'bg-inset text-ink data-[selected=true]:bg-inset' : ''}`}
+              >
+                <span className="min-w-0 break-all">{model}</span>
+                {isCurrent ? <ListBox.ItemIndicator className="shrink-0 text-accent" /> : null}
+              </ListBox.Item>
             );
           })}
-          {catalogState.kind === 'loading' ? (
-            <li role="status" aria-label="正在读取模型清单" className="space-y-1.5 py-1">
-              <span className="sr-only">正在读取模型清单</span>
-              {[0, 1, 2].map((row) => <span key={row} className="block h-9 rounded-control bg-inset" />)}
-            </li>
-          ) : null}
-          {filteredModels.length === 0 && catalogState.kind !== 'loading' ? (
-            <li className="px-2.5 py-4 text-ui text-ink-3">
-              {models.length ? '没有匹配的模型。' : '服务商没有返回模型清单。'}
-            </li>
-          ) : null}
-        </ul>
+        </ListBox>
+        {catalogState.kind === 'loading' ? (
+          <div role="status" aria-label="正在读取模型清单" className="space-y-2 px-3 py-2">
+            <span className="sr-only">正在读取模型清单</span>
+            {[0, 1, 2].map((row) => <span key={row} className="block h-9 rounded-control bg-inset" />)}
+          </div>
+        ) : null}
+        {filteredModels.length === 0 && catalogState.kind !== 'loading' ? (
+          <p className="px-3 py-4 text-ui text-ink-3">
+            {models.length ? '没有匹配的模型。' : '服务商没有返回模型清单。'}
+          </p>
+        ) : null}
 
         <footer className="flex items-center justify-between gap-2 border-t border-line px-2 py-2">
           <Button
             size="sm"
-            variant="quiet"
-            disabled={refreshing}
+            variant="tertiary"
+            isDisabled={refreshing}
             aria-label="刷新模型清单"
-            onClick={() => setRefreshVersion((value) => value + 1)}
+            onPress={() => setRefreshVersion((value) => value + 1)}
           >
             {refreshing ? '刷新中…' : '刷新模型'}
           </Button>
-          <Button size="sm" variant="quiet" onClick={editModels}>编辑模型…</Button>
+          <Button size="sm" variant="tertiary" onPress={editModels}>编辑模型…</Button>
         </footer>
       </div>
 
       {detailModel ? (
         <section
           ref={optionsRef}
+          tabIndex={-1}
           aria-label={`${detailModel} 的思考设置`}
-          style={{ position: 'fixed', left: `${position.optionsLeft}px`, top: `${position.optionsTop}px`, width: `${position.optionsWidth}px`, maxHeight: `${position.optionsMaxHeight}px` }}
-          className="z-50 flex flex-col overflow-y-auto rounded-card border border-line bg-surface p-3 text-ink shadow-card"
+          className="absolute z-10 min-h-0 overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-card"
+          style={{
+            left: position.detailLeft,
+            top: position.detailTop,
+            width: position.detailWidth,
+            maxHeight: position.detailMaxHeight,
+          } as CSSProperties}
           onPointerEnter={clearHideTimer}
           onPointerLeave={scheduleHideOptions}
+          onBlur={scheduleHideOptions}
         >
           <h3 className="text-ui font-medium text-ink">选项</h3>
           <p className="mt-1 break-all text-meta text-ink-3">{detailModel}</p>
@@ -505,20 +543,22 @@ export function ModelPickerDialog({
           <div className="mt-3 flex items-center justify-between gap-3">
             <div>
               <p className="text-ui font-medium text-ink-2">思考</p>
-              <p className="mt-0.5 text-meta text-ink-3">{supportsThinking ? thinkingEnabled ? '开启' : '关闭' : '不支持'}</p>
+              <p className="mt-1 text-meta text-ink-3">{supportsThinking ? thinkingEnabled ? '开启' : '关闭' : '不支持'}</p>
             </div>
             {supportsThinking ? (
-              <button
-                type="button"
-                role="switch"
+              <Switch
                 aria-label="思考开关"
-                aria-checked={thinkingEnabled}
-                disabled={busy}
-                onClick={() => updateThinking(!thinkingEnabled)}
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-50 ${thinkingEnabled ? 'bg-accent' : 'bg-line-strong'}`}
+                isSelected={thinkingEnabled}
+                isDisabled={busy}
+                onChange={updateThinking}
+                className="shrink-0"
               >
-                <span aria-hidden className={`size-5 rounded-full bg-white shadow-sm transition-transform ${thinkingEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
-              </button>
+                <Switch.Content>
+                  <Switch.Control className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${thinkingEnabled ? 'bg-accent' : 'bg-line-strong'}`}>
+                    <Switch.Thumb className={`size-5 rounded-full bg-white shadow-sm transition-transform ${thinkingEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+                  </Switch.Control>
+                </Switch.Content>
+              </Switch>
             ) : (
               <span className="text-meta text-ink-3">未提供</span>
             )}
@@ -527,24 +567,24 @@ export function ModelPickerDialog({
           <div className="mt-3 border-t border-line pt-3">
             <h4 className="text-ui font-medium text-ink-2">推理强度</h4>
             {strengthOptions.length > 0 ? (
-              <div className="mt-2 grid gap-1" role="group" aria-label="推理强度">
-                {strengthOptions.map((option) => {
-                  const selected = detailEffort === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={selected}
-                      disabled={!thinkingEnabled || busy}
-                      onClick={() => updateStrength(option.value)}
-                      className={`flex min-h-8 items-center justify-between rounded-control px-2.5 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 ${selected ? 'bg-inset text-ink' : 'text-ink-2 hover:bg-hover'}`}
-                    >
-                      <span>{effortLabel(option)}</span>
-                      {selected ? <span aria-hidden className="text-accent">✓</span> : null}
-                    </button>
-                  );
-                })}
-              </div>
+              <RadioGroup
+                aria-label="推理强度"
+                value={detailEffort}
+                onChange={updateStrength}
+                isDisabled={!thinkingEnabled || busy}
+                className="mt-2 grid gap-1"
+              >
+                {strengthOptions.map((option) => (
+                  <Radio key={option.value} value={option.value} className="min-w-0">
+                    <Radio.Content className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-ui text-ink-2 transition-colors data-[selected=true]:bg-inset data-[selected=true]:text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-45">
+                      <Radio.Control className="size-4 shrink-0 rounded-full border border-line-strong bg-surface">
+                        <Radio.Indicator className="size-2 rounded-full bg-accent" />
+                      </Radio.Control>
+                      {reasoningOptionLabel(option)}
+                    </Radio.Content>
+                  </Radio>
+                ))}
+              </RadioGroup>
             ) : binaryThinkingMode ? (
               <p className="mt-2 text-meta leading-relaxed text-ink-3">该模型只支持开启或关闭思考，不支持强度控制。</p>
             ) : (
@@ -553,7 +593,6 @@ export function ModelPickerDialog({
           </div>
         </section>
       ) : null}
-    </>,
-    document.body,
+    </div>
   );
 }

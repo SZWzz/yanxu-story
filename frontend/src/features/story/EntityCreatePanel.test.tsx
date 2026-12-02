@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
 
 import type { EntityTypeOption } from '../../services/story';
 import { EntityCreatePanel } from './EntityDetailPanel';
@@ -21,6 +21,7 @@ const entityTypes = [
 ] satisfies EntityTypeOption[];
 
 it('shows only canonical entity kinds in the generic create form', () => {
+  const onKindChange = vi.fn();
   render(
     <EntityCreatePanel
       entityTypes={entityTypes}
@@ -28,7 +29,7 @@ it('shows only canonical entity kinds in the generic create form', () => {
       name=""
       summary=""
       busy={false}
-      onKindChange={() => {}}
+      onKindChange={onKindChange}
       onNameChange={() => {}}
       onSummaryChange={() => {}}
       onCreate={() => {}}
@@ -36,14 +37,10 @@ it('shows only canonical entity kinds in the generic create form', () => {
     />,
   );
 
-  expect(screen.getAllByRole('option').map((option) => (option as HTMLOptionElement).value)).toEqual([
-    'world',
-    'character',
-    'organization',
-    'faction',
-    'place',
-    'term',
-    'world_rule',
-    'object',
+  fireEvent.click(screen.getByRole('button', { name: /资料类型/ }));
+  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+    '世界设定', '人物', '组织', '势力', '地点', '术语', '世界规则', '物件',
   ]);
+  fireEvent.click(screen.getByRole('option', { name: '世界规则' }));
+  expect(onKindChange).toHaveBeenCalledWith('world_rule');
 });

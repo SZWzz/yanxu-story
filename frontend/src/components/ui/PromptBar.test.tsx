@@ -39,6 +39,75 @@ describe('PromptBar', () => {
     expect(props.onSubmit).toHaveBeenCalledWith('把结尾改得更克制');
   });
 
+  it('创作输入区聚焦时不显示选中框', () => {
+    renderBar();
+    const box = screen.getByLabelText('创作要求');
+    expect(box.className).toContain('focus-visible:outline-none');
+    expect(box.className).toContain('focus-visible:ring-0');
+    expect(box.className).toContain('border-0');
+  });
+
+  it('创作输入区保留包裹外框，textarea 与外层同色', () => {
+    renderBar();
+    const composer = screen.getByTestId('composer');
+    const box = screen.getByLabelText('创作要求');
+    expect(composer.className).toContain('rounded-window');
+    expect(composer.className).toContain('bg-surface');
+    expect(composer.className).toContain('shadow-card');
+    expect(box.className).toContain('bg-transparent');
+  });
+
+  it('上下文圆环展示当前请求容量时不使用估算措辞', () => {
+    renderBar({ contextUsage: { usedTokens: 1_234, contextWindow: 10_000 } });
+
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.textContent).toContain('上下文使用 12%');
+    expect(tooltip.textContent).toContain('1,234 / 10,000 tokens');
+    expect(tooltip.textContent).not.toMatch(/估算|约/);
+  });
+
+  it('窗口未知时显示 token 数并明确容量未知，不伪造百分比', () => {
+    renderBar({ contextUsage: { usedTokens: 1_234, contextWindow: null } });
+
+    const ring = screen.getByRole('progressbar', { name: '上下文使用' });
+    expect(ring.getAttribute('aria-valuenow')).toBeNull();
+    expect(ring.getAttribute('aria-valuetext')).toContain('1,234 tokens');
+    expect(ring.getAttribute('aria-valuetext')).toContain('上下文容量未知');
+  });
+
+  it('上下文事件缺口时将圆环标记为未知而不是 0%', () => {
+    renderBar({ contextUsage: { usedTokens: null, contextWindow: 32_000, state: 'unknown' } });
+
+    const ring = screen.getByRole('progressbar', { name: '上下文使用' });
+    expect(ring.getAttribute('aria-valuenow')).toBeNull();
+    expect(ring.getAttribute('aria-valuetext')).toContain('当前上下文用量暂不可用');
+    expect(ring.getAttribute('aria-valuetext')).toContain('32,000 tokens');
+    expect(ring.getAttribute('aria-valuetext')).not.toMatch(/估算|约|0%/);
+  });
+
+  it('创作输入区随内容自动增高，不提供手动拖动', () => {
+    renderBar();
+    const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 104 });
+
+    expect(box.className).toContain('resize-none');
+    fireEvent.change(box, { target: { value: '第一行\n第二行' } });
+
+    expect(box.style.height).toBe('104px');
+    expect(box.style.overflowY).toBe('hidden');
+  });
+
+  it('创作输入区达到最大高度后改为在框内滚动', () => {
+    renderBar();
+    const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 240 });
+
+    fireEvent.change(box, { target: { value: '很多行内容' } });
+
+    expect(box.style.height).toBe('160px');
+    expect(box.style.overflowY).toBe('auto');
+  });
+
   it('sends on Enter but not while an IME composition is open', () => {
     const props = renderBar({ value: '续写' });
     const box = screen.getByLabelText('创作要求');
@@ -110,6 +179,40 @@ describe('PromptBar', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps focus in the dialog opened by an autocomplete command', () => {
+    const scheduled: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      scheduled.push(callback);
+      return scheduled.length;
+    });
+    function Harness() {
+      const [value, setValue] = useState('/');
+      const [open, setOpen] = useState(false);
+      return <>
+        <PromptBar value={value} onChange={setValue} onSubmit={vi.fn()}
+          contexts={[]} onRemoveContext={vi.fn()}
+          modelSummary={{ label: '测试模型', tone: 'ok' }} onOpenSettings={vi.fn()}
+          autocompleteItems={[{ id: 'plan', label: '拟定执行计划' }]}
+          onAutocompleteSelect={() => setOpen(true)} />
+        {open && <div role="dialog" aria-label="拟定执行计划">
+          <input aria-label="第 1 步标题" autoFocus />
+        </div>}
+      </>;
+    }
+    try {
+      render(<Harness />);
+      fireEvent.click(screen.getByRole('option', { name: '拟定执行计划' }));
+      const title = screen.getByLabelText('第 1 步标题');
+      fireEvent.change(title, { target: { value: '慢速读资料' } });
+      scheduled.forEach(callback => callback(0));
+      expect(document.activeElement).toBe(title);
+      expect((title as HTMLInputElement).value).toBe('慢速读资料');
+      expect((screen.getByLabelText('创作要求') as HTMLTextAreaElement).value).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not select or submit an autocomplete option while an IME candidate is composing', () => {
     const onAutocompleteSelect = vi.fn();
     const onSubmit = vi.fn();
@@ -167,6 +270,17 @@ describe('PromptBar', () => {
     expect(props.onSubmit).toHaveBeenCalledWith('保留的原始输入');
   });
 
+  it('keeps preparation status and cancel wording out of the prompt controls', () => {
+    renderBar({
+      value: '准备中的输入',
+      onStop: vi.fn(),
+      stopLabel: '中止',
+    });
+    expect(screen.queryByText('正在运行')).toBeNull();
+    expect(screen.queryByText('取消准备')).toBeNull();
+    expect(screen.getByRole('button', { name: '中止当前请求' })).toBeTruthy();
+  });
+
   it('模型只以只读摘要出现，改它要去设置那一格', () => {
     // 之前这里是一个永远点不动的下拉：`models={[]}` 之下它只可能禁用，作者点了什么也发生不了。
     const props = renderBar({ modelSummary: { label: '未配置模型', tone: 'warn' } });
@@ -174,5 +288,35 @@ describe('PromptBar', () => {
     expect(screen.getByTestId('model-summary').textContent).toBe('未配置模型');
     fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }));
     expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('模型目录由锚定的非模态 Popover 打开和关闭，期间保留输入草稿', async () => {
+    const onOpenModelPicker = vi.fn();
+    const onCloseModelPicker = vi.fn();
+    const props: PromptBarProps = {
+      value: '不要丢掉这句草稿',
+      onChange: vi.fn(),
+      onSubmit: vi.fn(),
+      contexts: [],
+      onRemoveContext: vi.fn(),
+      modelSummary: { label: 'catalog-model', tone: 'ok' },
+      onOpenSettings: vi.fn(),
+      onOpenModelPicker,
+      onCloseModelPicker,
+      modelPickerContent: <p>模型目录内容</p>,
+      modelPickerOpen: false,
+    };
+    const view = render(<PromptBar {...props} />);
+    const trigger = screen.getByRole('button', { name: /选择模型，当前模型 catalog-model/ });
+
+    fireEvent.click(trigger);
+    expect(onOpenModelPicker).toHaveBeenCalledWith(trigger);
+    view.rerender(<PromptBar {...props} modelPickerOpen />);
+    const dialog = await screen.findByRole('dialog', { name: '选择模型' });
+    expect(screen.getByText('模型目录内容')).toBeTruthy();
+    expect((screen.getByLabelText('创作要求') as HTMLTextAreaElement).value).toBe('不要丢掉这句草稿');
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onCloseModelPicker).toHaveBeenCalledTimes(1);
   });
 });

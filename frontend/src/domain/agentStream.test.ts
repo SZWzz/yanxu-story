@@ -6,6 +6,7 @@ import {
   eventLabels,
   reduceTimeline,
   streamStatus,
+  type AgentContextState,
   type AgentEventPayload,
 } from './agentStream';
 
@@ -21,7 +22,64 @@ function event(sequence: number, type: string, extra: Partial<AgentEventPayload>
   };
 }
 
+function contextState(revision: number, usedInputTokens: number): AgentContextState {
+  return {
+    schema_version: 1,
+    revision,
+    checkpoint_version: 0,
+    model_request_id: `request-${revision}`,
+    provider: 'test-provider',
+    model: 'test-model',
+    context_window: 32_000,
+    used_input_tokens: usedInputTokens,
+    measurement_source: 'local_payload_counter',
+    measurement_algorithm: 'context_token_estimator_v1',
+    state: 'dispatched',
+    before_compression_tokens: null,
+    after_compression_tokens: null,
+    output_reserve_tokens: 2_000,
+    compression_threshold_tokens: 29_488,
+    updated_at: '2026-10-14T00:00:00Z',
+  };
+}
+
 describe('stream projection', () => {
+  it('hydrates the durable context state, follows new requests, and ignores an older recovery response', () => {
+    const latest = contextState(2, 7_300);
+    const initial = reduceTimeline({ context_state: latest });
+    const live = applyEvents(initial, [event(1, 'request_budget', {
+      status: 'accepted',
+      payload: { context_state: contextState(3, 2_100) },
+    })]);
+    const recovered = reduceTimeline({ context_state: latest }, live);
+
+    expect(initial.contextState).toEqual(latest);
+    expect(live.contextState?.used_input_tokens).toBe(2_100);
+    expect(recovered.contextState?.revision).toBe(3);
+    expect(recovered.contextState?.used_input_tokens).toBe(2_100);
+  });
+
+  it('applies late provider usage corrections and ignores stale context revisions', () => {
+    let state = applyEvents(emptyProjection(), [event(1, 'request_budget', {
+      status: 'accepted',
+      payload: { context_state: contextState(1, 2_100) },
+    })]);
+    state = applyEvents(state, [event(2, 'context_usage', {
+      status: 'corrected',
+      payload: { context_state: contextState(2, 1_875) },
+    })]);
+
+    expect(state.contextState?.revision).toBe(2);
+    expect(state.contextState?.used_input_tokens).toBe(1_875);
+
+    state = applyEvents(state, [event(3, 'context_usage', {
+      status: 'corrected',
+      payload: { context_state: contextState(1, 999) },
+    })]);
+    expect(state.contextState?.revision).toBe(2);
+    expect(state.contextState?.used_input_tokens).toBe(1_875);
+  });
+
   it('keeps events ordered and deduplicated by sequence', () => {
     let state = emptyProjection();
     state = applyEvents(state, [event(1, 'run_queued'), event(2, 'run_started'), event(2, 'run_started')]);
@@ -134,6 +192,46 @@ describe('stream projection', () => {
       event(2, 'run_waiting', { payload: { kind: 'approval' } }),
     ]);
     expect(state.turns['turn-1'].waiting).toEqual({ kind: 'approval' });
+    expect(streamStatus(state)).toBe('waiting');
+  });
+
+  it('restores an ask-user-question card without letting an incomplete turn row erase waiting state', () => {
+    const state = reduceTimeline({
+      events: [
+        event(1, 'run_queued', { payload: { prompt: '开始创作第一章吧' } }),
+        event(2, 'user_question_required', {
+          status: 'waiting_user',
+          payload: {
+            calls: [{
+              tool_name: 'ask_user_question',
+              tool_call_id: 'call-question-1',
+              args: {
+                question: '标题按哪个年数写？',
+                options: ['改成五年', '保留三年并说明含义'],
+              },
+            }],
+          },
+        }),
+        event(3, 'run_waiting', { status: 'waiting_user', payload: { kind: 'question' } }),
+      ],
+      // A live waiting turn can be missing these fields in the turn-row projection.
+      turns: [{ id: 'turn-1', prompt: '开始创作第一章吧', assistant_text: '需要先确认标题。' }],
+      last_sequence: 3,
+    });
+
+    expect(state.turns['turn-1'].outcome).toBe('waiting');
+    expect(state.turns['turn-1'].waiting).toEqual({
+      kind: 'question',
+      items: [{
+        kind: 'question',
+        tool_name: 'ask_user_question',
+        tool_call_id: 'call-question-1',
+        args: {
+          question: '标题按哪个年数写？',
+          options: ['改成五年', '保留三年并说明含义'],
+        },
+      }],
+    });
     expect(streamStatus(state)).toBe('waiting');
   });
 
@@ -254,6 +352,55 @@ describe('timeline hydration', () => {
     expect(merged.lastSequence).toBe(2);
   });
 
+  it('merges capability status events and snapshots by their durable status sequence', () => {
+    const queued = {
+      status_schema_version: 1,
+      request_id: 'cap_00000000000000000000000000000001',
+      source_tool_call_id: 'call-1',
+      capability: 'materials.apply',
+      declaration_state: 'queued',
+      reason_code: 'awaiting_batch_boundary',
+      approval_requirement: 'none_by_mode',
+      next_action: 'wait_batch',
+      exposure_version: 0,
+    };
+    const active = {
+      ...queued,
+      declaration_state: 'active',
+      reason_code: 'declarations_activated',
+      next_action: 'continue',
+      exposure_version: 1,
+    };
+    let state = applyEvents(emptyProjection(), [
+      event(1, 'capability_status_changed', { payload: queued }),
+      event(2, 'capability_status_changed', { payload: active }),
+    ]);
+
+    expect(state.turns['turn-1'].capabilityStatuses[queued.request_id]).toMatchObject({
+      declaration_state: 'active',
+      status_sequence: 2,
+    });
+
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'running', capability_statuses: [{ ...queued, status_sequence: 1 }] }],
+      events: [event(1, 'capability_status_changed', { payload: queued })],
+      last_sequence: 1,
+    }, state);
+    expect(state.turns['turn-1'].capabilityStatuses[queued.request_id].declaration_state).toBe('active');
+
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'running', capability_statuses: [{ ...active, status_sequence: 3 }] }],
+      events: [],
+      last_sequence: 3,
+    }, state);
+    expect(state.turns['turn-1'].capabilityStatuses[queued.request_id]).toMatchObject({
+      declaration_state: 'active',
+      status_sequence: 3,
+    });
+  });
+
   it('hydrates a turn whose events have already been trimmed', () => {
     // The durable timeline always lists the turns; the event page may start after
     // them. A turn that appears only in `turns` is the normal first paint of an old
@@ -302,5 +449,63 @@ describe('timeline hydration', () => {
       event(4504, 'run_finished', { turn_id: 't901' }),
     ]);
     expect(state.order.at(-1)).toBe('t901');
+  });
+});
+
+describe('只读子任务进入回合投影（HA05）', () => {
+  const childRun = {
+    child_run_id: 'child-1',
+    status: 'succeeded',
+    profile: 'readonly-analysis',
+    instruction: '整理冲突点',
+    tools: ['get_material_detail'],
+    material_refs: ['entity-1'],
+    budget_unit: 'model_requests',
+    budget_reserved: 2,
+    budget_used: 1,
+    result: { findings: '冲突在时间线。', sources: ['entity-1'], truncated: false },
+    result_version: { 'entity-1': 'rev-3' },
+  };
+
+  it('carries the child runs from the durable row onto the turn view', () => {
+    const state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'running', child_runs: [childRun] }],
+      events: [],
+      last_sequence: 0,
+    }, emptyProjection());
+
+    expect(state.turns['turn-1'].childRuns).toHaveLength(1);
+    expect(state.turns['turn-1'].childRuns[0]).toMatchObject({
+      child_run_id: 'child-1',
+      status: 'succeeded',
+      budget_used: 1,
+    });
+    expect(state.turns['turn-1'].childRuns[0].result?.findings).toBe('冲突在时间线。');
+  });
+
+  it('keeps the last known children when a later page omits them', () => {
+    let state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'running', child_runs: [childRun] }],
+      events: [],
+      last_sequence: 1,
+    }, emptyProjection());
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'succeeded', child_runs: [{ ...childRun, status: 'succeeded' }] }],
+      events: [],
+      last_sequence: 2,
+    }, state);
+    expect(state.turns['turn-1'].childRuns[0].status).toBe('succeeded');
+
+    // 一份**没有**子任务字段的旧页面不该把已知的子任务抹掉（它就是不知道，不是「没有了」）。
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'succeeded' }],
+      events: [],
+      last_sequence: 3,
+    }, state);
+    expect(state.turns['turn-1'].childRuns).toHaveLength(1);
   });
 });

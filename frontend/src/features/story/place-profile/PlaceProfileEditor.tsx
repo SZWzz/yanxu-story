@@ -1,28 +1,15 @@
 import type { StoryEntityRow } from '../../../services/story';
-import { fetchPlaceProfile, patchPlaceProfile } from '../../../services/storyPlaceProfile';
-import { StructuredProfileEditor } from '../profile/StructuredProfileEditor';
-import { PLACE_PROFILE_FIELDS } from './placeProfileFields';
+import { PROFILE_EDITORS } from '../profile/profileEditorRegistry';
 
-export function PlaceProfileEditor({
-  projectId,
-  entity,
-  onEntityReloaded,
-}: {
+/**
+ * 2026-11-23 审计 P3-2：这份 wrapper 原来有 28 行，与另外四份只差文案与读写函数。
+ * 现在逻辑全在 `profileEditorRegistry` 的配置表里，这里只保留按 kind 取组件的入口
+ * （现有 import 与测试不用改）。
+ */
+export const PlaceProfileEditor = PROFILE_EDITORS.place.component;
+
+export type PlaceProfileEditorProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
-}) {
-  return (
-    <StructuredProfileEditor
-      projectId={projectId}
-      entity={entity}
-      title="地点档案"
-      description="描述环境、特征与进入限制；所属世界和上下级地点以资料关系维护。"
-      saveLabel="保存地点档案"
-      fields={PLACE_PROFILE_FIELDS}
-      fetchProfile={fetchPlaceProfile}
-      patchProfile={patchPlaceProfile}
-      onEntityReloaded={onEntityReloaded}
-    />
-  );
-}
+};

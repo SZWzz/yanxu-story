@@ -34,7 +34,7 @@ async function openIndexPanel(page: Page) {
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
-  await page.getByRole('button', { name: '检索', exact: true }).click();
+  await page.getByRole('button', { name: '知识检索', exact: true }).click();
   await expect(page.getByTestId('retrieval-index-status')).toBeVisible();
 }
 

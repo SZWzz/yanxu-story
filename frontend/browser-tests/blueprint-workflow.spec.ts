@@ -30,11 +30,10 @@ function stamp(info: import('@playwright/test').TestInfo) {
  * 先展开「版本与提案」那一组。已经展开时不重复点（`details` 的 open 是 DOM 属性）。
  */
 async function openVersionsPanel(workspace: Locator) {
-  const panel = workspace.locator('details').filter({ hasText: '版本与提案' }).first();
-  await expect(panel).toBeAttached();
-  const alreadyOpen = await panel.evaluate((el) => (el as HTMLDetailsElement).open);
-  if (!alreadyOpen) await panel.locator('summary').click();
-  await expect(panel).toHaveAttribute('open', '');
+  const trigger = workspace.getByRole('button', { name: '版本与提案' }).first();
+  await expect(trigger).toBeAttached();
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 }
 
 async function openBlueprintSection(page: Page) {
@@ -84,7 +83,7 @@ async function freePort(): Promise<number> {
 }
 
 async function selectAgentSession(page: Page, title: string) {
-  await page.getByLabel('搜索对话').fill(title);
+  await page.getByPlaceholder('搜索对话').fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -617,8 +616,8 @@ async function exerciseAiProposalFlow(
     }
     await openVersionsPanel(reviewWorkspace);
     const proposals = reviewWorkspace.getByTestId('blueprint-proposals');
-    await proposals.getByRole('button', { name: '刷新提案' }).click();
-    await expect(proposals).toContainText('1 份待处理提案');
+    await proposals.getByRole('button', { name: '刷新', exact: true }).click();
+    await expect(proposals).toContainText('1 份待处理');
     if (changeBookAfterProposal) {
       await expect(proposals).toContainText('基础版本已变化');
     }
@@ -690,6 +689,26 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
   try {
     backend = await startIsolatedBackend(backendPort);
     const projectId = String((await (await backend.api.get('/api/config')).json()).story.projectId);
+    const waitRunSucceeded = async (runId: string) => {
+      await expect
+        .poll(
+          async () => {
+            // `/run` advances a queued job once; the worker may need another pass
+            // after the execution slot frees. Polling with a fresh run request keeps
+            // the assertion on the real terminal state instead of one HTTP snapshot.
+            await backend!.api.post(
+              `/api/story/narrative-runs/${runId}/run?project_id=${projectId}`,
+              { data: {} },
+            );
+            const detail = await backend!.api.get(
+              `/api/story/narrative-runs/${runId}?project_id=${projectId}`,
+            );
+            return ((await detail.json()) as { status: string }).status;
+          },
+          { timeout: 180_000, intervals: [500, 1000, 2000] },
+        )
+        .toBe('succeeded');
+    };
     const suffix = stamp(test.info());
     const title = `来源验收章-${suffix}`;
     const chapterResponse = await backend.api.post(`/api/story/chapters?project_id=${projectId}`, {
@@ -887,8 +906,19 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
         { data: {} },
       );
       expect(execution.status()).toBe(200);
-      const executedRun = (await execution.json()) as { status: string };
-      expect(executedRun.status).toBe('succeeded');
+      // `/run` returns the current run state; the job worker may still be draining it.
+      // The contract that matters is that it reaches succeeded, not that it is already.
+      await expect
+        .poll(
+          async () => {
+            const detail = await backend!.api.get(
+              `/api/story/narrative-runs/${createdRun.id}?project_id=${projectId}`,
+            );
+            return ((await detail.json()) as { status: string }).status;
+          },
+          { timeout: 180_000, intervals: [500, 1000, 2000] },
+        )
+        .toBe('succeeded');
 
       const captured = await backend!.api.get(`http://127.0.0.1:${port}/v1/__test__/requests`);
       expect(captured.status()).toBe(200);
@@ -987,9 +1017,6 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     const candidateComposer = page.getByRole('textbox', { name: '创作要求' });
     await expect(candidateComposer).toHaveValue(/审阅我选定的这份修稿候选/);
     await page.getByRole('button', { name: '发送', exact: true }).click();
-    const timeline = page.locator('ol[aria-label="任务记录"]');
-    await expect(timeline.getByText('等待你的确认').first()).toBeVisible({ timeout: 30_000 });
-    await timeline.getByRole('button', { name: '批准', exact: true }).click();
 
     let candidateReviewRun: { id: string } | undefined;
     await expect(async () => {
@@ -1026,7 +1053,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       { data: {} },
     );
     expect(candidateReviewExecution.status()).toBe(200);
-    expect((await candidateReviewExecution.json() as { status: string }).status).toBe('succeeded');
+    await waitRunSucceeded(candidateReviewRun!.id);
     const candidateProviderCapture = await backend.api.get(
       `http://127.0.0.1:${candidateReviewPort}/v1/__test__/requests`,
     );
@@ -1112,9 +1139,6 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await selectAgentSession(page, confirmedSessionTitle);
     await expect(page.getByRole('textbox', { name: '创作要求' })).toHaveValue(/审阅我选定的这份修稿候选/);
     await page.getByRole('button', { name: '发送', exact: true }).click();
-    const confirmedTimeline = page.locator('ol[aria-label="任务记录"]');
-    await expect(confirmedTimeline.getByText('等待你的确认').first()).toBeVisible({ timeout: 30_000 });
-    await confirmedTimeline.getByRole('button', { name: '批准', exact: true }).click();
 
     let confirmedReviewRun: { id: string } | undefined;
     await expect(async () => {
@@ -1147,7 +1171,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       { data: {} },
     );
     expect(confirmedReviewExecution.status()).toBe(200);
-    expect((await confirmedReviewExecution.json() as { status: string }).status).toBe('succeeded');
+    await waitRunSucceeded(confirmedReviewRun!.id);
     const confirmedProviderCapture = await backend.api.get(
       `http://127.0.0.1:${confirmedReviewPort}/v1/__test__/requests`,
     );
@@ -1271,8 +1295,9 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await expect(page.getByTestId('delivery-panel')).toBeVisible();
     await expect(page.getByTestId('delivery-preflight')).toContainText('预检未通过');
     await expect(page.getByTestId('delivery-issues')).toContainText(title);
-    const incompleteChapterIssue = page.getByTestId('delivery-issues').getByRole('listitem')
-      .filter({ hasText: '有章节还没标成已完成' });
+    const incompleteChapterIssue = page.getByTestId('delivery-issues')
+      .getByRole('heading', { name: '有章节还没标成已完成' })
+      .locator('..');
     await incompleteChapterIssue.getByRole('button', { name: `打开问题章蓝图 ${title}`, exact: true }).click();
     const returnedBlueprint = page.getByTestId('blueprint-workspace');
     await expect(returnedBlueprint.getByRole('heading', { name: '章节蓝图' })).toBeVisible();

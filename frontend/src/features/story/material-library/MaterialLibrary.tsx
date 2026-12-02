@@ -1,5 +1,8 @@
 import type { RefObject } from 'react';
+import { NavArrowDown, NavArrowRight } from 'iconoir-react';
 
+import { Button } from '../../../components/ui/Button';
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import type { MaterialLibraryItem, MaterialType } from '../../../services/storyMaterials';
 
 import type { MaterialDisplayEntry } from './materialDisplay';
@@ -8,6 +11,8 @@ import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from '../StoryResultPa
 import { MATERIAL_GROUP_ORDER, materialDisplayGroupId, storyEntityKindLabel } from '../storyLabels';
 import { MaterialHighlights } from './MaterialHighlights';
 import { MaterialListRow } from './MaterialListRow';
+
+const ALL_MATERIAL_TYPES = '__storyide_all_material_types__';
 
 export interface MaterialGroup {
   /** 展示分组 ID：历史别名已并入规范类型（location→place、item→object）。 */
@@ -62,6 +67,10 @@ export function materialGroups(
  * 状态仍由 `StoryPanel` 拥有（分页、折叠、焦点键），这里只渲染，AM06 再把投影换成
  * 服务端 `materials` 接口而不用改 StoryPanel 的分页接线。
  */
+/** 稳定的空数组：`?? []` 每次渲染都是新引用，会让行组件的 `memo` 失效。 */
+const NO_TAGS: never[] = [];
+const NO_ENTRIES: never[] = [];
+
 export function MaterialLibrary({
   entities,
   typeLabels,
@@ -73,6 +82,7 @@ export function MaterialLibrary({
   onTreeFocus,
   tabIndexFor,
   error,
+  onRetry,
   emptyText,
   start,
   hasMore,
@@ -97,6 +107,7 @@ export function MaterialLibrary({
   onTypeFilterChange,
   entityTypes,
   onCopyEntity,
+  onDeleteEntity,
 }: {
   entities: readonly StoryEntityRow[];
   typeLabels?: ReadonlyMap<string, string>;
@@ -108,6 +119,8 @@ export function MaterialLibrary({
   onTreeFocus: (key: string) => void;
   tabIndexFor: (key: string) => number;
   error?: string | null;
+  /** 读失败时的重试入口（2026-11-23 第三轮审计 P2-1）。 */
+  onRetry?: () => void;
   emptyText: string;
   start: number;
   hasMore: boolean;
@@ -142,6 +155,7 @@ export function MaterialLibrary({
   >;
   /** 作者点了「复制资料」：对话框由调用方（StoryPanel）渲染。 */
   onCopyEntity?: (entityId: string) => void;
+  onDeleteEntity?: (entity: StoryEntityRow) => void;
 }) {
   const labels = typeLabels ?? new Map<string, string>();
   const authorTypes =
@@ -177,23 +191,25 @@ export function MaterialLibrary({
       ) : null}
       {typeOptions ? (
         <div className="flex shrink-0 items-center gap-1 px-1 pb-1">
-          <label className="text-meta text-ink-3" htmlFor="material-type-filter">
+          <span className="text-meta text-ink-3">
             按类型
-          </label>
-          <select
-            id="material-type-filter"
-            aria-label="按类型筛选"
-            className="min-w-0 flex-1 rounded-control border border-line bg-surface px-1 py-0.5 text-ui text-ink"
-            value={typeFilter ?? ''}
-            onChange={(event) => onTypeFilterChange?.(event.target.value || null)}
-          >
-            <option value="">全部类型</option>
-            {typeOptions.map((type) => (
-              <option key={type.id} value={type.id}>
-                {type.active ? type.label : `${type.label}（已停用）`}
-              </option>
-            ))}
-          </select>
+          </span>
+          <ProjectSelect
+            label="按类型筛选"
+            ariaLabel="按类型筛选"
+            value={typeFilter ?? ALL_MATERIAL_TYPES}
+            options={[
+              { id: ALL_MATERIAL_TYPES, label: '全部类型' },
+              ...typeOptions.map((type) => ({
+                id: type.id,
+                label: type.active ? type.label : `${type.label}（已停用）`,
+              })),
+            ]}
+            labelClassName="sr-only"
+            className="min-w-0 flex-1"
+            triggerClassName="h-8 rounded-control px-1 py-0.5"
+            onChange={(next) => onTypeFilterChange?.(next === ALL_MATERIAL_TYPES ? null : next)}
+          />
         </div>
       ) : null}
       <ul
@@ -202,7 +218,7 @@ export function MaterialLibrary({
         aria-label="资料库列表"
         tabIndex={-1}
         onKeyDown={onTreeKeyDown}
-        className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto text-ui"
+        className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto text-ui [scrollbar-gutter:stable]"
       >
         {groups.map((group) => {
           const collapsed = collapsedGroups.includes(group.id);
@@ -218,11 +234,12 @@ export function MaterialLibrary({
                 data-tree-kind={group.id}
                 data-material-group-header={group.id}
                 tabIndex={tabIndexFor(`kind:${group.id}`)}
-                className="flex h-7 w-full items-center gap-2 rounded-chip text-left font-medium text-ink-2 hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="flex min-h-8 w-full items-center gap-2 rounded-chip bg-inset px-2 text-left font-medium text-ink-2 hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 onFocus={() => onTreeFocus(`kind:${group.id}`)}
                 onClick={() => onToggleGroup(group.id)}
               >
-                {group.label}
+                {collapsed ? <NavArrowRight className="size-3 shrink-0" aria-hidden /> : <NavArrowDown className="size-3 shrink-0" aria-hidden />}
+                <span className="min-w-0 break-words">{group.label}</span>
                 <span className="ml-auto font-mono text-meta text-ink-3">{group.rows.length}</span>
               </button>
               {!collapsed ? (
@@ -238,16 +255,21 @@ export function MaterialLibrary({
                       treeKey={`entity:${row.id}`}
                       groupId={group.id}
                       tabIndex={tabIndexFor(`entity:${row.id}`)}
-                      onFocus={() => onTreeFocus(`entity:${row.id}`)}
+                      // 内联箭头每次渲染都是新函数，同样会让 `memo` 失效。
+                      // 行组件自己知道 `treeKey`，所以把"聚焦哪个 key"交给它拼。
+                      onFocus={onTreeFocus}
                       onOpen={onOpen}
                       onEdit={onEdit}
                       onOpenSource={onOpenSource}
                       highlighted={highlightedIds?.has(row.id) ?? false}
                       onToggleHighlight={onToggleHighlight}
-                      tags={tagsById?.get(row.id) ?? []}
+                      // `?? []` 每次渲染都是新数组，会让 `MaterialListRow` 的 `memo` 永远失效
+                      // （2026-11-23 审计 P3-4）。用模块级常量。
+                      tags={tagsById?.get(row.id) ?? NO_TAGS}
                       onEditTags={onEditTags}
-                      displayEntries={displayEntriesById?.get(row.id) ?? []}
+                      displayEntries={displayEntriesById?.get(row.id) ?? NO_ENTRIES}
                       onCopy={onCopyEntity}
+                      onDelete={onDeleteEntity}
                       typeIcon={authorTypes.get(row.id)?.icon ?? null}
                       typeColorToken={authorTypes.get(row.id)?.colorToken ?? null}
                     />
@@ -257,10 +279,21 @@ export function MaterialLibrary({
             </li>
           );
         })}
-        {entities.length === 0 ? <li className="py-2 text-ink-3">{emptyText}</li> : null}
+        {entities.length === 0 && !error ? <li className="py-2 text-ink-3">{emptyText}</li> : null}
       </ul>
-      {error && entities.length > 0 ? (
-        <p role="alert" className="py-1 text-ui text-red">读取失败：{error}</p>
+      {/*
+        2026-11-23 第三轮审计 P2-1 / P2-2：原来只在 `entities.length > 0` 时显示错误，
+        空列表 + 失败就只剩空态文案里那半句技术话，也没有重试入口。
+        现在失败一律给 `role="alert"` + 重试按钮，与其他工作面一致。
+      */}
+      {error ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 py-1 text-ui text-red">
+          {/* 技术细节放 `title`：作者看人话，排查的人悬停能看到原文。 */}
+          <span className="min-w-0 flex-1" title={error}>读不到这一面，可以重新读取。</span>
+          {onRetry ? (
+            <Button size="xs" variant="quiet" onClick={onRetry}>重新读取这一面</Button>
+          ) : null}
+        </div>
       ) : null}
       <div className="border-t border-line pt-2">
         <StoryResultPagination

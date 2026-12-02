@@ -1,5 +1,13 @@
 @import 'tailwindcss';
-@import '@xyflow/react/dist/style.css';
+@import '@heroui/styles/base/base.css' layer(base);
+@import '@heroui/styles/base/scrollbar.css' layer(base);
+@import '@heroui/styles/themes/default' layer(theme);
+/* UI-06：按钮样式随公共入口确定加载。
+   之前只有资料编辑的懒加载 CSS 引了它，于是“先访问资料再进文稿”才有内边距，
+   冷启动直达文稿时保存/预览按钮会变成 32×24 的裸文字。 */
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/button.css' layer(components);
 
 /* Ported from beautiful-ui `app/globals.css` @ ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc.
  * Adaptation points are marked ADAPTATION. Dark mode stays class-based so the
@@ -7,41 +15,50 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* Ink teal neutrals shared by every workspace frame and component library. */
+  --neutral-canvas: oklch(0.943 0.004 205);
+  --neutral-page: oklch(0.976 0.003 205);
+  --neutral-line: oklch(0.917 0.006 205);
+  --neutral-line-strong: oklch(0.865 0.009 205);
+
   /* Figma frames bind both the legacy palette and Theme v2. Keep these
    * frame surfaces separate so one screen never recolors every workbench. */
-  --figma-frame-page: #FAFAFB;
-  --figma-v2-canvas: #E3E7EB;
-  --figma-v2-page: #F1F3F5;
-  --figma-v2-border: #E5E9EC;
-  --figma-v2-border-strong: #D5DADE;
+  --figma-frame-page: var(--neutral-page);
+  --figma-v2-canvas: var(--neutral-canvas);
+  --figma-v2-page: var(--neutral-page);
+  --figma-v2-border: var(--neutral-line);
+  --figma-v2-border-strong: var(--neutral-line-strong);
   --figma-v2-workspace-shadow:
     0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.06);
 
-  --page: oklch(0.985 0.001 286.376);
-  --canvas: oklch(0.961 0.002 247.84);
+  --page: var(--neutral-page);
+  --canvas: var(--neutral-canvas);
   --surface: oklch(1 0 0);
-  --inset: oklch(0.979 0.002 247.839);
-  --hover: oklch(0.97 0.002 247.839);
-  --hover-2: oklch(0.933 0.003 247.86);
+  --inset: oklch(0.964 0.004 205);
+  --hover: oklch(0.95 0.006 205);
+  --hover-2: oklch(0.925 0.009 205);
 
-  --ink: oklch(0.247 0.006 258.361);
-  --ink-2: oklch(0.506 0.01 264.477);
-  --ink-3: oklch(0.503 0.014 264.505);
+  --ink: oklch(0.255 0.012 205);
+  --ink-2: oklch(0.48 0.012 205);
+  --ink-3: oklch(0.49 0.012 205);
 
-  --line: oklch(0.946 0.003 264.542);
-  --line-strong: oklch(0.912 0.005 258.326);
-  --line-soft: oklch(0.966 0.002 264.542);
-  --field: oklch(0.961 0.001 286.375);
+  --line: var(--neutral-line);
+  --line-strong: var(--neutral-line-strong);
+  --line-soft: oklch(0.945 0.004 205);
+  --field: oklch(0.964 0.004 205);
 
-  --accent: oklch(0.626 0.205 254.947);
-  --accent-ink: oklch(0.556 0.187 255.617);
-  --accent-tint: oklch(0.96 0.019 252.878);
+  --accent: oklch(0.48 0.06 205);
+  --accent-ink: oklch(0.42 0.055 205);
+  --accent-tint: oklch(0.95 0.018 205);
+  --accent-foreground: oklch(1 0 0);
 
   --green: oklch(0.472 0.142 150.883);
+  --green-foreground: oklch(1 0 0);
   --green-tint: oklch(0.958 0.017 159.118);
   --orange: oklch(0.556 0.152 49.902);
   --orange-tint: oklch(0.964 0.021 67.581);
   --red: oklch(0.508 0.178 23.042);
+  --red-foreground: oklch(1 0 0);
   --red-tint: oklch(0.956 0.017 17.462);
 
   --shadow-hairline: 0 0 0 1px var(--line);
@@ -77,39 +94,47 @@
 }
 
 .dark {
-  --figma-frame-page: #1D1F22;
-  --figma-v2-canvas: #121315;
-  --figma-v2-page: #1D1F22;
-  --figma-v2-border: #33363A;
-  --figma-v2-border-strong: #43464B;
+  --neutral-canvas: oklch(0.185 0.007 205);
+  --neutral-page: oklch(0.235 0.008 205);
+  --neutral-line: oklch(0.335 0.009 205);
+  --neutral-line-strong: oklch(0.42 0.012 205);
+
+  --figma-frame-page: var(--neutral-page);
+  --figma-v2-canvas: var(--neutral-canvas);
+  --figma-v2-page: var(--neutral-page);
+  --figma-v2-border: var(--neutral-line);
+  --figma-v2-border-strong: var(--neutral-line-strong);
   --figma-v2-workspace-shadow:
     0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.22);
 
-  --page: oklch(0.209 0.004 264.477);
-  --canvas: oklch(0.231 0.004 264.487);
-  --surface: oklch(0.26 0.006 271.191);
-  --inset: oklch(0.243 0.004 264.492);
-  --hover: oklch(0.289 0.006 271.22);
-  --hover-2: oklch(0.318 0.007 274.747);
+  --page: var(--neutral-page);
+  --canvas: var(--neutral-canvas);
+  --surface: oklch(0.275 0.008 205);
+  --inset: oklch(0.255 0.008 205);
+  --hover: oklch(0.3 0.009 205);
+  --hover-2: oklch(0.335 0.012 205);
 
-  --ink: oklch(0.964 0.002 247.839);
-  --ink-2: oklch(0.731 0.008 260.731);
-  --ink-3: oklch(0.692 0.014 264.484);
+  --ink: oklch(0.955 0.004 205);
+  --ink-2: oklch(0.75 0.012 205);
+  --ink-3: oklch(0.71 0.012 205);
 
-  --line: oklch(0.308 0.006 258.354);
-  --line-strong: oklch(0.356 0.007 264.474);
-  --line-soft: oklch(0.278 0.006 258.354);
-  --field: oklch(0.293 0.006 271.223);
+  --line: var(--neutral-line);
+  --line-strong: var(--neutral-line-strong);
+  --line-soft: oklch(0.3 0.008 205);
+  --field: oklch(0.29 0.009 205);
 
-  --accent: oklch(0.68 0.173 253.301);
-  --accent-ink: oklch(0.788 0.113 248.33);
-  --accent-tint: #27374A;
+  --accent: oklch(0.74 0.065 205);
+  --accent-ink: oklch(0.82 0.05 205);
+  --accent-tint: oklch(0.31 0.025 205);
+  --accent-foreground: oklch(0.2 0.015 205);
 
   --green: oklch(0.705 0.154 153.814);
+  --green-foreground: oklch(0.2 0.015 205);
   --green-tint: #263931;
   --orange: oklch(0.746 0.156 55.642);
   --orange-tint: oklch(0.746 0.156 55.642 / 0.14);
   --red: oklch(0.666 0.18 21.433);
+  --red-foreground: oklch(0.2 0.015 205);
   --red-tint: oklch(0.666 0.18 21.433 / 0.14);
 
   --shadow-hairline: 0 0 0 1px var(--line);
@@ -119,6 +144,53 @@
   --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.13), 0 2px 10px oklch(0 0 0 / 0.22);
   --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.15), 0 8px 28px oklch(0 0 0 / 0.34);
   --shadow-inset-field: inset 0 1px 2px oklch(0 0 0 / 0.4);
+}
+
+/* HeroUI and native/ported controls consume the same semantic palette.
+ * Define aliases in BOTH themes so dark mode never inherits resolved light values.
+ * Keep component CSS lazy; only tokens and the shared button baseline load here. */
+:root,
+.dark {
+  --background: var(--canvas);
+  --foreground: var(--ink);
+  --surface-foreground: var(--ink);
+  --surface-secondary: var(--page);
+  --surface-secondary-foreground: var(--ink);
+  --surface-tertiary: var(--inset);
+  --surface-tertiary-foreground: var(--ink);
+  --surface-hover: var(--hover);
+  --overlay: var(--surface);
+  --overlay-foreground: var(--ink);
+  --muted: var(--ink-3);
+  --default: var(--field);
+  --default-foreground: var(--ink);
+  --default-hover: var(--hover-2);
+  --accent-hover: var(--accent-ink);
+  --accent-soft: var(--accent-tint);
+  --accent-soft-foreground: var(--accent-ink);
+  --accent-soft-hover: var(--hover-2);
+  --danger: var(--red);
+  --danger-foreground: var(--red-foreground);
+  --success: var(--green);
+  --success-foreground: var(--green-foreground);
+  --focus: var(--accent);
+  --link: var(--accent-ink);
+  --border: var(--line);
+  --separator: var(--line-soft);
+  --segment: var(--surface);
+  --segment-foreground: var(--ink);
+  --field-background: var(--field);
+  --field-foreground: var(--ink);
+  --field-placeholder: var(--ink-3);
+  --field-hover: var(--field);
+  --field-focus: var(--field);
+  --field-border: var(--line-strong);
+  --field-border-hover: var(--ink-3);
+  --field-border-focus: var(--accent);
+  --field-border-width: 1px;
+  --field-radius: 8px;
+  --field-shadow: none;
+  --radius: 8px;
 }
 
 @theme inline {
@@ -144,13 +216,16 @@
    * 被颜色守卫当场拦住（一个用了但色板里没有的类名正是它存在的理由）。补上映射。 */
   --color-line-soft: var(--line-soft);
   --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
   --color-accent-ink: var(--accent-ink);
   --color-accent-tint: var(--accent-tint);
   --color-green: var(--green);
+  --color-green-foreground: var(--green-foreground);
   --color-green-tint: var(--green-tint);
   --color-orange: var(--orange);
   --color-orange-tint: var(--orange-tint);
   --color-red: var(--red);
+  --color-red-foreground: var(--red-foreground);
   --color-red-tint: var(--red-tint);
 
   --shadow-hairline: var(--shadow-hairline);
@@ -187,7 +262,7 @@
   --text-body: 15px;
   --text-body--line-height: 1.75;
   /* 手稿单独一档行高：连写几小时的那个面，行距是产品的一部分。 */
-  --text-manuscript: 15px;
+  --text-manuscript: 16px;
   --text-manuscript--line-height: 1.9;
   --text-ui: 13px;
   --text-ui--line-height: 1.5;
@@ -206,7 +281,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Workspace roots choose the Figma frame family. Semantic colors remain the
+/* Workspace roots keep their layout identities while sharing the visual baseline.
+ * Workspace roots choose the Figma frame family. Semantic colors remain the
  * legacy defaults outside these roots, so older frames keep their palette. */
 [data-theme-frame='theme-v2-canvas'] {
   --canvas: var(--figma-v2-canvas);
@@ -241,12 +317,26 @@
   }
 }
 
+/* Shared HeroUI button shape; explicit icon/pill variants may still opt out. */
+.button {
+  border-radius: var(--radius-control);
+  font-size: var(--text-ui);
+  line-height: var(--text-ui--line-height);
+}
+
 /* ══ SidebarNav slice — beautiful-ui globals.css:424-505 ══ */
 /* 首屏 101 把轨道内边距改成 12px（p-3），行宽就是容器宽；写死 208 会让每一行右边短 8px。 */
 .sidebar-row {
   width: 100%;
   transition-duration: var(--sidebar-copy-duration);
   transition-timing-function: var(--sidebar-easing);
+}
+
+.glide-menu-highlight {
+  transition:
+    top 220ms var(--sidebar-easing),
+    height 220ms var(--sidebar-easing),
+    opacity 150ms ease;
 }
 
 .sidebar-copy {
@@ -365,6 +455,66 @@
   }
 }
 
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yanxu-logo-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.005);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.yanxu-home-logo {
+  transform-origin: center 62%;
+  animation: yanxu-logo-arrive 720ms var(--ease-out-strong) both;
+}
+
+.yanxu-home-copy {
+  animation: fade-up 420ms 100ms var(--ease-out-strong) both;
+}
+
+@keyframes composer-autocomplete-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.composer-autocomplete-enter {
+  transform-origin: bottom left;
+  animation: composer-autocomplete-enter 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
 .agent-activity-shimmer {
   display: inline-block;
   color: var(--ink-2);
@@ -373,7 +523,37 @@
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: agent-activity-shimmer 1.8s linear infinite;
+  animation: agent-activity-shimmer 1.4s linear infinite;
+}
+
+@keyframes approval-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.approval-card-enter {
+  animation: approval-card-enter 380ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes approval-step-roll {
+  from {
+    opacity: 0;
+    transform: translateY(0.55em);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.approval-step-roll {
+  animation: approval-step-roll 350ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 @keyframes agent-activity-shimmer {
@@ -537,4 +717,141 @@
   color: var(--color-red);
   text-decoration: line-through;
   cursor: help;
+}
+
+
+/* Story dossiers keep reading rhythm separate from compact library controls. */
+.material-dossier-profile > section {
+  padding-block: 20px;
+  border-top: 1px solid var(--line-soft);
+}
+.material-dossier-profile > section:first-child {
+  border-top: 0;
+}
+.material-dossier-profile > section > div:first-child h3 {
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+.material-dossier .material-profile-fields > div + div {
+  padding-top: 20px;
+  border-top: 1px solid var(--line-soft);
+}
+.material-dossier-story dd,
+.material-dossier-story dd button {
+  overflow-wrap: anywhere;
+}
+.material-dossier-story dd > button {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: left;
+}
+/* 资料列表的离屏行跳过渲染（2026-11-23 审计 P2-3）。
+ *
+ * 47 行时 DOM 1116 节点、滚动高 3538px。实测滚动性能已经够（p95 17ms），
+ * 所以不引入虚拟化库 —— `content-visibility: auto` 零依赖、不改 DOM 结构，
+ * 也不破坏 `role="tree"` 的键盘导航（行仍在 DOM 里，只是不参与布局）。
+ *
+ * `contain-intrinsic-size` 给离屏行一个占位高度，避免滚动条跳动；
+ * 行高是 `min-h-16`（64px），取它做估计值。
+ */
+.material-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .material-list-row:not(:hover):not(:focus-within) .material-row-star[aria-pressed='false'],
+  .material-list-row:not(:hover):not(:focus-within) .material-row-more[aria-expanded='false'],
+  .document-tree-row:not(:hover):not(:focus-within) .document-row-actions[data-menu-open='false'] {
+    opacity: 0;
+  }
+}
+
+/* UI-09：粗指针设备（手机/触屏）的可点击区域按约 44px 给出，图标本体不变。
+   44px 是本轮触控体验目标，不是声称所有更小控件都违反 WCAG AA（2.5.8 的 24px/间距例外另行量测）。 */
+@media (pointer: coarse) {
+  .sidebar-filter-row,
+  .sidebar-filter-row select,
+  #sidebar-search-control,
+  .project-button,
+  .button,
+  .project-segmented-control > button,
+  .project-combobox-group,
+  .project-field-control,
+  .project-combobox-trigger,
+  .project-field-option {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .project-segmented-control { min-height: 48px; }
+  [data-rail-mode='inline'][data-rail-collapsed='true'] { min-width: 44px; }
+  .sidebar-row { min-height: 44px; }
+  aside[aria-label="项目与创作任务"] button,
+  [data-testid='composer'] button,
+  [data-testid='settings-panel'] button,
+  nav[aria-label="项目内容"] button,
+  .sidebar-row button,
+  .sidebar-workspace-actions button,
+  .sidebar-footer-actions button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .story-face-toggle,
+  #document-panel header button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* 图谱工具条与节点（2026-11-22 审计 P1-4）：390 coarse 下实测范围切换 28px、
+     资料切换 24px、节点 19px —— 作者要额外缩放或搜索才能可靠点选。
+     只调图谱这一面，不扩大为全站控件重做。 */
+  [aria-label='图谱工作面'] .toggle-button,
+  [aria-label='图谱工作面'] .react-flow__node button,
+  [aria-label='图谱工作面'] .react-flow__controls button,
+  [aria-label='图谱工作面'] .close-button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* 节点本身是画布上的一个点，撑到 44px 会把图挤散；给它一个 44px 的透明命中区。 */
+  [aria-label='图谱工作面'] .react-flow__node button {
+    position: relative;
+  }
+  [aria-label='图谱工作面'] .react-flow__node button::after {
+    content: '';
+    position: absolute;
+    inset: -12px;
+  }
+}
+
+/* 减少透明度（PRODUCT.md 要求尊重 `prefers-reduced-transparency`）。
+ *
+ * **当前 Chromium 不支持这个媒体查询**（2026-11-23 实测
+ * `CSS.supports('(prefers-reduced-transparency: reduce)') === false`，
+ * `matchMedia(...).matches` 恒为 false）。这段是**前向兼容**：等浏览器实现后自动生效，
+ * 现在它不会改变任何渲染。别把它当成"已经支持了"。
+ *
+ * 因为它在当前浏览器里不生效，遮罩的**默认**不透明度必须自己够清楚 ——
+ * 见下面 `[data-testid='dock-tree-scrim']` 的 `bg-canvas/55`（原 `/40`）。
+ */
+@media (prefers-reduced-transparency: reduce) {
+  [data-testid='dock-tree-scrim'],
+  [data-testid='project-switcher-backdrop'],
+  .modal__backdrop,
+  .alert-dialog__backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  [data-testid='dock-tree-scrim'] {
+    background-color: var(--canvas) !important;
+  }
+  .modal__backdrop,
+  .alert-dialog__backdrop {
+    background-color: var(--canvas) !important;
+  }
+  [aria-label='画布缩放与布局'] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--surface) !important;
+  }
 }

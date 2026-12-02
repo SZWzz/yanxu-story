@@ -92,7 +92,7 @@ test('侧栏那一格说的是服务端的真状态：新建的 ask 任务不挂
   await newTask('F05-闲着的ask任务');
   await page.goto(`${backend.origin}/`);
   await page.waitForSelector('aside[aria-label="项目与创作任务"]');
-  const row = page.getByRole('button', { name: /F05-闲着的ask任务/ });
+  const row = page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: /F05-闲着的ask任务/ });
   await expect(row).toBeVisible();
 
   // 这一格修的就是"ask 被当成待办"：一个刚从没有审批请求的服务端回来的任务，屏幕上
@@ -141,7 +141,7 @@ test('真挂在批准上的那一格，侧栏认得出来', async ({ page }) => 
   await page.goto(`${backend.origin}/`);
   await page.waitForSelector('aside[aria-label="项目与创作任务"]');
   // 列表是服务端算的：重新读一遍，那一格该写着"等你的确认"。
-  const row = page.getByRole('button', { name: /F05-等批准的任务/ });
+  const row = page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: /F05-等批准的任务/ });
   await expect(row).toContainText('等你的确认', { timeout: 30_000 });
 
   // F07 顺手把橙档也量一遍：F05 新加的状态药丸用的就是 `--orange` on `--orange-tint`，

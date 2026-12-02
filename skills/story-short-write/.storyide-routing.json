@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "cc7d4e840adbc637ce5f4a89b9a24dc5de27225fbc6565189b06865c0f88df03",
+  "category": "story-writing",
+  "category_description": "中文正文起草、改写、叙事表达与场景写作",
+  "when_to_use": [
+    "作者请求创作、完成、续写或改写完整短篇小说正文时。",
+    "需要按场景压力安排短篇节奏，同时保留人物声音与具体现场时。"
+  ],
+  "avoid_when": [
+    "长篇卷章规划或按章节连续写作时，使用 story-long-write。",
+    "只做结构梗概且作者未要正文时，按请求停在规划层。"
+  ]
+}

@@ -80,6 +80,15 @@ describe('BlueprintEditor', () => {
     expect(screen.getByRole('button', { name: '采用此版本' }).hasAttribute('disabled')).toBe(true);
   });
 
+  it('associates the structure hint with its textarea for assistive technology', async () => {
+    renderEditor();
+    fireEvent.click(screen.getByRole('button', { name: '编辑蓝图' }));
+
+    const structure = await screen.findByRole('textbox', { name: '整体结构' });
+    const describedBy = structure.getAttribute('aria-describedby')?.split(/\s+/) ?? [];
+    expect(describedBy.some((id) => document.getElementById(id)?.textContent?.includes('卷册结构本版不做'))).toBe(true);
+  });
+
   it('saves a working copy without changing the adopted version, then adopts it', async () => {
     vi.mocked(saveBlueprintDraft).mockResolvedValue(savedReceipt);
     vi.mocked(adoptBlueprintDraft).mockResolvedValue({

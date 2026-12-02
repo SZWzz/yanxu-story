@@ -124,16 +124,33 @@ describe('BlueprintWorkspace', () => {
     expect(onOpen).toHaveBeenCalledWith('章节/1.md');
     fireEvent.click(more);
     fireEvent.click(screen.getByRole('menuitem', { name: '删除章节' }));
-    expect(screen.getByRole('dialog', { name: '删除章节？' })).toBeTruthy();
+    expect(screen.getByRole('alertdialog', { name: '删除章节？' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(more).toBe(document.activeElement);
+  });
+
+  it('uses the HeroUI scope selector while keeping the selected chapter scope ID', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false },
+    });
+    renderWorkspace();
+
+    const scope = await screen.findByRole('button', { name: /选择蓝图/ });
+    expect(scope.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(scope);
+    fireEvent.click(await screen.findByRole('option', { name: '第一章' }));
+
+    await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'chapter:ch_1', expect.anything()));
+    expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch_1');
   });
 
   it('状态条展示真实提案数量，读取失败不冒充零条', async () => {
     vi.mocked(fetchBlueprintDrafts).mockResolvedValue({ kind: 'failed', detail: 'offline' });
     renderWorkspace();
-    const strip = (await screen.findByTestId('blueprint-version-strip')).querySelector('summary')!;
+    const strip = await screen.findByTestId('blueprint-version-strip');
+    const disclosure = within(strip).getByRole('button', { name: '版本与提案' });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
     await waitFor(() => expect(strip.textContent).toContain('提案读取失败'));
     expect(strip.textContent).not.toContain('0 条待处理提案');
   });
@@ -149,6 +166,9 @@ describe('BlueprintWorkspace', () => {
     fireEvent.change(search, { target: { value: '潮线' } });
     expect(within(directory).queryByRole('button', { name: '第一章' })).toBeNull();
     expect(within(directory).getByRole('button', { name: '潮线' })).toBeTruthy();
+    fireEvent.click(within(directory).getByRole('button', { name: '清空章节搜索' }));
+    expect((search as HTMLInputElement).value).toBe('');
+    expect(within(directory).getByRole('button', { name: '第一章' })).toBeTruthy();
     fireEvent.click(within(directory).getByRole('button', { name: '全书蓝图' }));
     await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'book', expect.anything()));
     for (const name of ['立意', '故事', '执行']) expect(screen.getByRole('region', { name })).toBeTruthy();
@@ -214,6 +234,9 @@ describe('BlueprintWorkspace', () => {
     expect(await screen.findByRole('button', { name: '第一章' })).toBeTruthy();
     expect(screen.getByText('已采用')).toBeTruthy();
     expect(screen.getByText('其他入口已改动，采用关系需重新比较')).toBeTruthy();
+    const attention = screen.getByRole('button', { name: '第二章' });
+    expect(within(attention).getByText('需比较').classList.contains('sr-only')).toBe(false);
+    expect(attention.getAttribute('title')).toContain('打开本章蓝图核对');
 
     fireEvent.click(screen.getByRole('button', { name: '第二章' }));
     fireEvent.click(await screen.findByRole('button', { name: '打开正文' }));
@@ -272,7 +295,8 @@ describe('BlueprintWorkspace', () => {
 
     const diagnostics = await screen.findByLabelText('蓝图诊断');
     expect(diagnostics.textContent).toContain('旧目标缺少稳定 ID');
-    expect(screen.getByText('旧章规划（未采用）')).toBeTruthy();
+    // 2026-11-24 作者反馈：这一档有内容，文案要说「有内容，尚未采用」而不是「未采用」。
+    expect(screen.getByText('有内容，尚未采用')).toBeTruthy();
     expect(screen.getByText('旧目标')).toBeTruthy();
   });
 
@@ -429,5 +453,52 @@ describe('BlueprintWorkspace', () => {
     // 同一个 body：testid 与旧对话入口一模一样，取数也走同一个 owner。
     expect(await screen.findByTestId('chapter-review-report')).toBeTruthy();
     expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledWith('alpha', 'ch_1');
+  });
+});
+
+/**
+ * 2026-11-24 作者反馈：蓝图采用之后，左侧章节列表仍显示旧状态，要刷新网页才对。
+ *
+ * 根因：`onRefresh` 只重读 `current`（内容面），**没有重读章节列表** ——
+ * 列表里的 `alignment` 是上一次 `loadChapters` 的快照。
+ */
+describe('蓝图采用后列表跟着更新', () => {
+  it('采用成功后重读章节列表，不只重读内容面', async () => {
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: bookCurrent('alpha', 'hash_1', 'adopted'),
+    });
+    vi.mocked(fetchBlueprintChapters)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        value: {
+          items: [chapterRow({ alignment: 'legacy', adopted_revision_id: null })],
+          next_cursor: null,
+          has_more: false,
+        },
+      })
+      // 采用之后服务端会回 adopted；列表必须重新拉一次才看得到。
+      .mockResolvedValue({
+        kind: 'ok',
+        value: {
+          items: [chapterRow({ alignment: 'adopted', adopted_revision_id: 'rev_2' })],
+          next_cursor: null,
+          has_more: false,
+        },
+      });
+
+    renderWorkspace();
+    await waitFor(() => expect(document.querySelector('[data-blueprint-chapter]')).toBeTruthy());
+
+    const callsBefore = vi.mocked(fetchBlueprintChapters).mock.calls.length;
+    // 版本与提案区默认收起；展开后才有「采用历史」的刷新入口。
+    fireEvent.click(screen.getByRole('button', { name: '版本与提案' }));
+    const refreshButtons = await screen.findAllByRole('button', { name: /重新读取|刷新/ });
+    expect(refreshButtons.length).toBeGreaterThan(0);
+    fireEvent.click(refreshButtons[0]!);
+
+    await waitFor(() => {
+      expect(vi.mocked(fetchBlueprintChapters).mock.calls.length).toBeGreaterThan(callsBefore);
+    });
   });
 });

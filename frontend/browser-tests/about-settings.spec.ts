@@ -1,0 +1,97 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import { measureContrast } from './contrast';
+
+const latestApi = 'https://api.github.com/repos/SZWzz/yanxu-story/releases/latest';
+
+async function openAbout(page: Page) {
+  await page.goto('/');
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '关于', exact: true }).click();
+  await expect(page.getByTestId('about-panel')).toBeVisible();
+}
+
+test('关于位于外观下方，版本来自后端，更新只在点击后查询', async ({ page, request }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const config = await (await request.get('/api/config')).json();
+  let checks = 0;
+  await page.route(latestApi, async (route) => {
+    checks += 1;
+    await route.fulfill({ json: { tag_name: 'v999.0.0', draft: false, prerelease: false } });
+  });
+  await openAbout(page);
+  const nav = page.getByRole('navigation', { name: '设置分组' });
+  const labels = await nav.getByRole('button').allTextContents();
+  expect(labels.slice(-2).map((label) => label.slice(0, 2))).toEqual(['外观', '关于']);
+  const about = page.getByTestId('about-panel');
+  await expect(about.getByTestId('about-version')).toHaveText(`v${String(config.version).replace(/^[vV]/, '')}`);
+  expect(config.harnessVersion).toBeTruthy();
+  await expect(about.getByTestId('about-harness-version')).toHaveText(`v${String(config.harnessVersion).replace(/^[vV]/, '')}`);
+  await expect(about.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' })).toHaveAttribute('href', 'https://github.com/SZWzz/yanxu-story');
+  expect(checks).toBe(0);
+  await about.getByRole('button', { name: '检查更新' }).click();
+  await expect(about.getByRole('status')).toHaveText('发现新版本 v999.0.0');
+  expect(checks).toBe(1);
+  await expect(about.getByRole('link', { name: '查看发布说明' })).toHaveAttribute('href', 'https://github.com/SZWzz/yanxu-story/releases/tag/v999.0.0');
+
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme);
+    await openAbout(page);
+    await expect(about.getByTestId('about-version')).toContainText(String(config.version));
+    await expect(about.getByTestId('about-harness-version')).toContainText(String(config.harnessVersion));
+    expect((await measureContrast(about.getByText('本地优先的长篇创作工作区'))).ratio).toBeGreaterThanOrEqual(4.5);
+    await page.screenshot({ path: testInfo.outputPath(`about-${theme}.png`) });
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(about).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await expect.poll(async () => {
+    const versionLeft = await about.getByTestId('about-version').evaluate((node) => node.getBoundingClientRect().left);
+    const harnessLeft = await about.getByTestId('about-harness-version').evaluate((node) => node.getBoundingClientRect().left);
+    return Math.abs(versionLeft - harnessLeft);
+  }).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: /设置分组/ }).click();
+  await expect(page.getByRole('option', { name: '关于', exact: true })).toBeVisible();
+  await page.getByRole('option', { name: '关于', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).not.toBeVisible();
+  await expect(about).toBeVisible();
+  await about.getByTestId('about-version').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('about-narrow.png') });
+});
+
+test('没有可查询的版本或网络失败时如实说明，并允许重试', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let state: 'missing' | 'offline' | 'current' = 'missing';
+  const config = await (await page.request.get('/api/config')).json();
+  await page.route(latestApi, async (route) => {
+    if (state === 'missing') await route.fulfill({ status: 404, json: { message: 'Not Found' } });
+    else if (state === 'offline') await route.abort('failed');
+    else await route.fulfill({ json: { tag_name: `v${config.version}`, draft: false, prerelease: false } });
+  });
+  await openAbout(page);
+  const about = page.getByTestId('about-panel');
+  await expect(about.getByTestId('about-version')).toContainText(String(config.version));
+  await about.getByRole('button', { name: '检查更新' }).click();
+  await expect(about.getByRole('status')).toContainText('未找到可公开查询的正式版本');
+  state = 'offline';
+  await about.getByRole('button', { name: '检查更新' }).click();
+  await expect(about.getByRole('status')).toContainText('无法连接 GitHub');
+  state = 'current';
+  await about.getByRole('button', { name: '检查更新' }).click();
+  await expect(about.getByRole('status')).toHaveText('当前已是最新正式版本。');
+});
+
+// These are existing-workspace settings tests; fresh initialization owns a
+// separate empty vault in onboarding.spec.ts.
+test.beforeAll(async ({ request }) => {
+  const config = await (await request.get('/api/config')).json();
+  const id = config.defaultStoryProjectId || 'default';
+  const catalog = await (await request.get('/api/story/projects')).json();
+  if (catalog.projects.some((project: { id: string }) => project.id === id)) return;
+  const implicit = catalog.unclaimed_projects.some((project: { id: string }) => project.id === id);
+  const response = await request.post(implicit ? `/api/story/projects/${encodeURIComponent(id)}/claim` : '/api/story/projects', { data: { project_id: id, name: '界面设置回归作品' } });
+  expect(response.ok()).toBe(true);
+});

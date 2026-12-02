@@ -44,6 +44,16 @@ function renderRow(over: Partial<StoryEntityRow> = {}, props: Record<string, unk
 }
 
 describe('MaterialListRow', () => {
+  it('删除菜单项仅请求父级确认，不直接写入或打开资料', () => {
+    const onDelete = vi.fn();
+    const { row, onOpen, onEdit } = renderRow({}, { onDelete });
+    fireEvent.click(screen.getByRole('button', { name: /更多操作/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除资料' }));
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(row);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
   it('一行显示名字与中文类型名，打开时带上稳定实体 ID', () => {
     const { row, onOpen } = renderRow({ name: '青云宗', kind: 'organization' });
 

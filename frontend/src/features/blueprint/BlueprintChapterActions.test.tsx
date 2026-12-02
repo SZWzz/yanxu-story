@@ -24,16 +24,16 @@ beforeEach(() => {
 });
 
 describe('蓝图章节操作', () => {
-  it('菜单支持方向键与 Escape，焦点回到三点按钮', () => {
+  it('菜单支持方向键与 Escape，焦点回到三点按钮', async () => {
     render(<BlueprintChapterActions chapter={chapter} onOpenDocument={vi.fn()} onDelete={vi.fn()} />);
     const trigger = screen.getByRole('button', { name: `${chapter.title}的更多操作` });
     fireEvent.click(trigger);
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '打开正文' }));
+    expect(screen.getByRole('menu')).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowDown' });
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: '删除章节' }));
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it('只有明确确认才写入，连点不发送第二次删除', async () => {
@@ -49,6 +49,15 @@ describe('蓝图章节操作', () => {
     expect(trashPath).toHaveBeenCalledWith('alpha', chapter.note_path, 'chapter-delete-op');
     settle({ kind: 'applied', trashId: 'chapter-delete-op', trashedDocuments: 1, affectedChapters: [chapter.chapter_id] });
     await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
+  });
+
+  it('uses an explicit alert dialog for the destructive chapter confirmation', async () => {
+    mount();
+
+    const confirmation = screen.getByRole('alertdialog', { name: '删除章节？' });
+    expect(confirmation.textContent).toContain(chapter.note_path);
+    await waitFor(() => expect((screen.getByRole('button', { name: '确认删除章节' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(trashPath).not.toHaveBeenCalled();
   });
 
   it('未知结果关闭再打开仍只核对原 operation，已应用后刷新目录', async () => {

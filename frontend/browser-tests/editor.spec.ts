@@ -168,6 +168,8 @@ test('切换标签不丢草稿和撤销历史', async ({ page, request }) => {
     data: { content: '第二章原文\n', if_absent: true, operation_id: `pw-ed2-${stamp}` },
   });
   // The tree only re-reads when asked: an outside write must not move the author's view.
+  const expandTree = page.getByRole('button', { name: '展开草稿树', exact: true });
+  if (await expandTree.isVisible()) await expandTree.click();
   await page.getByRole('button', { name: '刷新', exact: true }).click();
   await expect(page.getByRole('treeitem', { name: new RegExp(secondName) })).toBeVisible();
   await page.getByRole('treeitem', { name: new RegExp(secondName) }).click();
@@ -177,7 +179,7 @@ test('切换标签不丢草稿和撤销历史', async ({ page, request }) => {
   // Back to the first tab: its draft and its undo stack both came with it.
   await page
     .getByRole('list', { name: '已打开文档' })
-    .getByRole('button', { name: `${first.name}.md`, exact: true })
+    .getByRole('button', { name: `${first.name}（${first.name}.md）`, exact: true })
     .click();
   const editor = page.getByRole('textbox', { name: '文档正文' });
   await expect(editor).toHaveText(/写到一半/);
@@ -201,10 +203,11 @@ test('放大文稿再返回：撤销、未保存、滚动位置与选区都不�
   await page.keyboard.type('（作者补的一句）');
   await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
 
-  await page.evaluate(() => {
-    const scroller = document.querySelector('.cm-scroller');
-    if (scroller) scroller.scrollTop = 1200;
-  });
+  // A real wheel gesture supersedes pending cursor-scroll work from typing.
+  const manuscriptScroller = page.locator('.cm-scroller');
+  await manuscriptScroller.hover();
+  await page.mouse.wheel(0, 1200);
+  await expect.poll(() => manuscriptScroller.evaluate(node => node.scrollTop)).toBeGreaterThan(1000);
   // 双击选词：选区要能在放大/返回之后还在，CodeMirror 会把原生 selection 同步过去，
   // 所以这里量的是作者真的能"接着上一眼继续改"。
   await page.getByText('第 42 行 静水', { exact: true }).dblclick();
@@ -416,7 +419,7 @@ test('预览不会执行文档里的东西，内部链接回到应用内', async
   await preview.getByRole('link', { name: target }).click();
   await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
   const tabs = page.getByRole('list', { name: '已打开文档' });
-  await expect(tabs.getByRole('button', { name: `${target}.md`, exact: true })).toBeVisible();
+  await expect(tabs.getByRole('button', { name: `${target}（${target}.md）`, exact: true })).toBeVisible();
 });
 
 test('关闭带草稿的标签会被拦住，保存才写入服务器', async ({ page, request }) => {

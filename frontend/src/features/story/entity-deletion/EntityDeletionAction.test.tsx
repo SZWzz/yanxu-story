@@ -48,6 +48,23 @@ describe('EntityDeletionAction', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  it('Escape cancels the confirmation and restores focus to the delete action', async () => {
+    render(
+      <EntityDeletionAction
+        projectId="alpha" entity={entity} onEntityReloaded={vi.fn()} onDeleted={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('menuitem', { name: '删除资料' });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('alertdialog', { name: '删除故事资料' });
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(deleteStoryEntity).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('passes the current revision on confirmation and reports successful deletion', async () => {
     vi.mocked(deleteStoryEntity).mockResolvedValueOnce(receipt());
     const onDeleted = vi.fn();

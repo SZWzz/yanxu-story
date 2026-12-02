@@ -1,0 +1,211 @@
+import { useLayoutEffect, useRef } from 'react';
+import {
+  Button as HeroButton,
+  Description,
+  Popover,
+  Radio,
+  RadioGroup,
+  SearchField,
+} from '@heroui/react';
+import { Book } from 'iconoir-react';
+
+import type { AgentContextSuggestion } from '../../services/agent';
+import './composer-popovers.css';
+
+type KnowledgeMode = 'author' | 'character' | 'inherit';
+type KnowledgeScopeChoice = 'author' | AgentContextSuggestion;
+type SuggestionStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
+
+export default function KnowledgeScopePopover({
+  characters,
+  fullLabel,
+  hasMore,
+  mode,
+  onClose,
+  onQueryChange,
+  onRetry,
+  onSelect,
+  query,
+  selectedViewer,
+  status,
+}: {
+  characters: AgentContextSuggestion[];
+  fullLabel: string;
+  hasMore: boolean;
+  mode: KnowledgeMode;
+  onClose: () => void;
+  onQueryChange: (value: string) => void;
+  onRetry: () => void;
+  onSelect: (choice: KnowledgeScopeChoice) => void;
+  query: string;
+  selectedViewer: AgentContextSuggestion | null;
+  status: SuggestionStatus;
+}) {
+  const searchRef = useRef<HTMLInputElement>(null);
+  const selectedValue = mode === 'author'
+    ? 'author'
+    : mode === 'character' && selectedViewer
+      ? selectedViewer.sourceId
+      : '';
+
+  useLayoutEffect(() => {
+    searchRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  function selectValue(value: string) {
+    if (value === 'author') {
+      onSelect('author');
+      return;
+    }
+    const character = characters.find((item) => item.sourceId === value && item.selectable);
+    if (character) onSelect(character);
+  }
+
+  return (
+    <span className="absolute inset-0 z-50">
+      <Popover isOpen onOpenChange={(isOpen) => { if (!isOpen) onClose(); }}>
+        <Popover.Trigger>
+          <HeroButton
+            type="button"
+            size="sm"
+            variant="tertiary"
+            data-testid="knowledge-scope-popover-trigger"
+            aria-label={`本次知识范围：${fullLabel}`}
+            aria-haspopup="dialog"
+            className="inline-flex h-8 min-w-0 max-w-36 shrink-0 items-center gap-1 rounded-full px-1 text-meta text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Book aria-hidden className="size-4 shrink-0 text-ink-2" />
+            <span className="truncate">{fullLabel}</span>
+          </HeroButton>
+        </Popover.Trigger>
+        <Popover.Content
+          placement="top start"
+          offset={8}
+          shouldFlip
+          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-card"
+        >
+          <Popover.Dialog
+            aria-label="选择本次知识范围"
+            data-testid="knowledge-scope-dialog"
+            className="max-h-[calc(100dvh-16px)] overflow-y-auto p-2 outline-none"
+          >
+            <div
+              onKeyDownCapture={(event) => {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+              }}
+            >
+              <header className="flex min-h-8 items-center justify-between gap-3 px-2">
+                <div className="min-w-0">
+                  <Popover.Heading className="text-ui font-medium text-ink">本次知识范围</Popover.Heading>
+                  <p className="mt-1 break-words text-ui leading-5 text-ink-2">当前视角：{fullLabel}</p>
+                </div>
+                <HeroButton
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="关闭知识范围菜单"
+                  className="size-7 shrink-0 p-0 text-ink-3 hover:bg-hover hover:text-ink"
+                  onPress={onClose}
+                >
+                  ×
+                </HeroButton>
+              </header>
+
+              <section aria-label="人物视角筛选" className="mt-2">
+                <h3 className="mb-2 px-2 text-ui leading-5 font-medium text-ink-2">人物视角</h3>
+                <SearchField
+                  aria-label="搜索人物视角"
+                  value={query}
+                  onChange={onQueryChange}
+                  variant="secondary"
+                  className="composer-scope-search"
+                >
+                  <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-control border border-line bg-field px-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                    <SearchField.SearchIcon className="size-4 shrink-0 text-ink-3" />
+                    <SearchField.Input
+                      ref={searchRef}
+                      aria-label="搜索人物视角"
+                      data-testid="knowledge-scope-search"
+                      placeholder="搜索人物…"
+                      className="min-w-0 flex-1 border-0 bg-transparent p-0 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:outline-none"
+                    />
+                    <SearchField.ClearButton aria-label="清空人物搜索" className="shrink-0 text-ink-3" />
+                  </SearchField.Group>
+                </SearchField>
+
+                <div className="mt-2 max-h-48 overflow-y-auto" aria-live="polite">
+                  <RadioGroup
+                    aria-label="人物视角"
+                    value={selectedValue}
+                    onChange={selectValue}
+                    className="gap-1"
+                  >
+                    <div onClick={(event) => {
+                      if (!(event.target as Element).closest('[data-slot="radio-content"]')) onSelect('author');
+                    }}>
+                    <Radio value="author" className="composer-scope-option">
+                      <Radio.Content className="w-full text-left">
+                        <Radio.Control>
+                          <Radio.Indicator />
+                        </Radio.Control>
+                        <span className="min-w-0 font-medium">作者</span>
+                      </Radio.Content>
+                      <Description>
+                        按作者可用资料回答
+                      </Description>
+                    </Radio>
+                    </div>
+
+                    {status === 'loading' ? <p role="status" className="px-2 py-2 text-ui leading-5 text-ink-2">正在读取人物…</p> : null}
+                    {status === 'unauthorized' ? <p role="status" className="px-2 py-2 text-ui leading-5 text-ink-2">登录后才能选择人物视角。</p> : null}
+                    {status === 'failed' ? (
+                      <div className="flex items-center justify-between gap-2 px-2 py-2 text-ui leading-5 text-orange">
+                        <span>人物列表暂时读不到。</span>
+                        <HeroButton
+                          type="button"
+                          size="sm"
+                          variant="tertiary"
+                          className="shrink-0 px-2 py-1 text-ink-2 hover:bg-hover"
+                          onPress={onRetry}
+                        >
+                          重试
+                        </HeroButton>
+                      </div>
+                    ) : null}
+                    {status === 'ready' && characters.length === 0 ? (
+                      <p className="px-2 py-2 text-ui leading-5 text-ink-2">
+                        {query.trim() ? '没有找到这个人物。' : '暂时没有可选人物。'}
+                      </p>
+                    ) : null}
+                    {status === 'ready' ? characters.map((character) => (
+                      <Radio
+                        key={character.sourceId}
+                        value={character.sourceId}
+                        aria-label={`以${character.label}为人物视角`}
+                        isDisabled={!character.selectable}
+                        className="composer-scope-option"
+                      >
+                        <Radio.Content className="w-full text-left">
+                          <Radio.Control>
+                            <Radio.Indicator />
+                          </Radio.Control>
+                          <span className="min-w-0 break-words font-medium">{character.label}</span>
+                        </Radio.Content>
+                      </Radio>
+                    )) : null}
+                  </RadioGroup>
+                  {status === 'ready' && hasMore ? (
+                    <p className="px-2 py-2 text-ui leading-5 text-ink-2">人物较多，可输入姓名缩小范围。</p>
+                  ) : null}
+                </div>
+              </section>
+            </div>
+          </Popover.Dialog>
+        </Popover.Content>
+      </Popover>
+    </span>
+  );
+}

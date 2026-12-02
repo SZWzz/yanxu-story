@@ -30,7 +30,7 @@ describe('MaterialLeaveDialog', () => {
       />,
     );
 
-    const dialog = screen.getByRole('dialog', { name: '还有未保存的输入' });
+    const dialog = screen.getByRole('alertdialog', { name: '还有未保存的输入' });
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.textContent).toContain('要切换到另一个项目。');
     expect(dialog.textContent).toContain('顾宁 · 人物设定');
@@ -40,7 +40,7 @@ describe('MaterialLeaveDialog', () => {
     const onChoose = vi.fn();
     render(<MaterialLeaveDialog reason="close-detail" onChoose={onChoose} />);
 
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
 
     expect(onChoose).toHaveBeenCalledWith('cancel');
   });

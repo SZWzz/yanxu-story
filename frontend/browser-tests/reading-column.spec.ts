@@ -32,6 +32,31 @@ async function newTask(request: import('@playwright/test').APIRequestContext, ta
   return title;
 }
 
+/**
+ * 取一个会随动画变化的几何量：连续 3 帧一致才算稳定。
+ *
+ * 2026-11-02 独立复核 R-UI-01：抽屉收起与首页→会话的输入区位移动画都是
+ * 480ms 级的过渡，单帧取样会把「动画中间态」当成最终布局（实测正文 126px）。
+ * 这里断言的是**最终状态**，所以等它稳定，而不是用固定等待或删断言。
+ */
+async function settled<T>(
+  page: import('@playwright/test').Page,
+  read: () => Promise<T>,
+  { timeout = 8_000, interval = 120 }: { timeout?: number; interval?: number } = {},
+): Promise<T> {
+  const deadline = Date.now() + timeout;
+  let previous = await read();
+  let unchanged = 1;
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(interval);
+    const current = await read();
+    unchanged = JSON.stringify(current) === JSON.stringify(previous) ? unchanged + 1 : 1;
+    previous = current;
+    if (unchanged >= 3) break;
+  }
+  return previous;
+}
+
 async function openTask(page: import('@playwright/test').Page, title: string) {
   await page.goto('/');
   await page.waitForSelector('aside[aria-label="项目与创作任务"]');
@@ -42,7 +67,7 @@ async function openTask(page: import('@playwright/test').Page, title: string) {
     await expand.click();
     await page.waitForTimeout(500);
   }
-  await page.getByRole('button', { name: new RegExp(title) }).click();
+  await page.getByRole('navigation', { name: '当前项目的创作任务' }).getByRole('button', { name: new RegExp(title) }).click();
   await page.waitForTimeout(700);
   // F06 第 1 片之后，窄屏抽屉在选中任务时**自己收起**（`ProjectShell.selectTask`），
   // 所以这里这次显式收起只是安全网：常驻栏那一档不会自动收，几何还得靠它。
@@ -64,24 +89,27 @@ test('窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己�
   await page.getByRole('button', { name: '展开任务侧栏' }).click();
   await expect(page.getByRole('navigation', { name: '当前项目的创作任务' })).toBeVisible();
 
-  await page.getByRole('button', { name: new RegExp(title) }).click();
+  await page.getByRole('navigation', { name: '当前项目的创作任务' }).getByRole('button', { name: new RegExp(title) }).click();
 
   await expect(page.getByRole('button', { name: '展开任务侧栏' })).toBeVisible({ timeout: 8_000 });
   await expect(page.getByRole('region', { name: '当前任务对话' })).toBeVisible();
   // 列表收起之后不许还盖在正文上：抽屉是 fixed 浮层，展开时才存在。
   // 量的不是"存不存在"而是"盖不盖"：收起之后侧栏退回 36px 的常驻条（`data-rail-mode=inline`），
   // 它的右沿不许越过正文的左沿。`toBeHidden()` 量不到这件事 —— 那一条窄条本来就还在屏幕上。
-  const geometry = await page.evaluate(() => {
-    const box = (selector: string) => {
-      const rect = document.querySelector(selector)?.getBoundingClientRect();
-      return rect ? { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) } : null;
-    };
-    return {
-      railMode: document.querySelector('[data-rail-mode]')?.getAttribute('data-rail-mode') ?? '',
-      rail: box('[data-rail-mode]'),
-      conversation: box('[aria-label="当前任务对话"]'),
-    };
-  });
+  // 收起是过渡动画：等几何稳定后再量最终状态（R-UI-01）。
+  const geometry = await settled(page, () =>
+    page.evaluate(() => {
+      const box = (selector: string) => {
+        const rect = document.querySelector(selector)?.getBoundingClientRect();
+        return rect ? { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) } : null;
+      };
+      return {
+        railMode: document.querySelector('[data-rail-mode]')?.getAttribute('data-rail-mode') ?? '',
+        rail: box('[data-rail-mode]'),
+        conversation: box('[aria-label="当前任务对话"]'),
+      };
+    }),
+  );
   expect(geometry.railMode).toBe('inline');
   expect(geometry.rail?.right ?? 9999).toBeLessThanOrEqual(geometry.conversation?.left ?? -1);
   expect(geometry.conversation?.width ?? 0).toBeGreaterThan(300);
@@ -90,21 +118,32 @@ test('窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己�
 test.describe('阅读栏与稳定的输入区', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('输入区在空态与工作态都贴底，距离同一档', async ({ page, request }) => {
+  test('输入区：首页是居中构图，进入会话后贴底', async ({ page, request }) => {
     await page.goto('/');
     await page.waitForSelector('aside[aria-label="项目与创作任务"]');
 
-    const emptyGap = await composerBottomGap(page);
-    expect(emptyGap, `未打开任务时输入区距底 ${emptyGap}px`).toBeGreaterThanOrEqual(16);
-    expect(emptyGap, `未打开任务时输入区距底 ${emptyGap}px`).toBeLessThanOrEqual(24);
+    // 首页合同（2026-11-02 复核后记录）：logo/提示/输入区/起步卡/热力图是一个整体居中的
+    // hero 构图，输入区**不**贴底；进入会话后才切到贴底的工作态。旧断言要求两种状态都
+    // 16–24px，那是 F02 之前“所有状态贴底”的合同，和现行首页设计冲突。
+    // 决定记录：docs/implementation/reviews/2026-11-02-hup-review-fixes.md「布局合同决定」。
+    const homeGap = await settled(page, () => composerBottomGap(page));
+    expect(homeGap, `首页输入区距底 ${homeGap}px（hero 构图，不贴底）`).toBeGreaterThan(100);
+    const starters = page.getByRole('region', { name: '创作起步提示' });
+    await expect(starters).toBeVisible();
+    const starterBox = await starters.boundingBox();
+    const composerBox = await composer(page).boundingBox();
+    expect(starterBox && composerBox, '起步卡或输入区没渲染出来').toBeTruthy();
+    expect(
+      starterBox!.y,
+      `首页输入区应排在起步卡之上：输入区底沿 ${Math.round(composerBox!.y + composerBox!.height)}，起步卡顶沿 ${Math.round(starterBox!.y)}`,
+    ).toBeGreaterThanOrEqual(composerBox!.y + composerBox!.height - 1);
 
     await openTask(page, await newTask(request, 'gap'));
 
-    const workingGap = await composerBottomGap(page);
+    // 会话合同：工作态输入区贴底，16–24px 安全边距 —— 计划 §F02 的原判据保留。
+    const workingGap = await settled(page, () => composerBottomGap(page));
     expect(workingGap, `打开任务后输入区距底 ${workingGap}px`).toBeGreaterThanOrEqual(16);
     expect(workingGap, `打开任务后输入区距底 ${workingGap}px`).toBeLessThanOrEqual(24);
-    // 计划要的那一句：所有状态共用可伸缩内容区。两档之差不得超过一个行高。
-    expect(Math.abs(emptyGap - workingGap), `空态 ${emptyGap} 与工作态 ${workingGap} 之间的跳变`).toBeLessThanOrEqual(4);
   });
 
   test('对话内容共享一条不超过 800px 的居中阅读栏', async ({ page, request }) => {

@@ -1,9 +1,11 @@
-import type { ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { Button } from '../../components/ui/Button';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import type { BlueprintContent } from './types';
 
-export function BlueprintFieldGroup({ name, hint, children }: { name: string; hint: string; children: ReactNode }) {
+export function BlueprintFieldGroup({ name, hint, children, id, sectionRef }: { name: string; hint: string; children: ReactNode; id?: string; sectionRef?: Ref<HTMLElement> }) {
   return (
-    <section aria-label={name} className="flex min-w-0 flex-col gap-2">
+    <section id={id} ref={sectionRef} tabIndex={-1} aria-label={name} className="flex min-w-0 flex-col gap-2">
       <header className="flex min-h-5 flex-wrap items-center gap-2">
         <h3 className="text-ui font-medium text-ink-2">{name}</h3>
         <span className="text-meta text-ink-3">{hint}</span>
@@ -13,50 +15,95 @@ export function BlueprintFieldGroup({ name, hint, children }: { name: string; hi
   );
 }
 
-function Field({ label, value, children }: { label: string; value?: string; children?: ReactNode }) {
+function Field({ label, value, children, full }: { label: string; value?: string; children?: ReactNode; full?: boolean }) {
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const body = useRef<HTMLElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!element || full) return;
+    const measure = () => {
+      if (!expanded) setOverflowing(element.scrollHeight > element.clientHeight + 1);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [value, children, full, expanded]);
+  const collapsible = !full && (overflowing || expanded);
   return (
     <div className="flex min-w-0 flex-col gap-1.5 rounded-card bg-field px-4 py-3.5">
-      <dt className="text-meta text-ink-3">{label}</dt>
-      <dd className={`whitespace-pre-wrap break-words text-body ${value || children ? 'text-ink' : 'text-ink-3'}`}>
+      <dt className="text-ui font-medium text-ink">{label}</dt>
+      <dd ref={body} id={id} className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-body ${value || children ? 'text-ink' : 'text-ink-3'} ${!full && !expanded ? 'line-clamp-4' : ''}`}>
         {children ?? (value || '未填写')}
       </dd>
+      {collapsible ? <Button
+        size="sm" variant="quiet" className="mt-1 min-h-11 self-start px-0 text-ink-2 sm:min-h-8"
+        aria-expanded={expanded} aria-controls={id}
+        onClick={() => setExpanded((current) => !current)}
+      >{expanded ? '收起' : '展开'}{label}</Button> : null}
     </div>
   );
 }
 
 /** Figma 的分组阅读面；所有文字来自当前服务端蓝图，不补造示例内容。 */
 export function BlueprintContentView({ content }: { content: BlueprintContent }) {
-  if (content.kind === 'book') {
-    return (
-      <div className="flex min-w-0 flex-col gap-5" data-testid="book-blueprint-fields">
-        <BlueprintFieldGroup name="立意" hint="这本书要说什么">
-          <dl className="grid gap-3"><Field label="创作前提" value={content.premise} /><Field label="主题" value={content.themes} /></dl>
-        </BlueprintFieldGroup>
-        <BlueprintFieldGroup name="故事" hint="发生了什么">
-          <dl className="grid gap-3"><Field label="故事梗概" value={content.synopsis} /><Field label="整体结构" value={content.structure} /></dl>
-        </BlueprintFieldGroup>
-        <BlueprintFieldGroup name="执行" hint="怎么写">
-          <dl className="grid gap-3 @xl:grid-cols-2"><Field label="风格要求" value={content.style_requirements} /><Field label="作者备注" value={content.author_notes} /></dl>
-        </BlueprintFieldGroup>
-      </div>
-    );
-  }
+  const id = useId();
+  const [mode, setMode] = useState<'overview' | 'full'>('overview');
+  const navigation = useRef<HTMLElement>(null);
+  const sections = useRef<(HTMLElement | null)[]>([]);
+  const full = mode === 'full';
+  const names = content.kind === 'book' ? ['立意', '故事', '执行'] : ['本章目标', '怎么写', '备注'];
+  const groupProps = (index: number) => ({ id: `${id}-group-${index}`, sectionRef: (element: HTMLElement | null) => { sections.current[index] = element; } });
   return (
-    <div className="flex min-w-0 flex-col gap-5" data-testid="chapter-blueprint-fields">
-      <BlueprintFieldGroup name="本章目标" hint="这一章要完成什么">
+    <div className="flex min-w-0 flex-col gap-5" data-testid={content.kind === 'book' ? 'book-blueprint-fields' : 'chapter-blueprint-fields'}>
+      <nav ref={navigation} aria-label="蓝图阅读导航" className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-soft bg-surface py-2">
+        <div className="flex min-w-0 flex-wrap gap-2">
+          {names.map((name, index) => <Button
+            key={name} size="sm" variant="quiet" className="min-h-11 px-2 sm:min-h-8"
+            aria-label={`定位${name}`} aria-controls={`${id}-group-${index}`}
+            onClick={() => {
+              const target = sections.current[index];
+              if (!target) return;
+              target.style.scrollMarginTop = `${(navigation.current?.offsetHeight ?? 0) + 16}px`;
+              target.scrollIntoView({ block: 'start', behavior: 'auto' });
+              target.focus({ preventScroll: true });
+            }}
+          >{name}</Button>)}
+        </div>
+        <SegmentedControl ariaLabel="蓝图阅读显示" options={['overview', 'full'] as const} labels={{ overview: '概览', full: '全文' }} value={mode} onChange={setMode} className="h-12 sm:h-8" />
+      </nav>
+      {content.kind === 'book' ? <>
+        <BlueprintFieldGroup {...groupProps(0)} name="立意" hint="这本书要说什么">
+          <dl className="grid gap-3"><Field label="创作前提" value={content.premise} full={full} /><Field label="主题" value={content.themes} full={full} /></dl>
+        </BlueprintFieldGroup>
+        <BlueprintFieldGroup {...groupProps(1)} name="故事" hint="发生了什么">
+          <dl className="grid gap-3"><Field label="故事梗概" value={content.synopsis} full={full} /><Field label="整体结构" value={content.structure} full={full} /></dl>
+        </BlueprintFieldGroup>
+        <BlueprintFieldGroup {...groupProps(2)} name="执行" hint="怎么写">
+          <dl className="grid gap-3 @xl:grid-cols-2"><Field label="风格要求" value={content.style_requirements} full={full} /><Field label="作者备注" value={content.author_notes} full={full} /></dl>
+        </BlueprintFieldGroup>
+      </> : <>
+      <BlueprintFieldGroup {...groupProps(0)} name="本章目标" hint="这一章要完成什么">
         <dl className="grid gap-3">
-          <Field label="本章目的" value={content.purpose} />
-          {content.goals.length ? <Field label="目标清单"><ul className="list-disc space-y-1 pl-5">{content.goals.map((goal) => <li key={goal.id}>{goal.text}</li>)}</ul></Field> : null}
-          <Field label="冲突与情绪要求" value={content.conflict_and_emotion} />
+          <Field label="本章目的" value={content.purpose} full={full} />
+          {content.goals.length ? <Field label="目标清单" full={full}><ul className="list-disc space-y-1 pl-5">{content.goals.map((goal) => <li key={goal.id}>{goal.text}</li>)}</ul></Field> : null}
+          <Field label="冲突与情绪要求" value={content.conflict_and_emotion} full={full} />
         </dl>
       </BlueprintFieldGroup>
-      <BlueprintFieldGroup name="怎么写" hint="从哪开始、怎么走">
+      <BlueprintFieldGroup {...groupProps(1)} name="怎么写" hint="从哪开始、怎么走">
         <dl className="grid gap-3">
-          <Field label="走向说明" value={content.direction} />
-          {content.outline.length ? <Field label="提纲 / 情节节拍"><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
+          <Field label="走向说明" value={content.direction} full={full} />
+          {content.outline.length ? <Field label="提纲 / 情节节拍" full={full}><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
         </dl>
       </BlueprintFieldGroup>
-      <BlueprintFieldGroup name="备注" hint="给自己看的"><dl><Field label="作者备注" value={content.author_notes} /></dl></BlueprintFieldGroup>
+      <BlueprintFieldGroup {...groupProps(2)} name="备注" hint="给自己看的"><dl><Field label="作者备注" value={content.author_notes} full={full} /></dl></BlueprintFieldGroup>
+      </>}
     </div>
   );
 }

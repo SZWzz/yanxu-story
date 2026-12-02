@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { chooseWorkflow } from './composerCommands';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T14: the Agent workspace against the real backend and the built bundle.
@@ -24,6 +25,7 @@ let project = '';
 test.use({ viewport: { width: 1600, height: 900 } });
 
 test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -48,9 +50,10 @@ async function openWorkspace(page: Page) {
 async function createSession(
   request: import('@playwright/test').APIRequestContext,
   title: string,
+  authorizationMode?: 'ask' | 'auto',
 ) {
   const created = await request.post(`/api/agent/sessions?project_id=${project}`, {
-    data: { title },
+    data: { title, ...(authorizationMode ? { authorization_mode: authorizationMode } : {}) },
   });
   expect(created.status()).toBe(200);
   return (await created.json()) as { id: string; updated_at: string };
@@ -60,8 +63,18 @@ async function createSession(
  * The rail is server-filtered, so a test narrows it to its own session instead of
  * counting rows other cases may have created in this vault.
  */
+async function openSearch(page: Page) {
+  if (await page.getByRole('searchbox').isVisible().catch(() => false)) return;
+  const expand = page.getByRole('button', { name: '展开对话列表' });
+  if ((await expand.count()) > 0 && (await expand.first().isVisible())) {
+    await expand.first().click();
+  }
+  await page.getByRole('button', { name: '搜索对话' }).click();
+}
+
 async function selectSession(page: Page, title: string) {
-  await page.getByLabel('搜索对话').fill(title);
+  await openSearch(page);
+  await page.getByRole('searchbox').fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -105,6 +118,7 @@ test('a real turn streams once, fails honestly, and resumes from its cursor', as
   // The server's own durable events drive the screen: queued → started → plan →
   // run_failed. Nothing here waits for a model that does not exist.
   await expect(page.getByText('失败')).toBeVisible();
+  await page.getByText('错误诊断', { exact: true }).click();
   await expect(page.getByText('provider_unavailable')).toBeVisible();
   await expect(page.getByText('把结尾改得更冷一点')).toBeVisible();
   // An offline provider must not produce an answer that looks like an answer.
@@ -120,6 +134,7 @@ test('a real turn streams once, fails honestly, and resumes from its cursor', as
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
   expect(streams.opened).toHaveLength(2);
   expect(streamCursor(streams.opened[1])).toBeGreaterThan(0);
+  await page.getByText('错误诊断', { exact: true }).click();
   await expect(page.getByText('provider_unavailable')).toBeVisible();
   await expect(page.locator('li[data-turn]')).toHaveCount(turns);
 });
@@ -152,7 +167,7 @@ test('switching tasks holds exactly one stream and stops using the previous one'
 
 test('the authorization mode is a value on the wire, not a label', async ({ page, request }) => {
   const title = `授权模式 ${stamp(test.info())}`;
-  await createSession(request, title);
+  await createSession(request, title, 'ask');
   await openWorkspace(page);
   await selectSession(page, title);
 
@@ -160,7 +175,7 @@ test('the authorization mode is a value on the wire, not a label', async ({ page
     (response) => response.url().includes('/authorization') && response.request().method() === 'PATCH',
   );
   await page.getByTestId('authorization-mode-trigger').click();
-  await page.getByRole('dialog', { name: '授权模式' }).getByRole('button', { name: /帮我批准/ }).click();
+  await page.getByRole('dialog', { name: '授权模式' }).getByText('帮我批准', { exact: true }).click();
   const response = await patch;
   expect(response.status()).toBe(200);
   expect(response.request().method()).toBe('PATCH');
@@ -199,7 +214,8 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   const listed = page.waitForRequest(
     (req) => req.url().includes('/api/agent/sessions?') && req.url().includes('search='),
   );
-  await page.getByLabel('搜索对话').fill(tag);
+  await openSearch(page);
+  await page.getByRole('searchbox').fill(tag);
   const sent = await listed;
   expect(decodeURIComponent(sent.url())).toContain(`search=${tag}`);
   await expect(page.locator('#sidebar-task-list li')).toHaveCount(2);
@@ -228,7 +244,7 @@ test('the conversation group collapses and archived conversations can be restore
 
   await page.getByRole('button', { name: '折叠对话列表' }).click();
   await expect(page.getByRole('button', { name: '展开对话列表' })).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByLabel('搜索对话')).toBeHidden();
+  await expect(page.getByRole('searchbox')).toBeHidden();
   await page.getByRole('button', { name: '展开对话列表' }).click();
 
   const activeRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
@@ -285,15 +301,19 @@ test('the chosen workflow is sent and becomes part of the turn record', async ({
       { timeout: 5_000 },
     )
     .catch(() => null);
-  await chooseWorkflow(page, '连续性检查');
+  await chooseWorkflow(page, '审校并修订章节');
   await page.getByLabel('创作要求').fill('检查这一章的伏笔是否矛盾');
   await page.getByRole('button', { name: '发送' }).click();
   const response = await accepted;
   expect(response).not.toBeNull();
   expect(response?.status()).toBe(202);
   expect((response?.request().postDataJSON() ?? {}).workflow).toBe('continuity_check');
-  const acceptedTurn = (await response?.json())?.turn as { context?: Record<string, unknown> };
-  expect(acceptedTurn.context?.workflow).toBe('continuity_check');
+  const requestId = String(response!.request().postDataJSON().request_id);
+  await expect.poll(async () => {
+    const prepared = await request.get(`/api/agent/sessions/${session.id}/submissions/${encodeURIComponent(requestId)}?project_id=${project}`);
+    const state = await prepared.json() as { turn?: { context?: Record<string, unknown> } };
+    return state.turn?.context?.workflow;
+  }, { timeout: 10_000 }).toBe('continuity_check');
 
   // The server's own turn record is the truth: a reload must still be able to say what
   // this turn was asked to do, which is what makes the history readable again.

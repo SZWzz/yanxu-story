@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { Disclosure, Label, SearchField } from '@heroui/react';
 import { NavArrowRight, Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { useAgentStore } from '../../state/agent';
 import { BlueprintAgentActions } from './BlueprintAgentActions';
 import { BlueprintEditor } from './BlueprintEditor';
+import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
 import { BlueprintHistory } from './BlueprintHistory';
 import { BlueprintProposalReview, type ProposalSummary } from './BlueprintProposalReview';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
@@ -35,7 +39,13 @@ const ALIGNMENT_WORDS: Record<BlueprintAlignment, string> = {
   empty: '尚未开始',
   adopted: '已采用',
   'external-change': '其他入口已改动，采用关系需重新比较',
-  legacy: '旧章规划（未采用）',
+  /**
+   * 2026-11-24 作者反馈：原来写「旧章规划（未采用）」，但这一档**有内容** ——
+   * 作者看到自己写的设定还在，却被标成「未采用」，会以为设定丢了。
+   * 这一档的真实含义是「内容在，但没走过采用流程」，所以文案要说清这件事，
+   * 并给出下一步（打开本章蓝图核对后采用）。
+   */
+  legacy: '有内容，尚未采用',
 };
 
 function alignmentClass(alignment: BlueprintAlignment): string {
@@ -78,22 +88,42 @@ export function BlueprintWorkspace({
   const nextCursor = useBlueprintStore((state) => state.nextCursor);
   const loadCurrent = useBlueprintStore((state) => state.loadCurrent);
   const loadChapters = useBlueprintStore((state) => state.loadChapters);
+  /**
+   * 内容面重读时**同时**重读章节列表（2026-11-24 作者反馈）。
+   *
+   * 原来三处 `onRefresh` 只调 `loadCurrent` —— 采用成功后内容面变了，
+   * 左侧列表的 `alignment` 还是上一次 `loadChapters` 的快照，要刷新网页才对。
+   */
+  const refreshBlueprint = useCallback(() => {
+    void loadChapters(projectId, null);
+    void loadCurrent(projectId, scopeKey);
+  }, [loadChapters, loadCurrent, projectId, scopeKey]);
   const [draftTitle, setDraftTitle] = useState('');
   const [createMessage, setCreateMessage] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [versionStripOpen, setVersionStripOpen] = useState(false);
+  const reviewRequest = useBlueprintStore(state => state.reviewRequest);
+  const reviewTarget = reviewRequest?.projectId === projectId && reviewRequest.scopeKey === scopeKey ? reviewRequest : null;
+  useEffect(() => { if (reviewTarget) setVersionStripOpen(true); }, [reviewTarget?.token]);
+
   const titleInput = useRef<HTMLInputElement>(null);
   const [proposalSummary, setProposalSummary] = useState<{ projectId: string; scopeKey: string; value: ProposalSummary } | null>(null);
   const proposalState = proposalSummary?.projectId === projectId && proposalSummary.scopeKey === scopeKey ? proposalSummary.value : null;
   const visibleChapters = chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const scopeOptions = [
+    { id: 'book', label: '全书蓝图' },
+    ...chapters.map((chapter) => ({ id: chapter.scope_key, label: chapter.title })),
+  ];
   const selectedChapter = chapters.find((chapter) => chapter.scope_key === scopeKey);
   const [deleting, setDeleting] = useState<BlueprintChapterSummary | null>(null);
   const [chapterActionMessage, setChapterActionMessage] = useState<string | null>(null);
   const deleteOpener = useRef<HTMLButtonElement | null>(null);
 
-  // 项目切换：默认回到全书蓝图并重读目录。**同一项目内**再进入（例如从任务面板
-  // 深链到某一章）时，不把作者已经选定的作用域覆盖回全书。
+  // 每次进入蓝图面都重读章节目录：Agent 可在任务面新建章节，而蓝图 store 会跨工作面
+  // 保留；只在整页刷新时清空缓存会让新章节暂时消失。**同一项目内**再进入时仍保留作者
+  // 已选作用域；切项目才默认回到全书蓝图。
   useEffect(() => {
     const state = useBlueprintStore.getState();
     if (state.projectId !== projectId) {
@@ -102,6 +132,7 @@ export function BlueprintWorkspace({
       return;
     }
     void loadCurrent(projectId, state.scopeKey);
+    void loadChapters(projectId, null);
   }, [projectId, loadChapters, loadCurrent]);
   useEffect(() => { setSearch(''); setDirectoryOpen(false); setDeleting(null); setChapterActionMessage(null); }, [projectId]);
 
@@ -189,10 +220,20 @@ export function BlueprintWorkspace({
       </header>
       {chapterActionMessage ? <p role="status" className="shrink-0 text-ui text-ink-2">{chapterActionMessage}</p> : null}
       <div className="flex min-w-0 items-center gap-2 @3xl:hidden">
-        <select aria-label="选择蓝图" className="h-9 min-w-0 flex-1 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" value={scopeKey} onChange={(event) => { void loadCurrent(projectId, event.currentTarget.value); setDirectoryOpen(false); }}>
-          <option value="book">全书蓝图</option>
-          {chapters.map((chapter) => <option key={chapter.chapter_id} value={chapter.scope_key}>{chapter.title}</option>)}
-        </select>
+        <ProjectSelect
+          label="选择蓝图"
+          ariaLabel="选择蓝图"
+          labelClassName="sr-only"
+          className="min-w-0 flex-1"
+          triggerClassName="h-9 min-w-0 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          value={scopeKey}
+          options={scopeOptions}
+          onChange={(nextScope) => {
+            if (!nextScope) return;
+            void loadCurrent(projectId, nextScope);
+            setDirectoryOpen(false);
+          }}
+        />
         <Button className="h-9 shrink-0 rounded-control!" size="sm" variant="quiet" aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((value) => !value)}>章节目录</Button>
       </div>
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 overflow-y-auto @3xl:grid-cols-[280px_minmax(0,1fr)] @3xl:overflow-hidden" data-testid="blueprint-columns">
@@ -202,13 +243,30 @@ export function BlueprintWorkspace({
           <span className="font-mono text-meta text-ink-3">{nextCursor ? '已读 ' : ''}{chapters.length} 章</span>
           <button type="button" aria-label="新建章节" className="grid size-6 place-items-center rounded-chip bg-accent-tint text-accent-ink hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => titleInput.current?.focus()}><Plus aria-hidden className="size-3.5" /></button>
         </header>
-        <label className="flex h-8 shrink-0 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3">
-          <Search aria-hidden className="size-3.5 shrink-0" />
-          <input aria-label="搜索章节" type="search" className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" placeholder="搜索章节" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-        </label>
+        <SearchField name="chapter-search" value={search} onChange={setSearch} variant="secondary" className="shrink-0">
+          <Label className="sr-only">搜索章节</Label>
+          <SearchField.Group className="flex h-8 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3">
+            <SearchField.SearchIcon className="pointer-events-none size-3.5 shrink-0 text-ink-3">
+              <Search aria-hidden className="size-3.5" />
+            </SearchField.SearchIcon>
+            <SearchField.Input className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" placeholder="搜索章节" />
+            <SearchField.ClearButton aria-label="清空章节搜索" className="shrink-0 rounded-control p-1 text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+          </SearchField.Group>
+        </SearchField>
         <button type="button" aria-label="全书蓝图" aria-current={isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-11 shrink-0 items-center gap-2 rounded-control border-l-2 px-2 text-left text-ui hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isBookScope(scopeKey) ? 'border-accent bg-surface font-medium text-ink' : 'border-transparent text-ink-2'}`} onClick={() => { void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
         <div className="flex shrink-0 items-center gap-1.5">
-          <input ref={titleInput} type="text" aria-label="新建章节标题" placeholder="新章节标题" className="h-9 min-w-0 flex-1 rounded-control border border-dashed border-line-strong bg-surface px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" value={draftTitle} onChange={(event) => setDraftTitle(event.currentTarget.value)} />
+          <ProjectTextField
+            label="新建章节标题"
+            labelClassName="sr-only"
+            ariaLabel="新建章节标题"
+            inputRef={titleInput}
+            className="min-w-0 flex-1"
+            inputRowClassName="w-full"
+            inputClassName="h-9 min-w-0 rounded-control border border-dashed border-line-strong bg-surface px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
+            placeholder="新章节标题"
+            value={draftTitle}
+            onChange={setDraftTitle}
+          />
           <Button aria-label="新建章节并打开蓝图" className="h-9 shrink-0 rounded-control! bg-accent-ink px-3 dark:bg-accent dark:text-canvas" size="sm" variant="accent" disabled={creating} onClick={() => { void createChapter(); }}>{creating ? '新建中…' : '建立'}</Button>
         </div>
         {createMessage ? <p role="status" className="break-words text-ui text-ink-2">{createMessage}</p> : null}
@@ -220,9 +278,10 @@ export function BlueprintWorkspace({
         <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-t border-line-soft pt-2">
           {visibleChapters.map((chapter) => (
             <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center border-l-2 pr-1 ${scopeKey === chapter.scope_key ? 'border-accent bg-surface text-ink' : 'border-transparent text-ink-2 hover:bg-hover'}`}>
-              <button type="button" aria-label={chapter.title} aria-current={scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { void loadCurrent(projectId, chapter.scope_key); }}>
+              <button type="button" aria-label={chapter.title} aria-current={scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { void loadCurrent(projectId, chapter.scope_key); }}>
                 <span aria-label={ALIGNMENT_WORDS[chapter.alignment]} className={`size-1.5 shrink-0 rounded-full ${chapter.alignment === 'adopted' ? 'bg-green' : chapter.alignment === 'external-change' ? 'bg-orange' : chapter.alignment === 'legacy' ? 'bg-accent' : 'bg-line-strong'}`} />
-                <span className="truncate">{chapter.title}</span>
+                <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
+                {chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? <span className={`shrink-0 rounded-chip px-1.5 py-0.5 text-meta ${chapter.alignment === 'external-change' ? 'bg-orange-tint text-orange' : 'bg-field text-ink-2'}`}>{chapter.alignment === 'external-change' ? '需比较' : '未采用'}</span> : null}
               </button>
               <BlueprintChapterActions chapter={chapter} onOpenDocument={onOpenDocument} onDelete={(opener) => { deleteOpener.current = opener; setDeleting(chapter); }} />
               <span className="sr-only">{ALIGNMENT_WORDS[chapter.alignment]}</span>
@@ -277,16 +336,26 @@ export function BlueprintWorkspace({
               heading,
               alignment: <span className={`rounded-chip bg-field px-2 py-1 text-meta ${alignmentClass(current.alignment)}`}>{ALIGNMENT_WORDS[current.alignment]}</span>,
               onOpenDocument: selectedChapter?.note_path ? () => onOpenDocument(selectedChapter.note_path) : undefined,
+              chapterActions: selectedChapter ? <ChapterStatusAction projectId={projectId} chapterId={selectedChapter.chapter_id} status={selectedChapter.status} onChanged={async () => { await loadChapters(projectId, null); await loadCurrent(projectId, scopeKey); }} /> : undefined,
             }}
-            onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
+            onRefresh={refreshBlueprint}
           />
           {/* 版本与提案保持默认收起；诊断与未知结果留在内容面。 */}
-          <details className={`group mt-auto border-t border-line ${proposalState?.status === 'ready' && proposalState.count > 0 ? 'bg-accent-tint' : ''}`} data-testid="blueprint-version-strip">
-            <summary
+          <Disclosure
+            className={`group mt-auto border-t border-line ${proposalState?.status === 'ready' && proposalState.count > 0 ? 'bg-accent-tint' : ''}`}
+            data-testid="blueprint-version-strip"
+            isExpanded={versionStripOpen}
+            onExpandedChange={setVersionStripOpen}
+          >
+            <Disclosure.Heading>
+            <Disclosure.Trigger
               aria-label="版本与提案"
-              title={`规划版本 ${current.content_hash} · 采用版本 ${current.adopted_revision_id ?? '无'} · 正文版本 ${current.chapter_revision_id ?? '无'}`}
-              className="flex min-h-11 min-w-0 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 py-2 text-ui text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-left text-ui text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
+              <span
+                title={`规划版本 ${current.content_hash} · 采用版本 ${current.adopted_revision_id ?? '无'} · 正文版本 ${current.chapter_revision_id ?? '无'}`}
+                className="contents"
+              >
               <span className="min-w-0 break-all font-mono text-meta">
                 规划版本 {current.content_hash.slice(0, 12)} ·{' '}
                 {current.adopted_revision_id
@@ -299,9 +368,12 @@ export function BlueprintWorkspace({
               </span>
               <span className="flex-1" />
               <span className="shrink-0 text-ink-2">版本与提案</span>
-              <NavArrowRight aria-hidden className="size-3 shrink-0 transition-transform group-open:rotate-90" />
-            </summary>
-            <div className="flex min-w-0 flex-col gap-3 p-2">
+              <NavArrowRight aria-hidden className="size-3 shrink-0 transition-transform group-data-[expanded=true]:rotate-90" />
+              </span>
+            </Disclosure.Trigger>
+            </Disclosure.Heading>
+            <Disclosure.Content>
+            <Disclosure.Body className="flex min-w-0 flex-col gap-3 p-2">
           <BlueprintAgentActions
             scopeKey={scopeKey}
             sessionId={sessionId}
@@ -311,19 +383,20 @@ export function BlueprintWorkspace({
             }}
           />
           <BlueprintProposalReview
+            targetDraftId={reviewTarget?.draftId}
             key={`${projectId}:${scopeKey}`}
             projectId={projectId}
             scopeKey={scopeKey}
             current={current}
             onCopyToEdit={copyProposalToEdit}
             onSummary={(value) => setProposalSummary({ projectId, scopeKey, value })}
-            onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
+            onRefresh={refreshBlueprint}
           />
           <BlueprintHistory
             projectId={projectId}
             scopeKey={scopeKey}
             current={current}
-            onRefresh={() => { void loadCurrent(projectId, scopeKey); }}
+            onRefresh={refreshBlueprint}
           />
           {chapterId ? (
             <WorkflowSourceSelection
@@ -349,8 +422,9 @@ export function BlueprintWorkspace({
             // B07：审稿可读主体是**共享 body**，蓝图面与旧对话入口同一份取数/状态/CAS。
             <ChapterReviewBody projectId={projectId} chapterId={chapterId} refreshKey={scopeKey} />
           ) : null}
-          </div>
-          </details>
+            </Disclosure.Body>
+            </Disclosure.Content>
+          </Disclosure>
         </>
       ) : null}
         </div>

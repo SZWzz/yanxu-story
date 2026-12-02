@@ -1,0 +1,88 @@
+export const PROJECT_GITHUB_URL = 'https://github.com/SZWzz/yanxu-story';
+export const PROJECT_RELEASES_URL = `${PROJECT_GITHUB_URL}/releases`;
+const LATEST_RELEASE_API = 'https://api.github.com/repos/SZWzz/yanxu-story/releases/latest';
+
+export type AppUpdateResult =
+  | { kind: 'available' | 'current' | 'ahead' | 'uncomparable'; latestVersion: string; releaseUrl: string }
+  | { kind: 'not-found' }
+  | { kind: 'failed'; message: string };
+
+function parseVersion(value: string) {
+  if (value.length > 100) return null;
+  const trimmed = value.trim();
+  const pep440Prerelease = /^([vV]?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(a|b|rc)(\d+)(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i.exec(trimmed);
+  const normalized = pep440Prerelease
+    ? `${pep440Prerelease[1]}-${pep440Prerelease[2].toLowerCase()}.${BigInt(pep440Prerelease[3]).toString()}${pep440Prerelease[4] ?? ''}`
+    : trimmed;
+  const match = /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(normalized);
+  if (!match) return null;
+  const prerelease = match[4]?.split('.') ?? [];
+  if (prerelease.some((part) => /^\d+$/.test(part) && part.length > 1 && part[0] === '0')) return null;
+  return { numbers: match.slice(1, 4).map(BigInt), prerelease };
+}
+
+/** SemVer precedence, including prerelease identifiers; build metadata does not affect order. */
+export function compareAppVersions(left: string, right: string): -1 | 0 | 1 | null {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (!a || !b) return null;
+  for (let index = 0; index < 3; index += 1) {
+    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] < b.numbers[index] ? -1 : 1;
+  }
+  if (!a.prerelease.length && !b.prerelease.length) return 0;
+  if (!a.prerelease.length) return 1;
+  if (!b.prerelease.length) return -1;
+  for (let index = 0; index < Math.max(a.prerelease.length, b.prerelease.length); index += 1) {
+    const x = a.prerelease[index];
+    const y = b.prerelease[index];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric && yNumeric) return BigInt(x) < BigInt(y) ? -1 : 1;
+    if (xNumeric !== yNumeric) return xNumeric ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Public release lookup only: no project data, credentials or browser referrer leave the app. */
+export async function checkForAppUpdates(currentVersion: string, signal?: AbortSignal): Promise<AppUpdateResult> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) controller.abort();
+  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 12_000);
+  try {
+    const response = await fetch(LATEST_RELEASE_API, {
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      headers: { accept: 'application/vnd.github+json' },
+      signal: controller.signal,
+    });
+    if (response.status === 404) return { kind: 'not-found' };
+    if (response.status === 403 || response.status === 429) {
+      return { kind: 'failed', message: 'GitHub 暂时限制了查询，请稍后重试。' };
+    }
+    if (!response.ok) return { kind: 'failed', message: '发布信息暂时无法读取，请稍后重试。' };
+    const body: unknown = await response.json();
+    const release = body as { tag_name?: unknown; draft?: unknown; prerelease?: unknown } | null;
+    if (!release || typeof release.tag_name !== 'string' || !release.tag_name.trim()
+      || release.tag_name.length > 100 || release.draft !== false || release.prerelease !== false) {
+      return { kind: 'failed', message: '发布信息格式无法识别，请前往发布页查看。' };
+    }
+    const comparison = compareAppVersions(currentVersion, release.tag_name);
+    return {
+      kind: comparison === null ? 'uncomparable' : comparison < 0 ? 'available' : comparison > 0 ? 'ahead' : 'current',
+      latestVersion: release.tag_name,
+      releaseUrl: `${PROJECT_RELEASES_URL}/tag/${encodeURIComponent(release.tag_name)}`,
+    };
+  } catch {
+    return { kind: 'failed', message: timedOut ? '检查更新超时，请稍后重试。' : '无法连接 GitHub，请检查网络后重试。' };
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}

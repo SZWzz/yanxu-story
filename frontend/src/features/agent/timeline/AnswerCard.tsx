@@ -1,0 +1,438 @@
+import { useEffect, useId, useMemo, useState } from 'react';
+
+import { cn } from '../../../lib/utils';
+import { Button } from '../../../components/ui/Button';
+import { renderPreview } from '../../../domain/preview';
+import { saveAnswerFeedback } from '../../../services/agent';
+import type { AgentAnswerFeedbackRating } from '../../../domain/agentStream';
+import { useAgentStore } from '../../../state/agent';
+import type { SearchSource } from './eventProjection';
+
+/**
+ * 回答正文与页脚（2026-11-23 审计 P3-1）。
+ *
+ * 从 `Timeline.tsx` 搬出来：正文排版、流式光标、追问建议、反馈按钮。
+ * 流式时的 `aria-live` 也在这里（2026-11-23 审计 P2-5）。
+ */
+
+const ANSWER_CLASS = cn(
+  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body break-words',
+  '[&_h1]:text-display [&_h2]:text-title [&_h3]:text-body [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:mt-2 [&_h3]:mb-1',
+  '[&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5',
+  '[&_code]:font-mono [&_code]:text-ui [&_pre]:my-1 [&_pre]:overflow-x-auto [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_a]:underline',
+);
+
+/**
+ * The assistant's own words, typeset instead of dumped.
+ *
+ * The renderer is the document preview's: marked → an inert <template> → the project's
+ * link/asset policy → DOMPurify, so a model answer cannot smuggle a script or a live
+ * `javascript:` link into the reading column, and a `storyide:` link stays inert the same
+ * way it does in a document. A chat answer is anchored to no file, so relative targets
+ * resolve against nothing and get blocked — that is the safe direction for a mistake.
+ * If the pipeline itself throws, the author's text still has to reach the screen: the
+ * fallback is the plain string, never an error box and never the HTML source.
+ */
+export function AnswerBody({
+  projectId,
+  text,
+  streaming = false,
+}: {
+  projectId: string;
+  text: string;
+  streaming?: boolean;
+}) {
+  const html = useMemo(() => {
+    try {
+      return renderPreview(text, { currentPath: '', projectId });
+    } catch {
+      return null;
+    }
+  }, [text, projectId]);
+  const cursor = streaming ? (
+    <span
+      aria-hidden="true"
+      data-testid="answer-streaming-cursor"
+      className="ml-1 inline-block h-3 w-0.5 translate-y-0.5 rounded-full bg-ink"
+    />
+  ) : null;
+
+  /**
+   * 流式时挂 `aria-live`（2026-11-23 审计 P2-5）：读屏用户原本听不到回答在增长。
+   * 完成后**必须摘掉** —— 否则每次重渲染都会整段重读。
+   * 不用 `role="status"`：那个语义是"一条状态"，会把整段当新消息播报。
+   */
+  const live = streaming ? { 'aria-live': 'polite' as const, 'aria-atomic': false } : {};
+  if (html === null) {
+    return (
+      <p data-testid="answer-body" className={cn(ANSWER_CLASS, 'whitespace-pre-wrap')} {...live}>
+        {text}{cursor}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="answer-body" className={ANSWER_CLASS} {...live}>
+      <span dangerouslySetInnerHTML={{ __html: html }} />
+      {cursor}
+    </div>
+  );
+}
+
+interface AnswerFollowUp {
+  label: string;
+  prompt: string;
+}
+
+const ANSWER_FOLLOW_UP_LIMIT = 2;
+const GENERIC_FOLLOW_UP_TOPICS = new Set(['总结', '结论', '小结', '概述', '整体', '如下', '其他']);
+
+function cleanFollowUpTopic(value: string): string {
+  return value
+    .replace(/^\s*(?:[-*+]\s+|\d+[.)、]\s*)/u, '')
+    .replace(/^#{1,6}\s*/u, '')
+    .replace(/\*\*|__|~~|`/gu, '')
+    .replace(/^[一二三四五六七八九十0-9]+、\s*/u, '')
+    .replace(/\s+/gu, ' ')
+    .replace(/[。！？!?；;，,：:]+$/u, '')
+    .trim()
+    .slice(0, 48);
+}
+
+function followUpTerms(value: string): Set<string> {
+  const terms = new Set<string>();
+  const chunks = value.toLocaleLowerCase().match(/[\u3400-\u9fff]{2,}|[a-z0-9][a-z0-9._/-]*/giu) ?? [];
+  for (const chunk of chunks) {
+    if (/^[\u3400-\u9fff]+$/u.test(chunk)) {
+      for (let index = 0; index < chunk.length - 1; index += 1) {
+        terms.add(chunk.slice(index, index + 2));
+      }
+    } else {
+      terms.add(chunk);
+    }
+  }
+  return terms;
+}
+
+/**
+ * Build suggestions from this turn's own prompt and answer. We use answer
+ * headings, labeled bullets, quoted phrases, and code terms as topic candidates;
+ * a suggestion is omitted when the answer provides no concrete topic to follow.
+ */
+function answerFollowUps(prompt: string, answer: string): AnswerFollowUp[] {
+  const candidates: string[] = [];
+  const boundedAnswer = answer.slice(0, 80_000);
+  const headings = boundedAnswer.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gmu);
+  for (const match of headings) candidates.push(match[1]);
+
+  const labeledBullets = boundedAnswer.matchAll(/^\s*(?:[-*+]\s+|\d+[.)、]\s+)\*\*([^*\n]{2,48})\*\*/gmu);
+  for (const match of labeledBullets) candidates.push(match[1]);
+
+  const quotedPhrases = boundedAnswer.matchAll(/[“「『]([^”」』\n]{2,32})[”」』]/gu);
+  for (const match of quotedPhrases) candidates.push(match[1]);
+
+  const codeTerms = boundedAnswer.matchAll(/`([^`\n]{2,32})`/gu);
+  for (const match of codeTerms) candidates.push(match[1]);
+
+  const seen = new Set<string>();
+  const topics = candidates.flatMap((candidate) => {
+    const topic = cleanFollowUpTopic(candidate);
+    if (
+      topic.length < 2 || GENERIC_FOLLOW_UP_TOPICS.has(topic) || seen.has(topic.toLocaleLowerCase())
+    ) return [];
+    seen.add(topic.toLocaleLowerCase());
+    return [topic];
+  }).slice(0, 40);
+
+  const promptTerms = followUpTerms(prompt.slice(0, 4_000));
+  return topics
+    .map((topic, order) => {
+      const topicTerms = followUpTerms(topic);
+      let relevance = 0;
+      for (const term of topicTerms) {
+        if (promptTerms.has(term)) relevance += term.length > 2 ? 2 : 1;
+      }
+      return { topic, order, relevance };
+    })
+    .sort((left, right) => right.relevance - left.relevance || left.order - right.order)
+    .slice(0, ANSWER_FOLLOW_UP_LIMIT)
+    .map(({ topic }) => ({
+      label: `展开「${topic}」`,
+      prompt: `请结合本轮对话，进一步展开「${topic}」，并说明它与我刚才问题的关系。`,
+    }));
+}
+
+export function AnswerFooter({
+  prompt,
+  text,
+  projectId,
+  sessionId,
+  turnId,
+  attemptId,
+  initialFeedback,
+  sources,
+  canFollowUp,
+  canRegenerate,
+  onRegenerate,
+}: {
+  prompt: string;
+  text: string;
+  projectId: string;
+  sessionId: string;
+  turnId: string;
+  attemptId: string | null;
+  initialFeedback: AgentAnswerFeedbackRating;
+  sources: SearchSource[];
+  canFollowUp: boolean;
+  canRegenerate: boolean;
+  onRegenerate: () => Promise<'ok' | 'failed' | 'unauthorized' | 'not-found'>;
+}) {
+  const prefillComposer = useAgentStore((state) => state.prefillComposer);
+  const sourceListId = useId();
+  const followUps = useMemo(() => answerFollowUps(prompt, text), [prompt, text]);
+  const [copyOutcome, setCopyOutcome] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [feedback, setFeedback] = useState<AgentAnswerFeedbackRating>(initialFeedback);
+  const [savingFeedback, setSavingFeedback] = useState(false);
+  const [feedbackNotice, setFeedbackNotice] = useState('');
+  const [feedbackError, setFeedbackError] = useState('');
+  const [regenerating, setRegenerating] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  useEffect(() => {
+    setFeedback(initialFeedback);
+    setFeedbackNotice('');
+    setFeedbackError('');
+  }, [attemptId, initialFeedback]);
+
+  async function copyAnswer() {
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    if (!clipboard?.writeText) {
+      setCopyOutcome('failed');
+      return;
+    }
+    try {
+      await clipboard.writeText(text);
+      setCopyOutcome('copied');
+    } catch {
+      setCopyOutcome('failed');
+    }
+  }
+
+  async function saveFeedback(rating: Exclude<AgentAnswerFeedbackRating, null>) {
+    if (!attemptId || savingFeedback) return;
+    const previous = feedback;
+    const next = previous === rating ? null : rating;
+    setFeedback(next);
+    setFeedbackNotice('');
+    setFeedbackError('');
+    setSavingFeedback(true);
+    try {
+      const result = await saveAnswerFeedback(projectId, sessionId, turnId, attemptId, next);
+      if (result.kind === 'ok') {
+        setFeedback(result.rating);
+        setFeedbackNotice(result.rating ? '反馈已记录' : '反馈已撤销');
+        return;
+      }
+      setFeedback(previous);
+      setFeedbackError(
+        result.kind === 'not-found'
+          ? '这条回答已不存在，请刷新后再试。'
+          : result.kind === 'unauthorized'
+            ? '登录状态已失效，请重新登录后再试。'
+            : result.detail || '反馈没有保存，请重试。',
+      );
+    } catch (error) {
+      setFeedback(previous);
+      setFeedbackError(error instanceof Error ? `反馈没有保存：${error.message}` : '反馈没有保存，请重试。');
+    } finally {
+      setSavingFeedback(false);
+    }
+  }
+
+  async function regenerateAnswer() {
+    if (regenerating) return;
+    setRegenerating(true);
+    setActionError('');
+    try {
+      const result = await onRegenerate();
+      if (result !== 'ok') {
+        setActionError(
+          result === 'not-found'
+            ? '这条回答已不存在，请刷新后再试。'
+            : result === 'unauthorized'
+              ? '登录状态已失效，请重新登录后再试。'
+              : useAgentStore.getState().detail || '重生成没有完成，请重试。',
+        );
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? `重生成失败：${error.message}` : '重生成没有完成，请重试。');
+    } finally {
+      setRegenerating(false);
+    }
+  }
+
+  function addFollowUp(prompt: string) {
+    const currentDraft = useAgentStore.getState().drafts[sessionId] ?? '';
+    prefillComposer(currentDraft.trim() ? `${currentDraft}\n\n${prompt}` : prompt);
+  }
+
+  return (
+    <div className="mt-2 flex flex-col gap-2 px-1" data-testid="answer-footer">
+      <div className="flex min-h-7 items-center gap-2 text-meta text-ink-3">
+        <Button
+          size="xs"
+          variant="quiet"
+          className="size-7 px-0"
+          aria-label={copyOutcome === 'copied' ? '回答已复制' : '复制回答'}
+          title={copyOutcome === 'copied' ? '回答已复制' : '复制回答'}
+          onClick={() => void copyAnswer()}
+        >
+          {copyOutcome === 'copied' ? (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m5 12 4 4L19 6" />
+            </svg>
+          ) : (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="8" y="8" width="13" height="13" rx="2" />
+              <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+            </svg>
+          )}
+        </Button>
+        {canRegenerate ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            className="size-7 px-0"
+            aria-label="重新生成回答"
+            title="重新生成回答"
+            disabled={regenerating}
+            onClick={() => void regenerateAnswer()}
+          >
+            <svg className={cn(regenerating && 'animate-spin')} width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 11a8.1 8.1 0 0 0-15.5-3.5L3 10" />
+              <path d="M3 4v6h6" />
+              <path d="M4 13a8.1 8.1 0 0 0 15.5 3.5L21 14" />
+              <path d="M21 20v-6h-6" />
+            </svg>
+          </Button>
+        ) : null}
+        {canFollowUp && attemptId ? (
+          <>
+            <Button
+              size="xs"
+              variant="quiet"
+              className={cn('size-7 px-0', feedback === 'up' && 'text-accent')}
+              aria-label="喜欢这个回答"
+              aria-pressed={feedback === 'up'}
+              title="喜欢这个回答"
+              disabled={savingFeedback}
+              onClick={() => void saveFeedback('up')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M7 10v11" />
+                <path d="M14 5.5 13 10h5.8a2 2 0 0 1 2 2.3l-1.1 6.8a2 2 0 0 1-2 1.9H7V10l4.3-6a1.8 1.8 0 0 1 2.7 1.5Z" />
+                <path d="M4 10H2v11h2" />
+              </svg>
+            </Button>
+            <Button
+              size="xs"
+              variant="quiet"
+              className={cn('size-7 px-0', feedback === 'down' && 'text-accent')}
+              aria-label="不喜欢这个回答"
+              aria-pressed={feedback === 'down'}
+              title="不喜欢这个回答"
+              disabled={savingFeedback}
+              onClick={() => void saveFeedback('down')}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <g transform="rotate(180 12 12)">
+                  <path d="M7 10v11" />
+                  <path d="M14 5.5 13 10h5.8a2 2 0 0 1 2 2.3l-1.1 6.8a2 2 0 0 1-2 1.9H7V10l4.3-6a1.8 1.8 0 0 1 2.7 1.5Z" />
+                  <path d="M4 10H2v11h2" />
+                </g>
+              </svg>
+            </Button>
+          </>
+        ) : null}
+        {feedbackNotice ? <span role="status">{feedbackNotice}</span> : null}
+        {copyOutcome === 'failed' ? <span role="status">复制失败</span> : null}
+        {copyOutcome === 'copied' ? <span role="status">已复制</span> : null}
+
+        {sources.length > 0 ? (
+          <button
+            type="button"
+            data-testid="answer-sources"
+            className="ml-1 inline-flex min-h-7 items-center gap-2 rounded-full px-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-expanded={sourcesOpen}
+            aria-controls={sourceListId}
+            aria-label={`${sources.length} 个回答来源`}
+            onClick={() => setSourcesOpen((open) => !open)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span>{sources.length} 个来源</span>
+            <svg className={cn('transition-transform', sourcesOpen && 'rotate-180')} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        ) : null}
+      </div>
+
+      {feedbackError || actionError ? (
+        <p role="alert" className="text-meta text-red">{feedbackError || actionError}</p>
+      ) : null}
+
+      {sources.length > 0 ? (
+        <ul
+          id={sourceListId}
+          hidden={!sourcesOpen}
+          className="flex flex-col border-t border-line pt-1"
+          aria-label="回答来源"
+        >
+          {sources.map((source, index) => (
+            <li key={`${source.href ?? source.label}:${index}`}>
+              {source.href ? (
+                <a
+                  href={source.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-8 items-center gap-2 rounded-control px-2 text-ui text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <span className="min-w-0 truncate">{source.label}</span>
+                  {source.detail ? <span className="ml-auto shrink-0 text-meta text-ink-3">{source.detail}</span> : null}
+                </a>
+              ) : (
+                <span className="flex min-h-8 items-center gap-2 rounded-control px-2 text-ui text-ink-2">
+                  <span className="min-w-0 truncate">{source.label}</span>
+                  {source.detail ? <span className="ml-auto shrink-0 text-meta text-ink-3">{source.detail}</span> : null}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {canFollowUp && followUps.length > 0 ? (
+        <div className="flex flex-col gap-1 pt-1" aria-label="继续追问">
+          <span className="px-2 text-ui text-ink-3">继续追问</span>
+          {followUps.map((followUp) => (
+            <button
+              key={followUp.label}
+              type="button"
+              className="flex min-h-9 items-center gap-2 rounded-control border-b border-line px-2 text-left text-ui text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={() => addFollowUp(followUp.prompt)}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m9 14-5 5 5 5" />
+                <path d="M20 4v7a6 6 0 0 1-6 6H4" />
+              </svg>
+              <span>{followUp.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { desktopBridge } from '../services/desktop';
 
 /**
  * Theme choice (T18 第 4 步；F02 补上「跟随系统」)。
@@ -38,6 +39,15 @@ function apply(theme: ResolvedTheme) {
   document.documentElement.dataset.theme = theme === 'dark' ? 'storyide-dark' : 'storyide-light';
 }
 
+function updateDesktopAppearanceHint(theme: Theme) {
+  if (!desktopBridge()) return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('desktopTheme', theme);
+    window.history.replaceState(window.history.state, '', url);
+  } catch { /* A visual preference must not depend on history/storage access. */ }
+}
+
 /** `null` 意味着作者还没选过 —— 那是服务端 defaultTheme 唯一能说话的时刻。 */
 function readStored(): Theme | null {
   try {
@@ -67,14 +77,19 @@ interface ThemeState {
 }
 
 export const useThemeStore = create<ThemeState>()((set, get) => {
+  let appearanceRevision = 0;
+  let desktopThemeAdopted = false;
   function commit(theme: Theme, persist: boolean) {
     const next = resolve(theme);
     if (persist) {
+      updateDesktopAppearanceHint(theme);
       try {
         localStorage.setItem(STORAGE_KEY, theme);
       } catch {
         /* storage blocked: the choice still applies for this session */
       }
+      try { void desktopBridge()?.setTheme?.(theme).catch(() => {}); }
+      catch { /* An older or disconnected shell must not block writing. */ }
     }
     set({ theme, resolved: next });
     apply(next);
@@ -104,15 +119,41 @@ export const useThemeStore = create<ThemeState>()((set, get) => {
     resolved: 'light',
 
     hydrate: () => {
-      const theme = readStored() ?? 'light';
+      const revision = ++appearanceRevision;
+      const bridge = desktopBridge();
+      const initial = bridge?.initialTheme;
+      desktopThemeAdopted = initial === 'light' || initial === 'dark' || initial === 'system';
+      const theme = desktopThemeAdopted ? initial as Theme : readStored() ?? 'light';
+      if (desktopThemeAdopted) {
+        try { localStorage.setItem(STORAGE_KEY, theme); } catch { /* The synchronous shell snapshot still applies. */ }
+      }
       const next = resolve(theme);
       set({ theme, resolved: next });
       apply(next);
       watchSystem(theme === 'system');
+      if (bridge) {
+        try {
+          void bridge.getStatus().then(status => {
+            if (revision !== appearanceRevision) return;
+            const saved = status.theme;
+            if (saved === 'light' || saved === 'dark' || saved === 'system') {
+              desktopThemeAdopted = true;
+              updateDesktopAppearanceHint(saved);
+              try { localStorage.setItem(STORAGE_KEY, saved); } catch { /* Session preference still applies. */ }
+              commit(saved, false);
+              watchSystem(saved === 'system');
+            } else {
+              const stored = readStored();
+              if (stored) void bridge.setTheme?.(stored).catch(() => {});
+            }
+          }).catch(() => {});
+        } catch { /* Web behavior remains available if the shell is disconnected. */ }
+      }
       return theme;
     },
 
     setTheme: (theme) => {
+      appearanceRevision++;
       commit(theme, true);
       watchSystem(theme === 'system');
     },
@@ -123,7 +164,7 @@ export const useThemeStore = create<ThemeState>()((set, get) => {
      * 并且**不写存储** —— 预置不是一条替作者做的决定。
      */
     applyServerDefault: (defaultTheme) => {
-      if (readStored() !== null) return;
+      if (desktopThemeAdopted || readStored() !== null) return;
       commit(fromServerDefault(defaultTheme), false);
     },
   };

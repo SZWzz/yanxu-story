@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseProjectOption } from './heroui-interactions';
 import { openStoryPanel } from './story-navigation';
 
 /**
@@ -52,18 +53,22 @@ test('应用模板逐项取消：只补勾中的字段绑定，一个值都不�
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
   await page.getByRole('treeitem', { name: entryName, exact: true }).click();
-  await page.getByRole('button', { name: '展开扩展属性' }).click();
+  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
 
   const block = page.getByTestId('material-template-preview');
   await expect(block).toBeVisible();
-  await block.getByLabel('选择模板').selectOption({ label: `据点模板${stamp}` });
+  await chooseProjectOption(
+    page,
+    block.locator('button[data-slot="select-trigger"]'),
+    `据点模板${stamp}`,
+  );
   await expect(block).toContainText('会补上 2 个字段绑定');
 
   // 逐项取消：预览跟着选的那一版走。
-  await block.getByLabel(`采用字段水源${stamp}`).uncheck();
+  await block.getByText(`水源${stamp}`, { exact: true }).click();
   await expect(block).toContainText('会补上 1 个字段绑定');
 
-  await block.getByRole('button', { name: '应用模板' }).click();
+  await block.getByRole('button', { name: '应用模板', exact: true }).click();
 
   await expect(block.getByRole('status')).toContainText('没有写任何值');
 

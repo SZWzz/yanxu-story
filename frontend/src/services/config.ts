@@ -3,6 +3,17 @@
 export interface AppConfig {
   name: string;
   version: string;
+  /** Installed distribution metadata; older servers may omit it. */
+  harnessVersion?: string | null;
+  /**
+   * 后端源码在进程启动之后改过（P0-3）。旧服务器没有这一格 —— 缺省按「不旧」处理，
+   * 因为一个可能误报的横幅比一个永远不出现的横幅更糟。
+   */
+  codeStale?: boolean;
+  /** 为什么算旧（人话）。`codeStale` 为假时为空。 */
+  codeStaleDetail?: string;
+  /** Absolute vault root reported by the backend; the folder projects are written into. */
+  workspaceRoot: string;
   searchEnabled: boolean;
   demoMode: boolean;
   alreadyDonated: boolean;
@@ -17,6 +28,17 @@ export interface AppConfig {
   };
   authentication: {
     enabled: boolean;
+  };
+  /**
+   * Account-service mode. `configured` means this workspace requires a NAS sign-in;
+   * `signedIn` is a local fact (the refresh token is on this machine), never a claim
+   * that the NAS is reachable right now. Older servers omit the key.
+   */
+  identity?: {
+    configured: boolean;
+    signedIn: boolean;
+    email: string;
+    displayName: string;
   };
 }
 
@@ -62,6 +84,8 @@ function isAppConfig(value: unknown): value is AppConfig {
   return (
     typeof candidate.name === 'string' &&
     typeof candidate.version === 'string' &&
+    // 工作区位置是界面要显示的事实；缺了它宁可报「malformed」，也不显示一个猜的路径。
+    typeof candidate.workspaceRoot === 'string' &&
     typeof candidate.story?.projectId === 'string' &&
     typeof candidate.authentication?.enabled === 'boolean'
   );

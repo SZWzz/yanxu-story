@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDelivery, previewDelivery } from '../../services/delivery';
+import { createDelivery, fetchWordCount, previewDelivery } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
 import { DeliveryPanel } from './DeliveryPanel';
 
@@ -10,6 +10,12 @@ vi.mock('../../services/delivery', () => ({
   listDeliveries: vi.fn(async () => ({ kind: 'ok', artifacts: [] })),
   createDelivery: vi.fn(),
   deliveryDownloadHref: (projectId: string, id: string) => `/api/story/deliveries/${id}/download?project_id=${projectId}`,
+  downloadDelivery: vi.fn(async () => ({ kind: 'ok' as const })),
+  // 2026-11-24 创作者缺失功能 2：交付面板读全书字数。
+  fetchWordCount: vi.fn(async () => ({
+    kind: 'ok' as const,
+    report: { chapters: [], total: { words: 0, characters: 0 }, target: null },
+  })),
 }));
 
 const preview = (over: Record<string, unknown> = {}) => ({
@@ -20,6 +26,7 @@ const preview = (over: Record<string, unknown> = {}) => ({
     chapterCount: 2,
     chapterOrder: ['a.md', 'b.md'],
     issues: [],
+    warnings: [],
     ...over,
   },
 });
@@ -31,6 +38,92 @@ beforeEach(() => {
 });
 
 describe('delivery panel', () => {
+  it('用作品名、真实章数和明确时间识别机器命名的历史交付，保留原文件名', async () => {
+    const { listDeliveries } = await import('../../services/delivery');
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+      id: 'delivery_abc', artifactId: 'delivery_abc', projectId: 'alpha', format: 'markdown',
+      status: 'generated', hasFile: true, chapterCount: 2, createdAt: '2026-11-09T08:30:00Z',
+      fileName: 'delivery_abc.md', byteSize: 2048,
+    }] });
+    render(<DeliveryPanel projectId="alpha" projectName="灯塔来信" />);
+    const row = await screen.findByTestId('delivery-artifact-row');
+    expect(within(row).getByText('灯塔来信 · 2 章')).toBeTruthy();
+    expect(row.textContent).toContain('2026/11/09');
+    expect(within(row).queryByText('delivery_abc.md')).toBeNull();
+    expect(row.textContent).toContain('章节范围未记录');
+    fireEvent.click(within(row).getByText('交付详情'));
+    expect(await within(row).findByText('delivery_abc.md')).toBeTruthy();
+    expect(within(row).getByRole('link', { name: /下载 灯塔来信/ }).getAttribute('href')).toContain('delivery_abc/download?project_id=alpha');
+  });
+  it('历史记录缺少文件名、章数或时间时明确说明缺失，不借用当前预检', async () => {
+    const { listDeliveries } = await import('../../services/delivery');
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+      id: 'old', artifactId: 'old', projectId: 'alpha', format: 'html', status: 'generated',
+      hasFile: true, chapterCount: 0, createdAt: '', fileName: '', byteSize: null,
+    }] });
+    render(<DeliveryPanel projectId="alpha" />);
+    const row = await screen.findByTestId('delivery-artifact-row');
+    expect(row.textContent).toContain('章节交付');
+    expect(row.textContent).toContain('章节范围未记录');
+    expect(row.textContent).toContain('生成时间未记录');
+    expect(row.textContent).not.toContain('2 章');
+  });
+
+  it('says the file is gone instead of offering a dead download link', async () => {
+    // P0-2：`hasFile` 以前按"路径非空"算，永远为真 —— 界面永远给一个点了没反应的死链。
+    const { listDeliveries } = await import('../../services/delivery');
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+      id: 'gone', artifactId: 'gone', projectId: 'alpha', format: 'markdown', status: 'generated',
+      hasFile: false, chapterCount: 1, createdAt: '2026-11-09T08:30:00Z',
+      fileName: 'delivery_gone.md', byteSize: null,
+    }] });
+    render(<DeliveryPanel projectId="alpha" />);
+    const row = await screen.findByTestId('delivery-artifact-row');
+
+    expect(row.textContent).toContain('文件已不在磁盘上');
+    expect(within(row).queryByRole('link')).toBeNull();
+  });
+
+  it('tells the author when a download fails instead of doing nothing', async () => {
+    // 裸 `<a download>` 对 4xx 只会静默放弃：没有下载、没有弹窗、没有文案。
+    const { downloadDelivery, listDeliveries } = await import('../../services/delivery');
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+      id: 'delivery_abc', artifactId: 'delivery_abc', projectId: 'alpha', format: 'markdown',
+      status: 'generated', hasFile: true, chapterCount: 1, createdAt: '2026-11-09T08:30:00Z',
+      fileName: 'delivery_abc.md', byteSize: 2048,
+    }] });
+    vi.mocked(downloadDelivery).mockResolvedValueOnce({ kind: 'missing' });
+    render(<DeliveryPanel projectId="alpha" />);
+    const row = await screen.findByTestId('delivery-artifact-row');
+
+    fireEvent.click(within(row).getByRole('link', { name: /下载/ }));
+
+    const notice = await screen.findByTestId('delivery-notice');
+    expect(notice.textContent).toContain('文件已经不在磁盘上');
+    expect(downloadDelivery).toHaveBeenCalledWith('alpha', expect.objectContaining({ id: 'delivery_abc' }));
+  });
+
+  it('offers a retry after a failed preflight without generating a file', async () => {    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
+    render(<DeliveryPanel projectId="alpha" />);
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: '重新读取交付面' }));
+    await waitFor(() => expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付'));
+    expect(previewDelivery).toHaveBeenCalledTimes(2);
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  it('chooses a delivery format from the accessible list and refreshes preflight for that format', async () => {
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const format = await screen.findByRole('button', { name: /交付格式/ });
+    expect(format.tagName).toBe('BUTTON');
+    fireEvent.click(format);
+    fireEvent.click(await screen.findByRole('option', { name: 'html' }));
+
+    await waitFor(() => expect(previewDelivery).toHaveBeenLastCalledWith('alpha', 'html'));
+    expect(screen.getByRole('button', { name: /交付格式/ }).textContent).toContain('html');
+  });
+
   it('offers 生成 only after the server’s preflight says ready', async () => {
     render(<DeliveryPanel projectId="alpha" />);
     await waitFor(() => expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章'));
@@ -133,5 +226,129 @@ describe('delivery panel', () => {
     fireEvent.click(within(issue).getByRole('button', { name: '打开问题章蓝图 第一章' }));
 
     expect(onOpenBlueprint).toHaveBeenCalledWith('chapter_1');
+  });
+
+  it('shows pending proposals as a non-blocking reminder and returns to the task conversation', async () => {
+    const onOpenTask = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      warnings: [{ code: 'pending_proposals', count: 4 }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" onOpenTask={onOpenTask} />);
+
+    const reminder = await screen.findByTestId('delivery-warnings');
+    expect(reminder.textContent).toContain('还有 4 条故事提案待审阅');
+    expect(reminder.textContent).not.toContain('pending_proposals');
+    expect(screen.queryByTestId('delivery-issues')).toBeNull();
+    expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章');
+    expect(screen.getByRole('button', { name: '生成交付文件' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(within(reminder).getByRole('button', { name: '回到任务对话处理提案' }));
+    expect(onOpenTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains where a delivery file will appear when preflight is blocked', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      issues: [{ code: 'no_chapters' }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" />);
+
+    expect(await screen.findByText('处理上方问题后即可生成交付文件，生成的文件会显示在这里。')).toBeTruthy();
+  });
+});
+
+it('相同章数的交付按历史章节标题辨认，机器文件名收进可展开详情', async () => {
+  const { listDeliveries } = await import('../../services/delivery');
+  vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+    id: 'range-old', artifactId: 'range-old', projectId: 'alpha', format: 'markdown', status: 'generated', hasFile: true,
+    title: '定稿时的名字', chapterCount: 2, chapterTitles: ['第一章 旧信', '第三章 潮声'],
+    createdAt: '2026-11-15T10:00:00Z', fileName: 'delivery_range-old.md', byteSize: 2048,
+  }] });
+  render(<DeliveryPanel projectId="alpha" projectName="后来改的新名字" />);
+  const row = await screen.findByTestId('delivery-artifact-row');
+  expect(within(row).getByText('定稿时的名字 · 2 章')).toBeTruthy();
+  expect(within(row).getByText('第一章 旧信、第三章 潮声')).toBeTruthy();
+  expect(within(row).queryByText('delivery_range-old.md')).toBeNull();
+  const details = row.querySelector('details')!;
+  expect(details.hasAttribute('open')).toBe(false);
+  fireEvent.click(within(row).getByText('交付详情'));
+  expect(await within(row).findByText('delivery_range-old.md')).toBeTruthy();
+  expect(within(row).getByRole('list', { name: '本次交付包含的章节' }).textContent).toContain('第三章 潮声');
+  expect(within(row).getByRole('list', { name: '本次交付包含的章节' }).getAttribute('tabindex')).toBe('0');
+});
+
+/**
+ * 2026-11-22 审计 P2-1：`no_chapters` 是死路。
+ *
+ * 文案说「请先创建章节」，但面板上只有「重新检查」和灰掉的「生成」——
+ * 作者被告诉要做什么，却没有地方去做。这里钉住那条就近入口。
+ */
+describe('交付预检 · 没有章节时的就近入口', () => {
+  it('no_chapters 时给出「去建章节」，点了把作者送到蓝图面', async () => {
+    const onOpenBlueprintBook = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(
+      preview({ status: 'blocked', chapterCount: 0, issues: [{ code: 'no_chapters' }] }) as never,
+    );
+    render(<DeliveryPanel projectId="alpha" onOpenBlueprintBook={onOpenBlueprintBook} />);
+
+    const action = await screen.findByRole('button', { name: '去建章节' });
+    fireEvent.click(action);
+    expect(onOpenBlueprintBook).toHaveBeenCalledOnce();
+  });
+
+  it('没有接回调时不画这颗按钮（不摆一个点了没反应的入口）', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(
+      preview({ status: 'blocked', chapterCount: 0, issues: [{ code: 'no_chapters' }] }) as never,
+    );
+    render(<DeliveryPanel projectId="alpha" />);
+    await screen.findByTestId('delivery-issues');
+    expect(screen.queryByRole('button', { name: '去建章节' })).toBeNull();
+  });
+});
+
+/**
+ * 2026-11-24 创作者缺失功能 2：全书字数与目标。
+ *
+ * 长篇作者靠「全书多少字 / 离目标还差多少」决定今天写不写。
+ */
+describe('交付面板 · 全书字数', () => {
+  it('显示全书字数；设了目标时显示百分比', async () => {
+    vi.mocked(fetchWordCount).mockResolvedValue({
+      kind: 'ok',
+      report: {
+        chapters: [{ chapter_id: 'c1', title: '第一章', words: 1200, characters: 1500 }],
+        total: { words: 1200, characters: 1500 },
+        target: { words: 4000, characters: null },
+      },
+    });
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const counter = await screen.findByTestId('delivery-word-count');
+    expect(counter.textContent).toContain('1,200');
+    expect(counter.textContent).toContain('4,000');
+    expect(counter.textContent).toContain('30%');
+  });
+
+  it('没设目标时只显示字数，不显示百分比', async () => {
+    vi.mocked(fetchWordCount).mockResolvedValue({
+      kind: 'ok',
+      report: { chapters: [], total: { words: 800, characters: 900 }, target: null },
+    });
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const counter = await screen.findByTestId('delivery-word-count');
+    expect(counter.textContent).toContain('800');
+    expect(counter.textContent).not.toContain('%');
+  });
+
+  it('字数读不到时说读不到，不静默消失', async () => {
+    // P0-1：以前这条断言的是「不画那一行」—— 于是真实应用上字数 100% 失败时，
+    // 作者看到的是「功能没做」，而不是「读不到」。把失败当预期行为钉住，正是它藏了这么久的原因。
+    vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'failed', detail: 'http_400' });
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const error = await screen.findByTestId('delivery-word-count-error');
+    expect(error.textContent).toContain('字数读不到');
+    expect(error.textContent).toContain('http_400');
+    expect(screen.queryByTestId('delivery-word-count')).toBeNull();
   });
 });

@@ -183,3 +183,11 @@ describe('blueprint workspace state', () => {
     expect(useBlueprintStore.getState().nextCursor).toBeNull();
   });
 });
+
+it('离开深链作用域后清除旧草案目标，返回时不重复展开', async () => {
+  vi.mocked(fetchBlueprintCurrent).mockResolvedValue({ kind: 'ok', value: bookCurrent('alpha', 'hash') });
+  useBlueprintStore.setState({ projectId: 'alpha', scopeKey: 'book' });
+  useBlueprintStore.getState().requestReview('alpha', 'book', 'draft1');
+  await useBlueprintStore.getState().selectScope('alpha', 'chapter:chosen');
+  expect(useBlueprintStore.getState().reviewRequest).toBeNull();
+});

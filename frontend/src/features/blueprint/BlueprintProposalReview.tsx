@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { BlueprintContentView } from './BlueprintContentView';
 import { adoptBlueprintDraft, fetchBlueprintDraft, fetchBlueprintDrafts, rejectBlueprintProposal } from './services';
-import type { BlueprintContent, BlueprintCurrent, BlueprintDraftSummary } from './types';
+import type { BlueprintContent, BlueprintCurrent, BlueprintDraftDetail, BlueprintDraftSummary } from './types';
 
 export type ProposalSummary = { status: 'loading' | 'failed' } | { status: 'ready'; count: number; hasMore: boolean };
 
@@ -20,6 +21,7 @@ function newOperationId(): string {
 export function BlueprintProposalReview({
   projectId,
   scopeKey,
+  targetDraftId,
   current,
   onCopyToEdit,
   onRefresh,
@@ -27,6 +29,7 @@ export function BlueprintProposalReview({
 }: {
   projectId: string;
   scopeKey: string;
+  targetDraftId?: string;
   current: BlueprintCurrent;
   /** 复制成手工副本：返回 null 表示已建立，返回字符串是给作者看的拒绝原因。 */
   onCopyToEdit: (content: BlueprintContent) => Promise<string | null>;
@@ -37,6 +40,45 @@ export function BlueprintProposalReview({
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [unknownAdoptionId, setUnknownAdoptionId] = useState<string | null>(null);
+  const [targetPreview, setTargetPreview] = useState<BlueprintDraftDetail | null>(null);
+  const [targetError, setTargetError] = useState('');
+  const [targetReload, setTargetReload] = useState(0);
+  const previewRef = useRef<HTMLElement>(null);
+  const focusedTarget = useRef('');
+  const focusAllowed = useRef(true);
+  const navigationFocus = useRef<Element | null>(null);
+  useEffect(() => {
+    focusAllowed.current = true;
+    navigationFocus.current = document.activeElement;
+    const cancelFocus = () => { focusAllowed.current = false; };
+    for (const event of ['pointerdown', 'keydown', 'input']) document.addEventListener(event, cancelFocus, true);
+    return () => {
+      for (const event of ['pointerdown', 'keydown', 'input']) document.removeEventListener(event, cancelFocus, true);
+    };
+  }, [projectId, scopeKey, targetDraftId]);
+  useEffect(() => {
+    const identity = projectId + ':' + scopeKey + ':' + (targetPreview?.id ?? '');
+    if (!targetPreview || focusedTarget.current === identity) return;
+    focusedTarget.current = identity;
+    if (!focusAllowed.current || (document.activeElement !== document.body && document.activeElement !== navigationFocus.current)) return;
+    previewRef.current?.scrollIntoView?.({ block: 'start' });
+    previewRef.current?.focus({ preventScroll: true });
+  }, [projectId, scopeKey, targetPreview]);
+  useEffect(() => {
+    let live = true;
+    setTargetPreview(null); setTargetError('');
+    if (targetDraftId) void fetchBlueprintDraft(projectId, targetDraftId).then(result => {
+      if (!live) return;
+      if (result.kind !== 'ok' || result.value.id !== targetDraftId || result.value.scope_key !== scopeKey) {
+        setTargetError('无法定位所选蓝图草案，请重新核对来源。'); return;
+      }
+      setTargetPreview(result.value);
+    }).catch(() => { if (live) setTargetError('无法定位所选蓝图草案，请重新核对来源。'); });
+    return () => { live = false; };
+  }, [projectId, scopeKey, targetDraftId, current.adopted_revision_id, targetReload]);
+  const listedProposals = targetPreview?.status === 'proposed' && !proposals?.some(row => row.id === targetPreview.id)
+    ? [targetPreview, ...(proposals ?? [])] : proposals;
+
 
   const load = async () => {
     onSummary?.({ status: 'loading' });
@@ -80,6 +122,8 @@ export function BlueprintProposalReview({
     });
     setBusy(false);
     if (result.kind === 'ok') {
+      setTargetPreview(previous => previous?.id === proposal.id ? { ...previous, status: 'rejected' } : previous);
+      setTargetReload(value => value + 1);
       onRefresh();
       await load();
       setMessage('提案已拒绝并保留在历史里；当前采用版本未改变。');
@@ -107,6 +151,8 @@ export function BlueprintProposalReview({
     setBusy(false);
 
     if (result.kind === 'ok') {
+      setTargetPreview(previous => previous?.id === proposal.id ? { ...previous, status: 'adopted' } : previous);
+      setTargetReload(value => value + 1);
       setUnknownAdoptionId(null);
       onRefresh();
       await load();
@@ -147,6 +193,7 @@ export function BlueprintProposalReview({
 
   const refresh = async () => {
     setUnknownAdoptionId(null);
+    setTargetReload(value => value + 1);
     await load();
     onRefresh();
   };
@@ -160,11 +207,17 @@ export function BlueprintProposalReview({
         </span>
         <Button className="ml-auto" size="sm" variant="quiet" disabled={busy} onClick={() => { void refresh(); }}>刷新</Button>
       </header>
-      {proposals?.length ? (
+      {targetError ? <p role="alert" className="mt-2 text-ui text-orange">{targetError}</p> : null}
+      {targetPreview ? <section ref={previewRef} aria-label="所选蓝图草案" tabIndex={-1} data-testid="selected-blueprint-proposal" className="mt-3 min-w-0 border-t border-line-soft pt-3">
+        <p className="mb-2 text-ui text-ink-2">{targetPreview.status === 'proposed' ? '以下是所选草案，尚未采用。' : '这份草案已处理，请核对当前采用版本。'}</p>
+        <BlueprintContentView content={targetPreview.content} />
+      </section> : null}
+      {listedProposals?.length ? (
         <ul className="mt-3 flex flex-col gap-2">
-          {proposals.map((proposal) => (
+          {listedProposals.map((proposal) => (
             <li
               key={proposal.id}
+              data-selected-proposal={proposal.id === targetDraftId ? "true" : undefined}
               className="rounded-control border border-line-soft bg-page-v2 p-3"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

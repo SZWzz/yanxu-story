@@ -1,11 +1,16 @@
-import { Button } from '../../../components/ui/Button';
+import { useLayoutEffect, useRef } from 'react';
+import { AlertDialog, Button } from '@heroui/react';
 import type { MaterialLeaveChoice, MaterialLeaveReason } from './materialEditCoordinator';
+
+import './material-leave-dialog.css';
 
 const REASON_TEXT: Record<MaterialLeaveReason, string> = {
   'switch-section': '要切换到另一个编辑区。',
   'switch-entity': '要打开另一条资料。',
   'switch-project': '要切换到另一个项目。',
+  'switch-workspace': '要离开故事资料面。',
   'close-detail': '要关闭这条资料。',
+  'delete-entity': '要删除故事资料，相关记录也可能被清理。',
 };
 
 /**
@@ -26,36 +31,57 @@ export function MaterialLeaveDialog({
   entityName?: string;
   onChoose: (choice: MaterialLeaveChoice) => void;
 }) {
-  const titleId = 'material-leave-title';
+  const dialogFrame = useRef<HTMLDivElement>(null);
   const subject = [entityName, sectionTitle].filter(Boolean).join(' · ');
+  const choose = (choice: MaterialLeaveChoice) => onChoose(choice);
+
+  useLayoutEffect(() => {
+    // HeroUI 3.2.6's React Aria Dialog does not forward aria-modal; retain the existing modal contract.
+    dialogFrame.current
+      ?.querySelector<HTMLElement>('[data-slot="alert-dialog-dialog"]')
+      ?.setAttribute('aria-modal', 'true');
+  }, []);
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-ink/30 p-4">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="w-full max-w-sm rounded-control border border-line bg-surface p-4 shadow-overlay"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            onChoose('cancel');
-          }
-        }}
-      >
-        <h2 id={titleId} className="text-ui font-semibold text-ink">还有未保存的输入</h2>
-        <p className="mt-1 text-ui text-ink-2">
-          {REASON_TEXT[reason]}
-          {subject ? `未保存的是「${subject}」。` : ''}
-          先决定这些输入怎么处理。
-        </p>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button autoFocus size="sm" onClick={() => onChoose('save')}>保存并离开</Button>
-          <Button size="sm" variant="quiet" onClick={() => onChoose('keep')}>保留草稿并离开</Button>
-          <Button size="sm" variant="quiet" onClick={() => onChoose('discard')}>放弃修改</Button>
-          <Button size="sm" variant="ghost" onClick={() => onChoose('cancel')}>取消</Button>
+    <AlertDialog.Backdrop
+      isOpen
+      isDismissable={false}
+      isKeyboardDismissDisabled={false}
+      onOpenChange={(isOpen) => {
+        if (!isOpen) choose('cancel');
+      }}
+      className="fixed inset-0 z-50 bg-ink/30 p-4"
+    >
+      <AlertDialog.Container placement="center" className="w-full max-w-sm">
+        <div ref={dialogFrame} style={{ display: 'contents' }}>
+          <AlertDialog.Dialog className="rounded-control border border-line bg-surface p-4 text-ink shadow-overlay">
+          <AlertDialog.Header>
+            <AlertDialog.Heading className="text-ui font-semibold text-ink">
+              还有未保存的输入
+            </AlertDialog.Heading>
+          </AlertDialog.Header>
+          <AlertDialog.Body className="mt-1 text-ui text-ink-2">
+            {REASON_TEXT[reason]}
+            {subject ? `未保存的是「${subject}」。` : ''}
+            先决定这些输入怎么处理。
+          </AlertDialog.Body>
+          <AlertDialog.Footer className="mt-3 flex flex-wrap items-center gap-2">
+            <Button autoFocus type="button" size="sm" variant="primary" onPress={() => choose('save')}>
+              保存并离开
+            </Button>
+            <Button type="button" size="sm" variant="secondary" onPress={() => choose('keep')}>
+              保留草稿并离开
+            </Button>
+            <Button type="button" size="sm" variant="danger" onPress={() => choose('discard')}>
+              放弃修改
+            </Button>
+            <Button type="button" size="sm" variant="tertiary" onPress={() => choose('cancel')}>
+              取消
+            </Button>
+          </AlertDialog.Footer>
+          </AlertDialog.Dialog>
         </div>
-      </div>
-    </div>
+      </AlertDialog.Container>
+    </AlertDialog.Backdrop>
   );
 }

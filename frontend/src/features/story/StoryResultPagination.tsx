@@ -22,6 +22,18 @@ export function StoryResultPagination({
   onLoadMore: () => Promise<number | null>;
 }) {
   const hasLoadedNextPage = start + pageSize < count;
+  /**
+   * 2026-11-23 第三轮审计 P2-3：首次加载时 `count === 0 && !hasMore`，整个分页条
+   * 不渲染 —— 于是「读取中」既没有 `role="status"` 也没有任何 live region，
+   * 读屏用户听不到正在读。加载中必须给一个可播报的状态。
+   */
+  if (loading && count === 0) {
+    return (
+      <nav aria-label={`${label}分页`} className="flex flex-wrap items-center gap-2 pt-2">
+        <span role="status" aria-live="polite" className="text-meta text-ink-3">读取中…</span>
+      </nav>
+    );
+  }
   if (count === 0 && !hasMore) return null;
 
   const advance = async () => {

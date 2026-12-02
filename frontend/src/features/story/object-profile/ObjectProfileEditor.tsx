@@ -1,28 +1,15 @@
 import type { StoryEntityRow } from '../../../services/story';
-import { fetchObjectProfile, patchObjectProfile } from '../../../services/storyObjectProfile';
-import { StructuredProfileEditor } from '../profile/StructuredProfileEditor';
-import { OBJECT_PROFILE_FIELDS } from './objectProfileFields';
+import { PROFILE_EDITORS } from '../profile/profileEditorRegistry';
 
-export function ObjectProfileEditor({
-  projectId,
-  entity,
-  onEntityReloaded,
-}: {
+/**
+ * 2026-11-23 审计 P3-2：这份 wrapper 原来有 28 行，与另外四份只差文案与读写函数。
+ * 现在逻辑全在 `profileEditorRegistry` 的配置表里，这里只保留按 kind 取组件的入口
+ * （现有 import 与测试不用改）。
+ */
+export const ObjectProfileEditor = PROFILE_EDITORS.object.component;
+
+export type ObjectProfileEditorProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
-}) {
-  return (
-    <StructuredProfileEditor
-      projectId={projectId}
-      entity={entity}
-      title="物件档案"
-      description="描述类别、外观、用途与限制；持有、转移、损坏和出现位置以关系、事件及证据维护。"
-      saveLabel="保存物件档案"
-      fields={OBJECT_PROFILE_FIELDS}
-      fetchProfile={fetchObjectProfile}
-      patchProfile={patchObjectProfile}
-      onEntityReloaded={onEntityReloaded}
-    />
-  );
-}
+};

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Button as HeroButton } from '@heroui/react';
 
-import { Button } from '../../components/ui/Button';
 import { fetchStoryReceipt, type ReceiptResult } from '../../services/documents';
 import { resolveDocumentSyncHold, type SyncHoldResolution } from '../../shell/useAutosave';
 import type { ReceiptPhase } from '../../domain/storySyncReceipt';
@@ -158,20 +158,20 @@ export function StorySyncNotice({
       {answer && <span role="note">{answer}</span>}
       <span className="ml-auto flex items-center gap-1">
         {path && (
-          <Button variant="quiet" size="xs" onClick={() => onOpenManuscript(path)}>
+          <HeroButton variant="tertiary" size="sm" onPress={() => onOpenManuscript(path)}>
             打开文稿
-          </Button>
+          </HeroButton>
         )}
-        <Button variant="quiet" size="xs" onClick={() => void ask()} disabled={asking}>
+        <HeroButton variant="tertiary" size="sm" onPress={() => void ask()} isDisabled={asking}>
           重新查询
-        </Button>
-        <Button
-          variant="quiet"
-          size="xs"
-          onClick={() => dismissStorySync(projectId, notice.documentId)}
+        </HeroButton>
+        <HeroButton
+          variant="tertiary"
+          size="sm"
+          onPress={() => dismissStorySync(projectId, notice.documentId)}
         >
           收起提示
-        </Button>
+        </HeroButton>
       </span>
     </section>
   );

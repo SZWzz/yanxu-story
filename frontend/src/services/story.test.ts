@@ -67,6 +67,7 @@ import {
   previewStoryContext,
   storyDocumentPath,
   updateEntity,
+  invalidateChapters,
 } from './story';
 
 type Call = { method: string; url: string; body: unknown };
@@ -130,6 +131,8 @@ const STORY_COMMIT = {
 
 beforeEach(() => {
   calls.length = 0;
+  // 模块级的短时去重窗口会跨测试保留，每条用例前清掉。
+  invalidateChapters();
 });
 
 afterEach(() => {
@@ -1343,5 +1346,38 @@ describe('事实与伏笔的写入口', () => {
     expect(FACT_STATUSES.length).toBeGreaterThan(1);
     expect(new Set(THREAD_STATUSES).size).toBe(THREAD_STATUSES.length);
     expect(THREAD_STATUSES.length).toBeGreaterThan(1);
+  });
+});
+
+/**
+ * 2026-11-23 第三轮审计 P3：冷启动 `/api/story/chapters` 请求两次。
+ *
+ * `DocumentDock` / `ChapterTaskPanel` 读 `fetchChapters`，`ChapterActivityHeatmap`
+ * 读 `fetchChapterActivity` —— 两个组件各读一次，打的是**同一个端点**，
+ * 只是参数不同。实测冷启动 8 个 API 调用里 2 个是 14KB 的章节列表。
+ *
+ * 这里钉住「同一轮渲染里的重复读只发一次」，同时钉住「过了窗口仍然真的重新请求」。
+ */
+describe('章节读取的短时去重', () => {
+  it('紧挨着的两次 fetchChapters 只发一次请求', async () => {
+    respond(200, { chapters: [] });
+    await fetchChapters('alpha');
+    await fetchChapters('alpha');
+    expect(calls.filter((call) => call.url.includes('/chapters')).length).toBe(1);
+  });
+
+  it('不同 status 是不同的读法，不能合并', async () => {
+    respond(200, { chapters: [] });
+    await fetchChapters('alpha');
+    await fetchChapters('alpha', 'completed');
+    expect(calls.filter((call) => call.url.includes('/chapters')).length).toBe(2);
+  });
+
+  it('过了去重窗口之后仍然真的重新请求', async () => {
+    respond(200, { chapters: [] });
+    await fetchChapters('alpha');
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await fetchChapters('alpha');
+    expect(calls.filter((call) => call.url.includes('/chapters')).length).toBe(2);
   });
 });

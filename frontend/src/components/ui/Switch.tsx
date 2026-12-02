@@ -27,7 +27,7 @@ export function Switch({
         onClick={() => onChange(!checked)}
         className={`relative h-6 w-10 shrink-0 rounded-full transition-colors duration-200
           disabled:cursor-not-allowed disabled:opacity-50
-          ${checked ? 'bg-ink' : 'bg-line-strong'}`}
+          ${checked ? 'bg-accent' : 'bg-line-strong'}`}
       >
         <span
           aria-hidden

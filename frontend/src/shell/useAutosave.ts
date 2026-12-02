@@ -119,10 +119,16 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
   // is how an autosave silently stops following the author's typing.
   const documents = useDocumentsStore((state) => state.openDocuments);
   const machines = useRef(new Map<string, SaveMachineState>());
+  const boundProjects = useRef(new Map<string, string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const armed = useRef(new Map<string, { text: string; at: number }>());
   const config = useRef({ projectId, delayMs, enabled });
   config.current = { projectId, delayMs, enabled };
+
+  // An accepted operation keeps its project even while the visible workspace changes.
+  function projectFor(documentId: string): string {
+    return useDocumentsStore.getDraft(documentId)?.projectId ?? boundProjects.current.get(documentId) ?? config.current.projectId;
+  }
 
   function machineFor(documentId: string): SaveMachineState {
     return machines.current.get(documentId) ?? initialSaveState(documentId);
@@ -178,6 +184,8 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     documentId: string,
     pending: Pick<PendingWrite, 'content' | 'baseFingerprint'> & { operationId?: string | null },
   ): Promise<{ outcome: WriteOutcome; result: WriteResult | null }> {
+    const writeProjectId = projectFor(documentId);
+    boundProjects.current.set(documentId, writeProjectId);
     const write: PendingWrite = {
       documentId,
       content: pending.content,
@@ -194,7 +202,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     let outcome: WriteOutcome;
     try {
       outcome = outcomeOf(
-        await saveDocument(config.current.projectId, {
+        await saveDocument(writeProjectId, {
           documentId: write.documentId,
           content: write.content,
           expectedFingerprint: write.baseFingerprint,
@@ -270,7 +278,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     const draft = useDocumentsStore.getDraft(documentId);
     if (!draft) return;
     const notices = useStorySyncNoticeStore.getState();
-    const projectId = config.current.projectId;
+    const projectId = projectFor(documentId);
     if (!held && (outcome.receiptPhase === 'none' || outcome.receiptPhase === 'synced')) {
       notices.dismissStorySync(projectId, documentId);
       return;
@@ -320,13 +328,13 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         promotionId: promotion.promotionId,
         codes: promotion.codes,
         operationId: snapshot?.operationId ?? null,
-        projectId: config.current.projectId,
+        projectId: projectFor(documentId),
         documentId,
         sentGeneration: useDocumentsStore.getDraft(documentId)?.revision ?? null,
         sentContent: promotion.sentContent,
       });
       // 作者的正文写入已经落盘（只是 promotion 未结算），章节面板仍需重读正文。
-      noteChapterBodySaved(config.current.projectId, documentId);
+      noteChapterBodySaved(projectFor(documentId), documentId);
       machines.current.set(documentId, {
         ...machineFor(documentId),
         inFlight: null,
@@ -350,10 +358,10 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     if (promotion.kind === 'settled') {
       // Deliberately no `markSaved`: `baseContent` must stay the server-saved promoted
       // text, and `markSaved` would rewrite it to whatever the buffer holds now.
-      noteChapterBodySaved(config.current.projectId, documentId);
+      noteChapterBodySaved(projectFor(documentId), documentId);
     } else if (result.markSaved) {
       store().markSaved(documentId, result.markSaved.fingerprint);
-      noteChapterBodySaved(config.current.projectId, documentId);
+      noteChapterBodySaved(projectFor(documentId), documentId);
     } else {
       setPhase(documentId, result.next, outcomeNote(outcome));
     }
@@ -374,7 +382,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         if (sent && draft.draft === sent.content) {
           void dispatch(documentId, sent);
         } else {
-          void pump(documentId);
+          void pump(documentId, projectFor(documentId));
         }
       });
       return result;
@@ -395,7 +403,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     // Still dirty and nothing in flight: keep going until the buffer is saved.
     if (!result.markSaved && result.next.status === 'idle' && !result.next.inFlight) {
       const after = useDocumentsStore.getDraft(documentId);
-      if (after?.dirty) void pump(documentId);
+      if (after?.dirty) void pump(documentId, projectFor(documentId));
     }
     return result;
   }
@@ -473,7 +481,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     if (!operationId) return;
     let answer: Awaited<ReturnType<typeof fetchDocumentOperation>>;
     try {
-      answer = await fetchDocumentOperation(config.current.projectId, operationId);
+      answer = await fetchDocumentOperation(projectFor(documentId), operationId);
     } catch {
       // An unreachable journal says nothing about whether the write landed. Hold, and
       // let the backoff ladder schedule the next look.
@@ -481,7 +489,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
       return;
     }
     if (answer.kind === 'ok' && answer.status === 'applied') {
-      const version = await fetchDocumentVersion(config.current.projectId, documentId);
+      const version = await fetchDocumentVersion(projectFor(documentId), documentId);
       settle(documentId, {
         kind: 'reconciled',
         status: 'applied',
@@ -498,7 +506,8 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     settle(documentId, { kind: 'reconciled', status: 'outcome_unknown' });
   }
 
-  async function pump(documentId: string): Promise<PumpOutcome> {
+  async function pump(documentId: string, permittedProject = config.current.projectId): Promise<PumpOutcome> {
+    if (projectFor(documentId) !== permittedProject) return { kind: 'blocked', reason: 'project-mismatch' };
     const current = view(documentId);
     if (!current) return { kind: 'idle' };
     // A receipt that could not be settled freezes queued dispatch: sending a write from a
@@ -537,6 +546,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
   async function saveNow(documentId: string): Promise<ManualSaveOutcome> {
     const draft = useDocumentsStore.getDraft(documentId);
     if (!draft) return { kind: 'failed', detail: 'not-open' };
+    if (projectFor(documentId) !== config.current.projectId) return { kind: 'blocked', reason: 'project-mismatch' };
     if (store().syncHolds[documentId]) return { kind: 'blocked', reason: 'story-sync-pending' };
 
     const state = machineFor(documentId);
@@ -604,6 +614,8 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         clearTimer(key);
       };
 
+      if (projectFor(documentId) !== projectId) { disarm(); continue; }
+
       if (!draft.dirty) {
         disarm();
         if (!state.inFlight) machines.current.delete(documentId);
@@ -624,7 +636,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
       armed.current.set(documentId, { text: draft.draft, at: Date.now() + delayMs });
       schedule(key, Date.now() + delayMs, () => {
         armed.current.delete(documentId);
-        void pump(documentId);
+        void pump(documentId, projectFor(documentId));
       });
     }
   });

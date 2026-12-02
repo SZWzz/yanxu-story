@@ -63,17 +63,49 @@ describe('StoryGraphPanel', () => {
       />,
     );
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalled());
-    fireEvent.change(screen.getByRole('combobox', { name: '图谱关系类型' }), { target: { value: 'friend' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '图谱故事时点' }), { target: { value: 'pos_1' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '图谱读者进度' }), { target: { value: 'pos_2' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '图谱视角人物' }), { target: { value: 'ent_2' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '图谱展开深度' }), { target: { value: '2' } });
+    const choose = async (label: string, option: string) => {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+      fireEvent.click(await screen.findByRole('option', { name: option }));
+    };
+    await choose('关系类型', '朋友');
+    await choose('故事时点', '1 · 灯塔初见');
+    await choose('读者进度', '2 · 夜航');
+    await choose('视角人物', '周闻');
+    await choose('展开深度', '二跳');
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenLastCalledWith('alpha', {
       focusType: 'entity', focusId: 'ent_1', relationshipType: 'friend',
       atPositionId: 'pos_1', readerPositionId: 'pos_2', viewerEntityId: 'ent_2',
       depth: 2, nodeLimit: 100, edgeLimit: 200,
     }));
+  });
+
+  it('保留“全部关系/不指定/作者范围”的显式清除选项', async () => {
+    render(
+      <StoryGraphPanel
+        projectId="alpha"
+        initialFocus={{ id: 'ent_1', type: 'entity', label: '林九' }}
+        onOpenEntity={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalled());
+    const choose = async (label: string, option: string) => {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+      fireEvent.click(await screen.findByRole('option', { name: option }));
+    };
+    await choose('关系类型', '朋友');
+    await choose('故事时点', '1 · 灯塔初见');
+    await choose('读者进度', '2 · 夜航');
+    await choose('视角人物', '周闻');
+
+    await choose('关系类型', '全部关系');
+    await choose('故事时点', '不指定');
+    await choose('读者进度', '不指定');
+    await choose('视角人物', '作者范围');
+
+    await waitFor(() => expect(fetchStoryGraph).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
+      relationshipType: '', atPositionId: '', readerPositionId: '', viewerEntityId: '',
+    })));
   });
 
   it('lets the author continue from a visible node and open relationship evidence', async () => {

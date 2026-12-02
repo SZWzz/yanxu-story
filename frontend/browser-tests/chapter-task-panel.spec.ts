@@ -1,9 +1,14 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { chooseComposerCommand } from './composerCommands';
+import { fillSidebarSearch } from './sidebar';
 
 let project = '';
 
 test.beforeEach(async ({ request }) => {
+  // 临时 vault 里项目还没被认领时，`ProjectShell` 会挂出初始化弹窗挡住整个界面。
+  // 全量跑时字母序靠前的 spec 会顺手认领它 —— 那是顺序依赖，单独跑这条就红。
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -35,7 +40,7 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(sessionTitle);
+  await fillSidebarSearch(page, sessionTitle);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: sessionTitle });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByTestId('sidebar-task-select').click();

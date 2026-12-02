@@ -1,0 +1,113 @@
+import { expect, test, type Locator } from '@playwright/test';
+import { selectAndSwitchProject } from './project-switcher';
+
+const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+const selectedText = (editor: Locator) => editor.evaluate(node => {
+  const selection = window.getSelection();
+  return selection?.anchorNode && node.contains(selection.anchorNode) ? selection.toString() : '';
+});
+
+for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 390]) {
+  test(`${theme} ${width}: 专注、排版偏好与快开查阅返回保留写作上下文`, async ({ page, request }, info) => {
+    test.setTimeout(60000);
+    const stamp = `${theme}-${width}-${Date.now()}`;
+    const project = `authoring-${stamp}`;
+    const name = `工作流-${stamp}`;
+    expect((await request.post('/api/story/projects', { data: { project_id: project, name } })).ok()).toBe(true);
+    const titles = ['第二十章 归航', '第二十一章 灯塔'];
+    for (let i = 0; i < 2; i++) expect((await request.post(`/api/story/chapters?project_id=${project}`, { data: {
+      title: titles[i], note_path: `章节/${20 + i}.md`, status: 'drafting',
+      content: i === 0 ? '旧船终于归航。' : '# 灯塔\n\n' + Array.from({ length: 120 }, (_, n) => `第${n + 1}段，顾宁沿着潮线寻找旧日留下的回信。灯塔仍然亮着，她决定把未写完的故事继续下去。`).join('\n\n'),
+    } })).ok()).toBe(true);
+    const entityResponse = await request.post(`/api/story/entities?project_id=${project}`, { data: { kind: 'character', name: '守灯人顾宁', summary: '在灯塔等候回信的人。' } });
+    expect(entityResponse.ok()).toBe(true);
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.addInitScript(value => localStorage.setItem('storyide.theme.v1', value), theme);
+    await page.goto('/');
+    await page.getByRole('button', { name: '切换项目', exact: true }).click();
+    await selectAndSwitchProject(page, name);
+    await page.getByRole('button', { name: `继续写作：${titles[1]}`, exact: true }).click();
+    const dock = page.getByRole('region', { name: '文稿工作区' });
+    const editor = dock.getByRole('textbox', { name: '文档正文' });
+    await expect(editor).toContainText('灯塔');
+    const editorNode = await dock.locator('.cm-editor').elementHandle();
+    const more = dock.getByRole('button', { name: '文稿更多选项' });
+    await more.click();
+    await expect(dock.getByRole('combobox', { name: '字号', exact: true })).not.toBeVisible();
+    await dock.getByRole('button', { name: '阅读偏好', exact: true }).click();
+    await dock.getByRole('combobox', { name: '字号', exact: true }).selectOption('18');
+    await dock.getByRole('combobox', { name: '行距', exact: true }).selectOption('2.2');
+    await dock.getByRole('combobox', { name: '正文宽度', exact: true }).selectOption('640');
+    await page.mouse.move(2, 2);
+    await page.screenshot({ path: info.outputPath(`reading-preferences-${theme}-${width}.png`), animations: 'disabled' });
+    await more.press('Escape');
+    const typography = () => dock.locator('.cm-scroller').evaluate(node => ({ size: getComputedStyle(node).fontSize, line: parseFloat(getComputedStyle(node).lineHeight) }));
+    await expect.poll(typography).toEqual({ size: '18px', line: 39.6 });
+    expect(await editor.evaluate(node => node.getBoundingClientRect().width)).toBeLessThanOrEqual(640);
+    await editor.click();
+    await page.keyboard.press(`${mod}+End`);
+    await page.keyboard.insertText('保留续写片段');
+    for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
+    const selection = await selectedText(editor);
+    expect(selection.length).toBeGreaterThan(0);
+    await more.click();
+    await dock.getByRole('button', { name: '专注写作', exact: true }).click();
+    await expect(dock).toHaveAttribute('data-focus-mode', 'true');
+    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toHaveCount(0);
+    expect(await dock.locator('.cm-editor').evaluate((node, original) => node === original, editorNode)).toBe(true);
+    await expect.poll(() => selectedText(editor)).toBe(selection);
+    await page.mouse.move(2, 2);
+    await page.screenshot({ path: info.outputPath(`focus-${theme}-${width}.png`), animations: 'disabled' });
+    await more.click();
+    await more.press('Escape');
+    await expect(dock).toHaveAttribute('data-focus-mode', 'true');
+    await editor.press('Escape');
+    await expect(dock).toHaveAttribute('data-focus-mode', 'false');
+    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toBeVisible();
+    await page.keyboard.press(width === 749 ? 'Control+k' : `${mod}+k`);
+    const search = page.getByRole('dialog', { name: '搜索与跳转' });
+    const input = search.getByRole('combobox', { name: '搜索当前项目' });
+    await expect(input).toBeVisible();
+    await input.press('Escape');
+    await expect(search).toHaveCount(0);
+    await expect.poll(() => selectedText(editor)).toBe(selection);
+    await more.click();
+    await dock.getByRole('button', { name: '专注写作', exact: true }).click();
+    if (width === 390) {
+      await more.click();
+      await dock.getByRole('button', { name: '搜索与跳转', exact: true }).click();
+    } else await page.keyboard.press(`${mod}+k`);
+    await input.fill('顾宁');
+    const material = search.getByRole('option', { name: /守灯人顾宁/ });
+    await expect(material).toBeVisible();
+    await page.mouse.move(2, 2);
+    await page.screenshot({ path: info.outputPath(`quick-open-${theme}-${width}.png`), animations: 'disabled' });
+    await material.click();
+    await expect(page.getByTestId('story-entity-detail')).toContainText('在灯塔等候回信的人。');
+    await page.getByRole('button', { name: '返回写作文稿', exact: true }).click();
+    await expect(dock.getByRole('heading', { name: titles[1], exact: true })).toBeVisible();
+    await expect(editor).toContainText('保留续写片段');
+    await expect(dock).toHaveAttribute('data-focus-mode', 'true');
+    expect(await dock.locator('.cm-editor').evaluate((node, original) => node === original, editorNode)).toBe(true);
+    await expect.poll(() => selectedText(editor)).toBe(selection);
+    await editor.press('Escape');
+    await editor.press(`${mod}+z`);
+    await expect(editor).not.toContainText('保留续写片段');
+    await page.keyboard.press(`${mod}+k`);
+    await search.getByRole('combobox', { name: '搜索当前项目' }).fill('归航');
+    await search.getByRole('option', { name: /第二十章 归航/ }).click();
+    await expect(editor).toContainText('旧船终于归航。');
+    await dock.getByRole('button', { name: '返回写作文稿', exact: true }).click();
+    await expect(editor).toContainText('灯塔');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('storyide.writing-preferences.v1') ?? 'null'))).toEqual({ fontSize: 18, lineHeight: 2.2, width: 640 });
+    await page.reload();
+    await expect(page.getByRole('button', { name: '搜索与跳转', exact: true })).toBeVisible();
+    await page.keyboard.press(`${mod}+k`);
+    await search.getByRole('combobox', { name: '搜索当前项目' }).fill('灯塔');
+    await search.getByRole('option', { name: /第二十一章 灯塔/ }).click();
+    await expect.poll(typography).toEqual({ size: '18px', line: 39.6 });
+    await expect(editor).toContainText('灯塔');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  });
+}

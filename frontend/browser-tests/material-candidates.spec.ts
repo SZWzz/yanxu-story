@@ -56,7 +56,7 @@ test('候选逐项采用：只改勾中的字段，并留下带候选号的一�
   await expect(section.getByText(`候选说明${stamp}`)).toBeVisible();
 
   // 只勾“简介”：取消“名称”。
-  await section.getByLabel('采用名称').uncheck();
+  await section.getByText('名称', { exact: true }).click();
   await section.getByRole('button', { name: '采用所选' }).click();
 
   // 服务端：勾中的写进去了，没勾的一个字没动。
@@ -117,7 +117,7 @@ test('预设档案候选：采用后写入结构化 profile，而不是实体 me
 
   const section = page.getByTestId('material-candidates');
   await expect(section).toBeVisible();
-  await expect(section.getByLabel('采用外貌')).toBeChecked();
+  await expect(section.getByRole('checkbox', { name: '采用外貌' })).toBeChecked();
   await expect(section).toContainText(`候选外貌${stamp}`);
   await section.getByRole('button', { name: '采用所选' }).click();
 
@@ -165,6 +165,9 @@ test('预览过期：拒绝写入、保留作者的手改，候选仍待处理',
   await expect(page.getByTestId('material-candidates')).toBeVisible();
 
   // 作者在预览之后手改了这一条：版本推进，候选这一版就过期了。
+  // 候选区可见时预览仍可能在请求中；先确认旧值已呈现，才能制造“预览后”的修改。
+  await expect(page.getByTestId('material-candidates')).toContainText(`原说明${stamp}`);
+  await expect(page.getByTestId('material-candidates').getByRole('button', { name: '采用所选' })).toBeEnabled();
   const patched = await request.patch(`/api/story/entities/${entity.id}?project_id=${project}`, {
     data: { summary: '作者后改的', expected_revision_id: entity.revision_id },
   });

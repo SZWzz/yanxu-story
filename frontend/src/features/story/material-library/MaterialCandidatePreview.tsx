@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Checkbox } from '@heroui/react';
 
 import { Button } from '../../../components/ui/Button';
 import type { StoryEntityRow } from '../../../services/story';
@@ -13,6 +14,8 @@ import {
   type MaterialCandidateSuggestion,
   type MaterialValueType,
 } from '../../../services/storyMaterials';
+
+import '../material-management-heroui.css';
 
 let operationCounter = 0;
 
@@ -262,19 +265,24 @@ export function MaterialCandidatePreview({
       </div>
       <ul className="mt-2 space-y-1">
         {preview.fields.map((field) => (
-          <li key={field.path} className="flex items-start gap-2">
-            <input
-              type="checkbox"
-              id={`candidate-${field.path}`}
+          <li key={field.path} className="text-ui text-ink">
+            <Checkbox
               aria-label={`采用${field.label}`}
-              checked={activeSelection.includes(field.path)}
+              isSelected={activeSelection.includes(field.path)}
               onChange={() => toggle(field.path)}
-            />
-            <label htmlFor={`candidate-${field.path}`} className="text-ui text-ink">
-              <span className="text-ink-2">{field.label}</span>
-              <span className="ml-2 text-ink-2 line-through">{displayCandidateValue(field.before)}</span>
-              <span className="ml-2">{displayCandidateValue(field.after)}</span>
-            </label>
+              className="w-full"
+            >
+              <Checkbox.Content className="items-start gap-2">
+                <Checkbox.Control className="mt-1 size-4 rounded-chip">
+                  <Checkbox.Indicator />
+                </Checkbox.Control>
+                <span>
+                  <span className="text-ink-2">{field.label}</span>
+                  <span className="ml-2 text-ink-2 line-through">{displayCandidateValue(field.before)}</span>
+                  <span className="ml-2">{displayCandidateValue(field.after)}</span>
+                </span>
+              </Checkbox.Content>
+            </Checkbox>
           </li>
         ))}
       </ul>

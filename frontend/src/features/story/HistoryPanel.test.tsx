@@ -155,8 +155,9 @@ describe('history panel', () => {
     vi.mocked(fetchCommits).mockResolvedValueOnce({ kind: 'ok', commits: [row()] });
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '回到这一版' }));
-    const dialog = await screen.findByRole('dialog');
+    const trigger = screen.getByRole('button', { name: '回到这一版' });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('alertdialog', { name: '确认回到这一版' });
     expect(dialog.textContent).toContain('第一章定稿');
     // 最容易误解的一句：恢复只回退结构化状态，正文文件不动。
     expect(dialog.textContent).toContain('Markdown');
@@ -165,7 +166,8 @@ describe('history panel', () => {
     expect(restoreCommit).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '先不恢复' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(trigger);
     expect(restoreCommit).not.toHaveBeenCalled();
   });
 

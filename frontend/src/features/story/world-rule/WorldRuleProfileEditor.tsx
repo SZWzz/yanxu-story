@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
+import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
 import { Button } from '../../../components/ui/Button';
 import {
   fetchEntity,
@@ -219,16 +221,22 @@ export function WorldRuleProfileEditor({
   });
 
   /** 进编辑态前先过协调器；没被挡住的常见路径保持同步。 */
-  const beginEdit = () => {
+  const editorRef = useRef<HTMLElement>(null);
+  const beginEdit = (focus = false) => {
+    const enter = () => {
+      setMode('edit');
+      if (focus) focusMaterialEditor(editorRef.current);
+    };
     const claim = section.enter();
     if (typeof claim === 'string') {
-      if (claim !== 'blocked') setMode('edit');
+      if (claim !== 'blocked') enter();
       return;
     }
     void claim.then((resolved) => {
-      if (resolved !== 'blocked') setMode('edit');
+      if (resolved !== 'blocked') enter();
     });
   };
+  useMaterialEditAction('profile', () => beginEdit(true), loaded.kind === 'ready' && !saving);
 
   const hasFilledFields = loaded.kind === 'ready'
     && presentFilledFields(WORLD_RULE_PROFILE_FIELDS, loaded.value.profile).length > 0;
@@ -242,7 +250,7 @@ export function WorldRuleProfileEditor({
   };
 
   return (
-    <section aria-labelledby="world-rule-profile-title" className="space-y-2 py-3">
+    <section ref={editorRef} aria-labelledby="world-rule-profile-title" className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 id="world-rule-profile-title" className="text-ui font-medium text-ink">规则设定</h3>
@@ -279,27 +287,26 @@ export function WorldRuleProfileEditor({
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 lg:grid-cols-2">
           {WORLD_RULE_PROFILE_FIELDS.map((field) => (
-            <label key={field.id} className="min-w-0 text-meta text-ink-3">
-              {field.label}
-              <textarea
-                aria-label={field.label}
-                autoComplete="off"
-                className="mt-1 block min-h-16 w-full resize-y rounded-chip border border-line bg-inset px-2 py-1.5 text-ui leading-5 text-ink placeholder:text-ink-3/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                disabled={loaded.kind !== 'ready' || saving}
-                maxLength={field.maxLength}
-                placeholder={field.placeholder}
-                value={draft[field.id]}
-                onChange={(event) => {
-                  const value = event.target.value;
+            <ProjectTextAreaField
+              key={field.id}
+              label={field.label}
+              autoComplete="off"
+              rows={3}
+              disabled={loaded.kind !== 'ready' || saving}
+              maxLength={field.maxLength}
+              placeholder={field.placeholder}
+              value={draft[field.id]}
+              description={(
+                <span className="block text-right text-meta text-ink-3/80">
+                  {draft[field.id].length}/{field.maxLength}
+                </span>
+              )}
+              onChange={(value) => {
                   updateDraft({ ...draftRef.current, [field.id]: value });
                   setError(null);
                   setNotice(null);
-                }}
-              />
-              <span className="mt-1 block text-right text-meta text-ink-3/80">
-                {draft[field.id].length}/{field.maxLength}
-              </span>
-            </label>
+              }}
+            />
           ))}
         </div>
       )}

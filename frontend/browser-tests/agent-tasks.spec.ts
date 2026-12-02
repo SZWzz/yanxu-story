@@ -1,8 +1,13 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+import { fillSidebarSearch } from './sidebar';
 
 let project = '';
 
 test.beforeEach(async ({ request }) => {
+  // 临时 vault 里项目还没被认领时，`ProjectShell` 会挂出初始化弹窗挡住整个界面。
+  // 全量跑时字母序靠前的 spec 会顺手认领它 —— 那是顺序依赖，单独跑这条就红。
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -29,7 +34,7 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByTestId('sidebar-task-select').click();
@@ -95,7 +100,7 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
   await resumedSessionRow.getByTestId('sidebar-task-select').click();

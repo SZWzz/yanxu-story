@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAppConfig, type AppConfig } from './services/config';
-import { fetchProjectCatalog, type ProjectCatalog } from './services/projects';
+import { fetchIdentityStatus, type IdentityProbe } from './services/identity';
+import type { AccountStatus, AccountView } from './components/ui/AccountMenu';
+import { fetchProjectCatalog, invalidateProjectCatalog, type ProjectCatalog } from './services/projects';
 import { useAgentStore } from './state/agent';
 import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
+import { ErrorBoundary } from './shell/ErrorBoundary';
 import { useLayoutStore } from './state/layout';
 import { useThemeStore } from './state/theme';
 import { useBlueprintStore } from './features/blueprint/state';
-import { readWorkspaceLocation, sessionStillPresent } from './state/workspaceLocation';
+import { readWorkspaceLocation, sessionStillPresent, type WorkspaceLocationHint } from './state/workspaceLocation';
 import type { WorkspaceSection } from './domain/workspace';
 import type { SidebarTask } from './components/ui/SidebarNav';
 import { updatedLabel } from './lib/time';
@@ -20,7 +23,11 @@ type ConfigState =
 
 export function App() {
   const [state, setState] = useState<ConfigState>({ kind: 'loading' });
+  /** The account service's answer; `null` while the first probe is in flight. */
+  const [identityProbe, setIdentityProbe] = useState<IdentityProbe | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
+  const createSessionInFlight = useRef(false);
   /** 活动项目由**前端**持有：每条请求都显式带 project_id，不需要服务端“切换”。 */
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<ProjectCatalog | null>(null);
@@ -31,6 +38,7 @@ export function App() {
   /** 刷新后恢复的工作面；null 表示没有（或不可信）提示，走默认。 */
   const [restoredSection, setRestoredSection] = useState<WorkspaceSection | null>(null);
   const restoreAttempted = useRef(false);
+  const [pendingSessionRestore, setPendingSessionRestore] = useState<WorkspaceLocationHint | null>(null);
   /** 作者是否已经自己点过项目/任务/工作面：点了就不让迟到的恢复抢回去。 */
   const userNavigated = useRef(false);
 
@@ -53,12 +61,94 @@ export function App() {
     return () => controller.abort();
   }, [configAttempt]);
 
+  // Account-service mode: ask once per load whether the NAS is reachable. A failure
+  // here never blocks the workspace — `offline` keeps local writing available, and
+  // only `unauthorized` asks the author to sign in again.
+  useEffect(() => {
+    if (state.kind !== 'ready' || !state.config.identity?.configured) {
+      setIdentityProbe(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchIdentityStatus(controller.signal)
+      .then((probe) => {
+        if (!controller.signal.aborted) setIdentityProbe(probe);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setIdentityProbe({ kind: 'unreachable', detail: 'network' });
+      });
+    return () => controller.abort();
+  }, [state]);
+
+  const identityConfigured = state.kind === 'ready' && Boolean(state.config.identity?.configured);
+
+  const identityNotice = useMemo<'offline' | 'unauthorized' | null>(() => {
+    if (!identityConfigured || identityProbe === null) return null;
+    if (identityProbe.kind === 'unauthorized') return 'unauthorized';
+    if (identityProbe.kind === 'unreachable') return 'offline';
+    if (identityProbe.snapshot.status === 'offline') return 'offline';
+    if (identityProbe.snapshot.status === 'unauthorized') return 'unauthorized';
+    return null;
+  }, [identityConfigured, identityProbe]);
+
+  /** What the sidebar avatar shows: local facts first, the live probe second. */
+  const account = useMemo<AccountView | null>(() => {
+    if (state.kind !== 'ready') return null;
+    const identity = state.config.identity;
+    if (identity?.configured) {
+      const user = identityProbe?.kind === 'ok' ? identityProbe.snapshot.user : null;
+      let status: AccountStatus = 'online';
+      if (identityProbe?.kind === 'unreachable') status = 'offline';
+      else if (identityProbe?.kind === 'unauthorized') status = 'revoked';
+      else if (identityProbe?.snapshot.status === 'offline') status = 'offline';
+      else if (identityProbe?.snapshot.status === 'unauthorized') status = 'revoked';
+      else if (identityProbe?.snapshot.status === 'signed_out') status = 'revoked';
+      return {
+        mode: 'identity',
+        displayName: user?.display_name || identity.displayName || '账号',
+        email: user?.email || identity.email || '',
+        status,
+      };
+    }
+    if (state.config.authentication.enabled) {
+      return { mode: 'password', displayName: '本地工作区', email: '', status: 'local' };
+    }
+    return null;
+  }, [state, identityProbe]);
+
+  const accountLoading = Boolean(identityConfigured && identityProbe === null);
+
+  const recheckIdentity = useCallback(() => {
+    if (state.kind !== 'ready' || !state.config.identity?.configured) return;
+    setIdentityProbe(null);
+    fetchIdentityStatus()
+      .then(setIdentityProbe)
+      .catch(() => setIdentityProbe({ kind: 'unreachable', detail: 'network' }));
+  }, [state]);
+
+  const leaveForSignIn = useCallback(() => {
+    window.location.assign('/login');
+  }, []);
+
+  const logoutAccount = useCallback(async () => {
+    const path = identityConfigured ? '/api/auth/identity/logout' : '/logout';
+    try {
+      await fetch(path, { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // The local session is what matters; a failed remote revoke still lands on /login
+      // and the next request will be refused if the server-side session is gone.
+    }
+    window.location.assign('/login');
+  }, [identityConfigured]);
+
   // 主题在服务端渲染之前就要落到 DOM 上：否则刷新会先闪一下浅色。
   useEffect(() => {
     useThemeStore.getState().hydrate();
   }, []);
 
   const projectId = activeProjectId ?? (state.kind === 'ready' ? state.config.story.projectId : null);
+  const currentProjectId = useRef(projectId);
+  currentProjectId.current = projectId;
 
   // 目录（项目切换器 + 左栏那两个数字）读一次，新建/认领/删除之后再读。
   const reloadCatalog = useCallback(async () => {
@@ -69,11 +159,24 @@ export function App() {
     }
   }, []);
 
+  /**
+   * 新建/认领/删除之后的重读（2026-11-23 第三轮审计 P3）。
+   *
+   * 必须与 `reloadCatalog` 分开：`reloadCatalog` 是**读**入口（`useEffect` 与
+   * `ProjectSwitcher` 都会调），在里面作废去重窗口等于每次读都作废 —— 那正是
+   * 冷启动仍发两次的原因。只有**写**之后才作废。
+   */
+  const reloadCatalogAfterWrite = useCallback(async () => {
+    invalidateProjectCatalog();
+    await reloadCatalog();
+  }, [reloadCatalog]);
+
   useEffect(() => {
     void reloadCatalog();
   }, [reloadCatalog, projectId]);
 
   const sessions = useAgentStore((store) => store.sessions);
+  const sessionsProjectId = useAgentStore((store) => store.projectId);
   const status = useAgentStore((store) => store.status);
   const detail = useAgentStore((store) => store.detail);
   const search = useAgentStore((store) => store.search);
@@ -86,7 +189,6 @@ export function App() {
   const setArchive = useAgentStore((store) => store.setArchive);
   const setArchived = useAgentStore((store) => store.setArchived);
   const deleteSession = useAgentStore((store) => store.deleteSession);
-  const createAndOpen = useAgentStore((store) => store.createAndOpen);
   const forgetProject = useAgentStore((store) => store.forgetProject);
 
   // Every hook runs above the early returns, so switching between a notice screen
@@ -127,18 +229,45 @@ export function App() {
   );
 
   const onNewTask = useCallback(async () => {
-    if (!projectId) return;
-    const created = await createAndOpen(projectId, '');
-    if (created) setSelectedTaskId(created);
-  }, [projectId, createAndOpen]);
+    if (!projectId || createSessionInFlight.current) return;
+    const requestedProjectId = projectId;
+    createSessionInFlight.current = true;
+    setCreatingSession(true);
+    userNavigated.current = true;
+    setPendingSessionRestore(null);
+    try {
+      const agent = useAgentStore.getState();
+      if (agent.projectId !== requestedProjectId || agent.search || agent.archive !== 'active') {
+        useAgentStore.setState({ search: '', archive: 'active' });
+        await useAgentStore.getState().loadSessions(requestedProjectId, { archive: 'active' });
+      }
+      const sessionId = await useAgentStore.getState().createSession(requestedProjectId, '');
+      if (sessionId && currentProjectId.current === requestedProjectId) setSelectedTaskId(sessionId);
+    } catch {
+      useAgentStore.setState({ detail: '创建新对话失败，请重试。' });
+    } finally {
+      createSessionInFlight.current = false;
+      setCreatingSession(false);
+    }
+  }, [projectId]);
+
+  const onHome = useCallback(() => {
+    userNavigated.current = true;
+    setPendingSessionRestore(null);
+    const activeSessionId = useAgentStore.getState().activeSessionId;
+    if (activeSessionId) useAgentStore.getState().closeStream(activeSessionId);
+    setSelectedTaskId(null);
+  }, []);
 
   const handleSwitchProject = useCallback((next: string) => {
     userNavigated.current = true;
+    setPendingSessionRestore(null);
     setActiveProjectId(next);
   }, []);
 
   const handleSelectTask = useCallback((taskId: string) => {
     userNavigated.current = true;
+    setPendingSessionRestore(null);
     setSelectedTaskId(taskId);
   }, []);
 
@@ -187,8 +316,21 @@ export function App() {
     if (hint.blueprintScopeKey) {
       void useBlueprintStore.getState().selectScope(hint.projectId, hint.blueprintScopeKey);
     }
-    if (sessionStillPresent(hint, visibleTasks)) setSelectedTaskId(hint.sessionId);
+    if (hint.sessionId) setPendingSessionRestore(hint);
   }, [state, catalogLoaded, catalog, projectId, visibleTasks]);
+
+  useEffect(() => {
+    if (!pendingSessionRestore) return;
+    if (userNavigated.current) { setPendingSessionRestore(null); return; }
+    if (projectId !== pendingSessionRestore.projectId || sessionsProjectId !== pendingSessionRestore.projectId || status !== 'ready') return;
+    if (sessionStillPresent(pendingSessionRestore, visibleTasks)) setSelectedTaskId(pendingSessionRestore.sessionId);
+    setPendingSessionRestore(null);
+  }, [pendingSessionRestore, projectId, sessionsProjectId, status, visibleTasks]);
+
+  const handleAuthorNavigate = useCallback(() => {
+    userNavigated.current = true;
+    setPendingSessionRestore(null);
+  }, []);
 
   if (state.kind === 'unauthorized') {
     return (
@@ -234,12 +376,48 @@ export function App() {
     : state.config.name;
 
   return (
+    <>
+    {identityNotice ? (
+      <div
+        role="status"
+        className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-ink px-4 py-2 text-ui text-canvas"
+      >
+        {identityNotice === 'offline' ? (
+          <span>账号服务暂时不可达，作品仍保存在本机；恢复后会自动重连。</span>
+        ) : (
+          <>
+            <span>登录已失效，请重新登录后继续。</span>
+            <a className="underline" href="/login">重新登录</a>
+          </>
+        )}
+      </div>
+    ) : null}
+    <ErrorBoundary
+      area="工作区"
+      title="工作区遇到了一个错误"
+      description="界面在渲染时出错了。你的文稿与草稿都还在服务端；先回到首页，再决定要不要刷新。"
+      returnLabel="回到首页"
+      onReturn={() => {
+        // 回到一个已知可用的位置：清掉选中任务，让外壳重新渲染。
+        setSelectedTaskId(null);
+        setPendingSessionRestore(null);
+        userNavigated.current = true;
+      }}
+    >
     <ProjectShell
       config={state.config}
+      account={account}
+      accountLoading={accountLoading}
+      onAccountLogout={() => void logoutAccount()}
+      onAccountRelogin={leaveForSignIn}
+      onAccountSwitch={() => void logoutAccount()}
+      onAccountRecheck={recheckIdentity}
       projectName={currentProjectName}
+      projectConfigured={catalogLoaded && Boolean(catalog?.projects.some(project => project.id === projectId && !project.isImplicit))}
+      hasConfiguredProjects={!catalogLoaded || Boolean(catalog?.projects.length)}
       projectId={projectId ?? state.config.story.projectId}
       onSwitchProject={handleSwitchProject}
-      onProjectsChanged={() => void reloadCatalog()}
+      onProjectsChanged={() => void reloadCatalogAfterWrite()}
       conversationCount={catalog?.projects.find((row) => row.id === projectId)?.conversations
         ?? catalog?.unclaimed.find((row) => row.id === projectId)?.conversations}
       documentCount={catalog?.projects.find((row) => row.id === projectId)?.documents
@@ -247,6 +425,8 @@ export function App() {
       tasks={visibleTasks}
       selectedTaskId={selectedTaskId}
       initialSection={restoredSection}
+      locationRestorePending={pendingSessionRestore !== null}
+      onAuthorNavigate={handleAuthorNavigate}
       searchValue={search}
       onSearchChange={onSearchChange}
       archive={archive}
@@ -258,11 +438,16 @@ export function App() {
       hasMoreTasks={hasMore}
       loadingMoreTasks={loadingMore}
       onLoadMoreTasks={() => void loadMore()}
+      onRetryTasks={() => { if (projectId) void loadSessions(projectId, { archive }); }}
       onSelectTask={handleSelectTask}
       onNewTask={() => void onNewTask()}
+      onHome={onHome}
+      newTaskPending={creatingSession}
       onSetTaskArchived={handleSetTaskArchived}
       onDeleteTask={handleDeleteTask}
     />
+    </ErrorBoundary>
+    </>
   );
 }
 

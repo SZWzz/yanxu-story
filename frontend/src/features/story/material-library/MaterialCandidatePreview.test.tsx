@@ -70,7 +70,16 @@ function renderSection(
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ url, body, method: init?.method ?? 'GET' });
     if (url.includes('/apply')) {
-      return handlers.onApply?.(url, body) ?? jsonResponse({ story_commit_id: 'commit_1' });
+      return handlers.onApply?.(url, body) ?? jsonResponse({
+        replayed: false,
+        proposal_id: 'proposal_1',
+        selection_proposal_id: 'selection_1',
+        story_commit_id: 'commit_1',
+        entity: ENTITY,
+        applied_paths: ['name', 'summary'],
+        pending_suggestions: [],
+        preview_hash: 'sha256:preview',
+      });
     }
     if (url.includes('/preview')) {
       return handlers.onPreview?.(url) ?? jsonResponse(PREVIEW);

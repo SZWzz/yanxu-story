@@ -10,6 +10,9 @@ import {
   patchSession,
   retryTurn,
   sendMessage,
+  fetchMessageSubmission,
+  cancelMessageSubmission,
+  retryMessageSubmission,
   setAuthorizationMode,
   fetchArtifact,
   fetchArtifactPage,
@@ -280,7 +283,7 @@ describe('session mutations', () => {
     expect(calls[0]).toEqual({
       method: 'POST',
       url: '/api/agent/sessions?project_id=alpha',
-      body: { title: '续写第二章' },
+      body: { title: '续写第二章', authorization_mode: 'auto' },
     });
   });
 
@@ -351,6 +354,58 @@ describe('session mutations', () => {
     expect(calls[3].body).toEqual({
       request_id: 'req-4', content: '继续写', target_selection: { kind: 'chapter', id: 'ch-target' },
     });
+  });
+
+  it('treats a durable preparation 202 as preparing instead of a malformed accepted turn', async () => {
+    respond(202, {
+      created: true,
+      session: sessionPayload,
+      turn: null,
+      submission: {
+        submission_id: 'submission-1', session_id: 's1', request_id: 'req-preparing',
+        status: 'compacting', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+      },
+    });
+
+    expect(await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-preparing', content: '长任务',
+    })).toMatchObject({
+      kind: 'preparing',
+      created: true,
+      session: { id: 's1' },
+      submission: { request_id: 'req-preparing', status: 'compacting' },
+    });
+  });
+
+  it('queries, cancels and explicitly retries the same durable submission id', async () => {
+    const submission = {
+      submission_id: 'submission-1', session_id: 's1', request_id: 'req-preparing',
+      status: 'preparing', turn_id: null, preparation_attempt: 1,
+      error_code: '', error_message: '', created_at: 'now', updated_at: 'now', turn: null,
+    };
+    respond(200, submission);
+    expect(await fetchMessageSubmission('alpha', 's1', 'req-preparing')).toMatchObject({
+      kind: 'ok', submission: { request_id: 'req-preparing', status: 'preparing' },
+    });
+
+    respond(200, { submission: { ...submission, status: 'canceled' }, turn: null });
+    expect(await cancelMessageSubmission('alpha', 's1', 'req-preparing')).toMatchObject({
+      kind: 'ok', submission: { status: 'canceled' },
+    });
+
+    respond(202, {
+      created: true, session: sessionPayload, turn: null,
+      submission: { ...submission, preparation_attempt: 2, status: 'preparing' },
+    });
+    expect(await retryMessageSubmission('alpha', 's1', 'req-preparing')).toMatchObject({
+      kind: 'preparing', submission: { request_id: 'req-preparing', preparation_attempt: 2 },
+    });
+    expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'GET /api/agent/sessions/s1/submissions/req-preparing?project_id=alpha',
+      'POST /api/agent/sessions/s1/submissions/req-preparing/cancel?project_id=alpha',
+      'POST /api/agent/sessions/s1/submissions/req-preparing/retry?project_id=alpha',
+    ]);
   });
 
   it('bounds a stalled message submission and reports its transport outcome as unknown', async () => {
@@ -437,6 +492,21 @@ describe('session mutations', () => {
       kind: 'ok', operation: { status: 'canceled' },
     });
     expect(calls[3].body).toEqual({});
+  });
+
+  it('sends an explicit compression retry parent without changing normal creation requests', async () => {
+    const context = { scope: 'author', chapter_id: 'ch_1' };
+    respond(409, { detail: '原始来源已变化' });
+
+    expect(await createAgentContextCompression(
+      'alpha', 's1', 'compress-retry-child', context,
+      { retryOfOperationId: 'compress-unknown-parent' },
+    )).toEqual({ kind: 'conflict', message: '原始来源已变化' });
+    expect(calls[0].body).toEqual({
+      operation_id: 'compress-retry-child',
+      context,
+      retry_of_operation_id: 'compress-unknown-parent',
+    });
   });
 
   it('fetches the latest recoverable compression operation by project and session', async () => {

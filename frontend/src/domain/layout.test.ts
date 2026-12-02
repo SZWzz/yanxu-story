@@ -7,6 +7,7 @@ import {
   dockTreeWidth,
   mainWidth,
   shouldAutoCollapseSidebar,
+  shouldOverlayDockTree,
 } from '../domain/layout';
 
 /** Numbers come from main plan §3.2, not from what the implementation happens to do. */
@@ -68,5 +69,41 @@ describe('workspace layout math (§3.2)', () => {
     expect(dockTreeWidth(520)).toBeGreaterThanOrEqual(LAYOUT.dockTreeMinPx);
     // A dock narrower than the tree band must not be overdrawn by the tree.
     expect(dockTreeWidth(400)).toBeLessThanOrEqual(400);
+  });
+});
+
+/**
+ * 覆盖层还是并排，判的是**窗口**够不够，不是文稿栏自己多宽。
+ *
+ * 旧规则拿文稿栏宽度 `< 760` 当窄：1440 窗口下文稿栏默认 676px，于是每一台笔记本
+ * 一开文稿就把文件树变成浮层，压住正文首行 269px（2026-11-22 实测）。而 1440 窗口
+ * 明明放得下 220px 树 + 424px 正文。
+ */
+describe('文稿树覆盖层判据', () => {
+  it('窗口放得下并排时，文稿栏再窄也不该变成覆盖层', () => {
+    // 1440 窗口：文稿栏 676px（实测默认值），树 220px，正文仍有 424px。
+    expect(shouldOverlayDockTree(1440, 676)).toBe(false);
+    // 1600 窗口：文稿栏 768px。
+    expect(shouldOverlayDockTree(1600, 768)).toBe(false);
+    // 1920 窗口：文稿栏 952px。
+    expect(shouldOverlayDockTree(1920, 952)).toBe(false);
+  });
+
+  it('窗口真的窄时才覆盖，且与文稿栏宽度无关', () => {
+    expect(shouldOverlayDockTree(390, 390)).toBe(true);
+    expect(shouldOverlayDockTree(749, 749)).toBe(true);
+    expect(shouldOverlayDockTree(900, 900)).toBe(true);
+    // 窗口窄但文稿栏被拖宽（单栏态）：仍然是覆盖层，因为窗口本身放不下两栏。
+    expect(shouldOverlayDockTree(900, 880)).toBe(true);
+  });
+
+  it('窗口够宽但文稿栏被拖到放不下并排时，退回覆盖层', () => {
+    // 1440 窗口，作者把文稿栏拖到 520px：220px 树 + 300px 正文，正文太窄。
+    expect(shouldOverlayDockTree(1440, 520)).toBe(true);
+  });
+
+  it('宽度未知（首帧、隐藏、测量失败）时不覆盖', () => {
+    expect(shouldOverlayDockTree(0, 0)).toBe(false);
+    expect(shouldOverlayDockTree(1440, 0)).toBe(false);
   });
 });

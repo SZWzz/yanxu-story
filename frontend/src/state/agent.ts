@@ -9,18 +9,26 @@ import {
   type StreamProjection,
 } from '../domain/agentStream';
 import {
+  cancelMessageSubmission,
   cancelTurn,
-  createSession,
+  createSession as createAgentSession,
   deleteSession as deleteAgentSession,
   generateAgentSessionTitle,
   resolveInteraction,
   fetchSessionPage,
+  fetchMessageSubmission,
   fetchTimeline,
   patchSession,
   retryTurn,
+  retryMessageSubmission,
+  regenerateTurn,
   sendMessage,
   setAuthorizationMode,
   type AgentSessionRow,
+  type AgentMessageSubmission,
+  type AgentMessageSubmissionSnapshot,
+  type SendResult,
+  type AgentSkillArchiveAttachment,
   type AgentSkillReference,
   type AgentTaskBinding,
   type AgentWorkflow,
@@ -43,10 +51,24 @@ export interface StreamState {
   status: 'connecting' | 'live' | 'retry' | 'closed' | 'unauthorized' | 'failed';
   detail: string | null;
   sessionId: string;
+  /**
+   * Plan 控制变化的唤醒计数（2026-11-26）。
+   *
+   * 唤醒帧**不是**事件位置：它没有 sequence，也不进 `projection.events`。
+   * 它只说明「持久日志有新东西，去重读」。`PlanPanel` 监听这个计数，
+   * 变了就重读权威 DTO。
+   *
+   * 为什么不用 `projection.lastSequence`：唤醒帧若带 sequence，要么是 0
+   * （`lastSequence` 不变，界面不重读），要么和刚写的 `plan_changed` 撞号
+   * （`applyEvent` 的重复丢弃把**真事件**丢了）。
+   */
+  planWake?: number;
 }
 
 export type SubmitOutcome =
   | 'accepted'
+  | 'preparing'
+  | 'submission-terminal'
   | 'failed'
   | 'unauthorized'
   | 'not-found'
@@ -78,12 +100,24 @@ export interface AgentContextSelection {
 interface PendingSubmission {
   requestId: string;
   content: string;
+  submittedAt?: number;
+  originalDraft?: string;
+  /** Exact draft text present when this immutable request was created. */
+  draftSnapshot?: string;
   taskBinding: AgentTaskBinding | null;
   workflow?: AgentWorkflow;
   targetSelection?: { kind: 'chapter' | 'document'; id: string };
   reasoningEffort?: string;
   skills?: AgentSkillReference[];
+  skillArchives?: AgentSkillArchiveAttachment[];
   context: Record<string, unknown>;
+}
+
+export interface OptimisticAgentMessage {
+  id: string;
+  prompt: string;
+  submittedAt: number;
+  status: 'running' | 'checking';
 }
 
 const PAGE_SIZE = 20;
@@ -110,6 +144,10 @@ interface AgentState {
   activeSessionId: string | null;
   streams: Record<string, StreamState>;
   drafts: Record<string, string>;
+  homeDrafts: Record<string, string>;
+  optimisticMessages: Record<string, OptimisticAgentMessage>;
+  submittedAtByTurn: Record<string, number>;
+  submissions: Record<string, AgentMessageSubmissionSnapshot>;
   /** Immutable request snapshot retained after a transport loss until idempotent retry resolves it. */
   pending: Record<string, PendingSubmission>;
   /** Network activity is separate from a retained idempotency snapshot. */
@@ -126,8 +164,8 @@ interface AgentState {
    * （有会话落会话草稿、没会话落未绑定草稿）。token 递增，所以同一句话可重复预填。
    * 这里**不是**发送通道：预填之后要不要发，由作者按发送键决定。
    */
-  composerRequest: { text: string; token: number } | null;
-  prefillComposer: (text: string) => void;
+  composerRequest: { text: string; token: number; preserveDraft?: boolean } | null;
+  prefillComposer: (text: string, preserveDraft?: boolean) => void;
   setAuthorWorkflowSource: (source: Record<string, unknown> | null) => void;
 
   reset: () => void;
@@ -142,14 +180,15 @@ interface AgentState {
   closeStream: (sessionId: string) => void;
   setStreamStatus: (sessionId: string, status: StreamState['status'], detail?: string | null) => void;
   ingestEvent: (sessionId: string, event: AgentEventPayload) => StreamProjection;
+  /** Plan 控制变化的唤醒：只 bump 计数，不碰 projection（见 `StreamState.planWake`）。 */
+  notePlanWake: (sessionId: string) => void;
   refreshSession: (projectId: string, sessionId: string) => Promise<void>;
 
   setDraft: (sessionId: string, text: string) => void;
-  /**
-   * Which of the three novel tasks the next message is. It is the author saying what the
-   * text is for, and the server shapes the reviewable artifact from it, so the choice has
-   * to be visible before sending rather than discovered afterwards.
-   */
+  beginOptimisticMessage: (sessionId: string, prompt: string, submittedAt?: number) => string;
+  setOptimisticMessageStatus: (sessionId: string, id: string, status: OptimisticAgentMessage['status']) => void;
+  clearOptimisticMessage: (sessionId: string, id?: string) => void;
+  /** The task selected for the next message; the server applies its matching run policy. */
   workflow: AgentWorkflow;
   setWorkflow: (workflow: AgentWorkflow) => void;
   submit: (
@@ -157,12 +196,17 @@ interface AgentState {
     sessionId: string,
     selection?: SelectionContext | null,
     contextSelection?: AgentContextSelection,
+    skillArchives?: AgentSkillArchiveAttachment[],
+    options?: { submittedContent?: string; submittedAt?: number; draftSnapshot?: string },
   ) => Promise<SubmitOutcome>;
+  refreshPendingSubmission: (projectId: string, sessionId: string) => Promise<SubmitOutcome>;
+  cancelPendingSubmission: (projectId: string, sessionId: string) => Promise<ActionOutcome>;
 
   setMode: (projectId: string, sessionId: string, mode: AuthorizationMode) => Promise<void>;
   /** The three turn actions are per row: a button acts on the turn it sits under. */
   requestCancel: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
   requestRetry: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
+  requestRegenerate: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
   requestInteraction: (
     projectId: string,
     sessionId: string,
@@ -177,6 +221,7 @@ interface AgentState {
   ) => Promise<ActionOutcome>;
 
   createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
+  createSession: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
   renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
   deleteSession: (projectId: string, sessionId: string) => Promise<'ok' | 'not-found' | 'not-archived' | 'running' | 'conflict' | 'failed'>;
@@ -191,7 +236,9 @@ interface AgentState {
  * 要么把丢了响应的会话永久锁死。F03 实测到的是前者：连点两次，sendMessage 被调两次。
  */
 const submitsInFlight = new Set<string>();
+const submissionChecksInFlight = new Set<string>();
 const autoTitlesInFlight = new Set<string>();
+const ACTIVE_SUBMISSION_STATUSES = new Set(['waiting_predecessor', 'preparing', 'compacting']);
 
 const base = create<AgentState>()((set, get) => {  // Every async result carries the generation it was produced under; a stale one
   // is dropped instead of painting a project the author has already left.
@@ -207,6 +254,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       projection: emptyProjection(),
       status: 'connecting' as const,
       detail: null,
+      planWake: 0,
     };
     set({ streams: { ...streams, [sessionId]: { ...existing, ...patch } } });
   }
@@ -215,12 +263,27 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     const sessions = get().sessions;
     const index = sessions.findIndex((item) => item.id === row.id);
     if (index === -1) {
-      set({ sessions: [...sessions, row] });
+      set({ sessions: [row, ...sessions] });
       return;
     }
     const next = [...sessions];
     next[index] = row;
     set({ sessions: next });
+  }
+
+  async function createSessionRow(projectId: string, title: string, chapterId?: string | null) {
+    const generation = get().generation;
+    const result = await createAgentSession(projectId, { title, ...(chapterId ? { chapterId } : {}) });
+    const activeProjectId = get().projectId;
+    if (get().generation !== generation || (activeProjectId !== null && activeProjectId !== projectId)) return null;
+    if (result.kind !== 'ok') {
+      set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+      return null;
+    }
+    if (activeProjectId === null) set({ projectId });
+    upsertSession(result.session);
+    set({ detail: '' });
+    return result.session.id;
   }
 
   function requestAutoTitle(projectId: string, sessionId: string, expectedTitle: string) {
@@ -237,6 +300,107 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       .finally(() => autoTitlesInFlight.delete(key));
   }
 
+  function removePendingSubmission(sessionId: string) {
+    const pending = { ...get().pending };
+    const submissions = { ...get().submissions };
+    delete pending[sessionId];
+    delete submissions[sessionId];
+    set({ pending, submissions, submitting: { ...get().submitting, [sessionId]: false } });
+  }
+
+  function acceptPendingSubmission(
+    projectId: string,
+    sessionId: string,
+    request: PendingSubmission,
+    session: AgentSessionRow,
+    turn: NonNullable<AgentMessageSubmissionSnapshot['turn']>,
+  ): SubmitOutcome {
+    if (get().pending[sessionId]?.requestId !== request.requestId) return 'accepted';
+    const currentSession = get().sessions.find((row) => row.id === sessionId);
+    const fallbackTitle = [...request.content.trim()].slice(0, 160).join('');
+    const acceptedSession = session.title.trim()
+      ? session
+      : currentSession?.title.trim()
+        ? currentSession
+        : { ...session, title: fallbackTitle };
+    if (acceptedSession.project_id === projectId) upsertSession(acceptedSession);
+    const currentDraft = get().drafts[sessionId] ?? '';
+    const nextDraft = request.draftSnapshot === undefined || currentDraft === request.draftSnapshot
+      ? ''
+      : currentDraft;
+    set({ drafts: { ...get().drafts, [sessionId]: nextDraft }, authorWorkflowSource: null });
+    const selectedBinding = get().taskBinding;
+    if (
+      request.taskBinding && selectedBinding &&
+      request.taskBinding.taskId === selectedBinding.taskId &&
+      request.taskBinding.batchId === selectedBinding.batchId &&
+      request.taskBinding.itemId === selectedBinding.itemId
+    ) set({ taskBinding: null });
+    const stream = get().streams[sessionId];
+    const optimisticMessage = get().optimisticMessages[sessionId];
+    const submittedAt = request.submittedAt ?? optimisticMessage?.submittedAt;
+    if (stream) {
+      patchStream(sessionId, {
+        projection: noteAcceptedTurn(stream.projection, turn.id, request.content),
+      });
+    }
+    const optimisticMessages = { ...get().optimisticMessages };
+    delete optimisticMessages[sessionId];
+    set({
+      optimisticMessages,
+      ...(submittedAt !== undefined
+        ? { submittedAtByTurn: { ...get().submittedAtByTurn, [turn.id]: submittedAt } }
+        : {}),
+    });
+    removePendingSubmission(sessionId);
+    set({ detail: '' });
+    const acceptedTitle = acceptedSession.title.trim();
+    if (acceptedTitle === fallbackTitle || acceptedTitle === '未命名任务') {
+      requestAutoTitle(projectId, sessionId, acceptedTitle);
+    }
+    return 'accepted';
+  }
+
+  function storeSubmission(sessionId: string, submission: AgentMessageSubmission, turn: AgentMessageSubmissionSnapshot['turn'] = null) {
+    set({
+      submissions: {
+        ...get().submissions,
+        [sessionId]: { ...submission, turn },
+      },
+    });
+  }
+
+  function submissionOutcome(sessionId: string, submission: AgentMessageSubmissionSnapshot): SubmitOutcome {
+    storeSubmission(sessionId, submission, submission.turn);
+    if (ACTIVE_SUBMISSION_STATUSES.has(submission.status)) {
+      set({ detail: '' });
+      return 'preparing';
+    }
+    if (submission.status === 'queued') {
+      const request = get().pending[sessionId];
+      const session = get().sessions.find((row) => row.id === sessionId);
+      if (request && session && submission.turn) {
+        return acceptPendingSubmission(session.project_id, sessionId, request, session, submission.turn);
+      }
+      set({ detail: '请求已进入队列，但回合信息尚未同步；正在保留原请求以便核对。' });
+      return 'outcome-unknown';
+    }
+    const optimisticMessage = get().optimisticMessages[sessionId];
+    if (submission.status === 'outcome_unknown') {
+      if (optimisticMessage) get().setOptimisticMessageStatus(sessionId, optimisticMessage.id, 'checking');
+    } else {
+      const request = get().pending[sessionId];
+      const currentDraft = get().drafts[sessionId] ?? '';
+      if (request?.originalDraft && currentDraft === '') {
+        set({ drafts: { ...get().drafts, [sessionId]: request.originalDraft } });
+      }
+      get().clearOptimisticMessage(sessionId);
+    }
+    const message = submission.error_message || '上下文准备未完成，可核对后重试原请求。';
+    set({ detail: message });
+    return 'submission-terminal';
+  }
+
   return {
     projectId: null,
     generation: 0,
@@ -251,6 +415,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     activeSessionId: null,
     streams: {},
     drafts: {},
+    homeDrafts: {},
+    optimisticMessages: {},
+    submittedAtByTurn: {},
+    submissions: {},
     pending: {},
     submitting: {},
     taskBinding: null,
@@ -273,6 +441,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         activeSessionId: null,
         streams: {},
         drafts: {},
+        homeDrafts: {},
+        optimisticMessages: {},
+        submittedAtByTurn: {},
+        submissions: {},
         pending: {},
         submitting: {},
         taskBinding: null,
@@ -378,11 +550,23 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       );
       const restoredBehindCursor = result.timeline.last_sequence < currentProjection.lastSequence;
       const baseline = epochChanged || restoredBehindCursor ? emptyProjection() : currentProjection;
-      patchStream(sessionId, {
-        projection: reduceTimeline(result.timeline, baseline),
-      });
+      const replayedProjection = reduceTimeline(result.timeline, baseline);
+      patchStream(sessionId, { projection: replayedProjection });
       const currentSession = get().sessions.find((row) => row.id === sessionId);
-      if (currentSession?.title.trim() === '未命名任务') {
+      const firstPrompt = replayedProjection.order
+        .map((turnId) => replayedProjection.turns[turnId]?.prompt.trim())
+        .find((prompt) => Boolean(prompt));
+      const firstMessageFallbackTitle = firstPrompt
+        ? [...firstPrompt].slice(0, 160).join('')
+        : null;
+      const currentTitle = currentSession?.title.trim();
+      if (
+        currentSession &&
+        (currentTitle === '未命名任务' || currentTitle === firstMessageFallbackTitle)
+      ) {
+        // The first message is a display fallback. If its one-shot title request
+        // failed previously, reopening the chat retries it; the server still refuses
+        // to replace an author-renamed title.
         requestAutoTitle(projectId, sessionId, currentSession.title);
       }
     },
@@ -406,14 +590,47 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return projection;
     },
 
+    notePlanWake: (sessionId) => {
+      const current = get().streams[sessionId];
+      if (!current) return;
+      patchStream(sessionId, { planWake: (current.planWake ?? 0) + 1 });
+    },
+
     refreshSession: async (projectId, sessionId) => {
       await get().openSession(projectId, sessionId);
     },
 
     setDraft: (sessionId, text) => set({ drafts: { ...get().drafts, [sessionId]: text } }),
+    beginOptimisticMessage: (sessionId, prompt, submittedAt = Date.now()) => {
+      const id = newRequestId();
+      set({
+        optimisticMessages: {
+          ...get().optimisticMessages,
+          [sessionId]: { id, prompt, submittedAt, status: 'running' },
+        },
+      });
+      return id;
+    },
+    setOptimisticMessageStatus: (sessionId, id, status) => {
+      const current = get().optimisticMessages[sessionId];
+      if (!current || current.id !== id) return;
+      set({
+        optimisticMessages: {
+          ...get().optimisticMessages,
+          [sessionId]: { ...current, status },
+        },
+      });
+    },
+    clearOptimisticMessage: (sessionId, id) => {
+      const current = get().optimisticMessages[sessionId];
+      if (!current || (id && current.id !== id)) return;
+      const optimisticMessages = { ...get().optimisticMessages };
+      delete optimisticMessages[sessionId];
+      set({ optimisticMessages });
+    },
 
-    prefillComposer: (text) =>
-      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1 } }),
+    prefillComposer: (text, preserveDraft) =>
+      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1, preserveDraft } }),
 
     setTaskBinding: (taskBinding) => set({ taskBinding }),
 
@@ -421,12 +638,19 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     setWorkflow: (workflow) => set({ workflow }),
 
-    submit: async (projectId, sessionId, selection = null, contextSelection) => {
-      const content = (get().drafts[sessionId] ?? '').trim();
+    submit: async (projectId, sessionId, selection = null, contextSelection, skillArchives, options) => {
+      const draftSnapshot = get().drafts[sessionId] ?? '';
+      const draftContent = (options?.submittedContent ?? draftSnapshot).trim();
       const shouldGenerateTitle = !String(
         get().sessions.find((row) => row.id === sessionId)?.title ?? '',
       ).trim();
       const existing = get().pending[sessionId];
+      const attachedArchives = existing?.skillArchives ?? skillArchives?.map((archive) => ({ ...archive })) ?? [];
+      const archiveFilename = attachedArchives[0]?.filename;
+      const content = draftContent || (archiveFilename ? `请安装附件中的 Skill 压缩包：${archiveFilename}` : '');
+      const requestContent = draftContent && archiveFilename
+        ? `${draftContent}\n\n附件：${archiveFilename}`
+        : content;
       if (!content && !existing) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
       if (submitsInFlight.has(flight)) return 'in-flight';
@@ -450,7 +674,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         knowledge_mode: knowledgeMode,
         ...(contextSelection?.chapterId ? { chapter_id: contextSelection.chapterId } : {}),
         scene,
-        query: content,
+        query: requestContent,
         ...(get().authorWorkflowSource
           ? { author_workflow_source: get().authorWorkflowSource }
           : {}),
@@ -490,7 +714,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       };
       const request: PendingSubmission = existing ?? {
         requestId: newRequestId(),
-        content,
+        content: requestContent,
+        submittedAt: options?.submittedAt ?? get().optimisticMessages[sessionId]?.submittedAt ?? Date.now(),
+        originalDraft: options?.submittedContent ?? draftSnapshot,
+        draftSnapshot: options?.draftSnapshot ?? draftSnapshot,
         taskBinding: get().taskBinding,
         ...(workflow ? { workflow } : {}),
         ...(contextSelection?.targetSelection ? { targetSelection: { ...contextSelection.targetSelection } } : {}),
@@ -498,6 +725,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           ? { reasoningEffort: contextSelection.reasoningEffort }
           : {}),
         ...(contextSelection?.skills?.length ? { skills: contextSelection.skills.map((item) => ({ ...item })) } : {}),
+        ...(attachedArchives.length ? { skillArchives: attachedArchives } : {}),
         context,
       };
       // A retry of the same text reuses the id, which is what makes a lost response
@@ -509,20 +737,48 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       });
       submitsInFlight.add(flight);
 
-      let result;
+      const sendSavedRequest = () => sendMessage(projectId, {
+        sessionId,
+        requestId: request.requestId,
+        content: request.content,
+        taskBinding: request.taskBinding,
+        // The task type and context are part of the immutable idempotency snapshot.
+        ...(request.workflow ? { workflow: request.workflow } : {}),
+        ...(request.targetSelection ? { targetSelection: request.targetSelection } : {}),
+        ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
+        ...(request.skills?.length ? { skills: request.skills } : {}),
+        ...(request.skillArchives?.length ? { skillArchives: request.skillArchives } : {}),
+        context: request.context,
+      });
+      let result: SendResult;
       try {
-        result = await sendMessage(projectId, {
-          sessionId,
-          requestId: request.requestId,
-          content: request.content,
-          taskBinding: request.taskBinding,
-          // The task type and context are part of the immutable idempotency snapshot.
-          ...(request.workflow ? { workflow: request.workflow } : {}),
-          ...(request.targetSelection ? { targetSelection: request.targetSelection } : {}),
-          ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
-          ...(request.skills?.length ? { skills: request.skills } : {}),
-          context: request.context,
-        });
+        const knownSubmission = existing ? get().submissions[sessionId] : undefined;
+        if (!knownSubmission) {
+          result = await sendSavedRequest();
+        } else {
+          const reconciled = await fetchMessageSubmission(projectId, sessionId, request.requestId);
+          if (reconciled.kind === 'ok') {
+            const outcome = submissionOutcome(sessionId, reconciled.submission);
+            if (outcome === 'accepted' || outcome === 'preparing' || outcome === 'outcome-unknown') return outcome;
+            result = await retryMessageSubmission(projectId, sessionId, request.requestId);
+          } else if (reconciled.kind === 'not-found') {
+            // No durable record exists. Reposting the immutable ID is safe and lets
+            // the server create it if the original request never arrived.
+            result = await sendSavedRequest();
+          } else if (reconciled.kind === 'unknown' || (reconciled.kind === 'failed' && reconciled.detail === 'network')) {
+            set({ detail: '暂时无法核对请求状态。原始输入与请求编号已保留，请稍后重试。' });
+            return 'outcome-unknown';
+          } else if (reconciled.kind === 'unauthorized') {
+            set({ detail: '需要登录后才能核对这条请求。' });
+            return 'unauthorized';
+          } else if (reconciled.kind === 'conflict') {
+            set({ detail: reconciled.message });
+            return 'request-conflict';
+          } else {
+            set({ detail: '无法核对这条请求的当前状态。' });
+            return 'failed';
+          }
+        }
       } finally {
         // 抛出时也要放行：否则一次网络意外就把这个会话永久锁死。
         // 注意这里**不清** `pending` —— 丢了响应的那一笔正是要留着幂等键的那一格。
@@ -533,33 +789,28 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       }
       if (result.kind === 'unknown' || (result.kind === 'failed' && result.detail === 'network')) {
         set({ detail: '提交结果未知。输入已保留；点击“核对并重试原请求”将复用原请求。' });
+        const optimisticMessage = get().optimisticMessages[sessionId];
+        if (optimisticMessage) get().setOptimisticMessageStatus(sessionId, optimisticMessage.id, 'checking');
         return 'outcome-unknown';
       }
-      if (get().pending[sessionId]?.requestId === request.requestId) {
-        const pending = { ...get().pending };
-        delete pending[sessionId];
-        set({ pending, submitting: { ...get().submitting, [sessionId]: false } });
+      if (result.kind === 'preparing') {
+        storeSubmission(sessionId, result.submission);
+        set({ detail: '' });
+        return 'preparing';
+      }
+      if (result.kind === 'submission-terminal') {
+        storeSubmission(sessionId, result.submission);
+        set({ detail: result.submission.error_message || '上下文准备未完成，可核对后重试原请求。' });
+        return 'submission-terminal';
       }
       if (result.kind === 'accepted') {
-        if (result.session.project_id === projectId) upsertSession(result.session);
-        set({ drafts: { ...get().drafts, [sessionId]: '' }, authorWorkflowSource: null });
-        const selectedBinding = get().taskBinding;
-        if (
-          request.taskBinding && selectedBinding &&
-          request.taskBinding.taskId === selectedBinding.taskId &&
-          request.taskBinding.batchId === selectedBinding.batchId &&
-          request.taskBinding.itemId === selectedBinding.itemId
-        ) set({ taskBinding: null });
-        const stream = get().streams[sessionId];
-        if (stream) {
-          patchStream(sessionId, {
-            projection: noteAcceptedTurn(stream.projection, result.turn.id, content),
-          });
-        }
         if (shouldGenerateTitle) {
           requestAutoTitle(projectId, sessionId, result.session.title);
         }
-        return 'accepted';
+        return acceptPendingSubmission(projectId, sessionId, request, result.session, result.turn);
+      }
+      if (get().pending[sessionId]?.requestId === request.requestId) {
+        removePendingSubmission(sessionId);
       }
       if (result.kind === 'request-conflict') {
         set({ detail: result.message });
@@ -573,8 +824,75 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'not-found' ? 'not-found' : 'failed';
     },
 
+    refreshPendingSubmission: async (projectId, sessionId) => {
+      const request = get().pending[sessionId];
+      if (!request) return 'no-draft';
+      const flight = `${projectId} ${sessionId}`;
+      if (submissionChecksInFlight.has(flight)) return 'in-flight';
+      submissionChecksInFlight.add(flight);
+      try {
+        const result = await fetchMessageSubmission(projectId, sessionId, request.requestId);
+        if (get().pending[sessionId]?.requestId !== request.requestId) return 'no-draft';
+        if (result.kind === 'ok') return submissionOutcome(sessionId, result.submission);
+        if (result.kind === 'unknown' || (result.kind === 'failed' && result.detail === 'network')) {
+          set({ detail: '暂时无法核对请求状态；系统会继续保留原输入。' });
+          return 'outcome-unknown';
+        }
+        if (result.kind === 'unauthorized') {
+          set({ detail: '需要登录后才能核对这条请求。' });
+          return 'unauthorized';
+        }
+        if (result.kind === 'not-found') {
+          set({ detail: '暂时查不到这条请求；重试时会复用原请求编号核对。' });
+          return 'outcome-unknown';
+        }
+        set({ detail: result.kind === 'conflict' ? result.message : result.detail });
+        return result.kind === 'conflict' ? 'request-conflict' : 'failed';
+      } finally {
+        submissionChecksInFlight.delete(flight);
+      }
+    },
+
+    cancelPendingSubmission: async (projectId, sessionId) => {
+      const request = get().pending[sessionId];
+      if (!request) return 'not-found';
+      const result = await cancelMessageSubmission(projectId, sessionId, request.requestId);
+      if (get().pending[sessionId]?.requestId !== request.requestId) return 'ok';
+      if (result.kind === 'not-found') {
+        // The server confirms it never accepted the request; leave the text editable.
+        removePendingSubmission(sessionId);
+        set({ detail: '' });
+        return 'ok';
+      }
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' || result.kind === 'unknown'
+          ? result.detail
+          : result.kind === 'conflict'
+            ? result.message
+            : result.kind });
+        return result.kind === 'unauthorized' ? 'unauthorized' : 'failed';
+      }
+      const snapshot = result.submission;
+      storeSubmission(sessionId, snapshot, snapshot.turn);
+      if (snapshot.status === 'queued' && snapshot.turn) {
+        const session = get().sessions.find((row) => row.id === sessionId);
+        if (session) {
+          acceptPendingSubmission(projectId, sessionId, request, session, snapshot.turn);
+          set({ detail: '请求已进入队列，取消没有赶上；原输入已从草稿移出。' });
+          return 'ok';
+        }
+      }
+      if (snapshot.status === 'canceled') {
+        removePendingSubmission(sessionId);
+        set({ detail: '' });
+        return 'ok';
+      }
+      set({ detail: snapshot.error_message || '请求尚未取消，请稍后查看状态。' });
+      return 'failed';
+    },
+
     setMode: async (projectId, sessionId, mode) => {
-      const before = get().sessions.find((row) => row.id === sessionId)?.authorization_mode ?? 'ask';
+      const before = get().sessions.find((row) => row.id === sessionId)?.authorization_mode ?? 'auto';
       const optimistic = get().sessions.map((row) => (row.id === sessionId ? { ...row, authorization_mode: mode } : row));
       set({ sessions: optimistic });
       const result = await setAuthorizationMode(projectId, sessionId, mode);
@@ -626,15 +944,29 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return 'ok';
     },
 
-    createAndOpen: async (projectId, title, chapterId) => {
-      const result = await createSession(projectId, { title, ...(chapterId ? { chapterId } : {}) });
+    requestRegenerate: async (projectId, sessionId, turnId) => {
+      const result = await regenerateTurn(projectId, sessionId, turnId);
       if (result.kind !== 'ok') {
         set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return null;
+        return result.kind === 'not-found'
+          ? 'not-found'
+          : result.kind === 'unauthorized'
+            ? 'unauthorized'
+            : 'failed';
       }
-      upsertSession(result.session);
-      await get().openSession(projectId, result.session.id);
-      return result.session.id;
+      set({ detail: '' });
+      await get().refreshSession(projectId, sessionId);
+      return 'ok';
+    },
+
+    createSession: (projectId, title, chapterId) => createSessionRow(projectId, title, chapterId),
+
+    createAndOpen: async (projectId, title, chapterId) => {
+      const generation = get().generation;
+      const sessionId = await createSessionRow(projectId, title, chapterId);
+      if (!sessionId || get().generation !== generation || get().projectId !== projectId) return null;
+      await get().openSession(projectId, sessionId);
+      return get().generation === generation && get().projectId === projectId ? sessionId : null;
     },
 
     renameSession: async (projectId, sessionId, title) => {
@@ -678,6 +1010,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         sessions: get().sessions.filter((item) => item.id !== sessionId),
         streams: omitSession(get().streams),
         drafts: omitSession(get().drafts),
+        submissions: omitSession(get().submissions),
         pending: omitSession(get().pending),
         submitting: omitSession(get().submitting),
         activeSessionId: get().activeSessionId === sessionId ? null : get().activeSessionId,

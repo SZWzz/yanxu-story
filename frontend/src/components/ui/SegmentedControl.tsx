@@ -14,6 +14,7 @@ export function SegmentedControl<T extends string>({
   labels,
   className,
   ariaLabel,
+  idPrefix,
   disabled = false,
   disabledOptions,
 }: {
@@ -24,6 +25,8 @@ export function SegmentedControl<T extends string>({
   labels?: Partial<Record<T, string>>;
   className?: string;
   ariaLabel: string;
+  /** Associates tabs with panels named `${idPrefix}-panel-${option}`. */
+  idPrefix?: string;
   /** Renders as inert: a mode the author cannot yet switch to must not look settable. */
   disabled?: boolean;
   /**
@@ -52,7 +55,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       className={cn(
-        'relative inline-grid h-8 select-none rounded-full bg-line/60 p-0.5',
+        'project-segmented-control relative inline-grid h-8 select-none rounded-full bg-line/60 p-0.5',
         disabled ? 'opacity-50' : '',
         className,
       )}
@@ -83,6 +86,8 @@ export function SegmentedControl<T extends string>({
             }}
             type="button"
             role="tab"
+            id={idPrefix ? `${idPrefix}-tab-${option}` : undefined}
+            aria-controls={idPrefix ? `${idPrefix}-panel-${option}` : undefined}
             aria-selected={optionIndex === index && !blocked}
             aria-disabled={blocked ? true : undefined}
             // Out of the tab order when inert, but still readable: the author needs to

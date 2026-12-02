@@ -53,10 +53,10 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
   expect(keys.filter((name) => name === 'api_key')).toEqual([]);
 
   await openSettings(page);
-  const key = page.getByLabel(/API Key/);
+  const key = page.getByLabel(/API 密钥/);
   await expect(key).toHaveValue('');
   await expect(key).toHaveAttribute('type', 'password');
-  await expect(page.getByText('API Key（已配置')).toBeVisible();
+  await expect(page.getByText('API 密钥（已配置')).toBeVisible();
   expect(await page.locator('[data-testid="settings-panel"]').innerText()).not.toContain(`sk-${keyTag}`);
 
   await page.getByRole('button', { name: '测试连接' }).click();
@@ -66,18 +66,18 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
   await expect(verdict).not.toContainText('连接成功');
 
   await page.getByRole('button', { name: '清除已存的密钥' }).click();
-  await expect(page.getByText('API Key（未配置')).toBeVisible();
+  await expect(page.getByText('API 密钥（未配置')).toBeVisible();
   const after = (await (await request.get(`/api/story/model-settings?project_id=${project}`)).json()) as {
     has_api_key: boolean;
   };
   expect(after.has_api_key).toBe(false);
 
   // 不能发出去的密钥在保存这一笔就被拒：界面要说得清为什么，且不留"已配置"的假象。
-  await page.getByLabel(/API Key/).fill('sk-密钥发不出去');
-  await page.getByRole('button', { name: '保存' }).click();
+  await page.getByLabel(/API 密钥/).fill('sk-密钥发不出去');
+  await page.getByTestId('settings-panel').getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByTestId('settings-notice')).toContainText('api_key');
   // 被拒的写不留痕：这一份设置仍然写着"未配置"。
-  await expect(page.getByText('API Key（未配置')).toBeVisible();
+  await expect(page.getByText('API 密钥（未配置')).toBeVisible();
 
   // 全局设置是共享的：本用例把它留在"离线"，别给后面的用例换一个 provider。
   const reset = await request.put(`/api/story/model-settings?project_id=${project}`, {
@@ -141,6 +141,7 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   // 换成了 `bg-surface`，这条用例当场因为"找不到元素"而超时。
   const canvas = page.locator('[data-theme-frame]').first();
   const light = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
+  await page.getByRole('button', { name: '外观', exact: true }).click();
   await page.getByRole('tab', { name: '深色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
   const dark = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
@@ -155,6 +156,7 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   await expect(page.locator('[data-theme-frame]').first()).toHaveCSS('background-color', dark);
 
   // 复位：这台浏览器上下文是共享的，别把后面的用例留在深色里。
+  await page.getByRole('button', { name: '外观', exact: true }).click();
   await page.getByRole('tab', { name: '浅色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(false);
 });

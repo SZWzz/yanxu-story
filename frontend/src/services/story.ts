@@ -195,6 +195,48 @@ export interface StoryPositionRow {
   updated_at: string;
 }
 
+export interface StoryTimeSettings {
+  project_id: string;
+  calendar_name: string;
+  era_name: string;
+  smallest_unit: string;
+  conventions: Record<string, unknown>;
+  revision_id: string;
+  updated_at: string | null;
+}
+
+export interface StoryTimeModel {
+  settings: StoryTimeSettings;
+  positions: StoryPositionRow[];
+  position_edges: Array<{
+    id: string;
+    project_id: string;
+    kind: 'precedence' | 'cause' | string;
+    from_position_id: string;
+    to_position_id: string;
+    note: string;
+    created_at: string;
+  }>;
+}
+
+export interface StoryEntityStateField {
+  field_kind: 'core' | 'profile' | 'extension' | string;
+  field_id: string;
+  label: string;
+  status: 'known' | 'unknown' | 'unanchored' | 'conflict' | string;
+  value: unknown;
+  current_value: unknown;
+  changes: Array<{
+    id: string;
+    effective_position_id: string;
+    before: unknown;
+    after: unknown;
+    evidence: unknown[];
+    source: string;
+    created_at: string;
+  }>;
+}
+
 export interface StoryEntityTimelineEvent {
   event: StoryEventRow;
   storyline_refs: Array<{
@@ -236,12 +278,18 @@ export interface StoryEntityTimelineProjection {
   events: StoryEntityTimelineEvent[];
   untimed_events: StoryEntityTimelineEvent[];
   untimed_facts: StoryFactRow[];
+  entity_state?: {
+    entity_id: string;
+    position: StoryPositionRow;
+    fields: StoryEntityStateField[];
+  };
   coverage: {
     relationship_count: number;
     unplaced_relationship_count: number;
     event_count: number;
     untimed_event_count: number;
     fact_count: number;
+    state_field_count?: number;
     truncated: Record<string, boolean>;
   };
 }
@@ -252,6 +300,18 @@ export type StoryEntityTimelineResult =
   | Unauthorized
   | Refused
   | Failure;
+
+export type StoryTimeModelResult =
+  | { kind: 'ok'; timeModel: StoryTimeModel }
+  | Unauthorized
+  | Failure;
+
+export type StoryTimeModelWriteResult =
+  | { kind: 'ok'; settings: StoryTimeSettings; commit: { id: string; message: string; created_at: string } }
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 
 export interface StoryAssetRow {
   id: string;
@@ -709,6 +769,18 @@ export interface StoryChapterRow {
   updated_at: string;
 }
 
+export interface StoryChapterActivityDay {
+  date: string;
+  revision_count: number;
+  chapter_count: number;
+  first_activity_chapter_count: number;
+}
+
+export interface StoryChapterActivity {
+  days: StoryChapterActivityDay[];
+  total: { revision_count: number; chapter_count: number };
+}
+
 export interface StoryFactRow {
   id: string;
   project_id: string;
@@ -831,6 +903,7 @@ export type ThreadNodeWriteResult =
   | Failure
   | UnknownOutcome;
 export type ChaptersResult = { kind: 'ok'; chapters: StoryChapterRow[] } | Unauthorized | Failure;
+export type ChapterActivityResult = { kind: 'ok'; activity: StoryChapterActivity } | Unauthorized | Failure;
 export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadResult = { kind: 'ok'; thread: StoryThreadRow } | NotFound | Unauthorized | Failure;
@@ -1542,12 +1615,87 @@ export async function fetchEntities(
   return { kind: 'ok', entities, options, hasMore };
 }
 
+/**
+ * 章节列表的短时去重（2026-11-23 第三轮审计 P3）。
+ *
+ * `DocumentDock` / `ChapterTaskPanel` / `ChapterActivityHeatmap` 各读一次，
+ * 打的是同一个端点 —— 冷启动 8 个 API 调用里 2 个是 14KB 的章节列表。
+ *
+ * 只合并**同一份参数**的紧邻重复读（`status` 不同是不同的读法，不能合并），
+ * 窗口 1 秒；失败不进窗口，下一次要重新试。
+ */
+const CHAPTERS_REUSE_MS = 1000;
+const chaptersRecent = new Map<string, { at: number; value: ChaptersResult }>();
+
 export async function fetchChapters(projectId: string, status?: string): Promise<ChaptersResult> {
+  const key = `${projectId}\u0000${status ?? ''}`;
+  const recent = chaptersRecent.get(key);
+  if (recent && Date.now() - recent.at < CHAPTERS_REUSE_MS) return recent.value;
+
   const result = await send('GET', `${ENDPOINT}/chapters?${query(projectId, { status })}`);
   if (isTransport(result)) return result;
   const chapters = rowsOf<StoryChapterRow>(result.payload, 'chapters');
   if (chapters === null) return { kind: 'failed', detail: 'chapters 不是一行列表' };
-  return { kind: 'ok', chapters };
+  const value: ChaptersResult = { kind: 'ok', chapters };
+  chaptersRecent.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** 章节被写入之后必须让下一次读真的打到服务端。 */
+export function invalidateChapters(): void {
+  chaptersRecent.clear();
+}
+
+export async function fetchChapterActivity(
+  projectId: string,
+  days = 371,
+  timezoneOffsetMinutes = -new Date().getTimezoneOffset(),
+): Promise<ChapterActivityResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/chapters?${query(projectId, {
+      activity_days: days,
+      timezone_offset_minutes: timezoneOffsetMinutes,
+    })}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+
+  const activity = (result.payload as { activity?: unknown } | null)?.activity;
+  if (!isObjectRecord(activity) || !Array.isArray(activity.days) || !isObjectRecord(activity.total)) {
+    return { kind: 'failed', detail: 'chapter activity response is malformed' };
+  }
+  const validCount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+  const daysResult: StoryChapterActivityDay[] = [];
+  for (const row of activity.days) {
+    if (
+      !isObjectRecord(row)
+      || typeof row.date !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)
+      || !validCount(row.revision_count)
+      || !validCount(row.chapter_count)
+      || !validCount(row.first_activity_chapter_count)
+    ) return { kind: 'failed', detail: 'chapter activity day is malformed' };
+    daysResult.push({
+      date: row.date,
+      revision_count: row.revision_count,
+      chapter_count: row.chapter_count,
+      first_activity_chapter_count: row.first_activity_chapter_count,
+    });
+  }
+  if (!validCount(activity.total.revision_count) || !validCount(activity.total.chapter_count)) {
+    return { kind: 'failed', detail: 'chapter activity total is malformed' };
+  }
+  return {
+    kind: 'ok',
+    activity: {
+      days: daysResult,
+      total: {
+        revision_count: activity.total.revision_count,
+        chapter_count: activity.total.chapter_count,
+      },
+    },
+  };
 }
 
 export async function fetchStoryChapter(
@@ -1743,6 +1891,62 @@ export async function fetchStoryPositions(
   const page = pageRowsOf<StoryPositionRow>(result.payload, 'positions');
   if (page === null) return { kind: 'failed', detail: 'positions 响应缺少列表或 has_more' };
   return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryTimeModel(projectId: string): Promise<StoryTimeModelResult> {
+  const result = await send('GET', `${ENDPOINT}/time-model?${query(projectId, {})}`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: detailOf(result.payload) };
+  const payload = result.payload as Partial<StoryTimeModel> | null;
+  if (
+    !payload?.settings || payload.settings.project_id !== projectId ||
+    !Array.isArray(payload.positions) || !Array.isArray(payload.position_edges)
+  ) {
+    return { kind: 'failed', detail: '故事时间设定响应不完整或项目范围错误' };
+  }
+  return { kind: 'ok', timeModel: payload as StoryTimeModel };
+}
+
+export async function saveStoryTimeModel(
+  projectId: string,
+  args: Pick<StoryTimeSettings, 'calendar_name' | 'era_name' | 'smallest_unit' | 'conventions'> & {
+    expected_revision_id: string;
+    commit_message?: string;
+  },
+): Promise<StoryTimeModelWriteResult> {
+  const result = await send(
+    'PUT',
+    `${ENDPOINT}/time-model?${query(projectId, {})}`,
+    args,
+  );
+  if (isTransport(result)) {
+    return result.kind === 'unauthorized'
+      ? result
+      : { kind: 'unknown-outcome', detail: '保存连接中断；先重新读取时间设定确认是否已保存。' };
+  }
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) {
+    return result.response.status >= 500
+      ? { kind: 'unknown-outcome', detail: `HTTP ${result.response.status}；请重新读取后确认保存状态。` }
+      : { kind: 'failed', detail: detailOf(result.payload) };
+  }
+  const payload = result.payload as { settings?: StoryTimeSettings; commit?: { id?: string; message?: string; created_at?: string } } | null;
+  if (
+    payload?.settings?.project_id !== projectId || !payload.settings.revision_id ||
+    !payload.commit?.id
+  ) {
+    return { kind: 'unknown-outcome', detail: '保存响应不完整；请重新读取确认当前状态。' };
+  }
+  return {
+    kind: 'ok',
+    settings: payload.settings,
+    commit: {
+      id: payload.commit.id,
+      message: payload.commit.message ?? '更新故事时间约定',
+      created_at: payload.commit.created_at ?? '',
+    },
+  };
 }
 
 export async function fetchEntityTimeline(
@@ -2772,4 +2976,100 @@ export async function fetchStoryThread(projectId: string, threadId: string): Pro
     return { kind: 'failed', detail: 'thread 响应缺少 id 或项目范围错误' };
   }
   return { kind: 'ok', thread: thread as StoryThreadRow };
+}
+
+/**
+ * 时间线（2026-11-24 创作者缺失功能 4）。
+ *
+ * 只读视图：`story_positions` 与 `story_events` 的数据早就在，此前没有视图。
+ */
+export interface StoryTimelineEvent {
+  id: string;
+  title: string;
+  summary?: string;
+  occurrence?: string;
+  position_id?: string | null;
+}
+
+export interface StoryTimelinePosition {
+  id: string;
+  label: string;
+  ordinal: number | null;
+  calendar_label: string;
+  chapter_id: string | null;
+  events: StoryTimelineEvent[];
+  occurred: StoryTimelineEvent[];
+  planned: StoryTimelineEvent[];
+}
+
+export interface StoryTimeline {
+  positions: StoryTimelinePosition[];
+  unplaced_events: StoryTimelineEvent[];
+  total_positions: number;
+  total_events: number;
+}
+
+export type StoryTimelineResult =
+  | { kind: 'ok'; timeline: StoryTimeline }
+  | Unauthorized
+  | Failure;
+
+export async function fetchStoryTimeline(projectId: string): Promise<StoryTimelineResult> {
+  const result = await send('GET', `${ENDPOINT}/timeline?${query(projectId, {})}`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const body = result.payload as Partial<StoryTimeline> | null;
+  if (!body || !Array.isArray(body.positions)) {
+    return { kind: 'failed', detail: '时间线响应结构无效' };
+  }
+  return {
+    kind: 'ok',
+    timeline: {
+      positions: body.positions,
+      unplaced_events: body.unplaced_events ?? [],
+      total_positions: body.total_positions ?? body.positions.length,
+      total_events: body.total_events ?? 0,
+    },
+  };
+}
+
+/**
+ * 角色出场统计（2026-11-24 创作者缺失功能 5）。
+ *
+ * `entities` 表没有 chapter 列，出场只能经三条来源推断。每条带 `via` 标注来源 ——
+ * 「关系推断的出场」与「认知登记的出场」证据强度不同，界面文案要说「按已登记的证据」。
+ */
+export interface EntityAppearance {
+  chapter_id: string;
+  title: string;
+  /** 界面要能直接打开这一章，所以后端带 `note_path`（不让前端猜文件名）。 */
+  note_path: string;
+  via: Array<'relationship' | 'cognition' | 'thread'>;
+}
+
+export interface EntityAppearances {
+  chapters: EntityAppearance[];
+  total: number;
+}
+
+export type EntityAppearancesResult =
+  | { kind: 'ok'; appearances: EntityAppearances }
+  | Unauthorized
+  | Failure;
+
+export async function fetchEntityAppearances(
+  projectId: string,
+  entityId: string,
+): Promise<EntityAppearancesResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/appearances?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const body = result.payload as Partial<EntityAppearances> | null;
+  if (!body || !Array.isArray(body.chapters)) {
+    return { kind: 'failed', detail: '出场响应结构无效' };
+  }
+  return { kind: 'ok', appearances: { chapters: body.chapters, total: body.total ?? body.chapters.length } };
 }

@@ -61,15 +61,33 @@ export interface DocumentTree {
   orphaned: DocumentRecord[];
 }
 
-/**
- * Folders first, then code point inside each group.
- *
- * Deliberately code point rather than a locale collation: the product has not chosen
- * a Chinese collation rule, and a locale-dependent order would reshuffle the tree
- * between browsers, and between the tree and the backend's own listings.
- */
+/** Locale-independent natural order, including common Chinese chapter numbers. */
+function naturalName(name: string): string[] {
+  const normalized = name.replace(/^第([零〇一二两三四五六七八九十百千万]+)([章回节卷])/, (_all, raw: string, suffix: string) => {
+    const digits: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    let total = 0, section = 0, digit = 0;
+    if (!/[十百千万]/.test(raw)) return `第${[...raw].map((c) => digits[c]).join('')}${suffix}`;
+    for (const char of raw) {
+      if (char in digits) digit = digits[char];
+      else if (char === '万') { total += (section + digit) * 10_000; section = 0; digit = 0; }
+      else { section += (digit || 1) * ({ 十: 10, 百: 100, 千: 1000 }[char] ?? 0); digit = 0; }
+    }
+    return `第${total + section + digit}${suffix}`;
+  });
+  return normalized.match(/\d+|\D+/g) ?? [];
+}
 function compareEntries(left: TreeEntry, right: TreeEntry): number {
   if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1;
+  const a = naturalName(left.name), b = naturalName(right.name);
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    if (a[i] === b[i]) continue;
+    if (/^\d+$/.test(a[i]) && /^\d+$/.test(b[i])) {
+      const x = a[i].replace(/^0+/, '') || '0', y = b[i].replace(/^0+/, '') || '0';
+      if (x.length !== y.length) return x.length - y.length;
+      if (x !== y) return x < y ? -1 : 1;
+    } else return a[i] < b[i] ? -1 : 1;
+  }
+  if (a.length !== b.length) return a.length - b.length;
   if (left.name !== right.name) return left.name < right.name ? -1 : 1;
   return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
 }

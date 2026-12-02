@@ -1,0 +1,217 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Modal } from '@heroui/react';
+import { Book, Xmark } from 'iconoir-react';
+
+import { cn } from '../../lib/utils';
+import {
+  fetchAccountSettings,
+  fetchVaultOwner,
+  type AccountSettingsSnapshot,
+  type AccountSettingsState,
+  type VaultOwnerSnapshot,
+} from '../../services/accountSettings';
+import { Button } from './Button';
+import type { AccountView } from './AccountMenu';
+
+/**
+ * 账号信息弹窗。
+ *
+ * 只回答"我是谁、我在哪、账号设置同步到哪一步"。服务商、接口地址、超时这些是这台机器的
+ * 连接配置，归「设置 → 连接」管 —— 同一个配置不能有两个入口。
+ *
+ * 视觉沿用产品里其它模态（`ProjectSetupDialog`、`QuickOpenDialog` 的同一套 `Modal` 约定）：
+ * 圆角窗口 + `shadow-overlay`、标题栏与页脚用 `border-line` 分隔、正文 15px、说明 11px。
+ */
+
+const STATE_TEXT: Record<AccountSettingsState, string> = {
+  synced: '已同步到账号',
+  pending: '未同步 · 本机已保存',
+  conflict: '冲突 · 另一台机器改过',
+  unsupported: '账号服务未提供设置同步',
+  local_only: '仅保存在本机',
+  signed_out: '未登录',
+};
+
+const STATE_DOT: Record<AccountSettingsState, string> = {
+  synced: 'bg-green',
+  pending: 'bg-orange',
+  conflict: 'bg-orange',
+  unsupported: 'bg-ink-3',
+  local_only: 'bg-ink-3',
+  signed_out: 'bg-ink-3',
+};
+
+const STATUS_TEXT: Record<AccountView['status'], string> = {
+  online: '在线',
+  offline: '离线 · 作品仍保存在本机',
+  revoked: '登录已失效',
+  local: '未连接账号服务',
+};
+
+const STATUS_DOT: Record<AccountView['status'], string> = {
+  online: 'bg-green',
+  offline: 'bg-orange',
+  revoked: 'bg-red',
+  local: 'bg-ink-3',
+};
+
+function initialOf(account: AccountView): string {
+  const source = account.displayName.trim() || account.email.trim();
+  return source ? Array.from(source)[0].toUpperCase() : '·';
+}
+
+export interface AccountDialogProps {
+  open: boolean;
+  onClose: () => void;
+  account: AccountView;
+  onLogout?: () => void;
+}
+
+export function AccountDialog({ open, onClose, account, onLogout }: AccountDialogProps) {
+  const [snapshot, setSnapshot] = useState<AccountSettingsSnapshot | null>(null);
+  const [owner, setOwner] = useState<VaultOwnerSnapshot | null>(null);
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    const [settings, vault] = await Promise.all([fetchAccountSettings(), fetchVaultOwner()]);
+    setOwner(vault);
+    if (settings.kind === 'ok') {
+      setSnapshot(settings.snapshot);
+      setNotice('');
+      return;
+    }
+    setSnapshot(null);
+    setNotice(
+      settings.kind === 'unauthorized'
+        ? '登录已失效，请重新登录。'
+        : settings.kind === 'unreachable'
+          ? '读不到账号设置状态；账号信息仍可查看。'
+          : '账号设置状态暂时不可用。',
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void load();
+  }, [open, load]);
+
+  const workspace = owner
+    ? owner.bound
+      ? owner.userId === snapshot?.account
+        ? '属于当前账号'
+        : `属于 ${owner.userId}`
+      : '尚未绑定账号'
+    : '读不到工作区归属';
+
+  return (
+    <Modal.Backdrop
+      isOpen={open}
+      isDismissable
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 max-sm:p-0"
+    >
+      <Modal.Container
+        placement="center"
+        scroll="inside"
+        size="sm"
+        className="flex w-full max-w-[420px] flex-col p-0 max-sm:max-w-none"
+      >
+        <Modal.Dialog
+          aria-label="账号信息"
+          data-testid="account-dialog"
+          className="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-window bg-surface text-ink shadow-overlay outline-none max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none"
+        >
+          <Modal.Header className="shrink-0 border-b border-line px-5 pb-4 pt-5 max-sm:px-4">
+            <div className="flex w-full min-w-0 items-start gap-3">
+              <span
+                aria-hidden
+                className={cn(
+                  'grid size-10 shrink-0 place-items-center rounded-full text-ui font-semibold',
+                  account.status === 'local'
+                    ? 'bg-inset text-ink-3'
+                    : 'bg-accent-tint text-accent-ink',
+                )}
+              >
+                {account.status === 'local' ? <Book className="size-5" /> : initialOf(account)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <Modal.Heading className="truncate text-title font-semibold">
+                  {account.displayName}
+                </Modal.Heading>
+                <p className="mt-1 flex min-w-0 items-center gap-1 text-ui text-ink-2">
+                  <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[account.status])} />
+                  <span className="truncate">{STATUS_TEXT[account.status]}</span>
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="quiet"
+                aria-label="关闭账号信息"
+                className="size-11 shrink-0 p-0 sm:size-8"
+                onClick={onClose}
+              >
+                <Xmark aria-hidden className="size-4" />
+              </Button>
+            </div>
+          </Modal.Header>
+
+          <Modal.Body className="min-h-0 flex-1 overflow-y-auto px-5 py-4 max-sm:px-4">
+            <dl className="grid gap-3">
+              <div className="grid gap-1">
+                <dt className="text-meta text-ink-3">邮箱</dt>
+                <dd className="truncate text-ui text-ink">{account.email || '未提供'}</dd>
+              </div>
+              <div className="grid gap-1">
+                <dt className="text-meta text-ink-3">账号 ID</dt>
+                <dd className="truncate font-mono text-ui text-ink">{snapshot?.account || '未提供'}</dd>
+              </div>
+              <div className="grid gap-1">
+                <dt className="text-meta text-ink-3">工作区</dt>
+                <dd className="text-ui text-ink">{workspace}</dd>
+              </div>
+            </dl>
+
+            <div className="mt-4 flex items-center gap-2 rounded-control bg-field px-3 py-2">
+              <span
+                aria-hidden
+                className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  snapshot ? STATE_DOT[snapshot.state] : 'bg-ink-3',
+                )}
+              />
+              <span className="text-meta text-ink-3">账号设置</span>
+              <span data-testid="account-settings-state" className="ml-auto text-ui text-ink-2">
+                {snapshot ? STATE_TEXT[snapshot.state] : '读取中…'}
+              </span>
+            </div>
+
+            {notice ? (
+              <p role="status" className="mt-3 text-ui text-ink-2">
+                {notice}
+              </p>
+            ) : null}
+
+            <p className="mt-4 text-ui leading-relaxed text-ink-3">
+              服务商、接口地址与上下文这些连接配置在「设置 → 连接」里，由这台机器管理；API 密钥也不会离开本机。
+            </p>
+          </Modal.Body>
+
+          <Modal.Footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-4 max-sm:px-4">
+            {onLogout ? (
+              <Button size="sm" variant="quiet" className="min-h-11 sm:min-h-8" onClick={onLogout}>
+                退出登录
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button size="sm" variant="secondary" className="min-h-11 sm:min-h-8" onClick={onClose}>
+              关闭
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+  );
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 import { chooseWorkflow } from './composerCommands';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * T15: the reviewable objects a session produced, against the real backend.
@@ -43,7 +44,7 @@ test('opening a task asks the server what it produced, and renders nothing it do
 
   const asked = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith('/artifacts'));
   await openWorkspace(page);
-  await page.getByLabel('搜索对话').fill(title);
+  await fillSidebarSearch(page, title);
   await page.locator('#sidebar-task-list li').filter({ hasText: title }).getByTestId('sidebar-task-select').click();
 
   const sent = await asked;
@@ -68,13 +69,14 @@ test('reading and refusing to act on the Agent answer writes no file into the va
   const session = await created.json();
 
   await openWorkspace(page);
-  await page.getByLabel('搜索对话').fill(stamp);
+  await fillSidebarSearch(page, stamp);
   await page.locator('#sidebar-task-list li').filter({ hasText: stamp }).getByTestId('sidebar-task-select').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
   await page.getByLabel('创作要求').fill('把这一章的结尾改写得更冷');
   await page.getByRole('button', { name: '发送' }).click();
   // The server's honest answer in this vault: there is no model configured.
+  await page.getByText('错误诊断', { exact: true }).click();
   await expect(page.getByText('provider_unavailable')).toBeVisible();
 
   const after = await documentPaths(request);

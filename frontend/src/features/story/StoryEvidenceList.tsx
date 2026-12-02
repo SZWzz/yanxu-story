@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Disclosure } from '@heroui/react';
 
 import { Button } from '../../components/ui/Button';
 import { locateEvidenceRange } from '../../domain/evidenceRange';
@@ -122,10 +123,17 @@ export function StoryEvidenceList({
   };
 
   return (
-    <details className="mt-1 text-meta">
-      <summary className="cursor-pointer text-ink-3">原文证据（{evidence.length}）</summary>
-      <ul className="mt-1 space-y-1 text-ink-2">
-        {evidence.map((item, index) => {
+    <Disclosure className="mt-1 text-meta">
+      <Disclosure.Heading>
+        <Disclosure.Trigger className="flex items-center gap-1 rounded-control text-ink-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+          原文证据（{evidence.length}）
+          <Disclosure.Indicator />
+        </Disclosure.Trigger>
+      </Disclosure.Heading>
+      <Disclosure.Content>
+        <Disclosure.Body className="mt-1 motion-reduce:transition-none">
+          <ul className="space-y-1 text-ink-2">
+            {evidence.map((item, index) => {
           const reference = evidenceReference(item);
           const key = `${projectId}:${JSON.stringify([
             reference.source, reference.locator, reference.quote, reference.revisionId,
@@ -168,8 +176,10 @@ export function StoryEvidenceList({
               {outcomes[key] ? <p role="status" className="text-ink-3">{outcomes[key]}</p> : null}
             </li>
           );
-        })}
-      </ul>
-    </details>
+            })}
+          </ul>
+        </Disclosure.Body>
+      </Disclosure.Content>
+    </Disclosure>
   );
 }

@@ -126,5 +126,5 @@ export function sessionStillPresent(
   tasks: readonly { id: string; archived?: boolean }[],
 ): boolean {
   if (!hint.sessionId) return false;
-  return tasks.some((task) => task.id === hint.sessionId);
+  return tasks.some((task) => task.id === hint.sessionId && !task.archived);
 }

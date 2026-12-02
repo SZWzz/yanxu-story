@@ -5,6 +5,7 @@ import {
   createRelationship,
   fetchRelationTypes,
   fetchStoryGraph,
+  fetchStoryTimeline,
   type StoryGraphProjection,
 } from '../../services/story';
 import { StoryGraphWorkspace } from './StoryGraphWorkspace';
@@ -12,6 +13,7 @@ import { StoryGraphWorkspace } from './StoryGraphWorkspace';
 vi.mock('../../services/story', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchStoryGraph: vi.fn(),
+  fetchStoryTimeline: vi.fn(),
   fetchRelationTypes: vi.fn(),
   createRelationship: vi.fn(),
 }));
@@ -118,17 +120,103 @@ function renderWorkspace(onOpenEntity = vi.fn()) {
 }
 
 describe('StoryGraphWorkspace', () => {
+  it('选中节点默认突出直接关联，可恢复全图且不改变服务端读取范围', async () => {
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: '示例人物' }));
+    const unrelated = screen.getByRole('button', { name: '第二章 决裂之后' }).closest('.react-flow__node')!;
+    const related = screen.getAllByRole('button', { name: '城北驿站' })
+      .find(button => button.closest('.react-flow__node'))!.closest('.react-flow__node')!;
+    await waitFor(() => expect(unrelated.classList.contains('graph-node-muted')).toBe(true));
+    expect(related.classList.contains('graph-node-muted')).toBe(false);
+    const emphasis = screen.getByRole('button', { name: '突出直接关联' });
+    expect(emphasis.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(emphasis);
+    await waitFor(() => expect(unrelated.classList.contains('graph-node-muted')).toBe(false));
+    expect(fetchStoryGraph).toHaveBeenCalledExactlyOnceWith('alpha', { mode: 'full' });
+  });
+  it('locates a search result with its relationship context restored', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索节点' }), { target: { value: '沈' } });
+    const results = await screen.findByRole('region', { name: '节点搜索结果' });
+    fireEvent.click(within(results).getByRole('button', { name: '定位示例人物' }));
+    expect(screen.getByRole('searchbox', { name: '搜索节点' })).toHaveProperty('value', '');
+    const details = screen.getByRole('complementary', { name: '选中节点' });
+    expect(within(details).getByRole('heading', { name: '示例人物' })).toBeTruthy();
+    expect(within(details).getByRole('button', { name: '城北驿站' })).toBeTruthy();
+    expect(createRelationship).not.toHaveBeenCalled();
+  });
+
+  it('starts dense graphs with labels on selection and lets the author show all labels', async () => {
+    const base = projection();
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: projection({ edges: Array.from({ length: 31 }, (_, index) => ({ ...base.edges[0], id: `edge_${index}` })) }) });
+    renderWorkspace();
+    const toggle = await screen.findByRole('button', { name: '显示全部关系名称' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(createRelationship).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed graph read without leaving the workspace', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
+    renderWorkspace();
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: '重新读取图谱' }));
+    await screen.findByRole('button', { name: '示例人物' });
+    expect(fetchStoryGraph).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears unmatched graph filters and restores the current graph', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索节点' }), { target: { value: '没有这个名字' } });
+    fireEvent.click(await screen.findByRole('button', { name: '清除图谱筛选' }));
+    expect(screen.getByRole('searchbox', { name: '搜索节点' })).toHaveProperty('value', '');
+    await screen.findByRole('button', { name: '示例人物' });
+  });
+
+  it('offers a material entry for an empty graph without creating anything', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: projection({ nodes: [], edges: [] }) });
+    const onOpenMaterials = vi.fn();
+    render(<StoryGraphWorkspace projectId="alpha" projectName="空故事" onOpenEntity={vi.fn()} onOpenMaterials={onOpenMaterials} />);
+    fireEvent.click(await screen.findByRole('button', { name: '前往故事资料' }));
+    expect(onOpenMaterials).toHaveBeenCalledOnce();
+    expect(createRelationship).not.toHaveBeenCalled();
+  });
+
+  it('closes the selected detail and returns focus to its canvas node', async () => {
+    renderWorkspace();
+    const node = await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(node);
+    const detail = screen.getByRole('complementary', { name: '选中节点' });
+    fireEvent.click(within(detail).getByRole('button', { name: '关闭节点详情' }));
+    expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
+    expect(document.activeElement).toBe(node);
+  });
+
+  it('exposes graph range as an accessible single-selection group', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+
+    const range = screen.getByRole('radiogroup', { name: '图谱范围' });
+    fireEvent.click(within(range).getByRole('radio', { name: '按视角人物' }));
+
+    expect(screen.getByRole('button', { name: /选一个人物/ })).toBeTruthy();
+    expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' });
+  });
+
   it('reads the whole project unbounded and shows counts, chips and the focus-only limit', async () => {
     renderWorkspace();
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' }));
     await screen.findByText(/4 个节点 · 2 条关系 · 全项目/);
     expect(screen.getByText('决裂之后的小说 · 4 个节点 · 2 条关系 · 全项目')).toBeTruthy();
-    // 数字来自响应；上限说明说的是“只在焦点图生效”，不是给全量图假装一个 100。
+    // 数字来自响应；作者文案只陈述当前视图的显示上限，不给全量图假装一个伪造的总数。
     expect(screen.getByRole('button', { name: /资料 2/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /章节 1/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /故事线 1/ })).toBeTruthy();
-    expect(screen.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeTruthy();
+    expect(screen.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '城北驿站' })).toBeTruthy();
@@ -154,7 +242,7 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '城北驿站' }));
 
     const sidebar = screen.getByRole('complementary', { name: '选中节点' });
-    expect(within(sidebar).getByText('中心度').parentElement?.textContent).toBe('中心度1');
+    expect(within(sidebar).getByText('关联总数').parentElement?.textContent).toBe('关联总数1');
     // 反向链接不是新接口：全量图一次就把 edges 给了，这里只是按方向筛一遍。
     expect(within(sidebar).getByRole('heading', { name: '谁指向它' })).toBeTruthy();
     expect(within(sidebar).getByText('示例人物')).toBeTruthy();
@@ -189,8 +277,9 @@ describe('StoryGraphWorkspace', () => {
     renderWorkspace();
 
     await screen.findByRole('button', { name: '示例人物' });
-    fireEvent.click(screen.getByRole('tab', { name: '按视角人物' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '视角人物' }), { target: { value: 'ent_1' } });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '图谱范围' })).getByRole('radio', { name: '按视角人物' }));
+    fireEvent.click(screen.getByRole('button', { name: /选一个人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '示例人物' }));
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenLastCalledWith('alpha', {
       mode: 'pov', viewerEntityId: 'ent_1',
@@ -222,8 +311,8 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
 
     const notice = await screen.findByTestId('graph-truncated');
-    expect(notice.textContent).toContain('节点上限 3');
-    expect(notice.textContent).toContain('边上限 4');
+    expect(notice.textContent).toContain('3 个节点');
+    expect(notice.textContent).toContain('4 条边');
     expect(notice.textContent).toContain('还有没画出来的部分');
 
     // 出口之一：照当前焦点重读一遍（别人刚落地的资料不必切回全项目才能看见）。
@@ -249,7 +338,7 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '示例人物' }));
     fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
 
-    await screen.findByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页');
+    await screen.findByText('当前视图最多显示 100 个节点、200 条边。');
     expect(screen.queryByTestId('graph-truncated')).toBeNull();
   });
 
@@ -274,7 +363,7 @@ describe('StoryGraphWorkspace', () => {
     expect(screen.getByRole('button', { name: '适配画布' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '连接资料' }));
-    expect(screen.getByRole('combobox', { name: '画布关系类型' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /画布关系类型/ })).toBeTruthy();
     expect(screen.getByText('拖动连接点，或依次点选起点和目标资料。')).toBeTruthy();
     expect(document.querySelectorAll('[data-testid="graph-connectable-handle"]')).toHaveLength(4);
   });
@@ -309,10 +398,218 @@ describe('StoryGraphWorkspace', () => {
     renderWorkspace();
 
     await screen.findByRole('button', { name: '示例人物' });
-    fireEvent.click(screen.getByRole('tab', { name: '按视角人物' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '视角人物' }), { target: { value: 'ent_1' } });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '图谱范围' })).getByRole('radio', { name: '按视角人物' }));
+    fireEvent.click(screen.getByRole('button', { name: /选一个人物/ }));
+    fireEvent.click(await screen.findByRole('option', { name: '示例人物' }));
     await screen.findByText('已按所选人物视角过滤。部分资料受当前范围限制，隐藏身份不会显示。');
 
     expect(screen.queryByRole('button', { name: '连接资料' })).toBeNull();
+  });
+});
+
+/**
+ * 2026-11-23 审计 P1-1：图谱面漏出原始英文 ID。
+ *
+ * 图谱面自己维护了一份 `KIND_LABEL` / `STATUS_LABEL`，与 `storyLabels.ts` 的规范表漂移：
+ * `world_rule`、`faction`、`planned`、`completed` 都直接显示成英文。
+ * 同一份数据在故事资料面显示「世界规则」，在图谱面显示 `world_rule` —— 两个面互相矛盾。
+ */
+describe('图谱面不露原始枚举 ID', () => {
+  const mixed = projection({
+    nodes: [
+      { id: 'ent_1', type: 'entity', kind: 'world_rule', label: '雾夜禁航', status: 'active', level: 0 },
+      { id: 'ent_2', type: 'entity', kind: 'faction', label: '漕帮', status: 'active', level: 1 },
+      { id: 'ent_3', type: 'entity', kind: 'fact', label: '船灯是青铜的', status: 'superseded', level: 1 },
+      { id: 'chap_1', type: 'chapter', label: '第七章 一纸出门', status: 'planned', level: 1 },
+      { id: 'chap_2', type: 'chapter', label: '第一章 入铺五年', status: 'completed', level: 1 },
+      { id: 'thread_1', type: 'thread', label: '那封没有署名的信', status: 'dormant', level: 1 },
+    ],
+    edges: [],
+  });
+
+  async function openList() {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: mixed });
+    renderWorkspace();
+    await screen.findByRole('button', { name: '雾夜禁航' });
+    fireEvent.click(screen.getByRole('radio', { name: '清单' }));
+    return screen.getByTestId('graph-list');
+  }
+
+  it('清单「类型」列显示中文，不显示 world_rule / faction / fact', async () => {
+    const list = await openList();
+    const types = [...list.querySelectorAll('[data-testid="graph-list-node"]')]
+      .map((row) => row.querySelectorAll('td')[1]?.textContent?.trim());
+    expect(types).toEqual(['世界规则', '势力', '事实', '章节', '章节', '故事线']);
+    for (const raw of ['world_rule', 'faction', 'fact', 'thread']) {
+      expect(list.textContent).not.toContain(raw);
+    }
+  });
+
+  it('清单「状态」列显示中文，不显示 planned / completed / dormant / superseded', async () => {
+    const list = await openList();
+    const statuses = [...list.querySelectorAll('[data-testid="graph-list-node"]')]
+      .map((row) => row.querySelectorAll('td')[2]?.textContent?.trim());
+    expect(statuses).toEqual(['已确认', '已确认', '已被取代', '待写作', '已完成', '暂搁']);
+    for (const raw of ['planned', 'completed', 'dormant', 'superseded']) {
+      expect(list.textContent).not.toContain(raw);
+    }
+  });
+
+  it('节点 tooltip 与节点详情都不含原始 ID', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: mixed });
+    renderWorkspace();
+    const node = await screen.findByRole('button', { name: '雾夜禁航' });
+    expect(node.getAttribute('title')).toBe('雾夜禁航 · 世界规则 · 已确认');
+    fireEvent.click(node);
+    const detail = screen.getByRole('complementary', { name: '选中节点' });
+    expect(detail.textContent).toContain('世界规则');
+    expect(detail.textContent).not.toContain('world_rule');
+  });
+});
+
+/**
+ * 2026-11-23 审计 P2-1 / P2-2：图谱清单没有排序，也没有类型筛选。
+ *
+ * 64 行按后端顺序排，想找「关系最多的」只能自己扫；画布有「只看 资料/章节/故事线」，
+ * 切到清单就丢了筛选能力 —— 两个视图应该是同一份投影的两种读法，不是两套能力。
+ */
+describe('图谱清单的排序与筛选', () => {
+  const sortable = projection({
+    nodes: [
+      { id: 'ent_1', type: 'entity', kind: 'character', label: '示例人物', status: 'active', level: 0 },
+      { id: 'ent_2', type: 'entity', kind: 'place', label: '城北驿站', status: 'active', level: 1 },
+      { id: 'ent_3', type: 'entity', kind: 'character', label: '阿九', status: 'active', level: 1 },
+      { id: 'chap_1', type: 'chapter', label: '第二章 决裂之后', status: 'planned', level: 1 },
+    ],
+    edges: [
+      { id: 'e1', source: 'ent_1', target: 'ent_2', source_type: 'entity', target_type: 'entity', family: 'relationship', type: 'belongs', label: '所属', status: 'active', level: 1 },
+      { id: 'e2', source: 'ent_1', target: 'ent_3', source_type: 'entity', target_type: 'entity', family: 'relationship', type: 'friend', label: '朋友', status: 'active', level: 1 },
+      { id: 'e3', source: 'ent_1', target: 'chap_1', source_type: 'entity', target_type: 'chapter', family: 'thread', type: 'appears_in', label: '出场', status: 'active', level: 1 },
+    ],
+  });
+
+  async function openList() {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: sortable });
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('radio', { name: '清单' }));
+    return screen.getByTestId('graph-list');
+  }
+
+  const names = (list: HTMLElement) =>
+    [...list.querySelectorAll('[data-testid="graph-list-node"]')]
+      .map((row) => row.querySelector('td button')?.textContent?.trim());
+
+  it('点「关系」表头按度数排序，再点一次反向', async () => {
+    const list = await openList();
+    // 默认保持后端顺序，不替作者决定。
+    expect(names(list)).toEqual(['示例人物', '城北驿站', '阿九', '第二章 决裂之后']);
+
+    const degreeHeader = within(list).getByRole('button', { name: /关系/ });
+    fireEvent.click(degreeHeader);
+    // 示例人物 3 条，其余各 1 条；降序时示例人物在最前。
+    expect(names(list)[0]).toBe('示例人物');
+    expect(degreeHeader.closest('th')?.getAttribute('aria-sort')).toBe('descending');
+
+    fireEvent.click(degreeHeader);
+    expect(names(list)[0]).not.toBe('示例人物');
+    expect(degreeHeader.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
+  });
+
+  it('点「名称」表头按中文排序', async () => {
+    const list = await openList();
+    fireEvent.click(within(list).getByRole('button', { name: /名称/ }));
+    const sorted = names(list);
+    expect(sorted).toEqual([...sorted].sort((a, b) => a!.localeCompare(b!, 'zh-CN')));
+  });
+
+  it('清单视图下能按类型筛选，与画布共用同一个状态', async () => {
+    const list = await openList();
+    // 清单里也要有那组「只看」筛选（HeroUI 的 ToggleButtonGroup 是 toolbar + button）。
+    const filter = screen.getByRole('toolbar', { name: '图谱节点类型筛选' });
+    // 筛选语义是「点亮的类型可见」：关掉「资料」就只剩章节。
+    fireEvent.click(within(filter).getByRole('button', { name: /资料/ }));
+    await waitFor(() => expect(names(list)).toEqual(['第二章 决裂之后']));
+
+    // 切回画布，筛选仍然生效（同一份状态，不是两套）。
+    fireEvent.click(screen.getByRole('radio', { name: '画布' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '示例人物' })).toBeNull());
+    // 画布节点按钮的可访问名是标题（`title` 属性带类型与状态）。
+    await waitFor(() => {
+      const canvasNodes = [...document.querySelectorAll('.react-flow__node button')]
+        .map((node) => node.textContent?.trim());
+      expect(canvasNodes).toEqual(['第二章 决裂之后']);
+    });
+  });
+});
+
+/**
+ * 2026-11-24 创作者缺失功能 4：时间线读法。
+ *
+ * `story_positions` 与 `story_events` 的数据早就在，但此前没有视图 ——
+ * 多线叙事靠它查矛盾。
+ */
+describe('图谱 · 时间线读法', () => {
+  it('切到时间线时按故事时点排出位置与事件', async () => {
+    vi.mocked(fetchStoryTimeline).mockResolvedValue({
+      kind: 'ok',
+      timeline: {
+        positions: [
+          {
+            id: 'pos_1', label: '第一幕', ordinal: 10, calendar_label: '第三年·春', chapter_id: null,
+            events: [], occurred: [{ id: 'ev_1', title: '开场' }], planned: [],
+          },
+          {
+            id: 'pos_2', label: '第二幕', ordinal: 20, calendar_label: '', chapter_id: null,
+            events: [], occurred: [], planned: [{ id: 'ev_2', title: '伏笔' }],
+          },
+        ],
+        unplaced_events: [],
+        total_positions: 2,
+        total_events: 2,
+      },
+    });
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('radio', { name: '时间线' }));
+
+    const timeline = await screen.findByTestId('graph-timeline');
+    expect(within(timeline).getByText('第一幕')).toBeTruthy();
+    expect(within(timeline).getByText('第三年·春')).toBeTruthy();
+    expect(within(timeline).getByText('开场')).toBeTruthy();
+    expect(within(timeline).getByText('伏笔')).toBeTruthy();
+  });
+
+  it('没有时点时给可行动的空态，不是空白', async () => {
+    vi.mocked(fetchStoryTimeline).mockResolvedValue({
+      kind: 'ok',
+      timeline: { positions: [], unplaced_events: [], total_positions: 0, total_events: 0 },
+    });
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('radio', { name: '时间线' }));
+
+    expect(await screen.findByText('还没有故事时点')).toBeTruthy();
+  });
+
+  it('还没归位的事件单独列出来，不静默丢掉', async () => {
+    vi.mocked(fetchStoryTimeline).mockResolvedValue({
+      kind: 'ok',
+      timeline: {
+        positions: [{
+          id: 'pos_1', label: '第一幕', ordinal: 10, calendar_label: '', chapter_id: null,
+          events: [], occurred: [], planned: [],
+        }],
+        unplaced_events: [{ id: 'ev_x', title: '还没归位的事' }],
+        total_positions: 1,
+        total_events: 1,
+      },
+    });
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    fireEvent.click(screen.getByRole('radio', { name: '时间线' }));
+
+    expect(await screen.findByText(/还没归位的事件/)).toBeTruthy();
+    expect(screen.getByText('还没归位的事')).toBeTruthy();
   });
 });

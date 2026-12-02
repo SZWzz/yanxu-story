@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { StoryEntityRow } from '../../../services/story';
+import { fetchEntity, type StoryEntityRow } from '../../../services/story';
 import {
   createMaterialField,
   fetchMaterialFields,
@@ -86,7 +86,76 @@ function renderSection(onReloaded = vi.fn()) {
   return onReloaded;
 }
 
+async function chooseOption(label: string, option: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
 describe('MaterialFieldsSection', () => {
+  it('写作阅读先显示已填的简短属性和数字零，长属性按需展开，编辑时保留全部字段', async () => {
+    vi.mocked(fetchMaterialValues).mockResolvedValueOnce({ kind: 'ok', value: {
+      entity_id: PLACE.id, revision_id: PLACE.revision_id,
+      definitions: [
+        definition({ id: 'long', label: '往事', value_type: 'long_text' }),
+        definition({ id: 'rank', label: '修为' }),
+        definition({ id: 'money', label: '灵石', value_type: 'number' }),
+        definition({ id: 'empty', label: '尚未决定' }),
+      ],
+      values: { long: '一段很长的过去。'.repeat(40), rank: '炼气三层', money: 0 },
+    } });
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded {...{ compactRead: true }} />);
+    expect(await screen.findByText('炼气三层')).toBeTruthy();
+    expect(screen.getByTestId('material-field-value-money').textContent).toBe('0');
+    expect(screen.queryByTestId('material-field-value-long')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /查看全部属性/ }));
+    expect(screen.getByTestId('material-field-value-long').textContent).toContain('一段很长的过去');
+    fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
+    expect(screen.getByRole('textbox', { name: '尚未决定' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: '往事' })).toHaveProperty('value', '一段很长的过去。'.repeat(40));
+    expect(writeMaterialValues).not.toHaveBeenCalled();
+  });
+
+  it('引用属性显示同项目资料名称，普通文本保留原值且不写回引用', async () => {
+    const target = 'ent_reference';
+    vi.mocked(fetchEntity).mockResolvedValueOnce({ kind: 'ok', entity: { ...PLACE, id: target, name: '丹药铺' } });
+    vi.mocked(fetchMaterialValues).mockResolvedValueOnce({ kind: 'ok', value: {
+      entity_id: PLACE.id, revision_id: PLACE.revision_id,
+      definitions: [definition({ value_type: 'reference', label: '所属势力' }), definition({ id: 'mfield_text', label: '原文' })],
+      values: { mfield_1: target, mfield_text: target },
+    } });
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded />);
+    await waitFor(() => expect(screen.getByTestId('material-field-value-mfield_1').textContent).toBe('丹药铺'));
+    expect(fetchEntity).toHaveBeenCalledWith('alpha', target);
+    expect(screen.getByTestId('material-field-value-mfield_text').textContent).toBe(target);
+    expect(writeMaterialValues).not.toHaveBeenCalled();
+  });
+
+  it('引用资料读取失败可重试，不把内部编号当名称展示', async () => {
+    vi.mocked(fetchEntity).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    vi.mocked(fetchMaterialValues).mockResolvedValueOnce({ kind: 'ok', value: {
+      entity_id: PLACE.id, revision_id: PLACE.revision_id,
+      definitions: [definition({ value_type: 'reference', label: '所属势力' })],
+      values: { mfield_1: 'ent_reference' },
+    } });
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded />);
+    expect(await screen.findByText('关联资料读取失败')).toBeTruthy();
+    expect(screen.getByTestId('material-field-value-mfield_1').textContent).not.toContain('ent_reference');
+    vi.mocked(fetchEntity).mockResolvedValueOnce({ kind: 'ok', entity: { ...PLACE, id: 'ent_reference', name: '丹药铺' } });
+    fireEvent.click(screen.getByRole('button', { name: '重新读取关联资料' }));
+    expect(await screen.findByText('丹药铺')).toBeTruthy();
+  });
+
+  it('资料阅读页可默认展开，直接读取值并允许手动收起', async () => {
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded />);
+    expect(await screen.findByText('渡船')).toBeTruthy();
+    const collapse = screen.getByRole('button', { name: '收起扩展属性' });
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapse);
+    expect(screen.queryByTestId('material-field-values')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开扩展属性' }));
+    expect(await screen.findByText('渡船')).toBeTruthy();
+  });
+
   it('默认收起，不读值；展开才读一次', async () => {
     renderSection();
 
@@ -140,9 +209,12 @@ describe('MaterialFieldsSection', () => {
     });
     renderSection();
     fireEvent.click(screen.getByRole('button', { name: '展开扩展属性' }));
-    await screen.findByText(/还没有扩展属性/);
+    await screen.findByTestId('material-field-value-mfield_2');
     fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
-    fireEvent.change(screen.getByLabelText('层级'), { target: { value: '1e3' } });
+    const numberDraft = screen.getByLabelText('层级') as HTMLInputElement;
+    expect(numberDraft.type).toBe('text');
+    expect(numberDraft.inputMode).toBe('decimal');
+    fireEvent.change(numberDraft, { target: { value: '1e3' } });
     fireEvent.click(screen.getByRole('button', { name: '保存扩展属性' }));
 
     expect(await screen.findByRole('alert')).toBeTruthy();
@@ -155,7 +227,7 @@ describe('MaterialFieldsSection', () => {
     await screen.findByText('渡船');
     fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
 
-    fireEvent.change(screen.getByLabelText('添加已有属性'), { target: { value: 'mfield_2' } });
+    await chooseOption('添加已有属性', '层级');
     fireEvent.change(screen.getByLabelText('层级'), { target: { value: '0' } });
     fireEvent.click(screen.getByRole('button', { name: '保存扩展属性' }));
 
@@ -175,7 +247,7 @@ describe('MaterialFieldsSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
     fireEvent.click(screen.getByRole('button', { name: '新建属性' }));
     fireEvent.change(screen.getByLabelText('属性名'), { target: { value: '储量' } });
-    fireEvent.change(screen.getByLabelText('属性类型'), { target: { value: 'number' } });
+    await chooseOption('属性类型', '数字');
     fireEvent.change(screen.getByLabelText('单位'), { target: { value: '石' } });
     fireEvent.click(screen.getByRole('button', { name: '加入类型' }));
 
@@ -520,5 +592,23 @@ describe('MaterialFieldsSection 的作者类型来源（AM19 全链路）', () =
         vi.mocked(fetchMaterialFields).mock.calls.some((call) => call[1] === 'mtype_race'),
       ).toBe(true),
     );
+  });
+});
+
+/**
+ * 2026-11-22 审计 P2-7：展开态曾同时出现「编辑扩展属性」与「收起扩展属性」，
+ * 两个按钮一个说"改"一个说"收"，作者得先读一遍才知道点哪个。
+ */
+describe('扩展属性 · 按钮不打架', () => {
+  it('展开态只有「收起」，编辑入口在展开后的内容里', async () => {
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded />);
+    await screen.findByTestId('material-fields-section');
+    const collapse = screen.getByRole('button', { name: '收起扩展属性' });
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
+    expect(collapse.getAttribute('aria-controls')).toBe('material-fields-body');
+    // 编辑按钮在 body 里，不在页头那一排。
+    const edit = screen.getByRole('button', { name: '编辑扩展属性' });
+    expect(document.getElementById('material-fields-body')!.contains(edit)).toBe(true);
+    expect(collapse.parentElement!.contains(edit)).toBe(false);
   });
 });

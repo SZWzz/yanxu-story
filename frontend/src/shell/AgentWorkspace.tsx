@@ -1,21 +1,116 @@
-import { useCallback, useEffect, useState } from 'react';
+import type { GuideBlueprintTarget } from '../features/creation-guidance/service';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Composer } from '../features/agent/Composer';
+import { ChapterActivityHeatmap } from '../features/agent/ChapterActivityHeatmap';
+import { ResumeWriting } from '../features/agent/ResumeWriting';
 import { Timeline } from '../features/agent/Timeline';
+import { PlanPanel } from '../features/agent/plan/PlanPanel';
 import { cn } from '../lib/utils';
-import { StoryPanel } from '../features/story/StoryPanel';
-import { StoryGraphWorkspace } from '../features/graph/StoryGraphWorkspace';
-import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
-import { BlueprintWorkspace } from '../features/blueprint/BlueprintWorkspace';
-import { TaskContextPanel } from '../features/agent/TaskContextPanel';
 import { Button } from '../components/ui/Button';
-import { MoreHoriz, NavArrowDown, Plus, TextSquare } from 'iconoir-react';
+import { MoreHoriz, Page } from 'iconoir-react';
+import { useAgentStore } from '../state/agent';
+import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
+import type { AgentWorkflowPreset } from '../features/agent/workflowPresets';
 import { useArtifactsStore } from '../state/artifacts';
 import { useDocumentsStore } from '../state/documents';
 import { useSettingsStore } from '../state/settings';
-import { useStoryStore } from '../state/story';
 import type { AppConfig } from '../services/config';
 import type { WorkspaceSection } from '../domain/workspace';
+import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
+
+type DeferredStoryNavigationStore = {
+  requestEntityOpen: (entityId: string) => void;
+  setFace: (face: 'workflows') => void;
+};
+
+function createLazyStoryGraphWorkspace() {
+  return lazy(() => import('../features/graph/StoryGraphWorkspace').then(({ StoryGraphWorkspace }) => ({
+    default: StoryGraphWorkspace,
+  })));
+}
+
+const InitialStoryGraphWorkspace = createLazyStoryGraphWorkspace();
+
+function createLazyStoryPanel() {
+  return lazy(() => import('../features/story/StoryPanel').then(({ StoryPanel }) => ({
+    default: StoryPanel,
+  })));
+}
+
+function createLazyBlueprintWorkspace() {
+  return lazy(() => import('../features/blueprint/BlueprintWorkspace').then(({ BlueprintWorkspace }) => ({
+    default: BlueprintWorkspace,
+  })));
+}
+
+function createLazyDeliveryPanel() {
+  return lazy(() => import('../features/delivery/DeliveryPanel').then(({ DeliveryPanel }) => ({
+    default: DeliveryPanel,
+  })));
+}
+
+function createLazyTaskContextPanel() {
+  return lazy(() => import('../features/agent/TaskContextPanel').then(({ TaskContextPanel }) => ({
+    default: TaskContextPanel,
+  })));
+}
+
+const InitialStoryPanel = createLazyStoryPanel();
+const InitialBlueprintWorkspace = createLazyBlueprintWorkspace();
+const InitialDeliveryPanel = createLazyDeliveryPanel();
+const InitialTaskContextPanel = createLazyTaskContextPanel();
+
+function WorkflowStarterIcon({ workflow }: { workflow: AgentWorkflowPreset['id'] }) {
+  const iconClassName = 'size-[18px]';
+  const sharedProps = {
+    'aria-hidden': true as const,
+    className: iconClassName,
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    strokeWidth: 1.7,
+    viewBox: '0 0 24 24',
+  };
+
+  if (workflow === 'continue_chapter') {
+    return (
+      <svg {...sharedProps}>
+        <path d="M12 6.5c-1.6-1.05-3.6-1.5-6-1.5v12c2.4 0 4.4.45 6 1.5m0-12c1.6-1.05 3.6-1.5 6-1.5v12c-2.4 0-4.4.45-6 1.5m0-12v12" />
+        <path d="M8.5 9h1.25M14.25 9h1.25M8.5 12h1.25M14.25 12h1.25" />
+      </svg>
+    );
+  }
+
+  if (workflow === 'continuity_check') {
+    return (
+      <svg {...sharedProps}>
+        <path d="M6.5 4.75h8l3 3v3" />
+        <path d="M14.5 4.75v3h3" />
+        <path d="M8.5 11h4M8.5 14h3" />
+        <circle cx="16.5" cy="16.5" r="4" />
+        <path d="m14.9 16.5 1.1 1.1 2.15-2.2" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg {...sharedProps}>
+      <path d="M6.5 4.75h8l3 3v3" />
+      <path d="M14.5 4.75v3h3" />
+      <path d="M8.5 11h4M8.5 14h2" />
+      <circle cx="16.5" cy="16.5" r="4" />
+      <path d="M16.5 14.75v3.5M14.75 16.5h3.5" />
+    </svg>
+  );
+}
+
+const STARTER_ICON_TONE: Record<AgentWorkflowPreset['id'], string> = {
+  continue_chapter: 'bg-accent-tint text-accent-ink',
+  continuity_check: 'bg-orange-tint text-orange',
+  canon_completion: 'bg-green-tint text-green',
+};
 
 /**
  * The centre pane. It lays out the transcript and the composer; it never scrolls or
@@ -25,42 +120,151 @@ import type { WorkspaceSection } from '../domain/workspace';
 export function AgentWorkspace({
   config,
   projectId,
+  projectName,
   sessionId,
   taskTitle,
   workspaceSection,
   onOpenDocuments,
+  onOpenWritingDocuments,
   onSelectTask,
   onOpenSettings,
   onWorkspaceSelect,
-  onNewTask,
   onOpenBlueprint,
+  onOpenBlueprintBook,
+  onOpenGuideBlueprint,
   browsedChapterId = null,
+  onRequireProject,
 }: {
   config: AppConfig;
   projectId: string;
+  projectName?: string;
   sessionId: string | null;
   taskTitle: string | null;
   workspaceSection: WorkspaceSection;
   onOpenDocuments: () => void;
+  onOpenWritingDocuments?: () => void;
   onSelectTask: (taskId: string) => void;
   onOpenSettings: () => void;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   /** 从任务面板深链到某一章的蓝图（B13）。 */
   onOpenBlueprint?: (chapterId: string) => void;
-  /** 空态那一颗「新建对话」用的就是它（和轨道分组头里那个 ＋ 是同一个动作）。 */
+  /** 交付预检说"还没有章节"时，把作者送到全书蓝图（那里才有新建章节）。 */
+  onOpenBlueprintBook?: () => void;
+  onOpenGuideBlueprint?: (target: GuideBlueprintTarget) => void;
+  /** 保留宿主创建入口的兼容参数；空态现在可直接在未绑定输入框里开始。 */
   onNewTask?: () => void;
   /** 蓝图面此刻浏览的那一章（B10）：与任务绑定的章不同时，Composer 会先让作者选。 */
   browsedChapterId?: string | null;
+  onRequireProject?: () => boolean;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
   const [taskContextMounted, setTaskContextMounted] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const openChapterDocument = useCallback((path: string) => {
+  const moreMenuId = useId();
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreContainerRef = useRef<HTMLDivElement>(null);
+  const moreOpenAtEnd = useRef(false);
+  const closeMore = () => {
+    setMoreOpen(false);
+    moreTriggerRef.current?.focus();
+  };
+  useEffect(() => {
+    if (!moreOpen) return;
+    const items = moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    (moreOpenAtEnd.current ? items?.[items.length - 1] : items?.[0])?.focus();
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !moreContainerRef.current?.contains(event.target)) setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [moreOpen]);
+  const storyNavigationContext = useRef({ generation: 0, projectId, workspaceSection, sessionId });
+  if (
+    storyNavigationContext.current.projectId !== projectId
+    || storyNavigationContext.current.workspaceSection !== workspaceSection
+    || storyNavigationContext.current.sessionId !== sessionId
+  ) {
+    storyNavigationContext.current = {
+      generation: storyNavigationContext.current.generation + 1,
+      projectId,
+      workspaceSection,
+      sessionId,
+    };
+  }
+  useEffect(() => () => {
+    storyNavigationContext.current.generation += 1;
+  }, []);
+  const deferStoryNavigation = (
+    expectedSection: WorkspaceSection,
+    prepare: (store: DeferredStoryNavigationStore) => void,
+  ) => {
+    const generation = storyNavigationContext.current.generation + 1;
+    storyNavigationContext.current = { ...storyNavigationContext.current, generation };
+    const isCurrent = () => {
+      const current = storyNavigationContext.current;
+      return current.generation === generation
+        && current.projectId === projectId
+        && current.workspaceSection === expectedSection
+        && current.sessionId === sessionId;
+    };
+    void import('../state/story').then(
+      ({ useStoryStore }) => {
+        if (!isCurrent()) return;
+        prepare(useStoryStore.getState());
+        onWorkspaceSelect('story');
+      },
+      () => {
+        if (isCurrent()) onWorkspaceSelect('story');
+      },
+    );
+  };
+  const composerMotionRef = useRef<HTMLDivElement>(null);
+  const previousComposerPosition = useRef<{ left: number; top: number } | null>(null);
+  const previousSessionId = useRef(sessionId);
+  const composerMotionAnimation = useRef<Animation | null>(null);
+
+  useLayoutEffect(() => {
+    const composer = composerMotionRef.current;
+    if (previousSessionId.current === null && sessionId !== null && composer) {
+      const from = previousComposerPosition.current;
+      const to = composer.getBoundingClientRect();
+      const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      if (from && !reduceMotion) {
+        const x = from.left - to.left;
+        const y = from.top - to.top;
+        if ((Math.abs(x) > 1 || Math.abs(y) > 1) && typeof composer.animate === 'function') {
+          const animation = composer.animate(
+            [
+              { transform: `translate3d(${x}px, ${y}px, 0)` },
+              { transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 480, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          );
+          composerMotionAnimation.current = animation;
+          animation.onfinish = () => {
+            if (composerMotionAnimation.current === animation) composerMotionAnimation.current = null;
+          };
+        }
+      }
+    }
+    previousSessionId.current = sessionId;
+    return () => {
+      composerMotionAnimation.current?.cancel();
+      composerMotionAnimation.current = null;
+      if (previousSessionId.current === null && composerMotionRef.current) {
+        const rect = composerMotionRef.current.getBoundingClientRect();
+        previousComposerPosition.current = { left: rect.left, top: rect.top };
+      }
+    };
+  }, [sessionId]);
+  const openChapterDocument = useCallback((path: string, writing = false) => {
     useDocumentsStore.getState().requestOpenPath(path);
-    onOpenDocuments();
-  }, [onOpenDocuments]);
+    if (writing && onOpenWritingDocuments) onOpenWritingDocuments();
+    else onOpenDocuments();
+  }, [onOpenDocuments, onOpenWritingDocuments]);
   useEffect(() => {
     if (!sessionId) return;
     void loadArtifacts(projectId, sessionId);
@@ -76,15 +280,19 @@ export function AgentWorkspace({
   if (workspaceSection === 'graph') {
     return (
       <section aria-label="当前工作区" className="flex h-full min-w-0 flex-col overflow-hidden">
-        <StoryGraphWorkspace
-          projectId={projectId}
-          projectName={config.name}
-          onOpenEntity={(entityId) => {
-            // 打开动作的所有者仍是故事资料面：这里只挂上请求，然后把工作面切过去。
-            useStoryStore.getState().requestEntityOpen(entityId);
-            onWorkspaceSelect('story');
-          }}
-        />
+        <LazyFeatureRegion area="图谱" onReturn={() => onWorkspaceSelect('task')}>
+          <Suspense fallback={<LazyFeatureLoading area="图谱" onReturn={() => onWorkspaceSelect('task')} />}>
+            <InitialStoryGraphWorkspace
+              projectId={projectId}
+              projectName={projectName ?? config.name}
+              onOpenMaterials={() => onWorkspaceSelect('story')}
+              onOpenEntity={(entityId) => {
+                // 打开动作的所有者仍是故事资料面：这里只挂上请求，然后把工作面切过去。
+              deferStoryNavigation('graph', (store) => store.requestEntityOpen(entityId));
+              }}
+            />
+          </Suspense>
+        </LazyFeatureRegion>
       </section>
     );
   }
@@ -105,6 +313,18 @@ export function AgentWorkspace({
       <span data-testid="workspace-status" className="sr-only">
         项目 {projectId}
       </span>
+      {/* P0-3：后端源码在进程启动之后改过时，作者看到的是旧行为。
+          这件事以前只有运维知道（`/health`），作者只能对着一个行为不对的界面猜。
+          一条窄条，不挡操作，重启后自己消失。 */}
+      {config.codeStale ? (
+        <p
+          role="status"
+          data-testid="code-stale-notice"
+          className="shrink-0 rounded-control bg-orange-tint px-3 py-1.5 text-meta text-orange"
+        >
+          {config.codeStaleDetail || '后端代码在服务启动之后改过；当前界面跑的不是最新代码，重启服务后才生效。'}
+        </p>
+      ) : null}
       {/* 页头（Figma 101/102）：只有任务名（有任务时）与两个动作 —— 文稿 / 更多。
           应用名、项目 id、「多目标任务」都从这一行拿掉：前两个是轨道那一格的读数，
           第三个收进「更多」。
@@ -122,31 +342,55 @@ export function AgentWorkspace({
         <span className="flex-1" />
         <Button
           variant="quiet"
-          size="sm"
-          /* `shrink-0 whitespace-nowrap`：窄屏下这一格不许被挤成两行 ——
-             设计 203 里它是 71×27 的一格，标题才负责收着。 */
-          className="shrink-0 rounded-full whitespace-nowrap"
+          size="xs"
+          className="size-7 shrink-0 rounded-control p-0"
           aria-label="打开文稿"
+          title="打开文稿"
           onClick={onOpenDocuments}
         >
-          文稿
-          <NavArrowDown className="size-3 rotate-90" aria-hidden />
+          <Page className="size-4" aria-hidden />
         </Button>
-        <div className="relative">
+        <div className="relative" ref={moreContainerRef}>
           <Button
             variant="quiet"
             size="xs"
             aria-label="更多"
+            ref={moreTriggerRef}
             aria-expanded={moreOpen}
             aria-haspopup="menu"
-            onClick={() => setMoreOpen((open) => !open)}
+            aria-controls={moreOpen ? moreMenuId : undefined}
+            onClick={() => { moreOpenAtEnd.current = false; setMoreOpen((open) => !open); }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              moreOpenAtEnd.current = event.key === 'ArrowUp';
+              setMoreOpen(true);
+            }}
           >
             <MoreHoriz className="size-4" aria-hidden />
           </Button>
           {moreOpen ? (
             <div
               role="menu"
+              ref={moreMenuRef}
+              id={moreMenuId}
               aria-label="更多"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closeMore();
+                } else if (event.key === 'Tab') {
+                  closeMore();
+                } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                  event.preventDefault();
+                  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+                  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                    : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                  items[next]?.focus();
+                }
+              }}
               className="absolute top-8 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
             >
               <button
@@ -156,7 +400,7 @@ export function AgentWorkspace({
                 onClick={() => {
                   setTaskContextOpen((open) => !open);
                   setTaskContextMounted(true);
-                  setMoreOpen(false);
+                  closeMore();
                 }}
                 className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
               >
@@ -169,7 +413,7 @@ export function AgentWorkspace({
                   aria-pressed={diagnosticsOpen}
                   onClick={() => {
                     setDiagnosticsOpen((open) => !open);
-                    setMoreOpen(false);
+                    closeMore();
                   }}
                   className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
                 >
@@ -197,59 +441,173 @@ export function AgentWorkspace({
       >
         {taskContextMounted ? (
           <div hidden={!taskContextOpen} className="max-h-[42%] shrink-0 overflow-y-auto">
-            <TaskContextPanel projectId={projectId} sessionId={sessionId} />
+            <LazyFeatureRegion area="多目标任务" onReturn={() => setTaskContextOpen(false)}>
+              <Suspense fallback={<LazyFeatureLoading area="多目标任务" onReturn={() => setTaskContextOpen(false)} />}>
+                <InitialTaskContextPanel projectId={projectId} sessionId={sessionId} />
+              </Suspense>
+            </LazyFeatureRegion>
           </div>
         ) : null}
         {workspaceSection === 'story' ? (
-          <StoryPanel projectId={projectId} />
+          <LazyFeatureRegion area="故事资料" onReturn={() => onWorkspaceSelect('task')}>
+            <Suspense fallback={<LazyFeatureLoading area="故事资料" onReturn={() => onWorkspaceSelect('task')} />}>
+              <InitialStoryPanel
+                projectId={projectId}
+                onContinueWorkflow={(prompt) => {
+                  useAgentStore.getState().prefillComposer(prompt);
+                  onWorkspaceSelect('task');
+                }}
+              />
+            </Suspense>
+          </LazyFeatureRegion>
         ) : workspaceSection === 'blueprint' ? (
-          <BlueprintWorkspace projectId={projectId} sessionId={sessionId} onOpenDocument={openChapterDocument} onOpenStory={onWorkspaceSelect} />
+          <LazyFeatureRegion area="蓝图" onReturn={() => onWorkspaceSelect('task')}>
+            <Suspense fallback={<LazyFeatureLoading area="蓝图" onReturn={() => onWorkspaceSelect('task')} />}>
+              <InitialBlueprintWorkspace projectId={projectId} sessionId={sessionId} onOpenDocument={openChapterDocument} onOpenStory={onWorkspaceSelect} />
+            </Suspense>
+          </LazyFeatureRegion>
         ) : workspaceSection === 'delivery' ? (
-          <DeliveryPanel projectId={projectId} onOpenDocument={openChapterDocument} onOpenBlueprint={onOpenBlueprint} />
-        ) : sessionId === null ? (
-          // 空态（Figma 101）：居中、图标底 48×48、一句「还没有对话」与一颗新建按钮。
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-            <span aria-hidden className="grid size-12 place-items-center rounded-card bg-hover-2 text-ink-2">
-              <TextSquare className="size-[22px]" />
-            </span>
-            <p className="text-title font-semibold">还没有对话</p>
-            <p className="max-w-[42ch] text-ui text-ink-2">
-              左侧是这个项目的全部对话，也可以直接新建一个。
-            </p>
-            {onNewTask ? (
-              <button
-                type="button"
-                onClick={onNewTask}
-                className="mt-1 inline-flex h-8 items-center gap-2 rounded-full bg-ink px-3.5 text-ui text-surface hover:opacity-90"
-              >
-                <Plus className="size-4" aria-hidden />
-                新建对话
-              </button>
-            ) : null}
-          </div>
+          <LazyFeatureRegion area="交付" onReturn={() => onWorkspaceSelect('task')}>
+            <Suspense fallback={<LazyFeatureLoading area="交付" onReturn={() => onWorkspaceSelect('task')} />}>
+              <InitialDeliveryPanel
+                projectId={projectId}
+                projectName={projectName}
+                onOpenDocument={openChapterDocument}
+                onOpenBlueprint={onOpenBlueprint}
+                onOpenBlueprintBook={onOpenBlueprintBook}
+                onOpenTask={() => onWorkspaceSelect('task')}
+              />
+            </Suspense>
+          </LazyFeatureRegion>
         ) : (
-          <Timeline
-            projectId={projectId}
-            sessionId={sessionId}
-            diagnosticsOpen={diagnosticsOpen}
-            onDiagnosticsOpenChange={setDiagnosticsOpen}
-            hideDiagnosticsTrigger
-          />
+          <div className={sessionId === null
+            ? 'grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto_auto_auto_minmax(0,1fr)] gap-6 overflow-y-auto px-2 py-4 sm:px-4'
+            : 'flex min-h-0 flex-1 flex-col'}>
+            {sessionId === null ? (
+              <header className="row-start-2 mx-auto w-full min-w-0 max-w-[var(--reading-max)] self-end text-center">
+                {/* 两张 logo 都 `loading="lazy"`：CSS 的 `dark:hidden` 不阻止下载，
+                    不加这一条两张都会下（2026-11-22 审计 P1-2）。实测 Chromium 对
+                    `display:none` 的 lazy 图不发请求，切主题时才拉。 */}
+                <img
+                  src="/static/logo.svg"
+                  alt=""
+                  aria-hidden="true"
+                  width="480"
+                  height="558"
+                  loading="lazy"
+                  decoding="async"
+                  className="yanxu-home-logo mx-auto -mt-2 mb-9 h-auto w-[clamp(184px,22vw,240px)] dark:hidden"
+                />
+                <img
+                  src="/static/logo-dark.svg"
+                  alt=""
+                  aria-hidden="true"
+                  width="480"
+                  height="558"
+                  loading="lazy"
+                  decoding="async"
+                  className="yanxu-home-logo mx-auto -mt-2 mb-9 hidden h-auto w-[clamp(184px,22vw,240px)] dark:block"
+                />
+                <div className="yanxu-home-copy space-y-1">
+                  <h1 className="text-display font-semibold tracking-tight">
+                    今天，想把故事推进到哪一步？
+                  </h1>
+                  <p className="text-ui text-ink-2">
+                    描述你的创作目标，或从下面选一个方向开始。
+                  </p>
+                </div>
+              </header>
+            ) : (
+              <>
+                {/* HUP-09：计划卡属于当前会话；普通问答与离线手写不经过它。 */}
+                <PlanPanel projectId={projectId} sessionId={sessionId} />
+                <Timeline
+                  projectId={projectId}
+                  sessionId={sessionId}
+                  diagnosticsOpen={diagnosticsOpen}
+                  onDiagnosticsOpenChange={setDiagnosticsOpen}
+                  hideDiagnosticsTrigger
+                  onOpenSettings={onOpenSettings}
+                />
+              </>
+            )}
+            <div
+              ref={composerMotionRef}
+              className={sessionId === null
+                ? 'row-start-3 mx-auto w-full max-w-[var(--reading-max)]'
+                : 'mx-auto w-full max-w-[var(--reading-max)] shrink-0'}
+            >
+              <Composer
+                projectId={projectId}
+                sessionId={sessionId}
+                onOpenSettings={onOpenSettings}
+                onOpenDocument={openChapterDocument}
+                onOpenBlueprint={onOpenBlueprint}
+                onOpenGuideBlueprint={onOpenGuideBlueprint}
+                onOpenGuideMaterials={() => onWorkspaceSelect('story')}
+                onSessionCreated={onSelectTask}
+                browsedChapterId={browsedChapterId}
+                onSelectTask={onSelectTask}
+                onBeforeSubmit={onRequireProject}
+              />
+            </div>
+            {sessionId === null ? (
+              <section aria-label="创作起步提示" className="row-start-4 mx-auto w-full max-w-[var(--reading-max)] space-y-3 self-start">
+                <h2 className="text-ui font-medium text-ink-2">可以从这里开始</h2>
+                <ResumeWriting key={projectId} projectId={projectId} onOpenDocument={(path) => openChapterDocument(path, true)} onOpenBlueprint={() => onWorkspaceSelect('blueprint')} onSelectTask={onSelectTask} />
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {AGENT_WORKFLOW_PRESETS.map((starter) => (
+                    <button
+                      key={starter.id}
+                      type="button"
+                    aria-label={`启动工作流：${starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}`}
+                      onClick={() => {
+                      if (onRequireProject?.() === false) return;
+                      if (starter.id === 'canon_completion') {
+                        deferStoryNavigation('task', (store) => store.setFace('workflows'));
+                        return;
+                      }
+                        const agent = useAgentStore.getState();
+                        agent.setWorkflow(starter.id);
+                        agent.prefillComposer(starter.prompt);
+                      }}
+                      className="group flex min-h-[116px] flex-col items-start gap-3 rounded-card border border-line bg-surface p-3.5 text-left transition-[transform,border-color,background-color] duration-150 hover:border-line-strong hover:bg-inset motion-safe:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none"
+                    >
+                      <span className="flex w-full items-center justify-between">
+                        <span className={`inline-flex size-9 items-center justify-center rounded-control ${STARTER_ICON_TONE[starter.id]}`}>
+                          <WorkflowStarterIcon workflow={starter.id} />
+                        </span>
+                        <svg
+                          aria-hidden="true"
+                          className="size-4 -translate-x-1 text-ink-3 opacity-0 transition-[opacity,transform] duration-150 group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100 motion-reduce:transition-none"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="1.7"
+                          viewBox="0 0 24 24"
+                        >
+                          <path d="M5 12h13M13 6l6 6-6 6" />
+                        </svg>
+                      </span>
+                      <span className="space-y-1">
+                        <span className="block text-ui font-medium text-ink">
+                          {starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
+                        </span>
+                        <span className="block text-meta leading-relaxed text-ink-2">
+                          {starter.id === 'canon_completion'
+                            ? '分批核对资料与时间状态，逐批记录已覆盖和待处理项'
+                            : starter.description}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+            {sessionId === null ? <ChapterActivityHeatmap projectId={projectId} /> : null}
+          </div>
         )}
-        {/* 输入区只属于"对话"这一面。Figma 204/205/214 那三帧的工作面里只有
-            左栏与中栏，没有输入区 —— 在故事资料或交付上写小说是没有意义的一件事。 */}
-        {workspaceSection === 'task' ? (
-          <Composer
-            projectId={projectId}
-            sessionId={sessionId}
-            onOpenSettings={onOpenSettings}
-            onOpenDocument={openChapterDocument}
-            onOpenBlueprint={onOpenBlueprint}
-            onSessionCreated={onSelectTask}
-            browsedChapterId={browsedChapterId}
-            onSelectTask={onSelectTask}
-          />
-        ) : null}
       </div>
     </section>
   );

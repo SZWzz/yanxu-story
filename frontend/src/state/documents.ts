@@ -13,6 +13,8 @@ import { textStats } from '../domain/markdown';
  */
 
 export interface DocumentDescriptor {
+  /** Set by the document reader; optional for older in-memory buffers. Never infer from a path. */
+  projectId?: string;
   documentId: string;
   path: string;
   content: string;

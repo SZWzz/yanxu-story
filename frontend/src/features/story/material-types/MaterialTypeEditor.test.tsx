@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MaterialTypeEditor } from './MaterialTypeEditor';
 
+async function chooseOption(field: string, option: string) {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(field) }));
+  fireEvent.click(await screen.findByRole('option', { name: option }));
+}
+
 const BASE_KINDS = [
   { value: 'generic', label: '普通资料' },
   { value: 'character', label: '人物档案' },
@@ -46,8 +51,8 @@ describe('MaterialTypeEditor 的图标与颜色（AM15 收尾）', () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText('类型图标'), { target: { value: 'globe' } });
-    fireEvent.change(screen.getByLabelText('类型颜色'), { target: { value: 'green' } });
+    await chooseOption('类型图标', '世界');
+    await chooseOption('类型颜色', '绿');
     fireEvent.click(screen.getByRole('button', { name: '保存类型' }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
@@ -74,8 +79,8 @@ describe('MaterialTypeEditor 的图标与颜色（AM15 收尾）', () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText('类型图标'), { target: { value: 'cube' } });
-    fireEvent.change(screen.getByLabelText('类型图标'), { target: { value: '' } });
+    await chooseOption('类型图标', '物件');
+    await chooseOption('类型图标', '不设图标');
     fireEvent.click(screen.getByRole('button', { name: '保存类型' }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));

@@ -38,6 +38,7 @@ test('同名的组织与地点按稳定 ID 互相打开，详情里没有编出�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
+  await page.getByRole('textbox', { name: '搜索设定', exact: true }).fill(name);
 
   await page.getByRole('treeitem', { name, exact: true }).first().click();
   const detail = page.getByTestId('story-entity-detail');
@@ -46,6 +47,7 @@ test('同名的组织与地点按稳定 ID 互相打开，详情里没有编出�
   await expect(detail.getByTestId('entity-kind-badge')).toHaveText('地点');
   await expect(detail.getByText('地点一侧')).toBeVisible();
 
+  await detail.getByRole('button', { name: '故事关联', exact: true }).click();
   // 关联按稳定 ID：同一段关系在两个方向上各自是对端。
   await expect(detail.getByRole('region', { name: '关联人物与地点' })).toBeVisible();
   // 没有“唯一上级/面包屑”这类推导出来的结构。
@@ -62,9 +64,12 @@ test('信息三轴各自成行：没登记就说没登记，模型范围默认�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
+  await page.getByRole('textbox', { name: '搜索设定', exact: true }).fill(name);
   await page.getByRole('treeitem', { name, exact: true }).click();
 
   const detail = page.getByTestId('story-entity-detail');
+  await detail.getByRole('button', { name: '故事关联', exact: true }).click();
+  await detail.getByText('时点、知情与可见范围', { exact: true }).click();
   const control = detail.getByTestId('material-information-control');
   await expect(control).toBeVisible();
   await expect(control.getByText('人物知情')).toBeVisible();
@@ -85,6 +90,7 @@ test('世界规则详情只列自己的规则设定与三轴，不挂通用关�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
+  await page.getByRole('textbox', { name: '搜索设定', exact: true }).fill(name);
   await page.getByRole('treeitem', { name, exact: true }).click();
 
   const detail = page.getByTestId('story-entity-detail');

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Checkbox } from '@heroui/react';
 
+import { ProjectSelect } from '../../../components/forms/ProjectSelect';
+import { ProjectTextField } from '../../../components/forms/ProjectTextField';
 import { Button } from '../../../components/ui/Button';
 import {
   createMaterialTemplate,
@@ -11,6 +14,8 @@ import {
   type MaterialTemplate,
   type MaterialType,
 } from '../../../services/storyMaterials';
+
+import '../material-management-heroui.css';
 
 /**
  * 模板管理（AM18）：模板是**类型的**填写起点，不是值。
@@ -174,27 +179,26 @@ export function MaterialTemplateManager({
 
       <div className="space-y-1 rounded-chip border border-line p-2">
         <div className="flex flex-wrap items-center gap-1">
-          <select
-            aria-label="模板类型"
-            className="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
-            value={typeKey}
-            onChange={(event) => {
-              setTypeKey(event.target.value);
+          <ProjectSelect
+            label="模板类型"
+            ariaLabel="模板类型"
+            className="w-auto"
+            triggerClassName="h-7 rounded-chip bg-inset px-1.5"
+            value={typeKey || null}
+            placeholder="选择类型"
+            options={types.filter((row) => row.active).map((row) => ({ id: row.id, label: row.label }))}
+            onChange={(next) => {
+              setTypeKey(next ?? '');
               setSelected([]);
             }}
-          >
-            <option value="">选择类型</option>
-            {types.filter((row) => row.active).map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.label}
-              </option>
-            ))}
-          </select>
-          <input
-            aria-label="模板名称"
-            className="h-7 min-w-0 flex-1 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+          />
+          <ProjectTextField
+            label="模板名称"
+            ariaLabel="模板名称"
+            className="min-w-0 flex-1"
+            inputClassName="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui"
             value={label}
-            onChange={(event) => setLabel(event.target.value)}
+            onChange={setLabel}
           />
           <Button size="xs" disabled={busy} onClick={() => void save()}>
             新建模板
@@ -204,15 +208,18 @@ export function MaterialTemplateManager({
           fields.length ? (
             <ul className="flex flex-wrap gap-x-2 gap-y-1" data-testid="material-template-field-picker">
               {fields.map((field) => (
-                <li key={field.id} className="flex items-center gap-1 text-ui text-ink-2">
-                  <input
-                    type="checkbox"
-                    id={`template-pick-${field.id}`}
-                    aria-label={`模板字段${field.label}`}
-                    checked={selected.includes(field.id)}
+                <li key={field.id} className="text-ui text-ink-2">
+                  <Checkbox
+                    isSelected={selected.includes(field.id)}
                     onChange={() => toggleField(field.id)}
-                  />
-                  <label htmlFor={`template-pick-${field.id}`}>{field.label}</label>
+                  >
+                    <Checkbox.Content className="items-center gap-1">
+                    <Checkbox.Control className="size-4 rounded-chip">
+                        <Checkbox.Indicator />
+                      </Checkbox.Control>
+                      {field.label}
+                    </Checkbox.Content>
+                  </Checkbox>
                 </li>
               ))}
             </ul>
@@ -238,13 +245,13 @@ export function MaterialTemplateManager({
           <li key={row.id} className="flex flex-wrap items-center gap-1 text-ui">
             {renaming && renaming.id === row.id ? (
               <>
-                <input
-                  aria-label={`改名${row.label}`}
-                  className="h-7 w-32 rounded-chip border border-line bg-inset px-1.5 text-ui text-ink"
+                <ProjectTextField
+                  label={`改名${row.label}`}
+                  ariaLabel={`改名${row.label}`}
+                  className="w-32"
+                  inputClassName="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui"
                   value={renaming.draft}
-                  onChange={(event) =>
-                    setRenaming({ id: row.id, draft: event.target.value })
-                  }
+                  onChange={(value) => setRenaming({ id: row.id, draft: value })}
                 />
                 <Button size="xs" variant="quiet" onClick={() => void rename(row)}>
                   保存名字

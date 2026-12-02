@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
+import { invalidateProjectCatalog } from './services/projects';
 import { useAgentStore } from './state/agent';
+import { useLayoutStore } from './state/layout';
 import type { AppConfig } from './services/config';
 import { localDateTime } from './lib/time';
 
@@ -9,6 +11,7 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     name: 'StoryIDE',
     version: '0.4.0',
+    workspaceRoot: '/tmp/yanxu-test-vault',
     searchEnabled: true,
     demoMode: false,
     alreadyDonated: false,
@@ -88,15 +91,52 @@ function sseRoute() {
 const frame = (event: Record<string, unknown>) =>
   `id: ${event.sequence}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 
+beforeEach(() => {
+  // 目录的短时去重窗口是模块级的，会跨用例保留 —— 前一个用例的目录会被后一个复用
+  // （2026-11-23 第三轮审计 P3 引入，实测让「未命名项目」用例读到「甲作品」）。
+  invalidateProjectCatalog();
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   // The Agent store is a module singleton; a leftover open session would make the
   // next case's first render look like a reconnect.
   useAgentStore.getState().reset();
+  useLayoutStore.getState().reset();
+  localStorage.clear();
+  sessionStorage.clear();
 });
 
+async function findTaskButton(name: RegExp) {
+  const rail = await screen.findByRole('complementary', { name: '项目与创作任务' });
+  return within(rail).findByRole('button', { name });
+}
+
 describe('<App>', () => {
+  it.each([false, true])('刷新恢复会话等待目标目录，作者主动导航=%s时不被迟到结果覆盖', async (navigates) => {
+    localStorage.setItem('storyide:workspace-location', JSON.stringify({ v: 1, projectId: 'beta', section: 'task', sessionId: 'sb', blueprintScopeKey: null }));
+    let resolveBeta!: (response: Response) => void;
+    const betaPage = new Promise<Response>(resolve => { resolveBeta = resolve; });
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/story/projects': ok({ projects: [{ id: 'alpha', name: '甲作品' }, { id: 'beta', name: '乙作品' }], unclaimed_projects: [] }),
+      '/api/agent/sessions?': async url => new URL(url, 'http://test').searchParams.get('project_id') === 'beta' ? betaPage : Response.json({ project_id: 'alpha', sessions: [], next_cursor: null, has_more: false }),
+      '/api/agent/sessions/sb?': ok({ session: sessionRow('sb', { project_id: 'beta' }), turns: [], events: [], last_sequence: 0, has_more: false }),
+      '/onboarding': async url => Response.json({ project_id: url.includes('beta') ? 'beta' : 'alpha', scope: 'test:restore', exists: true, is_implicit: false, eligible: false }),
+    });
+    render(<App />);
+    await vi.waitFor(() => expect(useAgentStore.getState().projectId).toBe('beta'));
+    expect(useAgentStore.getState().activeSessionId).toBeNull();
+    expect(JSON.parse(localStorage.getItem('storyide:workspace-location') ?? 'null')?.sessionId).toBe('sb');
+    if (navigates) fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
+    await act(async () => { resolveBeta(Response.json({ project_id: 'beta', sessions: [sessionRow('sb', { project_id: 'beta', title: '乙作品继续写' })], next_cursor: null, has_more: false })); });
+    await vi.waitFor(() => expect(useAgentStore.getState().status).toBe('ready'));
+    await vi.waitFor(() => expect(useAgentStore.getState().activeSessionId).toBe(navigates ? null : 'sb'));
+    expect(useAgentStore.getState().projectId).toBe('beta');
+    await vi.waitFor(() => expect(JSON.parse(localStorage.getItem('storyide:workspace-location') ?? 'null')?.sessionId).toBe(navigates ? null : 'sb'));
+  });
+
   it('renders the project from a real config round trip', async () => {
     stubRoutes({
       '/api/config': ok(config()),
@@ -146,7 +186,7 @@ describe('<App>', () => {
 
     render(<App />);
 
-    expect(await screen.findByRole('button', { name: /续写第八章/ })).toBeTruthy();
+    expect(await findTaskButton(/续写第八章/)).toBeTruthy();
   });
 
   // F05 / G1：侧栏那一格说的是"这一笔真的在等什么"，判据来自服务端的 `attention`，
@@ -161,7 +201,7 @@ describe('<App>', () => {
     });
 
     render(<App />);
-    await screen.findByRole('button', { name: /闲着的 ask 任务/ });
+    await findTaskButton(/闲着的 ask 任务/);
 
     expect(screen.queryByText('待处理')).toBeNull();
     expect(screen.queryByText(/等你的确认|正在执行|失败了|结果未确认/)).toBeNull();
@@ -180,7 +220,7 @@ describe('<App>', () => {
     });
 
     render(<App />);
-    await screen.findByRole('button', { name: /甲等待/ });
+    await findTaskButton(/甲等待/);
 
     expect(screen.getByText('等你的确认')).toBeTruthy();
     expect(screen.getByText('正在执行')).toBeTruthy();
@@ -201,10 +241,10 @@ describe('<App>', () => {
     });
 
     render(<App />);
-    const recent = await screen.findByRole('button', { name: /上周的一格/ });
+    const recent = await findTaskButton(/上周的一格/);
     expect(recent.textContent).toContain('5 天前');
 
-    const old = await screen.findByRole('button', { name: /六月的一格/ });
+    const old = await findTaskButton(/六月的一格/);
     const label = (old.textContent ?? '').replace('六月的一格', '');
     expect(label).not.toContain(longAgo);
     // 日期外观属于运行作者机器的 locale，不在这里把 CI 锁成某一种日期顺序或 12/24 小时制。
@@ -220,6 +260,76 @@ describe('<App>', () => {
     expect(await screen.findByRole('heading', { name: '需要登录' })).toBeTruthy();
     // 光是说一句"要登录"没有出路：这一页是通往 /login 的唯一入口。
     expect(screen.getByRole('link', { name: '前往登录' }).getAttribute('href')).toBe('/login');
+  });
+
+  it('keeps writing available and says so when the account service is offline', async () => {
+    stubRoutes({
+      '/api/config': ok(config({
+        identity: { configured: true, signedIn: true, email: 'author@example.com', displayName: 'Author' },
+      })),
+      '/api/auth/identity/status': ok({
+        status: 'offline',
+        user: { user_id: 'usr_1', email: 'author@example.com', display_name: 'Author', status: 'unknown' },
+      }),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText(/账号服务暂时不可达/)).toBeTruthy();
+    // 离线不等于不能写：工作区照常渲染。
+    expect(await screen.findByText('项目 alpha')).toBeTruthy();
+  });
+
+  it('asks the author to sign in again when the account session was revoked', async () => {
+    stubRoutes({
+      '/api/config': ok(config({
+        identity: { configured: true, signedIn: true, email: 'author@example.com', displayName: 'Author' },
+      })),
+      '/api/auth/identity/status': status(401),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    expect((await screen.findAllByText(/登录已失效/)).length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: '重新登录' }).getAttribute('href')).toBe('/login');
+  });
+
+  it('shows the signed-in account at the foot of the rail and signs out from it', async () => {
+    const fetchMock = stubRoutes({
+      '/api/config': ok(config({
+        identity: { configured: true, signedIn: true, email: 'author@example.com', displayName: 'Author' },
+      })),
+      '/api/auth/identity/status': ok({
+        status: 'ok',
+        user: { user_id: 'usr_1', email: 'author@example.com', display_name: 'Author', status: 'active' },
+      }),
+      '/api/auth/identity/logout': ok({ signed_out: true }),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    const trigger = await screen.findByRole('button', { name: '账号菜单：Author' });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: /退出登录/ }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/auth/identity/logout', expect.objectContaining({ method: 'POST' })),
+    );
+  });
+
+  it('calls the password workspace what it is instead of inventing an account', async () => {
+    stubRoutes({
+      '/api/config': ok(config({ authentication: { enabled: true } })),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText('本地工作区')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '账号菜单：本地工作区' })).toBeTruthy();
   });
 
   it('treats a 403 as not signed in, not as a read failure', async () => {
@@ -278,16 +388,48 @@ describe('<App>', () => {
     expect(alert.textContent).toContain('任务列表读取失败');
   });
 
+  it('会话目录读取失败也恢复独立图谱工作面，不覆盖尚未核实的会话身份', async () => {
+    localStorage.setItem('storyide:workspace-location', JSON.stringify({ v: 1, projectId: 'beta', section: 'graph', sessionId: 'sb', blueprintScopeKey: null }));
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/story/projects': ok({ projects: [{ id: 'alpha', name: '甲作品' }, { id: 'beta', name: '乙作品' }], unclaimed_projects: [] }),
+      '/api/agent/sessions?': async url => new URL(url, 'http://test').searchParams.get('project_id') === 'beta' ? new Response(null, { status: 503 }) : Response.json({ project_id: 'alpha', sessions: [], next_cursor: null, has_more: false }),
+      '/onboarding': ok({ project_id: 'beta', scope: 'test:graph-restore', exists: true, is_implicit: false, eligible: false }),
+    });
+    render(<App />);
+    await vi.waitFor(() => expect(useAgentStore.getState().projectId).toBe('beta'));
+    await vi.waitFor(() => expect(useAgentStore.getState().status).toBe('failed'));
+    expect(await screen.findByRole('heading', { name: '图谱' })).toBeTruthy();
+    expect(useAgentStore.getState().activeSessionId).toBeNull();
+    expect(JSON.parse(localStorage.getItem('storyide:workspace-location') ?? 'null')?.sessionId).toBe('sb');
+  });
+
+  it('任务目录失败后能原位重新读取，不需要切作品或创建会话', async () => {
+    let attempts = 0;
+    const mock = stubRoutes({
+      '/api/config': ok(config()),
+      '/api/story/projects': ok({ projects: [{ id: 'alpha', name: '甲作品' }], unclaimed_projects: [] }),
+      '/api/agent/sessions?': async () => ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ project_id: 'alpha', sessions: [sessionRow('recovered', { title: '目录恢复后的对话' })], next_cursor: null, has_more: false }),
+    });
+    render(<App />);
+    await within(await screen.findByRole('complementary', { name: '项目与创作任务' })).findByText(/任务列表读取失败/);
+    fireEvent.click(screen.getByRole('button', { name: '重新读取对话' }));
+    expect(await findTaskButton(/目录恢复后的对话/)).toBeTruthy();
+    expect(attempts).toBe(2);
+    expect(mock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
   it('searches on the server through the T13 parameter instead of filtering what loaded', async () => {
     const fetchMock = stubRoutes({
       '/api/config': ok(config()),
       '/api/agent/sessions?': pageOf([sessionRow('s1', { title: '续写第八章' })]),
     });
     render(<App />);
-    await screen.findByRole('button', { name: /续写第八章/ });
+    await findTaskButton(/续写第八章/);
     fetchMock.mockClear();
 
-    fireEvent.change(screen.getByLabelText('搜索对话'), { target: { value: '第八章' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索对话' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索对话' }), { target: { value: '第八章' } });
 
     await vi.waitFor(() => {
       const url = String(
@@ -311,12 +453,12 @@ describe('<App>', () => {
       },
     });
     render(<App />);
-    await screen.findByRole('button', { name: /续写s1/ });
+    await findTaskButton(/续写s1/);
 
     fireEvent.click(screen.getByRole('button', { name: /加载更多/ }));
 
-    expect(await screen.findByRole('button', { name: /续写s2/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /续写s1/ })).toBeTruthy();
+    expect(await findTaskButton(/续写s2/)).toBeTruthy();
+    expect(within(screen.getByRole('complementary', { name: '项目与创作任务' })).getByRole('button', { name: /续写s1/ })).toBeTruthy();
   });
 
   it('opening a task reads its timeline and holds exactly one event stream', async () => {
@@ -335,14 +477,15 @@ describe('<App>', () => {
     });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: /续写第八章/ }));
+    fireEvent.click(await findTaskButton(/续写第八章/));
 
     await vi.waitFor(() => expect(stream.calls).toHaveLength(1));
     expect(stream.calls[0]).toContain('/api/agent/sessions/s1/events/stream');
     expect(stream.calls[0]).toContain('after=0');
     // Still one after the frames arrive: a second stream would double-paint the screen.
     stream.push(frame({ sequence: 1, type: 'run_started', turn_id: 't1' }));
-    await vi.waitFor(() => expect(screen.getByText('正在执行')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.getByTestId('agent-activity')).toBeTruthy());
+    expect(useAgentStore.getState().streams.s1.projection.turns.t1.outcome).toBe('running');
     expect(stream.calls).toHaveLength(1);
   });
 
@@ -374,7 +517,7 @@ describe('<App>', () => {
       '/api/agent/sessions?': pageOf([sessionRow('s1', { title: '续写第八章' })]),
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /续写第八章/ }));
+    fireEvent.click(await findTaskButton(/续写第八章/));
     await vi.waitFor(() => expect(stream.calls).toHaveLength(1));
 
     stream.push(
@@ -398,6 +541,8 @@ describe('<App>', () => {
   it('sends the composer text to the real message endpoint with a request id', async () => {
     const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
     stubRoutes({
+      '/onboarding': ok({ project_id: 'alpha', scope: 'app:alpha', exists: true, is_implicit: false, name: 'Alpha', eligible: false, saved_chapter_path: null }),
+      '/api/story/projects': ok({ projects: [{ id: 'alpha', name: 'Alpha', is_implicit: false }], unclaimed_projects: [] }),
       '/api/config': ok(config()),
       '/context-preview': ok({
         project_id: 'alpha',
@@ -433,7 +578,7 @@ describe('<App>', () => {
       '/events/stream': async () => new Response(null, { status: 200 }),
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /续写第八章/ }));
+    fireEvent.click(await findTaskButton(/续写第八章/));
 
     const box = await screen.findByLabelText('创作要求');
     fireEvent.change(box, { target: { value: '把结尾改得更冷一点' } });
@@ -447,7 +592,7 @@ describe('<App>', () => {
     await vi.waitFor(() => expect(screen.getByLabelText('创作要求')).toHaveProperty('value', ''));
   });
 
-  it('blocks the composer with a reason when no task is open', async () => {
+  it('首页没有输入时禁发，作者可以直接输入开始新对话', async () => {
     stubRoutes({
       '/api/config': ok(config()),
       '/api/agent/sessions?': pageOf([]),
@@ -457,6 +602,7 @@ describe('<App>', () => {
 
     const send = screen.getByRole('button', { name: '发送' });
     expect((send as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/先选择或新建一个任务/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: '创作要求' }), { target: { value: '开始讨论这本书' } });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
   });
 });

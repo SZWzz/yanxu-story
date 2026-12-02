@@ -117,3 +117,44 @@ describe('theme preference', () => {
     setter.mockRestore();
   });
 });
+
+it('restores the desktop appearance on a fresh sidecar origin and syncs an explicit choice', async () => {
+  const setTheme = vi.fn(async () => ({ kind: 'saved' }));
+  window.yanxuDesktop = { isDesktop: true, getStatus: async () => ({ theme: 'dark' }), setTheme } as unknown as Window['yanxuDesktop'];
+  try {
+    useThemeStore.getState().hydrate();
+    await vi.waitFor(() => expect(useThemeStore.getState().resolved).toBe('dark'));
+    useThemeStore.getState().applyServerDefault('light');
+    expect(useThemeStore.getState().resolved).toBe('dark');
+    useThemeStore.getState().setTheme('system');
+    await vi.waitFor(() => expect(setTheme).toHaveBeenCalledWith('system'));
+  } finally { delete window.yanxuDesktop; }
+});
+
+it('ignores a late desktop appearance after the author makes a new choice', async () => {
+  let finish!: (status: unknown) => void;
+  window.yanxuDesktop = { isDesktop: true, getStatus: () => new Promise(resolve => { finish = resolve; }), setTheme: async () => ({ kind: 'saved' }) } as unknown as Window['yanxuDesktop'];
+  try {
+    useThemeStore.getState().hydrate();
+    useThemeStore.getState().setTheme('light');
+    finish({ theme: 'dark' });
+    await Promise.resolve();
+    expect(useThemeStore.getState().resolved).toBe('light');
+  } finally { delete window.yanxuDesktop; }
+});
+
+it('paints the desktop snapshot immediately while its async status is still pending', () => {
+  window.yanxuDesktop = { isDesktop: true, initialTheme: 'dark', getStatus: () => new Promise(() => {}) } as unknown as Window['yanxuDesktop'];
+  try {
+    expect(useThemeStore.getState().hydrate()).toBe('dark');
+    expect(root.dataset.theme).toBe('storyide-dark');
+  } finally { delete window.yanxuDesktop; }
+});
+
+it('refreshes the document appearance hint when the author changes theme', () => {
+  window.yanxuDesktop = { isDesktop: true, initialTheme: 'dark', getStatus: async () => ({ theme: 'dark' }), setTheme: async () => ({ kind: 'saved' }) } as unknown as Window['yanxuDesktop'];
+  try {
+    useThemeStore.getState().setTheme('light');
+    expect(new URL(location.href).searchParams.get('desktopTheme')).toBe('light');
+  } finally { delete window.yanxuDesktop; }
+});
