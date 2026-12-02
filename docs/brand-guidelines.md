@@ -54,6 +54,9 @@ The 1:1 mark combines a page or writing surface with one continuous story line, 
 - `frontend/public/logo.svg` is the application mark; as of 0.4.0 it is used on the login surface. The icon rail still leads with the project name and does not carry the mark.
 - `frontend/public/favicon.svg` is the simplified browser mark, and the source for the 16px/32px PNGs.
 - `frontend/brand/icon-master.svg` is the full-detail master behind the 180/192/512 rasters.
+- Since the 2026-11 rebrand the mark sits on a **paper tile** with an ink drawing, not on a blue
+  field: the tile is `#F8F4E9`, the mark is `#21201C`, and the PWA chrome uses the 墨青 canvas
+  `#E9EDED` with theme colour `#70868B`.
 - The effective drawing area keeps at least 12.5% clear space inside the viewBox.
 - The icon must remain recognizable at 16px, 28px, 64px, 180px, 192px and 512px exports.
 
@@ -63,16 +66,20 @@ The 1:1 mark combines a page or writing surface with one continuous story line, 
 
 | Name | Hex | Usage |
 | --- | --- | --- |
-| StoryIDE Blue | #2563EB | Primary mark, PWA theme color, primary brand emphasis |
-| StoryIDE Blue Dark | #1D4ED8 | Hover/emphasis where a darker brand tone is needed |
-| StoryIDE Blue Light | #60A5FA | Dark-theme/reversed mark and emphasis |
+| Ink Green (墨青) | #70868B | PWA `theme_color`, primary brand emphasis |
+| Ink Green Deep | #5A6E73 | Hover/emphasis where a darker brand tone is needed |
+| Ink Green Light | #93A6AA | Dark-theme/reversed emphasis |
 
 ### Secondary Colors
 
 | Name | Hex | Usage |
 | --- | --- | --- |
-| Brand Ink | #0F172A | Wordmark and dark text on light surfaces |
-| Brand Paper | #F8FAFC | Reversed wordmark and light mark details |
+| Brand Ink | #21201C | Wordmark, mark drawing and dark text on light surfaces |
+| Icon Paper | #F8F4E9 | Icon tile behind the mark |
+| Canvas | #E9EDED | PWA `background_color` and the workspace canvas |
+
+> The pre-2026-11 palette (StoryIDE Blue `#2563EB` / `#1D4ED8` / `#60A5FA`, paper `#F8FAFC`)
+> is retired. Blue survives only in third-party UI chrome, never in brand assets or PWA metadata.
 
 ### Accent Colors
 

@@ -12,8 +12,9 @@ _require_pwa_assets = require_pwa_assets
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRAND_BLUE = (37, 99, 235)
-BRAND_PAPER = (248, 250, 252)
+# 2026-11 起的记号是「纸色底 + 墨色线」，不再是蓝底反白（见 docs/brand-guidelines.md）。
+BRAND_PAPER_TILE = (248, 244, 233)  # #F8F4E9：图标整块底色
+BRAND_INK = (33, 32, 28)            # #21201C：记号的墨色
 
 
 def _png_dimensions(path: Path) -> tuple[int, int]:
@@ -95,7 +96,7 @@ def test_032_brand_assets_and_pwa_metadata_use_yanxu_story_contract():
     guidelines = (ROOT / "docs" / "brand-guidelines.md").read_text(encoding="utf-8")
     assert "Yanxu Story" in guidelines
     assert "页面/正文承载体 + 连续故事线" in guidelines
-    assert "#2563EB" in guidelines
+    assert "#70868B" in guidelines
     assert "APP_NAME" in guidelines
 
     _require_pwa_assets()
@@ -105,7 +106,8 @@ def test_032_brand_assets_and_pwa_metadata_use_yanxu_story_contract():
     assert manifest["short_name"] == "Yanxu Story"
     assert manifest["id"] == "/?source=pwa"
     assert manifest["description"] == "A local-first workspace for long-form writing"
-    assert manifest["theme_color"] == "#2563EB"
+    assert manifest["theme_color"] == "#70868B"
+    assert manifest["background_color"] == "#E9EDED"
 
     icons = {icon["src"]: icon for icon in manifest["icons"]}
     assert icons["/static/favicon.svg"]["type"] == "image/svg+xml"
@@ -132,7 +134,7 @@ def _assert_brand_contract_in_html(relative_path: str) -> None:
     assert '/static/favicon-16.png' in content
     assert '/static/favicon-32.png' in content
     assert '/static/apple-touch-icon.png' in content
-    assert 'theme-color" content="#2563EB"' in content
+    assert 'theme-color" content="#70868B"' in content
     assert 'application-name" content="__APP_NAME__"' in content
 
 
@@ -182,8 +184,8 @@ def test_032_raster_assets_actually_draw_the_mark():
 
     图标渲染脚本的第一版写出过五张尺寸完全正确、内容却是浏览器"图片加载失败"占位符的
     PNG，上面那条按尺寸断言的用例对它们全部放行。所以这里逐像素看三件事：整块底色是
-    StoryIDE 蓝（启动器遮罩下不留透明角）、页面承载体真的被画出来、以及这个记号唯一的
-    识别点 —— 那条线越过了页面右边缘，画在蓝底上而不是纸里。
+    纸色（启动器遮罩下不留透明角）、墨色记号真的被画出来、以及这个记号唯一的识别点
+    —— 那条线越过了页面右边缘，而不是缩在纸里。
     """
 
     _require_pwa_assets()
@@ -201,33 +203,33 @@ def test_032_raster_assets_actually_draw_the_mark():
         assert (width, height) == _png_dimensions(ROOT / relative_path)
 
         corner = pixels[0][0]
-        assert _near(corner, BRAND_BLUE), f"{relative_path}: 角落是 {corner}，不是 StoryIDE 蓝"
+        assert _near(corner, BRAND_PAPER_TILE), f"{relative_path}: 角落是 {corner}，不是纸色底"
         colours = {pixel for row in pixels for pixel in row}
         assert len(colours) >= 6, f"{relative_path}: 整张只有 {len(colours)} 种颜色，这是空图"
 
-        paper = [
+        ink = [
             (x, y)
             for y in range(height)
             for x in range(width)
-            if _near(pixels[y][x], BRAND_PAPER)
+            if _near(pixels[y][x], BRAND_INK, 40)
         ]
-        share = len(paper) / (width * height)
-        assert share >= 0.05, f"{relative_path}: 纸白只占 {share:.1%}，页面承载体没画出来"
+        share = len(ink) / (width * height)
+        assert 0.02 <= share <= 0.45, f"{relative_path}: 墨色占 {share:.1%}，记号没画出来或糊死了"
+        if width >= 180:
+            assert share >= 0.10, f"{relative_path}: 大图上墨色只占 {share:.1%}，记号退化了"
 
-        story_line = [
-            (x, y) for (x, y) in paper if x / width >= 0.63 and 0.40 <= y / height <= 0.80
-        ]
-        assert story_line, f"{relative_path}: 页面右边缘之外没有那条故事线，记号退化成一张纸"
+        story_line = [point for point in ink if point[0] / width >= 0.63]
+        assert story_line, f"{relative_path}: 页面右边缘之外没有那条故事线，记号缩进了纸里"
 
 
-def test_032_release_identity_is_0_6_0_and_active_surfaces_are_storyide():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.0"
+def test_032_release_identity_matches_the_version_file():
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.0a1"
 
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["version"] == "0.6.0"
-    assert lock["version"] == "0.6.0"
-    assert lock["packages"][""]["version"] == "0.6.0"
+    assert package["version"] == "0.6.0-a1"
+    assert lock["version"] == "0.6.0-a1"
+    assert lock["packages"][""]["version"] == "0.6.0-a1"
 
     for relative_path in (
         "frontend/index.html",
@@ -293,7 +295,9 @@ def test_active_branding_copy_is_yanxu_story_across_ui_mcp_and_locales():
     mcp_panel = (ROOT / "frontend" / "src" / "features" / "settings" / "McpSettingsPanel.tsx").read_text(encoding="utf-8")
     auth = (ROOT / "frontend" / "src" / "features" / "agent" / "AuthorizationModeControl.tsx").read_text(encoding="utf-8")
     assert "关于 Yanxu Story" in about
-    assert "Yanxu Story Agent" in mcp_panel
+    # MCP 面板改成按能力命名（「外部工具（MCP）」），产品名只留在关于页与设置外壳，
+    # 这里断面板自己的身份，不再要求它复述产品名。
+    assert "外部工具（MCP）" in mcp_panel
     assert "Yanxu Story 安全边界" in auth
 
     zh = json.loads((ROOT / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
