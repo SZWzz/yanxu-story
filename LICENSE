@@ -1,0 +1,60 @@
+Copyright © 2026 Yanxu Story. All rights reserved.
+
+Yanxu Story is proprietary software. This repository and all of its contents — source
+code, executables, installers, documentation, designs, icons, themes, and bundled skills
+and templates — are the proprietary property of Yanxu Story and are protected by
+copyright law and applicable international copyright treaties. It is not open source.
+
+## 1. No default license
+
+No right to use, copy, modify, translate, compile, distribute, rent, lend, resell, or
+publicly communicate the software, in whole or in part, is granted except:
+
+1. under purchase terms or a separate written license agreement (a "License"), within the
+   scope that License defines;
+2. where applicable law expressly permits and cannot be contractually excluded (for
+   example, reverse engineering strictly necessary for interoperability); or
+3. for one backup copy, which must not be used apart from the licensed installation.
+
+A License grants a right of use only. It does not transfer copyright, and it may not be
+sublicensed or transferred unless the purchase terms say otherwise.
+
+## 2. Prohibited
+
+Without a License, you must not:
+
+- remove, obscure, or alter this file, copyright notices, attribution, or license
+  verification mechanisms;
+- circumvent, crack, or forge a license file or license state;
+- make the software or a modified version available to anyone who is not licensed,
+  including repackaged "portable", "cracked", or "all-in-one" builds;
+- use the Yanxu Story name, marks, or icons in a way that suggests origin or endorsement.
+
+The project name and marks are protected separately as trademarks and are not granted
+with any license to the code.
+
+## 3. Third-party components
+
+The software contains or links third-party components (for example yanxu-harness,
+llama.cpp, beautiful-ui-derived styles, editor and icon libraries), each licensed under
+its own terms. Their texts and notices are in [`docs/licenses/`](docs/licenses/) and in
+[`vendor/harness/THIRD_PARTY_NOTICES.md`](vendor/harness/THIRD_PARTY_NOTICES.md). Those
+licenses are not affected by this file, and the notices must be preserved in any
+distribution.
+
+## 4. No warranty; limitation of liability
+
+The software is provided "as is", without warranty of any kind, express or implied,
+including merchantability, fitness for a particular purpose, and non-infringement. To the
+maximum extent permitted by law, the authors are not liable for any direct, indirect,
+incidental, or consequential loss arising from use of, or inability to use, the software.
+
+## 5. Termination
+
+Any breach of this file or of a License terminates the License automatically. On
+termination you must stop using the software and destroy all copies.
+
+## 6. Contact
+
+For licensing, purchase, and business enquiries, use the contact details published on the
+project's official page.

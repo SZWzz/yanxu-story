@@ -3,11 +3,11 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "storyide"
+name = "yanxu-story"
 dynamic = ["version"]
 description = "A local-first narrative writing workspace for long-form authors"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "Proprietary"}
 authors = [
     {name = "Yanxu"}
 ]
@@ -26,7 +26,7 @@ classifiers = [
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
+    "License :: Other/Proprietary License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -60,12 +60,18 @@ dependencies = [
     # 独立 Agent Harness（本地工作名 yanxu-harness）：核心循环、消息、流、队列与取消都来自这个包，
     # 旧路径 backend/agent_core 只是指向同一批对象的别名。版本**钉死**：发行物随仓库提供在
     # `vendor/harness/`，digest 在 `scripts/harness_artifact_pins.py`，本地/CI/容器一律先从
-    # wheelhouse 安装这一份（`scripts/build_harness_wheel.py`），不依赖不存在的 PyPI 版本，
+    # wheelhouse 安装这一份（`scripts/build_harness_wheel.py`），不跟 PyPI 索引漂移，
     # 也不再从项目内 `packages/agent-harness` 现场打包（方案 §6；门见 tests/test_harness_artifact_lock.py）。
-    "yanxu-harness==0.3.0a1",
+    "yanxu-harness==0.5.0a1",
 ]
 
 [project.optional-dependencies]
+# 外部工具（MCP）可选 extra（YMC07）：只引用**同一个**固定发行物的 `[mcp]` 能力。
+# 基础安装不装 SDK；未启用 MCP 时普通启动、全部既有测试与 Docker 默认构建都不需要它。
+# 树外安装证明见 `scripts/ymc_packaging_proof.py`。
+mcp = [
+    "yanxu-harness[mcp]==0.5.0a1",
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
@@ -79,10 +85,10 @@ retrieval-native = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/gamosoft/StoryIDE"
-Documentation = "https://github.com/gamosoft/StoryIDE#readme"
-Repository = "https://github.com/gamosoft/StoryIDE"
-Issues = "https://github.com/gamosoft/StoryIDE/issues"
+Homepage = "https://github.com/SZWzz/yanxu-story"
+Documentation = "https://github.com/SZWzz/yanxu-story#readme"
+Repository = "https://github.com/SZWzz/yanxu-story"
+Issues = "https://github.com/SZWzz/yanxu-story/issues"
 
 [project.scripts]
 # Main application —— 必须指到**被装出去**的包里的函数。
@@ -90,12 +96,13 @@ Issues = "https://github.com/gamosoft/StoryIDE/issues"
 # 装完 wheel 敲 `storyide` 就是 ModuleNotFoundError（守卫见
 # tests/test_agent_core_boundaries.py::test_declared_console_scripts_are_all_installable，
 # 作者裁定 #24：修入口，不删声明）。`python run.py` 仍然是仓库内的开发入口。
+yanxu-story = "backend.cli:main"
 storyide = "backend.cli:main"
 # MCP server for AI assistants
 storyide-mcp = "mcp_server:main"
 
 [tool.setuptools]
-packages = ["backend", "backend.agent_core", "backend.agent_runtime", "backend.bootstrap", "backend.http", "backend.http.routers", "mcp_server", "plugins"]
+packages = ["backend", "backend.agent_core", "backend.agent_runtime", "backend.auth", "backend.bootstrap", "backend.http", "backend.http.routers", "backend.remote", "mcp_server", "plugins", "skills"]
 include-package-data = true
 
 [tool.setuptools.dynamic]
@@ -110,4 +117,12 @@ version = {file = "VERSION"}
     "*.js",
     "*.svg",
     "*.md",
+]
+skills = [
+    "*/SKILL.md",
+    "*/LICENSE",
+    "*/.storyide-routing.json",
+    "*/*/*.md",
+    "*/*/*.json",
+    "*/*/*.py",
 ]
