@@ -1,0 +1,11 @@
+Composer popovers,2026-11-04
+RED:8 layout failures; knowledge title/description offset8px; reference intro11px.
+RED:author description click did not select author.
+RED:Select.Value desktop14px/mobile16px; now13px.
+First broad browser:19 passed/1 failed (Escape ownership during nested Select opening); retained /tmp/yanxu-composer-popovers-browser.log.
+After explicit nested Select keyboard ownership:focused runtime1 passed.
+Final unit/design:111 passed/10 files;4.23s.
+Final build incl typecheck:PASS;349 production files;source digest396.
+Final browser:20 passed;1.1m;0 failed/skipped.
+Coverage:732/390px light/dark; actual value font13px; title/hint alignment; field/list bounds; nested Escape; focus restoration; drafts; author POV; authorization regression; local stub runtime.
+No author-data writes,no real Provider,no index operations.

@@ -1,0 +1,8 @@
+{
+  "pid": 7230,
+  "url": "http://127.0.0.1:8765/",
+  "onboarding_api": "ready",
+  "existing_project_auto_guide": false,
+  "business_row_counts_unchanged": true,
+  "backup": "<REPO>/data/.storyide/backups/pre-onboarding-20261108-story.sqlite3"
+}

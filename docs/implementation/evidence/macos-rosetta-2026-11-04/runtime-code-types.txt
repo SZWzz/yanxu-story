@@ -1,0 +1,3 @@
+Main process 5583: ARM64
+Frozen Python sidecar 5591: ARM64
+Both verified using /usr/bin/sample, 2026-11-04. No author process restart.

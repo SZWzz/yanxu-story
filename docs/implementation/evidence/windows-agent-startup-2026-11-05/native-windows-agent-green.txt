@@ -1,0 +1,29 @@
+2026-11-05T13:04:43.7876700Z ##[group]Run python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-win32-x64/resources/sidecar/yanxu-sidecar.exe"
+2026-11-05T13:04:43.7877830Z [36;1mpython desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-win32-x64/resources/sidecar/yanxu-sidecar.exe"[0m
+2026-11-05T13:04:43.7940276Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-05T13:04:43.7940538Z env:
+2026-11-05T13:04:43.7940705Z   PYTHON_VERSION: 3.12
+2026-11-05T13:04:43.7940879Z   NODE_VERSION: 22
+2026-11-05T13:04:43.7941070Z   pythonLocation: C:\hostedtoolcache\windows\Python\3.12.10\x64
+2026-11-05T13:04:43.7941374Z   PKG_CONFIG_PATH: C:\hostedtoolcache\windows\Python\3.12.10\x64/lib/pkgconfig
+2026-11-05T13:04:43.7941792Z   Python_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+2026-11-05T13:04:43.7942180Z   Python2_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+2026-11-05T13:04:43.7943528Z   Python3_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+2026-11-05T13:04:43.7943864Z ##[endgroup]
+2026-11-05T13:04:49.4513063Z diagnostic: fsync read-only file OSError: [Errno 9] Bad file descriptor
+2026-11-05T13:04:49.4513909Z task list: 200 {"project_id": "default", "tasks": []}
+2026-11-05T13:04:49.4514633Z session list: 200 {"project_id": "default", "sessions": [], "next_cursor": null, "has_more": false}
+2026-11-05T13:04:49.4515187Z session create: 200
+2026-11-05T13:04:49.4518451Z message submission: 202 {"created": true, "session": {"id": "agent_session_428f99decca6408d8aa9e729e321b6b4", "project_id": "default", "agent_id": "agent_aeacabeee12f4681a78b19cd8c9bf629", "chapter_id": null, "title": "packaged Agent regression", "context": {}, "authorization_mode": "auto", "created_at": "2026-11-05T13:04:48.067160+00:00", "updated_at": "2026-11-05T13:04:48.067160+00:00", "archived": false}, "turn": null, "submission": {"submission_id": "agent_submission_66d46883a76a40a29c6868f312b6616f", "session_id": "agent_session_428f99decca6408d8aa9e729e321b6b4", "request_id": "packaged-turn-check", "status": "preparing", "turn_id": null, "preparation_attempt": 1, "error_code": "", "error_message": "", "created_at": "2026-11-05T13:04:48.136Z", "updated_at": "2026-11-05T13:04:48.136Z"}}
+2026-11-05T13:04:49.4532589Z final turn: {"id": "agent_turn_cffb03bbff8d4e13a2d9626e643ae962", "session_id": "agent_session_428f99decca6408d8aa9e729e321b6b4", "project_id": "default", "status": "succeeded", "pending_interaction": null, "request_id": "packaged-turn-check", "prompt": "请只回复一句确认，不修改文件。", "chapter_id": null, "context": {"agent_request_options": {"reasoning_effort": null, "skills": []}, "context_version": 2, "work_scope": "project", "knowledge_mode": "author", "resolved_knowledge_mode": "author", "scope": "author", "viewer_entity_id": "", "viewer_entity_source": "", "chapter_id": "", "story_position_id": "", "reader_position_id": "", "narration": "unspecified", "requires_context": false, "policy_fingerprint": "2b169a417688629057301ab1449252185e2fdfde8862efcfbcc2a3dd8938f379", "query": "请只回复一句确认，不修改文件。", "agent_memory_snapshot": {"project_id": "default", "agent_id": "agent_aeacabeee12f4681a78b19cd8c9bf629", "memory_revision": 0, "scope_fingerprint": "2b169a417688629057301ab1449252185e2fdfde8862efcfbcc2a3dd8938f379", "sources": [], "omitted": [], "budget": {"token_limit": 1500, "included_tokens": 0, "byte_limit": 8192, "included_bytes": 257}, "fingerprint": "c79c7739c1bd0cd5621b399e984270604e45e20bda529fb7c5ac83bcfa66e143"}, "scene": "chapter_generation", "context_char_budget": 120000, "context_token_budget": 13333, "context_window_source": "unknown", "mcp_attachment": {"servers": [], "tool_aliases": [], "errors": []}}, "assistant_text": "Packaged Agent round trip verified.", "error_code": null, "error_message": null, "attempt_count": 1, "created_at": "2026-11-05T13:04:48.358744+00:00", "updated_at": "2026-11-05T13:04:48.942129+00:00", "version": 3, "attempts": [{"id": "agent_attempt_06f961039bfd42b0ad1641eef1c56ed2", "turn_id": "agent_turn_cffb03bbff8d4e13a2d9626e643ae962", "run_id": "agent_run_15bb7d68fb804035887e6e82b3b19532", "attempt_no": 1, "trigger": "submit", "status": "succeeded", "retry_of_attempt_id": null, "error_code": null, "created_at": "2026-11-05T13:04:48.358744+00:00", "started_at": "2026-11-05T13:04:48.432213+00:00", "completed_at": "2026-11-05T13:04:48.942129+00:00", "usage": {"requests": 1, "tool_calls": 0, "input_tokens": 12, "max_input_tokens": 12, "output_tokens": 8, "total_tokens": 20, "cost": null, "price_version": null, "duration_ms": 139}, "feedback": null}], "usage": {"state": "complete", "attempts": 1, "reported_attempts": 1, "requests": 1, "tool_calls": 0, "input_tokens": 12, "output_tokens": 8, "total_tokens": 20, "cost": null, "price_version": null}, "can
+2026-11-05T13:04:49.4539613Z packaged Agent turn: passed
+2026-11-05T13:04:49.4539992Z ---- frozen sidecar log ----
+2026-11-05T13:04:49.4540394Z INFO:     Started server process [8340]
+2026-11-05T13:04:49.4541018Z INFO:     Waiting for application startup.
+2026-11-05T13:04:49.4541435Z INFO:     Application startup complete.
+2026-11-05T13:04:49.4541990Z INFO:     Uvicorn running on http://127.0.0.1:57986 (Press CTRL+C to quit)
+2026-11-05T13:04:49.4542510Z INFO:     Vault index rebuilt in 0.00s (0 notes)
+2026-11-05T13:04:49.4542778Z 
+2026-11-05T13:04:49.4543036Z agent_v2_submissions [('queued', '', '')]
+2026-11-05T13:04:49.4543448Z agent_v2_turns [('succeeded', None, None)]
+2026-11-05T13:04:49.4543844Z agent_v2_attempts [('succeeded', None, None)]

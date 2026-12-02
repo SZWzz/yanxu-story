@@ -1,0 +1,36 @@
+.F..                                                                     [100%]
+=================================== FAILURES ===================================
+_______ test_macos_ci_accepts_the_native_python_machine_name[x64-x86_64] _______
+
+tmp_path = PosixPath('<temporary-path>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b6b3950>
+arch = 'x64', machine = 'x86_64'
+
+    @pytest.mark.parametrize(("arch", "machine"), [("arm64", "arm64"), ("x64", "x86_64")])
+    def test_macos_ci_accepts_the_native_python_machine_name(tmp_path, monkeypatch, arch, machine):
+        root = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((root / ".github/workflows/desktop-installers.yml").read_text(encoding="utf-8"))
+        step = next(step for step in workflow["jobs"]["macos"]["steps"] if step.get("name") == "Build the frozen sidecar")
+        # Execute the actual verification heredoc against a representative build layout.
+        inline = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        sidecar = tmp_path / "desktop/resources/sidecar"
+        (sidecar / "_internal/frontend/dist").mkdir(parents=True)
+        (sidecar / "_internal/frontend/dist/index.html").write_text("built", encoding="utf-8")
+        import json
+    
+        (sidecar / "build-info.json").write_text(json.dumps({"machine": machine, "python": "3.12"}), encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+>       exec(compile(inline.replace("${{ matrix.arch }}", arch), "<macos-build-verification>", "exec"), {})
+
+<repo>/tests/test_desktop_artifacts.py:24: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+>   ???
+E   AssertionError: {'machine': 'x86_64', 'python': '3.12'}
+
+<macos-build-verification>:4: AssertionError
+----------------------------- Captured stdout call -----------------------------
+sidecar build info: x86_64 3.12
+=========================== short test summary info ============================
+FAILED tests/test_desktop_artifacts.py::test_macos_ci_accepts_the_native_python_machine_name[x64-x86_64]
+1 failed, 3 passed in 0.07s

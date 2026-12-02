@@ -1,0 +1,68 @@
+{
+  "remote_provider_requests": 0,
+  "local_http_cases": [
+    {
+      "case": "normal_lf",
+      "stop_reason": "stop",
+      "raw_stop_reason": "stop",
+      "text_chars": 17,
+      "thinking_chars": 400,
+      "last_event": "done",
+      "error_code": null
+    },
+    {
+      "case": "normal_crlf",
+      "stop_reason": "stop",
+      "raw_stop_reason": "stop",
+      "text_chars": 17,
+      "thinking_chars": 400,
+      "last_event": "done",
+      "error_code": null
+    },
+    {
+      "case": "thinking_then_eof",
+      "stop_reason": "error",
+      "raw_stop_reason": null,
+      "text_chars": 0,
+      "thinking_chars": 400,
+      "last_event": "error",
+      "error_code": "provider_failed"
+    },
+    {
+      "case": "answer_and_finish_but_no_done",
+      "stop_reason": "error",
+      "raw_stop_reason": "stop",
+      "text_chars": 17,
+      "thinking_chars": 0,
+      "last_event": "error",
+      "error_code": "provider_failed"
+    },
+    {
+      "case": "done_without_final_separator",
+      "stop_reason": "error",
+      "raw_stop_reason": "stop",
+      "text_chars": 17,
+      "thinking_chars": 0,
+      "last_event": "error",
+      "error_code": "provider_failed"
+    },
+    {
+      "case": "pending_answer_finish_without_separator",
+      "stop_reason": "error",
+      "raw_stop_reason": null,
+      "text_chars": 0,
+      "thinking_chars": 400,
+      "last_event": "error",
+      "error_code": "provider_failed"
+    },
+    {
+      "case": "answer_then_eof_without_finish",
+      "stop_reason": "error",
+      "raw_stop_reason": null,
+      "text_chars": 17,
+      "thinking_chars": 0,
+      "last_event": "error",
+      "error_code": "provider_failed"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+ src/App.test.tsx > <App> > blocks the composer with a reason when no task is open
+ src/App.test.tsx > <App> > opening a task reads its timeline and holds exactly one event stream
+ src/App.test.tsx > <App> > searches on the server through the T13 parameter instead of filtering what loaded
+ src/design/numeric-guard.test.ts > 读数一律等宽 > 对话 · 尝试与用量 带 font-mono 或 numeric
+ src/design/scale-guard.test.ts > 退休的散值（U02 迁移完成后解封） > 源码里不存在 10px / 12px / 14px / 16px / 19px 的字号
+ src/design/scale-guard.test.ts > 元素之间的距离走 4pt 网格 > 不存在元素之间的半格间距
+ src/design/scale-guard.test.ts > 圆角只有四档 > 不存在越档或任意值的圆角
+ src/design/token-guard.test.ts > 颜色类名必须来自那一张色板 > 没有任何用了但色板里没有的颜色类名
+ src/features/agent/Composer.test.tsx > composer document import > does not add a context reference or clear the draft when import fails
+ src/features/agent/Composer.test.tsx > composer document import > imports Markdown from the plus button, adds successful documents as @ references, and preserves the draft
+ src/features/agent/Composer.test.tsx > composer document import > opens the picker and leaves the draft untouched when the chooser is canceled
+ src/features/agent/Composer.test.tsx > composer slash commands and target selection > shows workflows and targets in one command palette and selection never sends the draft
+ src/features/agent/Composer.test.tsx > composer task type > 工作流通过 slash 菜单选择，四项都在且默认不显示额外说明
+ src/features/agent/Timeline.test.tsx > Agent 能力状态 > 能力状态不显示时，同回合的已完成写入仍然可见
+ src/features/agent/Timeline.test.tsx > Timeline > lists what an approval will do before offering 批准
+ src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 运行中的回合把真实工具步骤显示在即时活动区，并保留取消操作
+ src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 真实思考流自动展开，并在最终回答开始时收起，思考段落错峰入场
+ src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 执行记录展开真实工具状态，Coding 显示文件路径但隐藏调用 ID 与结果
+ src/features/agent/Timeline.test.tsx > 结构化资料采用结果 > 直接显示部分采用和已确认提交，不能把工具成功当成全部完成
+ src/services/agent.test.ts > session mutations > creates a session in one named project

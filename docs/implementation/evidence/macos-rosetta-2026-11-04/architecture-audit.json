@@ -1,0 +1,510 @@
+{
+  "app": "<APPLICATIONS>/Yanxu Story.app",
+  "macos": "27.2",
+  "total_mach_o": 83,
+  "missing_arm64": [],
+  "binaries": [
+    {
+      "path": "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/app_shim_loader",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libvk_swiftshader.dylib",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Mantle.framework/Versions/A/Mantle",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/ReactiveObjC.framework/Versions/A/ReactiveObjC",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Yanxu Story Helper (GPU).app/Contents/MacOS/Yanxu Story Helper (GPU)",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Yanxu Story Helper (Plugin).app/Contents/MacOS/Yanxu Story Helper (Plugin)",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Yanxu Story Helper (Renderer).app/Contents/MacOS/Yanxu Story Helper (Renderer)",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Frameworks/Yanxu Story Helper.app/Contents/MacOS/Yanxu Story Helper",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/MacOS/Yanxu Story",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/Python.framework/Versions/3.12/Python",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/_cffi_backend.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/bcrypt/_bcrypt.abi3.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/cryptography/hazmat/bindings/_rust.abi3.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/httptools/parser/parser.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/httptools/parser/url_parser.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/libcrypto.3.dylib",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/libssl.3.dylib",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/pydantic_core/_pydantic_core.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_asyncio.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_bisect.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_blake2.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_bz2.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_cn.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_hk.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_iso2022.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_jp.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_kr.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_codecs_tw.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_contextvars.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_csv.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_ctypes.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_datetime.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_decimal.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_elementtree.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_hashlib.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_heapq.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_json.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_lzma.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_md5.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_multibytecodec.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_multiprocessing.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_opcode.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_pickle.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_posixshmem.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_posixsubprocess.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_queue.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_random.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_scproxy.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_sha1.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_sha2.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_sha3.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_socket.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_sqlite3.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_ssl.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_statistics.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_struct.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_uuid.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/_zoneinfo.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/array.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/binascii.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/fcntl.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/grp.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/math.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/mmap.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/pyexpat.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/readline.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/resource.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/select.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/syslog.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/termios.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/unicodedata.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/python3.12/lib-dynload/zlib.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/uvloop/loop.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/watchfiles/_rust_notify.abi3.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/websockets/speedups.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/wrapt/_wrappers.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/_internal/yaml/_yaml.cpython-312-darwin.so",
+      "architectures": [
+        "arm64"
+      ]
+    },
+    {
+      "path": "Contents/Resources/sidecar/yanxu-sidecar",
+      "architectures": [
+        "arm64"
+      ]
+    }
+  ],
+  "runtime_code_types": {
+    "main": "ARM64",
+    "sidecar": "ARM64"
+  }
+}

@@ -1,0 +1,37 @@
+[
+  {
+    "path": "frontend/src/features/agent/KnowledgeScopePopover.tsx",
+    "change": "modified",
+    "sha256": "9d3b02ea07dbdcea2ff868320f401f048b70e377bf259a037f8ad83dcf315c25"
+  },
+  {
+    "path": "frontend/src/features/agent/ReferenceProgressControls.tsx",
+    "change": "modified",
+    "sha256": "e830f1c4edfba45cbc4361afd403e583f7036e7e274eebb982a74ddc618d3c10"
+  },
+  {
+    "path": "frontend/src/features/agent/Composer.tsx",
+    "change": "modified",
+    "sha256": "a307d18272782f0af8b532bd7e62eb8dfebaa8bee5a67639cc78ae56ed8a4f69"
+  },
+  {
+    "path": "frontend/src/features/agent/authorization-mode.css",
+    "change": "modified",
+    "sha256": "5776fabca985a4c9aa9f560c3a052e9bfe08bb8211382ebf636c7d3aeffcd766"
+  },
+  {
+    "path": "frontend/src/features/agent/KnowledgeScopePicker.test.tsx",
+    "change": "modified",
+    "sha256": "8a07028bd2edb01074a22998e9247fe2a5a52d77e4a30c6e341eebf4e5031fe5"
+  },
+  {
+    "path": "frontend/src/features/agent/composer-popovers.css",
+    "change": "added",
+    "sha256": "6282a214fd06c1ed437bb146bffca3cb8e695e70e45fe2921cbc1a903805a7df"
+  },
+  {
+    "path": "frontend/browser-tests/composer-popover-layout.spec.ts",
+    "change": "added",
+    "sha256": "dc7b5205453b3e2a63f3b13732cf71b0872cb9d538c82052b35cdb53bae55199"
+  }
+]

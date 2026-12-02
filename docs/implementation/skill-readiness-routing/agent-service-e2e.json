@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-10-18T15:28:24.987334+00:00",
+  "provider": "injected deterministic CoreScript through production AgentService and installed Harness",
+  "before_change": {
+    "four_tool_batch_skill_count": 0,
+    "humanized_status": "required_tool_unavailable",
+    "source": "SR00 baseline experiment recorded in docs/superpowers/plans/2026-10-18-skill-readiness-routing-luna-plan.md §1.1",
+    "route_12000_schema_tokens": 3567,
+    "route_12000_declared_tools": 20,
+    "relationship_chain_present": false
+  },
+  "after_change": [
+    {
+      "flow": "selected_prose",
+      "status": "succeeded",
+      "author_prompt_count": 1,
+      "provider_request_count": 1,
+      "first_batch_declared_tool_count": 17,
+      "requested_tools": [],
+      "tool_request_event_count": 0,
+      "tool_execution_event_count": 0,
+      "capability_discovery_requests": 0,
+      "author_approval_events": 0,
+      "selected_prose_body_in_first_system_prompt": true,
+      "anti_ai_reference_loaded": false,
+      "ordinary_flow_has_no_selected_skill_marker": null,
+      "catalog_skill_count": 15,
+      "expected_tool_was_requested": null
+    },
+    {
+      "flow": "ordinary_question",
+      "status": "succeeded",
+      "author_prompt_count": 1,
+      "provider_request_count": 2,
+      "first_batch_declared_tool_count": 7,
+      "requested_tools": [
+        "read_chapter"
+      ],
+      "tool_request_event_count": 1,
+      "tool_execution_event_count": 1,
+      "capability_discovery_requests": 0,
+      "author_approval_events": 0,
+      "selected_prose_body_in_first_system_prompt": false,
+      "anti_ai_reference_loaded": false,
+      "ordinary_flow_has_no_selected_skill_marker": true,
+      "catalog_skill_count": null,
+      "expected_tool_was_requested": true
+    },
+    {
+      "flow": "relationship_read",
+      "status": "succeeded",
+      "author_prompt_count": 1,
+      "provider_request_count": 2,
+      "first_batch_declared_tool_count": 23,
+      "requested_tools": [
+        "read_chapter",
+        "list_story_relationships"
+      ],
+      "tool_request_event_count": 2,
+      "tool_execution_event_count": 2,
+      "capability_discovery_requests": 0,
+      "author_approval_events": 0,
+      "selected_prose_body_in_first_system_prompt": false,
+      "anti_ai_reference_loaded": false,
+      "ordinary_flow_has_no_selected_skill_marker": null,
+      "catalog_skill_count": null,
+      "expected_tool_was_requested": true
+    },
+    {
+      "flow": "anti_ai_reference",
+      "status": "succeeded",
+      "author_prompt_count": 1,
+      "provider_request_count": 2,
+      "first_batch_declared_tool_count": 7,
+      "requested_tools": [
+        "view_skill"
+      ],
+      "tool_request_event_count": 1,
+      "tool_execution_event_count": 1,
+      "capability_discovery_requests": 0,
+      "author_approval_events": 0,
+      "selected_prose_body_in_first_system_prompt": false,
+      "anti_ai_reference_loaded": true,
+      "ordinary_flow_has_no_selected_skill_marker": null,
+      "catalog_skill_count": null,
+      "expected_tool_was_requested": true
+    }
+  ],
+  "limits": [
+    "No real Provider or Jev quality canary was run.",
+    "Deterministic provider counts verify the service and installed Harness contract, not model quality."
+  ]
+}

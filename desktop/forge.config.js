@@ -1,0 +1,167 @@
+'use strict';
+
+/**
+ * Electron Forge configuration.
+ *
+ * The packaged app contains the shell (`src/`, `ui/`) inside `app.asar` and the
+ * frozen Python sidecar as an extra resource, copied verbatim next to it. The
+ * sidecar is intentionally *not* unpacked into the asar: it is a directory tree
+ * (`sidecar/_internal/...`) that the backend reads as ordinary files.
+ *
+ * Makers cover exactly the platforms the plan ships first: an assisted NSIS
+ * installer on Windows runners, DMG + ZIP on macOS runners, portable ZIP on
+ * Linux. Auto-update remains outside this internal test build.
+ *
+ * Windows used to ship Squirrel.Windows. Squirrel is a *one-click* installer: it
+ * copies the app into `%LOCALAPPDATA%` with no wizard, no directory choice and
+ * no Control Panel entry, so the only thing an author could do with the build was
+ * run the unpacked `Yanxu Story.exe` — which is exactly the "it just gives me an
+ * exe" report. NSIS gives the expected Windows experience: install-mode page,
+ * install-directory page, Start-menu/desktop shortcuts and an uninstall entry.
+ */
+
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+
+const { expectedArchFor, readBinaryArch, readBinaryPlatform } = require('./src/binary-arch');
+const { relocateResourceSymlinks } = require('./src/relocate-resources');
+
+module.exports = {
+  packagerConfig: {
+    name: 'Yanxu Story',
+    appBundleId: 'com.yanxustory.desktop',
+    appCategoryType: 'public.app-category.productivity',
+    icon: path.resolve(__dirname, 'assets', 'icon'),
+    asar: true,
+    // `desktop/resources/sidecar` is produced by `desktop/scripts/build-sidecar.py`.
+    extraResource: [path.resolve(__dirname, 'resources', 'sidecar')],
+    ignore: [
+      /^\/out($|\/)/,
+      /^\/build($|\/)/,
+      /^\/test($|\/)/,
+      /^\/resources($|\/)/,
+      /^\/scripts($|\/)/,
+      /^\/sidecar($|\/)/,
+      /^\/requirements-sidecar\.txt$/,
+      /^\/forge\.config\.js$/,
+      /^\/package-lock\.json$/,
+      /^\/node_modules($|\/)/,
+    ],
+  },
+  hooks: {
+    /**
+     * Ad-hoc sign the macOS bundle.
+     *
+     * This is NOT a release signature: there is no Developer ID and no
+     * notarization, so Gatekeeper still refuses a downloaded copy. What it fixes
+     * is the bundle's own consistency — an unsigned packager output has
+     * `Sealed Resources=none`, and macOS reports that as
+     * "code has no resources but signature indicates they must be present",
+     * which looks like a damaged download rather than an unidentified developer.
+     * The frozen sidecar is signed ad-hoc by PyInstaller already, and `--deep`
+     * keeps the nested frameworks consistent.
+     */
+    postPackage: async (_forgeConfig, options) => {
+      const fs = require('node:fs');
+      for (const outputPath of options.outputPaths || []) {
+        if (options.platform !== 'darwin') {
+          relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(outputPath, 'resources', 'sidecar'));
+          continue;
+        }
+        // `outputPaths` is the per-platform output directory (it contains the
+        // `.app`), not the bundle itself.
+        const bundles = fs.existsSync(outputPath) && outputPath.endsWith('.app')
+          ? [outputPath]
+          : fs.readdirSync(outputPath)
+            .filter((entry) => entry.endsWith('.app'))
+            .map((entry) => path.join(outputPath, entry));
+        if (bundles.length === 0) {
+          throw new Error(`no .app bundle found under ${outputPath}`);
+        }
+        for (const bundle of bundles) {
+          relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(bundle, 'Contents', 'Resources', 'sidecar'));
+          execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], {
+            stdio: 'inherit',
+          });
+          execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
+        }
+      }
+    },
+    /**
+     * Refuse to package a sidecar built for another CPU. `resources/sidecar` is
+     * a build artifact that survives between builds, so the alternative is an
+     * installer that only fails on the author's machine.
+     */
+    packageAfterCopy: async (_config, _buildPath, _electronVersion, platform, arch) => {
+      const executable = path.resolve(
+        __dirname,
+        'resources',
+        'sidecar',
+        platform === 'win32' ? 'yanxu-sidecar.exe' : 'yanxu-sidecar',
+      );
+      const actualPlatform = readBinaryPlatform(executable);
+      if (actualPlatform !== platform) {
+        throw new Error(`sidecar platform mismatch: ${executable} is ${actualPlatform}, packaging target is ${platform}`);
+      }
+      const actual = readBinaryArch(executable);
+      const expected = expectedArchFor(arch);
+      if (!expected) throw new Error(`unsupported target arch: ${arch}`);
+      if (actual !== expected) {
+        throw new Error(
+          `sidecar architecture mismatch: ${executable} is ${actual}, packaging target is ${expected}. ` +
+            'Rebuild it with desktop/scripts/build-sidecar.py using an interpreter of the target architecture.',
+        );
+      }
+    },
+  },
+  rebuildConfig: {},
+  makers: [
+    {
+      // `electron-forge-maker-nsis` wraps electron-builder's NSIS target. It
+      // builds on macOS/Linux too (electron-builder downloads its own
+      // `makensis`), so the installer can be produced and inspected locally
+      // instead of only on a Windows runner.
+      name: 'electron-forge-maker-nsis',
+      config: {
+        // The maker nests this whole object under electron-builder's `nsis` key,
+        // so `appId` cannot be set here. Pin the uninstall identity directly:
+        // it is what Windows uses to recognise an upgrade of an existing install,
+        // and deriving it from the package name would silently change it on a
+        // rename. Value is UUIDv5("com.yanxustory.desktop") in electron-builder's
+        // NSIS namespace, i.e. the same GUID `appId` would have produced.
+        guid: '8D909E92-8965-5E89-841A-EAC9368A349E',
+        artifactName: 'YanxuStorySetup.${ext}',
+        // Assisted installer: the author picks per-user/per-machine and the
+        // install directory instead of being installed silently.
+        oneClick: false,
+        perMachine: false,
+        allowElevation: true,
+        allowToChangeInstallationDirectory: true,
+        createDesktopShortcut: true,
+        createStartMenuShortcut: true,
+        shortcutName: 'Yanxu Story',
+        uninstallDisplayName: 'Yanxu Story',
+        // The workspace lives outside the install directory; an uninstall must
+        // never delete the author's projects or `.storyide` state.
+        deleteAppDataOnUninstall: false,
+        runAfterFinish: true,
+        installerIcon: path.resolve(__dirname, 'assets', 'icon.ico'),
+        uninstallerIcon: path.resolve(__dirname, 'assets', 'icon.ico'),
+        installerLanguages: ['zh_CN', 'en_US'],
+        displayLanguageSelector: true,
+      },
+    },
+    {
+      name: '@electron-forge/maker-dmg',
+      config: {
+        name: 'Yanxu Story',
+        format: 'ULFO',
+        icon: path.resolve(__dirname, 'assets', 'icon.icns'),
+      },
+    },
+    {
+      name: '@electron-forge/maker-zip',
+      platforms: ['darwin', 'win32', 'linux'],
+    },
+  ],
+};

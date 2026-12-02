@@ -6,6 +6,8 @@
 **HA03 分片计划**：[包内上下文机制迁移计划](standalone-harness-context-migration-plan.md)。
 **逐项验收**：[AC01–AC20 验收记录](standalone-harness-adoption-acceptance.md)（含未执行门清单与复跑入口）。
 
+**2026-10-18 子 Agent 接续裁定**：HR 修复已交付，当前定向复核 67 passed、vaultguard clean；**HA05 子 Agent 仍部分完成**。以[2026-10-18 修订的 SA00–SA09 方案](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)为唯一接续入口：先完整子运行底座，再只读协作首版，26 项首版 AC 通过前不关闭；后续自有草稿、受限业务写入、多层委派按 12 项分期条件验收。既有代码和 HR 修复复用，不再沿用“功能面全部完成”的历史摘要。
+
 | 阶段 | 状态 | 当次证据 |
 | --- | --- | --- |
 | G0 前置核对 | **通过**（真实模型评测/跨平台仍登记为未执行） | [基线](standalone-harness-adoption-baseline.md) §1 |
@@ -14,7 +16,7 @@
 | HA02 运行/存储/授权/账本适配 | **完成**（强恢复契约、调用身份、取消边界、证据提升、统一运行期限、三个 PTR 宿主回归） | [契约差异表 §9](standalone-harness-adoption-contracts.md) §9；账本 24 passed（含 `promote`）；期限 9 passed；授权/审批/交互/checkpoint 族 139 passed |
 | HA03 上下文、事件与诊断适配 | **部分完成**（属性已逐项复跑；包的通用上下文机制仍未接入） | 上下文/事件/诊断/DTO 族 **186 passed**（14 个文件）+ 事件流/交互线 11 passed；缺口见下 |
 | HA04 旧记录迁移与回退演练 | **部分完成**（合成旧库重开演练已做；跨引擎旧库演练需 pre-P10 worktree） | `tests/test_harness_adoption_migration_rehearsal.py` 3 passed；备份/删除/隔离/schema/旧库比较 **73 passed**；回退矩阵见契约差异表 §12 |
-| HA05 持久任务与 subagent 产品接入 | **部分完成**（子任务 S1–S4 与长任务的章节草稿/story job 已落地；草稿按作者决定绑定写作任务并支持显式跨会话续写；RAG 索引 job 按「非 agent 发起」分类） | 提交族 10 passed；子任务策略 12 + 存储 6 + 执行器 8 passed；schema/备份/删除 89 passed（契约差异表 §16 切片表） |
+| HA05 持久任务与 subagent 产品接入 | **部分完成**（既有 S1–S4、长任务与 HR 修复保留；子运行独立持久身份/租约、生产根预算、共享单槽等待、单孩子取消和真实进程恢复待 SA 首版验收） | 历史测试切片见契约差异表 §16；本次 67 项为 HR 定向复核。后续以 SA-AC01–26 和原长任务退出条件逐项关闭，不能只引用历史数量 |
 | HA06 故事任务评测与最终交付 | **部分完成**（计划 §11 第一批任务已全部有冻结夹具；真实模型质量与版本对照仍缺） | `tests/agent_runtime/test_story_eval_protocol.py` 12 passed；`scripts/ha06_story_eval_report.py` 8/8 PASS；见契约差异表 §15 |
 
 ## HA01：发行物与构建来源切换
@@ -541,3 +543,74 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q \
 而它们合计已接近 46 ms，即使全消掉也仍在 80 边缘 —— **是否把"客户端读取延迟"计入这条预算，属口径裁定**，
 留作者决定；我不改口径、不改帧、不改测量起止点。原始数据
 `docs/implementation/evidence/turn-timeline-2026-10-17.json`。
+
+### 2026-10-18 勘误（本轮修复发现；上文历史段按原样保留）
+
+1. **时间线表的数字与所引原始数据对不上。** 上文 §"贯穿时间线"那张表（`submit → claim` P95 8.71、
+   准备 16.65、`core` 29.17、`core_exit → settled` 2.92）与摘要里的客户端整回合 P95 84.10，都是按仓库量具的
+   次序统计定义**重算不出来**的值：对提交的 80 条记录复算应为 `submit → claim` **8.97**、准备 **16.15**、
+   `core` **32.41**、`core_exit → settled` **2.89**、服务端四段合计 **60.39**、客户端整回合 **88.42**；
+   原报告的 84.10 / 56.93 两个值在那份 JSON 里**不存在**。本轮新增
+   `scripts/summarize_turn_timeline.py` 与提交摘要 `evidence/turn-timeline-2026-10-17.summary.json`
+   （`--check` 可只读复验），原始 JSON 一个字节未改。详见
+   [evidence/p06-adoption-perf-2026-10-17.md §5.3](evidence/p06-adoption-perf-2026-10-17.md)。
+2. **SSE 子段归因（3.09 / 25.05 ms）撤回为未验证。** 那两段来自"另一趟加 SSE 打点"，提交的原始记录里
+   没有同窗 marks；`yield` 也不等于网络已发出。要恢复该结论必须补交可复跑的 opt-in 采集入口与同窗口
+   逐请求记录。因此"尾部大头是传输/读取延迟、服务端无 CPU 可省"这句**不再作为归因依据**；
+   `TCP_NODELAY` 那组对照对比的基线是错值，同样不作为"已排除主因"的证据。
+3. **RSS 的 6.9 MiB 不能归因于本次接入。** 上文的"接入降低 6.9 MiB"是**两棵快照之间**的中位差；
+   基线是干净快照 `3ee8f4f`，而接入起点（HA00）另有 **515 项 dirty 改动**，两侧并非"除目标变更外等价"。
+   没有等价的旧 dirty 快照就不造因果 A/B，本轮也不造。候选仍超预算约 1.6 MiB、整回合 ≤80 ms 仍**未达**，
+   两条原预算与两窗口条件都**不变**。
+4. **80 条是诊断窗口。** 量具的 `MIN_N_FOR_PERCENTILE=100`，所以摘要显式标
+   `thin_sample=true` / `usable_for_budget_gate=false`：它不能用来裁预算。
+
+## 2026-10-18：验收缺陷修复（HR00–HR07，已实施）
+
+按作者要求实施 [HR00–HR07 修复方案](../superpowers/plans/2026-10-18-harness-adoption-repair-deepseek-plan.md)：
+先关掉独立验收发现的 **2 个 P1 + 3 个 P2**，再收口两个相邻门禁（授权 API 组合 500、故事评测入口）。
+
+| 阶段 | 结果 |
+| --- | --- |
+| HR01 R1 子任务资料范围 | 新增 `backend/agent_child_scope.py`（唯一入口：持久范围事实 + 有界投影），登记与执行/恢复都走 `record_scope`；迁移 27 落 `scope_fact_json`/`scope_fingerprint`；无事实的旧行明确失败且不调用模型 |
+| HR02 R2 终态以持久事实为准 | `_payload_from_row` 不再「有正文就算成功」；终态写入加 CAS；新增「终态已落、父等待未结算」的补结算路径（幂等、不重跑模型） |
+| HR03 R3 幂等与原子准入 | `register_child_run_admitted` 把查重→一致→名额/额度→插入收进一个事务；迁移 28 落 `budget_requested`（区分原始请求与已批准） |
+| HR04 R4 RSS 量具 | 有界退出、坏样本逐条留档、参数校验、退出码合同（0/2/3）、平台单位显式 |
+| HR05 R5 性能证据 | 新增 `scripts/summarize_turn_timeline.py` + 提交摘要（`--check` 可只读复验）；证据页加 2026-10-18 勘误并撤回 SSE 强归因 |
+| HR06 两个相邻门禁 | 授权 API 组合 500 的根因是 `backend/bootstrap/lifecycle.py` 关停后不清运行时缓存（已修，最小组合/原组合/单跑三种运行都过）；评测入口补 `sys.path` 并加干净子进程验证 |
+| HR07 收口 | 六探针 6 passed；运行时组 1216 passed / 1 skipped；宿主组 258 passed；整库 37 failed / 4664 passed / 19 skipped（与接入轮基线逐条对照，31 条在册失败一条没变绿）；前端 typecheck 0（原 4 条既有已修）、单元 5 failed 与基线逐名相同、build 0、浏览器 19 failed vs 基线 20 failed（无新增） |
+
+结论照旧分开：**本轮缺陷关闭**（六探针全绿且语义未降低）；**性能仍未达标**（启动 RSS 超约 1.9 MiB、整回合沿用历史未达记录）；
+**HA 整体验收仍不通过**。详细命令、逐 node 证据与未跑门见
+[修复进度](harness-adoption-repair-progress.md)、[验收表 HR-AC01–24](harness-adoption-repair-acceptance.md)。
+本轮未提交、未推送，未调用真实 Provider/旧库/发布动作。
+
+
+## 2026-10-18：子 Agent 三步实施方案修订（未启动实现）
+
+按作者最新要求原地修订[SA00–SA09 方案](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)，新增[DeepSeek 交接提示](story-subagent-deepseek-handoff.md)。先完整子运行底座，再只读协作产品首版，最后自有草稿/受限写入/多层委派。首版由服务端策略限制只读和一层，未来能力明确排期；首版 26 项 AC 通过前 HA05 子 Agent 保持部分完成，其他 HA 门独立判断。同步更正 AC17/18 与交接顶部当前状态，不删除历史测试证据。
+
+本轮只读核对 HR 源码/交付，六探针及正式范围/终态/准入/量具/入口合计 **67 passed in 6.12s，vaultguard clean**。保留 HR 修复，实施计划明确真实根预算（移除生产 Infinity）、独立持久 run/attempt、lease/fencing、共享池单槽释放、孤儿安全重做、单孩子取消和六个真实进程故障窗口。后续另列 12 项分期验收，不以“后续扩展”关闭当前底座缺口。
+
+本轮仅修改方案/交接/状态文档，没有修改生产代码、迁移数据库或启动 SA 实现/会话，未提交推送。方案和交接源码锚点 **6 OK / 0 缺陷**；两份文档本地链接 **9/9 存在**；首版 26 + 后续 12 项编号唯一完整，文本差异检查通过。日志 `/tmp/yanxu-sa-plan-repair-check.log`；该定向门不替代完整 HR、HA 或 SA 验收。
+
+
+## 2026-10-18：SA实施后的独立复核，HA05继续部分完成
+
+[独立报告](reviews/2026-10-18-story-subagent-independent-review.md)确认同批多委派及隔离浏览器链已跑通（227项相关回归、9项前端单测、2项浏览器、11项离线安装均通过），固定0.2.0a1制品未变。但三项新反例稳定失败：活动取消后继续请求、失联重试实际超用根预算、POV初始投影泄漏正典。HA05子Agent保持部分，SA06不能按原“26通过”收口。完整门与真实Provider等状态独立保留；本轮只改审查/状态文档。
+
+
+## 2026-10-18：三个 P1 修复后的独立复验（预算仍未通过）
+
+当前结论见[修复复验报告](reviews/2026-10-18-story-subagent-p1-recheck.md)：取消与POV原反例已修复，原三个独立探针及新增五例共8 passed；但新增limit=2/grant=2恢复反例两项failed，实际总请求3/4次，根used仅2。失联固定估1且新attempt仍使用完整原划拨，R-SA02（P1）仍需修复，SA06 / HA05子Agent保持部分完成。先前“3项均失败”和“全部关闭”均由本条当前状态取代，原证据保留为历史。
+
+本轮实际运行Agent runtime全套1195 passed / 1 skipped（133.16s）、迁移/备份/删除/制品/唯一Core/SA05门禁90 passed（21.05s）、ChildRuns9 passed，Python均vaultguard clean。新增反例是Provider完成、usage/终态提交前的持久边界注入+实例恢复，不冒充OS退出证明。未重跑整库Python、全部前端/build/browser、安装脚本、性能、真实Provider、跨平台或mutation battery。本轮只增加独立探针、报告和验收状态，不改生产实现/制品/真实作者库，不提交推送。
+
+
+## 2026-10-18：根预算最终独立复验通过
+
+R-SA02已关闭，R-SA01/03保持关闭；当前SA06只读一层首版的独立缺陷阻断解除，按既有逐项证据收口，HA05其他任务与SA07–09、性能、真实Provider质量、发布面仍分别验收。原“预算失败/等复验”的当前状态由本条取代，原计数作为历史保留。[最终独立复验报告](reviews/2026-10-18-story-subagent-budget-acceptance.md)包含四条退出条件、实际读数和复跑命令。
+
+本轮原反例+实施方P1文件14 passed；独立实际Provider调用后os._exit(9)三例3 passed：limit=1时1+0、limit=2时1+1或2+0，实际派发=持久占用=根used，预留归零，无capped，重复恢复不重发/重计。全部runtime+迁移/备份/删除/制品/唯一Core/SA05六文件1289 passed / 1 skipped（160.70s，vaultguard clean）；ChildRuns9 passed、typecheck/build通过、隔离浏览器2 passed（24.2s）、离线安装11/11。
+
+量具口径已纠正：实施方claim_and_die_silent只循环charge_child_request后退出，证明占用后/模型调用前窗口，不证明实际Provider已调用。本轮新增独立进程三例真正经_run_child调用注入式Provider后退出，补足调用后/终态提交前窗口；不删原窗口。未重新认证整库37项失败归因，未跑全量前端/真实性能/真实Provider/跨平台/真实旧库/mutation battery。本轮只增加独立探针和验收材料，未改生产实现/制品/真实作者库，未提交推送。

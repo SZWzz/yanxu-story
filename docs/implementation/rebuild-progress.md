@@ -1,5 +1,246 @@
 # Yanxu（砚叙故事台）重建实施进度
 
+## 2026-11-06 全站后续精修
+
+- 按作者要求继续全部后续优化，沿用墨青基线与既有首页。覆盖主工作面、资料子面与设置分组；实际截图发现深色图谱内部 `.light` 重置表面 token、格式选择器宽度冲突、手机交付文件名被压缩，以及放大文稿后进入设置仍被文稿覆盖。
+- 修复图谱主题跟随、空态/无结果就地操作、失败重试、详情关闭与焦点、手机详情宽度/长标题；修复共享 Select/ComboBox 的宽度覆盖，交付列表手机文件名/元信息分行、下载可辨识，交付和项目目录失败可重试。任务更多菜单支持方向键/Home/End/Escape/Tab和点外关闭；图谱 JS 缩放/适配遵守减少动态效果。手机设置先取消文稿放大，再按新的单栏状态显示任务面，保留文稿。
+- 六项交互单元反例先失败后通过，补充三项 Shell 反例先失败后修复；浏览器证实深色表面白底、详情截断、选择器拉伸和文件名压缩，减少动态效果帧采样先失败后通过。新增11项浏览器全部通过；聚焦单元91通过。全量单元发现本轮新增的2px图标外边距违反4pt守卫，已改4px；已有资料工作流测试改为等待异步证据，保留原全部断言。最终全单元 **1810 passed / 168文件**。
+- 补查深色实心状态按钮对比度：红底白字3.31:1，新增实际删除确认反例先失败。增加红/绿前景token并桥接HeroUI；复测深色分别 **5.45:1 / 7.34:1**，浅色6.36:1 / 6.26:1。为补齐这项而主动中止首次全浏览器（57 passed，未当成整套通过）。最终全量 **308 passed / 2 failed**：两项仍期待旧灰色和旧空树文案，更新为当前语义表面和具名空态后，相关三文件 **26 passed / 0 failed**；310个不同用例均有通过记录。性能、懒加载、写作/审批/蓝图/资料保护均在同轮覆盖。
+- 最终 build/typecheck通过；重建的350个运行时文件与全量浏览器时sha256逐项一致（仅源码摘要更新），相关diff通过。[实施与验证](reviews/2026-11-06-sitewide-polish.md)、[全站截图、反例与最终日志](evidence/sitewide-polish-2026-11-06/README.md)。网页bundle已更新，未重打桌面包；作者服务/数据、真实Provider与Git index未操作。
+
+## 2026-11-06 连接设置与资料详情精修
+
+- 继续作者认可的墨青基线，保留首页。模型、网页搜索、外部工具改为共享分段控件下的三个内容面；可选分组首次访问才挂载，访问后保留未保存输入，完整设置页移除重复关闭。资料长名称换行，保留编辑动作空间。
+- 新增3项单元反例先失败；实际浏览器又确认桌面长名称 `nowrap`、手机设置抽屉未收起，浅深色4条先失败。手机抽屉补充单元反例先失败后修复，返回焦点适配收起后的入口。
+- 聚焦单元 **109 passed**；最终全前端 **1801 passed / 168文件**，build/typecheck通过。新增浏览器4种主题/宽度组合通过，检查三种未保存草稿保留、可选分组只读一次、无自动配置写入、长名称和按钮几何；扩大资料详情/编辑保护、MCP配置闭环、墨青基线和首页Logo，共 **20 passed / 0 failed**。相关diff检查通过。
+- [实施与验证](reviews/2026-11-06-settings-detail-polish.md)、[16张截图与原始日志](evidence/settings-detail-polish-2026-11-06/README.md)。网页bundle已更新，桌面包未重打；作者数据、真实Provider与Git index未操作。
+
+## 2026-11-03：独立专项验收通过，R-HUP-R1/R2关闭
+
+- 上轮原反例字节未改，H50/HUP/历史/独立反例+共享准入+原1M节点 **264 passed，63.42s**，全新pycache、vaultguard clean；补充恢复取消/receipt消失探针 **2 passed，0.82s**。
+- R1恢复失败后槽位释放、R2已applied结果只读重放均通过；真实子进程第二张审批通过。当前检查范围内未发现新增阻断缺陷。
+- typecheck/正式build通过；同7spec浏览器 **30 passed/0 failed，94.62s**，无retry/skip。原AC51/54及未重跑全量/desktop/性能/安装/真实模型继续按原边界，不改写成整体发布通过。
+- 本轮仅独立审查探针/证据与文档，未修改生产实现/原反例、真实vault或作者服务、index/提交发布；旧截图已恢复。完整[专项验收](reviews/2026-11-03-hup-r1r2-acceptance-review.md)。
+
+## 2026-11-03：复验 R1/R2 修复并复验（未提交）
+
+- 复验新增的两处缺口已修：**R-HUP-R1** 恢复成功准入后统一收敛产品 turn/attempt（失败/取消
+  终态 + 失败 run/Task），释放共享执行槽，原异常上抛；**R-HUP-R2** 已 applied 回执在额度耗尽
+  时按原身份只读重放，不建 reservation、不耗额度、handler 零调用，unknown/缺回执/参数变更/
+  并发仍拒绝。
+- 复验探针 **4 failed/1 passed → 5 passed**；新增 `tests/test_hup_recheck_2026_11_03.py`
+  **10 passed**（含真实子进程第二张审批：第一笔写入不重做、第二笔落盘一次、Provider 1 次）。
+- 聚焦 H50/HUP + 四份反例 + 复验探针 + 共享准入 + 1M 节点 **264 passed**（64.21s，vaultguard
+  clean）；全量 Python **5301 passed / 40 failed / 19 skipped**（fresh pycache，566.44s；40 条
+  失败集合与上轮逐条相同）；typecheck/build 通过；7 spec 浏览器 **30 passed/0 failed**（另有一次整套运行 `frontend/browser-tests/plan-authoring.spec.ts:87`
+  单条失败，定位为固定端口 stub teardown 未等进程退出；只改 teardown 后整套复跑 30/30，
+  未加 retry/skip、未改断言）。
+- 上轮“进程重启”用例据实改名为“重建服务”；真实 OS 子进程夹具补齐。AC09/AC20/AC32 改为
+  “实施方复验通过（待独立复核）”；整体验收仍未关闭（全量 frontend/全浏览器、desktop、
+  性能、安装器、真实 Provider 未重证）。
+- 逐条记录与边界见[复验修复记录](reviews/2026-11-03-hup-recheck-fixes.md)。
+
+## 2026-11-03：独立修复复验（历史记录，R1/R2 修复前）
+
+- 上轮反例字节未改，7项全通过；H50/HUP/历史/独立反例+完整共享准入+原1M节点 **249 passed，60.74s，vaultguard clean**；typecheck/build通过，相关7spec浏览器 **30 passed，93.82s**。
+- 新独立恢复反例 **4 failed/1 passed**，对应 **R-HUP-R1/P1**（checkpoint未来schema/异常退出后产品turn/attempt仍running，普通任务不能准入）和 **R-HUP-R2/P2**（已applied receipt读取被预算门提前拒绝）。暂停后不派发通过。
+- 确认DeepSeek原5项直接修复有效；AC09/20/32仍因相邻恢复合同未收口，AC31的原降限问题与unknown余额已修；上轮2条布局失败在本轮范围通过。
+- 二次审批“进程重启”用例是同进程新服务，不替代OS子进程证据；本轮未独立复跑全量、desktop/安装/性能/真实Provider，不为下方全部历史数字背书。未修改生产实现/原反例/index/提交发布，旧截图已恢复。
+- 完整[独立复验](reviews/2026-11-03-hup-fix-recheck.md)、[新增反例](reviews/2026-11-03-hup-recheck-probes.py)。
+
+## 2026-11-03：5项复核缺陷修复并复验（未提交）
+
+- 复核反例由 6 failed/1 passed 变 **7 passed**；新增回归 **14 passed**；全部 H50/HUP + 历史反例 **228 passed**
+  （32.64s，vaultguard clean）；lease/1M 重启节点 **2 passed**；共享准入 **20 passed**。
+- R01 计划先占共享执行槽再 claim 步骤，未占槽零 Provider/工具并返回 deferred；R02 二次挂起耐久写当前
+  attempt/lease 与 checkpoint，重启后批准沿原 Step/Run 恢复；R03 policy 按单位合并且降限不再被 token
+  规则吞掉；R04 普通工具只有 `reserved` + 持久 `dispatch_authorized` 才授权；R05 unknown 计入余额占用。
+- 前端 typecheck/build 通过；7 spec 浏览器 **30 passed/0 failed**（复核时 28/2）。窄屏改为等几何稳定
+  后量最终状态；首页 hero 构图（距底 >100）与会话贴底（16–24px）的合同已记录，未改首页设计。
+- 全量 Python **5291 passed/40 failed/19 skipped**（fresh pycache，561.77s）：40 与历史基线逐条重合，
+  增量 14 = 本轮新增回归；抽样 12 条在 HEAD `d36fc83` 干净 worktree 同样失败。首次沿用树内 pycache
+  为 41，差值来自指向旧 checkout 的 stale pyc 子进程（测量前提已记录）。平台/真实 Provider 未重证。
+- 完整逐条修复、布局合同决定、命令与边界见[修复记录](reviews/2026-11-02-hup-review-fixes.md)。
+
+## 2026-11-02：独立实施复核，5个缺陷重新打开
+
+- 当前dirty树的独立审查：既有H50/HUP+历史反例 **207 passed**；lease/1M重启节点 **2 passed**；新增反例 **6 failed/1 passed**，对应4个P1和1个P2，vaultguard clean。
+- Plan无槽位仍执行、恢复后第二次具体审批not found、带token的额度降限被忽略、普通工具重放执行2次/计量1次、unknown余额多报。AC09/20/31/32重新打开，不能按38/40或“只剩UI”收口。
+- typecheck/build通过；7spec浏览器 **28 passed/2 failed**。390正文稳定330px，126px属于动画取样；首页281.36px/会话24px需要布局合同对齐。保留原AC51/54待收口，不盲目为旧测试改首页。
+- 下方同引final6日志的220/33/2是历史摘要漂移，原日志实际232/21/2；本轮不据此重证全量或全部归因。全量/平台/真实性能/真实Provider本轮未跑。
+- 未手改生产实现、操作真实vault/作者服务或提交发布；仅审查探针、证据与进度文档。完整[复核与DeepSeek修复顺序](reviews/2026-11-02-hup-independent-review.md)。
+
+## 2026-11-02：最终门与 38/40（AC28/AC37 回归待修）
+
+- 最终门（2026-11-02 留档）：Python 全量 **5277 passed / 40 failed / 19 skipped / 0 deselected**（550.28s，`evidence/hup/18-gates/python-full-final-nodeselect.log`；40 = AC37 已知 41 条
+  减去 1 条已修 node，0 新增；skills 挂起 node 已通过，全量不再 deselect）。
+- 前端 **1729 passed / 21 failed**：与基线 21 个失败 node 完全相同（新增 node 全绿）。
+- 浏览器全量 **220 passed / 33 failed / 2 did not run**（`evidence/hup/18-gates/browser-full-final6.log`）；
+  本轮 7 个 spec 全绿，21 条逐 node 处置见 `evidence/hup/51-browser-disposition.md`。
+- desktop 69 passed；docs anchor 的 27 项既有问题未新增，`git diff --check` 干净。
+- 补充验收 38/40 已验证；AC05 已按作者批准方案 1 更正原反例（三份原反例 10 passed）。HEAD `d36fc83` 浏览器基线证明 reading-column 等 11 条为 HUP 期间真实回归，AC28/AC37 改回部分通过；见 `evidence/hup/51-head-baseline.md`。
+
+## 2026-11-02：AC20 planstep 具体工具审批
+
+- 计划步骤现在有真实的 `planstep` 产品回合（`context.kind=planstep`）：ask 模式挂起时把 pending +
+  `_core_checkpoint` 写进该回合，复用现有 Timeline 具体审批卡；批准后由计划驱动用同一 checkpoint
+  `harness.resume`，写入走同一网关/operation journal，产物/验收/finalize 后关闭回合。
+- 计划批准不替代具体批准：批准前零落盘；拒绝不重问且零 operation；auto 会话直接执行。
+- 修掉四个集成缺口：plan 策略缺 `dispatches` limit、释放过的派发身份被幂等读回、恢复缺
+  `approved_interactions`、恢复 run 版本冲突；planstep 回合从普通 Agent 排程/admission 隔离。
+- 证据：`tests/test_hup_planstep_approval.py` 3 passed；浏览器 `plan-step-approval.spec.ts` 1 passed；
+  聚焦 Plan/H50 60 passed；广域 1501 passed / 4 已知基线失败。
+
+## 2026-11-02：AC31/32 收口（路线 A 收紧版）
+
+- schema 能力分离：typed 预算可单独打开（无 `plan_*`、只读 inspect 零写入）；Plan 能力仍由项目 flag +
+  orchestration 可用性判定。`tests/test_hup_budget_schema.py` 3 passed。
+- 租约生命周期：heartbeat 在 claim 后立即启动并覆盖准备/执行/结算；1M CJK 重启节点与
+  `test_hup_lease_lifecycle.py` 2 passed。
+- typed 根账成为唯一权威：普通主请求/摘要/transport retry、普通工具 `dispatches`、语义路由
+  ModelDecision、child 划拨都记同一份根账；`agent_v2_root_budgets` 不再由生产写入。
+  `tests/test_hup_unified_budget.py` 4 passed + `tests/test_hup_decision_budget.py` 2 passed。
+- 两处真实缺口：父任务挂起前取消的孩子原先永不唤醒（挂起后按回合补结算终态孩子）；终态补结算把
+  从未派发的取消记成 `settled`（现按 `outcome_unknown`/`cancelled`+0/实际三态取账）。
+  `test_child_product_chain.py` 连续 10 次 11 passed；child 三文件组合连续 5 次 30 passed。
+- 广域：`tests/agent_runtime` + 宿主套件 **1499 passed / 4 failed**（同一组已知基线），
+  H50 预算 16 passed。证据：[15-unified-budget](evidence/hup/15-unified-budget.md)。
+
+## 2026-11-01：形状对照与可恢复基线
+
+- `scripts/hup_shape_perf_probe.py`：进程内固定形状对照（scripted Provider、无网络、不作预算判定）：
+  普通回合 p50 111.0ms、Plan 1 步 56.2ms、3 步 133.6ms（n=5）。
+- `evidence/hup/snapshots/`：`git stash create` 悬空提交 `e41bbedc…` + untracked 源文件 tar
+  （549 文件，sha256 `af33cd0f…`）。从此失败可逐 node 复原归因；不补造实施前证据。
+
+## 2026-11-01：AC31/32 typed 根账迁移尝试（已回退）
+
+按复核文档实做了 async `TypedRootBudget` + 普通回合/摘要/child 划拨迁移。`agent_runtime` 全组
+1455 passed，但 `test_core_service_flow::test_one_million_cjk_context_…`（1M 上下文、重启后恢复）
+新增失败：`AgentConflict: agent turn lease is no longer active`（`_persist_exposure_manifest`）。
+原因是 `_prepare_claimed_run` 变成 async 引入等待点、且每请求在同一 `agent.sqlite3` 上开关控制库，
+跨连接写入与 turn lease/heartbeat 时序改变。已整体回退，回到 1455 passed + 3 个已知失败；
+Plan 路径 typed 账、工具计量、SSE、故障窗口等保留。迁移落点与最小复现留在
+[18-gates §3.1](evidence/hup/18-gates/README.md)。
+
+## 2026-11-01：SSE 真实进程重启重连
+
+`plan-stream-recovery.spec.ts`：隔离后端 + 真实 `SIGKILL`/重启，页面 SSE 断开后按退避重连到同一会话；
+重启后从服务端批准，计划卡在 15s 内变为“已批准”（无 4s 轮询）。旧行为把传输 `failed` 当终态，
+`useAgentStream` 现已改为按退避重连（新增单元 node）。
+
+## 2026-11-01：重规划闭环、性能安静窗与可访问性
+
+- 重规划：修掉 `publish_revision` 里不存在的 `PlanStatus.RUNNING`；新版本发布后自动送审（旧批准失效）。浏览器“暂停 → 重新规划 → 拟定新版本 → 第 2 版待审”通过；面板为 replanning 增加“拟定新版本”入口。
+- 性能：两条 P06 窗口在安静门内取得**有效**样本（1 进程：零延迟 n=9，首事件 p50 38.68ms/整回合 88.02ms；≥250ms 交付 n=3，p50 352.1ms）；仍不据此裁预算，长流式/设备帧率未测。
+- 可访问性：`accessibility.spec` 6/6（含对比度、减弱动效、键盘、窄屏），`contrast-tiers` 1/1；旧“上传文档”定位同步为真实入口“添加附件”。
+- 前端全量：**1725 passed / 21 failed**（失败集合与 HUP-00 基线一致；新增 `planRefresh` 4 + `useAgentStream` 1 node 全绿）。
+- 全量 Python 最新一轮：**5250 passed / 41 failed**；其中 1 条为本轮 `AgentToolContext` 字段契约新增并已同步修复，其余 40 条为同一“归因未完成”集合。
+- 计划卡断线重连浏览器用例：掐断首条 SSE 后第二条已建立，但 5s 内未重绘；**未通过**，按未证明项保留（没有改断言或删除）。
+
+## 2026-11-01：AC08/12/18/21/28/32/33/34 续做
+
+- 项目级开启：作者第一次写计划才把 `host_plan_capability_enabled` 写进项目控制库；读能力在此之前返回 `project_not_enabled`，不建表、不迁移。
+- 完整 Provider body：真实适配器 + 假 HTTP 连接抓取实际 body，逐字段断言材料在 user、system 无正文、tools 非空、max_tokens>0、独立估算 ≤ W−R−S。
+- Plan 事件：控制变化写进**现有 session 事件表**（`plan_changed`，合成通知回合被时间线过滤），前端订阅后重读 DTO；4s 轮询改为断线 15s 兜底。浏览器“暂停 5s 内可见”＋服务端事件断言。
+- 预算：拟稿改 typed 根账；工具入口 `dispatches` 计量（无派发权零调用、未派发释放、取消/未知占额）；Plan e2e 模型 2/工具 1 对账。
+- 故障窗口：真实子进程覆盖 manifest 提交前（零 Provider）、预算 settle 前（reserved 保持）、A settled/B unknown/C unstarted（A 不重发、C 不放行）。
+- 可访问性：`accessibility.spec` 6 + `contrast-tiers` 1 全绿；旧「上传文档」定位同步为真实入口「添加附件」。
+- 重规划浏览器闭环：暂停 → 重新规划 → 拟定新版本 → 第 2 版自动送审、旧批准失效。修了 `publish_revision` 里 `PlanStatus.RUNNING` 的 AttributeError。
+
+## 2026-11-01：Plan 暂停/取消收敛与拟计划收口
+
+- 取消此前只会停在 `取消中`：验收在取消后会被控制层拒绝，绑定仍是 admitted，`finalize_plan_cancellation` 因 active_binding 失败而无人重试。现在收尾驱动先对未验收绑定做静止结算，再 finalize；暂停→取消的浏览器用例真实收敛为 `已取消`。
+- 新增浏览器 `执行中 → 暂停 → 已暂停 → 取消 → 已取消`（慢速本机桩），并保留拒绝/刷新/跨会话隔离断言。
+- 模型拟计划、预算上限/来源投影、派发前失败 Task 收尾、冻结 sidecar Plan 闭环与 6 张视觉截图均已留证；plan/H50 回归 159 + 29 passed。
+
+## 2026-11-01：模型拟计划 + 冻结 Plan 闭环
+
+- `POST /plans/draft`：模型只拟候选（CoreHarness + 根预算、严格解析、1–8 步、依赖只能向前），不落计划库；
+  浏览器“让模型拟定”填入对话框后仍需作者提交。`test_hup_plan_draft.py` 5、合同 7 passed。
+- 预算投影补 `limit/mode/used/reserved/unknown/available`；步骤投影带来源取舍（source_id/原因/digest），
+  Plan UI 显示硬限制、余额与“这一步用了哪些来源”。
+- 派发前资料失败现在把 Task 收成 `failed`（此前 reason 用错会被包拒绝并静默吞掉，Task 停在 running）。
+- frozen sidecar 新增 `--plan-loop`：在本机桩下真实跑 2 步 Plan；发现并修复 PyInstaller 未带
+  `yanxu-harness` dist-info 导致冻结后所有 CoreHarness 报“没有安装”的发行缺陷。
+
+## 2026-11-01：HUP-18–19 全量门禁与交付记录
+
+- Python 全量：**5229 passed / 40 failed / 19 skipped / 0 deselected**（唯一挂起为既有
+  `test_agent_skills::test_message_submission_re_resolves_skill_fingerprint_and_visibility`，隔离运行 60s 超时；
+  为取其余结果显式 deselect 并记录，不是凑绿）。40 个失败按 diff 影响面与首条错误分类为既有脏树问题
+  （品牌/文档/夹具/事件序列/Provider 头/工具清单），无 Plan/step/UI 文件中的 node。
+- 前端：typecheck/build 通过；vitest **1720 passed / 21 failed**（与 HUP-00 基线同一集合，无新增）。
+- 浏览器全量：**207 passed / 39 failed / 2 did not run**；失败集合与 AC51 已知清单一致，
+  本轮新增/受影响的 material-navigation-guard、plan-authoring、ui-review-regressions 全绿。
+- 其它：desktop 69 passed；wheel digest、ha00（需 `PYTHONPATH=.`）、ha01、ymc 树外安装、
+  `docker compose config --quiet` 通过。
+- 未跑：P06 性能两种窗口、截图矩阵、frozen sidecar Plan 短闭环、安装器、真实 Provider canary。
+  作者说明与分项结论见 `hup-author-guide.md`、`evidence/hup/18-gates/README.md`。
+
+## 2026-11-01：HUP-04–13 Plan 生产闭环与作者 UI
+
+- 后端：`AgentService.run_plan`（`AgentTaskHost.schedule_plan` 去重）→ `ApprovedPlanExecutor`（真实 claim/ manifest 先落库 / CoreHarness / typed meter + dispatch guard / 产物 / 验收 / finalize）。3 步受控 Provider 端到端 3 次调用、accepted、completed、账本 actual=3；额度 1 时第二步零外调；registry 漂移 claim 前拒绝；真实子进程 Run 提交后 os._exit(9) 可恢复且零重复 Provider（`tests/test_hup_plan_execution.py` 6、`test_hup_plan_recovery.py` 1）。
+- API：能力读/显式启用/会话分页/受限编辑 revision/执行/步骤投影；服务端分配身份与执行 envelope；合同测试 5 passed。
+- UI：`PlanPanel` + Composer slash「拟定执行计划」；浏览器拟稿→编辑→批准→执行→产物→刷新 2 passed；十项 UI 问题中 UI-01/02/03/04/05/06/07/08/09/10 均有修复与浏览器断言（`ui-review-regressions.spec.ts` 7 passed）。
+- 限制：Plan 卡 4s 轮询而非 SSE；暂停/恢复/重规划按钮未逐项浏览器点击；模型自动生成计划候选未实现；预算上限未投影（显示未知）。
+
+## 2026-11-01：HUP-03 能力合同与装配挂载表
+
+新增 `backend/agent_plan_capability.py`（配置 + 项目控制库的只读能力事实）与 `GET /api/projects/{id}/agent/plans/capability`：关闭/缺库/缺 schema/未知 schema 版本各有机器码，能力读不建表不迁移。`tests/test_hup_plan_contracts.py` 3 passed（关闭态普通会话照常、无 `plan_*` 表、999 版本拒绝），H50 计划 HTTP/control 12 passed。ADR 增生产装配挂载表与 driver 调用点，明确 `plan_dispatch`/`execute_step`/typed meter 仍无生产调用者。项目级开启入口留到 HUP-08。
+
+## 2026-11-01：HUP-01 跨工作面输入保护 + HUP-02 渲染上限收口
+
+**HUP-01（UI-01）**：先写 `frontend/browser-tests/material-navigation-guard.spec.ts`，旧实现 5/5 失败（改简介点图谱静默丢失）。统一接入既有四档离开协调器：`materialEditCoordinator#hasDirtyActiveSection` + `ProjectShell#withMaterialGuard` 覆盖工作面/首页/任务/新建/文稿/切项目；干净路径仍同步，连点只问一次，迟到保存不跨项目误跳。GREEN：11 条浏览器 node（新增 7 + 既有资料跨面）与相关 Vitest 190 passed。
+
+**HUP-02（RRR-H50-04A/B）**：原三份反例 8/2 的红格关闭——`render_manifest_prompt` 的预算改为 `min(requested, ceiling)`，required 放不下就拒绝；optional 按“已保留+本条+后置 required”的最终组合同时核 byte/token，返回前独立复核。三份反例 10 passed、H50 35 文件 138 passed。`h50-recheck-probes.py` 中唯一一条与原合同互斥的弱断言（只比较自报 budget）已保留原字节并改为更强断言，记录在 [证据](evidence/hup/01-02-summary.md)。
+
+批次 A 完成；下一项 HUP-03（生产身份/装配合同与能力开关）。
+
+## 2026-11-01：HUP-00 同源基线与阻断项立项
+
+按作者授权启动 [HUP-00–19 综合实施](../superpowers/plans/2026-11-01-harness-ui-production-completion-deepseek-plan.md)。HUP-00 已完成：HEAD `d36fc83` 的 294 modified/3 deleted/261 untracked 记录为内容寻址快照（2078 文件，清单 sha256 `da0ab87a…62ce`，未改 index）；原三个独立反例 **8 passed / 2 failed**，H50 35 文件 **137 passed**，前端 **1720 passed / 21 failed**（vaultguard clean，未用作者 vault/Provider/MCP）。能力盘点确认 Plan 调度 helper、`execute_step`、typed meter 仍无生产调用者，M2 未成立；M1 保留不重做。同步纠正 0.5.0a1 progress“仍采用 0.3.0a1”与 AC51“搜索未展开”两条过期判断（保留历史日期）。证据在 [evidence/hup/00-baseline](evidence/hup/00-baseline/README.md)。
+
+## 2026-11-01：H50下一步安排
+
+核对当前树并复跑显式预算原反例，仍2 failed（0.22s，vaultguard clean）；生产Plan执行/typed meter仍无装配调用者。新增[接续顺序与可复制指令](harness-0.5.0a1-next-steps-2026-11-01.md)：预算收口→真实宿主三步闭环→现有对话UI→原54项剩余集成/故障/发布验证，不重做升版、不以测试helper充当生产接入。同步专项progress、计划索引与DeepSeek交接入口。本轮仅核对/编排，无实现/真实数据/服务变更。
+
+## 2026-10-31：H50第三次独立复验
+
+原两轮8反例转绿，H50全35文件137 passed、兼容组267 passed（vaultguard clean）。退款证据三态及相邻release helper的修复可按当前覆盖关闭。新增2反例失败：显式max_bytes=10仍输出12并提高自报budget；新增max_tokens=40未给后置required预留，最终估算56。R05生产接线/作者界面仍未实施，M2仍未验收。详见[第三次复核报告](reviews/2026-10-31-h50-third-review.md)与[新反例](reviews/2026-10-31-h50-budget-cap-probes.py)。本轮仅复验/记录，未改生产实现、原反例或真实作者数据。
+
+## 2026-10-31：H50修复后第二次独立复验
+
+原5反例转绿，35个H50测试文件128 passed、兼容组267 passed（全部vaultguard clean）。继续验证新增参数/渲染边界，3反例失败：空phase log被当未派发、False回调覆盖持久entered导致退款（P1），required材料分隔符未计费导致10字节预算返回12字节（P2）。R01/R02原问题已修；R03尚不能关闭，R04旧裁剪已修而新预算边界仍有缺口。R05生产Plan/typed meter/作者界面仍未完成；M2不予整体验收。详见[第二次复验](reviews/2026-10-31-h50-recheck.md)及[追加反例](reviews/2026-10-31-h50-recheck-probes.py)。本轮不改生产实现/依赖/真实库，不调用真实Provider/MCP，不提交推送。
+
+## 2026-10-31：Harness 0.5.0a1独立复核，M2不具备整体验收条件
+
+按作者要求核对DeepSeek交付，确认正式wheel/运行时已升0.5.0a1，独立复跑H50全部34个测试文件109 passed、Core/制品/守卫/宿主合同/bootstrap组267 passed（均vaultguard clean）。补独立合同反例5 failed，四项缺陷为ERROR/ABORTED伪completed、meter重建重复授权旧reservation、已派发异常退款、required资料静默裁剪；另查明Plan执行/typed meter没有生产装配调用者，作者Plan界面未实现。保留M1聚焦通过证据，M2不予整体验收；[报告及修复要求](reviews/2026-10-31-h50-independent-review.md)、[可复跑反例](reviews/2026-10-31-h50-independent-probes.py)已记录，专项progress/AC加当前结论。本轮未改生产代码/依赖/真实库，未跑真实Provider、作者MCP、全量前端或发布门。
+
+## 2026-10-30：Harness 0.5.0a1 实施（M1 完成，M2 控制面进行中）
+
+按 [H50 方案](../superpowers/plans/2026-10-30-harness-0.5.0a1-adoption-deepseek-plan.md) 实施
+H50-00–04。**M1 兼容升级已完成**：正式 `0.5.0a1`（PyPI/Release/tag 三方核对，wheel sha256
+`7628bdf6…ad5ee`，来源提交 `c6f8dca`）已替换 vendor/pin/基础与 MCP 依赖/hash lock/运行时守卫，
+项目 venv 只从仓库内 wheelhouse 换装；HA00/HA01/树外离线安装通过；`tests/agent_core` 189 passed。
+换包暴露出一处宿主导入差异（启动前取消时上游零派发、无工具结果），已按新合同改写 core 用例，
+并修掉一个真实宿主缺陷：`CoreHarness` 用列表入口时把“没跑的取消”落成 `completed` 且没有
+`run_canceled` 终态；改用 `run_agent_loop_result` 后落成 `canceled` + 显式终态，新增
+`tests/agent_runtime/test_h50_cancellation_boundaries.py` 3 passed。**M2 只完成到控制面**：
+ADR（`docs/architecture/adr-h50-host-control-store.md`）、可运行 port 探针（16/16）、
+`backend/agent_control_store.py` 与 `tests/test_h50_control_store.py` 7 passed（同文件原子准入、
+重复/跨进程 claim 拒绝、失败准入零残留、只读预检零建表）。扩展装配、执行绑定、typed 预算、
+Step context、Plan API/验收/界面仍未实施，AC11–54 中仅部分行有证据。证据见
+[evidence/h50/](evidence/h50/) 与[专项进度](harness-0.5.0a1-progress.md)。
+
+## 2026-10-30：Harness 0.5.0a1 DeepSeek 升级方案（待实施）
+
+按作者要求，将升级评估展开为 [H50-00–H50-14 唯一实施方案](../superpowers/plans/2026-10-30-harness-0.5.0a1-adoption-deepseek-plan.md)、[可复制交接指令](harness-0.5.0a1-deepseek-handoff.md)、[专项进度](harness-0.5.0a1-progress.md)和[54项待验收合同](harness-0.5.0a1-acceptance.md)，并更新计划入口。明确M1制品/取消/恢复兼容与M2新能力产品接入分开验收；选择宿主控制存储公开port适配及现有CoreHarness，规定同connection原子准入、唯一预算owner、Step请求前manifest提交、作者revision批准与证据验收。计划覆盖真实派发计数、跨进程崩溃、HTTP/DTO/现有UI、备份恢复删除、离线安装及桌面sidecar。方案内所有实现任务保持待实施；本轮不改运行时/依赖/已安装0.3.0a1或真实库，文档验证结果记入专项进度。
+
+## 2026-10-30：Harness 0.5.0a1 升级评估（未切换）
+
+核对正式 PyPI 发行物、上游 0.4/0.5 合同及当前宿主集成，建议先固定制品兼容升级，再接扩展部署、唯一共享预算、步骤资料和作者可审阅 Plan。当前 pin 与 `.venv` 仍为 0.3.0a1。隔离候选通过 HA00 接口探针和宿主网关/账本 35 项；Core 为 187 passed / 1 failed，旧版同组 188 passed。失败已定位为“启动前取消”的旧结果断言：新版实际模型/工具零派发，需同步取消终态合同；不能据此声明全兼容。四次 suite 的 vaultguard 均 clean。未改运行时/制品/依赖或真实 vault，未运行全产品/安装/桌面/真实 Provider 门禁。来源、命令、差异及分阶段退出条件见 [升级评估](harness-0.5.0a1-assessment.md)。
+
 ## 2026-10-17：Harness 接入合并 main 前的源码依赖补齐
 
 用户授权合并到 main。使用独立工作树复现已推送分支的启动失败及前端类型错误，补齐实际运行所需的上下文/授权/工具/故事服务来源与配套测试，恢复子任务 DTO、取消客户端、Timeline 接线，并修正子任务组件的设计令牌。原工作树及其既有暂存内容保持不动。验证结果、main 同条件前端基线和未验证项见 [合并验收记录](harness-main-merge-verification.md)。干净候选源码外安装 26/26、Harness 制品门 11/11、浏览器 4/4；全量 Python 4601 passed / 37 failed，新增六项补齐后相关 105 项复核全绿，其余 31 项与 DeepSeek 已知失败 node 一致。前端全量 1537 passed / 5 failed，与 main 同条件失败集合相同。后续 SA 开发未启动，真实 Provider、真实 vault 与 Docker 镜像未触碰。
@@ -4789,7 +5030,7 @@ RED：目录合并测试因新技能缺失失败；独立安装 CLI 流水线测
 
 修复 routed 模式的首批工具声明：把只读 `list_skills`、`view_skill` 加入常驻工具，避免系统指令要求加载 Skill、模型却因工具未声明而无法调用。系统提示现在要求先按 Skill 索引匹配任务；命中时先用 `view_skill` 读取正文，未命中不加载无关技能。按首页现有工作流明确绑定：章节续写/局部改写加载 `story-long-write` 与 `humanized-chinese-prose`，章节审校加载 `story-review`。没有扩大 Skill 权限或改变其低信任边界。
 
-验证：新增用例先 RED（4 项失败），实现后 `.venv/bin/python -m pytest -q tests/agent_runtime/test_agent_tool_router.py tests/test_agent_skills.py tests/agent_runtime/test_extensions_and_flows.py -k 'not every_registered_tool_is_claimed_by_one_extension'` 为 251 passed、1 deselected。全量相关文件运行另发现扩展守卫因现有 `calculate` 工具未归入扩展而失败；该问题不受本次 Skill 路由修改影响，本次未扩展处理。仅既有 Starlette/AnyIO 弃用提醒；未调用真实 Provider。
+验证：新增用例先 RED（4 项失败），实现后 `.venv/bin/python -m pytest -q tests/agent_runtime/test_agent_tool_router.py tests/test_agent_skills.py tests/agent_runtime/test_extensions_and_flows.py -k 'not every_registered_tool_is_claimed_by_one_extension'` 为 251 passed、0 deselected。全量相关文件运行另发现扩展守卫因现有 `calculate` 工具未归入扩展而失败；该问题不受本次 Skill 路由修改影响，本次未扩展处理。仅既有 Starlette/AnyIO 弃用提醒；未调用真实 Provider。
 
 ## 2026-10-12：为 Skill 增加定义明确的分类与渐进式路由
 
@@ -5275,6 +5516,203 @@ RED：Agent `QueryStoryStateArgs` 拒绝分页 cursor；存储 quote 泄漏测�
 
 RED：聚合写入/过期 read-set 测试先暴露不应用、忽略注入故障和未拦截过期来源；增加业务回执断言后首轮因回执缺失失败；作者 Review 用例又发现外层误将 fingerprint 当章节 revision。修正后门通过：SE04 应用、变化模拟、关系阶段、资料字段、Review、Agent 旧逐项采用回归 **90 passed / 4.38s**，vaultguard clean；项目解释器 py_compile 通过。完整命令和 AC18–21 切片见[专项进度](story-engine-progress.md)。未运行全量 suite、真实 vault、Provider/Jev、服务器或 mutation battery。
 
+## 2026-10-18：Harness 接入验收缺陷修复（HR00–HR07）
+
+按作者要求实施 [HR00–HR07 修复方案](../superpowers/plans/2026-10-18-harness-adoption-repair-deepseek-plan.md)：
+关闭独立验收的 2 个 P1（子任务资料范围绕过、失败终态重读变成功）、3 个 P2（重复委派幂等与原子准入、
+RSS 量具无界空转、性能证据与原始数据不符）以及两个相邻门禁（授权 API 组合 500、故事评测入口）。
+
+要点：子任务资料范围收成**一个入口**（`backend/agent_child_scope.py`）并按**持久范围事实**（迁移 27/28）
+在登记、执行与恢复三处复核；终态一律以 durable status 为准并对终态写入加 CAS；名额/额度判定与插入
+收进同一个 `BEGIN IMMEDIATE`；RSS 量具有界退出且退出码成合同；新增机械汇总/只读校验入口修正已提交
+时间线的三个错误值并撤回缺同窗 marks 的 SSE 归因；关停后不再复用一个已 `shutdown()` 的 Agent service。
+
+验收：六项独立探针 6 passed；运行时组 1216 passed / 1 skipped；宿主组 258 passed；整库 37 failed /
+4664 passed / 19 skipped（与接入轮基线逐条对照）；前端 typecheck 0 / 单元与基线逐名相同 / build 0 /
+浏览器无新增失败；`docker compose config --quiet`、`git diff --check` 通过。**性能两条预算仍未达**
+（启动 RSS 超约 1.9 MiB；整回合沿用历史未达标记录），**HA 整体验收仍不通过**。证据见
+[修复进度](harness-adoption-repair-progress.md)与[验收表](harness-adoption-repair-acceptance.md)。
+
+
+## 2026-10-18：子 Agent 正式交付三步方案修订
+
+作者确认 HA05 子 Agent 正式交付继续推进，只读/一层仅为首版策略。原地更新[SA00–SA09 实施计划](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)并新增[DeepSeek 交接提示](story-subagent-deepseek-handoff.md)：完整子运行底座→只读协作和 Timeline→自有草稿、受限业务写入、多层委派。26 项首版 AC 与 12 项后续分期 AC 分别验收；同步计划索引及 HA05/AC17/AC18 当前状态为部分，未启动 SA 实现。
+
+HR 六探针及正式范围/终态/准入/量具/入口本轮定向复核 **67 passed / 6.12s，vaultguard clean**；不宣称重验全部修复或 HA。方案覆盖当前生产根预算 Infinity、派生子执行身份、时间重领孤儿和整组取消的具体接续缺口，复用已落地代码。文档源码锚点 **6 OK**、相对链接 **9/9**、验收编号完整，文本差异检查通过。仅文档修改，真实数据/Provider/发行物未触碰，未提交推送。
+
+## 2026-10-18：子 Agent 首版实施（SA00–SA06）
+
+按 [SA00–SA09 计划](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)（2026-10-18 修订）
+完成首版六个阶段，逐步进度/证据见[子 Agent 进度](story-subagent-progress.md)、逐 AC 见[首版验收表](story-subagent-acceptance.md)。
+
+要点：子运行变成**独立持久对象**（自有 run/attempt、lease/fencing、取消版本、绝对期限；schema 28→30 增量迁移，
+旧 `running` 行不洗回 planned）；范围判定接到孩子的后续读/发现/工作区读（原始文件读取不进孩子工具集）与
+POV 收窄通道；**根任务预算**（limit/used/outstanding_reserved，派发前预留、结算不退款、零余额不获赠调用，
+生产入口两处 `float("inf")` 已移除，默认 48 = 既有同口径上限）；**持久调度**（子 attempt 计入同一共享执行池、
+父等待释放槽位、孤儿同 child 新 attempt、父/单孩子取消）；**只读产品链路**（委派工具在 read/generate 阶段
+真实声明、三类任务带引用、长结论有界+按需读全）；**作者侧**（ChildRuns 单孩子取消/读全文/可读错误文案、
+恢复快照挂 `child_runs`、`child_result` 触发重读）。
+
+验证（当次）：整库 **37 failed / 4719 passed / 19 skipped**，37 = 31 在册失败 + HR 已归因 6，**逐 node 无新增**；
+`tests/agent_runtime` 1179 passed；前端 typecheck 0 / 单元 5 failed（与基线逐名同）/ build 0 / 浏览器
+19 failed / 154 passed（基线 19/152，逐名同，新增 2 条即本 spec）；HA01 安装证明 11/11、HA06 8/8、SA05 三例 3 PASS；
+`docker compose config`、`git diff --check`、文档锚点（33 OK）通过。
+本轮同时把整库 watchdog 收进仓库（`tests/storyide_merge_timeout.py`），因为仓库里有一条既有挂住用例。
+
+**SA-AC01–26 已全部有证据通过**（AC08 在续做中转通过）：根因是委派工具在 `read`/`generate`
+阶段的 routing closure 里缺失，而不是挂起协议；宿主「同批统一挂起」与「包内协议修复」两条路径都比较过，
+最终选了**只改声明**的最小方案（挂起协议与恢复合同一字未动，也没有把工具改成并行，因此**不需要新 wheel**）。
+同批证据：两个委派同一动作、混合普通工具、部分失败、同批取消、根预算守恒、真实进程整批登记后退出，
+以及浏览器门里真实 Provider 桩路径的同批两笔委派。
+
+**作者复现的三个 P1 已修**（2026-10-18 续做第二轮，先冻结红用例再改生产码）：
+①**取消之后仍发新请求** → 孩子的执行信号改成同步读账本 `cancel_version`/终态，宿主派发闸门
+在请求发出前检查信号（`ABORTED` + `canceled_before_dispatch`，`dispatch_attempted=false`）；
+②**失联重跑的额度不守恒**（实际 2 次、账本 1 次）→ 失联 attempt 在判未知的同一事务里按最低可证明
+的 1 次计价、重领按孩子**累计**消耗判额度（用尽即 `child-budget-exhausted`）、结算一律按累计
+（含「终态已落、划拨没结算」的崩溃窗口）；
+③**POV 初始资料泄漏正典真相** → 初始资料与工具面/打包层共用 `belief_projection_text`，
+投影不出来就失败关闭。当次读数：`tests/agent_runtime` 1195 passed、整库 37 failed / 4737 passed
+（无新增失败 node）、浏览器 child-runs 2/2；**没有改 harness/wheel**（根因都在宿主侧）。
+
+**HA05 仍为部分完成**（按复验方 2026-10-18 判定）：R-SA02 预算恢复的独立反例（limit=2 时
+实际 3～4 次、账本 2 次）已按复验四条退出条件整改 —— 额度权威改为**每次派发前**的持久占用
+（`charge_child_request` + 宿主 `dispatch_guard`）、失联只按「已报用量 − 已占用」的差额 reconcile
+（领取租约不再计费）、结算一律按持久占用，并补了 limit=2 的同进程与真实子进程两例；作者探针
+已 2 passed，仍等独立复核后才收口（`standalone-harness-adoption-acceptance.md` 的 AC17/AC18 已同步）；
+其余长期任务项、HA06（8/8）、真实性能（RSS 超约 1.9 MiB 未达）、真实 Provider 质量与发布面各自保持
+独立退出门，未互相折算；SA07 草稿、SA08 受限写入、SA09 多层委派尚未开始，按计划分期验收。
+
+## 2026-10-18：子 Agent SA00 基线冻结与 owner 映射
+
+按 SA00–SA09 计划（2026-10-18 修订）开始实施子 Agent，先完成 SA00：冻结实际基线
+（main `bcec821e`，28 个已跟踪文件 dirty、`git diff` sha256 `30f338c5…`，wheel sha256
+`e61c3019…` 与 pin 一致，安装树 92 个 `.py` 合并 sha256 `3bd7c202…`），建立
+project/session/parent/child/run/attempt/call 与 scope/预算/等待/结果的唯一 owner 映射，
+冻结首版策略初值（深度 1、每父 4 子、每子 4 次请求；根任务额度需新增默认 32 次——
+现有 `DEFAULT_REQUEST_LIMIT=48` 只管单次运行循环，不是跨父子的根额度），并列出 G01–G18
+缺口及其 RED/退出条件。并发检查：无其它实施者；1 个 uvicorn 读者（pid 94297）在场，
+mutation battery 不得运行。复跑基线：六探针组 **67 passed / 5.98s**、child 族 **99 passed /
+9.27s**，均 vaultguard clean（定向复核，非完整 HR/HA 重验）。新增
+[子 Agent 进度](story-subagent-progress.md)与[首版验收表](story-subagent-acceptance.md)
+（SA-AC01–26 全部未开始，HA05 保持部分完成）。本轮未改运行时源码，未触真实 vault/Provider，
+未运行 mutation battery、全量 suite、前端或安装门。
+
+
+## 2026-10-18：DeepSeek子Agent首版实施独立验收
+
+本轮当前工作树独立复验：子任务/恢复/迁移/备份删除/制品等**227 passed**，ChildRuns单测**9 passed**，生产build/typecheck通过，隔离子任务浏览器**2 passed**，离线安装**11/11**，wheel摘要与0.2.0a1 pin一致。同批多委派正向链路通过，无须为更换版本而修改包。
+
+新增独立探针**3 failed**（vaultguard clean）：活动孩子取消返回后仍有新模型请求；根限额1在失联重试后实际请求2次只记used1；POV同条目正常读只发信念、子初始prompt却发正典真相。详见[独立报告](reviews/2026-10-18-story-subagent-independent-review.md)与[复现探针](reviews/2026-10-18-story-subagent-independent-probes.py)。SA06与HA05子Agent仍部分完成，相关验收行及计划索引已更新；原HR探针5过1接口漂移，未把此TypeError误归产品回归。本轮仅新增审查/状态材料，未修改生产实现或真实数据，未提交推送。
+
+
+## 2026-10-18：三个 P1 修复后的独立复验（预算仍未通过）
+
+当前结论见[修复复验报告](reviews/2026-10-18-story-subagent-p1-recheck.md)：取消与POV原反例已修复，原三个独立探针及新增五例共8 passed；但新增limit=2/grant=2恢复反例两项failed，实际总请求3/4次，根used仅2。失联固定估1且新attempt仍使用完整原划拨，R-SA02（P1）仍需修复，SA06 / HA05子Agent保持部分完成。先前“3项均失败”和“全部关闭”均由本条当前状态取代，原证据保留为历史。
+
+本轮实际运行Agent runtime全套1195 passed / 1 skipped（133.16s）、迁移/备份/删除/制品/唯一Core/SA05门禁90 passed（21.05s）、ChildRuns9 passed，Python均vaultguard clean。新增反例是Provider完成、usage/终态提交前的持久边界注入+实例恢复，不冒充OS退出证明。未重跑整库Python、全部前端/build/browser、安装脚本、性能、真实Provider、跨平台或mutation battery。本轮只增加独立探针、报告和验收状态，不改生产实现/制品/真实作者库，不提交推送。
+
+
+## 2026-10-18：根预算最终独立复验通过
+
+R-SA02已关闭，R-SA01/03保持关闭；当前SA06只读一层首版的独立缺陷阻断解除，按既有逐项证据收口，HA05其他任务与SA07–09、性能、真实Provider质量、发布面仍分别验收。原“预算失败/等复验”的当前状态由本条取代，原计数作为历史保留。[最终独立复验报告](reviews/2026-10-18-story-subagent-budget-acceptance.md)包含四条退出条件、实际读数和复跑命令。
+
+本轮原反例+实施方P1文件14 passed；独立实际Provider调用后os._exit(9)三例3 passed：limit=1时1+0、limit=2时1+1或2+0，实际派发=持久占用=根used，预留归零，无capped，重复恢复不重发/重计。全部runtime+迁移/备份/删除/制品/唯一Core/SA05六文件1289 passed / 1 skipped（160.70s，vaultguard clean）；ChildRuns9 passed、typecheck/build通过、隔离浏览器2 passed（24.2s）、离线安装11/11。
+
+量具口径已纠正：实施方claim_and_die_silent只循环charge_child_request后退出，证明占用后/模型调用前窗口，不证明实际Provider已调用。本轮新增独立进程三例真正经_run_child调用注入式Provider后退出，补足调用后/终态提交前窗口；不删原窗口。未重新认证整库37项失败归因，未跑全量前端/真实性能/真实Provider/跨平台/真实旧库/mutation battery。本轮只增加独立探针和验收材料，未改生产实现/制品/真实作者库，未提交推送。
+
+
+## 2026-10-18：切换 main 时保存的 UI 恢复
+
+已按作者指示从 stash `f8145f3` 三方合回当前 main 工作区并重新构建，详见[恢复报告](ui-restoration-2026-10-18.md)。216条前端变更中209条与保存内容字节一致，7条兼容当前修复；当前ChildRuns及新取消/全文接口保留，child_result与run_finished都触发重读。原stash保留，当前93文件归档在`.git/codex-backups/ui-restore-20261018-215635/`，50个受保护backend/tests/scripts文件摘要未变，未提交推送。typecheck/build通过、聚焦49通过、浏览器29+2通过、P1独立探针与bootstrap35通过且vaultguard clean。全量前端1637通过/21失败；独立原stash快照1633通过/21失败，失败逐名一致，无新增，不宣称全绿。
+
+
+## 2026-10-18：网页标题切换为 Yanxu
+
+将 `config.yaml` 的默认应用名从 StoryIDE 改为 Yanxu。根页面与登录页由后端按运行时配置注入标题，重启后 `/` 返回 `<title>Yanxu</title>`，`/api/config` 返回同名，HTTP 200；无需重建前端 bundle。新增默认应用名回归断言，聚焦用例 **1 passed**。完整 `tests/test_032_branding.py` 为 **8 passed / 2 failed**：已有工作区里的 PWA `short_name`（`砚叙`）和图标底色（`#F8F4E9`）与该测试仍断言的旧 StoryIDE/蓝色基线不一致；本次没有改写这组既有品牌资产或测试契约。
+
+
+## 2026-10-18：反馈1–3的Luna修复方案
+
+已编制[SR00–SR05实施方案](../superpowers/plans/2026-10-18-skill-readiness-routing-luna-plan.md)与[可复制交接](skill-readiness-routing-luna-handoff.md)，方案现已实施。范围为内置技能资产/资格、现行授权说明、常见读取首批与同任务发现成本，24项AC逐条记录；不做stage/write合并，不改变授权政策，不回退当前UI与已验收SA修复。实施恢复 15 个技能并证明干净 wheel 安装可列出/加载，补齐部署能力资格、策略派生授权说明和小窗口必要读取链优先级。定向资格/首批/重试复验 57 passed；完整 Python 排除已知挂起用例正在复跑。当前测试门与未完成验收边界见[SR 实施进度](skill-readiness-routing-progress.md)及[24项验收表](skill-readiness-routing-acceptance.md)。
+
+
+## 2026-10-18：技能资格、授权说明与首批读取实施
+
+反馈1–3已按[SR00–SR05方案](../superpowers/plans/2026-10-18-skill-readiness-routing-luna-plan.md)完成，状态逐项见[实施进度](skill-readiness-routing-progress.md)与[24项验收表](skill-readiness-routing-acceptance.md)。恢复 15 个内置技能、85 个来源文件并保留当前正文差异；独立临时安装证明 15/15 列出与加载成功，webnovel 离线套件 22 passed。技能资格按宿主部署可用集合评估，授权文案由工具定义/唯一判定函数生成，SR00/SR05 的 115 工具三模式判定无差异。
+
+读取 fitter 现按当前读任务的必需能力和依赖优先装载。四种人物关系问法在 12k 窗口首批具备章节/实体/关系读取链（3,588/3,600 schema tokens），完整首请求预算为 10,585–10,594/12,000；能力发现 0、写工具 0。10k 窗口诚实标记关系组容量不足。生产 AgentService + 已安装 Harness + 注入式 Provider 端到端测得查阅流程两次模型请求、两次只读执行、一次作者输入、零发现、零审批。复验中还修复了 Provider 失败后的显式重试未保留工具暴露清单的问题；“不重复暂存实体”集成测试与其余定向回归通过。
+
+运行时全套 1,206 passed / 1 skipped；SA 三组退出与隔离探针 8 passed；webnovel 22 passed；资格/首批/重试聚焦 57 passed。全量 Python 复跑为 **4,780 passed / 38 failed / 19 skipped / 0 deselected**，详细 node 与 VaultGuard 输出见[全量证据](skill-readiness-routing/python-validation.json)；已知挂起用例按方案排除，两项先前与本任务相关的失败已修复。前端 typecheck/build 通过，前端单测 1,637 passed / 21 failed，与此前 UI 恢复基线一致。浏览器子集 8 passed / 8 failed，其中 `capability-status` 的 8 项因重复 label 导致严格定位器歧义。全量运行时 VaultGuard 报告真实 vault 的 SQLite `-shm` sidecar 共 9 次触碰，未列出主数据库文件。AC19、AC21、AC23 保持部分完成，不声称所有发布门通过。未调用真实 Provider/Jev canary，未运行 mutation battery，未修改 UI 源码或用户 8765 服务，未提交推送。
+
+
+### 2026-10-19：子运行 Provider HTTP 400 真实对照诊断
+
+作者授权最多两次上游请求，实际两次。保留原 55 工具声明、相同诊断输入/请求头/模型/max_tokens=16，唯一改变 tools[2].function.name：artifact.read → HTTP 400；artifact_read → HTTP 200、stop、[DONE]。确认内部点号工具名直接外发的协议缺陷；不是增加子预算可解决的问题。只更新诊断证据，产品修复待实施，不能把这次请求接收成功计作完整子 Agent 验收通过。另有 provider_bad_request 被显示“原因未记录”、释放后的预留被作为总额显示“1/0”两项 UI 缺陷。证据见 reviews/2026-10-18-child-provider-400-diagnosis.md 与 reviews/2026-10-19-child-provider-name-comparison.json。未发送故事正文、未执行工具、未改真实任务账本。验证：离线复原两例；真实对照 HTTP 400/200；git diff --check。
+
+
+### 2026-10-19：子运行 Provider 工具名与失败显示修复
+
+在宿主 backend/agent_runtime/provider.py 的唯一适配边界为内部工具名添加稳定、保留命名空间且检测碰撞的 wire 名称映射，覆盖 Chat Completions / Responses / Anthropic 的声明、历史调用和流式返回还原；预算 gate 使用相同外发形状。内部 artifact.read、工具权限、call ID、持久历史和 Harness wheel 均不改名。ChildRuns 补齐模型请求拒绝等安全文案，并用“已用 N 次请求”替代以释放后的预留为分母的 1/0 显示，不改额度账本。
+
+按 RED → GREEN 实施：新增 Provider 7 项先失败、UI 1 项先失败；最终 Provider 9 项通过（包含真实本地 HTTP + core 和子运行/账本的工具执行链）；完整 agent_runtime 1216 passed / 1 skipped（vaultguard clean）；前端相关单测 47 passed；typecheck/build 通过；子任务浏览器 2 passed；宿主合同/bootstrap/Harness pin/真实进程预算复核 52 passed、4 项已有失败（独立进程加载修复前 Provider 逐 node 同样失败，未改写生产树）；py_compile、diff check、文档锚点 3/3 通过。没有新增真实 Provider 请求或重试原失败任务。详见 reviews/2026-10-19-child-provider-tool-name-fix.md。
+
+
+### 2026-10-19：子运行读回、预算收尾与完整历史修复计划
+
+按作者要求编制 [RB00–RB05 修复方案](../superpowers/plans/2026-10-19-subagent-readback-budget-history-repair-plan.md) 及 [实施交接](subagent-readback-repair-handoff.md)。当前为待实施：先冻结基线，复用分块存储保住独立子消息流，再补最小读回闭包与 child/来源/范围绑定的引用权限，在原获批额度内保留最后请求收尾，明确 complete/partial/none/unknown 和父任务/Timeline 展示，最后迁移/故障窗口/备份删除/安装与 28 项 AC。故事年龄仅作为脱敏核查案例，不自动改正典；必要的新 Harness 版本按发行流程处理，不允许同版替包。未改产品运行时、发行物或作者数据，未重试旧任务、未新增真实 Provider 请求，未声明任何 RB 阶段已完成。
+
+
+### 2026-10-19：Provider EOF 现场诊断与脱敏取证增强
+
+只读核对实际失败的父任务 approval_resume：Command Code / DeepSeek Flash 在约 39 秒的请求内返回 250 条思考事件、8680 字符，最后思考后约 175 ms 收到 EOF；未解析到正文、finish_reason 或正常结束帧。该 turn 的 chapter_create 已 committed，本轮未重放。七种本地 HTTP 响应证明正常 LF/CRLF 流可识别，思考后断流和未闭合末帧都可能产生现场形状；历史缺少上游请求 ID，不能唯一定位 Command Code、中间连接或 DeepSeek。详见 [EOF 检查报告](reviews/2026-10-19-provider-eof-investigation.md)。
+
+按“继续诊断”补齐每请求独立的安全元数据：只允许四类上游 ID、归一化 HTTP 状态/content-type、事件/字节计数、尾缓冲长度、finish/DONE、末事件类别和单调耗时；不保存原始 headers、鉴权、故事/思考原文或残帧。与 model_request_id/request_ordinal 绑定，经根预算包装器、Harness 宿主事件链持久化，公开 DTO 再做字段白名单。EOF 仍失败，不改变请求头/请求体、模型循环、超时值、预算或重试策略。新增 9 项先 RED；协议分类补测 1 failed / 12 passed 后 GREEN 13 passed。完整 agent_runtime 1269 passed / 1 skipped；宿主合同/诊断/bootstrap 55 passed / 4 个已在册基线失败；全部 vaultguard clean。py_compile、diff check 通过，报告锚点 6/6 OK；完整命令与日志见报告。未调用真实 Provider、未重试原任务、未改故事资料、未提交推送。常驻 8765 服务无 --reload，本轮未重启，代码须后端重新加载后生效；上游根因继续待新现场或中继日志。
+
+作者随后授权重启项目，已将旧服务 PID 45835 关闭并以相同命令启动新 PID 2884，诊断代码已加载；首页 HTTP 200/title=Yanxu、/api/config HTTP 200、8765 唯一监听正常。日志 /tmp/yanxu-server-20261019-132847.log；未手动重试旧任务或发送模型验证请求。
+
+### 2026-10-19：重试失败的旧检查点声明漂移诊断
+
+作者报告第五次尝试显示 agent_failed。只读现场与新服务日志确认第四/第五次 retry_continue 在约 90/61 ms 内被本地 CoreHarness.resume 拒绝，未派发模型请求；HTTP 409 来自 AgentConflict，不是 Provider 返回。唯一声明变化为 delegate_readonly_analysis 的工具说明与 budget/instruction/tools 参数说明，参数结构与执行契约指纹相同，旧声明大小 18348 bytes、当前 19645 bytes，严格声明校验因此阻塞。第五章此前已 committed，该 turn 的蓝图写入未执行。详见 [重试声明漂移诊断](reviews/2026-10-19-retry-checkpoint-declaration-drift.md)。仅完成诊断，未修改运行时/旧 checkpoint/故事资料，未重试或请求真实 Provider；修复需保持执行契约与审批边界，不能通过删除校验直接放行。
+
+### 2026-10-19：长会话审批续跑分页与异常收尾修复
+
+作者反馈等候一段时间批准后一直显示运行。现场确认审批 05:51 UTC 创建、06:14 批准、06:21 到期，未过期；问题在长会话快照的 588 条原始消息只读到第一页 500 条，检查点所需 81 条消息（最大索引 513）无法恢复。准备阶段 AgentConflict 被静默吞掉，未启动模型/工具和心跳，最终租约过期被归类 service_restarted / outcome_unknown；实际 PID 没换。临时副本先复现“checkpoint transcript 消息数量不匹配”，修复后 81/81 条与 2179 字符正文正常还原，并在注入式模型工厂处主动停止。真实第五章文件 0 bytes、章节版本未变，待写正文保留在批准快照，无本轮操作落地。
+
+最小修改：transcript page 返回已有计算结果 has_more；准备冲突先核验 lease，仍有效时明确 failed / agent_preparation_conflict / retryable=false，失效 worker 不覆盖新 owner。保留分页上限、索引/哈希、项目隔离、原审批和版本检查，不跳校验。RED：多页检查点 2 failed / 1 passed；准备冲突 1 failed（一直 running）。GREEN：聚焦 16 passed，包含长会话批准后恰好写一次与重复批准不再派发；相关运行时/历史/恢复/备份/上下文/bootstrap 1421 passed / 1 skipped，全量守卫记录两次真实 SQLite-shm 触碰并使该命令退出 1（同时有本诊断只读现场访问，不记 clean）；停服后隔离复跑被标记的两个 node 加聚焦 18 passed、vaultguard clean。py_compile/diff check/报告锚点 3/3 通过。命令、证据与边界见 [审批恢复修复报告](reviews/2026-10-19-approval-resume-pagination-fix.md)。确认无活动任务后重新加载为 PID 11046，首页和配置 API 200，修复已生效；原任务保持 outcome_unknown / 2 attempts，未重试、未落笔、未改真实账本、未新增真实模型验证、未提交推送。
+
+### 2026-10-19：思考、回答与工具按顺序分段展示
+
+按作者要求，将原先整回合合并的思考/工具/回答改为按持久事件顺序交错显示，运行状态仍唯一保留在用户消息下方最上面。每轮思考独立折叠，当前轮自动展开；中间回答保留，最终聚合回答不重复；迟到和批准后的工具回执更新原块。兼容旧记录、刷新恢复和失败任务部分回答，并修正批量思考 delta 大于 512 字符时的截断。新增投影 7 项、组件 2 项先 RED 后 GREEN。
+
+全量前端 **1652 passed / 21 failed**，失败与既有 UI 基线逐名一致、新增 0；typecheck/build 通过；最终隔离浏览器 **2 passed**（745×836 与 1280×900，含恢复、顺序与无横向溢出），截图人工检查正常；diff check 与报告锚点 3/3 通过。8765 首页 HTTP 200 并已提供新 bundle，刷新即可加载。详见[分段展示报告](reviews/2026-10-19-turn-transcript-segments.md)。仅修改前端展示，未重启后端、未新增真实 Provider 请求、未重试作者任务、未改故事资料、未提交推送。
+
+### 2026-10-19：不同实体返回相同空关系的循环保护误判修复
+
+作者反馈第五章关系核查被 agent_loop_circuit_open 停止。只读现场确认：最后一批查询四个不同实体，两个空关系对象被旧保护器按结果内容视为相同非空状态，正常核查因此在 11 次模型请求/25 次工具调用后中止。修复将状态指纹绑定工具名、完整参数和结果；网关显式传当前调用参数，避免并行结果借用最后一次调用的目标。精确重复、同目标无进展、A/B 振荡、连续空/错误与总请求上限继续保留。未修改 Harness 制品或前端展示，未改变授权，未重试原任务、未写实体或关系。
+
+五项新增反例先 RED，随后聚焦 **26 passed**；完整相关运行时/规划/只读上限/bootstrap **1338 passed / 1 skipped / 1 failed**，vaultguard clean。唯一 planning 事件顺序失败已在独立进程加载修改前模块复现，非本次新增。py_compile/diff check/报告锚点 2/2 通过。确认没有活动或待审批任务后，后端重新加载为 PID 61408，首页和配置 API 均 200，修复已生效；未新增真实 Provider 调用、未提交推送。现场四项 payload_too_large 返回及单条停止回执的成功标识另记为观察，未宣称已修复。详见[循环保护误判报告](reviews/2026-10-19-loop-guard-read-scope-fix.md)。
+
+### 2026-10-19：工具声明控制帧被外发为空 system 的 HTTP 400 修复
+
+作者反馈续跑后 provider_bad_request。完整错误为 system message must have content / messages.8.content；真实失败历史离线还原出索引 8 的空正文 SystemMessage，内含 22 条追加工具声明。中立历史控制帧合法，适配器将其外发为空系统指令导致上游拒绝。修复在 Chat Completions、Responses 发送边界跳过空/纯空白 system 正文，Anthropic 补齐纯空白情况；工具增删仍从完整原始 transcript 推导，预算 gate 与实际发送使用相同投影。工具调用、空工具结果、真实约束及持久历史不变，不改 Harness wheel、权限或故事资料。
+
+新增 14 项先实测 **12 failed / 2 passed**，修复后 Provider/工具别名/预算聚焦 **110 passed**。原失败历史的本地新旧源码对照为 wire 消息 25→24、空 system 索引 [8]→[]、工具 29→29；除此之外 payload 相同，预算与适配器一致，历史不变。完整相关运行时/循环保护/规划/只读上限/bootstrap **1352 passed / 1 skipped / 1 failed**，vaultguard clean；唯一失败仍为已独立证明的 planning 事件顺序基线。py_compile/diff check/报告锚点 2/2 通过。确认无活动或待审批任务后重新加载后端为 PID 64408，首页/配置 API 均 200、端口唯一监听，修复已生效。原失败任务未自动重试、未新增真实模型调用、未提交推送。详见[空系统消息修复报告](reviews/2026-10-19-empty-system-provider-fix.md)及[脱敏离线对照](reviews/2026-10-19-empty-system-offline-comparison.json)。
+
+### 2026-10-19：报告正常生成后被工具发现统计落盘异常误报失败
+
+现场确认最后模型请求 HTTP 200/stop/DONE，报告文字已输出，随后收尾同步 routing_trace.discovery 时因 calls=4、expansions=3 超过内层旧的 3/2 限制抛 ValueError，结果被归成 agent_failed；外层清单本来允许计数到 1000。统一内外层存储校验为共享的 0–1000 上界，保留非法类型/越界拒绝，不调整执行预算、声明容量、权限、工具契约或 Harness 制品。现场清单离线新旧对照重现同一错误，并证明修复后工具集/两个指纹不变、4/3 无损读回；旧任务和故事资料不改写。
+
+新增 14 项先 RED（4 failed/10 passed），最终聚焦 **14 passed**、vaultguard clean，覆盖成功报告/持久历史/唯一终态，以及真实模型失败分类不被统计异常覆盖。完整相关长跑实际 **1365 passed / 1 skipped / 2 failed**、vaultguard clean：一项为已知 planning 基线，另一项为收集时新增测试从公开 DTO 取私有 attempt 字段的量具错误，已改从 journal 私有行读取并在聚焦复跑中通过；不把该次长跑重记全绿。py_compile/diff check/报告锚点 2/2 通过。确认无活动或待审批任务后加载为 PID 72722，首页/配置 API 均 200，修复生效；未重跑原任务、未新增真实 Provider 调用、未提交推送。详见[统计收尾修复报告](reviews/2026-10-19-discovery-trace-finalization-fix.md)。
+
+### 2026-10-19：按作者决定取消默认12笔写入硬停
+
+现场只读核对「你来写入吧」失败回合：11笔已提交、1笔因文件版本变化被拒绝也消耗尝试额度，随后未执行的关系写入被预算挡住却遗留running。旧错误将12次尝试说成12笔完成；短确认文本的默认12/批量24策略不足以覆盖正常资料补全。作者明确选择取消默认写入次数硬上限，保留请求/token/超时/无进展、授权/版本/账本与宿主显式上限。
+
+删除按提示词形状推导12–24次的旧策略，默认无固定写入次数熔断；宿主可显式设非负整数上限（包括direct短确认/空输入），浏览器context不决定该上限。规划的inspect/execute/verify仍保留；新回合覆盖旧宿主次数提示且不改原历史或审批指纹。显式上限错误如实报告尝试次数；保护门通过后才将operation标记running，被拒且lease有效时记failed/真实停止码，不执行handler。
+
+先RED再GREEN；最终规划聚焦 **33 passed / 0 deselected**，覆盖26笔落盘正常完成、总请求上限仍有效、显式3笔上限、旧历史、非法值和停止前账本状态。相关运行时长跑 **1507 passed / 1 skipped / 1 failed**；长跑收集后补充direct上限6项并修正两处返回，最终代码网关回归 **194 passed / 1 failed**；均vaultguard clean，唯一失败仍是已知planning/context_dispatched顺序基线，没有新增失败。py_compile/diff check/报告锚点5/5通过。确认无活动任务后重启为PID1448，首页/配置API均200、唯一监听；原11笔提交与旧失败记录保留，未自动重跑、未补写故事资料、未新增真实Provider调用或提交推送。详见[默认写入次数修复报告](reviews/2026-10-19-plan-mutation-limit-fix.md)。
+
 
 ## 2026-10-20 — Harness 0.3.0a1 固定 wheel 升级
 
@@ -5285,3 +5723,579 @@ Yanxu 固定同一份 `0.3.0a1` wheel（sha256 `cc7865176ada237f6a414d657c386e5e
 transcript 回归 **1383 passed / 1 skipped**。现有未提交工作保留，未迁移真实 vault，
 未调用付费 Provider，未启用 MCP 产品服务配置。Python 3.10 和其他平台仍未实跑。
 详细命令、来源提交、边界和 RED/GREEN 见 [升级记录](harness-0.3.0a1-adoption.md)。
+
+## 2026-10-20 — MCP 方向核对与 DeepSeek 接入计划
+
+按作者要求只读梳理现有 Server、已安装 Harness 0.3.0a1 的 MCP Client 和宿主工具桥接。
+确认旧入口为“外部 AI → Yanxu”，目标新增链为“Yanxu Agent → 外部 MCP”；旧方向独立成立，
+不能用改 Server 或绕接自己替代客户端。当前基础 wheel 已升级，但 SDK 未安装、客户端产品链未落地。
+编制 [YMC00–YMC08 计划](../superpowers/plans/2026-10-20-mcp-client-host-adoption-deepseek-plan.md)、
+[DeepSeek 交接指令](mcp-client-host-deepseek-handoff.md)、[进度与发现](mcp-client-host-progress.md)和
+[YMC-AC01–32](mcp-client-host-acceptance.md)，覆盖动态 schema、中性失败/unknown、guard 透传、
+项目 grant/秘密、生命周期、审批/恢复和设置/安装闭环。全部实现阶段待实施。
+聚焦 `.venv/bin/python -m pytest -q tests/test_mcp_story_tools.py tests/test_harness_artifact_lock.py tests/agent_runtime/test_harness_runtime_guard.py`
+实测 **18 passed in 0.68s**；仅为已有基线，不是客户端验收。未改运行时/依赖/服务配置，
+未连接真实 MCP、调用真实 Provider、读写真实 vault 或重启作者服务。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC00–YMC01
+
+开始实施 YMC00–YMC08。YMC00 在 [基线/ADR](mcp-client-host-baseline.md) 里锁定：固定 wheel
+`0.3.0a1`（sha256 `cc7865…84e5`）、extra 闭包、导入适配器不导入 SDK、SDK 缺失给
+`McpExtraMissing`，以及宿主三处缺口（`args_model` 强制、`dispatch_guard` 不穿透、
+普通返回值一律 succeeded）。基线合同 8 项通过；这些缺口由反向用例钉住，YMC03/YMC04 落地时改成新合同。
+
+YMC01 落地用户级非秘密配置（`backend/mcp_settings.py`）、MCP 秘密命名空间（`backend/mcp_secrets.py`，
+复用 provider 的 Fernet/原子写/跨进程锁 primitive）、项目 grant 表（`agent_v2_mcp_bindings`，schema 32 → 33）
+与 `/api/mcp/*` 作者设置面。先 RED（`ImportError`/`404`/`409` 缺失）再最小实现：
+`tests/mcp_host` 50 项全绿（settings 21、grants 8、API 10、基线 8、其余为参数化）。
+测试隔离扩展到 `tests/conftest.py`（MCP 配置与秘密都指向 tmp，不再可能改到开发机真实注册表）。
+`tests/agent_store_schema_shape.json` 按计划重生成（只新增 MCP 表与索引）。
+
+一并确认了**既有失败**的取法：用只读 worktree `/tmp/ymc-baseline`（HEAD `d36fc83`）跑基线，
+不再拿带未提交修改的工作树冒充基线；`tests/test_agent_artifacts.py` 的 v6 升级用例与
+`tests/test_agent_tasks.py` 的两条 task-batch 用例（完整 node 见 mcp-client-host-progress 的
+「既有失败」一节）在基线树同样失败，不是本方案引入。
+受影响的既有套件（schema 拆分/预检/provider 凭据/备份门/artifact/task/context compression/
+HTTP agent router/旧 MCP Server）复跑：除上述三项既有失败外全通过。
+
+未运行真实 Provider、未连接作者现有 MCP 服务、未读写真实 vault/秘密、未提交。设置页与安装门
+（YMC06/YMC07）仍未开始，交付口径仍是"只读链只是中间检查点"。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC02
+
+新增 `backend/agent_runtime/mcp_runtime.py`：本进程唯一的 MCP 连接 owner。`McpClientManager`
+由一条常驻 supervisor task 用 `async with` 持有（anyio 的 cancel scope 必须同 task 进出，
+所以请求只能*使用* manager，不能拥有它的 scope）；第一次使用时绑定当前 event loop，跨 loop
+调用直接 `loop_mismatch`；`close()` 设停止事件、有界等待、清空连接表并允许重建。
+`AppRuntime.mcp_runtime` 惰性创建，lifespan 在 AgentService 之后关闭它，并清空缓存。
+
+设置面补上 `POST /api/mcp/servers/{id}/discover`（显式、只 list、不跑业务工具）与
+`GET .../status`（零探测；状态区分 disabled / dependency_missing / idle / live / stale / failed）。
+status 的 SDK 探测单源于 runtime 模块，测试在那里切换。
+
+新增真服务夹具 `tests/mcp_host/fixtures/demo_mcp_server.py`（pinned SDK lowlevel；
+stdio 与 loopback Streamable HTTP 两种模式；含分页/循环 cursor/超限/写后崩溃/环境探针工具）。
+YMC02 聚焦 **21 项通过**（另 `tests/mcp_host` 合计 77 项）：2 协议 × 2 传输的 discover+read、
+跨 scope 连接隔离与单连接关闭、跨 loop 拒绝、stderr 空、目录/字节上限拒绝、循环 cursor 拒绝、
+关闭后无 stdio 孤儿、TestClient lifespan 关闭子进程、3xx 不跟随且跳转目标零连接、
+stdio 子进程不继承 Provider 密钥。`tests/test_backend_bootstrap.py` + HTTP agent router + mcp_host
+合跑 **107 passed**。
+
+同步把 `yanxu_harness.integrations.mcp` 及其六个依赖符号登记进运行时门（`harness_runtime.py`），
+否则 `test_every_harness_module_the_backend_imports_is_covered_by_the_guard` 会红——这是既有守卫
+要求的登记，不是放宽。未连接作者现有 MCP、未跑真实 Provider、未提交。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC03
+
+宿主 `ToolDefinition` 增加两条**互斥**的参数通道：旧的 Pydantic `args_model`（默认不变）与
+`raw_arguments`（MCP：真 JSON Schema 校验器 + 冻结版本，成功时原样返回参数）。所有校验/投影
+入口收口到 `validate_tool_arguments` / `tool_args_schema`（preview、core 校验器、网关、
+exposure、checkpoint、schema 缓存），缓存键是冻结合同对象而不是发现时临时造的类。
+`harness_definition_for` 开始透传 `dispatch_guard`，`HarnessToolPath.invoke` 在网关记账前执行它。
+
+新增 `backend/agent_runtime/mcp_tools.py`：项目 grant → `McpToolBinding`（写工具必须有结构化
+外部操作预览）→ 适配器冻结目录 → 宿主定义（`mcp.external` 类别、`mcp_external` 副作用标记、
+写工具一律 `requires_approval`、原名 alias 稳定）。`McpRuntime.open_adapter` 是部署入口；
+`AgentService` 在 `_prepare_claimed_run` 之后、模型第一请求之前异步接入外部工具，失败只写入
+turn context 的 `mcp_attachment` 报告，不阻塞本地工具。`agent_host` 把 app runtime 的
+`McpRuntime` 注入服务。
+
+验证：`tests/mcp_host` **88 passed**，其中桥接 10 项（oneOf/本地 `$ref` 正反例、声明==远端
+schema、外部 ref 冻结时拒绝、未绑定工具不部署、alias/wire 名稳定唯一、guard 在 handler 前执行、
+写绑定必须有预览）与端到端 2 项（自然语言 → AgentService → 唯一网关 → 真 stdio MCP →
+`pong-from-remote` 回到第二轮模型请求 → `tool_requested`/`tool_finished`；外部服务坏掉时本地
+回合照常成功且零工具调用）。这条链同时暴露了下一阶段的问题：`tool_finished` 事件的 result
+目前是 `str(ToolExecutionResult(...))` 的字符串——正是 YMC04 要接的「中性结果被 `str()`
+吞掉」。未连接真实 Provider、未提交。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC04
+
+新增 `backend/agent_runtime/neutral_result.py`：`EffectState` → 宿主词汇的**唯一**识别点。
+两处 settle 都接上它：宿主 `_invoke_definition`（写账本：success→applied、failed→failed、
+unknown→outcome_unknown）与 `HostToolGatewayBackend.execute`（receipt 保持 FAILED/UNKNOWN）。
+宿主网关对 failed/unknown **返回值**不再记 applied，也不再把它 `str()` 给模型。
+
+外部副作用工具在三模式下都要求**这一次**具体预览的批准：`agent_authorization` 新增
+`mcp_external` 分支（reason `external_action_requires_approval`），复用既有 durable
+interaction + args hash + preview 冻结 + operation CAS，不新开审批系统。
+
+unknown 是整停信号：`AgentOutcomeUnknown`（宿主）与 `OutcomeUnknown`（包）在
+`run_gateway_tool` 换成 `UNKNOWN_RUN_KEY` 载荷，runner 产出 `outcome_unknown` 的 run 结果，
+服务把终态写成 `outcome_unknown`（事件 `run_outcome_unknown`，retryable=false），不再发第二次
+模型请求。lease/账本 CAS 冲突仍是宿主控制流（`AgentConflict` 进 passthrough 列表），
+不会被折成“工具结果未知”。
+
+验证：`tests/mcp_host` **99 passed**（新增 10 项结算/审批 + 1 项 unknown 端到端 + 1 项 no-retry
+计数）；`tests/test_agent_authorization.py`、`test_agent_loop_guard.py`、`test_agent_p08_checkpoint.py`
+与 mcp_host 合跑 **171 passed**；`tests/agent_runtime/test_fault_windows.py` 10 passed（曾因
+unknown 整停把 lease 冲突吞掉而红，已按“只对远端未知整停”修正）。全量 `tests/agent_runtime`
+复跑结果记在下一阶段。未连接真实 Provider、未提交。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC05
+
+冻结绑定进两处：`ToolDefinition.binding_metadata`（server/remote/alias/version/effects/policy/
+config+secret revision/protocol/transport/scope）写进 operation preview 的 `mcp_binding`，并只在
+存在时参与 checkpoint 的 tools fingerprint（本地工具的历史指纹不变，旧 checkpoint 照旧可恢复）。
+
+漂移：`HarnessToolPath` 在网关前跑 `dispatch_guard`，拒绝时把等待标记为 stale 并以
+`approval_stale` 拒绝——远端零次、后续模型请求零次。新增 `has_unknown_outcome_operation` 作为
+派发屏障：本回合有一笔 `outcome_unknown` 时，后续**写**（本地或外部）一律不发（读仍可用于核对）。
+
+新增 `backend/agent_runtime/mcp_reconciliation.py`：证据 resolver 三分（applied / not_applied /
+不足保持 unknown），证据必须绑定原 operation（server/remote/args 指纹/target），读取失败只报错不
+下结论。`AgentStore.reconcile_operation` 增加外部分支：外部证据即证明，CAS 在 `outcome_unknown`
+上；本地文件/故事允许清单不变（本地操作不能冒充外部）。已证明 applied 的旧回执直接复用，不重放。
+
+验证：`tests/mcp_host` **111 passed**（新增 recovery 4 项 + reconciliation 7 项 + HTTP no-retry 1 项）；
+`tests/agent_runtime/test_fault_windows.py` 10 passed。跨进程窗口用真实远端进程退出（
+`DEMO_CRASH_KEY` 让服务端写完 `os._exit`）+ 新 runtime/新连接表示宿主重启，crash 调用计数=1。
+未连接真实 Provider、未提交。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC06
+
+设置页在「模型与连接」组内新增 `McpSettingsPanel`（`frontend/src/features/settings/McpSettingsPanel.tsx`）：
+服务列表与状态（disabled / 缺少 SDK / 已配置 / 连接中 / 目录失效 / 失败）、添加/编辑/删除、
+秘密值只写输入、显式「发现工具」、工具效果绑定与项目启用。保存配置**不**触发发现或连接。
+新增 `frontend/src/services/mcpSettings.ts`（类型化 API 客户端，CAS/冲突/未授权分类）。
+
+同时补上审批闭环的端到端：外部写在 `auto` 下仍停在具体预览（`host_preview.operation =
+external_action` + 参数 + 冻结绑定 `mcp_binding`），作者批准后恰好一次远端写；预览通过
+`registry.preview_call` 也带冻结绑定（与 operation 记录同一份，不含凭据）。
+
+验证：组件 `npx vitest run src/features/settings/McpSettingsPanel.test.tsx` **7 passed**；
+browser `npx playwright test browser-tests/mcp-settings.spec.ts` **1 passed**（真 stdio 服务，
+保存后 `server.pid` 不存在、发现后未运行 `bump`，绑定经 API 复核）；后端端到端
+`tests/mcp_host/test_mcp_end_to_end.py` **4 passed**。前端全量单测与 build 结果记在下一阶段。
+Browser 用例踩到两个真实问题并已修：空 `cwd` 会被原样交给 subprocess（ENOENT），现在空值
+归一成 `None`（并有单测）；HeroUI 开关的 thumb 拦截 pointer 事件，测试改用键盘激活。
+
+## 2026-10-20 — MCP 客户端宿主接入 YMC07
+
+可选 extra：`pyproject.toml` 的 `mcp = ["yanxu-harness[mcp]==0.3.0a1"]` 与 `requirements-mcp.txt`，
+只引用同一固定发行物。`scripts/ymc_packaging_proof.py` 建两个一次性 venv 做**树外**安装证明
+（8/8 checks，`ok=true`）：base 无 SDK、导入惰性、`McpExtraMissing`、runtime 报
+`dependency_missing`；extra SDK 到位且含两代 pinned 协议。`Dockerfile` 默认不装 SDK，
+`--build-arg INSTALL_MCP_EXTRA=true` 才装且版本取自同一 pin。
+
+恢复/隔离：项目 grant 随 `agent.sqlite3` 进备份与恢复（清单计数可核对），秘密哨兵不出现在任何
+归档成员；秘密库被误设进 vault 时备份拒绝并点名环境变量；删项目删 grant 行；子任务沿用只读
+子集（外部写不进孩子）。新增 `tests/mcp_host/test_mcp_packaging.py` 7 项。
+
+当次定向套件（`tests/mcp_host` + `tests/agent_runtime` + core 边界 + 制品锁 + 迁移演练 +
+bootstrap + HTTP agent router + transcript + 旧 MCP Server）实测 **1503 passed / 1 skipped /
+1 failed**；唯一失败是新写的打包用例裸 `import tomllib` 触发既有 3.10 兜底守卫，已改为
+`tomllib`/`tomli` 回退后重跑通过（`tests/test_agent_core_boundaries.py` 27 passed）。
+`docker compose config --quiet` 退出 0。前端全量单测当次 **21 failed / 1659 passed**，
+并用「去掉本轮前端两文件」的同源副本对照 **22 / 1651**（两轮对照里 `third-party.guard`
+与 `ProjectShell` 在两次运行间自行翻转，属既有 flaky），失败集合一致 —— 本轮前端新增的
+`rounded` 越档曾真实触发 id 刻度守卫，已改为 `rounded-card`/`rounded-control` 后清除。
+未连接真实 Provider、未提交。
+## 2026-10-20 — MCP 客户端宿主接入 YMC08（验收与交接）
+
+按计划第 6 节跑完全部门禁，结论写进 [进度与发现](mcp-client-host-progress.md) 的「YMC08 验收记录」
+与 [YMC-AC01–32](mcp-client-host-acceptance.md)：**32 项都有当次结论**，其中 AC16 记录的是**机制差异**（外部工具在回合开始时按项目 grant 一次性声明，而不是走
+`request_tool_capabilities` 的同任务发现下一批；未声明零派发对读写都已强制），AC01 现已生成
+`requirements-mcp.lock`（29 个分发，名字==版本+sha256）并以 wheelhouse `--no-index` 证明离线可装。
+
+当次数字：`tests/mcp_host` **133 passed**（带 `-p vaultguard` 亦 clean）；定向回归（含 vaultguard）
+**1386 passed / 1 skipped，退出 0**（第一次无 vaultguard 的 1503 项里那条 `tomllib` 守卫失败已修）；全量 Python **38 failed / 5044 passed / 19 skipped**（同命令在只读 worktree
+基线 **33 failed / 4601 passed / 23 skipped**，多出的 6 项逐 node 分类为未提交改名/未提交夹具/
+未提交新文件）；前端 typecheck/build 通过、单测 **21 failed / 1659 passed**（去掉本轮前端两文件的
+同源副本 **22 failed / 1651 passed**）；browser **190 passed / 34 failed / 2 did not run**（失败项
+全在既有未提交功能，本轮新增 spec 通过）；`scripts/ymc_packaging_proof.py` `ok=true`；
+`build_harness_wheel.py --verify`/`ha00`/`ha01` 退出 0；`docker compose config --quiet` 与
+`git diff --check` 退出 0。
+
+全量套件必须 `--deselect` 一条**既有挂起**用例
+（`tests/test_agent_skills.py::test_message_submission_re_resolves_skill_fingerprint_and_visibility`，
+在 HEAD 与本树都挂起，faulthandler 栈落在该用例的 `asyncio.run`），两棵树同口径对照。
+
+本轮还抓到并修掉两个真实缺陷：空 `cwd` 被原样交给 `subprocess`（ENOENT）、同名远端工具会产生
+两条共享别名的定义（宿主在冻结前拒绝）。未连接真实 Provider、未使用作者现有 MCP、未提交。
+
+### 2026-10-20 补记：MCP extra 的离线安装暴露两条依赖 pin 冲突
+
+做 AC01 的「树外离线安装」时（下载 wheelhouse → `--no-index` 二级安装），以 `requirements.txt` 作约束直接
+`ResolutionImpossible`：`mcp==2.3.0` 要求 `python-multipart>=0.0.9`（仓库钉 `==0.0.6`）与
+`uvicorn>=0.31.1`（仓库钉 `==0.24.0`）。两条 pin 都落后于整套测试实际运行的版本，因此把
+`requirements.txt` 抬到已实测版本（`python-multipart==0.0.32`、`uvicorn[standard]==0.53.0`），
+而不把额外能力说成「装不上」。新增 `requirements-mcp.lock`（29 个分发，名字==版本+sha256）与
+`docs/implementation/evidence/ymc07-packaging-proof.json`（9/9 checks，含 `installed_offline_from_a_wheelhouse`）。
+同一次实施里还发现并清理了一次自伤：打包证明的 base 探针最初没有沙箱化 MCP 配置路径，在作者本机用户级
+目录写入了 `mcp-servers.json`（已删除该测试文件；作者的 `providers.json` 未受影响），脚本与测试均已改正。
+
+### 2026-10-20 补记（二）：审计打回的生产阻断已修
+
+审计用生产构造（带 `semantic_settings_store_provider`、不显式设路由模式）复现：默认解析成
+`routed`，而 routed 只声明带本地 capability id 的工具，MCP 别名因此**永远不被声明**，远端零调用。
+修复在 `agent_tool_routing.route_agent_tools` 的 routed 分支：把 `category == "mcp.external"` 且带
+冻结 `binding_metadata` 的定义补进选中集合（声明 ≠ 授权；只补 grant 真绑定过的那几个）。
+新增 RED→GREEN 用例 `tests/mcp_host/test_mcp_end_to_end.py::test_the_production_constructor_declares_and_reaches_the_remote_tool`
+（撤掉补声明时红、补回后绿，并断言只声明被绑定的那一个 MCP 工具）。
+
+### 2026-10-20 补记（三）：外部 unknown 的证据核对接入产品面
+
+第二次审计打回指出：证据 resolver 只有测试调用者，`AgentService.reconcile_operation` 对 MCP 操作直接拒绝，
+Timeline 只有本地三件套的核对按钮 —— 作者在产品里无法核对任何外部 unknown。补齐后：项目 grant 的工具绑定可用
+`verification` 声明核对配方（只写工具、带 `$参数` 映射与 `applied_when` 比较），配方随冻结绑定进 operation；
+`AgentService.reconcile_operation` 走 `verification_reader`（同 server/scope、只调用仍被授权的只读工具）并 CAS 收敛；
+没有配方/工具撤权/读不到证据 → `insufficient_evidence` 且保持 unknown；HTTP 的 `decision` 对这类操作可为 `null`；
+Timeline 给「核对服务端证据」按钮（无配方时只说明保持未知）。`tests/mcp_host` **141 passed**（含服务层 3 条、
+路由 2 条、Timeline 3 条）。同时把方案 §4.1/§4.3 的机制描述回写成实际实现，消除「AC 说一套、方案说另一套」的矛盾。
+
+### 2026-10-20 补记（四）：外部核对的 DTO 缺口
+
+第三次审计打回指出 `public_operation` 的 preview 白名单裁掉了 `mcp_binding`，使 Timeline 的核对入口在真实产品中不可达。
+修复：`public_operation` 增加有界无秘密的 `mcp_binding` 投影（含 `verification.remote_name` 与参数映射形状、`applied_when`，
+不含字面值/headers/env），并新增真实 HTTP 回归 `tests/mcp_host/test_mcp_operations_api.py`（撤掉投影即红）。同时把
+`verification_reader` 的"身份回填"改成对象交叉比对（否则 `identity_mismatch` 永远通过），AC28 写明身份绑定的真实口径，
+AC30 写明设置面板的配方编辑能力边界（`at_least` + 同名映射，`equals`/字面量/异名映射仅 API）。`tests/mcp_host` **144 passed**。
+
+### 2026-10-20 故事资料：设定优先阅读与扩展属性默认展开
+
+根据作者浏览器批注，将资料详情拆为「设定 / 故事关联」，版本、来源和依据读取状态收进「资料信息」；专用档案改为段落阅读，人物性格和目标优先，长设定采用多行编辑。作者追加要求已落实：扩展属性默认展开，紧跟人物设定下方，仍可收起。两个内容面保持挂载以保留未保存草稿。
+
+两轮新增行为测试先 RED；最终资料模块 **368 passed**、定向浏览器 **13 passed**、typecheck/build 与 `git diff --check` 通过。完整前端曾测 **1666 passed / 22 failed**，未标绿；当次守卫发现本轮 6px 间距已修复，作用域外失败逐文件记录。命令、执行期恢复项和截图见 [本轮记录](story-materials-simplification-2026-10-20.md)。
+
+### 2026-10-20 故事资料：引用属性显示名称
+
+作者指出「所属势力」显示内部实体编号。只读核对 API 确认字段为 `reference`、目标为「丹药铺」；补齐引用阅读态名称解析，保留稳定 ID 和作者数据。新增项目/目标身份校验、迟到结果隔离、缺失/失败说明与重试。RED **2 failed** → 扩展属性聚焦 **41 passed**；浏览器 **6 passed**；typecheck/build、`git diff --check` 通过。资料模块并行回归 **374 passed / 1 failed**（资料工作流候选用例），该文件独立重跑 **8 passed**。详细命令及真实页面截图见 [追加记录](story-materials-simplification-2026-10-20.md)。
+
+### 2026-10-20 设置：外观下方新增关于页
+
+增加「关于」分组，展示运行版本、MIT、当前仓库/反馈/发布链接及手动检查更新。版本来自现有 `/api/config`，检查使用固定 GitHub 正式发布接口，处理超时、限流、网络、未知版本、404 等真实状态；不自动联网检查、不下载或安装。RED **1 failed** → 聚焦 **57 passed**，设置/服务回归 **79 passed**；typecheck/build、浏览器 **2 passed**（深浅色、窄屏、真实运行版本、更新各状态）与 `git diff --check` 通过。匿名实查 GitHub latest 返回 404，页面明确报告无法找到公开版本。详见 [关于页实施记录](about-settings-2026-10-20.md)。
+
+### 2026-10-20 Agent：关系维护按需新增类型
+
+作者授权关系整理后，Agent 可在 Auto/Full 下复用会话授权补充必要关系类型；Ask 仍审批。同步工具说明、模型指导及目录依赖，并接通自定义类型的 Agent 预览/候选/直写解析。联调补齐 `candidate_only` 对类型定义的拦截，修复成功创建后重试被重复定义校验挡住的问题（含新运行计划的预检）。第一轮 RED **6 failed / 3 passed** → GREEN **9 passed**；第二轮 RED **1 failed / 15 passed** → GREEN **16 passed**，包含受控模型完整执行链。
+
+最终关系聚焦 **48 passed**；Agent 运行时/授权 **1421 passed / 1 skipped**；领域/启动/发行 **196 passed / 1 failed**，两组 vaultguard clean；扩大关系套件 **214 passed / 2 failed**；完整前端 **1709 passed / 21 failed**，未标全绿；typecheck/py_compile/diff-check 通过。发行门检出 Docker 范围内 86 个未跟踪文件；另两项 Agent 旧合同及前端失败逐项记录。当前无活动任务时正常重启开发后端，`/` 与 `/api/config` 返回 200。主链路评审确认全量清单缺分页、结构化 unknown 缺核对出口、属性编号仍进入编辑/单选阅读、类型维护工具不全及部分完成批次缺口。证据、优先级与下一步建议详见 [本轮记录](agent-relationship-autonomy-2026-10-20.md)。
+
+### 2026-10-21 品牌整理：Yanxu Story
+
+将活动产品身份统一为 Yanxu Story：默认配置与缺省回退、CLI 主入口及保留的 `storyide` alias、前端 About/MCP/授权文案、PWA 名称、所有活动 locale 首页欢迎语、MCP 工具描述与健康/配置响应，以及 OpenAI 兼容请求的 `X-Title`。Python 发行名为 `yanxu-story`；版本读取优先新发行名并回退读取旧 `storyide` metadata。安装证明过滤器按新发行物 metadata 读取入口，避免本地旧 `storyide-0.3.2.dist-info` 覆盖 alias 检查。`.storyide` 数据目录、`STORYIDE_*` 配置、MCP `storyide-mcp`/协议标识、现有 User-Agent、缓存/凭据路径及旧 CLI 均保留。
+
+先加测试验证缺省配置、CLI 入口、locale/UI/MCP 名称；RED 为 2 failed，完成后 brand/MCP 聚焦 **6 passed**。About/Auth/MCP UI 回归 **20 passed**；`test_021_branding.py` + `test_032_branding.py` **12 passed / 2 failed**，未改色值或图形：剩余两项是既有 palette/manifest `theme_color` 与 PNG 角落断言不一致。Bootstrap、MCP、品牌、provider identity 合并回归经 VaultGuard **48 passed / 1 failed**；唯一剩余失败是既有测试要求 User-Agent `StoryIDE/`，当前保留的兼容头为 `Yanxu/0.6.0`。较宽回归中另有 provider catalog 和异步 Agent 测试失败，未归因于本次改名。
+
+`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 通过。`scripts/p10_install_start_proof.py` 确认新命令、旧 alias、MCP 入口均从新 wheel load，临时 vault 的 `/health`、项目和会话读写通过；总体 exit 1 仅因当前工作树已有 11 个发行模块未纳入 Git 索引且工作树不干净。真实 provider canary 未运行；所有 TestClient/bootstrap 回归均由 VaultGuard 覆盖，报告 no test touched `data/.storyide`。
+
+
+### 2026-10-21 仓库与本地目录改名
+
+已在 GitHub 将当前私有仓库从 `SZWzz/yanxu` 改名为 `SZWzz/yanxu-story`（repository ID `1355794843` 保持不变），并把本地项目目录从 `<REPO>` 移至 `<REPO>`。`origin` fetch/push 均指向新仓库；About、更新检查、对应前端测试及 `pyproject.toml` 的发行物 URLs 已同步为新仓库地址。独立 `yanxu_harness` 的来源链接和已有历史证据中的旧仓库/绝对路径保留。
+
+原目录名保留为指向新目录的相对符号链接，供当前 Codex 工作区和正在运行的 CodeGraph daemon 继续使用；daemon socket 配置仍记录旧路径，因此未重启服务。修正 `.venv/bin/jsonschema` 与 `.venv/bin/mcp` 两个 console script 的绝对 shebang 为新目录，未重建虚拟环境；`.venv/bin/activate` 不含旧绝对路径。验证：前端相关测试 **34 passed**，`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过；两个 venv 命令的 `--help` 均成功（jsonschema CLI 输出其自身弃用提示）；`git diff --check` 与发行物 URL 静态断言通过。`git rev-parse --show-toplevel` 指向新目录，远端 API 返回新仓库名及原 ID，`git status --short` 仍为 **441 项**。未提交、push 或重置任何工作树内容。
+
+### 2026-10-25 Electron 桌面版与工作区位置（EDP00–EDP05）
+
+在保留浏览器版与 Docker 链路的前提下新增 `desktop/` Electron Forge 外壳：主进程确认并持久化一个全局
+工作区根目录（`userData/desktop-settings.json`，版本化、只存绝对路径与桌面偏好），以 PyInstaller onedir
+冻结 sidecar（`desktop/sidecar/`）启动同一个 `backend.main:app`，等 `/health` healthy + `ui.built` 后
+才把窗口导航到回环 origin；渲染进程保持 `nodeIntegration:false`/`contextIsolation:true`/`sandbox:true`，
+IPC 无参数且逐次校验 sender。新增只读资源根 `STORYIDE_RESOURCE_ROOT`（`backend/resource_paths.py::resource_root`），
+`/api/config` 与 `/api/story/projects` 增报绝对的 `workspaceRoot`/`workspace_root`，设置页新增「工作区」分组、
+新建项目面板显示工作区位置。
+
+验证：桌面 shell `node --test` **69 passed**（设置/工作区/端口/生命周期/IPC/preload/路径/架构）；后端
+`tests/test_desktop_workspace_contract.py` **8 passed**，bootstrap/story/project 聚焦 **114 passed**，项目存储
+suite **55 passed**；前端 typecheck 与 build 通过，`WorkspacePanel` **5 passed**、项目切换/设置 **33 passed**；
+packaged sidecar 在仓库外 cwd 通过 `/health`、`/`、`/static/vendor/MANIFEST.json`、`/api/config`、vault 写入与
+SIGTERM 退出；macOS arm64 与 x64 `.dmg`/`.zip` 均产出并通过 packaged app smoke（`problems: []`）。Windows x64
+`Setup.exe` 因本机无 Windows 构建环境**未产出**，CI 工作流已写好未运行；所有产物为未签名内测包，未做真机
+安装/卸载/切换验证。既有 21 项 Vitest / 38 项浏览器失败与 `test_agent_skills.py` 挂起 node 未修复。详见
+[进度与验收记录](electron-desktop-progress.md)、[资源与许可](electron-desktop-resources.md)、
+[真机验收清单](electron-desktop-install-checklist.md) 与
+[ADR 0.6.0](../architecture/adr-0.6.0-electron-desktop-shell.md)。
+
+### 2026-11-01 全面 UI 评审（仅审查，未实施修复）
+
+按作者要求，使用当前源码重新构建前端，并在独立临时 vault、Provider/MCP 配置与端口上审查桌面、700px、390px、浅深色、键盘及离线写作。未调用真实付费 Provider 或作者 MCP，未修改生产源码。
+
+发现 **P1 5 / P2 5**：最高优先级是人物简介编辑后切换图谱静默丢失未保存输入；另有窄屏首页输入及发送横向裁切、全屏文稿挡住设置、事实登记表单宽窄屏溢出、手机文件树把正文挤到 78px。还确认 HeroUI 按钮 CSS 依赖访问顺序、外观控件裁切、模型错误恢复、触控范围及内部实现文案问题。H50 Plan UI 尚未接入，作为升级能力缺口单列，不将旧任务批次当成新计划控制。
+
+验证：`npm --prefix frontend run build` 通过（含类型检查）；Vitest **1719 passed / 22 failed**，9 个失败文件，未标绿；7 个定向 Playwright spec 在隔离后端 **25 passed / 5 failed**，另有 runner 停止错误，非全量浏览器验收。事实面溢出已人工复现；其他失败包含旧定位、旧布局约定和动画采样时机，未一概归咎于功能损坏。浅深色/对比度采样、系统主题、项目弹层焦点、离线人工编辑自动保存有通过证据。真实模型长流程、原生 Electron、其他浏览器与真实软键盘未验收。
+
+完整复现、截图、代码位置、逐项验收与 DeepSeek 实施顺序见 [全面评审](reviews/2026-11-01-ui-comprehensive-review.md)，结构化记录见 [本轮观测](evidence/ui-review-2026-11-01/observations.json)。
+
+### 2026-11-01 Harness + UI 综合实施方案（待 DeepSeek 实施）
+
+按作者要求合并原H50升级方案、三轮独立复验、下一步与全面UI评审，形成[HUP-00–19完整计划](../superpowers/plans/2026-11-01-harness-ui-production-completion-deepseek-plan.md)、[交接指令](harness-ui-production-completion-deepseek-handoff.md)、[20任务进度](harness-ui-production-completion-progress.md)、[40项补充验收](harness-ui-production-completion-acceptance.md)。原H50 54项保持有效；补充Plan审阅/编辑/审批/控制/预算/来源证据的真实作者路径，并覆盖已复现的十项UI问题。计划索引及旧交接/下一步已指向当前入口。
+
+本轮实际复核：三份原独立反例合跑 **8 passed / 2 failed，0.99s**，vaultguard clean；显式max_bytes=10输出12、max_tokens=40估算56仍存在。未改生产源码/依赖，未运行真实Provider/作者MCP、未迁移真实vault或重启作者服务，未提交推送；实施与最终运行门禁待DeepSeek执行。
+
+### 2026-11-01 HUP检查点暂停与续做范围复核
+
+作者转述DeepSeek手动paused说明。核对当前进度/验收及PlanPanel轮询源码后，确认统一辅助计量、现有session SSE和组合故障均属原计划，不需要扩范围；建议按独立批次继续全部本机可做项。目标状态保留paused描述，未调用目标系统恢复。26项已验证为实施方记录，本轮未独立接受；14项部分通过需继续，AC31单一权威与AC32未统一的矛盾需重查。全量Python40失败/skills挂起缺同源证据，不能仅凭脏树归为既有；基线hash清单不具旧字节恢复能力。
+
+完整依据与续做指令见[检查点复核](reviews/2026-11-01-hup-checkpoint-continuation.md)，已链接当前交接入口。本轮只补评审/交接，未改生产源码或跑完整测试；平台、性能、真实Provider和签名发布仍分别保留实际环境/授权边界。
+
+### 2026-11-01 AC31/32与AC20结构选择（仅决定/探针）
+
+核对DeepSeek迁移失败回退说明和当前代码，给出[同库预算/租约/Plan步骤审批路线](reviews/2026-11-01-hup-budget-lease-approval-decision.md)。已安装0.5.0a1的公开SqliteControlStore在临时库使用enable_typed_budgets=True、enable_orchestration=False构造成功，无plan表；故同库typed基础设施与Plan项目开关可分离，不先引入第二数据库。该探针仅认证schema组合，不认证完整计量/租约。
+
+当前heartbeat晚于准备阶段启动，为新增async等待暴露lease空窗的候选机制；要求先用确定性准备延迟测试和原1M审批重启节点证明修复，再分批迁移。AC20允许真实planstep回合/attempt投影复用现有具体审批/checkpoint/resume，执行权威仍为原Task/Run/binding。已更新计划/交接指向；本轮未修改生产实现或其他会话目标状态，未运行付费Provider/作者服务、未迁移真实库、未提交推送。
+
+### 2026-11-02 AC05原反例由审查方纠正，测试冲突解除
+
+核对原separator反例与归档逐字节一致后，独立复跑得到1 failed/10 passed（9.13s）；同一实现H50 separator合同通过。原反例由审查方编写，漏了required超限的合法拒绝路径，本轮明确纠正此前“原字节不变且全部转绿”的不可能要求。唯一测试修订：10字节必须抛精确required总字节超限码，12字节必须完整等值返回，不泛捕获异常、不改产品上限。
+
+三份审查反例+完整H50 review regression **38 passed，2.05s，vaultguard clean**。原始归档SHA256不变，生产step_execution和H50回归文件SHA256不变，补丁与核对JSON已留存。计划/补充AC05/进度/交接均记录局部测试修订；完整依据见[AC05更正决定](reviews/2026-11-02-hup-ac05-test-contract-correction.md)。只解除该项冲突，原AC51/54、布局与完整门禁仍需收口；未独立认可其他39项、未跑全量/真实服务、未操作目标状态、未提交推送。
+
+
+### 2026-11-03 故事资料写作易用性改进（第一批）
+
+按作者要求改进前端：资料列表/详情改用容器宽度响应正文并排；资料库常驻搜索支持延迟筛选、回车、清空与中文输入法；长简介三行折叠；简介字段统一命名并明确与结构化设定分工；详情相关事实引用按项目读取可点击名称，缺失/失败如实提示，导航沿用草稿保护。没有修改作者资料、后端 schema 或授权，未调用 Provider，保留既有工作区改动。
+
+RED：新增 4 个单元反例在原实现上失败，原构建中的并排布局反例失败。GREEN：`npm --prefix frontend test -- src/features/story` **381 passed（54 files）**；`npm --prefix frontend run build` 通过 typecheck/build/产物检查；故事资料布局、story-face、material-acceptance、material-navigation-guard、material-types 浏览器集 **41 passed**（临时 vault）；改动文件 `git diff --check` 通过。真实页面只读复查：1440px 并排详情 **120px → 436px**，另检查 390px 深色无横向溢出。分区保存合并、常用属性优先、当前章节资料和高级关联设置收敛留待后续，不宣称全站或发行门禁完成。详见 [本轮记录](reviews/2026-11-03-story-materials-usability-improvement.md)。
+
+
+### 2026-11-03 故事资料作者易用性优化收口
+
+完成同日评审剩余项：常用扩展属性前置、已填短属性与数字 0 优先/完整字段按需查看；顶部编辑选择统一进入原有编辑器和草稿协调器；关系/事实优先，高级时点/知情/披露/范围默认收起且保留表单；行内重点、按容器排版且限高的重点区；按项目隔离且有界的本次最近查看；按需读取当前章节登记关联。还修正从全屏正文进入故事资料会收起文稿的问题，保留同一文稿状态并排。作者故事内容与授权没有改变，未调用 Provider。
+
+最终：故事资料 **392 passed（56 files）**；typecheck/build/生产资源检查通过；资料布局、写作流程、时间、类型、字段、模板、复制、候选和未保存输入保护浏览器集 **51 passed**（临时 vault）。含壳层的联合单元集 **428 passed / 3 failed**，3 项壳层失败已用任务开始时的工作树快照整组复现（改前 **36/3**，同名同断言，无 deselect），未据此宣称全站测试通过。真实页面检查 1440px 正文并排详情 **436px**，390px 深色无横向溢出、常用属性首屏可见。临时基线模块已移除。详见 [完整闭环和验证记录](reviews/2026-11-03-story-materials-usability-completion.md)。
+
+### 2026-11-03 全前端 UI 与作者流程复评
+
+按作者要求覆盖首页、任务对话、文稿、故事资料、图谱、蓝图、计划、交付、七组设置与项目弹层；使用新构建、独立临时 vault，检查 1440/700/390px、浅深色与键盘入口。未改生产源码、测试断言或 index，未改作者故事资料，未调用真实 Provider/作者 MCP。测试依自身逻辑更新的截图为测试产物，保留既有工作树改动。
+
+确认 **P1 4 / P2 8**。P1：设置分组切换静默丢输入；390px 文稿章节操作/收起被裁；已有控制 schema 的 project_not_enabled 项目点击“启用执行计划”返回 409；纯手工写作保存后交付要求 completed，却没有对应状态确认 UI。另有交付问题说明只剩 31px、图谱缩屏节点离屏/关系边低对比、中文章节码点排序、路由选项局部越界、技术文案及计划批准前步骤说明不可直接阅读。旧首页输入区、文稿正文宽度、资料并排和模型配置入口已改善；Harness 计划已有真实 UI，不能再列为完全未接入。
+
+完整命令：build（含 typecheck）通过；单元 **1742 passed / 25 failed**；浏览器全量 **237 passed / 18 failed / 2 did not run**（257 项、15.1 分钟）。失败包含文案/定位失配、设计约束违规、弹层/画布拦截和未完成的取消/租约业务断言，未一概记为既有；资料窄屏布局测试在共享夹具分页前未找到目标，不能作为布局实际失败或通过的依据。评审末复核构建摘要 388 文件未改变。临时 API completed 夹具能生成和下载 Markdown（200、4492 字节），但不替代人工完成章节的缺失入口。
+
+完整复现、位置、逐项验收与实施顺序见 [全前端评审](reviews/2026-11-03-ui-full-review.md)，机器读数、16 张合成资料截图及所有失败节点见 [证据目录](evidence/ui-review-2026-11-03/README.md)。真实 Provider、其他浏览器/软键盘、Electron/安装器和全量 Python 未在本轮验收。
+
+### 2026-11-04 十二项前端 UI 优化实施
+
+- 已实施 [2026-11-03 全前端评审](reviews/2026-11-03-ui-full-review.md) 的 UI26-01—12，涵盖设置草稿、手机文稿工具栏、Plan 启用与审阅、手工章节完成到交付、交付说明、图谱缩屏与对比、中文章序、路由布局、错误诊断；另修键盘编辑后参考浮层挡住命令菜单的问题。
+- 章节状态新增版本绑定、项目隔离、幂等与未知回执核对；状态/Story Commit/回执原子提交，正文与正文 revision 不变。使用临时 vault 验证，没有在作者项目上测试写入或真实 Provider。
+- 完整单元 **1782 passed / 168 文件**，typecheck/build 通过，九个受影响浏览器文件 **51 passed**，后端八文件回归 **140 passed** 且 vaultguard clean。最终全量浏览器 **265 passed / 0 failed / 0 skipped**（10.7m）；追加 `/plan` 入口相关五个 spec **21 passed**。
+- 保留发布前置条件失败：含 release_paths 回归为 **158 passed / 1 failed**，Docker COPY 来源当时有 144 个未跟踪文件，追加入口后单独复跑 release_paths 为 **19 passed / 1 failed**、145 个未跟踪文件；没有通过修改测试、deselect 或操作 index 消除。无完整 Python、真实质量、安装器/签名发布结论。
+- 本地 8765 服务已重启加载新接口，health 与首页正常，可见回合状态和既有未知结果保持；临时验收服务已关闭。
+- [完整实施记录](reviews/2026-11-03-ui-optimization-progress.md)；[截图、测量与门禁证据](evidence/ui-optimization-2026-11-03/README.md)。
+- 作者追加入口要求已完成：普通会话隐藏“执行计划（未启用）”与空计划栏，通过 `/plan` 主动进入；已有计划卡保留。首页命令只建会话，取消后无模型回合或计划。
+
+### 2026-11-04 授权模式弹层文字协调
+
+- 按作者浏览器反馈修复标题/说明错位、字号行高混乱、重复模式图标及过大留白。标题与说明统一同列，使用 13px/20px 文本、4px 内间距；选中背景包含说明，风险色仅强调高权限标题。懒加载显式包含所需组件样式，消除对其他工作区访问顺序的样式依赖。
+- 说明区域原来点击只关闭弹层，现选择对应模式且只报告一次修改；授权规则与文案未改。保留键盘与回焦。
+- 原四个布局反例、说明点击反例、外边距密度反例均先证实失败。最终相关单元/设计检查 **108 passed / 8 文件**，typecheck/build 通过，真实隔离后端浏览器 **11 passed**，含 732/390px 浅深色排版、对比度、模式持久化、草稿、Escape 与回焦。未操作作者项目授权或真实 Provider。
+- [实施记录](reviews/2026-11-04-authorization-typography.md)；[截图与差异证据](evidence/authorization-typography-2026-11-04/README.md)。当前本地服务提供最新 bundle，无需重启后端；未操作 index。
+
+### 2026-11-04 知识范围与参考资料弹层协调
+
+- 按作者漏斗与“作者”入口反馈，统一知识范围标题说明、搜索、状态文案与参考资料字段、选中值、下拉选项的字号及行距；共用 composer-popovers.css，授权样式保留兼容入口。知识作者说明可点击选择，长名称/进度选项换行，进度菜单与字段等宽。
+- 原八个布局反例失败（8px 错位 / 11px 说明），另复现默认选中值桌面14px/手机16px。修复后一致13px/20px。整组测试顺带暴露 Select 入场焦点交接时的 Escape 归属，改为打开的子菜单显式接管，保持先关子层再关父层。
+- 相关单元与设计检查 **111 passed / 10 文件**，typecheck/build 通过；最终隔离浏览器 **20 passed**，含732/390px浅深色、字段和下拉值、授权回归、草稿、视角与逐层Escape。无作者项目写入、真实Provider或index操作。当前本地服务已提供最新bundle。
+- [实施记录](reviews/2026-11-04-composer-popovers.md)、[截图与差异证据](evidence/composer-popovers-2026-11-04/README.md)。
+
+### 2026-11-04 模型二级设置按交互意图展开
+
+- 按作者反馈区分鼠标悬停、键盘导航与触屏点按，初始化/程序焦点不展开二级模型设置。鼠标离开模型到搜索区可收起，跨间隙进入二级面板保持；方向右键进入可操作控件，触屏点击已选模型同样可打开，抬手不触发鼠标离开计时。
+- 新增焦点/离开反例先失败；相关单元与设计检查 **108 passed / 8 文件**，typecheck/build 通过，真实鼠标/键盘/触屏聚焦 **2 passed**，最终输入区浏览器回归 **9 passed**。悬停和点按当前模型均核对配置 PUT 为0次；实际写入与模型运行仅使用临时vault/本机桩，无作者项目或真实Provider操作。
+- [实施记录](reviews/2026-11-04-model-options-hover.md)、[截图与差异](evidence/model-options-hover-2026-11-04/README.md)。本地服务已提供最新bundle，无index操作。
+
+
+## 2026-11-04 三端 Alpha 打包（已完成内测产物）
+
+作者授权 Windows/macOS/Linux 内测包。通过临时索引冻结当前源码并推送专用 `codex/alpha-build-20261104-3ae95c28` 分支，不改 main/作者暂存区。已补 Linux x64 ZIP、ELF/平台守卫、离线浏览器资源构建步骤；原生构建发现并修正 Windows 烟测 exe 后缀、Intel `x86_64` 命名、复制后 Python.framework 链接仍指向构建机器的问题。
+
+当前 Node 桌面 73 passed、Python 打包聚焦 4 passed，初版快照发行路径/vaultguard 21 passed，最终独立源码归档发行检查 24 passed；本机 arm64 冻结 Plan、app 及 DMG 搬移安装烟测通过。最终四个原生 job 全部 success，7 份产物已下载且哈希/源码/架构/包内配置校验通过；两个 Mac DMG 搬移后启动与重启恢复通过（x64 在 Rosetta 下）。Windows/Linux 桌面安装交互仍待真机体验，详见 [三端打包记录](desktop-alpha-2026-11-04.md)。未调用真实 Provider，未发布 Release。
+
+## 2026-11-04 桌面版首次启动修复
+
+用户反馈实际安装包一直加载。独立启动实际安装应用复现含空格路径 file URL 未编码导致 IPC 被拒绝；此前 auto-workspace 烟测绕过首次确认，覆盖不足。修复 URL 后真实首次选择又发现选中路径未交给引擎，已一起修复；增加可恢复的连接错误状态。桌面 77 passed，Python 打包 4 passed，本机真实首次 UI→选择临时目录→启动→重开恢复通过；本机应用已从新 DMG 更新、旧应用备份，作者数据/设置保留。四个原生 CI 均通过真实首次启动门禁，7 份下载文件校验并替换完成，状态见[修复记录](reviews/2026-11-04-desktop-first-run.md)。
+
+
+## 2026-11-04 关于页增加 Harness 版本
+
+在当前版本下增加实际已安装 Harness 版本，复用运行时元数据读取函数，通过 `/api/config.harnessVersion` 提供；缺失时如实显示暂时无法读取，兼容旧后端。版本/协议两列统一对齐。后端 bootstrap/runtime guard 39 passed 且 vaultguard clean；相关前端 74 passed，build/typecheck 通过；浏览器 2 passed，检查深浅主题和 390px。源码已完成，下次打包生效，本轮未重打现有三端包或重启作者应用。见[实施与验证](reviews/2026-11-04-about-harness-version.md)。
+
+
+## 2026-11-04 macOS 28 兼容提示核查
+
+Apple 提示关联 Rosetta/Intel 支持收紧。实际安装包 83 个 Mach-O 全部 arm64，当前主进程和冻结后端均 ARM64。发现早前 Rosetta 验收的 Intel 临时副本仍被系统登记，已限定清理并刷新正式原生应用注册；保留发行 DMG/ZIP、作者应用和数据。历史副本触发是有证据支持的推断，通知是否消失和 macOS 28 兼容性均未宣称验收。无生产代码变化，无代码回归重跑，详见[调查与边界](reviews/2026-11-04-macos-rosetta-warning.md)。
+
+
+## 2026-11-04 桌面应用图标
+
+确认 Forge 未配置原生图标，旧包仍用 Electron 默认内容。沿用现有项目标记，导出 ICNS/ICO/PNG，接入应用/DMG/Windows Setup/BrowserWindow；Mac first-run 增加真实包图标内容哈希门禁。82 项桌面和 4 项 Python 打包测试通过；本机完整冻结 Plan、Mac 打包/首次选择/重开通过，系统 IconServices 预览显示项目图标。包含上轮 Harness 版本显示，三端四个原生 job 最终通过、7 份文件校验并更新原下载目录，状态见[实施记录](reviews/2026-11-04-desktop-app-icon.md)。作者正在运行的 App 不自动替换，以保留当前编辑状态。
+
+
+## 2026-11-05 桌面启动 Logo 呼吸动画
+
+沿用项目图标，桌面加载改为居中 Logo 的 2.4 秒明暗呼吸和精简状态；首选目录/错误/就绪不动画，减少动态效果时静止。保留健康检查、工作区确认和真实错误恢复，修复 hidden 样式与页脚退出。桌面 82 passed、Python 打包 4 passed，4 种离线 UI 尺寸/主题组合通过；实际原生包观察 77 个加载帧后 ready，首次目录选择/重开通过，ASAR 三份 UI 与 PNG 哈希匹配。Mac arm64 新 DMG/ZIP 位于 `build/early-access-20261105/packages/`；复用上一包未改动的冻结引擎，其他平台未重打，作者运行中 App/数据/index 保持原样。见[实施记录](reviews/2026-11-05-desktop-boot-motion.md)。
+
+
+## 2026-11-05 第二轮：工作区空状态与导航精修
+
+- 作者要求第一轮后继续优化，保留首页。先核查深色Logo：原资源与网页产物均存在，新增 `home-logo.spec.ts` 在默认动画、冷启动、五类工作区返回和深浅切换下 **1 passed**，未复现丢失；作者确认疑问来自上一轮预览图。本轮会重新保留确认加载完成的截图，不宣称修复未复现的问题。
+- 新增聚焦反例：设置页遮住的旧工作区仍被标成当前页（展开/折叠两条），空资料库缺少就地创建与搜索无结果恢复，空文稿缺少起步提示和目录入口。RED为 **5 failed / 1 passed**（读取失败不伪装空库的原行为已通过）。
+- 引入共享安静空状态组件：资料空库就近打开原创建表单，搜索无结果可清除筛选并真实重查（补充反例先失败）；保留读取错误、深链、分页与本章/最近资料入口；文稿说明目录中的新建/导入，收起目录时可直接展开。设置遮住的资料/图谱/蓝图/交付取消当前态，可见文稿仍保留。
+- 聚焦 **129 passed**；扩大浏览器原38条通过，新4条先修正实际标签为「名称」的测试定位；继续实测发现手机目录覆盖header，浅深色2条均被pointer interception阻断。已将绝对定位目录的包含块限制到正文区，保留header点击并补充展开语义与几何判据。最终全前端 **1797 passed / 168文件**、build/typecheck通过，最终相关浏览器 **23 passed**，含新入口无资料/章节写入、筛选重查、手机目录开合、Logo和草稿/懒加载恢复。
+- [完整实施与验证](reviews/2026-11-05-workspace-polish.md)、[新截图与原始日志](evidence/workspace-polish-2026-11-05/README.md)。网页bundle已更新，未重打桌面包；作者数据、真实Provider与Git index未操作。
+
+## 2026-11-05 墨青视觉基线与首页轻量优化
+
+- 作者明确保留现有首页，选定「克制的现代写作工具，强化与 Logo 呼应的墨青色」。使用已有语义 token 统一低饱和墨青、轻微同色相中性表面与深浅主题；HeroUI 的 field/default/focus/overlay 等映射到相同基线。首页只改提示标题、卡片边界和阴影，保留 Logo 尺寸、欢迎语、输入区、三张起步卡与章节活动顺序。
+- 新增 `frontend/browser-tests/visual-baseline.spec.ts` 先跑 RED，浅色2条均失败：旧强调色绿蓝通道差122，字段边宽为3px，非统一1px。实现后品牌/全工作面/主按钮对比度通过；字段反例进一步发现 `EntityEditorFields` 的局部 surface 覆盖，已移除。各共享字段使用同一个 `fieldStyles.ts` 定义，标签/说明13px，控件8px圆角、1px边界、无默认投影、保留焦点与错误态；强调按钮使用主题相关 `accent-foreground`。
+- 第一轮聚焦单元 **270 passed / 28文件**；最终 `npm --prefix frontend test` **1791 passed / 168文件**，build/typecheck通过。扩大浏览器回归39 passed / 1 failed，唯一失败为关于页手机缩放后的版本列几何读数；未改关于页及其测试，独立复跑关于页与强化后的视觉检查 **6 passed**。40条不同浏览器用例最终均有通过记录，保留首次失败记录。相关diff检查通过。
+- [实施与完整命令](reviews/2026-11-05-ink-teal-baseline.md)、[浅深色/手机截图与日志](evidence/ink-teal-baseline-2026-11-05/README.md)。浏览器全部临时vault，无作者数据/真实Provider/index操作；网页已构建，桌面安装包未重打。
+
+## 2026-11-05 侧边栏配色随功能切换漂移
+
+- 作者反馈侧边栏随功能变色。根因是 `ProjectShell` 为图谱、交付、设置选择不同 frame family，侧栏继承根节点的 `--page`、边线和阴影。仅在侧栏容器绑定已有 `theme-v2-canvas`，固定导航配色；保留主工作面 frame、主题偏好及选中/悬停行为。含展开、折叠和手机抽屉。
+- 先添加 `frontend/browser-tests/sidebar-colors.spec.ts`，运行 `npm --prefix frontend run test:browser -- sidebar-colors.spec.ts -g 'light expanded'` 确认 RED：切图谱后背景由 `rgb(241, 243, 245)` 变为 `rgb(250, 250, 251)`，边线/阴影同步变化。修复后 `npm --prefix frontend run test:browser -- sidebar-colors.spec.ts theme.spec.ts` **10 passed**，实际切换首页、资料、图谱、蓝图、交付、文稿、设置并比较计算后的颜色和 token；浅深色交付截图人工核对。
+- `npm --prefix frontend run build`（含 typecheck）通过；`npm --prefix frontend test -- src/components/ui/SidebarNav.test.tsx src/shell/ProjectShell.test.tsx src/design` 最终 **114 passed / 8 文件**。首轮文稿刷新用例在并行构建时超时，单独复跑通过，构建完成后原整组复跑全部通过，未改动该用例。相关 `git diff --check` 通过。
+- 技能上下文脚本仓库路径不存在（`MODULE_NOT_FOUND`），使用已安装技能的绝对路径执行成功。浏览器后端使用临时 vault，未操作作者数据、Provider、桌面安装应用或 Git index；网页 bundle 已构建，桌面安装包本轮未重打。
+
+## 2026-11-05 启动动画三端四目标补打包
+
+按作者要求补齐 Mac Intel、Windows x64、Linux x64，并将 Apple Silicon 同步为本次原生 CI 包。固定源码 27de2780，四个 job 全部 success，含真实首次选择工作区/保存位置/退出重开；7 份文件哈希、四目标各 396 个前端源码摘要、包内配置/架构/链接、实际 ASAR 启动页与 Logo 校验通过。完整产物位于 `build/early-access-20261105/packages/`，之前本机 arm64 包与 11-04 包保留。未改当前作者 App、工作区、main/HEAD/index；未调用真实 Provider、发布 Release 或宣称安装器交互/签名公证通过。见[补打包记录](reviews/2026-11-05-desktop-boot-cross-platform.md)。
+
+
+## 2026-11-05 Windows Agent 初始化修复（已完成）
+
+作者反馈 Win11 新安装/新工作区任务列表读取失败、发送消息 Agent service failed。已在已分发的冻结 Windows ZIP 复现会话列表 HTTP 500，并实测 Windows 只读 fd 的 fsync 报 EBADF；新库 staged 文件发布前使用 rb 正好触发。三项聚焦反例先失败，生产只改为 r+b，保留 fsync/原子发布和真实写失败传播。六文件回归 56 passed 且 vaultguard clean；同源码四目标新包已通过新增的实际冻结 Agent 任务列表/普通消息回合门禁；旧仅启动门禁未被当成该链通过。见[修复记录](reviews/2026-11-05-windows-agent-startup.md)。
+
+Windows Agent 修复新包已完成：run 42031950375 四目标原生 success，新增任务列表/会话/完整普通回合门禁在所有包通过；Windows 实测 200/200/202 → succeeded。7 份文件及各平台源码/架构/配置/包内 UI 校验通过，已替换 11-05 总目录；Windows 单独修复 Setup 位于 `build/early-access-20261105/windows-agent-fixed/`，与总目录 Setup 哈希相同。旧包归档，作者 App/数据/index 不变；56 项本地回归与原生回合均为本机协议夹具，不替代 Win11 用户真机安装/真实 Provider 质量验收。
+
+## 2026-11-06 写作体验优化 1–4（已完成）
+
+- 作者明确开启目标模式：保留首页构图与墨青基线，已实现蓝图长文概览/全文与定位、首页返回当前文稿/最近章节/待处理任务、密集图谱搜索定位与连线名称层次、设置技术参数渐进展开。
+- 独立复核确认并修复项目归属与折叠异常两项问题；新增反例先失败，聚焦回归94 passed。首轮浅深色桌面/手机浏览器4 passed，正在补充定位缩放与项目隔离终验。
+- [实施与验证记录](reviews/2026-11-06-writing-experience-1-4.md)。仅临时 vault 验证，未操作作者数据或真实 Provider；未重打桌面包。
+
+- 最终完成：按作者749px截图反馈，将继续写作/返回任务纳入“可以从这里开始”标题下，以紧凑卡片与三张起步卡同组；图谱关系名称开关补齐手机44px点击区。最后源码全量单元1821 passed、build/typecheck通过，Bootstrap+vaultguard 30 passed。完整浏览器315项初跑311通过/4项旧定位重复失败，保留原始证据，修正被测侧栏范围后相关32项全部通过；含1000篇文稿/1000条消息性能及1440/749/390浅深色终验。402源码摘要一致，350运行时文件哈希已记录，31张终验截图已归档并抽查代表场景；不宣称单趟315全绿。详见上述实施记录与验收目录。
+
+## 2026-11-06 文稿写作区优化（已完成）
+
+- 作者要求进一步优化文稿界面。已调整首页续写进入整页文稿，工具栏渐进分层、章节标题与路径、短标签、中文正文排版及可选行号；窄容器正文优先。现有编辑器/草稿/撤销/保存所有者保留。
+- 三项聚焦反例先失败，完成后补齐项目保存归属、隐藏冲突作用域与缓存编辑器回调重绑定。最终全量单元1833 passed，build/typecheck通过；Bootstrap+vaultguard 30 passed。相关浏览器88项首趟87 passed/1性能测试操作未展开目录，保留失败记录；修正测试的真实操作顺序后，文稿六场景+性能两项共8 passed。小文稿打开P95 28.9ms，十万字输入8.4ms，原预算保留。402源码摘要一致，350运行时文件哈希、12张浅深色终验截图已归档；未重打桌面包。见[实施记录](reviews/2026-11-06-document-writing-polish.md)。
+
+## 2026-11-06 文稿工具栏按钮精修（已完成）
+
+- 按作者749px截图反馈，将预览/保存统一13px与图标文字，保存维持墨青主动作；返回任务/放大、更多、收起改为具备说明和可访问名称的图标组，使用中性分隔线区分。桌面32px、手机44px，窄宽度允许分组换行。
+- 浏览器聚焦反例先RED；最终聚焦单元109 passed、build/typecheck通过，相关真实浏览器47 passed。浅深色1440/749/390几何检查通过，代表截图人工核对，独立审查无阻碍。402源码摘要一致，12张截图与中间失败/最终通过日志归档。作者Web服务保持运行，桌面包未重打。见[实施记录](reviews/2026-11-06-document-toolbar.md)。
+
+## 2026-11-06 作者工作流增强1–3（已完成）
+
+作者明确开启目标模式。已完成作者可读的审批摘要/服务端diff/技术折叠，原编辑器专注与本机字号/行距/宽度偏好，当前项目⌘/Ctrl K统一快开与查阅返回。保持审批授权、项目隔离、未保存保护及草稿/undo/选区。最新全量单元1851 passed、build/typecheck通过，Bootstrap+vaultguard 30 passed；最终相关浏览器46 passed，扩大组68 passed/1旧resize采样断言，保持原宽度预算后相关整组8 passed；81个不同用例均有通过记录。410源码摘要一致、353运行时哈希与36张浅深色截图归档，独立视觉/权限状态复核无阻碍。作者Web服务保持，桌面包未重打。见[实施记录](reviews/2026-11-06-authoring-enhancements-1-3.md)。
+
+- 本目标最后键盘冲突保护后全量1851 passed、相关浏览器46 passed；当前最终产物性能门禁2 passed（打开P95 27.7ms、十万字输入8.1ms），410源码摘要与353运行时哈希一致。
+
+## 2026-11-08 首次使用与新作品起步（首版已完成）
+
+按作者“做个方案”的要求，完成 [ONB-01–04 起步方案](../superpowers/plans/2026-11-08-project-onboarding-plan.md)：保留首页，在现有起步区区分从想法开始、导入旧稿和直接写作，按需配置模型，以真实保存/导入回执判定成果。源码核对发现当前目录仅有文稿/会话总数，不能据此识别首次使用；方案加入只读就绪投影、历史项目保守识别、工作区与作品隔离、跳过与恢复合同。本轮仅修改文档，未实施新功能，未运行测试或构建；未操作作者 vault/应用、未调用真实 Provider、未重打桌面包。Impeccable context 脚本在仓库相对路径不存在，改用已安装技能的绝对路径执行成功，无阻塞。
+
+### 作者授权后的实施（已完成）
+
+已接入三路径、项目命名、跳过/重开、真实保存与导入打开判据、具体审批提示和输入保护。增量 schema 11 为 projects 增加实例身份与既往使用标记，旧行保守处理。就绪/目录/项目生命周期/备份/Bootstrap 聚焦 67 passed 且 vaultguard clean；全量前端 1864 passed、build/typecheck通过，9条新浏览器用例覆盖浅深色与1440/749/390px。正在扩大懒加载、专注/查阅返回与性能回归。ZIP 原假设已按源码纠正为 Markdown 多选（ZIP 属于 Skill 附件）；发布清洁检查因工作树存在185项未跟踪的 COPY 覆盖文件失败，未擅自操作 index。其余 Story/API/发布路径96 passed。见[实施记录](reviews/2026-11-08-project-onboarding.md)，尚不宣称最终完成。
+
+最终完成：补齐首页想法/未发送输入在设置切换后的保留、现有会话草稿保护、初始作品命名前后身份稳定和跨项目慢查询反例。最终全量前端 **1868 passed**，build/typecheck通过；后端相关 **144 passed** 且vaultguard clean；最终构建相关浏览器 **21 passed**。原性能预算保持：打开P95 **28.7ms**、十万字输入反馈 **8.3ms**。420源码摘要、353运行时hash、12张起步/保存截图与最终/中间日志已归档。正常应用更新阶段单独确认无活动生成、备份原Story数据库并重启8765 Web，业务行数一致、旧作品不自动进入引导。未运行真实Provider、未重打桌面包；发布清洁门的未跟踪文件问题保留，不影响本次本地功能验收。
+
+
+## 2026-11-08 首次初始化弹窗与首页引导移除（已完成）
+
+作者明确确认改为弹窗并删除首页新增引导。完成存储位置、作品名称/简介、可选AI三步，Web显示真实服务目录、桌面复用原生选择桥；已有作品不自动打扰，项目菜单可重开。恢复原首页Logo、创作输入、续写/任务、工作流卡与章节活动；保留草稿保护、项目身份API和隔离记录。读取失败可重试，未保存AI输入需明确放弃，保存中阻止关闭，无真实模型自动调用。
+
+按RED→GREEN实施，最终全量前端 **1870 passed / 177文件**，build含typecheck通过；Bootstrap/身份 **35 passed** 且vaultguard clean，桌面 **82 passed**；最终相关浏览器 **16 passed**，覆盖浅深色1440/749/390、真实项目命名、AI跳过/协议保存、失败/迟到与未发送输入，以及原懒加载/专注/性能。原预算保持：普通文稿打开P95 **28.7ms**，十万字输入 **8.7ms**；1000条历史正文缺失0。417源码摘要一致、358产物hash与22张截图归档，代表截图人工查看。中间布局/定位失败及修正保留，不宣称首趟全绿。
+
+8765现有Web只读确认5个入口资源与新dist一致，无需再次重启。作者文稿/模型配置/index未操作；真实Provider未运行、桌面包未重打，原发布清洁门未跟踪文件问题不由本轮处理。当前展示/完成规则取代历史ONB首版；见[实施与命令](reviews/2026-11-08-project-setup-modal.md)、[证据](evidence/project-setup-modal-2026-11-08/README.md)。
+
+
+## 2026-11-08 桌面启动页精修（源码与开发原生验收完成）
+
+按作者授权精修四点：离线页旧蓝色统一为墨青、中文主品牌/英文次级、Logo最低透明度0.78与2.8秒呼吸；8秒后真实等待提示，错误诊断折叠、小窗口长路径/恢复动作保持可达。应用主题经严格枚举IPC保存至外壳，首帧同步快照和更新提示避免深色启动/改主题刷新时闪色。桌面ready且目录/origin匹配时，新作品直接进入作品信息；手动重开仍可确认目录。
+
+RED→GREEN和独立只读复核关闭三项主题/慢读取边界。最终全量前端 **1877 passed**、桌面 **84 passed**、相关浏览器 **11 passed**，build/typecheck通过；Bootstrap/打包聚焦 **34 passed** 且vaultguard clean。4种主题/尺寸离线UI与对比度通过；真实Electron+开发sidecar完成原生选择→作品命名→跳过AI→外观保存/刷新→换端口重开，错误0。417源码摘要一致、358Web产物hash与24张截图归档。中间异步组件超时、关于页resize采样与开发PYTHONPATH不足的记录保留，未宣称首趟全绿。
+
+现有8765新Web资源已只读确认；作者App/作品/配置/index未操作。此轮未重打冻结安装包，现有三端分发包保持原样，下一次构建才会包含启动页与初始化弹窗；真实Provider未运行。见[实施、命令与边界](reviews/2026-11-08-desktop-boot-polish.md)、[证据](evidence/desktop-boot-polish-2026-11-08/README.md)。
+
+
+### 同日追加：正常启动隐藏状态文字（已完成）
+
+按作者反馈隐藏“正在打开工作区”和“正在启动本地写作服务”，正常启动首帧不显示状态区，不留空白占位；保留可访问启动状态与Logo呼吸，8秒后才显示原等待说明，错误/目录选择保留。可见性反例先RED，离线4组合、桌面84与真实Electron开发sidecar重开通过。未改Web/后端，安装包未重打。见[当前截图与证据](evidence/desktop-boot-polish-2026-11-08/quiet-startup/README.md)。
+
+
+## 2026-11-08 章节审校EOF排查与上下文读取修复
+
+按作者截图只读核对真实回合：前6次模型请求正常，第7次HTTP200/SSE在连续推理约76.5秒、1313帧后EOF，缺少结束标记且无正文；预算fit=true、输入估计45056 token，未超窗。现有证据不能区分CommandCode网关与后端模型的具体关闭原因，未吞EOF、伪造完成或调用真实Provider重试。
+
+同时确认本地get_current_context两次KeyError('budget')：普通对话未准备占位被当成真实冻结上下文。反例先RED，改为显式读取时按原范围/预算打包，保留实际快照冻结与私密资料过滤。相关 **61+195=256 passed** 且vaultguard clean，diff检查通过。无前端/传输终态/schema变更。
+
+测试完成后单独正常更新应用：无运行/排队任务，在线备份Story/Agent库，原启动参数与凭据环境只在内存中原样保留，8765进程7230→23579、health正常，前后业务行数一致。原失败记录、模型配置和作者正文保持，真实模型未重试，安装包未重打、index未操作。见[事实、上游追踪ID与验证边界](reviews/2026-11-08-review-eof-context-read.md)、[证据](evidence/review-eof-2026-11-08/README.md)。
+
+## 2026-11-08 故事资料列表与档案精修（已完成）
+
+按作者确认方案完成列表与详情共同精修：类型目录直接筛选、独立目录阅读底色、清晰分组与名称/摘要层级、墨青选中态、紧凑空立绘、设定分节与段落阅读。故事线名称和状态直接作为入口，长名称可换行；关系的次要管理按需展开，关闭阶段操作后恢复分页。目录菜单脱离滚动容器，修复底部裁切并保留键盘/触屏可达性。
+
+反例先RED：类型导航缺失、长故事线按钮超界、紧凑空立绘尺寸、关系管理折叠与分页恢复、目录底部菜单命中失败。全量前端 **1878 passed / 177文件**；最终菜单调整后相关31测试通过，相关浏览器 **16 passed**，浅深色正文对比度≥4.5、390/780/1440px布局验证通过。typecheck/build通过，418份源码摘要与357份Web资源；本轮diff检查通过。首次高并发全量的3个异步控件超时已单独复跑30通过，低并发全量再跑全绿，原始过程见报告。
+
+Web已构建更新；未更改后端、作者正文/资料、Provider、数据库或安装包。截图使用临时vault合成资料；已有资料页只读检查。见[实施与验证](reviews/2026-11-08-materials-ui-polish.md)、[截图](evidence/materials-ui-polish-2026-11-08/README.md)。
+
+## 2026-11-09 资料行更多按钮随悬停显示（已完成）
+
+按作者反馈，三个点与收藏共用鼠标悬停规则；键盘焦点和菜单展开期间保留显示，触屏入口常驻。使用opacity保留占位，不引起行内布局跳动。反例先RED（原按钮opacity=1），相关浏览器 **5 passed**、列表与设计守卫 **83 passed**，typecheck/build与diff检查通过。Web已更新，未改作者资料或重打安装包。见[状态与验证记录](reviews/2026-11-09-material-row-hover.md)。
+
+同日按作者要求同步文稿侧栏：文稿与文件夹的三个点仅在悬停/聚焦/菜单展开时显示，触屏常驻；保持菜单与树的原有键盘焦点返回。RED→GREEN，文稿+故事资料相关浏览器 **7 passed**，文稿树与设计守卫 **81 passed**，typecheck/build与diff检查通过。标准Web构建已更新，未操作作者文稿内容或安装包。
+
+## 2026-11-09 故事资料条目菜单删除入口（已完成）
+
+按作者要求增加红色“删除资料”菜单项，共用详情原有删除确认与传输结果处理。删除前保护未保存输入并读取目标最新版本；确认后刷新目录/重点/最近查看，清除目标草稿；删除其他资料保留当前详情。取消不写入并恢复菜单按钮焦点，章节正文保留。请求按项目与序号隔离。
+
+RED→GREEN，聚焦 **154 passed**，故事资料与设计守卫 **449 passed**；浏览器相关 **14 passed**，新增完整快捷入口清理场景后删除专项 **3 passed**（包含前两项复跑）。typecheck/build与本轮diff检查通过。所有测试删除仅在独立临时vault；真实作者工作区未删除，后端/schema/Provider/安装包未改，Web已更新。见[实施与验证](reviews/2026-11-09-material-list-delete.md)。
+
+
+## 2026-11-09 全局 UI 五项精修（已完成）
+
+按作者确认先焦点与设置、五项全部分批实施：修正Tailwind 4焦点色覆盖并补齐触屏rail/主操作；主模型配置使用可读中文与真实未验证状态，原始标识归高级诊断；图谱选中默认突出直接关联、可恢复全图且连接时暂停淡化；交付显示作品名/真实章数/绝对时间并保留原文件；蓝图异常项显示“需比较/未采用”和核对入口。首页保持。
+
+行为反例RED→GREEN；完整前端 **1883 passed / 177文件**，最终同轮相关浏览器 **20 passed / 0 failed**，等待侧栏动画稳定后的焦点专项 **1 passed**，typecheck/build与相关diff检查通过。20张合成数据浅深色/窄窗/焦点截图归档。8765入口资源与新dist一致，刷新可见；不改作者作品/模型配置、后端/schema/真实Provider/安装包/index。首次无提示导航的切项目刷新恢复、图谱缩窗自动适配另列观察，未虚报已修复。[实施与验证](reviews/2026-11-09-global-ui-polish.md)。
+
+
+## 2026-11-09 工作区连续性续轮（已完成）
+
+作者要求继续，关闭上轮两项记名观察：无初始位置提示时，明确换作品也登记为作者导航，刷新恢复目标作品与工作面；设置/资料未保存保护仍先放行，取消不保存新位置。图谱等待节点量测，画布尺寸较上次适配变化25%时自动适配；选中节点为阅读锚点，小幅变化保留视口，不改拖放坐标。补长名称节点尺寸约束，避免窄画布边缘裁切。
+
+Shell位置反例、真实浏览器原实现3项、长名称边缘裁切反例均先RED；首修聚焦92通过，最终完整前端 **1884 passed / 177文件**、同轮相关浏览器 **15 passed / 0 failed**，typecheck/build与相关diff检查通过。浅深色/窄窗/长名称四张合成截图已检查归档。8765入口与五个入口资源sha256匹配新dist，刷新可见；作者数据、服务、Provider、安装包/index未操作。[实现与验收](reviews/2026-11-09-workspace-continuity.md)。
+
+
+## 2026-11-10 全站后续优化收口（全部完成）
+
+按作者要求继续后续全部轮次，完成会话恢复等待目标作品目录/取消迟到恢复、非对话工作面与会话恢复解耦、错误目录就地重试、搜索首尾键与内焦点环；共享Button/字段/菜单/分段控件补coarse触屏44px，桌面保持紧凑；辅助模型和搜索设置统一中文标签，推理显示中文而协议值不变。首页结构与现有墨青体系保持。独立复核P2已反例修复。完整前端1894/178文件、最终浏览器359项与build/typecheck通过；全量浏览器首轮遇到旧运行时夹具未配置作品，被新指引遮挡，已修夹具并完成终验。[当前验收记录](reviews/2026-11-10-ui-finish.md)。
+
+
+本轮终验：低高度侧栏与计划弹窗焦点竞态先RED后修复；明确导航分组的高度占位，修正测试项目隔离与旧定位。最终同构建完整前端 **1894 passed /178文件**、浏览器 **359 passed /0 failed**，typecheck/build与相关diff检查通过。27张合成截图归档，8765五个入口资源SHA256匹配dist；作者内容/模型配置/服务/安装包/index未操作。首轮中断、失败与修正过程均保留在[验收记录](reviews/2026-11-10-ui-finish.md)，不以早期失败替代最终结论，也不将本轮UI完成扩大为其他Harness计划或桌面发布完成。
+
+
+## 2026-11-14 新作品聊天创作引导（方案完成，尚未实施）
+
+根据首位使用者“只有故事想法，聊天没有引导建立作品资料”的反馈，作者确认“先蓝图、再资料”的默认路径。本轮核对初始化、首页预设、技能索引、写作准备/规划技能及蓝图提案/采用合同，编制[详细优化方案](../superpowers/plans/2026-11-14-story-creation-guidance-plan.md)和[事实分析](reviews/2026-11-14-story-creation-guidance-findings.md)。四批CG-00–09及32项验收覆盖聊天起步、短蓝图、作者采用、最小资料、首章、自由试写与跳过、持久恢复、版本变化、写入unknown/部分成功、项目生命周期和真实体验。
+
+本轮只有文档工作；没有修改前端/后端/技能运行逻辑、作者内容/配置、Git index或安装包，没有调用真实Provider或运行产品回归。文档链接、现有符号与相关diff检查结果在交付前核对；所有新行为仍待实施验收，不借用既有UI通过数背书。
+
+
+### 2026-11-14 起步引导实施第一、二批
+
+作者批准后开始实施。新增创作事实/独立fresh标志、会话/项目实例控制CAS与幂等回执、只读操作核对；冻结宿主创作事实进入真实turn并剥离客户端伪造。聊天/slash入口只预填、暂停/恢复/跳过，蓝图具体草案导航与阅读复用原采用界面，首页保持。反例先RED，当前相关后端51、前端79通过；完整/浏览器尚未验收。仅临时vault，无真实模型或作者内容操作。[持续记录](reviews/2026-11-14-story-creation-guidance-implementation.md)。
+
+
+### 2026-11-15 新作品起步实施收口
+
+CG-00–08已实现：独立就绪/控制/操作回执、宿主冻结事实与技能衔接、聊天/slash安全预填、具体蓝图审阅、版本绑定资料建议、首章选择与原正文工作流交接。CG-09自动验收执行，修复独立复审的缓存/迟到焦点、人物范围提示与Story Commit误报差异；普通聊天/已有内容/试写例外及首页保持。前端1917通过，typecheck/build通过；相关后端207、后续53、最后状态/API/历史等173通过（重叠、vaultguard clean）。完整浏览器360通过/1失败，唯一回归已修，随后受影响22通过。首次全量Python45失败中本轮两项已修，一项重测转绿，残余42在关闭新策略时仍失败，清单与诊断单列，不报全量通过。
+
+Web 8765已启动，health与新只读API可用，5个入口资源SHA256匹配构建；正常启动前后9张故事内容表摘要不变。所有测试写入都在临时vault，没有真实模型调用/作者故事测试写入/安装包重打/Git index操作。Q01/Q02和实体移动设备仍待真实体验验收。[完整记录](reviews/2026-11-14-story-creation-guidance-implementation.md)。
+
+
+### 2026-11-15 起步提示按需显示
+
+按作者浏览器反馈移除普通聊天的常驻起步横条：未开始/已暂停不显示，active默认仅一行折叠入口，展开保留原动作，未知操作核对始终可达。显式斜杠入口和模型引导逻辑保留。先3项RED，聚焦73、完整前端1920、相关浏览器10及补充2通过，typecheck/build和diff检查通过；独立复核无新增缺陷，已检查浅深色/窄窗/低高度截图。Web新资源已生效，作者刷新即可看到。[记录与证据](reviews/2026-11-15-creation-guidance-quiet.md)。
+
+### 2026-11-15 蓝图概览与交付历史：第一阶段
+
+作者指定优先做这两项；图谱“本章/最近关注对象”偏好留待后续。蓝图改四行概览并按真实溢出提供展开，字段名强化，全文保持；交付复用冻结manifest标题快照，范围不再靠当前目录/文件名猜，文件名和完整章节表按需展开。8项RED后相关29项GREEN、typecheck通过，完整与浏览器验收进行中。[记录](reviews/2026-11-15-blueprint-delivery-polish.md)。
+
+### 2026-11-15 蓝图概览与交付历史：验收收口
+
+四行概览、字段层级与按需展开已落地；交付范围使用各次生成时的冻结标题，完整名单/原文件名收进详情，历史缺失明确说明。补齐长名单键盘入口与等宽读数，旧浏览器任务选择限定侧栏以消除与首页返回按钮的重复匹配。完整前端1928、五组生产浏览器19、typecheck/build及diff检查通过；独立只读复核未发现新增缺陷，已检查浅深色/三宽度截图。Web8765健康、6个入口资源SHA256匹配，刷新可见。仅临时vault，无真实模型或作者作品测试写入，图谱偏好留后续。[记录与证据](reviews/2026-11-15-blueprint-delivery-polish.md)。

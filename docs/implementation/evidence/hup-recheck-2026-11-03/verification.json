@@ -1,0 +1,52 @@
+{
+  "head": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "source_sha256": {
+    "backend/agent_service.py": "02d83cd26a2961cdc9afae3f0c12964811d95258666c581bbc49a40fecc93e9e",
+    "backend/agent_runtime/typed_budget.py": "6d669bc7813b66596185db20c4f0c68453f8ec64c48f38966340c33b85177c13",
+    "backend/agent_runtime/harness_gateway.py": "651060643a37bacea0f4326416057cab410d86de6f0c52a19ec4eb46204e3683",
+    "backend/agent_runtime/plan_execution.py": "a182739bbef24312d8599d63c52b7c1bdc563b5ff01e57a5ed7838810b159f54",
+    "backend/agent_runtime/plan_service_runtime.py": "73b67ec54cf2861bb0ec26a2dbbf0be35924d35a09646335511410cc128f5f97",
+    "frontend/src/shell/AgentWorkspace.tsx": "df53fa05060076a1215e3c9f3d30bf17ad665fa1d42d56b75201acc091c87fc6",
+    "frontend/browser-tests/reading-column.spec.ts": "53ef88bec55906dd240867d1b1326a6cb27027347eafc4373830677fbc5090ff",
+    "docs/implementation/reviews/2026-11-02-hup-independent-probes.py": "db057b8fa220ab2f9f319c56e1ce737f6530c353548f1b9d9de3224a884c2105"
+  },
+  "original_probe_sha256": "db057b8fa220ab2f9f319c56e1ce737f6530c353548f1b9d9de3224a884c2105",
+  "date": "2026-11-03",
+  "original_probe_unchanged": true,
+  "source_unchanged_during_audit": true,
+  "new_probe_sha256": "b05c88b55d60a2b38893ae44178ac4e9851a4416c4c9dad86b97a289ca76986c",
+  "verification": {
+    "h50_hup_historical_independent_admission_1m": {
+      "passed": 249,
+      "failed": 0,
+      "seconds": 60.74,
+      "vaultguard": "clean"
+    },
+    "typecheck": "passed",
+    "build": "passed",
+    "browser_7_specs": {
+      "startTime": "2026-11-03T07:48:12.417Z",
+      "duration": 93822.25300000001,
+      "expected": 30,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "new_recovery_probes": {
+      "failed": 4,
+      "passed": 1,
+      "seconds": 1.54,
+      "unique_findings": 2,
+      "vaultguard": "clean"
+    }
+  },
+  "original_visual_evidence_restored": true,
+  "separate_review_screenshots": [
+    "plan-reviewing-1600.png",
+    "plan-rejected-retry-1600.png",
+    "settings-390-dark.png",
+    "plan-step-approval-1600.png",
+    "plan-completed-1600.png"
+  ],
+  "implementation_regression_sha256": "532a5329f3cf06c2b6b4fbfb51d18f0b5ca74a1359b05bf3757e5f61af95683d"
+}

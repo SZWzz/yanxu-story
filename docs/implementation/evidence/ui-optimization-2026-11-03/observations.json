@@ -1,0 +1,33 @@
+{
+  "completed_on": "2026-11-04",
+  "data": "synthetic temporary vault only",
+  "mobile_width": 390,
+  "document_toolbar": {
+    "width": 306,
+    "height": 76,
+    "right": 370,
+    "menu_button_width": 238,
+    "menu_button_right": 305
+  },
+  "delivery_issue_text_width": 248,
+  "routing": {
+    "control_width": 274,
+    "last_tab_right": 352,
+    "control_right": 354
+  },
+  "graph_edge_contrast": {
+    "light": 5.937621,
+    "dark": 5.641653
+  },
+  "notes": [
+    "Graph color converted to sRGB by browser canvas; regex rgb parsing is invalid for oklch.",
+    "Screenshots use synthetic writing content and no real provider."
+  ],
+  "chapter_dialog_keyboard": {
+    "outside_click_closes_menu": true,
+    "focus_inside_on_open": true,
+    "tab_remains_inside": true,
+    "escape_closes": true,
+    "focus_returns_to_trigger": true
+  }
+}

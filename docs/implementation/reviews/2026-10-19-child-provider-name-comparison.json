@@ -1,0 +1,64 @@
+{
+  "date": "2026-10-19",
+  "authorized_max_requests": 2,
+  "provider": "command-code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "tool_count": 55,
+  "max_tokens": 16,
+  "tool_execution": false,
+  "story_content_sent": false,
+  "varying_field": "tools[2].function.name",
+  "header_names": [
+    "Accept",
+    "Authorization",
+    "Content-Type",
+    "HTTP-Referer",
+    "User-Agent",
+    "X-Title"
+  ],
+  "requests": [
+    {
+      "function_name": "artifact.read",
+      "payload_sha256": "5f8ddc9eebd99417b47089d636d9dc4360e5ec899ed3e1fd1eb83e423124c45d",
+      "status": 400,
+      "content_type": "application/json",
+      "error_preview": "{\"error\":{\"message\":\"{\\\"message\\\":\\\"invalid request error trace_id: 67deff3ba227267e7ca5089c6d6ae9b1\\\",\\\"type\\\":\\\"invalid_request_error\\\"}\\n\",\"type\":\"invalid_re…（body-digest sha256:6b691e2fbdbb）",
+      "elapsed_seconds": 9.95
+    },
+    {
+      "function_name": "artifact_read",
+      "payload_sha256": "6435260398220ad94be4547353e78a7362db34856c514ac52d957a58b7f58272",
+      "status": 200,
+      "content_type": "text/event-stream",
+      "usage": {
+        "prompt_tokens": 9000,
+        "completion_tokens": 2,
+        "total_tokens": 9002,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "text_tokens": 0,
+          "image_tokens": 0,
+          "video_tokens": 0
+        },
+        "completion_tokens_details": {
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "accepted_prediction_tokens": 0,
+          "rejected_prediction_tokens": 0,
+          "text_tokens": 0,
+          "image_tokens": 0,
+          "video_tokens": 0
+        }
+      },
+      "finish_reason": "stop",
+      "stream_done": true,
+      "frames": 3,
+      "response_bytes": 1751,
+      "elapsed_seconds": 3.605
+    }
+  ]
+}

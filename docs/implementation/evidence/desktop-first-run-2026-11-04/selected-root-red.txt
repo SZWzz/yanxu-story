@@ -1,0 +1,5 @@
+page.waitForURL: Timeout 120000ms exceeded.
+=========================== logs ===========================
+waiting for navigation until "load"
+============================================================
+    at main (<repo>/desktop/scripts/smoke-first-run.js:38:16)

@@ -1,0 +1,231 @@
+--- before/desktop/src/main.js
++++ after/desktop/src/main.js
+@@ -16,6 +16,7 @@
+ 
+ const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+ const path = require('node:path');
++const { pathToFileURL } = require('node:url');
+ 
+ const { needsSwitchConfirmation, planBoot } = require('./boot-plan');
+ const { CHANNELS, registerIpcHandlers } = require('./ipc');
+@@ -110,8 +111,7 @@
+ }
+ 
+ function pathToFileUrl(filePath) {
+-  const resolved = path.resolve(filePath).split(path.sep).join('/');
+-  return `file://${resolved.startsWith('/') ? '' : '/'}${resolved}`;
++  return pathToFileURL(path.resolve(filePath)).href;
+ }
+ 
+ function wireWindow(window) {
+@@ -181,6 +181,7 @@
+ 
+ function persistWorkspace(root) {
+   settings = { ...settings, workspaceRoot: root };
++  status.workspaceRoot = root;
+   try {
+     settingsStore.save(settings);
+   } catch (error) {
+--- before/desktop/ui/boot.js
++++ after/desktop/ui/boot.js
+@@ -132,9 +132,20 @@
+     render({ phase: 'booting' });
+     return;
+   }
+-  const status = await api.getStatus();
+-  render(status);
+-  api.onStatus(render);
++  try {
++    const status = await api.getStatus();
++    render(status);
++  } catch (error) {
++    nodes.title.textContent = '无法连接桌面工作区';
++    nodes.lede.textContent = '桌面连接未建立，请重试，或退出后重新打开。';
++    nodes.detail.hidden = false;
++    nodes.detail.textContent = String((error && error.message) || error);
++    setActions([
++      { label: '重新连接', tone: 'primary', action: () => boot() },
++      { label: '退出', action: (desktop) => desktop.quit() },
++    ]);
++  }
+ }
+ 
++if (api) api.onStatus(render);
+ boot();
+--- before/desktop/test/boot-page.test.js
++++ after/desktop/test/boot-page.test.js
+@@ -0,0 +1,64 @@
++'use strict';
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const vm = require('node:vm');
++const { createRequire } = require('node:module');
++const { pathToFileURL } = require('node:url');
++
++test('the real main-process allow-list accepts encoded installed paths', async () => {
++  const filename = path.resolve(__dirname, '../src/main.js');
++  const nativeRequire = createRequire(filename);
++  for (const bundle of ['Yanxu Story.app', '延续 写作 #100%.app']) {
++    const directory = path.resolve('/Applications', bundle, 'Contents/Resources/app.asar/src');
++    const handlers = new Map();
++    const electron = { app: { isPackaged: true, requestSingleInstanceLock: () => false, quit() {} }, ipcMain: { handle: (name, fn) => handlers.set(name, fn) } };
++    const context = vm.createContext({ require: (name) => name === 'electron' ? electron : nativeRequire(name), process: { env: {}, platform: process.platform }, __dirname: directory, console, URL });
++    vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
++    context.registerHandlers();
++    const frameUrl = pathToFileURL(path.resolve(directory, '../ui/boot.html')).href;
++    assert.equal(context.isAllowedNavigation(frameUrl), true);
++    const status = await handlers.get('yanxu:get-status')({ sender: { id: 1 }, senderFrame: { url: frameUrl, parent: null } });
++    assert.equal(status.phase, 'booting');
++    await assert.rejects(handlers.get('yanxu:get-status')({ sender: { id: 1 }, senderFrame: { url: 'file:///tmp/other.html', parent: null } }), /untrusted sender/);
++  }
++});
++
++test('a rejected startup status becomes a recoverable error instead of a permanent spinner', async () => {
++  const nodes = new Map();
++  function element() { return { hidden: false, dataset: {}, textContent: '', replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
++  const document = { querySelector: (selector) => { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); }, createElement: element };
++  let subscriptions = 0;
++  let fail = true;
++  const api = { getStatus: async () => { if (fail) throw new Error('IPC refused'); return { phase: 'first-run' }; }, onStatus: () => { subscriptions++; } };
++  const context = vm.createContext({ window: { yanxuDesktop: api }, document, console });
++  const source = fs.readFileSync(path.resolve(__dirname, '../ui/boot.js'), 'utf8').replace(/boot\(\);\s*$/, 'globalThis.completion = boot();');
++  vm.runInContext(source, context);
++  await context.completion.catch(() => {});
++  assert.equal(nodes.get('[data-role="title"]').textContent, '无法连接桌面工作区');
++  assert.match(nodes.get('[data-role="detail"]').textContent, /IPC refused/);
++  fail = false;
++  await nodes.get('[data-role="actions"]').children[0].click();
++  assert.equal(nodes.get('[data-role="title"]').textContent, '先确认工作区位置');
++  assert.equal(subscriptions, 1);
++});
++
++test('both first-run confirmation paths pass the chosen root to engine startup', async () => {
++  const filename = path.resolve(__dirname, '../src/main.js');
++  const nativeRequire = createRequire(filename);
++  for (const action of ['confirmDefaultWorkspace', 'chooseWorkspace']) {
++    const root = path.resolve('/tmp', 'author selected workspace');
++    const electron = { app: { requestSingleInstanceLock: () => false, quit() {} }, dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) } };
++    const context = vm.createContext({
++      require: (name) => name === 'electron' ? electron : name === './workspace' ? { inspectWorkspace: () => ({ kind: 'ok', root, hadExistingVault: false }) } : nativeRequire(name),
++      process: { env: {}, platform: process.platform }, __dirname: path.dirname(filename), console, URL,
++    });
++    vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
++    vm.runInContext('settingsStore = { save() {} }; settings = {};', context);
++    let engineRoot;
++    context.startEngine = async () => { engineRoot = vm.runInContext('status.workspaceRoot', context); return true; };
++    await context[action]();
++    assert.equal(engineRoot, root, action);
++  }
++});
+--- before/desktop/scripts/smoke-first-run.js
++++ after/desktop/scripts/smoke-first-run.js
+@@ -0,0 +1,65 @@
++'use strict';
++
++// Exercise a real packaged renderer and author-confirmed workspace selection.
++// No auto-workspace smoke hook: all data and desktop settings live in temp dirs.
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../frontend')] }));
++
++async function main() {
++  const index = process.argv.indexOf('--app');
++  if (index < 0 || !process.argv[index + 1]) throw new Error('usage: node smoke-first-run.js --app <packaged executable>');
++  const executablePath = path.resolve(process.argv[index + 1]);
++  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-first-run-'));
++  const userData = path.join(root, 'user-data');
++  const workspace = path.join(root, '选择的工作区 with spaces');
++  fs.mkdirSync(workspace);
++  const env = {
++    ...process.env, YANXU_DESKTOP_USER_DATA: userData,
++    AUTHENTICATION_ENABLED: 'false',
++    STORYIDE_PROVIDER_CONFIG_FILE: path.join(root, 'credentials', 'providers.json'),
++    OPENCODE_AUTH_FILE: path.join(root, 'opencode-auth.json'),
++    XDG_CONFIG_HOME: path.join(root, 'config'),
++  };
++  delete env.YANXU_DESKTOP_SMOKE_WORKSPACE;
++  delete env.YANXU_DESKTOP_SMOKE_RESULT;
++  let app;
++  try {
++    app = await _electron.launch({ executablePath, env, timeout: 30000 });
++    let page = await app.firstWindow();
++    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((window) => window.hide()));
++    await page.waitForLoadState('domcontentloaded');
++    await page.waitForFunction(() => Boolean(window.yanxuDesktop));
++    const first = await page.evaluate(() => window.yanxuDesktop.getStatus());
++    assert.equal(first.phase, 'first-run');
++    assert.equal(first.isPackaged, true);
++    await page.getByRole('heading', { name: '先确认工作区位置', exact: true }).waitFor();
++    assert.equal(fs.existsSync(path.join(userData, 'desktop-settings.json')), false);
++    assert.equal(fs.existsSync(path.join(workspace, '.storyide')), false);
++    // Stub only the OS folder-dialog response, then click the actual renderer UI.
++    await app.evaluate(({ dialog }, selected) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] }); }, workspace);
++    await page.getByRole('button', { name: '选择其他文件夹…', exact: true }).click();
++    await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120000 });
++    const selected = await page.evaluate(() => window.yanxuDesktop.getStatus());
++    assert.equal(selected.phase, 'ready');
++    assert.equal(selected.workspaceRoot, fs.realpathSync(workspace));
++    assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'desktop-settings.json'), 'utf8')).workspaceRoot, fs.realpathSync(workspace));
++    await app.close();
++    app = null;
++    app = await _electron.launch({ executablePath, env, timeout: 30000 });
++    page = await app.firstWindow();
++    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((window) => window.hide()));
++    await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120000 });
++    const restored = await page.evaluate(() => window.yanxuDesktop.getStatus());
++    assert.equal(restored.phase, 'ready');
++    assert.equal(restored.workspaceRoot, selected.workspaceRoot);
++    console.log(JSON.stringify({ ok: true, firstRun: 'renderer confirmed', selectedWorkspace: 'persisted', restart: 'ready', isPackaged: true }));
++  } finally {
++    if (app) await app.close();
++    fs.rmSync(root, { recursive: true, force: true });
++  }
++}
++
++main().catch((error) => { console.error(error.stack || error); process.exitCode = 1; });
+--- before/desktop/test/packaging-contract.test.js
++++ after/desktop/test/packaging-contract.test.js
+@@ -97,3 +97,8 @@
+   assert.match(workflow, /--note "[^"]*(internal test build|ad-hoc)/);
+   assert.equal(/gh release create|action-gh-release/.test(workflow), false);
+ });
++
++test('all native jobs exercise the packaged first-run renderer', () => {
++  assert.equal((workflow.match(/node desktop\/scripts\/smoke-first-run\.js --app/g) || []).length, 3);
++  assert.match(workflow, /xvfb-run -a node desktop\/scripts\/smoke-first-run/);
++});
+--- before/.github/workflows/desktop-installers.yml
++++ after/.github/workflows/desktop-installers.yml
+@@ -80,6 +80,9 @@
+           npm ci --prefix desktop --no-audit --no-fund
+           npm --prefix desktop run make -- --arch=${{ matrix.arch }}
+ 
++      - name: Verify packaged first-run UI
++        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/MacOS/Yanxu Story"
++
+       - name: Verify installers exist
+         run: python desktop/scripts/verify-artifacts.py --platform darwin --arch ${{ matrix.arch }}
+ 
+@@ -134,6 +137,9 @@
+           npm ci --prefix desktop --no-audit --no-fund
+           npm --prefix desktop run make -- --arch=x64
+ 
++      - name: Verify packaged first-run UI
++        run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"
++
+       - name: Verify installers exist
+         run: python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
+ 
+@@ -180,6 +186,8 @@
+           npm ci --prefix desktop --no-audit --no-fund
+           npm --prefix desktop run make -- --arch=x64
+           python desktop/scripts/verify-artifacts.py --platform linux --arch x64
++      - name: Verify packaged first-run UI
++        run: xvfb-run -a node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-linux-x64/Yanxu Story"
+       - name: Record artifacts
+         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
+         env:

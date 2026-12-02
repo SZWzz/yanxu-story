@@ -1,0 +1,14 @@
+[
+  {
+    "path": "frontend/src/features/agent/ModelPickerDialog.tsx",
+    "sha256": "e18d0e5402e1207bd1fe8454f07bf44ebf5d21ffcece36a66b61e211f34a0af5"
+  },
+  {
+    "path": "frontend/src/features/agent/ModelPickerDialog.test.tsx",
+    "sha256": "1013cee20302fe583efe69a6dea8c2ca144401c88aa7310b5ca2d61acd2b1dde"
+  },
+  {
+    "path": "frontend/browser-tests/agent-runtime.spec.ts",
+    "sha256": "2237c2e7452a378ecc3b8d788f908d553e9282539151377a8283632877907d09"
+  }
+]

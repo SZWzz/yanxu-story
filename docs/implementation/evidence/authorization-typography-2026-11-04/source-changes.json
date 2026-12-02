@@ -1,0 +1,22 @@
+[
+  {
+    "path": "frontend/src/features/agent/AuthorizationModePopover.tsx",
+    "change": "modified",
+    "sha256": "f490c556cf4b812d31304ac5615b7b7c780246dccf1bc1ddfbfc46cdc54d0a57"
+  },
+  {
+    "path": "frontend/src/features/agent/AuthorizationModeControl.test.tsx",
+    "change": "modified",
+    "sha256": "5832c6d346215b6af7545b87be764358b5f9a0eb2b72d2a00e48893a1b40dcd1"
+  },
+  {
+    "path": "frontend/src/features/agent/authorization-mode.css",
+    "change": "added",
+    "sha256": "d7044db61ac76e5f2bbb088ab96e23be908bca1b5052226f2cde6413b9545a35"
+  },
+  {
+    "path": "frontend/browser-tests/authorization-layout.spec.ts",
+    "change": "added",
+    "sha256": "ff7c57dcbe63d3b1f1145adef1012f3531c141755f8d2b993a5adfc98c0884a2"
+  }
+]

@@ -1,0 +1,510 @@
+[
+  {
+    "state": "paths",
+    "theme": "storyide-light",
+    "width": 749,
+    "screenshot": "/tmp/onboarding-b-paths-light-749.png",
+    "height": 1000,
+    "scrollWidth": 749,
+    "guide": [
+      {
+        "rect": {
+          "x": 80,
+          "y": 583,
+          "width": 633,
+          "height": 269.5,
+          "top": 583,
+          "right": 713,
+          "bottom": 852.5,
+          "left": 80
+        },
+        "text": "开始这本作品\n暂时跳过\n\n选一种方式，先留下你的第一段故事。\n\n从一个想法开始\n用一句话描述故事，和 AI 推进开篇\n导入已有文稿\n导入 Markdown 文件，接着写你的故事\n直接开始写\n新建一份文稿，自己写下第一段"
+      }
+    ],
+    "buttons": [
+      {
+        "text": "暂时跳过",
+        "rect": {
+          "x": 637,
+          "y": 583,
+          "width": 76,
+          "height": 32,
+          "top": 583,
+          "right": 713,
+          "bottom": 615,
+          "left": 637
+        },
+        "disabled": false,
+        "font": "13px"
+      },
+      {
+        "text": "从一个想法开始\n用一句话描述故事，和 AI 推进开篇",
+        "rect": {
+          "x": 80,
+          "y": 658.5,
+          "width": 633,
+          "height": 65,
+          "top": 658.5,
+          "right": 713,
+          "bottom": 723.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "导入已有文稿\n导入 Markdown 文件，接着写你的故事",
+        "rect": {
+          "x": 80,
+          "y": 723.5,
+          "width": 633,
+          "height": 65,
+          "top": 723.5,
+          "right": 713,
+          "bottom": 788.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "直接开始写\n新建一份文稿，自己写下第一段",
+        "rect": {
+          "x": 80,
+          "y": 788.5,
+          "width": 633,
+          "height": 64,
+          "top": 788.5,
+          "right": 713,
+          "bottom": 852.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      }
+    ],
+    "headings": [
+      {
+        "text": "今天，想把故事推进到哪一步？",
+        "size": "20px",
+        "rect": {
+          "x": 80,
+          "y": 341.5,
+          "width": 633,
+          "height": 28,
+          "top": 341.5,
+          "right": 713,
+          "bottom": 369.5,
+          "left": 80
+        }
+      },
+      {
+        "text": "开始这本作品",
+        "size": "13px",
+        "rect": {
+          "x": 80,
+          "y": 589.25,
+          "width": 78,
+          "height": 19.5,
+          "top": 589.25,
+          "right": 158,
+          "bottom": 608.75,
+          "left": 80
+        }
+      }
+    ],
+    "scrollable": []
+  },
+  {
+    "state": "paths",
+    "theme": "storyide-light",
+    "width": 390,
+    "screenshot": "/tmp/onboarding-b-paths-light-390.png",
+    "height": 844,
+    "scrollWidth": 390,
+    "guide": [
+      {
+        "rect": {
+          "x": 72,
+          "y": 687.5,
+          "width": 290,
+          "height": 281.5,
+          "top": 687.5,
+          "right": 362,
+          "bottom": 969,
+          "left": 72
+        },
+        "text": "开始这本作品\n暂时跳过\n\n选一种方式，先留下你的第一段故事。\n\n从一个想法开始\n用一句话描述故事，和 AI 推进开篇\n导入已有文稿\n导入 Markdown 文件，接着写你的故事\n直接开始写\n新建一份文稿，自己写下第一段"
+      }
+    ],
+    "buttons": [
+      {
+        "text": "暂时跳过",
+        "rect": {
+          "x": 286,
+          "y": 687.5,
+          "width": 76,
+          "height": 44,
+          "top": 687.5,
+          "right": 362,
+          "bottom": 731.5,
+          "left": 286
+        },
+        "disabled": false,
+        "font": "13px"
+      },
+      {
+        "text": "从一个想法开始\n用一句话描述故事，和 AI 推进开篇",
+        "rect": {
+          "x": 72,
+          "y": 775,
+          "width": 290,
+          "height": 65,
+          "top": 775,
+          "right": 362,
+          "bottom": 840,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "导入已有文稿\n导入 Markdown 文件，接着写你的故事",
+        "rect": {
+          "x": 72,
+          "y": 840,
+          "width": 290,
+          "height": 65,
+          "top": 840,
+          "right": 362,
+          "bottom": 905,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "直接开始写\n新建一份文稿，自己写下第一段",
+        "rect": {
+          "x": 72,
+          "y": 905,
+          "width": 290,
+          "height": 64,
+          "top": 905,
+          "right": 362,
+          "bottom": 969,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      }
+    ],
+    "headings": [
+      {
+        "text": "今天，想把故事推进到哪一步？",
+        "size": "20px",
+        "rect": {
+          "x": 72,
+          "y": 338,
+          "width": 290,
+          "height": 28,
+          "top": 338,
+          "right": 362,
+          "bottom": 366,
+          "left": 72
+        }
+      },
+      {
+        "text": "开始这本作品",
+        "size": "13px",
+        "rect": {
+          "x": 72,
+          "y": 699.75,
+          "width": 78,
+          "height": 19.5,
+          "top": 699.75,
+          "right": 150,
+          "bottom": 719.25,
+          "left": 72
+        }
+      }
+    ],
+    "scrollable": [
+      {
+        "tag": "DIV",
+        "classes": "grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto_auto_auto_minmax(0,1fr)] gap-6 overflow-y-auto px-2 py-4 sm:px-4",
+        "height": 764,
+        "scrollHeight": 1033
+      }
+    ]
+  },
+  {
+    "state": "idea",
+    "theme": "light",
+    "width": 390,
+    "prepareDisabledEmpty": true,
+    "prepareEnabledFilled": true,
+    "text": "继续这本作品\n暂时跳过\n一句话的故事想法\n故事发生在哪里？主角正在面对什么？\n准备开篇请求\n配置 AI\n\n需要 AI 时再配置，也可以换一种方式直接写作。 请求填入上方后，由你点击发送。生成结果先审阅，确认保存后才进入正文。\n\n换一种起步方式"
+  },
+  {
+    "state": "import",
+    "theme": "light",
+    "width": 390,
+    "text": "继续这本作品\n暂时跳过\n\n导入到《雨夜来信》。原文件会保留，同名文稿不会被覆盖。\n\n选择 Markdown 文稿\n\n每批最多 500 份，单份 2 MB。本次选择最多 20 MB；ZIP 请先解压后选择其中的 Markdown 文稿。\n\n待导入 1 份 · 同名冲突 0 份\n\n雨夜来信.md\n新增文稿\n确认导入到这本作品\n换一种起步方式",
+    "confirmEnabled": true
+  },
+  {
+    "state": "paths",
+    "theme": "storyide-dark",
+    "width": 749,
+    "screenshot": "/tmp/onboarding-b-paths-dark-749.png",
+    "height": 1000,
+    "scrollWidth": 749,
+    "guide": [
+      {
+        "rect": {
+          "x": 80,
+          "y": 583,
+          "width": 633,
+          "height": 269.5,
+          "top": 583,
+          "right": 713,
+          "bottom": 852.5,
+          "left": 80
+        },
+        "text": "开始这本作品\n暂时跳过\n\n选一种方式，先留下你的第一段故事。\n\n从一个想法开始\n用一句话描述故事，和 AI 推进开篇\n导入已有文稿\n导入 Markdown 文件，接着写你的故事\n直接开始写\n新建一份文稿，自己写下第一段"
+      }
+    ],
+    "buttons": [
+      {
+        "text": "暂时跳过",
+        "rect": {
+          "x": 637,
+          "y": 583,
+          "width": 76,
+          "height": 32,
+          "top": 583,
+          "right": 713,
+          "bottom": 615,
+          "left": 637
+        },
+        "disabled": false,
+        "font": "13px"
+      },
+      {
+        "text": "从一个想法开始\n用一句话描述故事，和 AI 推进开篇",
+        "rect": {
+          "x": 80,
+          "y": 658.5,
+          "width": 633,
+          "height": 65,
+          "top": 658.5,
+          "right": 713,
+          "bottom": 723.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "导入已有文稿\n导入 Markdown 文件，接着写你的故事",
+        "rect": {
+          "x": 80,
+          "y": 723.5,
+          "width": 633,
+          "height": 65,
+          "top": 723.5,
+          "right": 713,
+          "bottom": 788.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "直接开始写\n新建一份文稿，自己写下第一段",
+        "rect": {
+          "x": 80,
+          "y": 788.5,
+          "width": 633,
+          "height": 64,
+          "top": 788.5,
+          "right": 713,
+          "bottom": 852.5,
+          "left": 80
+        },
+        "disabled": false,
+        "font": "16px"
+      }
+    ],
+    "headings": [
+      {
+        "text": "今天，想把故事推进到哪一步？",
+        "size": "20px",
+        "rect": {
+          "x": 80,
+          "y": 341.5,
+          "width": 633,
+          "height": 28,
+          "top": 341.5,
+          "right": 713,
+          "bottom": 369.5,
+          "left": 80
+        }
+      },
+      {
+        "text": "开始这本作品",
+        "size": "13px",
+        "rect": {
+          "x": 80,
+          "y": 589.25,
+          "width": 78,
+          "height": 19.5,
+          "top": 589.25,
+          "right": 158,
+          "bottom": 608.75,
+          "left": 80
+        }
+      }
+    ],
+    "scrollable": []
+  },
+  {
+    "state": "paths",
+    "theme": "storyide-dark",
+    "width": 390,
+    "screenshot": "/tmp/onboarding-b-paths-dark-390.png",
+    "height": 844,
+    "scrollWidth": 390,
+    "guide": [
+      {
+        "rect": {
+          "x": 72,
+          "y": 687.5,
+          "width": 290,
+          "height": 281.5,
+          "top": 687.5,
+          "right": 362,
+          "bottom": 969,
+          "left": 72
+        },
+        "text": "开始这本作品\n暂时跳过\n\n选一种方式，先留下你的第一段故事。\n\n从一个想法开始\n用一句话描述故事，和 AI 推进开篇\n导入已有文稿\n导入 Markdown 文件，接着写你的故事\n直接开始写\n新建一份文稿，自己写下第一段"
+      }
+    ],
+    "buttons": [
+      {
+        "text": "暂时跳过",
+        "rect": {
+          "x": 286,
+          "y": 687.5,
+          "width": 76,
+          "height": 44,
+          "top": 687.5,
+          "right": 362,
+          "bottom": 731.5,
+          "left": 286
+        },
+        "disabled": false,
+        "font": "13px"
+      },
+      {
+        "text": "从一个想法开始\n用一句话描述故事，和 AI 推进开篇",
+        "rect": {
+          "x": 72,
+          "y": 775,
+          "width": 290,
+          "height": 65,
+          "top": 775,
+          "right": 362,
+          "bottom": 840,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "导入已有文稿\n导入 Markdown 文件，接着写你的故事",
+        "rect": {
+          "x": 72,
+          "y": 840,
+          "width": 290,
+          "height": 65,
+          "top": 840,
+          "right": 362,
+          "bottom": 905,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      },
+      {
+        "text": "直接开始写\n新建一份文稿，自己写下第一段",
+        "rect": {
+          "x": 72,
+          "y": 905,
+          "width": 290,
+          "height": 64,
+          "top": 905,
+          "right": 362,
+          "bottom": 969,
+          "left": 72
+        },
+        "disabled": false,
+        "font": "16px"
+      }
+    ],
+    "headings": [
+      {
+        "text": "今天，想把故事推进到哪一步？",
+        "size": "20px",
+        "rect": {
+          "x": 72,
+          "y": 338,
+          "width": 290,
+          "height": 28,
+          "top": 338,
+          "right": 362,
+          "bottom": 366,
+          "left": 72
+        }
+      },
+      {
+        "text": "开始这本作品",
+        "size": "13px",
+        "rect": {
+          "x": 72,
+          "y": 699.75,
+          "width": 78,
+          "height": 19.5,
+          "top": 699.75,
+          "right": 150,
+          "bottom": 719.25,
+          "left": 72
+        }
+      }
+    ],
+    "scrollable": [
+      {
+        "tag": "DIV",
+        "classes": "grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto_auto_auto_minmax(0,1fr)] gap-6 overflow-y-auto px-2 py-4 sm:px-4",
+        "height": 764,
+        "scrollHeight": 1033
+      }
+    ]
+  },
+  {
+    "state": "idea",
+    "theme": "dark",
+    "width": 390,
+    "prepareDisabledEmpty": true,
+    "prepareEnabledFilled": true,
+    "text": "继续这本作品\n暂时跳过\n一句话的故事想法\n故事发生在哪里？主角正在面对什么？\n准备开篇请求\n配置 AI\n\n需要 AI 时再配置，也可以换一种方式直接写作。 请求填入上方后，由你点击发送。生成结果先审阅，确认保存后才进入正文。\n\n换一种起步方式"
+  },
+  {
+    "state": "import",
+    "theme": "dark",
+    "width": 390,
+    "text": "继续这本作品\n暂时跳过\n\n导入到《雨夜来信》。原文件会保留，同名文稿不会被覆盖。\n\n选择 Markdown 文稿\n\n每批最多 500 份，单份 2 MB。本次选择最多 20 MB；ZIP 请先解压后选择其中的 Markdown 文稿。\n\n待导入 1 份 · 同名冲突 0 份\n\n雨夜来信.md\n新增文稿\n确认导入到这本作品\n换一种起步方式",
+    "confirmEnabled": true
+  }
+]

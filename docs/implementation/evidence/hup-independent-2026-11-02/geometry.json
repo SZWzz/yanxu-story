@@ -1,0 +1,39 @@
+{
+  "narrow_viewport": [
+    390,
+    844
+  ],
+  "samples_after_collapsed_button_visible": [
+    {
+      "approx_wait_ms": 0,
+      "conversation_width": 126,
+      "rail_width": 240,
+      "overflow": 0
+    },
+    {
+      "approx_wait_ms": 100,
+      "conversation_width": 319.671875,
+      "rail_width": 46.328125,
+      "overflow": 0
+    },
+    {
+      "approx_wait_ms": 400,
+      "conversation_width": 330,
+      "rail_width": 36,
+      "overflow": 0
+    },
+    {
+      "approx_wait_ms": 1100,
+      "conversation_width": 330,
+      "rail_width": 36,
+      "overflow": 0
+    }
+  ],
+  "wide_viewport": [
+    1440,
+    900
+  ],
+  "stable_home_composer_bottom_gap": 281.359375,
+  "stable_session_composer_bottom_gap": 24,
+  "notes": "Bounded manual Playwright measurements against an isolated backend. Width126 is transitional; home bottom gap is stable."
+}

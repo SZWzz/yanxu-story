@@ -1,0 +1,2 @@
+page.evaluate: Error: Error invoking remote method 'yanxu:get-status': UntrustedSenderError: refused IPC call from an untrusted sender: yanxu:get-status from file://<APPLICATIONS>/Yanxu%20Story.app/Contents/Resources/app.asar/ui/boot.html
+    at main (<repo>/desktop/scripts/smoke-first-run.js:29:30)

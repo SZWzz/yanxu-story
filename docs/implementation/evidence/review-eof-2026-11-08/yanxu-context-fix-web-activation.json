@@ -1,0 +1,42 @@
+{
+  "old_pid": 7230,
+  "new_pid": 23579,
+  "health": "ok",
+  "same_launch_arguments_and_environment": true,
+  "business_counts_before": {
+    "agent": {
+      "agent_v2_sessions": 41,
+      "agent_v2_turns": 216,
+      "agent_v2_attempts": 336,
+      "agent_v2_events": 91418
+    },
+    "story": {
+      "projects": 1,
+      "chapters": 10,
+      "entities": 47,
+      "facts": 12,
+      "story_commits": 292
+    }
+  },
+  "business_counts_after": {
+    "agent": {
+      "agent_v2_sessions": 41,
+      "agent_v2_turns": 216,
+      "agent_v2_attempts": 336,
+      "agent_v2_events": 91418
+    },
+    "story": {
+      "projects": 1,
+      "chapters": 10,
+      "entities": 47,
+      "facts": 12,
+      "story_commits": 292
+    }
+  },
+  "backups": [
+    "data/.storyide/backups/pre-context-tool-fix-20261108-195014-story.sqlite3",
+    "data/.storyide/backups/pre-context-tool-fix-20261108-195014-agent.sqlite3"
+  ],
+  "model_requests_sent": 0,
+  "log": "/tmp/yanxu-web-context-fix-20261108-195014.log"
+}

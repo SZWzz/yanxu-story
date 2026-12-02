@@ -1,0 +1,56 @@
+TAP version 13
+# Subtest: the real main-process allow-list accepts encoded installed paths
+not ok 1 - the real main-process allow-list accepts encoded installed paths
+  ---
+  duration_ms: 2.713792
+  type: 'test'
+  location: '<repo>/desktop/test/boot-page.test.js:10:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    false !== true
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (<repo>/desktop/test/boot-page.test.js:21:12)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.start (node:internal/test_runner/test:944:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+  ...
+# Subtest: a rejected startup status becomes a recoverable error instead of a permanent spinner
+not ok 2 - a rejected startup status becomes a recoverable error instead of a permanent spinner
+  ---
+  duration_ms: 0.561167
+  type: 'test'
+  location: '<repo>/desktop/test/boot-page.test.js:28:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    '' !== '无法连接桌面工作区'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: '无法连接桌面工作区'
+  actual: ''
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (<repo>/desktop/test/boot-page.test.js:39:10)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+1..2
+# tests 2
+# suites 0
+# pass 0
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 34.953708

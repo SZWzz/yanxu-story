@@ -1,8 +1,8 @@
-# StoryIDE agent instructions
+# Yanxu Story agent instructions
 
 ## Repository scope
 
-StoryIDE is a local-first narrative writing workspace. The current rebuild base is
+Yanxu Story is a local-first narrative writing workspace. The current rebuild base is
 `backend/` behind the single `backend.main:app` entry point; the single `/` browser
 workspace is the Vite bundle in `frontend/dist` (sources live in `frontend/src`);
 `tests/` contains the current regression suites.
@@ -25,14 +25,27 @@ references only and must not be restored as parallel runtimes.
 - Python focused suite: `.venv/bin/python -m pytest -q tests/test_story_state.py tests/test_story_api.py`
 - Bootstrap/UI-serving gate: `.venv/bin/python -m pytest -q tests/test_backend_bootstrap.py`
 - Full Python suite: `.venv/bin/python -m pytest -q`
-- Real-vault guard (opt-in): `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` — fails if any test opens or mutates `data/.storyide/`. Not autouse because a running StoryIDE server would trip it legitimately; run it whenever a change touches app startup, `main.config`, or anything that builds a `TestClient`.
+- Real-vault guard (opt-in): `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` — fails if any test opens or mutates `data/.storyide/`. Not autouse because a running Yanxu Story server would trip it legitimately; run it whenever a change touches app startup, `main.config`, or anything that builds a `TestClient`.
 - Frontend install: `npm --prefix frontend ci`
 - Frontend typecheck/build: `npm --prefix frontend run typecheck`, `npm --prefix frontend run build`
 - Frontend tests: `npm --prefix frontend test`
 - Offline browser libraries (public share page and print preview need them): `python scripts/vendor_assets.py && npm --prefix frontend run build`
 - Frontend browser gate: `npm --prefix frontend run test:browser` (boots its own uvicorn on a throwaway vault; requires `npm --prefix frontend run build` first)
 - Docker configuration: `docker compose config --quiet`
-- Tauri/Rust: not part of this build. `frontend/src-tauri` does not exist, so there is no `cargo fmt --check` gate to run.
+- Desktop shell tests: `npm --prefix desktop test` (node:test; pure modules + a real sidecar child process).
+- Desktop sidecar build + smoke: `python -m pip install -r desktop/requirements-sidecar.txt`,
+  `python desktop/scripts/build-sidecar.py --clean`, `python desktop/scripts/smoke-sidecar.py`
+  (runs the frozen binary from a temp cwd outside the repo, checks `/health`, `/`, `/static/vendor/MANIFEST.json`,
+  `/api/config` and that `.storyide` lands in the chosen vault). PyInstaller cannot cross-compile, so the interpreter
+  you run it with decides the architecture; `desktop/forge.config.js#hooks.packageAfterCopy` refuses a mismatched sidecar.
+- Desktop installers: `npm --prefix frontend run build && npm --prefix desktop run make -- --arch=arm64|x64`.
+  DMG only on macOS; Windows ships an assisted NSIS installer (`desktop/out/make/YanxuStorySetup.exe`, built by
+  `electron-forge-maker-nsis`, which downloads its own `makensis` and therefore also runs on macOS/Linux). The
+  unpacked `desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe` is an intermediate, never the deliverable. The plan's
+  cross-platform matrix lives in `.github/workflows/desktop-installers.yml`. Every artifact is an unsigned test build
+  until signing/nonarization is wired up.
+- Tauri/Rust: not part of this build. `frontend/src-tauri` does not exist, so there is no `cargo fmt --check` gate to run;
+  the Tauri ADR is superseded by `docs/architecture/adr-0.6.0-electron-desktop-shell.md`.
 
 ### 0.6.0 instruments (all local, none wired into CI yet)
 

@@ -1,0 +1,27 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from statistics import median
+import json
+from backend.story_state import StoryStateStore
+from backend.story_creation_guidance import read_creation_guide
+with TemporaryDirectory(prefix='yanxu-guide-perf-') as directory:
+    root=Path(directory)
+    store=StoryStateStore(root, project_id='bench')
+    store.create_project(project_id='bench', name='投影基线')
+    notes=root/'notes'
+    notes.mkdir()
+    result={}
+    for count in (0, 1000):
+        if count:
+            for number in range(count):
+                store.create_chapter(title=f'章{number}', note_path=f'chapters/{number}.md')
+        samples=[]
+        for _ in range(100):
+            start=perf_counter()
+            value=read_creation_guide(store, notes)
+            samples.append((perf_counter()-start)*1000)
+        result[str(count)]={'median_ms':round(median(samples),3), 'p95_ms':round(sorted(samples)[94],3),
+                            'response_utf8_bytes':len(json.dumps(value,ensure_ascii=False).encode('utf-8')),
+                            'manuscript':value['facts']['manuscript']}
+    print(json.dumps({'method':'100 reads each; temporary vault; no model; local timing baseline, not a release budget', 'samples':result},ensure_ascii=False,indent=2))

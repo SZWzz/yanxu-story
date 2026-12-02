@@ -1,0 +1,280 @@
+diff --git a/.github/workflows/desktop-installers.yml b/.github/workflows/desktop-installers.yml
+index 0d0ad88..7be28e3 100644
+--- a/.github/workflows/desktop-installers.yml
++++ b/.github/workflows/desktop-installers.yml
+@@ -83,6 +83,9 @@ jobs:
+       - name: Verify packaged first-run UI
+         run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/MacOS/Yanxu Story"
+ 
++      - name: Verify packaged Agent task list and message round trip
++        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-darwin-${{ matrix.arch }}/Yanxu Story.app/Contents/Resources/sidecar/yanxu-sidecar"
++
+       - name: Verify installers exist
+         run: python desktop/scripts/verify-artifacts.py --platform darwin --arch ${{ matrix.arch }}
+ 
+@@ -140,6 +143,9 @@ jobs:
+       - name: Verify packaged first-run UI
+         run: node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"
+ 
++      - name: Verify packaged Agent task list and message round trip
++        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-win32-x64/resources/sidecar/yanxu-sidecar.exe"
++
+       - name: Verify installers exist
+         run: python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
+ 
+@@ -188,6 +194,8 @@ jobs:
+           python desktop/scripts/verify-artifacts.py --platform linux --arch x64
+       - name: Verify packaged first-run UI
+         run: xvfb-run -a node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-linux-x64/Yanxu Story"
++      - name: Verify packaged Agent task list and message round trip
++        run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-linux-x64/resources/sidecar/yanxu-sidecar"
+       - name: Record artifacts
+         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
+         env:
+diff --git a/backend/agent_database.py b/backend/agent_database.py
+index a8ea5db..66f1f53 100644
+--- a/backend/agent_database.py
++++ b/backend/agent_database.py
+@@ -302,7 +302,9 @@ def ensure_agent_database(story_store: Any) -> Path:
+                     reader.close()
+                 source_digest = _file_digest(snapshot)
+                 _copy_agent_tables(snapshot, staged, source_digest)
+-                with staged.open("rb") as handle:
++                # Windows fsync uses CRT _commit, which rejects a read-only
++                # descriptor. Keep the durability barrier before atomic publish.
++                with staged.open("r+b") as handle:
+                     os.fsync(handle.fileno())
+                 os.replace(staged, target)
+                 try:
+diff --git a/desktop/scripts/smoke-agent-turn.py b/desktop/scripts/smoke-agent-turn.py
+new file mode 100644
+index 0000000..8201cde
+--- /dev/null
++++ b/desktop/scripts/smoke-agent-turn.py
+@@ -0,0 +1,132 @@
++"""Exercise a real frozen Agent round trip against a loopback protocol fixture."""
++from __future__ import annotations
++
++import argparse
++import json
++import os
++from pathlib import Path
++import socket
++import sqlite3
++import subprocess
++import sys
++import tempfile
++import time
++import urllib.error
++import urllib.request
++
++ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / 'tests'))
++from stub_openai_server import StubProvider  # noqa: E402
++
++
++def call(base, method, route, payload=None):
++    data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode('utf-8')
++    request = urllib.request.Request(base + route, data=data, method=method, headers={'content-type': 'application/json'})
++    try:
++        with urllib.request.urlopen(request, timeout=30) as response:
++            return response.status, json.loads(response.read().decode('utf-8'))
++    except urllib.error.HTTPError as exc:
++        return exc.code, json.loads(exc.read().decode('utf-8'))
++
++
++def main():
++    if hasattr(sys.stdout, 'reconfigure'):
++        sys.stdout.reconfigure(encoding='utf-8')
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--command', required=True)
++    args = parser.parse_args()
++    executable = Path(args.command).resolve()
++    resources = executable.parent / '_internal'
++    with tempfile.TemporaryDirectory(prefix='yanxu-agent-turn-') as temporary:
++        temp = Path(temporary)
++        workspace = temp / '新建工作区 with spaces'
++        workspace.mkdir()
++        readonly_probe = temp / 'fsync-probe'
++        readonly_probe.write_bytes(b'probe')
++        try:
++            with readonly_probe.open('rb') as handle:
++                os.fsync(handle.fileno())
++            print('diagnostic: fsync read-only file passed')
++        except OSError as exc:
++            print(f'diagnostic: fsync read-only file {type(exc).__name__}: {exc}')
++        with socket.socket() as sock:
++            sock.bind(('127.0.0.1', 0))
++            port = sock.getsockname()[1]
++        base = f'http://127.0.0.1:{port}'
++        env = {**os.environ, 'NOTES_DIR': str(workspace), 'PLUGINS_DIR': str(temp / 'plugins'), 'STORYIDE_CONFIG_FILE': str(resources / 'config.yaml'), 'STORYIDE_RESOURCE_ROOT': str(resources), 'STORYIDE_HOST': '127.0.0.1', 'PORT': str(port), 'AUTHENTICATION_ENABLED': 'false', 'DEMO_MODE': 'false', 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1', 'STORYIDE_PROVIDER_CONFIG_FILE': str(temp / 'providers.json'), 'OPENCODE_AUTH_FILE': str(temp / 'auth.json'), 'XDG_CONFIG_HOME': str(temp / 'config')}
++        env.pop('PYTHONPATH', None)
++        log_path = temp / 'sidecar.log'
++        with log_path.open('w', encoding='utf-8') as log:
++            child = subprocess.Popen([str(executable)], cwd=temp, env=env, stdout=log, stderr=subprocess.STDOUT)
++            try:
++                deadline = time.monotonic() + 120
++                while time.monotonic() < deadline:
++                    if child.poll() is not None:
++                        raise AssertionError(f'sidecar exited: {child.returncode}')
++                    try:
++                        status, health = call(base, 'GET', '/health')
++                        if status == 200:
++                            break
++                    except (OSError, ValueError):
++                        pass
++                    time.sleep(0.2)
++                else:
++                    raise AssertionError('health timed out')
++                status, config = call(base, 'GET', '/api/config')
++                assert status == 200, (status, config)
++                project = config['story']['projectId']
++                scope = f'?project_id={project}'
++                status, tasks = call(base, 'GET', '/api/agent/tasks' + scope)
++                print('task list:', status, json.dumps(tasks, ensure_ascii=False)[:1000])
++                assert status == 200, (status, tasks)
++                status, sessions = call(base, 'GET', '/api/agent/sessions' + scope)
++                print('session list:', status, json.dumps(sessions, ensure_ascii=False)[:1000])
++                assert status == 200, (status, sessions)
++                with StubProvider(text='Packaged Agent round trip verified.') as stub:
++                    status, settings = call(base, 'PUT', '/api/story/model-settings' + scope, {'provider': 'openai', 'base_url': stub.base_url, 'model': 'stub-writer', 'api_key': 'local-protocol-fixture', 'timeout_seconds': 30})
++                    assert status == 200, (status, settings)
++                    status, session = call(base, 'POST', '/api/agent/sessions' + scope, {'title': 'packaged Agent regression'})
++                    print('session create:', status)
++                    assert status == 200, (status, session)
++                    route = f"/api/agent/sessions/{session['id']}"
++                    status, submission = call(base, 'POST', route + '/messages' + scope, {'request_id': 'packaged-turn-check', 'content': '请只回复一句确认，不修改文件。'})
++                    print('message submission:', status, json.dumps(submission, ensure_ascii=False)[:1500])
++                    assert status in (200, 202), (status, submission)
++                    deadline = time.monotonic() + 90
++                    while time.monotonic() < deadline:
++                        status, timeline = call(base, 'GET', route + scope)
++                        assert status == 200, (status, timeline)
++                        turns = timeline.get('turns', [])
++                        if turns and turns[-1]['status'] in {'succeeded', 'failed', 'canceled', 'outcome_unknown'}:
++                            print('final turn:', json.dumps(turns[-1], ensure_ascii=False)[:2500])
++                            assert turns[-1]['status'] == 'succeeded', turns[-1]
++                            assert 'Packaged Agent round trip verified.' in json.dumps(timeline, ensure_ascii=False)
++                            print('packaged Agent turn: passed')
++                            return 0
++                        time.sleep(0.25)
++                    raise AssertionError('Agent round trip timed out')
++            finally:
++                child.terminate()
++                try:
++                    child.wait(timeout=15)
++                except subprocess.TimeoutExpired:
++                    child.kill()
++                    child.wait(timeout=10)
++                print('---- frozen sidecar log ----')
++                print(log_path.read_text(encoding='utf-8', errors='replace')[-15000:])
++                database = workspace / '.storyide' / 'agent.sqlite3'
++                if database.is_file():
++                    connection = sqlite3.connect(database)
++                    try:
++                        for table in ['agent_v2_submissions', 'agent_v2_turns', 'agent_v2_attempts']:
++                            try:
++                                rows = connection.execute(f'SELECT status, error_code, error_message FROM {table}').fetchall()
++                                print(table, rows)
++                            except sqlite3.Error as exc:
++                                print(table, type(exc).__name__)
++                    finally:
++                        connection.close()
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/tests/test_agent_database_windows.py b/tests/test_agent_database_windows.py
+new file mode 100644
+index 0000000..56271ac
+--- /dev/null
++++ b/tests/test_agent_database_windows.py
+@@ -0,0 +1,88 @@
++from __future__ import annotations
++
++import errno
++from pathlib import Path
++import sqlite3
++
++import pytest
++
++from backend import agent_database
++from backend.agent_store import AgentStore
++from backend.project_context import ProjectContext
++
++
++def _windows_file_sync(monkeypatch, *, fail_writable=False):
++    """Model the CRT _commit contract observed on the native Windows runner."""
++    real_open = Path.open
++    real_fsync = agent_database.os.fsync
++    handles = []
++    synced = []
++
++    def tracked_open(path, *args, **kwargs):
++        handle = real_open(path, *args, **kwargs)
++        if path.name == 'agent.sqlite3' and path.parent.name.startswith('.agent-migration-'):
++            handles.append(handle)
++        return handle
++
++    def windows_fsync(fd):
++        for handle in handles:
++            if not handle.closed and handle.fileno() == fd:
++                if not handle.writable():
++                    raise OSError(errno.EBADF, 'Bad file descriptor')
++                if fail_writable:
++                    raise OSError(errno.EIO, 'sync failed')
++                synced.append(fd)
++        return real_fsync(fd)
++
++    monkeypatch.setattr(Path, 'open', tracked_open)
++    monkeypatch.setattr(agent_database.os, 'fsync', windows_fsync)
++    return synced
++
++
++def test_new_agent_database_is_published_with_windows_file_sync(tmp_path, monkeypatch):
++    context = ProjectContext(tmp_path / '新建工作区 with spaces', 'alpha')
++    store = context.story_store
++    assert not context.agent_db_path.exists()
++    synced = _windows_file_sync(monkeypatch)
++
++    agents = AgentStore(store)
++    session = agents.create_session(title='new Windows workspace')
++
++    assert synced, 'the file durability barrier must remain in place'
++    assert agents.get_session(session['id'])['title'] == 'new Windows workspace'
++    reopened = AgentStore(ProjectContext(context.vault_root, 'alpha').story_store)
++    assert reopened.get_session(session['id']) is not None
++
++
++def test_failed_sync_does_not_publish_a_partial_agent_database(tmp_path, monkeypatch):
++    context = ProjectContext(tmp_path / '新建工作区 with spaces', 'alpha')
++    store = context.story_store
++    _windows_file_sync(monkeypatch, fail_writable=True)
++
++    with pytest.raises(OSError, match='sync failed'):
++        AgentStore(store)
++
++    assert not context.agent_db_path.exists()
++    with sqlite3.connect(context.story_db_path) as connection:
++        assert connection.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
++
++
++def test_new_workspace_tasks_and_sessions_load_with_windows_file_sync(tmp_path, monkeypatch):
++    from fastapi.testclient import TestClient
++    from backend import main
++    from test_desktop_workspace_contract import _snapshot
++
++    vault = tmp_path / '新建工作区 with spaces'
++    app = main.create_app(_snapshot(tmp_path / 'config', notes_dir=str(vault)))
++    _windows_file_sync(monkeypatch)
++    with TestClient(app) as client:
++        config = client.get('/api/config').json()
++        project = config['story']['projectId']
++        scope = f'?project_id={project}'
++        tasks = client.get('/api/agent/tasks' + scope)
++        assert tasks.status_code == 200, tasks.text
++        assert tasks.json()['tasks'] == []
++        sessions = client.get('/api/agent/sessions' + scope)
++        assert sessions.status_code == 200, sessions.text
++        created = client.post('/api/agent/sessions' + scope, json={'title': 'new workspace'})
++        assert created.status_code == 200, created.text

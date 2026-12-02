@@ -1,0 +1,562 @@
+--- a/desktop/ui/boot.html
++++ b/desktop/ui/boot.html
+@@ -9,15 +9,14 @@
+     <link rel="stylesheet" href="boot.css" />
+   </head>
+   <body>
+-    <main class="shell" role="main">
++    <main class="shell" data-role="shell" data-phase="booting" role="main">
+       <header class="brand">
+-        <span class="brand-mark" aria-hidden="true">Y</span>
++        <img class="brand-mark" data-role="logo" src="../assets/icon.png" width="104" height="104" alt="" />
+         <span class="brand-name">Yanxu Story</span>
+-        <span class="brand-tag" data-role="mode">桌面版</span>
+       </header>
+ 
+-      <section class="panel" data-role="panel" aria-live="polite">
+-        <h1 class="title" data-role="title">正在准备桌面工作区…</h1>
++      <section class="panel" data-role="panel" aria-live="polite" aria-busy="true" aria-labelledby="boot-title">
++        <h1 class="title" id="boot-title" data-role="title">正在打开工作区…</h1>
+         <p class="lede" data-role="lede"></p>
+ 
+         <p class="path" data-role="path" hidden>
+@@ -32,7 +31,7 @@
+       </section>
+ 
+       <footer class="foot">
+-        <span data-role="footnote">本地优先：项目数据保存在你选择的文件夹里。</span>
++        <span data-role="footnote"></span>
+         <button type="button" class="link" data-action="quit">退出</button>
+       </footer>
+     </main>
+--- a/desktop/ui/boot.css
++++ b/desktop/ui/boot.css
+@@ -1,136 +1,103 @@
+ :root {
+   color-scheme: light dark;
+-  --paper: #f8fafc;
+-  --ink: #0f172a;
+-  --ink-soft: #475569;
+-  --line: #e2e8f0;
+-  --accent: #2563eb;
++  --paper: oklch(0.985 0.001 286.376);
++  --ink: oklch(0.247 0.006 258.361);
++  --ink-soft: oklch(0.506 0.01 264.477);
++  --line: oklch(0.912 0.005 258.326);
++  --accent: oklch(0.556 0.187 255.617);
+   --accent-ink: #ffffff;
+-  --danger: #b91c1c;
+-  --surface: #ffffff;
++  --danger: oklch(0.508 0.178 23.042);
++  --surface: oklch(0.961 0.002 247.84);
+ }
+ 
+ @media (prefers-color-scheme: dark) {
+   :root {
+-    --paper: #0b1120;
+-    --ink: #e2e8f0;
+-    --ink-soft: #94a3b8;
+-    --line: #1e293b;
+-    --accent: #60a5fa;
+-    --accent-ink: #0b1120;
+-    --danger: #fca5a5;
+-    --surface: #111827;
++    --paper: oklch(0.209 0.004 264.477);
++    --ink: oklch(0.964 0.002 247.839);
++    --ink-soft: oklch(0.731 0.008 260.731);
++    --line: oklch(0.356 0.007 264.474);
++    --accent: oklch(0.68 0.173 253.301);
++    --accent-ink: oklch(0.209 0.004 264.477);
++    --danger: oklch(0.666 0.18 21.433);
++    --surface: oklch(0.26 0.006 271.191);
+   }
+ }
+ 
+-* {
+-  box-sizing: border-box;
+-}
+-
+-html,
+-body {
+-  height: 100%;
+-}
++* { box-sizing: border-box; }
++[hidden] { display: none !important; }
++html, body { min-height: 100%; }
+ 
+ body {
+   margin: 0;
++  min-height: 100vh;
+   background: var(--paper);
+   color: var(--ink);
+-  font: 15px/1.7 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
++  font: 14px/1.65 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+   display: grid;
+   place-items: center;
+-  padding: 24px;
++  padding: 40px 24px;
+ }
+ 
+ .shell {
+-  width: min(620px, 100%);
++  width: min(480px, 100%);
++  min-width: 0;
+   display: flex;
+   flex-direction: column;
+-  gap: 20px;
++  align-items: center;
++  gap: 28px;
+ }
+ 
+ .brand {
+   display: flex;
++  flex-direction: column;
+   align-items: center;
+-  gap: 10px;
+-  font-weight: 600;
+-  letter-spacing: 0.01em;
++  gap: 18px;
+ }
+ 
+ .brand-mark {
+-  width: 28px;
+-  height: 28px;
+-  border-radius: 9px;
+-  background: var(--accent);
+-  color: var(--accent-ink);
+-  display: grid;
+-  place-items: center;
+-  font-size: 15px;
+-  font-weight: 700;
++  display: block;
++  width: 104px;
++  height: 104px;
++  border-radius: 16px;
+ }
+ 
+-.brand-tag {
+-  color: var(--ink-soft);
+-  font-size: 12px;
+-  font-weight: 500;
+-  border: 1px solid var(--line);
+-  border-radius: 999px;
+-  padding: 1px 8px;
++.brand-name {
++  font-size: 24px;
++  line-height: 1.25;
++  font-weight: 600;
++  letter-spacing: -0.025em;
+ }
+ 
+ .panel {
+-  background: var(--surface);
+-  border: 1px solid var(--line);
+-  border-radius: 16px;
+-  padding: 28px;
++  width: 100%;
++  min-width: 0;
+   display: flex;
+   flex-direction: column;
+-  gap: 14px;
++  gap: 12px;
+ }
+ 
+-.title {
+-  margin: 0;
+-  font-size: 22px;
+-  line-height: 1.35;
+-  font-weight: 650;
+-}
+-
+-.lede {
+-  margin: 0;
+-  color: var(--ink-soft);
+-}
++.title { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 600; }
++.lede { margin: 0; color: var(--ink-soft); }
+ 
+ .path {
+-  margin: 0;
++  margin: 4px 0 0;
+   display: flex;
+   flex-direction: column;
+   gap: 4px;
+-  border: 1px dashed var(--line);
+-  border-radius: 12px;
+-  padding: 10px 12px;
++  background: var(--surface);
++  border-radius: 10px;
++  padding: 12px 14px;
+ }
+ 
+-.path-label {
+-  font-size: 12px;
+-  color: var(--ink-soft);
+-}
+-
+-.path code {
+-  font: 13px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+-  overflow-wrap: anywhere;
+-}
+-
+-.notice {
+-  margin: 0;
+-  color: var(--danger);
+-  font-size: 13px;
+-}
++.path-label { font-size: 12px; color: var(--ink-soft); }
++.path code { font: 13px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
++.notice { margin: 0; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+ 
+ .detail {
+   margin: 0;
+-  max-height: 180px;
++  max-height: 144px;
+   overflow: auto;
+-  background: rgba(148, 163, 184, 0.12);
++  background: var(--surface);
+   border-radius: 10px;
+   padding: 10px 12px;
+   font: 12px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+@@ -138,76 +105,63 @@
+   overflow-wrap: anywhere;
+ }
+ 
+-.actions {
+-  display: flex;
+-  flex-wrap: wrap;
+-  gap: 10px;
+-  margin-top: 4px;
+-}
+-
++.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
++.actions:empty, [data-role="footnote"]:empty { display: none; }
+ button {
+   font: inherit;
+-  border-radius: 10px;
+-  padding: 8px 16px;
++  border-radius: 8px;
++  padding: 9px 14px;
+   border: 1px solid var(--line);
+   background: transparent;
+   color: var(--ink);
+   cursor: pointer;
+ }
+-
+-button:hover {
+-  border-color: var(--ink-soft);
+-}
+-
+-button:focus-visible {
+-  outline: 2px solid var(--accent);
+-  outline-offset: 2px;
+-}
+-
+-button[data-tone="primary"] {
+-  background: var(--accent);
+-  border-color: var(--accent);
+-  color: var(--accent-ink);
+-  font-weight: 600;
+-}
+-
+-button[data-tone="primary"]:hover {
+-  filter: brightness(1.06);
+-}
+-
+-button:disabled {
+-  opacity: 0.55;
+-  cursor: progress;
+-}
++button:hover { background: var(--surface); }
++button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
++button[data-tone="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
++button[data-tone="primary"]:hover { filter: brightness(1.06); }
++button:disabled { opacity: 0.55; cursor: progress; }
+ 
+ .foot {
++  width: 100%;
+   display: flex;
+-  justify-content: space-between;
++  flex-direction: column;
+   align-items: center;
+   gap: 12px;
+   color: var(--ink-soft);
+   font-size: 12px;
++  text-align: center;
++}
++.link { border: 0; background: none; color: var(--ink-soft); padding: 4px 12px; font-size: 13px; }
++
++/* Busy feedback belongs only to real startup phases. Never mask errors or
++   animate while waiting for the author's workspace choice. */
++.shell:is([data-phase="booting"], [data-phase="starting"]) .brand-mark {
++  animation: logo-breathe 2.4s ease-in-out infinite;
++}
++.shell:is([data-phase="booting"], [data-phase="starting"], [data-phase="ready"], [data-phase="stopping"]) .panel {
++  text-align: center;
++}
++.shell:is([data-phase="booting"], [data-phase="starting"], [data-phase="ready"]) .title {
++  font-size: 15px;
++  font-weight: 500;
++}
++.shell:is([data-phase="booting"], [data-phase="starting"], [data-phase="ready"]) .lede { font-size: 13px; }
++
++@keyframes logo-breathe {
++  0%, 100% { opacity: 0.48; }
++  50% { opacity: 1; }
+ }
+ 
+-.link {
+-  border: 0;
+-  background: none;
+-  color: var(--ink-soft);
+-  padding: 4px 6px;
+-  text-decoration: underline;
+-  text-underline-offset: 3px;
++@media (prefers-reduced-motion: reduce) {
++  .shell:is([data-phase="booting"], [data-phase="starting"]) .brand-mark { animation: none; }
+ }
+ 
+-@media (max-width: 480px) {
+-  body {
+-    padding: 16px;
+-  }
+-
+-  .panel {
+-    padding: 20px;
+-  }
+-
+-  .title {
+-    font-size: 19px;
+-  }
++@media (max-width: 480px), (max-height: 640px) {
++  body { padding: 28px 24px; }
++  .shell { gap: 22px; }
++  .brand { gap: 14px; }
++  .brand-mark { width: 80px; height: 80px; }
++  .brand-name { font-size: 22px; }
++  .title { font-size: 18px; }
+ }
+--- a/desktop/ui/boot.js
++++ b/desktop/ui/boot.js
+@@ -10,6 +10,7 @@
+ 
+ const api = window.yanxuDesktop;
+ const nodes = {
++  shell: document.querySelector('[data-role="shell"]'),
+   panel: document.querySelector('[data-role="panel"]'),
+   title: document.querySelector('[data-role="title"]'),
+   lede: document.querySelector('[data-role="lede"]'),
+@@ -19,6 +20,7 @@
+   detail: document.querySelector('[data-role="detail"]'),
+   actions: document.querySelector('[data-role="actions"]'),
+   footnote: document.querySelector('[data-role="footnote"]'),
++  quit: document.querySelector('[data-action="quit"]'),
+ };
+ 
+ function button(label, action, tone) {
+@@ -51,8 +53,16 @@
+   nodes.pathValue.textContent = value || '';
+ }
+ 
++function setPhase(phase) {
++  nodes.shell.dataset.phase = phase;
++  nodes.panel.setAttribute('aria-busy', String(phase === 'booting' || phase === 'starting'));
++}
++
+ function render(status) {
+   const phase = status && status.phase ? status.phase : 'booting';
++  setPhase(api ? phase : 'unavailable');
++  nodes.footnote.textContent = '';
++  showPath('');
+   nodes.notice.hidden = !status || !status.notice;
+   nodes.notice.textContent = (status && status.notice) || '';
+   nodes.detail.hidden = true;
+@@ -68,7 +78,7 @@
+   if (phase === 'first-run') {
+     nodes.title.textContent = '先确认工作区位置';
+     nodes.lede.textContent =
+-      'Yanxu Story 会把项目、文稿和 .storyide 状态保存在这个文件夹里。确认之前不会创建目录，也不会启动本地引擎。';
++      '项目和文稿都保存在你选择的文件夹里。先选好位置，再开始写作。';
+     showPath(status.defaultWorkspaceRoot);
+     setActions([
+       {
+@@ -86,16 +96,14 @@
+   }
+ 
+   if (phase === 'starting' || phase === 'booting') {
+-    nodes.title.textContent = '正在启动本地引擎…';
+-    nodes.lede.textContent = '页面会在本地服务通过健康检查后显示；这一步可能要几秒。';
+-    showPath(status.workspaceRoot);
+-    setActions([{ label: '取消并退出', action: (desktop) => desktop.quit() }]);
+-    nodes.footnote.textContent = '首次启动需要加载数据库和索引。';
++    nodes.title.textContent = '正在打开工作区…';
++    nodes.lede.textContent = '正在准备本地写作环境，请稍候。';
++    setActions([]);
+     return;
+   }
+ 
+   if (phase === 'stopping') {
+-    nodes.title.textContent = '正在停止本地引擎…';
++    nodes.title.textContent = '正在关闭工作区…';
+     nodes.lede.textContent = '如果有正在进行的写入，会先等它结束。';
+     showPath(status.workspaceRoot);
+     setActions([]);
+@@ -117,7 +125,7 @@
+     }
+     actions.push({ label: '选择其他工作区…', action: (desktop) => desktop.switchWorkspace() });
+     setActions(actions);
+-    nodes.footnote.textContent = '失败状态不会被当成空工作区：这里显示的就是后端实际报告的原因。';
++    nodes.footnote.textContent = '可以重试，或选择其他工作区。';
+     return;
+   }
+ 
+@@ -136,16 +144,20 @@
+     const status = await api.getStatus();
+     render(status);
+   } catch (error) {
++    setPhase('error');
++    showPath('');
++    nodes.notice.hidden = true;
++    nodes.footnote.textContent = '';
+     nodes.title.textContent = '无法连接桌面工作区';
+     nodes.lede.textContent = '桌面连接未建立，请重试，或退出后重新打开。';
+     nodes.detail.hidden = false;
+     nodes.detail.textContent = String((error && error.message) || error);
+     setActions([
+       { label: '重新连接', tone: 'primary', action: () => boot() },
+-      { label: '退出', action: (desktop) => desktop.quit() },
+     ]);
+   }
+ }
+ 
++nodes.quit.addEventListener('click', () => { if (api) api.quit(); });
+ if (api) api.onStatus(render);
+ boot();
+--- a/desktop/test/boot-page.test.js
++++ b/desktop/test/boot-page.test.js
+@@ -27,7 +27,7 @@
+ 
+ test('a rejected startup status becomes a recoverable error instead of a permanent spinner', async () => {
+   const nodes = new Map();
+-  function element() { return { hidden: false, dataset: {}, textContent: '', replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
++  function element() { return { hidden: false, dataset: {}, textContent: '', setAttribute(name, value) { this[name] = value; }, replaceChildren(...children) { this.children = children; }, addEventListener(name, fn) { this[name] = fn; } }; }
+   const document = { querySelector: (selector) => { if (!nodes.has(selector)) nodes.set(selector, element()); return nodes.get(selector); }, createElement: element };
+   let subscriptions = 0;
+   let fail = true;
+--- a/desktop/scripts/smoke-boot-ui.js
++++ b/desktop/scripts/smoke-boot-ui.js
+@@ -0,0 +1,114 @@
++'use strict';
++
++// Render the real offline boot page. Only the desktop IPC boundary is replaced;
++// no workspace, engine, provider, or author settings are opened by this check.
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const { pathToFileURL } = require('node:url');
++const { chromium } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../frontend')] }));
++
++async function main() {
++  const evidenceIndex = process.argv.indexOf('--evidence');
++  const evidence = evidenceIndex < 0 ? null : path.resolve(process.argv[evidenceIndex + 1]);
++  if (evidence) fs.mkdirSync(evidence, { recursive: true });
++  const browser = await chromium.launch();
++  const results = [];
++  const bootUrl = pathToFileURL(path.resolve(__dirname, '../ui/boot.html')).href;
++  try {
++    for (const colorScheme of ['light', 'dark']) {
++      for (const viewport of [{ width: 1280, height: 860 }, { width: 440, height: 520 }]) {
++        const page = await browser.newPage({ viewport, colorScheme, reducedMotion: 'no-preference' });
++        const errors = [];
++        page.on('pageerror', (error) => errors.push(error.message));
++        await page.addInitScript(() => {
++          window.bootTest = { phase: 'starting', fail: false, quit: 0, confirmations: 0 };
++          window.yanxuDesktop = {
++            getStatus: async () => {
++              if (window.bootTest.fail) throw new Error('IPC refused');
++              return { phase: window.bootTest.phase, workspaceRoot: '/tmp/author workspace' };
++            },
++            onStatus: (fn) => { window.bootTest.render = fn; },
++            quit: async () => { window.bootTest.quit++; },
++            chooseWorkspace: async () => { window.bootTest.confirmations++; },
++            confirmDefaultWorkspace: async () => { window.bootTest.confirmations++; },
++            retryBoot: async () => window.bootTest.render({ phase: 'starting' }),
++            restartServer: async () => window.bootTest.render({ phase: 'starting' }),
++            switchWorkspace: async () => window.bootTest.render({ phase: 'first-run' }),
++          };
++        });
++        await page.goto(bootUrl);
++        const logo = page.locator('[data-role="logo"]');
++        await logo.waitFor({ state: 'visible', timeout: 3000 });
++        assert.equal(await logo.evaluate((img) => img.complete && img.naturalWidth > 0), true, 'real project logo must load offline');
++        const breath = await logo.evaluate((img) => {
++          const animations = img.getAnimations();
++          const animation = animations[0];
++          if (!animation) return null;
++          animation.pause();
++          animation.currentTime = 0;
++          const low = Number(getComputedStyle(img).opacity);
++          animation.currentTime = animation.effect.getTiming().duration / 2;
++          const high = Number(getComputedStyle(img).opacity);
++          return { low, high, duration: animation.effect.getTiming().duration };
++        });
++        assert.ok(breath && breath.low >= 0.4 && breath.high - breath.low >= 0.2, 'loading logo breathes without disappearing');
++        assert.ok(breath.duration >= 2000, 'no rapid flashing');
++        assert.equal(await page.locator('[data-role="path"]').isVisible(), false, 'loading stays visually quiet');
++        assert.equal(await page.locator('[data-role="panel"]').getAttribute('aria-busy'), 'true');
++        assert.equal(await page.getByRole('button', { name: '退出', exact: true }).count(), 1);
++        if (evidence) await page.screenshot({ path: path.join(evidence, `loading-${colorScheme}-${viewport.width}.png`) });
++        await page.emulateMedia({ reducedMotion: 'reduce' });
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0, 'reduced motion is static');
++        await page.emulateMedia({ reducedMotion: 'no-preference' });
++
++        await page.evaluate(() => window.bootTest.render({ phase: 'error', workspaceRoot: '/tmp/' + '很长的工作区路径/'.repeat(15), error: { code: 'sidecar-exited', message: '本地引擎启动失败。', detail: '详细原因：' + 'recovery detail '.repeat(100) } }));
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0, 'errors must stop loading animation');
++        assert.equal(await page.locator('[data-role="panel"]').getAttribute('aria-busy'), 'false');
++        assert.equal(await page.locator('[data-role="path"]').isVisible(), true);
++        assert.equal(await page.locator('[data-role="detail"]').isVisible(), true);
++        await page.getByRole('button', { name: '重启本地引擎', exact: true }).waitFor();
++        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'long diagnostics must not overflow');
++        if (evidence) await page.screenshot({ path: path.join(evidence, `error-${colorScheme}-${viewport.width}.png`), fullPage: true });
++        await page.getByRole('button', { name: '重试', exact: true }).click();
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 1, 'retry resumes loading feedback');
++        assert.equal(await page.locator('[data-role="detail"]').isVisible(), false);
++
++        await page.evaluate(() => window.bootTest.render({ phase: 'first-run', defaultWorkspaceRoot: '<HOME>/我的故事' }));
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0);
++        await page.getByRole('button', { name: '使用这个位置', exact: true }).waitFor();
++        await page.getByRole('button', { name: '选择其他文件夹…', exact: true }).click();
++        assert.equal(await page.evaluate(() => window.bootTest.confirmations), 1, 'workspace selection remains explicit');
++        if (evidence) await page.screenshot({ path: path.join(evidence, `first-run-${colorScheme}-${viewport.width}.png`), fullPage: true });
++
++        for (const phase of ['stopping', 'ready']) {
++          await page.evaluate((phase) => window.bootTest.render({ phase }), phase);
++          assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0);
++        }
++        await page.getByRole('button', { name: '退出', exact: true }).click();
++        assert.equal(await page.evaluate(() => window.bootTest.quit), 1);
++
++        await page.evaluate(() => { window.bootTest.fail = true; });
++        await page.evaluate(() => boot());
++        await page.getByRole('heading', { name: '无法连接桌面工作区', exact: true }).waitFor();
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0);
++        await page.evaluate(() => { window.bootTest.fail = false; window.bootTest.phase = 'starting'; });
++        await page.getByRole('button', { name: '重新连接', exact: true }).click();
++        assert.equal(await logo.evaluate((img) => img.getAnimations().length), 1);
++        assert.deepEqual(errors, []);
++        results.push({ colorScheme, viewport, passed: true });
++        await page.close();
++      }
++    }
++    const page = await browser.newPage();
++    await page.goto(bootUrl);
++    await page.getByRole('heading', { name: '这个页面只在桌面版里打开', exact: true }).waitFor();
++    assert.equal(await page.locator('[data-role="logo"]').evaluate((img) => img.getAnimations().length), 0, 'no endless loading without desktop IPC');
++    await page.close();
++    console.log(JSON.stringify({ ok: true, results, noDesktopBridge: 'static', phases: ['starting', 'error', 'first-run', 'stopping', 'ready', 'IPC recovery'], reducedMotion: 'passed' }, null, 2));
++  } finally {
++    await browser.close();
++  }
++}
++
++main().catch((error) => { console.error(error); process.exitCode = 1; });

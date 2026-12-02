@@ -1,0 +1,180 @@
+--- before/backend/http/routers/system.py
++++ after/backend/http/routers/system.py
+@@ -8,6 +8,7 @@
+ from fastapi import APIRouter, Request
+ from fastapi.responses import JSONResponse
+ 
++from ...agent_runtime.harness_runtime import installed_version
+ from ...bootstrap.runtime import AppRuntime
+ from ...themes import get_theme_css
+ 
+@@ -48,6 +49,7 @@
+     return {
+         "name": settings["app"]["name"],
+         "version": settings["app"]["version"],
++        "harnessVersion": installed_version(),
+         # 桌面版与浏览器版都显示同一个位置：界面上的「工作区」必须就是后端真正写入的
+         # 那份 vault。backend 已把 notes_dir 解析成绝对路径（AppRuntime.vault_root），
+         # 所以进程当前目录变了也不会换一个位置。
+--- before/frontend/src/services/config.ts
++++ after/frontend/src/services/config.ts
+@@ -3,6 +3,8 @@
+ export interface AppConfig {
+   name: string;
+   version: string;
++  /** Installed distribution metadata; older servers may omit it. */
++  harnessVersion?: string | null;
+   /** Absolute vault root reported by the backend; the folder projects are written into. */
+   workspaceRoot: string;
+   searchEnabled: boolean;
+--- before/frontend/src/features/settings/AboutPanel.tsx
++++ after/frontend/src/features/settings/AboutPanel.tsx
+@@ -4,7 +4,7 @@
+ import { fetchAppConfig } from '../../services/config';
+ import { checkForAppUpdates, PROJECT_GITHUB_URL, PROJECT_RELEASES_URL, type AppUpdateResult } from '../../services/appUpdates';
+ 
+-type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string } | { kind: 'failed' };
++type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string; harnessVersion: string | null } | { kind: 'failed' };
+ 
+ function updateMessage(result: AppUpdateResult): string {
+   if (result.kind === 'failed') return result.message;
+@@ -29,7 +29,10 @@
+     void fetchAppConfig(controller.signal).then((result) => {
+       if (!live) return;
+       setVersion(result.kind === 'ok' && result.config.version.trim()
+-        ? { kind: 'ready', version: result.config.version.trim() } : { kind: 'failed' });
++        ? {
++          kind: 'ready', version: result.config.version.trim(),
++          harnessVersion: typeof result.config.harnessVersion === 'string' ? result.config.harnessVersion.trim() || null : null,
++        } : { kind: 'failed' });
+     }).catch(() => { if (live) setVersion({ kind: 'failed' }); });
+     return () => { live = false; controller.abort(); };
+   }, [reload]);
+@@ -59,15 +62,23 @@
+         </div>
+       </header>
+ 
+-      <dl className="space-y-3 text-ui">
+-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
++      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-6 gap-y-3 text-ui">
++        <div className="contents">
+           <dt className="text-ink-2">当前版本</dt>
+-          <dd data-testid="about-version" className="font-mono text-ink">
+-            {version.kind === 'ready' ? `v${version.version.replace(/^[vV]/, '')}` : version.kind === 'loading' ? '正在读取…' : '版本信息暂时无法读取'}
++          <dd className="flex min-w-0 flex-wrap items-center gap-3 text-ink">
++            <span data-testid="about-version" className="break-all font-mono">
++              {version.kind === 'ready' ? `v${version.version.replace(/^[vV]/, '')}` : version.kind === 'loading' ? '正在读取…' : '版本信息暂时无法读取'}
++            </span>
++            {version.kind === 'failed' ? <Button size="sm" variant="quiet" onClick={() => setReload((value) => value + 1)}>重新读取版本</Button> : null}
+           </dd>
+-          {version.kind === 'failed' ? <Button size="sm" variant="quiet" onClick={() => setReload((value) => value + 1)}>重新读取版本</Button> : null}
+         </div>
+-        <div className="flex items-center gap-6"><dt className="text-ink-2">开源协议</dt><dd className="text-ink">MIT</dd></div>
++        <div className="contents">
++          <dt className="text-ink-2">Harness 版本</dt>
++          <dd data-testid="about-harness-version" className="min-w-0 break-all font-mono text-ink">
++            {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
++          </dd>
++        </div>
++        <div className="contents"><dt className="text-ink-2">开源协议</dt><dd className="text-ink">MIT</dd></div>
+       </dl>
+ 
+       <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-6">
+--- before/frontend/src/features/settings/AboutPanel.test.tsx
++++ after/frontend/src/features/settings/AboutPanel.test.tsx
+@@ -22,12 +22,30 @@
+ });
+ 
+ it('shows the runtime version and project links without checking for updates on open', async () => {
++  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: '0.5.0a1' } });
+   render(<AboutPanel />);
+   expect(await screen.findByText('v0.6.0a1')).toBeTruthy();
++  expect(screen.getByText('Harness 版本')).toBeTruthy();
++  expect(screen.getByTestId('about-harness-version').textContent).toBe('v0.5.0a1');
+   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
+   expect(screen.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' }).getAttribute('href')).toBe(PROJECT_GITHUB_URL);
+   expect(screen.getByRole('link', { name: '查看所有版本' }).getAttribute('href')).toBe(PROJECT_RELEASES_URL);
+   expect(checkForAppUpdates).not.toHaveBeenCalled();
++});
++
++it('uses the installed Harness version returned by the server', async () => {
++  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: ' v0.5.99a2 ' } });
++  render(<AboutPanel />);
++  await screen.findByText('v0.5.99a2');
++  expect(screen.getByTestId('about-harness-version')).toHaveProperty('textContent', 'v0.5.99a2');
++});
++
++it.each([undefined, null, ''])('keeps the app version usable when Harness metadata is unavailable: %s', async (harnessVersion) => {
++  vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion } });
++  render(<AboutPanel />);
++  await screen.findByText('v0.6.0a1');
++  expect(screen.getByTestId('about-harness-version').textContent).toBe('暂时无法读取');
++  expect(screen.getByRole('button', { name: '检查更新' })).toHaveProperty('disabled', false);
+ });
+ 
+ it.each([
+--- before/tests/test_backend_bootstrap.py
++++ after/tests/test_backend_bootstrap.py
+@@ -111,6 +111,26 @@
+ 
+     # 不作为上下文管理器使用：跳过 lifespan，避免唤醒真实排队中的 Agent 尝试。
+     return TestClient(module.app)
++
++
++@pytest.mark.parametrize("installed", ["0.5.99a2", None])
++def test_config_reports_installed_harness_metadata_not_the_required_pin(main_module, monkeypatch, installed):
++    import importlib.metadata
++
++    original = importlib.metadata.version
++
++    def version(distribution):
++        if distribution != "yanxu-harness":
++            return original(distribution)
++        if installed is None:
++            raise importlib.metadata.PackageNotFoundError(distribution)
++        return installed
++
++    monkeypatch.setattr(importlib.metadata, "version", version)
++    response = _client(main_module).get("/api/config")
++    assert response.status_code == 200
++    assert response.json()["harnessVersion"] == installed
++    assert response.json()["version"] == main_module.config["app"]["version"]
+ 
+ 
+ def test_import_succeeds_without_built_frontend(tmp_path):
+--- before/frontend/browser-tests/about-settings.spec.ts
++++ after/frontend/browser-tests/about-settings.spec.ts
+@@ -26,6 +26,8 @@
+   expect(labels.slice(-2).map((label) => label.slice(0, 2))).toEqual(['外观', '关于']);
+   const about = page.getByTestId('about-panel');
+   await expect(about.getByTestId('about-version')).toHaveText(`v${String(config.version).replace(/^[vV]/, '')}`);
++  expect(config.harnessVersion).toBeTruthy();
++  await expect(about.getByTestId('about-harness-version')).toHaveText(`v${String(config.harnessVersion).replace(/^[vV]/, '')}`);
+   await expect(about.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' })).toHaveAttribute('href', 'https://github.com/SZWzz/yanxu-story');
+   expect(checks).toBe(0);
+   await about.getByRole('button', { name: '检查更新' }).click();
+@@ -37,6 +39,7 @@
+     await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme);
+     await openAbout(page);
+     await expect(about.getByTestId('about-version')).toContainText(String(config.version));
++    await expect(about.getByTestId('about-harness-version')).toContainText(String(config.harnessVersion));
+     expect((await measureContrast(about.getByText('本地优先的长篇创作工作区'))).ratio).toBeGreaterThanOrEqual(4.5);
+     await page.screenshot({ path: testInfo.outputPath(`about-${theme}.png`) });
+   }
+@@ -44,10 +47,16 @@
+   await page.setViewportSize({ width: 390, height: 844 });
+   await expect(about).toBeVisible();
+   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
++  const versionLeft = await about.getByTestId('about-version').evaluate((node) => node.getBoundingClientRect().left);
++  const harnessLeft = await about.getByTestId('about-harness-version').evaluate((node) => node.getBoundingClientRect().left);
++  expect(Math.abs(versionLeft - harnessLeft)).toBeLessThanOrEqual(1);
+   await page.getByRole('button', { name: /设置分组/ }).click();
+   await expect(page.getByRole('option', { name: '关于', exact: true })).toBeVisible();
+   await page.getByRole('option', { name: '关于', exact: true }).click();
++  await page.keyboard.press('Escape');
++  await expect(page.getByRole('listbox')).not.toBeVisible();
+   await expect(about).toBeVisible();
++  await about.getByTestId('about-version').scrollIntoViewIfNeeded();
+   await page.screenshot({ path: testInfo.outputPath('about-narrow.png') });
+ });
+ 

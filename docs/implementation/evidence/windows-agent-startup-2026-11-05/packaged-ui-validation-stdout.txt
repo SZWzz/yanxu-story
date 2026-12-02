@@ -1,0 +1,136 @@
+{
+  "ok": true,
+  "targets": [
+    {
+      "ok": true,
+      "checks": [
+        {
+          "file": "ui/boot.html",
+          "sha256": "7aa00e20453786e588cf9dd3b1ac89e14eb95cf8552354af88b07c78cabefd0f",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.css",
+          "sha256": "2d7636d7c36862ed36838db494c35cc13b10866671ecf1a36ea79976e5f758d7",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.js",
+          "sha256": "dd4313443f3f05d801121ec9d79b6969f123304dda95bac5b3dc3e3320df1376",
+          "match": "byte-exact"
+        },
+        {
+          "file": "src/main.js",
+          "sha256": "0c50cc364efbd156dfeb6ede517934a0340450ee6d9846d7aeeea947a88f80aa",
+          "match": "byte-exact"
+        },
+        {
+          "file": "assets/icon.png",
+          "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+          "match": "byte-exact"
+        }
+      ],
+      "platform": "linux",
+      "arch": "x64"
+    },
+    {
+      "ok": true,
+      "checks": [
+        {
+          "file": "ui/boot.html",
+          "sha256": "7aa00e20453786e588cf9dd3b1ac89e14eb95cf8552354af88b07c78cabefd0f",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.css",
+          "sha256": "2d7636d7c36862ed36838db494c35cc13b10866671ecf1a36ea79976e5f758d7",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.js",
+          "sha256": "dd4313443f3f05d801121ec9d79b6969f123304dda95bac5b3dc3e3320df1376",
+          "match": "byte-exact"
+        },
+        {
+          "file": "src/main.js",
+          "sha256": "0c50cc364efbd156dfeb6ede517934a0340450ee6d9846d7aeeea947a88f80aa",
+          "match": "byte-exact"
+        },
+        {
+          "file": "assets/icon.png",
+          "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+          "match": "byte-exact"
+        }
+      ],
+      "native_icns_sha256": "65bf2e9804dfa3b483a94bf9a5dedb4690e251b4eadb357c9c51d6d33f8e2ec7",
+      "platform": "darwin",
+      "arch": "arm64"
+    },
+    {
+      "ok": true,
+      "checks": [
+        {
+          "file": "ui/boot.html",
+          "sha256": "7aa00e20453786e588cf9dd3b1ac89e14eb95cf8552354af88b07c78cabefd0f",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.css",
+          "sha256": "2d7636d7c36862ed36838db494c35cc13b10866671ecf1a36ea79976e5f758d7",
+          "match": "byte-exact"
+        },
+        {
+          "file": "ui/boot.js",
+          "sha256": "dd4313443f3f05d801121ec9d79b6969f123304dda95bac5b3dc3e3320df1376",
+          "match": "byte-exact"
+        },
+        {
+          "file": "src/main.js",
+          "sha256": "0c50cc364efbd156dfeb6ede517934a0340450ee6d9846d7aeeea947a88f80aa",
+          "match": "byte-exact"
+        },
+        {
+          "file": "assets/icon.png",
+          "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+          "match": "byte-exact"
+        }
+      ],
+      "native_icns_sha256": "65bf2e9804dfa3b483a94bf9a5dedb4690e251b4eadb357c9c51d6d33f8e2ec7",
+      "platform": "darwin",
+      "arch": "x64"
+    },
+    {
+      "ok": true,
+      "checks": [
+        {
+          "file": "ui/boot.html",
+          "sha256": "7aa00e20453786e588cf9dd3b1ac89e14eb95cf8552354af88b07c78cabefd0f",
+          "match": "Windows CRLF normalized"
+        },
+        {
+          "file": "ui/boot.css",
+          "sha256": "2d7636d7c36862ed36838db494c35cc13b10866671ecf1a36ea79976e5f758d7",
+          "match": "Windows CRLF normalized"
+        },
+        {
+          "file": "ui/boot.js",
+          "sha256": "dd4313443f3f05d801121ec9d79b6969f123304dda95bac5b3dc3e3320df1376",
+          "match": "Windows CRLF normalized"
+        },
+        {
+          "file": "src/main.js",
+          "sha256": "0c50cc364efbd156dfeb6ede517934a0340450ee6d9846d7aeeea947a88f80aa",
+          "match": "Windows CRLF normalized"
+        },
+        {
+          "file": "assets/icon.png",
+          "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+          "match": "byte-exact"
+        }
+      ],
+      "platform": "win32",
+      "arch": "x64"
+    }
+  ],
+  "source": "frozen 52b54e20 snapshot"
+}

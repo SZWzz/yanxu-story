@@ -1,0 +1,28 @@
+
+> yanxu-story-frontend@0.6.0-a1 test:browser
+> playwright test browser-tests/about-settings.spec.ts
+
+[WebServer] INFO:     Config loaded from <repo>/config.yaml
+[WebServer] INFO:     App name: Yanxu Story (from config.yaml)
+[WebServer] INFO:     Authentication DISABLED
+[WebServer] INFO:     Notes directory: <TMPDIR> (from NOTES_DIR env var)
+[WebServer] INFO:     Plugins directory: <TMPDIR> (from PLUGINS_DIR env var)
+[WebServer] INFO:     Story project id: default
+[WebServer] INFO:     CORS allowed origins: ['http://127.0.0.1:8000', 'http://localhost:8000', 'http://127.0.0.1:8765', 'http://localhost:8765', 'http://127.0.0.1:4173', 'http://localhost:4173', 'http://127.0.0.1:5173', 'http://localhost:5173']
+[WebServer] INFO:     Generated an ephemeral local session secret because no secret_key is configured
+[WebServer] INFO:     Default theme: light (from config.yaml)
+[WebServer] INFO:     Offline browser libraries: 7 present
+[WebServer] INFO:     Started server process [4052]
+[WebServer] INFO:     Waiting for application startup.
+[WebServer] INFO:     Application startup complete.
+[WebServer] INFO:     Vault index rebuilt in 0.00s (0 notes)
+[WebServer] INFO:     Uvicorn running on http://127.0.0.1:4173 (Press CTRL+C to quit)
+
+Running 2 tests using 1 worker
+
+(node:4172) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 browser-tests/about-settings.spec.ts:15:1 › 关于位于外观下方，版本来自后端，更新只在点击后查询 (4.0s)
+  ✓  2 browser-tests/about-settings.spec.ts:63:1 › 没有可查询的版本或网络失败时如实说明，并允许重试 (1.2s)
+
+  2 passed (6.5s)

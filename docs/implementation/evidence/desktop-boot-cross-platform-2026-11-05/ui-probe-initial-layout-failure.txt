@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "<REPO>/docs/implementation/evidence/desktop-boot-cross-platform-2026-11-05/verify_packaged_ui.py", line 52, in <module>
+    main()
+  File "<REPO>/docs/implementation/evidence/desktop-boot-cross-platform-2026-11-05/verify_packaged_ui.py", line 28, in main
+    assert len(candidates) == 1
+           ^^^^^^^^^^^^^^^^^^^^
+AssertionError

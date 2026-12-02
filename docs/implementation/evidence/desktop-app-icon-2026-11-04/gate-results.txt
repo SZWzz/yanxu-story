@@ -1,0 +1,11 @@
+Desktop icons 2026-11-04
+RED: 0/4 asset/config tests passed; old installed app rejected by real icon hash gate.
+GREEN: desktop 82 passed; Python packaging 4 passed.
+ICNS decoded by iconutil; project mark visually preserved.
+Actual macOS IconServices preview displays the project icon.
+Full local build/freeze/Plan two accepted steps/native make/first-run and restart passed.
+First Windows hidden-test-window click timeout retained; test window shown before normal click, no force/skip.
+Final run 41835045707: 4 native jobs successful including actual first-run/restart; Mac bundled ICNS content hash gate passed.
+7/7 downloadable hashes/sizes verified; 4 ASAR runtime PNG icons exactly match project mark; four ZIPs have expected architecture, empty credentials, no author vault, matching frontend sources (Windows CRLF accounted for).
+Current installed/running app left intact; new downloads replace packages/. Older downloads preserved.
+Author main/index unchanged. No real Provider calls. Alpha signing/notarization limits remain.

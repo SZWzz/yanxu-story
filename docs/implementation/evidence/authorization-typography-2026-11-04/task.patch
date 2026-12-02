@@ -1,0 +1,199 @@
+--- pre/frontend/src/features/agent/AuthorizationModePopover.tsx
++++ post/frontend/src/features/agent/AuthorizationModePopover.tsx
+@@ -3,6 +3,7 @@
+ import { OpenSelectHandGesture, ShieldCheck, WarningCircle } from 'iconoir-react';
+ 
+ import type { AuthorizationMode } from '../../services/agent';
++import './authorization-mode.css';
+ 
+ const OPTIONS: ReadonlyArray<{
+   id: AuthorizationMode;
+@@ -85,15 +86,15 @@
+             >
+               <header className="flex min-h-8 items-center justify-between gap-3 px-2">
+                 <Popover.Heading className="min-w-0 text-ui font-medium">
+-                  应如何批准 Agent 操作？
++                  授权模式
+                 </Popover.Heading>
+                 <HeroButton
+                   type="button"
+                   size="sm"
+-                  variant="tertiary"
++                  variant="ghost"
+                   aria-expanded={helpOpen}
+                   aria-controls={helpOpen ? helpId : undefined}
+-                  className="shrink-0 px-1 text-meta text-ink-3 underline underline-offset-2 hover:text-ink"
++                  className="h-7 min-w-0 shrink-0 px-1 text-meta text-ink-3 hover:text-ink"
+                   onPress={() => setHelpOpen((current) => !current)}
+                 >
+                   了解更多
+@@ -105,7 +106,7 @@
+                 </p>
+               ) : null}
+ 
+-              <div className="mt-1" onClick={onClose}>
++              <div className="mt-2">
+                 <RadioGroup
+                   aria-label="授权模式"
+                   value={value}
+@@ -114,22 +115,26 @@
+                   className="gap-1"
+                 >
+                   {OPTIONS.map((option) => {
+-                    const OptionIcon = MODE_ICONS[option.id];
+                     return (
+-                      <Radio key={option.id} value={option.id} isDisabled={disabled}>
+-                        <Radio.Content className={`group flex min-h-[58px] w-full items-start gap-3 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover data-[selected=true]:bg-inset ${option.id === 'full' ? 'data-[selected=true]:text-orange' : ''}`}>
+-                          <Radio.Control className="mt-1 size-4 shrink-0 rounded-full border border-line-strong group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent">
+-                            <Radio.Indicator className="size-2 rounded-full bg-surface" />
++                      <div key={option.id} onClick={(event) => {
++                        if (disabled) return;
++                        if (!(event.target as Element).closest('[data-slot="radio-content"]')) selectMode(option.id);
++                        else onClose();
++                      }}>
++                      <Radio value={option.id} isDisabled={disabled} className="authorization-mode-option">
++                        <Radio.Content className="w-full text-left">
++                          <Radio.Control>
++                            <Radio.Indicator />
+                           </Radio.Control>
+-                          <OptionIcon aria-hidden className={`mt-1 size-[18px] shrink-0 ${iconTone(option.id)}`} />
+                           <span className={`min-w-0 text-ui leading-5 font-medium ${option.id === 'full' ? 'text-orange' : 'text-ink'}`}>
+                             {option.label}
+                           </span>
+                         </Radio.Content>
+-                        <Description className={`ml-[58px] -mt-1 block text-meta leading-4 ${option.id === 'full' ? 'text-orange' : 'text-ink-3'}`}>
++                        <Description>
+                           {option.hint}
+                         </Description>
+                       </Radio>
++                      </div>
+                     );
+                   })}
+                 </RadioGroup>
+--- pre/frontend/src/features/agent/AuthorizationModeControl.test.tsx
++++ post/frontend/src/features/agent/AuthorizationModeControl.test.tsx
+@@ -46,6 +46,16 @@
+     expect(document.activeElement).toBe(help);
+   });
+ 
++  it('点击说明文字同样选择对应模式，且只报告一次修改', async () => {
++    const onChange = vi.fn();
++    render(<AuthorizationModeControl value="ask" disabled={false} onChange={onChange} />);
++    fireEvent.click(screen.getByRole('button', { name: '授权模式：请求批准' }));
++    fireEvent.click(await screen.findByText('新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。'));
++    expect(onChange).toHaveBeenCalledTimes(1);
++    expect(onChange).toHaveBeenCalledWith('auto');
++    expect(screen.queryByRole('dialog', { name: '授权模式' })).toBeNull();
++  });
++
+   it('constrains the menu to a narrow viewport and keeps its contents scrollable', async () => {
+     const originalWidth = window.innerWidth;
+     const originalHeight = window.innerHeight;
+--- pre/frontend/src/features/agent/authorization-mode.css
++++ post/frontend/src/features/agent/authorization-mode.css
+@@ -0,0 +1,27 @@
++@reference '../../design/globals.css';
++@import 'tw-animate-css';
++@import '@heroui/styles/utilities';
++@import '@heroui/styles/variants';
++@import '@heroui/styles/components/popover.css' layer(components);
++@import '@heroui/styles/components/radio-group.css' layer(components);
++@import '@heroui/styles/components/radio.css' layer(components);
++@import '@heroui/styles/components/description.css' layer(components);
++
++/* Keep the label and its accessible description on the same text column.
++ * These rules also win over styles loaded later by other optional workspaces. */
++.authorization-mode-option {
++  @apply m-0 grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-control p-3 text-left;
++
++  &:not([data-disabled]):hover,
++  &[data-selected] {
++    @apply bg-inset;
++  }
++
++  & > [data-slot='radio-content'] {
++    @apply col-span-2 flex min-w-0 items-center gap-3 text-ui leading-5;
++  }
++
++  & > [data-slot='description'] {
++    @apply col-start-2 m-0 w-full min-w-0 cursor-pointer p-0 text-ui leading-5 font-normal text-ink-2;
++  }
++}
+--- pre/frontend/browser-tests/authorization-layout.spec.ts
++++ post/frontend/browser-tests/authorization-layout.spec.ts
+@@ -0,0 +1,75 @@
++import { expect, test } from '@playwright/test';
++import { startIsolatedBackend, type IsolatedBackend } from './isolatedBackend';
++
++let backend: IsolatedBackend;
++const options = [
++  ['请求批准', '普通写入前先请求你批准；高风险操作始终单独确认。'],
++  ['帮我批准', '新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。'],
++  ['完全访问权限', '允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。'],
++];
++test.beforeAll(async () => {
++  backend = await startIsolatedBackend(4790);
++  expect((await backend.api.post('/api/agent/sessions?project_id=default', { data: { title: '授权排版验收' } })).status()).toBe(200);
++});
++test.afterAll(async () => { await backend?.stop(); });
++
++for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [390, 'dark']] as const) {
++  test(`授权模式 ${width}px ${theme} 标题说明同列、行距舒展且不越界`, async ({ page }, info) => {
++    await page.goto(backend.origin);
++    await expect(page.getByTestId('workspace-status')).toBeVisible();
++    await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme);
++    await page.reload();
++    await page.getByRole('button', { name: /^授权排版验收/ }).click();
++    await page.setViewportSize({ width, height: 836 });
++    await page.getByTestId('authorization-mode-trigger').click();
++    const dialog = page.getByRole('dialog', { name: '授权模式' });
++    await expect(dialog).toBeVisible();
++    await expect.poll(() => dialog.evaluate(e => {
++      let opacity = 1;
++      for (let node: Element | null = e; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
++      return opacity;
++    })).toBe(1);
++    await page.screenshot({ path: info.outputPath(`authorization-${theme}-${width}.png`) });
++    const bounds = (await dialog.boundingBox())!;
++    expect(bounds.x).toBeGreaterThanOrEqual(0);
++    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
++    const geometry = [];
++    let previousBottom = (await dialog.getByRole('heading', { name: '授权模式', exact: true }).boundingBox())!.y
++      + (await dialog.getByRole('heading', { name: '授权模式', exact: true }).boundingBox())!.height;
++    for (const [label, hint] of options) {
++      const title = dialog.getByText(label, { exact: true });
++      const description = dialog.getByText(hint, { exact: true });
++      const a = (await title.boundingBox())!;
++      const b = (await description.boundingBox())!;
++      geometry.push({ label, title: a, description: b });
++      expect(a.y - previousBottom, `${label} 前不留大片空白`).toBeLessThanOrEqual(32);
++      previousBottom = b.y + b.height;
++      expect(Math.abs(a.x - b.x), `${label} 的说明与标题左对齐`).toBeLessThanOrEqual(1);
++      expect(b.y - (a.y + a.height), `${label} 的标题说明间距`).toBeGreaterThanOrEqual(2);
++      expect(b.y - (a.y + a.height)).toBeLessThanOrEqual(8);
++      expect(b.width).toBeGreaterThan(220);
++      expect(await description.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBeGreaterThanOrEqual(13);
++      const contrast = await description.evaluate(e => {
++        const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
++        const context = canvas.getContext('2d')!;
++        const row = e.closest('[data-slot="radio"]')!;
++        let surface = '';
++        for (let node: Element | null = row; node; node = node.parentElement) {
++          context.clearRect(0, 0, 1, 1); context.fillStyle = getComputedStyle(node).backgroundColor; context.fillRect(0, 0, 1, 1);
++          if (context.getImageData(0, 0, 1, 1).data[3] === 255) { surface = getComputedStyle(node).backgroundColor; break; }
++        }
++        const luminance = [getComputedStyle(e).color, surface].map(color => {
++          context.clearRect(0, 0, 1, 1); context.fillStyle = color; context.fillRect(0, 0, 1, 1);
++          const channels = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
++          return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
++        });
++        return (Math.max(...luminance) + .05) / (Math.min(...luminance) + .05);
++      });
++      expect(contrast, `${label} 说明对比度`).toBeGreaterThanOrEqual(4.5);
++    }
++    await info.attach('text-geometry', { body: JSON.stringify(geometry, null, 2), contentType: 'application/json' });
++    await page.keyboard.press('Escape');
++    await expect(dialog).toBeHidden();
++    await expect(page.getByTestId('authorization-mode-trigger')).toBeFocused();
++  });
++}

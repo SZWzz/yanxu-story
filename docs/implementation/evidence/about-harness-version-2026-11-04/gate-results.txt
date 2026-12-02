@@ -1,0 +1,8 @@
+2026-11-04 About/Harness version
+RED: API 2 failed (missing harnessVersion); About 5 failed / 6 passed.
+GREEN: Bootstrap + harness runtime guard: 39 passed, vaultguard clean.
+Frontend About/settings/design: 74 passed / 8 files.
+Frontend typecheck/build: passed; 349 production files, 396 source digests.
+About browser: 2 passed, 6.5s; actual installed metadata, explicit update-only-on-click, light/dark and 390px alignment/no overflow.
+Inspected light desktop and dark 390px screenshots.
+No real Provider calls or author vault mutations; no desktop repackage or installed-app restart for this feature. Included in next build.

@@ -1,0 +1,10 @@
+........................................................                 [100%]
+[vaultguard] clean: no test touched <REPO>/data/.storyide
+
+=============================== warnings summary ===============================
+tests/test_agent_database_windows.py::test_new_workspace_tasks_and_sessions_load_with_windows_file_sync
+  <REPO>/.venv/lib/python3.12/site-packages/starlette/testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+56 passed, 1 warning in 10.46s

@@ -1,0 +1,52 @@
+[
+  {
+    "path": ".github/workflows/desktop-installers.yml",
+    "before_sha256": "09fa16a73522ecb59ca12e5d51d06c00ea4118040fbc685b97ea2eae78dcf92d",
+    "after_sha256": "ffa0f65e22c7f4b9eb700d15d28712d717e3cc721137b6c97a9412eec91cd761"
+  },
+  {
+    "path": "desktop/forge.config.js",
+    "before_sha256": "6fdd617a81d3a52ff1d6949e1ff9e9a6353c961e7a222f5db06c849e591ee50d",
+    "after_sha256": "c98ddde1ee407e1a83c95128295c6f6cfb6c26cdd8b4f89302ece7322e908649"
+  },
+  {
+    "path": "desktop/src/binary-arch.js",
+    "before_sha256": "2bcc22c4b26e8acf505e3c84ef3a48a6116c243d61fe1143f5063e3f38c2d3e7",
+    "after_sha256": "b273e512304e458d768f37c451be9ecfde6b4fec202d397c7261733ebdea7eb7"
+  },
+  {
+    "path": "desktop/test/binary-arch.test.js",
+    "before_sha256": "71ed1a13ba608a4ebc9c88b17daf0eaad1a3d4d9e3fb934511c66ed20a89fe6d",
+    "after_sha256": "603462a7ada06f0738e1665cf030d04af3d7e53630800f8d52b2b2cada770eb4"
+  },
+  {
+    "path": "desktop/test/packaging-contract.test.js",
+    "before_sha256": "0e112fe4a53cc59f4de21c7a1596370c889a89de2672d91ac6582343ba5f9acd",
+    "after_sha256": "f53f74c7966c03ada63c7ef4f6f28af46215d696df594126913f942df025bd98"
+  },
+  {
+    "path": "desktop/scripts/verify-artifacts.py",
+    "before_sha256": "cbbe043082504a5a2d4fae151673e5e8d95b3982f4357cc29fbef5646e987f22",
+    "after_sha256": "5d713cb8cd704d69bb30162718c5a194b42d38ec87572ef74d8b038a74f60832"
+  },
+  {
+    "path": "desktop/scripts/smoke-sidecar.py",
+    "before_sha256": "4081d1eec431f7fc48fad44f71c5e0f1b66d845d705b0ecc6888c9c67dc9e719",
+    "after_sha256": "641bad331301af3ad82b8a58f05627024c17e8515528181f136be7425b530a07"
+  },
+  {
+    "path": "desktop/src/relocate-resources.js",
+    "before_sha256": null,
+    "after_sha256": "33c04043c03733df555feb36b7c0a718800a8e21ef4e64c43970f3955bfd8dde"
+  },
+  {
+    "path": "desktop/test/relocate-resources.test.js",
+    "before_sha256": null,
+    "after_sha256": "8b6dbbc2e02c006119039afb806ef8cc05bbb2e9c0fefbc262beb4888e2d7b65"
+  },
+  {
+    "path": "tests/test_desktop_artifacts.py",
+    "before_sha256": null,
+    "after_sha256": "92ac3582701aa46285325ba7b91420fd67ecc99a31e76ed151e7b00405f9074f"
+  }
+]

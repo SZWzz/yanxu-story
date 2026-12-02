@@ -1,0 +1,95 @@
+TAP version 13
+# Subtest: application and installer makers use the project icons
+not ok 1 - application and installer makers use the project icons
+  ---
+  duration_ms: 0.57975
+  type: 'test'
+  location: '<repo>/desktop/test/app-icon.test.js:9:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + undefined
+    - '<repo>/desktop/assets/icon'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: '<repo>/desktop/assets/icon'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (<repo>/desktop/test/app-icon.test.js:10:10)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.start (node:internal/test_runner/test:944:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+  ...
+# Subtest: the runtime PNG preserves the existing project mark
+not ok 2 - the runtime PNG preserves the existing project mark
+  ---
+  duration_ms: 0.172542
+  type: 'test'
+  location: '<repo>/desktop/test/app-icon.test.js:15:1'
+  failureType: 'testCodeFailure'
+  error: "ENOENT: no such file or directory, open '<repo>/desktop/assets/icon.png'"
+  code: 'ENOENT'
+  stack: |-
+    Object.openSync (node:fs:560:18)
+    Object.readFileSync (node:fs:444:35)
+    TestContext.<anonymous> (<repo>/desktop/test/app-icon.test.js:16:23)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+# Subtest: macOS icon includes a valid high-resolution PNG representation
+not ok 3 - macOS icon includes a valid high-resolution PNG representation
+  ---
+  duration_ms: 0.132
+  type: 'test'
+  location: '<repo>/desktop/test/app-icon.test.js:19:1'
+  failureType: 'testCodeFailure'
+  error: "ENOENT: no such file or directory, open '<repo>/desktop/assets/icon.icns'"
+  code: 'ENOENT'
+  stack: |-
+    Object.openSync (node:fs:560:18)
+    Object.readFileSync (node:fs:444:35)
+    TestContext.<anonymous> (<repo>/desktop/test/app-icon.test.js:20:20)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+# Subtest: Windows icon has valid small and 256px images for taskbar and installer
+not ok 4 - Windows icon has valid small and 256px images for taskbar and installer
+  ---
+  duration_ms: 0.07625
+  type: 'test'
+  location: '<repo>/desktop/test/app-icon.test.js:37:1'
+  failureType: 'testCodeFailure'
+  error: "ENOENT: no such file or directory, open '<repo>/desktop/assets/icon.ico'"
+  code: 'ENOENT'
+  stack: |-
+    Object.openSync (node:fs:560:18)
+    Object.readFileSync (node:fs:444:35)
+    TestContext.<anonymous> (<repo>/desktop/test/app-icon.test.js:38:20)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:744:18)
+    Test.postRun (node:internal/test_runner/test:1173:19)
+    Test.run (node:internal/test_runner/test:1101:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+  ...
+1..4
+# tests 4
+# suites 0
+# pass 0
+# fail 4
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50.256666

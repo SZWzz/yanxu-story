@@ -1,0 +1,462 @@
+[
+  {
+    "surface": "home",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:今天，想把故事推进到哪一步？",
+      "H2:可以从这里开始",
+      "H2:章节活动"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "materials",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:故事资料",
+      "H2:选择一条资料"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph-selected",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱",
+      "H2:北境档案馆",
+      "H3:它指向",
+      "H3:谁指向它"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "blueprint",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:蓝图",
+      "H3:章节目录",
+      "H3:全书蓝图",
+      "H3:立意",
+      "H3:故事",
+      "H3:执行",
+      "H3:规划版本 7675b1a9ce85 · 尚未采用任何版本0 条待处理提案版本与提案",
+      "H3:让 AI 拟定提案",
+      "H3:AI 提案",
+      "H3:采用历史查看或恢复旧版本当前：无"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "delivery",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:交付",
+      "H2:处理以下问题后即可生成交付文件",
+      "H3:有章节还没标成已完成 · 9",
+      "H2:已生成的交付文件"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "documents",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "settings",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "projects",
+    "theme": "light",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始",
+      "H2:项目"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "home",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:今天，想把故事推进到哪一步？",
+      "H2:可以从这里开始",
+      "H2:章节活动"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "materials",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:故事资料"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph-selected",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱",
+      "H2:北境档案馆",
+      "H3:它指向",
+      "H3:谁指向它"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "blueprint",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:蓝图",
+      "H3:全书蓝图",
+      "H3:立意",
+      "H3:故事",
+      "H3:执行",
+      "H3:规划版本 7675b1a9ce85 · 尚未采用任何版本0 条待处理提案版本与提案",
+      "H3:让 AI 拟定提案",
+      "H3:AI 提案",
+      "H3:采用历史查看或恢复旧版本当前：无"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "delivery",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:交付",
+      "H2:处理以下问题后即可生成交付文件",
+      "H3:有章节还没标成已完成 · 9",
+      "H2:已生成的交付文件"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "documents",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "settings",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "projects",
+    "theme": "light",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始",
+      "H2:项目"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "home",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:今天，想把故事推进到哪一步？",
+      "H2:可以从这里开始",
+      "H2:章节活动"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "materials",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:故事资料",
+      "H2:选择一条资料"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph-selected",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱",
+      "H2:北境档案馆",
+      "H3:它指向",
+      "H3:谁指向它"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "blueprint",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:蓝图",
+      "H3:章节目录",
+      "H3:全书蓝图",
+      "H3:立意",
+      "H3:故事",
+      "H3:执行",
+      "H3:规划版本 7675b1a9ce85 · 尚未采用任何版本0 条待处理提案版本与提案",
+      "H3:让 AI 拟定提案",
+      "H3:AI 提案",
+      "H3:采用历史查看或恢复旧版本当前：无"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "delivery",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:交付",
+      "H2:处理以下问题后即可生成交付文件",
+      "H3:有章节还没标成已完成 · 9",
+      "H2:已生成的交付文件"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "documents",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "settings",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "projects",
+    "theme": "dark",
+    "width": 1440,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始",
+      "H2:项目"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "home",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:今天，想把故事推进到哪一步？",
+      "H2:可以从这里开始",
+      "H2:章节活动"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "materials",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:故事资料"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "graph-selected",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:图谱",
+      "H2:北境档案馆",
+      "H3:它指向",
+      "H3:谁指向它"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "blueprint",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:蓝图",
+      "H3:全书蓝图",
+      "H3:立意",
+      "H3:故事",
+      "H3:执行",
+      "H3:规划版本 7675b1a9ce85 · 尚未采用任何版本0 条待处理提案版本与提案",
+      "H3:让 AI 拟定提案",
+      "H3:AI 提案",
+      "H3:采用历史查看或恢复旧版本当前：无"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "delivery",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:交付",
+      "H2:处理以下问题后即可生成交付文件",
+      "H3:有章节还没标成已完成 · 9",
+      "H2:已生成的交付文件"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "documents",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "settings",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始"
+    ],
+    "unnamed": 0
+  },
+  {
+    "surface": "projects",
+    "theme": "dark",
+    "width": 390,
+    "overflow": 0,
+    "headings": [
+      "H1:设置",
+      "H2:模型设置",
+      "H2:文稿",
+      "H2:从一份文稿开始",
+      "H2:项目"
+    ],
+    "unnamed": 0
+  }
+]

@@ -1,0 +1,65 @@
+{
+  "targets": 4,
+  "deliverables": [
+    {
+      "file": "yanxu-story-linux-x64/zip/linux/x64/Yanxu Story-linux-x64-0.6.0-a1.zip",
+      "bytes": 180292972,
+      "sha256": "fbf386433679e7ff8065fafd28b9e0d8ab9dc84daa94c9ecdbbf5eb0b3bfc43c",
+      "frontend_sources": 396,
+      "windows_crlf_sources": 0,
+      "binary_target": "verified",
+      "config_credentials": "empty",
+      "author_data": "absent",
+      "symlinks": "relative"
+    },
+    {
+      "file": "yanxu-story-macos-arm64/dmg/arm64/Yanxu Story.dmg",
+      "bytes": 153000258,
+      "sha256": "78549995b5cec75611e50780601873a2765b88037830cb04b7b0f7a882740597"
+    },
+    {
+      "file": "yanxu-story-macos-arm64/zip/darwin/arm64/Yanxu Story-darwin-arm64-0.6.0-a1.zip",
+      "bytes": 155121000,
+      "sha256": "d1e2dd89c1d5b4138a34f321dd80607e2779be28f96e1f2de0e696b9adc435d7",
+      "frontend_sources": 396,
+      "windows_crlf_sources": 0,
+      "binary_target": "verified",
+      "config_credentials": "empty",
+      "author_data": "absent",
+      "symlinks": "relative"
+    },
+    {
+      "file": "yanxu-story-macos-x64/dmg/x64/Yanxu Story.dmg",
+      "bytes": 160104831,
+      "sha256": "75a69cff3e1908764360b726b48eb65fdfa8f272fafb68e3ccfa488e194932c5"
+    },
+    {
+      "file": "yanxu-story-macos-x64/zip/darwin/x64/Yanxu Story-darwin-x64-0.6.0-a1.zip",
+      "bytes": 162458006,
+      "sha256": "63e02041a82c9137e70766c8dcf64c13444cef2923e8f22a7c71dacbede075e4",
+      "frontend_sources": 396,
+      "windows_crlf_sources": 0,
+      "binary_target": "verified",
+      "config_credentials": "empty",
+      "author_data": "absent",
+      "symlinks": "relative"
+    },
+    {
+      "file": "yanxu-story-windows-x64/squirrel.windows/x64/YanxuStorySetup.exe",
+      "bytes": 188441088,
+      "sha256": "5b853ac15ca99ee8f449b3f016761fec864f6119dcf020ca90e9a6d5d3558804"
+    },
+    {
+      "file": "yanxu-story-windows-x64/zip/win32/x64/Yanxu Story-win32-x64-0.6.0-a1.zip",
+      "bytes": 191867032,
+      "sha256": "dc586a3e61e879d915c8c5e62a3b9157509baa4304ed0c727d822e070e2eeef2",
+      "frontend_sources": 396,
+      "windows_crlf_sources": 396,
+      "binary_target": "verified",
+      "config_credentials": "empty",
+      "author_data": "absent",
+      "symlinks": "relative"
+    }
+  ],
+  "result": "passed"
+}

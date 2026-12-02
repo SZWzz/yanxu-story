@@ -1,0 +1,106 @@
+/* Offline subset of frontend/src/design/globals.css. The boot page must paint
+   before the web bundle or local service exists; keep its semantic values aligned. */
+:root {
+  color-scheme: light;
+  --paper: oklch(0.976 0.003 205);
+  --ink: oklch(0.255 0.012 205);
+  --ink-soft: oklch(0.48 0.012 205);
+  --line: oklch(0.917 0.006 205);
+  --line-strong: oklch(0.865 0.009 205);
+  --accent: oklch(0.48 0.06 205);
+  --accent-ink: oklch(1 0 0);
+  --danger: oklch(0.508 0.178 23.042);
+  --surface: oklch(0.964 0.004 205);
+  --hover: oklch(0.95 0.006 205);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: oklch(0.235 0.008 205);
+  --ink: oklch(0.955 0.004 205);
+  --ink-soft: oklch(0.75 0.012 205);
+  --line: oklch(0.335 0.009 205);
+  --line-strong: oklch(0.42 0.012 205);
+  --accent: oklch(0.74 0.065 205);
+  --accent-ink: oklch(0.2 0.015 205);
+  --danger: oklch(0.666 0.18 21.433);
+  --surface: oklch(0.29 0.009 205);
+  --hover: oklch(0.3 0.009 205);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --paper: oklch(0.235 0.008 205);
+    --ink: oklch(0.955 0.004 205);
+    --ink-soft: oklch(0.75 0.012 205);
+    --line: oklch(0.335 0.009 205);
+    --line-strong: oklch(0.42 0.012 205);
+    --accent: oklch(0.74 0.065 205);
+    --accent-ink: oklch(0.2 0.015 205);
+    --danger: oklch(0.666 0.18 21.433);
+    --surface: oklch(0.29 0.009 205);
+    --hover: oklch(0.3 0.009 205);
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.5 'Noto Sans SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  display: grid;
+  place-items: center;
+  padding: 40px 24px;
+}
+.shell { width: min(480px, 100%); min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 32px; }
+.brand { display: flex; flex-direction: column; align-items: center; }
+.brand-mark { display: block; width: 96px; height: 96px; border-radius: 16px; margin-bottom: 20px; }
+.brand-name { font-size: 20px; line-height: 1.4; font-weight: 600; letter-spacing: 0.12em; padding-left: 0.12em; }
+.brand-subtitle { margin-top: 4px; color: var(--ink-soft); font-size: 13px; }
+.panel { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.title { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
+.lede { margin: 0; color: var(--ink-soft); line-height: 1.75; }
+.path { margin: 4px 0 0; display: flex; flex-direction: column; gap: 8px; background: var(--surface); border-radius: 8px; padding: 12px 16px; }
+.path-label { color: var(--ink-soft); }
+.path code { font: 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; overflow-wrap: anywhere; max-height: 84px; overflow: auto; }
+.notice { margin: 0; color: var(--danger); overflow-wrap: anywhere; }
+.diagnostics { min-width: 0; color: var(--ink-soft); }
+.diagnostics summary { width: fit-content; cursor: pointer; padding: 8px 0; }
+.detail { margin: 4px 0 0; max-height: 160px; overflow: auto; color: var(--ink); background: var(--surface); border-radius: 8px; padding: 12px 16px; font: 13px/1.6 ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.actions:empty, [data-role="footnote"]:empty { display: none; }
+button { font: inherit; min-height: 36px; border-radius: 8px; padding: 8px 16px; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); cursor: pointer; transition: background-color 160ms ease-out, opacity 160ms ease-out; }
+button:hover { background: var(--hover); }
+button:active { opacity: 0.8; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button[data-tone="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 500; }
+button[data-tone="primary"]:hover { filter: brightness(1.06); }
+button:disabled { opacity: 0.55; cursor: progress; }
+.foot { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--ink-soft); text-align: center; }
+.link { border: 0; background: none; color: var(--ink-soft); padding: 8px 16px; }
+.wait { margin-top: 8px; color: var(--ink-soft); }
+.wait p { margin: 0 0 8px; }
+.wait span { font-variant-numeric: tabular-nums; }
+.shell:is([data-phase="booting"], [data-phase="starting"]) .brand-mark { animation: logo-breathe 2.8s ease-in-out infinite; }
+.shell:is([data-phase="booting"], [data-phase="starting"]) :is(.title, .lede) { display: none; }
+.shell:is([data-phase="booting"], [data-phase="starting"], [data-phase="ready"], [data-phase="stopping"]) .panel { text-align: center; }
+.shell:is([data-phase="booting"], [data-phase="starting"], [data-phase="ready"]) .title { font-size: 15px; font-weight: 500; }
+@keyframes logo-breathe { 0%, 100% { opacity: 0.78; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+@media (max-width: 480px), (max-height: 640px) {
+  body { padding: 24px; }
+  .shell { gap: 24px; }
+  .brand-mark { width: 80px; height: 80px; margin-bottom: 16px; }
+  .shell:is([data-phase="first-run"], [data-phase="error"], [data-phase="unavailable"]) .brand { align-self: flex-start; display: grid; grid-template-columns: 48px auto; column-gap: 12px; }
+  .shell:is([data-phase="first-run"], [data-phase="error"], [data-phase="unavailable"]) .brand-mark { grid-row: 1 / 3; width: 48px; height: 48px; margin: 0; border-radius: 10px; }
+  .shell:is([data-phase="first-run"], [data-phase="error"], [data-phase="unavailable"]) .brand-name { font-size: 17px; letter-spacing: 0; padding: 0; }
+  .shell:is([data-phase="first-run"], [data-phase="error"], [data-phase="unavailable"]) .brand-subtitle { margin: 0; }
+  button, .diagnostics summary { min-height: 44px; }
+}

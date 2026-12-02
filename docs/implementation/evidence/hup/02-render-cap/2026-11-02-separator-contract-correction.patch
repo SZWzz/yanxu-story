@@ -1,0 +1,29 @@
+--- archived-original/2026-10-31-h50-recheck-probes.py
++++ review-corrected/2026-10-31-h50-recheck-probes.py
+@@ -15,6 +15,7 @@
+ from backend.agent_runtime.step_budget import run_with_reservation
+ from backend.agent_runtime.step_execution import render_manifest_prompt
+ from test_h50_shared_budget import _dispatch, _policy, _scenario
++from yanxu_harness.context.step_context import StepContextRefused
+ from yanxu_harness.tasks.budgets import BudgetOwnerRef
+ 
+ 
+@@ -58,5 +59,16 @@
+         SimpleNamespace(source_id="a", content="A", required=True),
+         SimpleNamespace(source_id="b", content="B", required=True),
+     )
+-    rendered = render_manifest_prompt(SimpleNamespace(materials=materials), max_bytes=10)
+-    assert rendered.byte_length <= rendered.budget_bytes, (rendered.text, rendered.byte_length, rendered.budget_bytes)
++    # Required content plus its separator needs 12 bytes. The caller's explicit
++    # limit cannot be raised, and refusal must identify this precise boundary.
++    with pytest.raises(StepContextRefused) as excinfo:
++        render_manifest_prompt(SimpleNamespace(materials=materials), max_bytes=10)
++    assert excinfo.value.reason_code == "required_material_render_total_exceeded"
++
++    # At the exact boundary both materials must survive. This also prevents an
++    # implementation that rejects every request from satisfying the probe.
++    expected = "[a]\nA\n\n[b]\nB"
++    rendered = render_manifest_prompt(SimpleNamespace(materials=materials), max_bytes=12)
++    assert rendered.text == expected
++    assert rendered.byte_length == len(expected.encode("utf-8")) == 12
++    assert rendered.budget_bytes == rendered.requested_budget_bytes == 12

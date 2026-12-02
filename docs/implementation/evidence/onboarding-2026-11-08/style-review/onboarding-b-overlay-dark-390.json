@@ -1,0 +1,116 @@
+{
+  "preflight": true,
+  "findings": [
+    {
+      "selector": "div.shrink-0.overflow-hidden",
+      "tagName": "div",
+      "rect": {
+        "x": 8,
+        "y": 8,
+        "width": 36,
+        "height": 828,
+        "top": 8,
+        "right": 44,
+        "bottom": 836,
+        "left": 8
+      },
+      "isPageLevel": false,
+      "isHidden": false,
+      "findings": [
+        {
+          "type": "layout-transition",
+          "category": "quality",
+          "severity": "warning",
+          "detail": "transition: width",
+          "name": "Layout property animation",
+          "description": "Animating width, height, padding, or margin causes layout thrash and janky performance. Use transform and opacity instead, or grid-template-rows for height animations."
+        },
+        {
+          "type": "clipped-overflow-container",
+          "category": "quality",
+          "severity": "warning",
+          "detail": "div.shrink-0.overflow-hidden.rounded-window.bg-page.shadow-card.transition-[width].duration-[220ms].ease-[cubic-bezier(0.23,1,0.32,1)].w-9 clips a positioned child",
+          "name": "Positioned child clipped by overflow container",
+          "description": "A clipping container (overflow hidden or clip) wrapping an absolutely-positioned child cuts off tooltips, menus, and popovers that need to escape. Let the overflow be visible, or move the positioned layer out of the clip."
+        }
+      ]
+    },
+    {
+      "selector": "section.flex.h-full",
+      "tagName": "section",
+      "rect": {
+        "x": 52,
+        "y": 8,
+        "width": 330,
+        "height": 828,
+        "top": 8,
+        "right": 382,
+        "bottom": 836,
+        "left": 52
+      },
+      "isPageLevel": false,
+      "isHidden": false,
+      "findings": [
+        {
+          "type": "clipped-overflow-container",
+          "category": "quality",
+          "severity": "warning",
+          "detail": "section.flex.h-full.min-w-0.flex-col.overflow-hidden.gap-2.rounded-window.bg-surface.p-3.pb-4.shadow-figma-workspace clips a positioned child",
+          "name": "Positioned child clipped by overflow container",
+          "description": "A clipping container (overflow hidden or clip) wrapping an absolutely-positioned child cuts off tooltips, menus, and popovers that need to escape. Let the overflow be visible, or move the positioned layer out of the clip."
+        }
+      ]
+    },
+    {
+      "selector": "body",
+      "tagName": "body",
+      "rect": null,
+      "isPageLevel": true,
+      "isHidden": false,
+      "findings": [
+        {
+          "type": "single-font",
+          "category": "slop",
+          "severity": "warning",
+          "detail": "only font used is noto sans sc",
+          "name": "Single font for everything",
+          "description": "Only one font family is used for the entire page. Pair a distinctive display font with a refined body font to create typographic hierarchy."
+        },
+        {
+          "type": "flat-type-hierarchy",
+          "category": "slop",
+          "severity": "warning",
+          "detail": "Sizes: 11px, 12px, 13px, 16px, 18px, 20px (ratio 1.8:1)",
+          "name": "Flat type hierarchy",
+          "description": "Font sizes are too close together — no clear visual hierarchy. Use fewer sizes with more contrast (aim for at least a 1.25 ratio between steps)."
+        }
+      ]
+    },
+    {
+      "selector": "div.flex.shrink-0 > div.flex.shrink-0",
+      "tagName": "div",
+      "rect": {
+        "x": 72,
+        "y": 421.5,
+        "width": 290,
+        "height": 242,
+        "top": 421.5,
+        "right": 362,
+        "bottom": 663.5,
+        "left": 72
+      },
+      "isPageLevel": false,
+      "isHidden": false,
+      "findings": [
+        {
+          "type": "nested-cards",
+          "category": "slop",
+          "severity": "warning",
+          "detail": "Card inside card",
+          "name": "Nested cards",
+          "description": "Cards inside cards create visual noise and excessive depth. Flatten the hierarchy — use spacing, typography, and dividers instead of nesting containers."
+        }
+      ]
+    }
+  ]
+}

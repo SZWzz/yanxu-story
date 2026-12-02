@@ -1,0 +1,68 @@
+FF                                                                       [100%]
+[vaultguard] clean: no test touched <repo>/data/.storyide
+
+=================================== FAILURES ===================================
+_ test_config_reports_installed_harness_metadata_not_the_required_pin[0.5.99a2] _
+
+main_module = <module 'backend.main' from '<repo>/backend/main.py'>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b1a8800>
+installed = '0.5.99a2'
+
+    @pytest.mark.parametrize("installed", ["0.5.99a2", None])
+    def test_config_reports_installed_harness_metadata_not_the_required_pin(main_module, monkeypatch, installed):
+        import importlib.metadata
+    
+        original = importlib.metadata.version
+    
+        def version(distribution):
+            if distribution != "yanxu-harness":
+                return original(distribution)
+            if installed is None:
+                raise importlib.metadata.PackageNotFoundError(distribution)
+            return installed
+    
+        monkeypatch.setattr(importlib.metadata, "version", version)
+        response = _client(main_module).get("/api/config")
+        assert response.status_code == 200
+>       assert response.json()["harnessVersion"] == installed
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'harnessVersion'
+
+tests/test_backend_bootstrap.py:132: KeyError
+__ test_config_reports_installed_harness_metadata_not_the_required_pin[None] ___
+
+main_module = <module 'backend.main' from '<repo>/backend/main.py'>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10e517b30>
+installed = None
+
+    @pytest.mark.parametrize("installed", ["0.5.99a2", None])
+    def test_config_reports_installed_harness_metadata_not_the_required_pin(main_module, monkeypatch, installed):
+        import importlib.metadata
+    
+        original = importlib.metadata.version
+    
+        def version(distribution):
+            if distribution != "yanxu-harness":
+                return original(distribution)
+            if installed is None:
+                raise importlib.metadata.PackageNotFoundError(distribution)
+            return installed
+    
+        monkeypatch.setattr(importlib.metadata, "version", version)
+        response = _client(main_module).get("/api/config")
+        assert response.status_code == 200
+>       assert response.json()["harnessVersion"] == installed
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'harnessVersion'
+
+tests/test_backend_bootstrap.py:132: KeyError
+=============================== warnings summary ===============================
+tests/test_backend_bootstrap.py::test_config_reports_installed_harness_metadata_not_the_required_pin[0.5.99a2]
+  <repo>/.venv/lib/python3.12/site-packages/starlette/testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_backend_bootstrap.py::test_config_reports_installed_harness_metadata_not_the_required_pin[0.5.99a2]
+FAILED tests/test_backend_bootstrap.py::test_config_reports_installed_harness_metadata_not_the_required_pin[None]
+2 failed, 28 deselected, 1 warning in 1.20s

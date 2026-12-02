@@ -1,0 +1,26 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+____ test_windows_smoke_finds_the_frozen_exe_before_checking_its_resources _____
+
+tmp_path = PosixPath('<temporary-path>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x107495460>
+
+    def test_windows_smoke_finds_the_frozen_exe_before_checking_its_resources(tmp_path, monkeypatch):
+        script = Path(__file__).resolve().parents[1] / "desktop/scripts/smoke-sidecar.py"
+        spec = importlib.util.spec_from_file_location("desktop_sidecar_smoke", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        (tmp_path / "yanxu-sidecar.exe").write_bytes(b"MZ")
+        monkeypatch.setattr(module, "DEFAULT_SIDECAR", tmp_path)
+        monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr("sys.argv", [str(script)])
+>       with pytest.raises(SystemExit, match="frontend build missing"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'frontend build missing'
+E         Actual message: 'sidecar executable missing: <temporary-path>'
+
+tests/test_desktop_artifacts.py:18: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_desktop_artifacts.py::test_windows_smoke_finds_the_frozen_exe_before_checking_its_resources
+1 failed, 1 passed in 0.05s

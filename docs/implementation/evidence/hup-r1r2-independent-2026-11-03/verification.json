@@ -1,0 +1,61 @@
+{
+  "head": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "source_sha256": {
+    "backend/agent_service.py": "1710b07634571d01baf8e166931896bb036ad36fe535e7ed0ff5d84c768e2a8c",
+    "backend/agent_runtime/plan_execution.py": "04ff135d781b7021c16241f07a1e21de19c733bcdc54de0d06bbd6ae5c0d1fda",
+    "backend/agent_runtime/harness_gateway.py": "42330c7866b9e3f5f8b647e412a2a194beca2bfbe580ad78077c81328a61134f",
+    "backend/agent_runtime/typed_budget.py": "6d669bc7813b66596185db20c4f0c68453f8ec64c48f38966340c33b85177c13",
+    "backend/agent_runtime/plan_service_runtime.py": "73b67ec54cf2861bb0ec26a2dbbf0be35924d35a09646335511410cc128f5f97",
+    "docs/implementation/reviews/2026-11-02-hup-independent-probes.py": "db057b8fa220ab2f9f319c56e1ce737f6530c353548f1b9d9de3224a884c2105",
+    "docs/implementation/reviews/2026-11-03-hup-recheck-probes.py": "b05c88b55d60a2b38893ae44178ac4e9851a4416c4c9dad86b97a289ca76986c",
+    "tests/test_hup_recheck_2026_11_03.py": "ff024abe2269dc69cc283ff3349985f4a6d1db5a1bec4f5d79df5497283ad3b7",
+    "tests/test_hup_review_2026_11_02.py": "1f9c700a8fe3c64643474d94e6780826b911afa3d1db5e64d76425188e52b44f",
+    "frontend/browser-tests/plan-authoring.spec.ts": "5a0d6f9dd317ec925194088c535e79d36ee1e57c67f762eb9526115b68011aeb",
+    "frontend/browser-tests/reading-column.spec.ts": "53ef88bec55906dd240867d1b1326a6cb27027347eafc4373830677fbc5090ff"
+  },
+  "original_probes_unchanged": {
+    "2026-11-02": true,
+    "2026-11-03": true
+  },
+  "date": "2026-11-03",
+  "dirty_tree": true,
+  "source_unchanged_during_review": true,
+  "scope_verdict": {
+    "R-HUP-R1": "closed",
+    "R-HUP-R2": "closed",
+    "overall_release": "not_recertified"
+  },
+  "verification": {
+    "python_focused": {
+      "passed": 264,
+      "failed": 0,
+      "seconds": 63.42,
+      "vaultguard": "clean",
+      "fresh_pycache": true
+    },
+    "extra_independent_boundaries": {
+      "passed": 2,
+      "failed": 0,
+      "seconds": 0.82,
+      "vaultguard": "clean"
+    },
+    "typecheck": "passed",
+    "build": "passed",
+    "browser_7_specs": {
+      "startTime": "2026-11-03T09:34:07.784Z",
+      "duration": 94623.633,
+      "expected": 30,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    }
+  },
+  "additional_probe_sha256": "6b24f34c80d354bba56fd5c4b82b196130c44be3ff2c5de3c27862634786f739",
+  "original_visual_files_restored": true,
+  "review_screenshots_saved": [
+    "plan-reviewing-1600.png",
+    "plan-rejected-retry-1600.png",
+    "plan-step-approval-1600.png",
+    "plan-completed-1600.png"
+  ]
+}

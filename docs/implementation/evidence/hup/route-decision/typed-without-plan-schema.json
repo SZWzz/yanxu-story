@@ -1,0 +1,21 @@
+{
+  "scope": "temporary database schema construction only; not metering/lease/approval acceptance",
+  "distribution_version": "0.5.0a1",
+  "constructor": {
+    "enable_orchestration": false,
+    "enable_typed_budgets": true
+  },
+  "orchestration_enabled": false,
+  "plan_tables": [],
+  "budget_tables": [
+    "budgets",
+    "typed_budget_coverage",
+    "typed_budget_dispatches",
+    "typed_budget_policies",
+    "typed_budget_policy_changes",
+    "typed_budget_policy_versions"
+  ],
+  "has_tasks": true,
+  "has_runs": true,
+  "table_count": 18
+}

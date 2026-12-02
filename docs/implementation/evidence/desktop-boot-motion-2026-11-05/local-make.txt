@@ -1,0 +1,53 @@
+
+> yanxu-story-desktop@0.6.0-a1 make
+> electron-forge make --arch=arm64
+
+❯ Checking your system
+❯ Checking package manager version
+✔ Found npm@10.9.8
+✔ Checking your system
+❯ Loading configuration
+✔ Loading configuration
+❯ Resolving make targets
+› Making for the following targets: , 
+✔ Resolving make targets
+❯ Running package command
+❯ Preparing to package application
+✔ Preparing to package application
+❯ Running packaging hooks
+❯ Running generateAssets hook
+✔ Running generateAssets hook
+❯ Running prePackage hook
+✔ Running prePackage hook
+✔ Running packaging hooks
+❯ Packaging application
+› Determining targets...
+❯ Packaging for arm64 on darwin
+❯ Copying files
+✔ Copying files
+❯ Preparing native dependencies
+✔ Preparing native dependencies
+❯ Finalizing package
+✔ Finalizing package
+✔ Packaging for arm64 on darwin
+✔ Packaging application
+❯ Running postPackage hook
+❯ Running postPackage hook from forgeConfig
+<REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/Yanxu Story-darwin-arm64/Yanxu Story.app: replacing existing signature
+✔ Running postPackage hook from forgeConfig
+✔ Running postPackage hook
+✔ Running package command
+❯ Running preMake hook
+✔ Running preMake hook
+❯ Making distributables
+❯ Making a dmg distributable for darwin/arm64
+❯ Making a zip distributable for darwin/arm64
+✔ Making a dmg distributable for darwin/arm64
+✔ Making a zip distributable for darwin/arm64
+✔ Making distributables
+❯ Running postMake hook
+› Artifacts available at: <REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/make
+✔ Running postMake hook
+❯ Saving make results
+› Make results saved to: <REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/make-results
+✔ Saving make results

@@ -1,0 +1,450 @@
+{
+  "date": "2026-11-01",
+  "git_head": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "dirty_worktree": true,
+  "environment": {
+    "provider": "offline",
+    "isolated_vault": true,
+    "isolated_provider_and_mcp_config": true,
+    "manual_viewports": [
+      [
+        1440,
+        1000
+      ],
+      [
+        700,
+        900
+      ],
+      [
+        390,
+        844
+      ]
+    ],
+    "real_provider_or_author_mcp_used": false
+  },
+  "observations": {
+    "dirty_material": {
+      "draft": "UI评审未保存草稿：这段不能默默丢失。",
+      "dialog_count_on_leaving": 0,
+      "returned_summary": "城南书铺掌柜，寻找一封失落的信。",
+      "reproduced_twice": true
+    },
+    "home_390": {
+      "grid_client_width": 306,
+      "grid_scroll_width": 630,
+      "grid_column_width": 614,
+      "textarea_width": 594,
+      "textarea_right": 676,
+      "send_left": 622,
+      "send_right": 672,
+      "document_scroll_width": 390,
+      "reproduced_after_reload": true
+    },
+    "document_save_button": {
+      "cold": {
+        "width": 32,
+        "height": 24,
+        "padding": "0px"
+      },
+      "after_story_module": {
+        "width": 52,
+        "height": 32,
+        "padding": "0px 12px"
+      }
+    },
+    "settings_behind_maximized_document": {
+      "viewport_width": 1440,
+      "settings_width": 40,
+      "resolved_by_collapsing_document": true
+    },
+    "facts": {
+      "desktop": {
+        "viewport_width": 1440,
+        "client_width": 1380,
+        "scroll_width": 1421,
+        "submit_right": 1473
+      },
+      "mobile": {
+        "viewport_width": 390,
+        "client_width": 330,
+        "scroll_width": 379,
+        "submit_right": 431
+      }
+    },
+    "mobile_editor": {
+      "width_tree_open": 78,
+      "width_tree_closed": 270
+    },
+    "touch_targets": {
+      "sidebar_button": [
+        28,
+        28
+      ],
+      "material_face_toggle": [
+        20,
+        20
+      ]
+    },
+    "project_modal_keyboard": {
+      "tab_samples": 10,
+      "all_inside_dialog": true,
+      "escape_returns_focus": "切换项目"
+    },
+    "stable_conversation_width": {
+      "viewport390": 330,
+      "viewport700": 640
+    },
+    "offline_manual_edit": {
+      "autosaved_to_temporary_markdown": true
+    },
+    "theme": {
+      "dark_applied": true,
+      "arrow_key_selection": true,
+      "system_option_selectable_in_appearance": true
+    }
+  },
+  "tests": {
+    "vitest": {
+      "total": 1741,
+      "passed": 1719,
+      "failed": 22,
+      "failed_files": [
+        {
+          "file": "src/App.test.tsx",
+          "failed": 3
+        },
+        {
+          "file": "src/design/numeric-guard.test.ts",
+          "failed": 1
+        },
+        {
+          "file": "src/design/scale-guard.test.ts",
+          "failed": 3
+        },
+        {
+          "file": "src/design/token-guard.test.ts",
+          "failed": 1
+        },
+        {
+          "file": "src/services/agent.test.ts",
+          "failed": 1
+        },
+        {
+          "file": "src/shell/ProjectShell.test.tsx",
+          "failed": 1
+        },
+        {
+          "file": "src/features/agent/Composer.test.tsx",
+          "failed": 5
+        },
+        {
+          "file": "src/features/agent/Timeline.test.tsx",
+          "failed": 6
+        },
+        {
+          "file": "src/features/story/StoryMaterialWorkflowPanel.test.tsx",
+          "failed": 1
+        }
+      ]
+    },
+    "playwright": {
+      "stats": {
+        "startTime": "2026-11-01T01:51:13.880Z",
+        "duration": 39700.085,
+        "expected": 25,
+        "skipped": 0,
+        "unexpected": 5,
+        "flaky": 0
+      },
+      "max_failures": 5,
+      "tests": [
+        {
+          "file": "accessibility.spec.ts",
+          "title": "窄屏下故事资料用菜单换面，六个面都不撑破版面",
+          "status": "unexpected"
+        },
+        {
+          "file": "accessibility.spec.ts",
+          "title": "桌面与窄屏下输入卡片的控件和 slash 菜单都看得见",
+          "status": "unexpected"
+        },
+        {
+          "file": "accessibility.spec.ts",
+          "title": "浅色与深色都达到正文对比度，且切换真的换了像素",
+          "status": "expected"
+        },
+        {
+          "file": "accessibility.spec.ts",
+          "title": "窄屏 700 + 三十字中文文件名：不许撑破版面，也不许多占一行",
+          "status": "expected"
+        },
+        {
+          "file": "accessibility.spec.ts",
+          "title": "reduced-motion：动效时长归零，展开后的几何与不减弱时一致",
+          "status": "expected"
+        },
+        {
+          "file": "accessibility.spec.ts",
+          "title": "键盘：方向键走树，菜单可接焦点，关掉之后焦点回到原处",
+          "status": "expected"
+        },
+        {
+          "file": "contrast-tiers.spec.ts",
+          "title": "F07 对比度分档：两个主题，每一档都量我自己那一格",
+          "status": "expected"
+        },
+        {
+          "file": "layout.spec.ts",
+          "title": "splits into conversation + dock with a draggable separator",
+          "status": "expected"
+        },
+        {
+          "file": "layout.spec.ts",
+          "title": "maximize gives the dock the whole area right of the rail",
+          "status": "expected"
+        },
+        {
+          "file": "layout.spec.ts",
+          "title": "shows exactly one face and offers a switcher",
+          "status": "expected"
+        },
+        {
+          "file": "layout.spec.ts",
+          "title": "the collapsed rail never wraps its text into a single column",
+          "status": "expected"
+        },
+        {
+          "file": "narrow-faces.spec.ts",
+          "title": "390px 的长任务名：名字收着，输入区与发送键仍然点得到",
+          "status": "expected"
+        },
+        {
+          "file": "narrow-faces.spec.ts",
+          "title": "slash 命令弹窗在窄视口内可达，输入区控件不横向溢出",
+          "status": "expected"
+        },
+        {
+          "file": "narrow-faces.spec.ts",
+          "title": "长文件名收在树里，不遮挡工具栏的主要动作",
+          "status": "expected"
+        },
+        {
+          "file": "narrow-faces.spec.ts",
+          "title": "危险操作说出的是话而不是颜色，目录那一笔还要先算影响再问",
+          "status": "expected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己的列表盖住",
+          "status": "unexpected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "输入区在空态与工作态都贴底，距离同一档",
+          "status": "unexpected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "对话内容共享一条不超过 800px 的居中阅读栏",
+          "status": "expected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "390px 下没有页面级横向溢出",
+          "status": "expected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "正文不被输入区压住：记录列表底沿在输入区之上",
+          "status": "expected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "等效 200% 缩放：不溢出，且展开入口仍然可用",
+          "status": "expected"
+        },
+        {
+          "file": "reading-column.spec.ts",
+          "title": "打开文稿再回来，草稿还在",
+          "status": "expected"
+        },
+        {
+          "file": "settings-memory.spec.ts",
+          "title": "密钥只进不出，连不上就说连不上",
+          "status": "expected"
+        },
+        {
+          "file": "settings-memory.spec.ts",
+          "title": "记忆：候选要作者采用才算数，采用与否以服务端列表为准",
+          "status": "expected"
+        },
+        {
+          "file": "settings-memory.spec.ts",
+          "title": "界面记下的新记忆先是候选，不是既成事实",
+          "status": "expected"
+        },
+        {
+          "file": "settings-memory.spec.ts",
+          "title": "主题：深色那一套令牌真的挂得上，并且活过一次刷新",
+          "status": "expected"
+        },
+        {
+          "file": "theme.spec.ts",
+          "title": "跟随系统：系统换深浅，界面当场跟上",
+          "status": "expected"
+        },
+        {
+          "file": "theme.spec.ts",
+          "title": "没有已存偏好时，服务端 defaultTheme 说话，而且不替作者写偏好",
+          "status": "expected"
+        },
+        {
+          "file": "theme.spec.ts",
+          "title": "作者存过的偏好压过服务端默认",
+          "status": "expected"
+        },
+        {
+          "file": "theme.spec.ts",
+          "title": "设置里能选到「跟随系统」",
+          "status": "unexpected"
+        }
+      ],
+      "extra_runner_error": true,
+      "configuration": {
+        "specs": [
+          "accessibility",
+          "theme",
+          "layout",
+          "narrow-faces",
+          "reading-column",
+          "contrast-tiers",
+          "settings-memory"
+        ],
+        "workers": 1,
+        "retries": 0,
+        "timeout_ms": 15000,
+        "expect_timeout_ms": 5000,
+        "web_server": "separately supervised isolated backend"
+      }
+    },
+    "build": {
+      "passed": true,
+      "modules": 3834,
+      "vite_seconds": 3.54
+    }
+  },
+  "detector": [
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/components/tree/DocumentTree.tsx",
+      "line": 522,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "DocumentTree.test.tsx",
+        "DocumentDock.tsx"
+      ]
+    },
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/components/ui/SidebarNav.tsx",
+      "line": 455,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "App.tsx",
+        "ConversationActions.tsx",
+        "SidebarNav.test.tsx",
+        "ProjectShell.tsx"
+      ]
+    },
+    {
+      "antipattern": "gradient-text",
+      "name": "Gradient text",
+      "description": "Gradient text is decorative rather than meaningful — a common AI tell, especially on headings and metrics. Use solid colors for text.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/design/globals.css",
+      "line": 442,
+      "snippet": "background-clip: text + gradient",
+      "importedBy": [
+        "main.tsx"
+      ]
+    },
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/features/agent/ChapterReviewReport.tsx",
+      "line": 697,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "ChapterReviewReport.test.tsx",
+        "Timeline.tsx",
+        "BlueprintWorkspace.tsx"
+      ]
+    },
+    {
+      "antipattern": "layout-transition",
+      "name": "Layout property animation",
+      "description": "Animating width, height, padding, or margin causes layout thrash and janky performance. Use transform and opacity instead, or grid-template-rows for height animations.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/features/agent/Timeline.tsx",
+      "line": 1501,
+      "snippet": "transition: height",
+      "importedBy": [
+        "Timeline.test.tsx",
+        "AgentWorkspace.tsx"
+      ]
+    },
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/features/blueprint/BlueprintWorkspace.tsx",
+      "line": 235,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "BlueprintWorkspace.test.tsx"
+      ]
+    },
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/features/settings/SettingsPage.tsx",
+      "line": 1704,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "SettingsPage.test.tsx"
+      ]
+    },
+    {
+      "antipattern": "side-tab",
+      "name": "Side-tab accent border",
+      "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+      "severity": "warning",
+      "file": "<REPO>/frontend/src/features/story/material-library/MaterialListRow.tsx",
+      "line": 99,
+      "snippet": "border-l-2",
+      "importedBy": [
+        "MaterialLibrary.tsx",
+        "MaterialListRow.test.tsx"
+      ]
+    }
+  ],
+  "scope_limitations": [
+    "No real-provider success canary",
+    "No Electron native shell review",
+    "No Safari or Firefox",
+    "No screen-reader end-to-end certification",
+    "No actual touch-device soft keyboard",
+    "Not the full browser suite"
+  ]
+}

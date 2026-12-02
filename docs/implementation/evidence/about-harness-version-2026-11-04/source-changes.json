@@ -1,0 +1,32 @@
+[
+  {
+    "path": "backend/http/routers/system.py",
+    "before_sha256": "522f61d960221bc46c334aff9a509f15d62017b29a38511ded6d7538109374f9",
+    "after_sha256": "4bd268d826cf5f004617966287f77299861060bc531efe7598c0aa5cf9a97483"
+  },
+  {
+    "path": "frontend/src/services/config.ts",
+    "before_sha256": "af954ea6222a04ca8765435209d3cec5848a302ac5f8fa80918b477003ee7ed8",
+    "after_sha256": "7d811f2cff1478aedcea664b11cd51473ecf4fc329ab9065f140bad4ee8ba4ce"
+  },
+  {
+    "path": "frontend/src/features/settings/AboutPanel.tsx",
+    "before_sha256": "60ef5d62c4bd4b596e7c45884e52e0750d1e38b830133a67d97316fa5ef7caf9",
+    "after_sha256": "eaeb9ec68429f7addac4a823fcb380fe533d4571dde8b7917da88807c684dc6d"
+  },
+  {
+    "path": "frontend/src/features/settings/AboutPanel.test.tsx",
+    "before_sha256": "c6e66d021abd72359d986096bc2c8c1cf4f702e95533c633085c4d6113fcf980",
+    "after_sha256": "94131bbe51d6a7d3a2bb1bd64881f757800cd0c8114008a79f69614f51db75fb"
+  },
+  {
+    "path": "tests/test_backend_bootstrap.py",
+    "before_sha256": "b9cc44984126129cf19033ffccaa7e514ee19568bc7dee3d2c95d52a9137242d",
+    "after_sha256": "5fb88daf04573eb9ea689a49094c238e45cfcc1ce372ea8849e3b4a77262f2ab"
+  },
+  {
+    "path": "frontend/browser-tests/about-settings.spec.ts",
+    "before_sha256": "28756106c1a50a5a78af6ad539a5aa6654c0278e224fa76052abb11a2d6d334c",
+    "after_sha256": "b98b0adc8d6811a7cf47cfbd0d9c1457cc0a88888cb73b1c27e0dfe2d9730cec"
+  }
+]

@@ -1,0 +1,10 @@
+Authorization typography, 2026-11-04
+Original layout: 4 failed; title/description horizontal offset 8px.
+Description click RED: callback expected once, actual zero.
+Density RED: 4 failed; heading-to-option gap 42.25px >32px.
+Focused unit/design: 8 files /108 passed; 3.63s.
+Production build incl typecheck: PASS; 349 files, source digest395.
+Final browser: 11 passed; 52.5s; 0 failed/skipped.
+Layout:732/390px, light/dark, title/description alignment <=1px, 2..8px vertical gap, description width>220px, font>=13px, contrast>=4.5:1, all inside viewport.
+Existing mode PATCH/persistence, keyboard Escape/focus and Composer drafts: PASS.
+Author data writes: none. Provider:local stub only.

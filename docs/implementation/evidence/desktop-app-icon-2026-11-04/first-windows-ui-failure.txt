@@ -1,0 +1,21 @@
+Windows x64	Verify packaged first-run UI	﻿2026-11-04T13:00:03.3314545Z ##[group]Run node desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3316099Z ^[[36;1mnode desktop/scripts/smoke-first-run.js --app "desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe"^[[0m
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3391123Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3391472Z env:
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3391642Z   PYTHON_VERSION: 3.12
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3391845Z   NODE_VERSION: 22
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3392114Z   pythonLocation: C:\hostedtoolcache\windows\Python\3.12.10\x64
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3392575Z   PKG_CONFIG_PATH: C:\hostedtoolcache\windows\Python\3.12.10\x64/lib/pkgconfig
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3393032Z   Python_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3393431Z   Python2_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3393842Z   Python3_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:03.3394167Z ##[endgroup]
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6710965Z locator.click: Timeout 30000ms exceeded.
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6711841Z Call log:
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6713442Z ^[[2m  - waiting for getByRole('button', { name: '选择其他文件夹…', exact: true })^[[22m
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6717703Z ^[[2m    - locator resolved to <button type="button">选择其他文件夹…</button>^[[22m
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6719537Z ^[[2m  - attempting click action^[[22m
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6720822Z ^[[2m    - waiting for element to be visible, enabled and stable^[[22m
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6721589Z 
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.6722271Z     at main (D:\a\yanxu-story\yanxu-story\desktop\scripts\smoke-first-run.js:52:71)
+Windows x64	Verify packaged first-run UI	2026-11-04T13:00:35.7780686Z ##[error]Process completed with exit code 1.

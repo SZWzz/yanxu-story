@@ -1,0 +1,52 @@
+锚点总数 3075：OK 2196、无从判断 794、上游未 vendored 53、上游多处同名 7、文件不存在 24、符号不存在 1
+OK 里的证据档位：符号位 718、符号注册位 2、定义位 767、注册位 650、调用处 23、行内含名 36（合计 2196；没落进任何档的旧记录按定义位算）
+  [文件不存在] docs/implementation/v0.6.0-python-pi-agent-core-progress.md:2469 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：`backend/agent_core/cancellation.py#CancellationToken` 显式传参 + 禁 `contextvars`，
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:658 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:659 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `Context` | type | `@earendil-works/chord:14` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）：c
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:660 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `ContextKey` | type | `@earendil-works/chord:14` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:661 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `BACKGROUND_CONTEXT` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（202
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:662 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `TODO_CONTEXT` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-09-2
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:663 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `awaitWithContext` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:664 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `createContextKey` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:665 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withAbortSignal` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-0
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:666 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withCancel` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-09-22，
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:667 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withContextValue` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:668 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withoutAbortSignal` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（202
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:870 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:871 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `Context` | type | `@earendil-works/chord:14` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）：c
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:872 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `ContextKey` | type | `@earendil-works/chord:14` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:873 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `BACKGROUND_CONTEXT` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（202
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:874 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `TODO_CONTEXT` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-09-2
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:875 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `awaitWithContext` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:876 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `createContextKey` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:877 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withAbortSignal` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-0
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:878 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withCancel` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-09-22，
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:879 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withContextValue` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（2026-
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:880 → backend/agent_core/cancellation.py 里的 CancellationToken
+            引用处：| `withoutAbortSignal` | value | `@earendil-works/chord/context:14` | **不适用** | P02 裁定（202
+  [文件不存在] docs/implementation/v0.6.0-p01-port-matrix.md:2594 → cancellation.py 里的 CancellationToken
+            引用处：| `@earendil-works/chord` / `chord/context` 再导出 | 11 | `Context`、`ContextKey`、`awaitWithCo
+  [符号不存在] docs/implementation/standalone-harness-adoption-progress.md:389 → tests/agent_runtime/test_child_run_driver.py 里的 test_an_orphaned_running_child_is_requeued_after_the_grace_period 在这份文件里找不到定义（工作树）
+            引用处：| 孤儿 | `test_child_run_driver.py::test_an_orphaned_running_child_is_requeued_after_the_gra

@@ -1,0 +1,29 @@
+probe	Run a real frozen Agent message with a local protocol fixture	﻿2026-11-05T12:56:27.8240866Z ##[group]Run $binary = Get-ChildItem frozen-package -Recurse -Filter yanxu-sidecar.exe | Select-Object -First 1
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8241774Z ^[[36;1m$binary = Get-ChildItem frozen-package -Recurse -Filter yanxu-sidecar.exe | Select-Object -First 1^[[0m
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8242411Z ^[[36;1mpython desktop/scripts/smoke-agent-turn.py --command $binary.FullName^[[0m
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8313227Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8313580Z env:
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8313841Z   pythonLocation: C:\hostedtoolcache\windows\Python\3.12.10\x64
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8314311Z   PKG_CONFIG_PATH: C:\hostedtoolcache\windows\Python\3.12.10\x64/lib/pkgconfig
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8315313Z   Python_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8315911Z   Python2_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8316400Z   Python3_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.12.10\x64
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:27.8316713Z ##[endgroup]
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.5998502Z Traceback (most recent call last):
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.5999289Z diagnostic: fsync read-only file OSError: [Errno 9] Bad file descriptor
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6008409Z   File "D:\a\yanxu-story\yanxu-story\desktop\scripts\smoke-agent-turn.py", line 129, in <module>
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6009311Z session list: 500 {"detail": "Agent service failed"}
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6009965Z     raise SystemExit(main())
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6010351Z ---- frozen sidecar log ----
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6010741Z INFO:     Started server process [4148]
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6011227Z INFO:     Waiting for application startup.
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6011750Z INFO:     Application startup complete.
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6012165Z INFO:     Uvicorn running on http://127.0.0.1:50294 (Press CTRL+C to quit)
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6012559Z INFO:     Vault index rebuilt in 0.00s (0 notes)
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6012762Z 
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6055218Z                      ^^^^^^
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6056289Z   File "D:\a\yanxu-story\yanxu-story\desktop\scripts\smoke-agent-turn.py", line 81, in main
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6057467Z     assert status == 200, (status, sessions)
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6058158Z            ^^^^^^^^^^^^^
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6058831Z AssertionError: (500, {'detail': 'Agent service failed'})
+probe	Run a real frozen Agent message with a local protocol fixture	2026-11-05T12:56:34.6823734Z ##[error]Process completed with exit code 1.

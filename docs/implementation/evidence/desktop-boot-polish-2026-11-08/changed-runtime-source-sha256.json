@@ -1,0 +1,16 @@
+{
+  "desktop/ui/boot.html": "26ee7faa6c99165e6a14f88a78c131e0404017a7b91e8d7811631428b769ef48",
+  "desktop/ui/boot.css": "6bc3adbcb17f6f63297b7a5b66e5a1e7cfb2f0d13f33d2e86075787bb4db5673",
+  "desktop/ui/boot.js": "96441b21455035527ba54738effc97b4fe83983f31c0efcdb4e5a65d1de79f8f",
+  "desktop/ui/boot-theme.js": "51007460c6f15ee3d4e399609fba7612068cf347fa2a2e95cd3af90a3d5dd830",
+  "desktop/src/main.js": "27c34d53226adb3100ace558564d4fdf1b49ad8a182e49aa0a8eb5fcd4ea7b13",
+  "desktop/src/ipc.js": "e23ff244ca72ea93c7a9581dcd35a83cd5055f3fc3db3b8c815b4de4c9a73806",
+  "desktop/src/preload.js": "3ebef00dec82912ca9718d9256f3e0c2229d6ba668edd250694ef2bf7f737aee",
+  "desktop/scripts/smoke-boot-ui.js": "bf72e52990ffa31f5b3fa6952209e1d12fc19038a977e74da42c35a7ed0a15f3",
+  "desktop/scripts/smoke-startup-flow.js": "622204b3f4c8b14cf532c6356c132c6af5feadcf1c9650f93e6a79e9248cdc35",
+  "frontend/index.html": "f3e0e2913bf26e7db10f958c9cecb5a3548e2e30cf1af17732b4b7fae53c6b92",
+  "frontend/public/desktop-appearance.js": "57fcd2e674300c17905990b467b324685af1a474f7e5abfe3c649bef5415b322",
+  "frontend/src/state/theme.ts": "d8528dd16e7345a91b37f0aeaa3c0defa4819353be073c133f392251a759e9ea",
+  "frontend/src/features/onboarding/useProjectSetup.ts": "d0972e82d0ee0a1008f315c4cbb7047b9d7547180bac989ddb86ca6e8a15f40e",
+  "frontend/src/services/desktop.ts": "8c9df3518f71bf750a7f25f12bee0e0a4b6ff619a638707d6005981a36685a5e"
+}

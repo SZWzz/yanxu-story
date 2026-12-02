@@ -1,0 +1,88 @@
+FFF                                                                      [100%]
+[vaultguard] clean: no test touched <REPO>/data/.storyide
+
+=================================== FAILURES ===================================
+_________ test_new_agent_database_is_published_with_windows_file_sync __________
+
+tmp_path = PosixPath('<TMPDIR>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1084c1700>
+
+    def test_new_agent_database_is_published_with_windows_file_sync(tmp_path, monkeypatch):
+        context = ProjectContext(tmp_path / '新建工作区 with spaces', 'alpha')
+        store = context.story_store
+        assert not context.agent_db_path.exists()
+        synced = _windows_file_sync(monkeypatch)
+    
+>       agents = AgentStore(store)
+                 ^^^^^^^^^^^^^^^^^
+
+tests/test_agent_database_windows.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/agent_store.py:394: in __init__
+    ensure_agent_database(story_store)
+backend/agent_database.py:306: in ensure_agent_database
+    os.fsync(handle.fileno())
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fd = 15
+
+    def windows_fsync(fd):
+        for handle in handles:
+            if not handle.closed and handle.fileno() == fd:
+                if not handle.writable():
+>                   raise OSError(errno.EBADF, 'Bad file descriptor')
+E                   OSError: [Errno 9] Bad file descriptor
+
+tests/test_agent_database_windows.py:31: OSError
+__________ test_failed_sync_does_not_publish_a_partial_agent_database __________
+
+tmp_path = PosixPath('<TMPDIR>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10850baa0>
+
+    def test_failed_sync_does_not_publish_a_partial_agent_database(tmp_path, monkeypatch):
+        context = ProjectContext(tmp_path / '新建工作区 with spaces', 'alpha')
+        store = context.story_store
+        _windows_file_sync(monkeypatch, fail_writable=True)
+    
+>       with pytest.raises(OSError, match='sync failed'):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'sync failed'
+E         Actual message: '[Errno 9] Bad file descriptor'
+
+tests/test_agent_database_windows.py:62: AssertionError
+______ test_new_workspace_tasks_and_sessions_load_with_windows_file_sync _______
+
+tmp_path = PosixPath('<TMPDIR>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10850aae0>
+
+    def test_new_workspace_tasks_and_sessions_load_with_windows_file_sync(tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+        from backend import main
+        from test_desktop_workspace_contract import _snapshot
+    
+        vault = tmp_path / '新建工作区 with spaces'
+        app = main.create_app(_snapshot(tmp_path / 'config', notes_dir=str(vault)))
+        _windows_file_sync(monkeypatch)
+        with TestClient(app) as client:
+            config = client.get('/api/config').json()
+            project = config['story']['projectId']
+            scope = f'?project_id={project}'
+            tasks = client.get('/api/agent/tasks' + scope)
+>           assert tasks.status_code == 200, tasks.text
+E           AssertionError: {"detail":"Agent service failed"}
+E           assert 500 == 200
+E            +  where 500 = <Response [500 Internal Server Error]>.status_code
+
+tests/test_agent_database_windows.py:83: AssertionError
+=============================== warnings summary ===============================
+tests/test_agent_database_windows.py::test_new_workspace_tasks_and_sessions_load_with_windows_file_sync
+  <REPO>/.venv/lib/python3.12/site-packages/starlette/testclient.py:53: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_agent_database_windows.py::test_new_agent_database_is_published_with_windows_file_sync
+FAILED tests/test_agent_database_windows.py::test_failed_sync_does_not_publish_a_partial_agent_database
+FAILED tests/test_agent_database_windows.py::test_new_workspace_tasks_and_sessions_load_with_windows_file_sync
+3 failed, 1 warning in 1.30s

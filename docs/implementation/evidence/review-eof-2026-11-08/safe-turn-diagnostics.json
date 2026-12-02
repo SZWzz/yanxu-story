@@ -1,0 +1,350 @@
+{
+  "turn": {
+    "id": "agent_turn_8608f1c157aa44c79ee6f42265d13a2d",
+    "project_id": "default",
+    "current_attempt_id": "agent_attempt_09bf5b4817f54c7ba7be0f779c93c20c",
+    "provider": "command-code",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "status": "failed",
+    "error_code": "provider_failed",
+    "error_message": "模型服务没说完就收线了（provider stream ended without a terminal frame (EOF)）（诊断：provider=command-code；model=deepseek/deepseek-v4.1-flash）",
+    "created_at": "2026-11-08T08:18:33.870554+00:00",
+    "updated_at": "2026-11-08T08:20:34.719049+00:00"
+  },
+  "streams": [
+    {
+      "sequence": 33,
+      "created_at": "2026-11-08T08:18:40.268301+00:00",
+      "frames_received": 51,
+      "sse_bytes_received": 12523,
+      "text_chars": 0,
+      "last_byte_ms": 4591,
+      "pending_event_chars": 0,
+      "elapsed_ms": 4591,
+      "http_status": 200,
+      "thinking_chars": 577,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 2116,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "5cd7cb71cf8af5a8a5467e0329d16a55",
+        "cf-ray": "a57325dfca6d7e1c-FRA"
+      },
+      "model_request_id": "512f3fec2a5d4f4fa41a4318c47b28ae",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 54,
+      "created_at": "2026-11-08T08:18:51.104947+00:00",
+      "frames_received": 81,
+      "sse_bytes_received": 20735,
+      "text_chars": 0,
+      "last_byte_ms": 10750,
+      "pending_event_chars": 0,
+      "elapsed_ms": 10751,
+      "http_status": 200,
+      "thinking_chars": 643,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 6479,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "8a039b0290df543b3fbecdbc242443c6",
+        "cf-ray": "a57325fd4d4f3619-FRA"
+      },
+      "model_request_id": "a2dfcf7f78f54ca3aa3d8763b0b6b200",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 69,
+      "created_at": "2026-11-08T08:18:55.370282+00:00",
+      "frames_received": 25,
+      "sse_bytes_received": 6264,
+      "text_chars": 0,
+      "last_byte_ms": 4159,
+      "pending_event_chars": 0,
+      "elapsed_ms": 4159,
+      "http_status": 200,
+      "thinking_chars": 232,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 2789,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "ee08948c51e9d6e37df079cc88352cb0",
+        "cf-ray": "a57326411bfadcb8-FRA"
+      },
+      "model_request_id": "882a9371fa56441bbe650b8aea36309f",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 91,
+      "created_at": "2026-11-08T08:19:03.645381+00:00",
+      "frames_received": 70,
+      "sse_bytes_received": 17462,
+      "text_chars": 0,
+      "last_byte_ms": 8138,
+      "pending_event_chars": 0,
+      "elapsed_ms": 8139,
+      "http_status": 200,
+      "thinking_chars": 528,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 4018,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "caa8ee21acf35cc802aa2e27b471d608",
+        "cf-ray": "a57326621ec7371a-FRA"
+      },
+      "model_request_id": "2808f78fcb564fdab1a32cd7a65aba65",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 100,
+      "created_at": "2026-11-08T08:19:13.482399+00:00",
+      "frames_received": 33,
+      "sse_bytes_received": 8816,
+      "text_chars": 0,
+      "last_byte_ms": 9727,
+      "pending_event_chars": 0,
+      "elapsed_ms": 9727,
+      "http_status": 200,
+      "thinking_chars": 22,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 7955,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "70f0a901edee4b1e91821e2e4f0a21a8",
+        "cf-ray": "a57326915e3d4d28-FRA"
+      },
+      "model_request_id": "0cb858927b2a48b4999bfcd92f9c7460",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 109,
+      "created_at": "2026-11-08T08:19:18.085976+00:00",
+      "frames_received": 32,
+      "sse_bytes_received": 8550,
+      "text_chars": 0,
+      "last_byte_ms": 4507,
+      "pending_event_chars": 0,
+      "elapsed_ms": 4507,
+      "http_status": 200,
+      "thinking_chars": 26,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 0,
+      "first_byte_ms": 3466,
+      "close_reason": "terminal",
+      "last_event": "done",
+      "finish_reason": "tool_calls",
+      "content_type": "text/event-stream",
+      "done_seen": true,
+      "upstream_request_ids": {
+        "x-trace-id": "59475feb14b16d8f43ee017e8cd8bfc4",
+        "cf-ray": "a57326cdec0818f3-FRA"
+      },
+      "model_request_id": "64c8bb2634974bb08f9466a1d1840404",
+      "request_ordinal": 1
+    },
+    {
+      "sequence": 366,
+      "created_at": "2026-11-08T08:20:34.701330+00:00",
+      "frames_received": 1313,
+      "sse_bytes_received": 303968,
+      "text_chars": 0,
+      "last_byte_ms": 76450,
+      "pending_event_chars": 0,
+      "elapsed_ms": 76517,
+      "http_status": 200,
+      "thinking_chars": 10124,
+      "schema_version": 1,
+      "close_after_last_byte_ms": 66,
+      "first_byte_ms": 4432,
+      "close_reason": "eof",
+      "last_event": "thinking",
+      "finish_reason": null,
+      "content_type": "text/event-stream",
+      "done_seen": false,
+      "upstream_request_ids": {
+        "x-trace-id": "700823fba3483630bde60d0275d827d2",
+        "cf-ray": "a57326ed7fa38cb6-FRA"
+      },
+      "model_request_id": "56cc3dbb574d46f3a1e157f33bf9500a",
+      "request_ordinal": 1
+    }
+  ],
+  "request_budgets": [
+    {
+      "fit": true,
+      "estimated_input_tokens": 7871,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "512f3fec2a5d4f4fa41a4318c47b28ae",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 9511,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "a2dfcf7f78f54ca3aa3d8763b0b6b200",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 11871,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "882a9371fa56441bbe650b8aea36309f",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 22090,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "2808f78fcb564fdab1a32cd7a65aba65",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 29203,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "0cb858927b2a48b4999bfcd92f9c7460",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 37407,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "64c8bb2634974bb08f9466a1d1840404",
+      "projection_attempted": false,
+      "projection_applied": false
+    },
+    {
+      "fit": true,
+      "estimated_input_tokens": 45056,
+      "context_window": 1000000,
+      "output_reserve": 16384,
+      "safety_reserve": 512,
+      "model_request_id": "56cc3dbb574d46f3a1e157f33bf9500a",
+      "projection_attempted": false,
+      "projection_applied": false
+    }
+  ],
+  "tool_outcomes": [
+    {
+      "sequence": 36,
+      "tool_name": "get_current_context",
+      "status": "failed",
+      "error": "'budget'"
+    },
+    {
+      "sequence": 38,
+      "tool_name": "view_skill",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 57,
+      "tool_name": "request_tool_capabilities",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 61,
+      "tool_name": "view_skill",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 63,
+      "tool_name": "view_skill",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 72,
+      "tool_name": "list_story_chapters",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 74,
+      "tool_name": "get_current_context",
+      "status": "failed",
+      "error": "'budget'"
+    },
+    {
+      "sequence": 95,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 96,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 104,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 105,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 113,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    },
+    {
+      "sequence": 114,
+      "tool_name": "read_chapter",
+      "status": "succeeded",
+      "error": null
+    }
+  ]
+}

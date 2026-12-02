@@ -1,0 +1,32 @@
+[
+  {
+    "path": "desktop/src/main.js",
+    "before_sha256": "3f9fa680bc1961e6f6b8855d911692ab7aec6b07de76bb6d6826c9499191887a",
+    "after_sha256": "dcba4d243938dc4bd966f15eaceee2b6ccae40d9ce9e1c32516769fb8e8651c9"
+  },
+  {
+    "path": "desktop/ui/boot.js",
+    "before_sha256": "deeeea24ae3e8a7cabf42946a85bef7775f7057b96eb3b484e5c8f13469bbe99",
+    "after_sha256": "501a6c189ea2ab2916746852e54855e5b899f0007cc9964293a33ad10dc71099"
+  },
+  {
+    "path": "desktop/test/boot-page.test.js",
+    "before_sha256": null,
+    "after_sha256": "c6fd29ea7c37297fb3417bd2ca4555b2e42c8e498b9fee8b01f0d7cfc38722da"
+  },
+  {
+    "path": "desktop/scripts/smoke-first-run.js",
+    "before_sha256": null,
+    "after_sha256": "365bbe2581c2f8f5f4004a912bf0740da77c953901cff956c6f6301e21b6dfb8"
+  },
+  {
+    "path": "desktop/test/packaging-contract.test.js",
+    "before_sha256": "f53f74c7966c03ada63c7ef4f6f28af46215d696df594126913f942df025bd98",
+    "after_sha256": "617fef56da0538882286a7fe657a1c6fbd67ba001f3bebf20c508ba8d11bf064"
+  },
+  {
+    "path": ".github/workflows/desktop-installers.yml",
+    "before_sha256": "ffa0f65e22c7f4b9eb700d15d28712d717e3cc721137b6c97a9412eec91cd761",
+    "after_sha256": "fcc63467af1f86697fd3849443a6f8a770ef2cec74303cf7df2f4e612a36a810"
+  }
+]

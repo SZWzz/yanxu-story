@@ -1,0 +1,265 @@
+--- pre/frontend/src/features/agent/ModelPickerDialog.tsx
++++ post/frontend/src/features/agent/ModelPickerDialog.tsx
+@@ -115,6 +115,8 @@
+   const listPanelRef = useRef<HTMLDivElement>(null);
+   const optionsRef = useRef<HTMLElement>(null);
+   const detailRowRef = useRef<HTMLElement | null>(null);
++  const modelRowsRef = useRef(new Map<string, HTMLElement>());
++  const interactionRef = useRef<'mouse' | 'keyboard' | 'touch'>('mouse');
+   const searchRef = useRef<HTMLInputElement>(null);
+   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+   const busyRef = useRef(saving);
+@@ -225,13 +227,20 @@
+   }
+ 
+   function scheduleHideOptions() {
++    if (interactionRef.current === 'touch') return;
+     clearHideTimer();
+     hideTimerRef.current = setTimeout(() => {
+       const active = document.activeElement;
+-      if (!dialogRef.current?.contains(active) && !optionsRef.current?.contains(active)) {
++      if (interactionRef.current !== 'keyboard' || (!detailRowRef.current?.contains(active) && !optionsRef.current?.contains(active))) {
+         setDetailModel(null);
+       }
+     }, 180);
++  }
++
++  function showOptions(model: string, row = modelRowsRef.current.get(model) ?? null) {
++    clearHideTimer();
++    detailRowRef.current = row;
++    setDetailModel(model);
+   }
+ 
+   async function saveConfiguration(model: string, effort: string, options: ReasoningOption[]) {
+@@ -257,7 +266,7 @@
+   }
+ 
+   function selectModel(model: string) {
+-    setDetailModel(model);
++    showOptions(model);
+     setSaveMessage('');
+     if (model === selectedModel) return;
+     const options = optionsFor(model);
+@@ -380,12 +389,25 @@
+         minHeight: detailModel ? `${position.popoverHeight}px` : undefined,
+       }}
+       className="relative inline-block text-ink"
++      onKeyDownCapture={(event) => {
++        if (['Tab', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'ArrowRight'].includes(event.key)) interactionRef.current = 'keyboard';
++      }}
++      onPointerMoveCapture={(event) => { interactionRef.current = event.pointerType === 'touch' ? 'touch' : 'mouse'; }}
++      onPointerDownCapture={(event) => { interactionRef.current = event.pointerType === 'touch' ? 'touch' : 'mouse'; }}
++      onPointerUpCapture={(event) => {
++        if (event.pointerType !== 'touch' || busy) return;
++        for (const [model, row] of modelRowsRef.current) {
++          if (row.contains(event.target as Node)) {
++            showOptions(model, row);
++            break;
++          }
++        }
++      }}
+     >
+       <div
+         ref={listPanelRef}
+         style={{ maxHeight: `${position.maxHeight}px` }}
+         className="flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
+-        onPointerEnter={clearHideTimer}
+         onPointerLeave={scheduleHideOptions}
+       >
+         <div className="border-b border-line p-3 pb-2">
+@@ -436,6 +458,7 @@
+         <ListBox
+           aria-label="模型"
+           selectionMode="single"
++          onAction={(key) => { if (typeof key === 'string') showOptions(key); }}
+           selectedKeys={new Set(selectedModel ? [selectedModel] : [])}
+           onSelectionChange={(keys) => {
+             if (keys === 'all') return;
+@@ -451,17 +474,30 @@
+               <ListBox.Item
+                 key={model}
+                 id={model}
++                ref={(element) => {
++                  if (element) modelRowsRef.current.set(model, element);
++                  else modelRowsRef.current.delete(model);
++                }}
+                 textValue={model}
+                 isDisabled={busy}
+                 onPointerEnter={(event) => {
+-                  clearHideTimer();
+-                  detailRowRef.current = event.currentTarget;
+-                  setDetailModel(model);
++                  if (event.pointerType === 'touch') return;
++                  interactionRef.current = 'mouse';
++                  showOptions(model, event.currentTarget);
+                 }}
++                onPointerLeave={scheduleHideOptions}
++                onBlur={scheduleHideOptions}
+                 onFocus={(event) => {
+-                  clearHideTimer();
+-                  detailRowRef.current = event.currentTarget;
+-                  setDetailModel(model);
++                  if (interactionRef.current === 'keyboard') showOptions(model, event.currentTarget);
++                }}
++                onKeyDown={(event) => {
++                  if (event.key !== 'ArrowRight') return;
++                  event.preventDefault();
++                  showOptions(model, event.currentTarget);
++                  window.requestAnimationFrame(() => {
++                    const target = optionsRef.current?.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]');
++                    (target ?? optionsRef.current)?.focus();
++                  });
+                 }}
+                 className={`flex min-h-10 w-full items-center justify-between gap-3 rounded-control px-2.5 text-left text-ui text-ink-2 transition-colors data-[focused=true]:bg-hover data-[disabled=true]:opacity-50 ${isCurrent ? 'bg-inset text-ink data-[selected=true]:bg-inset' : ''}`}
+               >
+@@ -500,6 +536,7 @@
+       {detailModel ? (
+         <section
+           ref={optionsRef}
++          tabIndex={-1}
+           aria-label={`${detailModel} 的思考设置`}
+           className="absolute z-10 min-h-0 overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-card"
+           style={{
+@@ -510,6 +547,7 @@
+           } as CSSProperties}
+           onPointerEnter={clearHideTimer}
+           onPointerLeave={scheduleHideOptions}
++          onBlur={scheduleHideOptions}
+         >
+           <h3 className="text-ui font-medium text-ink">选项</h3>
+           <p className="mt-1 break-all text-meta text-ink-3">{detailModel}</p>
+--- pre/frontend/src/features/agent/ModelPickerDialog.test.tsx
++++ post/frontend/src/features/agent/ModelPickerDialog.test.tsx
+@@ -100,4 +100,40 @@
+     fireEvent.click(screen.getByRole('radio', { name: '高' }));
+     await waitFor(() => expect(onApply).toHaveBeenLastCalledWith('catalog-model', 'high'));
+   });
++
++  it('自动或程序化焦点不打开二级设置，明确的键盘导航才打开', async () => {
++    renderPicker();
++    const model = await screen.findByRole('option', { name: 'catalog-model' });
++    fireEvent.focus(model);
++    expect(screen.queryByRole('region', { name: 'catalog-model 的思考设置' })).toBeNull();
++    fireEvent.keyDown(model, { key: 'ArrowRight' });
++    expect(await screen.findByRole('region', { name: 'catalog-model 的思考设置' })).toBeTruthy();
++  });
++
++  it('鼠标离开具体模型回到搜索时收起二级设置，悬停不更改模型', async () => {
++    const { onApply } = renderPicker();
++    const model = await screen.findByRole('option', { name: 'catalog-model' });
++    const search = screen.getByRole('searchbox', { name: '搜索模型' });
++    search.focus();
++    fireEvent.pointerEnter(model);
++    expect(await screen.findByRole('region', { name: 'catalog-model 的思考设置' })).toBeTruthy();
++    fireEvent.pointerLeave(model);
++    fireEvent.pointerEnter(search);
++    await waitFor(() => expect(screen.queryByRole('region', { name: 'catalog-model 的思考设置' })).toBeNull());
++    expect(onApply).not.toHaveBeenCalled();
++  });
++
++  it('触屏经过不误展开，点按当前模型后手指离开也保持设置', async () => {
++    renderPicker();
++    const model = await screen.findByRole('option', { name: 'legacy-custom-model' });
++    // jsdom has no native PointerEvent; preserve the real pointer type explicitly.
++    fireEvent(model, Object.assign(new Event('pointerover', { bubbles: true }), { pointerType: 'touch' }));
++    expect(screen.queryByRole('region', { name: 'legacy-custom-model 的思考设置' })).toBeNull();
++    fireEvent(model, Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType: 'touch' }));
++    fireEvent(model, Object.assign(new Event('pointerup', { bubbles: true }), { pointerType: 'touch' }));
++    expect(screen.getByRole('region', { name: 'legacy-custom-model 的思考设置' })).toBeTruthy();
++    fireEvent(model, Object.assign(new Event('pointerout', { bubbles: true }), { pointerType: 'touch' }));
++    await new Promise(resolve => setTimeout(resolve, 240));
++    expect(screen.getByRole('region', { name: 'legacy-custom-model 的思考设置' })).toBeTruthy();
++  });
+ });
+--- pre/frontend/browser-tests/agent-runtime.spec.ts
++++ post/frontend/browser-tests/agent-runtime.spec.ts
+@@ -60,7 +60,11 @@
+   await backend?.stop();
+ });
+ 
+-test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、关闭后回焦', async ({ page }) => {
++test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、关闭后回焦', async ({ page }, info) => {
++  const modelWrites: string[] = [];
++  page.on('request', request => {
++    if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/model-settings')) modelWrites.push(request.url());
++  });
+   await page.setViewportSize({ width: 1600, height: 900 });
+   await page.goto(`${backend.origin}/`);
+   const prompt = page.getByRole('textbox', { name: '创作要求' });
+@@ -78,8 +82,12 @@
+   expect(compactBounds!.width).toBeLessThanOrEqual(344);
+   const list = dialog.getByRole('listbox', { name: '模型' });
+   const currentModel = list.getByRole('option', { name: 'stub-writer' });
++  const detailPane = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
++  await expect(detailPane).toBeHidden();
++  await currentModel.focus();
++  await expect(detailPane).toBeHidden();
++  await page.screenshot({ path: info.outputPath('model-list-initial.png'), animations: 'disabled' });
+   await currentModel.hover();
+-  const detailPane = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
+   await expect(detailPane).toBeVisible();
+   const currentModelBounds = await currentModel.boundingBox();
+   const listBounds = await pickerSurface.boundingBox();
+@@ -107,6 +115,15 @@
+   );
+   expect(Math.abs(listBounds!.y - expectedListTop)).toBeLessThanOrEqual(12);
+   await detailPane.hover();
++  // Cross the leave delay to verify the pointer can stay in the flyout itself.
++  await page.waitForTimeout(240);
++  await expect(detailPane).toBeVisible();
++  await page.screenshot({ path: info.outputPath('model-options-hover.png'), animations: 'disabled' });
++  const search = dialog.getByRole('searchbox', { name: '搜索模型' });
++  await search.hover();
++  await expect(detailPane).toBeHidden();
++  await currentModel.hover();
++  await expect(detailPane).toBeVisible();
+   if (process.env.HU10_CAPTURE_MODEL_PICKER === '1') {
+     await page.screenshot({
+       path: join(repoRoot, 'docs/implementation/heroui-adoption-screenshots/model-picker-heroui-after.png'),
+@@ -139,7 +156,12 @@
+     });
+   }
+ 
+-  const search = dialog.getByRole('searchbox', { name: '搜索模型' });
++  await search.hover();
++  await expect(detailPane).toBeHidden();
++  await currentModel.focus();
++  await currentModel.press('ArrowRight');
++  await expect(detailPane).toBeVisible();
++  await expect.poll(() => detailPane.evaluate(element => element.contains(document.activeElement))).toBe(true);
+   await search.fill('stub');
+   await expect(currentModel).toBeVisible();
+   await search.fill('no-such-model');
+@@ -157,6 +179,32 @@
+   await expect(dialog).toBeHidden();
+   await expect(trigger).toBeFocused();
+   await expect(prompt).toHaveValue('保留中的输入草稿');
++  expect(modelWrites).toEqual([]);
++});
++
++test.describe('模型选择器触屏交互', () => {
++  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
++  test('触屏点击当前模型打开二级设置，手指离开后保持可操作', async ({ page }, info) => {
++    const writes: string[] = [];
++    page.on('request', request => {
++      if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/model-settings')) writes.push(request.url());
++    });
++    await page.goto(backend.origin);
++    const trigger = page.locator('[data-model-picker-fallback]');
++    await trigger.tap();
++    const dialog = page.getByRole('dialog', { name: '选择模型' });
++    const row = dialog.getByRole('option', { name: 'stub-writer' });
++    const detail = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
++    await expect(row).toBeVisible();
++    await expect(detail).toBeHidden();
++    await row.tap();
++    await expect(detail).toBeVisible();
++    // Explicitly cross the mouse-leave delay: touch release must not close it.
++    await page.waitForTimeout(240);
++    await expect(detail).toBeVisible();
++    await page.screenshot({ path: info.outputPath('model-options-touch.png'), animations: 'disabled' });
++    expect(writes).toEqual([]);
++  });
+ });
+ 
+ test('Agent 授权方式使用非模态单选 Popover，保留说明、草稿并关闭后回焦', async ({ page }) => {

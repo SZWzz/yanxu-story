@@ -1,0 +1,84 @@
+{
+ "protocol": {
+  "source_sha256": "c417ef45d107482f39d7c68031c4a85f6ba61c16e69192bbe6190169ecb87f72",
+  "statistics": "order statistic sorted[min(n-1, max(0, round(p*(n-1))))]，与 scripts/p06_perf_stream_baseline.py#_quantiles 同一式",
+  "window": "4 procs x 20 turns, STUB_DELAY=0, short; per-request marks submit/claim/core_enter/core_exit/settled + client turn_ms",
+  "declared_turns": 80,
+  "valid_turns": 80,
+  "invalid_turns": 0,
+  "min_n_for_percentile": 100,
+  "thin_sample": true,
+  "usable_for_budget_gate": false,
+  "budget_gate_note": "n=80 < 100：这里的分位数只是诊断用次序统计量，不得用于裁预算；原预算与两窗口条件不因此改变",
+  "source": "docs/implementation/evidence/turn-timeline-2026-10-17.json"
+ },
+ "checks": {
+  "window_declared": true,
+  "declared_matches_actual": true,
+  "unique_turn_ids": true,
+  "all_segments_present": true,
+  "segment_sum_matches_total": true,
+  "client_not_below_server": true,
+  "finite_numbers": true
+ },
+ "segments": {
+  "submit_to_claim_ms": {
+   "n": 80,
+   "p50": 8.31,
+   "p95": 8.97,
+   "worst": 9.46,
+   "mean": 8.301,
+   "thin_sample": true
+  },
+  "claim_to_core_enter_ms": {
+   "n": 80,
+   "p50": 13.22,
+   "p95": 16.15,
+   "worst": 42.28,
+   "mean": 13.832,
+   "thin_sample": true
+  },
+  "core_ms": {
+   "n": 80,
+   "p50": 27.29,
+   "p95": 32.41,
+   "worst": 64.22,
+   "mean": 29.256,
+   "thin_sample": true
+  },
+  "core_exit_to_settled_ms": {
+   "n": 80,
+   "p50": 2.48,
+   "p95": 2.89,
+   "worst": 5.53,
+   "mean": 2.597,
+   "thin_sample": true
+  },
+  "server_total_ms": {
+   "n": 80,
+   "p50": 51.22,
+   "p95": 60.39,
+   "worst": 106.65,
+   "mean": 53.986,
+   "thin_sample": true
+  },
+  "client_turn_ms": {
+   "n": 80,
+   "p50": 76.66,
+   "p95": 88.42,
+   "worst": 141.81,
+   "mean": 79.769,
+   "thin_sample": true
+  },
+  "post_settle_tail_ms": {
+   "n": 80,
+   "p50": 25.54,
+   "p95": 27.99,
+   "worst": 35.16,
+   "mean": 25.783,
+   "thin_sample": true
+  }
+ },
+ "invalid_turns": [],
+ "problems": []
+}

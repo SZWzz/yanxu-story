@@ -1,0 +1,33 @@
+name: Windows frozen Agent diagnostics
+on:
+  push:
+    branches: ['codex/windows-startup-*']
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: yanxu-story-windows-x64
+          run-id: 41984817407
+          github-token: ${{ github.token }}
+          path: previous-package
+      - name: Extract the actual distributed package
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem previous-package -Recurse -Filter '*win32*.zip' | Select-Object -First 1
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath frozen-package
+      - name: Run a real frozen Agent message with a local protocol fixture
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem frozen-package -Recurse -Filter yanxu-sidecar.exe | Select-Object -First 1
+          python desktop/scripts/smoke-agent-turn.py --command $binary.FullName

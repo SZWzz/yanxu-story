@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "file": "ui/boot.html",
+      "sha256": "7aa00e20453786e588cf9dd3b1ac89e14eb95cf8552354af88b07c78cabefd0f",
+      "passed": true
+    },
+    {
+      "file": "ui/boot.css",
+      "sha256": "2d7636d7c36862ed36838db494c35cc13b10866671ecf1a36ea79976e5f758d7",
+      "passed": true
+    },
+    {
+      "file": "ui/boot.js",
+      "sha256": "dd4313443f3f05d801121ec9d79b6969f123304dda95bac5b3dc3e3320df1376",
+      "passed": true
+    },
+    {
+      "file": "assets/icon.png",
+      "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+      "passed": true
+    }
+  ]
+}

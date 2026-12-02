@@ -1,0 +1,508 @@
+
+> yanxu-story-desktop@0.6.0-a1 test
+> node --test test/*.test.js
+
+TAP version 13
+# Subtest: application and installer makers use the project icons
+ok 1 - application and installer makers use the project icons
+  ---
+  duration_ms: 0.454208
+  type: 'test'
+  ...
+# Subtest: the runtime PNG preserves the existing project mark
+ok 2 - the runtime PNG preserves the existing project mark
+  ---
+  duration_ms: 0.63325
+  type: 'test'
+  ...
+# Subtest: the real BrowserWindow receives the bundled PNG for Linux and window icons
+ok 3 - the real BrowserWindow receives the bundled PNG for Linux and window icons
+  ---
+  duration_ms: 2.116625
+  type: 'test'
+  ...
+# Subtest: macOS icon includes a valid high-resolution PNG representation
+ok 4 - macOS icon includes a valid high-resolution PNG representation
+  ---
+  duration_ms: 3.672
+  type: 'test'
+  ...
+# Subtest: Windows icon has valid small and 256px images for taskbar and installer
+ok 5 - Windows icon has valid small and 256px images for taskbar and installer
+  ---
+  duration_ms: 0.8515
+  type: 'test'
+  ...
+# Subtest: reads thin Mach-O slices
+ok 6 - reads thin Mach-O slices
+  ---
+  duration_ms: 3.930125
+  type: 'test'
+  ...
+# Subtest: reports a universal Mach-O instead of guessing a slice
+ok 7 - reports a universal Mach-O instead of guessing a slice
+  ---
+  duration_ms: 0.988708
+  type: 'test'
+  ...
+# Subtest: reads Windows PE machines
+ok 8 - reads Windows PE machines
+  ---
+  duration_ms: 1.101875
+  type: 'test'
+  ...
+# Subtest: reads Linux ELF64 machines and distinguishes them from macOS
+ok 9 - reads Linux ELF64 machines and distinguishes them from macOS
+  ---
+  duration_ms: 2.469334
+  type: 'test'
+  ...
+# Subtest: truncated or forged PE and unsupported ELF headers are refused
+ok 10 - truncated or forged PE and unsupported ELF headers are refused
+  ---
+  duration_ms: 3.62025
+  type: 'test'
+  ...
+# Subtest: an unreadable or unknown file is not silently treated as a match
+ok 11 - an unreadable or unknown file is not silently treated as a match
+  ---
+  duration_ms: 1.561333
+  type: 'test'
+  ...
+# Subtest: forge arch names map onto the two architectures this round ships
+ok 12 - forge arch names map onto the two architectures this round ships
+  ---
+  duration_ms: 0.241958
+  type: 'test'
+  ...
+# [desktop] ipc.refused {"channel":"yanxu:get-status","frameUrl":"file:///tmp/other.html","isMainFrame":true,"senderId":1}
+# [desktop] ipc.refused {"channel":"yanxu:get-status","frameUrl":"file:///tmp/other.html","isMainFrame":true,"senderId":1}
+# Subtest: the real main-process allow-list accepts encoded installed paths
+ok 13 - the real main-process allow-list accepts encoded installed paths
+  ---
+  duration_ms: 6.664417
+  type: 'test'
+  ...
+# Subtest: a rejected startup status becomes a recoverable error instead of a permanent spinner
+ok 14 - a rejected startup status becomes a recoverable error instead of a permanent spinner
+  ---
+  duration_ms: 0.668709
+  type: 'test'
+  ...
+# Subtest: both first-run confirmation paths pass the chosen root to engine startup
+ok 15 - both first-run confirmation paths pass the chosen root to engine startup
+  ---
+  duration_ms: 1.099375
+  type: 'test'
+  ...
+# Subtest: no settings means first-run: the backend is not started
+ok 16 - no settings means first-run: the backend is not started
+  ---
+  duration_ms: 0.97475
+  type: 'test'
+  ...
+# Subtest: a recorded workspace starts the engine at that exact absolute path
+ok 17 - a recorded workspace starts the engine at that exact absolute path
+  ---
+  duration_ms: 0.065167
+  type: 'test'
+  ...
+# Subtest: the packaged smoke hook overrides a missing settings file
+ok 18 - the packaged smoke hook overrides a missing settings file
+  ---
+  duration_ms: 0.073208
+  type: 'test'
+  ...
+# Subtest: switching asks for confirmation only for a real change
+ok 19 - switching asks for confirmation only for a real change
+  ---
+  duration_ms: 0.058125
+  type: 'test'
+  ...
+# Subtest: only the top frame of our window may call the shell
+ok 20 - only the top frame of our window may call the shell
+  ---
+  duration_ms: 0.388125
+  type: 'test'
+  ...
+# Subtest: the local boot page is allowed by exact file prefix, not by any file URL
+ok 21 - the local boot page is allowed by exact file prefix, not by any file URL
+  ---
+  duration_ms: 0.108417
+  type: 'test'
+  ...
+# Subtest: registerIpcHandlers refuses untrusted senders
+ok 22 - registerIpcHandlers refuses untrusted senders
+  ---
+  duration_ms: 0.321416
+  type: 'test'
+  ...
+# Subtest: a renderer-supplied path is refused instead of being interpreted
+ok 23 - a renderer-supplied path is refused instead of being interpreted
+  ---
+  duration_ms: 0.340958
+  type: 'test'
+  ...
+# Subtest: the allow-list is read per call so a restarted sidecar port is accepted
+ok 24 - the allow-list is read per call so a restarted sidecar port is accepted
+  ---
+  duration_ms: 0.100333
+  type: 'test'
+  ...
+# Subtest: every shell channel is parameterless by construction
+ok 25 - every shell channel is parameterless by construction
+  ---
+  duration_ms: 1.357584
+  type: 'test'
+  ...
+# Subtest: the frontend runtime dependencies stay free of Electron
+ok 26 - the frontend runtime dependencies stay free of Electron
+  ---
+  duration_ms: 1.865
+  type: 'test'
+  ...
+# Subtest: the makers cover exactly the platforms this round ships
+ok 27 - the makers cover exactly the platforms this round ships
+  ---
+  duration_ms: 0.2585
+  type: 'test'
+  ...
+# Subtest: the sidecar travels as an extra resource, never inside app.asar
+ok 28 - the sidecar travels as an extra resource, never inside app.asar
+  ---
+  duration_ms: 0.095417
+  type: 'test'
+  ...
+# Subtest: packaging refuses a sidecar built for another CPU
+ok 29 - packaging refuses a sidecar built for another CPU
+  ---
+  duration_ms: 0.094208
+  type: 'test'
+  ...
+# Subtest: the CI matrix really builds both macOS architectures and Windows x64
+ok 30 - the CI matrix really builds both macOS architectures and Windows x64
+  ---
+  duration_ms: 0.634917
+  type: 'test'
+  ...
+# Subtest: the CI jobs build and smoke-test the frozen sidecar before making installers
+ok 31 - the CI jobs build and smoke-test the frozen sidecar before making installers
+  ---
+  duration_ms: 0.299
+  type: 'test'
+  ...
+# Subtest: CI artifacts are described as test builds, not public releases
+ok 32 - CI artifacts are described as test builds, not public releases
+  ---
+  duration_ms: 0.282292
+  type: 'test'
+  ...
+# Subtest: all native jobs exercise the packaged first-run renderer
+ok 33 - all native jobs exercise the packaged first-run renderer
+  ---
+  duration_ms: 0.107125
+  type: 'test'
+  ...
+# Subtest: packaged macOS runs the frozen sidecar next to app.asar and reads resources from _internal
+ok 34 - packaged macOS runs the frozen sidecar next to app.asar and reads resources from _internal
+  ---
+  duration_ms: 1.467834
+  type: 'test'
+  ...
+# Subtest: packaged Windows uses the .exe suffix
+ok 35 - packaged Windows uses the .exe suffix
+  ---
+  duration_ms: 1.234917
+  type: 'test'
+  ...
+# Subtest: development runs the checkout with the project virtualenv and never the install directory
+ok 36 - development runs the checkout with the project virtualenv and never the install directory
+  ---
+  duration_ms: 0.342916
+  type: 'test'
+  ...
+# Subtest: development on Windows uses Scripts/python.exe
+ok 37 - development on Windows uses Scripts/python.exe
+  ---
+  duration_ms: 0.262167
+  type: 'test'
+  ...
+# Subtest: a packaged layout without a resources path is an error, not a guess
+ok 38 - a packaged layout without a resources path is an error, not a guess
+  ---
+  duration_ms: 0.59775
+  type: 'test'
+  ...
+# Subtest: the desktop bind address is loopback only
+ok 39 - the desktop bind address is loopback only
+  ---
+  duration_ms: 0.452084
+  type: 'test'
+  ...
+# Subtest: a healthy workspace requires a built UI
+ok 40 - a healthy workspace requires a built UI
+  ---
+  duration_ms: 0.342334
+  type: 'test'
+  ...
+# Subtest: findFreePort returns a usable loopback port
+ok 41 - findFreePort returns a usable loopback port
+  ---
+  duration_ms: 5.693125
+  type: 'test'
+  ...
+# Subtest: healthy is only reported after the server answers
+ok 42 - healthy is only reported after the server answers
+  ---
+  duration_ms: 0.2405
+  type: 'test'
+  ...
+# Subtest: a degraded service fails the gate instead of being shown as an empty workspace
+ok 43 - a degraded service fails the gate instead of being shown as an empty workspace
+  ---
+  duration_ms: 0.398625
+  type: 'test'
+  ...
+# Subtest: an exited sidecar aborts the wait before the timeout
+ok 44 - an exited sidecar aborts the wait before the timeout
+  ---
+  duration_ms: 5.012875
+  type: 'test'
+  ...
+# Subtest: a timeout is reported as a timeout with the last seen reason
+ok 45 - a timeout is reported as a timeout with the last seen reason
+  ---
+  duration_ms: 29.825208
+  type: 'test'
+  ...
+# Subtest: every shell channel appears verbatim in the preload bridge
+ok 46 - every shell channel appears verbatim in the preload bridge
+  ---
+  duration_ms: 0.361416
+  type: 'test'
+  ...
+# Subtest: the bridge exposes only the narrow, parameterless surface
+ok 47 - the bridge exposes only the narrow, parameterless surface
+  ---
+  duration_ms: 0.32325
+  type: 'test'
+  ...
+# Subtest: the bridge never hands the renderer a filesystem or process API
+ok 48 - the bridge never hands the renderer a filesystem or process API
+  ---
+  duration_ms: 0.059375
+  type: 'test'
+  ...
+# Subtest: the main window keeps Node out of the renderer
+ok 49 - the main window keeps Node out of the renderer
+  ---
+  duration_ms: 0.198083
+  type: 'test'
+  ...
+# Subtest: a packaged Python framework still resolves after the build directory disappears
+ok 50 - a packaged Python framework still resolves after the build directory disappears
+  ---
+  duration_ms: 10.117583
+  type: 'test'
+  ...
+# Subtest: external and dangling resource symlinks fail packaging
+ok 51 - external and dangling resource symlinks fail packaging
+  ---
+  duration_ms: 4.227167
+  type: 'test'
+  ...
+# Subtest: a settings file only carries the workspace and desktop preferences
+ok 52 - a settings file only carries the workspace and desktop preferences
+  ---
+  duration_ms: 0.703209
+  type: 'test'
+  ...
+# Subtest: a document without a workspace is a valid first-run state
+ok 53 - a document without a workspace is a valid first-run state
+  ---
+  duration_ms: 0.188791
+  type: 'test'
+  ...
+# Subtest: a relative workspace path is refused instead of resolved against the cwd
+ok 54 - a relative workspace path is refused instead of resolved against the cwd
+  ---
+  duration_ms: 0.116542
+  type: 'test'
+  ...
+# Subtest: an unknown version is refused instead of being reinterpreted as v1
+ok 55 - an unknown version is refused instead of being reinterpreted as v1
+  ---
+  duration_ms: 0.189375
+  type: 'test'
+  ...
+# Subtest: broken JSON is corrupt, not an empty configuration
+ok 56 - broken JSON is corrupt, not an empty configuration
+  ---
+  duration_ms: 0.197042
+  type: 'test'
+  ...
+# Subtest: load reports missing settings without creating anything
+ok 57 - load reports missing settings without creating anything
+  ---
+  duration_ms: 0.557209
+  type: 'test'
+  ...
+# Subtest: save then load round-trips and keeps the file private
+ok 58 - save then load round-trips and keeps the file private
+  ---
+  duration_ms: 1.88725
+  type: 'test'
+  ...
+# Subtest: a corrupt file is quarantined, never overwritten in place
+ok 59 - a corrupt file is quarantined, never overwritten in place
+  ---
+  duration_ms: 1.436958
+  type: 'test'
+  ...
+# Subtest: start resolves only after /health is healthy, and reports the loopback origin
+ok 60 - start resolves only after /health is healthy, and reports the loopback origin
+  ---
+  duration_ms: 305.064209
+  type: 'test'
+  ...
+# Subtest: a degraded sidecar is refused instead of being shown as an empty workspace
+ok 61 - a degraded sidecar is refused instead of being shown as an empty workspace
+  ---
+  duration_ms: 270.854875
+  type: 'test'
+  ...
+# Subtest: a missing UI build is refused with a packaging-specific reason
+ok 62 - a missing UI build is refused with a packaging-specific reason
+  ---
+  duration_ms: 260.105416
+  type: 'test'
+  ...
+# Subtest: a crash before health fails fast and keeps the stderr evidence
+ok 63 - a crash before health fails fast and keeps the stderr evidence
+  ---
+  duration_ms: 25.758667
+  type: 'test'
+  ...
+# Subtest: a port conflict is retried on a fresh port
+ok 64 - a port conflict is retried on a fresh port
+  ---
+  duration_ms: 339.273041
+  type: 'test'
+  ...
+# Subtest: stop terminates the sidecar and the helper process it spawned
+ok 65 - stop terminates the sidecar and the helper process it spawned
+  ---
+  duration_ms: 268.099167
+  type: 'test'
+  ...
+# Subtest: a sidecar that ignores SIGTERM is force-killed at the deadline
+ok 66 - a sidecar that ignores SIGTERM is force-killed at the deadline
+  ---
+  duration_ms: 570.882375
+  type: 'test'
+  ...
+# Subtest: stopping while the sidecar is still starting leaves nothing behind
+ok 67 - stopping while the sidecar is still starting leaves nothing behind
+  ---
+  duration_ms: 22.755625
+  type: 'test'
+  ...
+# Subtest: an unexpected exit is reported as crashed, not as a running sidecar
+ok 68 - an unexpected exit is reported as crashed, not as a running sidecar
+  ---
+  duration_ms: 267.774458
+  type: 'test'
+  ...
+# Subtest: starting twice is refused instead of spawning a second engine
+ok 69 - starting twice is refused instead of spawning a second engine
+  ---
+  duration_ms: 268.279208
+  type: 'test'
+  ...
+# Subtest: the sidecar environment passes absolute locations and a loopback bind
+ok 70 - the sidecar environment passes absolute locations and a loopback bind
+  ---
+  duration_ms: 0.359958
+  type: 'test'
+  ...
+# Subtest: on Windows the whole process tree is stopped with taskkill /T /F
+ok 71 - on Windows the whole process tree is stopped with taskkill /T /F
+  ---
+  duration_ms: 269.105208
+  type: 'test'
+  ...
+# Subtest: a failing taskkill falls back to signalling the child directly
+ok 72 - a failing taskkill falls back to signalling the child directly
+  ---
+  duration_ms: 269.604959
+  type: 'test'
+  ...
+# Subtest: the suggested first-run location is <home>/Documents/Yanxu Story
+ok 73 - the suggested first-run location is <home>/Documents/Yanxu Story
+  ---
+  duration_ms: 1.218375
+  type: 'test'
+  ...
+# Subtest: only ~, ~/ and ~\\ expand; other tildes stay literal
+ok 74 - only ~, ~/ and ~\\ expand; other tildes stay literal
+  ---
+  duration_ms: 0.332958
+  type: 'test'
+  ...
+# Subtest: a missing folder is created and reported as new
+ok 75 - a missing folder is created and reported as new
+  ---
+  duration_ms: 1.653292
+  type: 'test'
+  ...
+# Subtest: an existing vault is opened, never cleared
+ok 76 - an existing vault is opened, never cleared
+  ---
+  duration_ms: 2.637792
+  type: 'test'
+  ...
+# Subtest: a relative path is refused: the backend must get an absolute location
+ok 77 - a relative path is refused: the backend must get an absolute location
+  ---
+  duration_ms: 0.234083
+  type: 'test'
+  ...
+# Subtest: a file is not a workspace
+ok 78 - a file is not a workspace
+  ---
+  duration_ms: 0.590375
+  type: 'test'
+  ...
+# Subtest: an unwritable folder is refused before anything is written into it
+ok 79 - an unwritable folder is refused before anything is written into it
+  ---
+  duration_ms: 1.574875
+  type: 'test'
+  ...
+# Subtest: a vanished parent that cannot be created is a named error, not a crash
+ok 80 - a vanished parent that cannot be created is a named error, not a crash
+  ---
+  duration_ms: 0.578417
+  type: 'test'
+  ...
+# Subtest: a .storyide file is not treated as an existing vault
+ok 81 - a .storyide file is not treated as an existing vault
+  ---
+  duration_ms: 0.607875
+  type: 'test'
+  ...
+# Subtest: a symlinked workspace is stored under its canonical path
+ok 82 - a symlinked workspace is stored under its canonical path
+  ---
+  duration_ms: 1.667458
+  type: 'test'
+  ...
+1..82
+# tests 82
+# suites 0
+# pass 82
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 5956.241417

@@ -1,4 +1,4 @@
-# StoryIDE Product Context
+# Yanxu Story Product Context
 
 Current product direction (2026-09-20): [0.4.0 Agent workspace development plan](docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md).
 
@@ -19,11 +19,11 @@ product
 
 ## Users
 
-StoryIDE is for individual long-form authors working locally on a novel or other sustained narrative project. The author directs creative tasks, reviews generated work, edits prose, and manages story knowledge. The primary task is to advance a novel through an author-controlled Agent while keeping documents and story state inspectable and recoverable.
+Yanxu Story is for individual long-form authors working locally on a novel or other sustained narrative project. The author directs creative tasks, reviews generated work, edits prose, and manages story knowledge. The primary task is to advance a novel through an author-controlled Agent while keeping documents and story state inspectable and recoverable.
 
 ## Product Purpose
 
-StoryIDE is a local-first narrative writing workspace. It keeps Markdown as the readable source for chapters and materials, while maintaining explicit structured state for characters, settings, facts, relationships, threads, revisions, proposals, and commits. It should help an author establish a story, write chapters, inspect supporting evidence, find continuity problems, review AI suggestions, commit intentional changes, and recover earlier story states without losing work.
+Yanxu Story is a local-first narrative writing workspace. It keeps Markdown as the readable source for chapters and materials, while maintaining explicit structured state for characters, settings, facts, relationships, threads, revisions, proposals, and commits. It should help an author establish a story, write chapters, inspect supporting evidence, find continuity problems, review AI suggestions, commit intentional changes, and recover earlier story states without losing work.
 
 The product has one Agent-centered workspace: projects and creative tasks on the left, the active task conversation in the center, and an expandable document workspace on the right. The document workspace contains a complete Markdown file tree, document tabs, editing, preview, and change review; it can expand to fill the main area. Generated text remains a non-canonical, reviewable task artifact until an authorized write. AI output never silently changes prose, canon, project settings, or history: the Agent's session authorization is the explicit author boundary.
 

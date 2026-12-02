@@ -1,0 +1,15 @@
+AssertionError [ERR_ASSERTION]: Packaged app must contain the project icon, not the Electron default
++ actual - expected
+
++ '5a9a78d54c157f55672afea37037464858a87fd5f276fc8206787f366ed684cf'
+- '65bf2e9804dfa3b483a94bf9a5dedb4690e251b4eadb357c9c51d6d33f8e2ec7'
+
+    at main (<repo>/desktop/scripts/smoke-first-run.js:22:12)
+    at Object.<anonymous> (<repo>/desktop/scripts/smoke-first-run.js:74:1)
+    at Module._compile (node:internal/modules/cjs/loader:1781:14)
+    at Object..js (node:internal/modules/cjs/loader:1913:10)
+    at Module.load (node:internal/modules/cjs/loader:1505:32)
+    at Function._load (node:internal/modules/cjs/loader:1309:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)
+    at node:internal/main/run_main_module:36:49

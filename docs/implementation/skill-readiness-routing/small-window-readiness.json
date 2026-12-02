@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-10-18T15:26:15.406685+00:00",
+  "fixture": "temporary SR04 project with one real chapter and one character, no relation/thread/time facts",
+  "before_change": {
+    "context_window": 12000,
+    "schema_estimated_tokens": 3567,
+    "declared_tool_count": 20,
+    "required_relationship_chain_present": false,
+    "measurement": "same fixture and prompt, measured immediately before required-capability priority was implemented"
+  },
+  "after_change": [
+    {
+      "prompt": "帮我查下第三章人物关系",
+      "context_window": 12000,
+      "schema_budget": 3600,
+      "schema_estimated_tokens": 3588,
+      "declared_tool_count": 22,
+      "required_read_tools": [
+        "get_story_relationship",
+        "list_story_relationships",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [
+        "agent.delegation"
+      ],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 12000,
+        "estimated_input_tokens": 7673,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 22,
+        "output_reserve": 2400,
+        "safety_reserve": 512,
+        "estimated_total": 10585,
+        "payload_fingerprint": "8b2d0ba9bf5345b5941e75769f5a333d076cfb31ae9f7092f212cc858ffbcfe4"
+      }
+    },
+    {
+      "prompt": "看看第三章里几个人是什么关系",
+      "context_window": 12000,
+      "schema_budget": 3600,
+      "schema_estimated_tokens": 3588,
+      "declared_tool_count": 22,
+      "required_read_tools": [
+        "get_story_relationship",
+        "list_story_relationships",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [
+        "agent.delegation"
+      ],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 12000,
+        "estimated_input_tokens": 7676,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 22,
+        "output_reserve": 2400,
+        "safety_reserve": 512,
+        "estimated_total": 10588,
+        "payload_fingerprint": "3f5b30cde90443ca2f0f728465eececae3f8bc991bf9134d26373f748185845c"
+      }
+    },
+    {
+      "prompt": "核对第三章人物之间的关联",
+      "context_window": 12000,
+      "schema_budget": 3600,
+      "schema_estimated_tokens": 3588,
+      "declared_tool_count": 22,
+      "required_read_tools": [
+        "get_story_relationship",
+        "list_story_relationships",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [
+        "agent.delegation"
+      ],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 12000,
+        "estimated_input_tokens": 7674,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 22,
+        "output_reserve": 2400,
+        "safety_reserve": 512,
+        "estimated_total": 10586,
+        "payload_fingerprint": "0028fdd3848cc514985927021a5c861019666c582b9eb4dd794a1727398bd04e"
+      }
+    },
+    {
+      "prompt": "第三章涉及的人物彼此有什么关系？只查别改",
+      "context_window": 12000,
+      "schema_budget": 3600,
+      "schema_estimated_tokens": 3588,
+      "declared_tool_count": 22,
+      "required_read_tools": [
+        "get_story_relationship",
+        "list_story_relationships",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [
+        "agent.delegation"
+      ],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 12000,
+        "estimated_input_tokens": 7682,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 22,
+        "output_reserve": 2400,
+        "safety_reserve": 512,
+        "estimated_total": 10594,
+        "payload_fingerprint": "4c5a133770ceae723bd00a582a1a376bf07bb77284eab0fcdccb7cada1d2cafa"
+      }
+    },
+    {
+      "prompt": "查第三章事件的时间顺序，只读，不要改",
+      "context_window": 16384,
+      "schema_budget": 4915,
+      "schema_estimated_tokens": 3848,
+      "declared_tool_count": 20,
+      "required_read_tools": [
+        "get_story_time_model",
+        "query_story_state",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 16384,
+        "estimated_input_tokens": 7947,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 20,
+        "output_reserve": 3276,
+        "safety_reserve": 512,
+        "estimated_total": 11735,
+        "payload_fingerprint": "ad7005b1bb9aab33d1cacd8bb1f1ddec0473234ea1674f5a8d81bd4001e3f678"
+      }
+    },
+    {
+      "prompt": "检查第三章的伏笔及其前后照应，只读",
+      "context_window": 16384,
+      "schema_budget": 4915,
+      "schema_estimated_tokens": 4165,
+      "declared_tool_count": 23,
+      "required_read_tools": [
+        "get_story_thread",
+        "list_story_threads",
+        "read_chapter"
+      ],
+      "required_read_chain_present": true,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 16384,
+        "estimated_input_tokens": 8286,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 23,
+        "output_reserve": 3276,
+        "safety_reserve": 512,
+        "estimated_total": 12074,
+        "payload_fingerprint": "f017d9a1194c33c4c3ae0dcb5343dd16ac8adb2b288052220dbc7fd9d4e2df98"
+      }
+    },
+    {
+      "prompt": "帮我查下第三章人物关系",
+      "context_window": 10000,
+      "schema_budget": 3000,
+      "schema_estimated_tokens": 2985,
+      "declared_tool_count": 19,
+      "required_read_tools": [
+        "get_story_relationship",
+        "list_story_relationships",
+        "read_chapter"
+      ],
+      "required_read_chain_present": false,
+      "write_tools_present": [],
+      "discovery_calls": 0,
+      "capacity_limited": [
+        "agent.delegation",
+        "materials.read.entities",
+        "materials.read.relationships"
+      ],
+      "request_budget": {
+        "fit": true,
+        "estimated": true,
+        "measurement_source": "local_payload_counter",
+        "measurement_algorithm": "context_token_estimator_v1",
+        "context_window": 10000,
+        "estimated_input_tokens": 7051,
+        "input_message_count": 2,
+        "input_message_role_counts": {
+          "system": 1,
+          "user": 1
+        },
+        "tool_definition_count": 19,
+        "output_reserve": 2000,
+        "safety_reserve": 512,
+        "estimated_total": 9563,
+        "payload_fingerprint": "c19adb37a68adf384bab0f1df6a16a5babc0c312c04bc0cff3998f83fcb353b0"
+      }
+    }
+  ]
+}

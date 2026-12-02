@@ -1,0 +1,85 @@
+{
+  "conditions": {
+    "temporary_project": true,
+    "real_provider_used": false
+  },
+  "lists": [
+    {
+      "tool": "list_story_entities",
+      "actual_records": 202,
+      "requested_limit": 100,
+      "returned_records": 100,
+      "argument_fields": [
+        "kind",
+        "query",
+        "status",
+        "limit"
+      ],
+      "result_keys": [
+        "project_id",
+        "entities",
+        "scope",
+        "withheld"
+      ],
+      "can_request_offset": false,
+      "has_more": null,
+      "next_offset": null
+    },
+    {
+      "tool": "list_story_relationships",
+      "actual_records": 201,
+      "requested_limit": 200,
+      "returned_records": 200,
+      "argument_fields": [
+        "entity_id",
+        "source_entity_id",
+        "target_entity_id",
+        "relation_type",
+        "status",
+        "limit"
+      ],
+      "result_keys": [
+        "project_id",
+        "relationships",
+        "scope",
+        "withheld"
+      ],
+      "can_request_offset": false,
+      "has_more": null,
+      "next_offset": null
+    },
+    {
+      "tool": "list_story_chapters",
+      "actual_records": 101,
+      "requested_limit": 100,
+      "returned_records": 100,
+      "argument_fields": [
+        "status",
+        "limit"
+      ],
+      "result_keys": [
+        "project_id",
+        "chapters",
+        "scope",
+        "withheld"
+      ],
+      "can_request_offset": false,
+      "has_more": null,
+      "next_offset": null
+    }
+  ],
+  "related_type_tools": [
+    "list_story_relation_types",
+    "create_story_relation_type"
+  ],
+  "material_type_template_tools": [],
+  "choice_snapshot": {
+    "stored_value_is_option_id": true,
+    "human_label": "练气",
+    "ui_uses_options_mapping": false
+  },
+  "type_unknown_reconciliation": {
+    "error": "this operation type cannot be reconciled automatically",
+    "status_after": "outcome_unknown"
+  }
+}

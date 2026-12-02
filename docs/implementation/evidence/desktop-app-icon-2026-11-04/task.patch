@@ -1,0 +1,241 @@
+--- before/desktop/forge.config.js
++++ after/desktop/forge.config.js
+@@ -24,6 +24,7 @@
+     name: 'Yanxu Story',
+     appBundleId: 'com.yanxustory.desktop',
+     appCategoryType: 'public.app-category.productivity',
++    icon: path.resolve(__dirname, 'assets', 'icon'),
+     asar: true,
+     // `desktop/resources/sidecar` is produced by `desktop/scripts/build-sidecar.py`.
+     extraResource: [path.resolve(__dirname, 'resources', 'sidecar')],
+@@ -115,6 +116,7 @@
+         authors: 'Yanxu Story',
+         description: 'Yanxu Story desktop workspace',
+         setupExe: 'YanxuStorySetup.exe',
++        setupIcon: path.resolve(__dirname, 'assets', 'icon.ico'),
+       },
+     },
+     {
+@@ -122,6 +124,7 @@
+       config: {
+         name: 'Yanxu Story',
+         format: 'ULFO',
++        icon: path.resolve(__dirname, 'assets', 'icon.icns'),
+       },
+     },
+     {
+--- before/desktop/src/main.js
++++ after/desktop/src/main.js
+@@ -141,6 +141,7 @@
+     show: !IS_SMOKE,
+     backgroundColor: '#f8fafc',
+     title: 'Yanxu Story',
++    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+     webPreferences: {
+       preload: path.join(__dirname, 'preload.js'),
+       nodeIntegration: false,
+--- before/desktop/scripts/smoke-first-run.js
++++ after/desktop/scripts/smoke-first-run.js
+@@ -6,12 +6,21 @@
+ const fs = require('node:fs');
+ const os = require('node:os');
+ const path = require('node:path');
++const { execFileSync } = require('node:child_process');
++const { createHash } = require('node:crypto');
+ const { _electron } = require(require.resolve('playwright', { paths: [path.resolve(__dirname, '../../frontend')] }));
+ 
+ async function main() {
+   const index = process.argv.indexOf('--app');
+   if (index < 0 || !process.argv[index + 1]) throw new Error('usage: node smoke-first-run.js --app <packaged executable>');
+   const executablePath = path.resolve(process.argv[index + 1]);
++  if (process.platform === 'darwin') {
++    const contents = path.resolve(path.dirname(executablePath), '..');
++    const iconName = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIconFile', 'raw', path.join(contents, 'Info.plist')], { encoding: 'utf8' }).trim();
++    const expected = fs.readFileSync(path.resolve(__dirname, '../assets/icon.icns'));
++    const digest = (value) => createHash('sha256').update(value).digest('hex');
++    assert.equal(digest(fs.readFileSync(path.join(contents, 'Resources', iconName))), digest(expected), 'Packaged app must contain the project icon, not the Electron default');
++  }
+   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-first-run-'));
+   const userData = path.join(root, 'user-data');
+   const workspace = path.join(root, '选择的工作区 with spaces');
+@@ -40,6 +49,9 @@
+     assert.equal(fs.existsSync(path.join(workspace, '.storyide')), false);
+     // Stub only the OS folder-dialog response, then click the actual renderer UI.
+     await app.evaluate(({ dialog }, selected) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] }); }, workspace);
++    // Hidden Windows windows can suspend animation frames, preventing Playwright
++    // from observing a stable target. Exercise the actual visible UI for clicks.
++    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((window) => window.show()));
+     await page.getByRole('button', { name: '选择其他文件夹…', exact: true }).click();
+     await page.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120000 });
+     const selected = await page.evaluate(() => window.yanxuDesktop.getStatus());
+--- before/desktop/test/app-icon.test.js
++++ after/desktop/test/app-icon.test.js
+@@ -0,0 +1,75 @@
++'use strict';
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const vm = require('node:vm');
++const { createRequire } = require('node:module');
++const { createHash } = require('node:crypto');
++const config = require('../forge.config');
++const assets = path.resolve(__dirname, '../assets');
++
++test('application and installer makers use the project icons', () => {
++  assert.equal(config.packagerConfig.icon, path.join(assets, 'icon'));
++  assert.equal(config.makers.find((maker) => maker.name.endsWith('maker-squirrel')).config.setupIcon, path.join(assets, 'icon.ico'));
++  assert.equal(config.makers.find((maker) => maker.name.endsWith('maker-dmg')).config.icon, path.join(assets, 'icon.icns'));
++});
++
++test('the runtime PNG preserves the existing project mark', () => {
++  const digest = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
++  assert.equal(digest(path.join(assets, 'icon.png')), digest(path.resolve(__dirname, '../../frontend/public/icon-512.png')));
++});
++
++test('the real BrowserWindow receives the bundled PNG for Linux and window icons', () => {
++  const filename = path.resolve(__dirname, '../src/main.js');
++  const nativeRequire = createRequire(filename);
++  let options;
++  class Window {
++    constructor(value) { options = value; this.webContents = { on() {}, setWindowOpenHandler() {} }; }
++    on() {}
++    once() {}
++  }
++  const electron = { app: { requestSingleInstanceLock: () => false, quit() {} }, BrowserWindow: Window };
++  const context = vm.createContext({ require: (name) => name === 'electron' ? electron : nativeRequire(name), __dirname: path.dirname(filename), process: { env: {}, platform: 'linux' }, console, URL });
++  vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
++  context.createWindow();
++  assert.equal(options.icon, path.join(assets, 'icon.png'));
++  assert.ok(fs.existsSync(options.icon));
++});
++
++test('macOS icon includes a valid high-resolution PNG representation', () => {
++  const bytes = fs.readFileSync(path.join(assets, 'icon.icns'));
++  assert.equal(bytes.toString('ascii', 0, 4), 'icns');
++  assert.equal(bytes.readUInt32BE(4), bytes.length);
++  let found = false;
++  for (let offset = 8; offset < bytes.length;) {
++    const size = bytes.readUInt32BE(offset + 4);
++    assert.ok(size > 8 && offset + size <= bytes.length);
++    if (bytes.toString('ascii', offset, offset + 4) === 'ic10') {
++      assert.equal(bytes.toString('ascii', offset + 9, offset + 12), 'PNG');
++      assert.equal(bytes.readUInt32BE(offset + 24), 1024);
++      found = true;
++    }
++    offset += size;
++  }
++  assert.equal(found, true);
++});
++
++test('Windows icon has valid small and 256px images for taskbar and installer', () => {
++  const bytes = fs.readFileSync(path.join(assets, 'icon.ico'));
++  assert.equal(bytes.readUInt16LE(0), 0);
++  assert.equal(bytes.readUInt16LE(2), 1);
++  const count = bytes.readUInt16LE(4);
++  const sizes = [];
++  for (let i = 0; i < count; i++) {
++    const row = 6 + i * 16;
++    const side = bytes[row] || 256;
++    sizes.push(side);
++    const length = bytes.readUInt32LE(row + 8);
++    const offset = bytes.readUInt32LE(row + 12);
++    assert.ok(offset >= 6 + count * 16 && offset + length <= bytes.length);
++    assert.equal(bytes.toString('ascii', offset + 1, offset + 4), 'PNG');
++    assert.equal(bytes.readUInt32BE(offset + 16), side);
++  }
++  assert.ok(sizes.includes(16) && sizes.includes(32) && sizes.includes(256));
++});
+--- before/scripts/render_desktop_icons.mjs
++++ after/scripts/render_desktop_icons.mjs
+@@ -0,0 +1,71 @@
++/** Export native app icons from the existing web launcher mark, without changing it.
++ * Run: node scripts/render_desktop_icons.mjs (uses the existing Playwright install).
++ */
++import { createRequire } from 'node:module';
++import { fileURLToPath } from 'node:url';
++import { dirname, join } from 'node:path';
++import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
++
++const root = join(dirname(fileURLToPath(import.meta.url)), '..');
++const require = createRequire(join(root, 'frontend/package.json'));
++const { chromium } = require('playwright');
++const original = readFileSync(join(root, 'frontend/public/icon-512.png'));
++const output = join(root, 'desktop/assets');
++mkdirSync(output, { recursive: true });
++const browser = await chromium.launch();
++const images = new Map();
++try {
++  const page = await browser.newPage();
++  for (const side of [16, 24, 32, 48, 64, 128, 256, 512, 1024]) {
++    const encoded = await page.evaluate(async ({ data, side }) => {
++      const image = new Image();
++      const loaded = new Promise((resolve, reject) => {
++        image.onload = resolve;
++        image.onerror = () => reject(new Error('Project icon could not be decoded'));
++      });
++      image.src = `data:image/png;base64,${data}`;
++      await loaded;
++      if (image.naturalWidth !== 512 || image.naturalHeight !== 512) throw new Error('Expected the canonical 512px launcher icon');
++      const canvas = document.createElement('canvas');
++      canvas.width = canvas.height = side;
++      const context = canvas.getContext('2d');
++      context.drawImage(image, 0, 0, side, side);
++      return canvas.toDataURL('image/png').split(',')[1];
++    }, { data: original.toString('base64'), side });
++    images.set(side, Buffer.from(encoded, 'base64'));
++  }
++} finally {
++  await browser.close();
++}
++
++const chunks = [];
++for (const [type, side] of [['icp4', 16], ['icp5', 32], ['icp6', 64], ['ic07', 128], ['ic08', 256], ['ic09', 512], ['ic10', 1024]]) {
++  const png = images.get(side);
++  const header = Buffer.alloc(8);
++  header.write(type, 0, 'ascii');
++  header.writeUInt32BE(png.length + 8, 4);
++  chunks.push(header, png);
++}
++const icns = Buffer.alloc(8);
++icns.write('icns');
++icns.writeUInt32BE(8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0), 4);
++writeFileSync(join(output, 'icon.icns'), Buffer.concat([icns, ...chunks]));
++
++const sides = [16, 24, 32, 48, 64, 128, 256];
++const directory = Buffer.alloc(6 + sides.length * 16);
++directory.writeUInt16LE(1, 2);
++directory.writeUInt16LE(sides.length, 4);
++let offset = directory.length;
++for (const [index, side] of sides.entries()) {
++  const row = 6 + index * 16;
++  const png = images.get(side);
++  directory[row] = directory[row + 1] = side === 256 ? 0 : side;
++  directory.writeUInt16LE(1, row + 4);
++  directory.writeUInt16LE(32, row + 6);
++  directory.writeUInt32LE(png.length, row + 8);
++  directory.writeUInt32LE(offset, row + 12);
++  offset += png.length;
++}
++writeFileSync(join(output, 'icon.ico'), Buffer.concat([directory, ...sides.map((side) => images.get(side))]));
++writeFileSync(join(output, 'icon.png'), original);
++console.log('Wrote desktop/assets/icon.{icns,ico,png} from frontend/public/icon-512.png');
+--- before/docs/brand-guidelines.md
++++ after/docs/brand-guidelines.md
+@@ -123,3 +123,16 @@
+ The default product identity is Yanxu Story. The existing `APP_NAME` environment variable may remain as an explicit self-hosted display-name override, but it is not a brand asset and must not change the mark, package commands, cache namespace or data formats.
+ 
+ The current product surface must not expose `NoteDiscovery` or old brand links. Existing migration-only environment names, browser keys, client aliases, archive prefixes, database names and historical capability references may remain when removing them would break local projects or integrations. They are legacy-only, are not written by new code, and must be covered by focused migration tests.
++
++## Desktop application icon (2026-11-04)
++
++The native desktop app uses the current Yanxu inkstone/scroll emblem already shipped
++as `frontend/public/icon-512.png`. Export the same artwork with
++`node scripts/render_desktop_icons.mjs`; this creates `desktop/assets/icon.png`
++(byte-identical to that launcher image), multi-size `icon.ico`, and `icon.icns`
++(including a 1024px representation for macOS). This is a format conversion and size
++ladder, not a logo redesign. Do not substitute Electron's default app icon.
++
++Forge embeds the ICNS/ICO into application bundles and uses the matching maker icons
++for macOS DMG and Windows Setup.exe. BrowserWindow loads the PNG for native window
++and Linux dock icons. The Linux portable ZIP does not install a system menu entry.

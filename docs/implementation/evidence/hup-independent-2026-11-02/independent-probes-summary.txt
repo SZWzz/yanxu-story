@@ -1,0 +1,8 @@
+[vaultguard] clean: no test touched <REPO>/data/.storyide
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_token_bounds_cannot_suppress_a_root_request_limit_reduction
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_unknown_root_usage_is_not_reported_as_available
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_reconstructed_tool_meter_does_not_reauthorize_a_settled_dispatch
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_one_tool_budget_cannot_execute_the_same_read_handler_twice
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_plan_cannot_dispatch_when_the_shared_execution_slot_is_occupied
+FAILED docs/implementation/reviews/2026-11-02-hup-independent-probes.py::test_a_second_tool_approval_after_resume_has_a_fresh_product_interaction
+6 failed, 1 passed in 1.70s

@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-02",
+  "head": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "dirty_tree": true,
+  "source_sha256": {
+    "backend/agent_service.py": "5fe40e604a41a19e940aac879a8a891e0f23c7e2a5313ebc47b4f1a970512a41",
+    "backend/agent_runtime/typed_budget.py": "f26cdbeae9a64c94e2916462ef51b5074ada886e51448691a5b88a73433e84a9",
+    "backend/agent_runtime/harness_gateway.py": "651060643a37bacea0f4326416057cab410d86de6f0c52a19ec4eb46204e3683",
+    "backend/agent_runtime/plan_execution.py": "f49d7ac53b49de59b1b78ff7486e41bf269a14adc2557c68499ba6634322b97c",
+    "backend/agent_runtime/plan_service_runtime.py": "382ab76b5a521df34563217c73722450dc59776299d0d57fcb7a125081b75afa",
+    "frontend/src/shell/AgentWorkspace.tsx": "df53fa05060076a1215e3c9f3d30bf17ad665fa1d42d56b75201acc091c87fc6",
+    "frontend/browser-tests/reading-column.spec.ts": "3da0b5331da0720f11be597ca77e217200a67da431bddaa06ad23569305deadc",
+    "docs/implementation/reviews/2026-11-02-hup-independent-probes.py": "db057b8fa220ab2f9f319c56e1ce737f6530c353548f1b9d9de3224a884c2105"
+  },
+  "verification": {
+    "h50_hup_historical_probes": {
+      "passed": 207,
+      "failed": 0,
+      "seconds": 30.01,
+      "vaultguard": "clean"
+    },
+    "lease_1m_restart": {
+      "passed": 2,
+      "failed": 0,
+      "seconds": 21.32,
+      "vaultguard": "clean"
+    },
+    "new_independent_probes": {
+      "passed": 1,
+      "failed": 6,
+      "unique_findings": 5,
+      "seconds": 1.7,
+      "vaultguard": "clean"
+    },
+    "frontend_build": "passed",
+    "frontend_typecheck": "passed",
+    "browser_7_specs": {
+      "startTime": "2026-11-02T15:26:10.502Z",
+      "duration": 91270.955,
+      "expected": 28,
+      "skipped": 0,
+      "unexpected": 2,
+      "flaky": 0
+    },
+    "existing_shared_agent_story_job_admission": {
+      "passed": 1,
+      "failed": 0,
+      "seconds": 0.87,
+      "vaultguard": "clean"
+    }
+  },
+  "review_screenshots_preserved_separately": [
+    "provider-error-1600.png",
+    "plan-reviewing-1600.png",
+    "plan-rejected-retry-1600.png",
+    "settings-390-dark.png",
+    "home-390-light.png",
+    "plan-dialog-390.png",
+    "plan-step-approval-1600.png",
+    "plan-completed-1600.png"
+  ],
+  "original_visual_evidence_restored_byte_identically": true,
+  "browser_failures": [
+    {
+      "file": "reading-column.spec.ts",
+      "line": 58,
+      "title": "窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己的列表盖住",
+      "messages": [
+        "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThan\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: > \u001b[32m300\u001b[39m\nReceived:   \u001b[31m126\u001b[39m\n\n  85 |   expect(geometry.railMode).toBe('inline');\n  86 |   expect(geometry.rail?.right ?? 9999).toBeLessThanOrEqual(geometry.conversation?.left ?? -1);\n> 87 |   expect(geometry.conversation?.width ?? 0).toBeGreaterThan(300);\n     |                                             ^\n  88 | });\n  89 |\n  90 | test.describe('阅读栏与稳定的输入区', () => {\n    at <REPO>/frontend/browser-tests/reading-column.spec.ts:87:45"
+      ]
+    },
+    {
+      "file": "reading-column.spec.ts",
+      "line": 93,
+      "title": "输入区在空态与工作态都贴底，距离同一档",
+      "messages": [
+        "Error: 未打开任务时输入区距底 281px\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeLessThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: <= \u001b[32m24\u001b[39m\nReceived:    \u001b[31m281\u001b[39m\n\n   97 |     const emptyGap = await composerBottomGap(page);\n   98 |     expect(emptyGap, `未打开任务时输入区距底 ${emptyGap}px`).toBeGreaterThanOrEqual(16);\n>  99 |     expect(emptyGap, `未打开任务时输入区距底 ${emptyGap}px`).toBeLessThanOrEqual(24);\n      |                                                   ^\n  100 |\n  101 |     await openTask(page, await newTask(request, 'gap'));\n  102 |\n    at <REPO>/frontend/browser-tests/reading-column.spec.ts:99:51"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "date": "2026-11-03",
+  "scope": "current dirty working tree, review only",
+  "browser": "Chromium",
+  "viewports": [
+    {
+      "width": 1440,
+      "height": 1000
+    },
+    {
+      "width": 700,
+      "height": 900
+    },
+    {
+      "width": 390,
+      "height": 844
+    }
+  ],
+  "data": "isolated temporary synthetic vault; no author data modified; no real Provider/MCP call",
+  "build_digest": {
+    "files": 388,
+    "changed_since_build": []
+  },
+  "settings_unsaved": {
+    "name_before": "全站评审未保存项目名",
+    "name_after": "Untitled Story",
+    "description_before": "临时评审：这段未保存的项目介绍不能在切换分组时消失。",
+    "description_after": "",
+    "confirmation_dialog": false
+  },
+  "document_toolbar_390": {
+    "outer_right": 370,
+    "action_group_right": 675,
+    "action_group_client_width": 506,
+    "action_group_scroll_width": 506,
+    "blueprint_button_x": 329,
+    "discuss_button_x": 413,
+    "review_button_x": 497,
+    "collapse_button_x": 623,
+    "editor_width": 270,
+    "root_scroll_width": 390
+  },
+  "plan_enable_failure": {
+    "config_enabled": true,
+    "control_schema_version": 1,
+    "available": false,
+    "reason": "project_not_enabled",
+    "method": "POST",
+    "path": "/api/projects/default/agent/plans/enable",
+    "http_status": 409,
+    "response": {
+      "detail": {
+        "code": "plan_capability_disabled",
+        "reason": "project_not_enabled",
+        "message": "执行计划能力不可用：这个项目还没有显式开启执行计划能力"
+      }
+    },
+    "followup_fixture": "Created unapproved plan candidate via temporary API solely to inspect plan card; no model execution."
+  },
+  "manual_chapter_save": {
+    "before_status": "planned",
+    "saved_text_present": true,
+    "ui_feedback": "已保存",
+    "after_status": "planned",
+    "delivery_issue": "chapter_not_completed",
+    "available_issue_actions": [
+      "打开对应文稿",
+      "打开问题章蓝图"
+    ]
+  },
+  "delivery_issue_row": {
+    "390": {
+      "row_width": 274,
+      "text_width": 31,
+      "text_height": 175.5,
+      "actions_width": 205
+    },
+    "700": {
+      "row_width": 584,
+      "text_width": 341,
+      "text_height": 19.5,
+      "actions_width": 205
+    }
+  },
+  "delivery_success_fixture": {
+    "chapter_status_setup": "API completed on five temporary chapters",
+    "format": "markdown",
+    "download_status": 200,
+    "download_bytes": 4492,
+    "content_type": "text/markdown; charset=utf-8"
+  },
+  "graph": {
+    "light_edge_stroke": "#d5dade",
+    "light_background": "#ffffff",
+    "stroke_width": 1.25,
+    "contrast_ratio": 1.408,
+    "resize_1440_to_390_selected_node_x": 525,
+    "after_explicit_fit_node_x": 161
+  },
+  "document_tree_chapter_order": [
+    "第一章 雨夜来客",
+    "第七章 雾散",
+    "第三章 夜航",
+    "第二章 旧港疑云",
+    "第十章 未寄出的信"
+  ],
+  "routing_segment_390": {
+    "client_width": 274,
+    "scroll_width": 293,
+    "parent_right": 354,
+    "last_option_right": 373,
+    "scrollLeft_after_setting_30": 0
+  },
+  "blueprint_draft": "Unsaved whole-book theme retained after switching Graph and returning; reopened edit to confirm. Not reported as data loss.",
+  "gates": {
+    "build": "passed",
+    "unit": {
+      "passed": 1742,
+      "failed": 25,
+      "files_passed": 158,
+      "files_failed": 8
+    },
+    "browser": {
+      "passed": 237,
+      "failed": 18,
+      "did_not_run": 2,
+      "total": 257,
+      "workers": 1,
+      "duration": "15.1m"
+    }
+  },
+  "screenshots": {
+    "ui-full-settings-dirty-before.png": "f794e81a3d3c8513e1b46daac7b36e5535ef2cba70752f4687eb1fd24fa7b3fc",
+    "ui-full-settings-dirty-after.png": "6dfefe0fa4fcc2b989aadfaee274e57b45c1352f4ee7c4c5f91b31a96fbefaa1",
+    "ui-full-doc-mobile.png": "83ed2dca0c07ca3b7257d67574543e2b19874e0b278637d515d790744bf0a6a8",
+    "ui-full-plan-enable-failed-mobile.png": "75243e1e0d5d840ff0d2191e10da868f0b060e21699b0f2827a513c8945cab8d",
+    "ui-full-delivery-manual-block.png": "f6233f407c43b5861e3f69d234ea02acfdd057e7a1ccf0729f3c31ec8291af24",
+    "ui-full-delivery-mobile.png": "9bf1081e17b963caacf9232f51bdcd6b34d9dfbb26af3b4cd9f8c75f919c7730",
+    "ui-full-graph-mobile-selected.png": "0868dd5337f5610e8162a86c08ff379f899574d196571fbb8a19b37a8767046a",
+    "ui-full-graph-wide.png": "a1c4218a00ac10d62b8b1fdfcfd69fa2769f9eef0fc738b8cec068714ba20495",
+    "ui-full-settings-Agent行为-mobile.png": "6940657c8b8aba59d98bfa6276b55bb92a4354cde102303340bdf92a282120aa",
+    "ui-full-provider-error-mobile.png": "1d92eec0310a127f89b343694f86f156fe3be054a4b51870a576c430c1c6897c",
+    "ui-full-plan-dialog-mobile.png": "0cad25b2416a4ae694f8a3927f1c00d5c7987891b7584f5f5714eb1bbaa95cdb",
+    "ui-full-home-390.png": "78768444cf0d47d198e7e5dad7c8859c9967c2b749eaeffa7f6b86e24f695b87",
+    "ui-full-material-dark-mobile.png": "bebb2ab42ff20691f2ad68017797f70cfbfd5ea6a39369d983c391fcdd3740df",
+    "ui-full-settings-dark-mobile.png": "37c333eeaa97792ae1b2eff7e89b4382b4321ec52aa294ed818371e3533431be",
+    "ui-full-delivery-ready-mobile.png": "d376c3797d98a3ed7902ee276b0a4c8fb4bfc89cb3182989cbee70359562fde5",
+    "ui-full-project-switch-mobile.png": "f16bb49415c044429b519453f9e929cb549c21d6bdb6512083d84a18a79fa589"
+  }
+}

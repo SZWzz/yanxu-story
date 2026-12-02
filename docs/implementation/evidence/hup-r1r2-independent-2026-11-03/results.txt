@@ -1,0 +1,6 @@
+H50/HUP, historical probes, independent probes, shared admission, 1M restart: 264 passed (63.42s), vaultguard clean, fresh pycache.
+Additional cancellation/receipt-disappearance probes: 2 passed (0.82s), vaultguard clean.
+Frontend typecheck and build: passed.
+Browser: 30 passed, 0 failed, no retry/skip.
+Original independent probes: byte-identical to the prior review.
+Reviewed production sources: unchanged during this review.

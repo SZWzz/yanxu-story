@@ -1,0 +1,30 @@
+[
+  {
+    "theme": "light",
+    "role": "red",
+    "background": "oklch(50.8% .178 23.042)",
+    "foreground": "oklch(100% 0 0)",
+    "ratio": 6.36
+  },
+  {
+    "theme": "light",
+    "role": "green",
+    "background": "oklch(47.2% .142 150.883)",
+    "foreground": "oklch(100% 0 0)",
+    "ratio": 6.26
+  },
+  {
+    "theme": "dark",
+    "role": "red",
+    "background": "oklch(66.6% .18 21.433)",
+    "foreground": "oklch(20% .015 205)",
+    "ratio": 5.45
+  },
+  {
+    "theme": "dark",
+    "role": "green",
+    "background": "oklch(70.5% .154 153.814)",
+    "foreground": "oklch(20% .015 205)",
+    "ratio": 7.34
+  }
+]

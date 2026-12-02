@@ -1,0 +1,11 @@
+Source: c85ba622e3b9f76645472a7c6f43f0494a262464
+Desktop unit tests: 77 passed.
+Packaging Python tests: 4 passed.
+Actual old installed app reproduction: rejected getStatus from encoded file URL.
+Selected-root regression: reproduced null engine root, then fixed.
+Local rebuilt app actual first-run, OS dialog response fixture, real UI selection, save, restart: passed.
+Installed app DMG replacement/signature and same real first-run/restart: passed.
+CI 41807532912: 4/4 native jobs success, each includes actual packaged first-run renderer selection/restart (Linux via Xvfb).
+Downloaded distributables: 7/7 hashes/size verified; four ZIPs x396 frontend sources, exact binary architecture, empty config credentials, no author vault, relative symlinks checked.
+Author main/HEAD/index preserved; author userData/workspace retained. Development port8765 remains closed.
+Unsigned/ad-hoc Alpha builds, not public signed/notarized releases. No real Provider calls.

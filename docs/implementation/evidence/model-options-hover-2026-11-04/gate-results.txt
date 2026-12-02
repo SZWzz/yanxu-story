@@ -1,0 +1,10 @@
+Model options interaction,2026-11-04
+RED:programmatic focus and leaving model to search;2 failed/2 passed.
+Unit/design:108 passed/8 files;3.63s.
+Build+typecheck:PASS;349 production files;source digest396.
+Focused real mouse/keyboard+touch:2 passed;7.0s.
+Final browser regression:9 passed;52.7s;0 failed/skipped.
+Hover preview and tapping current model:0 model-settings PUT requests.
+Real touch:flyout stays visible240ms after release (beyond mouse leave delay180ms).
+Mouse flyout crossing:stays visible240ms after moving into child;search hover closes.
+Author project writes:none. Real Provider:none. Index operations:none.

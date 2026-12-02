@@ -1,0 +1,13 @@
+
+> yanxu-story-frontend@0.6.0-a1 test
+> vitest run src/features/settings/AboutPanel.test.tsx src/features/settings/SettingsPanel.test.tsx src/design
+
+
+ RUN  v4.1.11 <repo>/frontend
+
+
+ Test Files  8 passed (8)
+      Tests  74 passed (74)
+   Start at  17:56:20
+   Duration  2.63s (transform 351ms, setup 576ms, import 1.24s, tests 1.76s, environment 2.03s)
+

@@ -1,0 +1,56 @@
+[
+  {
+    "path": "desktop/forge.config.js",
+    "before_sha256": "c98ddde1ee407e1a83c95128295c6f6cfb6c26cdd8b4f89302ece7322e908649",
+    "after_sha256": "318559455d80cefe7ae62fea37c47e1e2ab5e148dcdab3240fdfa10afbc3f53a",
+    "bytes": 5326
+  },
+  {
+    "path": "desktop/src/main.js",
+    "before_sha256": "dcba4d243938dc4bd966f15eaceee2b6ccae40d9ce9e1c32516769fb8e8651c9",
+    "after_sha256": "0c50cc364efbd156dfeb6ede517934a0340450ee6d9846d7aeeea947a88f80aa",
+    "bytes": 15836
+  },
+  {
+    "path": "desktop/scripts/smoke-first-run.js",
+    "before_sha256": "365bbe2581c2f8f5f4004a912bf0740da77c953901cff956c6f6301e21b6dfb8",
+    "after_sha256": "c5f580d34ff789d20b73ff2574087d44884ea4cbcf7da2d9f382f8551cb0b42c",
+    "bytes": 4720
+  },
+  {
+    "path": "desktop/test/app-icon.test.js",
+    "before_sha256": null,
+    "after_sha256": "81c166fbc904f81fa352eab4fd1dd953c49b97ba8489d32589a84c8c0575304a",
+    "bytes": 3479
+  },
+  {
+    "path": "scripts/render_desktop_icons.mjs",
+    "before_sha256": null,
+    "after_sha256": "591372a952b137cb90eb0880b748d02add9bf19e52959a5fb053b1abf607898a",
+    "bytes": 3146
+  },
+  {
+    "path": "desktop/assets/icon.icns",
+    "before_sha256": null,
+    "after_sha256": "65bf2e9804dfa3b483a94bf9a5dedb4690e251b4eadb357c9c51d6d33f8e2ec7",
+    "bytes": 1068984
+  },
+  {
+    "path": "desktop/assets/icon.ico",
+    "before_sha256": null,
+    "after_sha256": "6c100ce3a749301ba71971f158dd5f1e01dd464d099a8e3e381933839cb0573e",
+    "bytes": 106694
+  },
+  {
+    "path": "desktop/assets/icon.png",
+    "before_sha256": null,
+    "after_sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2",
+    "bytes": 234721
+  },
+  {
+    "path": "docs/brand-guidelines.md",
+    "before_sha256": "a61c953d0690959f185e6f6aec10028777a169dcb4a533c2cc49084ce5ccc6f5",
+    "after_sha256": "d29a0c154b088e09862d7455922115585659db38bac3c6960a190754473b2b97",
+    "bytes": 8565
+  }
+]

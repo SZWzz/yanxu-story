@@ -1,0 +1,26 @@
+{
+  "baseline": "27de27809242d884592f991c09f8ae165d3d2f39",
+  "probe_commit": "ed5163fcabbfcdc5cb42c8ec49d90fec117b00c0",
+  "branch": "codex/windows-startup-20261105",
+  "author_index_sha256": "649d6d52037d97555c1539f8e2ac20e648d32acf6612a49e57f4fc52120ddf2d",
+  "before_fix": "<TMPDIR>",
+  "source_commit": "52b54e20843290722bea6008b559f9a0aa840322",
+  "source_archive": "<REPO>/build/early-access-20261105/52b54e20-source.tar",
+  "source_archive_sha256": "06f74fb27fbe913409b7d7961a4c5527b993a6d2662327c4dea10088125f7b43",
+  "stage": "<REPO>/build/early-access-20261105/windows-agent-fix-52b54e20",
+  "changed_paths": [
+    "backend/agent_database.py",
+    "tests/test_agent_database_windows.py",
+    "desktop/scripts/smoke-agent-turn.py",
+    ".github/workflows/desktop-installers.yml"
+  ],
+  "release_branch": "codex/alpha-build-20261104-3ae95c28",
+  "probe_run": 42031302549,
+  "run_id": 42031950375,
+  "run_url": "https://github.com/SZWzz/yanxu-story/actions/runs/42031950375",
+  "status": "complete",
+  "packages": "<REPO>/build/early-access-20261105/packages",
+  "standalone_windows_installer": "<REPO>/build/early-access-20261105/windows-agent-fixed/YanxuStorySetup.exe",
+  "native_targets_passed": 4,
+  "deliverables_verified": 7
+}

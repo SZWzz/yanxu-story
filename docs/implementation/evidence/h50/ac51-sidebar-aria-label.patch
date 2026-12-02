@@ -1,0 +1,11 @@
+--- a/frontend/src/components/ui/SidebarNav.tsx
++++ b/frontend/src/components/ui/SidebarNav.tsx
+@@ -328,7 +328,7 @@
+           <button
+             ref={searchTriggerRef}
+             type="button"
+-            aria-label={searchValue ? '展开搜索对话，当前筛选已生效' : '搜索对话'}
++            aria-label={searchValue ? '展开搜索对话，当前筛选已生效' : '展开搜索对话'}
+             aria-expanded={searchOpen}
+             aria-controls="sidebar-search-control"
+             aria-hidden={searchOpen}

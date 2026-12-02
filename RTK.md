@@ -1,4 +1,4 @@
-# StoryIDE Repository Toolkit
+# Yanxu Story Repository Toolkit
 
 本文件由根目录 `AGENTS.md` 引用，适用于整个仓库。它定义实现任务的工程边界、常用命令和交付标准；产品方向仍以 `PRODUCT.md` 和当前实施计划为准。
 
@@ -9,7 +9,7 @@
 - 后端只有一个应用入口：`backend.main:app`。
 - 当前后端实现位于 `backend/`；不要恢复 `storyos/`、`storyos_legacy/` 或其他历史目录作为并行运行时。
 - 当前浏览器工作区是 `frontend/dist` 提供的唯一 `/` 页面（源码 `frontend/src`）；新前端已按 [0.4.0 Agent 工作区计划](docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md) 完成重建。不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
-- StoryIDE 是 local-first 产品。Markdown 是作者可读来源，结构化故事状态位于当前 vault 的 `.storyide/story.sqlite3`。
+- Yanxu Story 是 local-first 产品。Markdown 是作者可读来源，结构化故事状态位于当前 vault 的 `.storyide/story.sqlite3`。
 - 所有项目数据、Agent 会话、任务、事件、工具和文件访问必须以服务端解析的 `project_id` 为边界。
 
 ## 2. 工具链
@@ -78,6 +78,7 @@ npm --prefix frontend run test:browser
 - 原始模型 message history、provider payload、headers、thinking 签名与工具私有帧不得进入浏览器 DTO。模型提供的 `ThinkingContent.thinking` 文本是作者可查看的回合内容，由 `backend/agent_runtime/event_projection.py` 单独投影为 `assistant_thinking_delta`；每次运行上限 80,000 字符，服务端缓冲后按 512 字符或 50ms 冲刷持久化，遇到后续文字、工具或终态事件时先冲刷以保持顺序。不能把 `assistant_message_event`、`thinking_signature` 或完整 provider message 转发给浏览器。中立历史 envelope 也不得被旧引擎读取（读不懂就显式阻塞，不猜）。
 - `assistant_thinking_delta.payload.thinking_delta` 必须经 Timeline 的折叠思考区展示；不能只保留 activity 标记或在公共 DTO 清洗时删掉正文。兼容只有 activity 标记的旧记录：完成后显示耗时状态，不显示空白详情展开或调试占位文案。
 - 生成的方向、提纲、正文草稿和诊断必须保持 staged/reviewable；新会话默认 `auto`，作者当前明确要求创建或更新结构化故事资料时可直接写入并记录 Story Commit。只有作者明确要求提案/候选/待审时才暂存资料；删除、创建自定义资料字段、命令和其他高风险操作仍保留单独审阅。正文等文稿正典写（`write_chapter`/`manage_chapter`/`refactor_story_semantics`）在 `ask` 与 `auto` 下都需要作者对具体预览的确认，`full` 也不能越过服务端路径、命令和系统安全边界。
+- 作者要求整理、补全、创建或更新关系时，必要的项目关系类型新增属于该请求的普通配套写入：先查目录并复用等价启用类型，Auto/Full 使用会话授权，Ask 保留具体定义审批；结果说明新增类型和已确认保存的关系。只读/只候选/不要入库不允许借此写入类型目录，新增扩展字段仍按原高风险政策处理。
 - `write_chapter` 写入的是完整章节正文；较长正文应分段写入会话草稿，服务端校验段序与哈希后汇总，最后仍通过 `write_chapter` 展示版本绑定的差异预览并等待作者审批；大差异可按界面上限截短，但审批必须绑定完整正文哈希，不能拼接残缺工具参数。作者确认后，正文、非归档章节的 `completed` 状态及 Story Commit 在同一个版本校验写入中提交。归档章节继续保持归档。交付预检仍检查章节状态，正文文件存在本身不代表状态已完成。
 - 交付只打包已完成章节的正文；待审故事提案没有进入这份正文，不应阻止导出，只在预检提醒作者。交付不得顺带采用或拒绝提案；章节状态、正文可读性等实际交付条件仍由服务端阻断检查。
 - 工具可见性分四层：部署政策（注册/配置/宿主）决定哪些能力可声明；规则与 Jev 只决定首批加载哪些 schema（`profile` 不再是资格）；回合内发现只看部署政策，`request_tool_capabilities` 不执行工具、不授予批准，同批申请下一批才生效；执行网关只看服务端证据（会话模式、具体预览、args hash、记录的目标版本/提案版本、operation 幂等）。不得把 profile/规则命中、Jev 置信度或模型自述当作批准凭据；执行器必须检查“该工具属于本回合声明的批次”，并把作者显式约束（只候选/不要入库/不要写）传到执行层。

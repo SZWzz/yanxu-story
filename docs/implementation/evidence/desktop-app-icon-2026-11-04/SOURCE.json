@@ -1,0 +1,16 @@
+{
+  "version": "0.6.0a1",
+  "build_date": "2026-11-04",
+  "source_commit": "b2a0ac28b7943e3cbe872999d069d003b57f44d2",
+  "source_branch": "codex/alpha-build-20261104-3ae95c28",
+  "workflow_run": "https://github.com/SZWzz/yanxu-story/actions/runs/41835045707",
+  "source_archive": "b2a0ac28-source.tar",
+  "source_archive_sha256": "2920e3411a0d73ee3920754da8f09c54639bd718d4d2cee6b7242c302a007343",
+  "features": [
+    "native project app/installer/window icons",
+    "installed Harness version in About",
+    "real first-run UI gate"
+  ],
+  "release_type": "alpha test build; macOS ad-hoc signed, not notarized; Windows unsigned",
+  "validation": "4 native jobs passed including first-run; 7 distributable hashes verified; 4 packaged ASAR runtime icons match project PNG"
+}

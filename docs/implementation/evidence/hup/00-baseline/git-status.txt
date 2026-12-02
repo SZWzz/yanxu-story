@@ -1,0 +1,559 @@
+ M .gitignore
+ M AGENTS.md
+ M Dockerfile
+ M PRODUCT.md
+ M README.md
+ M RTK.md
+ M VERSION
+ M backend/agent_authorization.py
+ M backend/agent_child_policy.py
+ M backend/agent_child_runner.py
+ M backend/agent_contracts.py
+ M backend/agent_core/__init__.py
+ M backend/agent_database.py
+ M backend/agent_harness.py
+ M backend/agent_host.py
+ M backend/agent_runtime/artifact_read_tool.py
+ M backend/agent_runtime/checkpoint.py
+ M backend/agent_runtime/harness_gateway.py
+ M backend/agent_runtime/harness_ports.py
+ M backend/agent_runtime/harness_runtime.py
+ M backend/agent_runtime/provider.py
+ M backend/agent_runtime/resume_messages.py
+ M backend/agent_runtime/runner.py
+ M backend/agent_runtime/tool_exposure.py
+ M backend/agent_runtime/tool_output_store.py
+ M backend/agent_runtime/tools.py
+ M backend/agent_service.py
+ M backend/agent_skills.py
+ M backend/agent_store.py
+ M backend/agent_store_schema.py
+ M backend/agent_task_host.py
+ M backend/agent_tool_contracts.py
+ M backend/agent_tool_proposals.py
+ M backend/agent_tool_registry.py
+ M backend/agent_tool_relation_types.py
+ M backend/agent_tool_routing.py
+ M backend/agent_tool_schemas.py
+ M backend/agent_tool_skills.py
+ M backend/agent_tool_web_search.py
+ M backend/agent_tools.py
+ M backend/bootstrap/config.py
+ M backend/bootstrap/lifecycle.py
+ M backend/bootstrap/runtime.py
+ M backend/cli.py
+ M backend/execution_admission.py
+ M backend/http/routers/agent.py
+ M backend/http/routers/system.py
+ M backend/main.py
+ M backend/model_catalog.py
+ M backend/project_service.py
+ M backend/provider_credentials.py
+ M backend/provider_openai.py
+ M backend/schema_versions.py
+ M backend/sqlite_support.py
+ M backend/story_backup.py
+ M backend/story_scope_repository.py
+ M backend/story_state.py
+ M config.yaml
+ M docs/architecture/adr-0.3.3-desktop-shell.md
+ M docs/brand-guidelines.md
+ M docs/implementation/author-materials-ac-screenshots/01-eight-kinds-wide-light.png
+ M docs/implementation/author-materials-ac-screenshots/02-wide-light.png
+ M docs/implementation/author-materials-ac-screenshots/03-narrow-light.png
+ M docs/implementation/author-materials-ac-screenshots/04-mid-dark.png
+ M docs/implementation/evidence/p06-adoption-perf-2026-10-17.md
+ M docs/implementation/rebuild-progress.md
+ M docs/implementation/standalone-harness-adoption-acceptance.md
+ M docs/implementation/standalone-harness-adoption-handoff.md
+ M docs/implementation/standalone-harness-adoption-progress.md
+ M docs/superpowers/plans/2026-10-17-story-subagent-implementation-plan.md
+ M docs/superpowers/plans/README.md
+ M frontend/brand/icon-master.svg
+ M frontend/browser-tests/accessibility.spec.ts
+ M frontend/browser-tests/agent-runtime.spec.ts
+ M frontend/browser-tests/answer-typography.spec.ts
+ M frontend/browser-tests/approval-expiry.spec.ts
+ M frontend/browser-tests/approval.spec.ts
+ M frontend/browser-tests/authorization-mode.spec.ts
+ M frontend/browser-tests/blueprint-chapter-actions.spec.ts
+ M frontend/browser-tests/blueprint-layout.spec.ts
+ M frontend/browser-tests/blueprint-provider-recovery.spec.ts
+ M frontend/browser-tests/blueprint-recovery.spec.ts
+ M frontend/browser-tests/blueprint-workflow.spec.ts
+ M frontend/browser-tests/document-tree.spec.ts
+ M frontend/browser-tests/entity-timeline.spec.ts
+ M frontend/browser-tests/graph-face.spec.ts
+ M frontend/browser-tests/isolatedBackend.ts
+ M frontend/browser-tests/layout.spec.ts
+ M frontend/browser-tests/material-acceptance.spec.ts
+ M frontend/browser-tests/material-candidates.spec.ts
+ M frontend/browser-tests/material-copy.spec.ts
+ M frontend/browser-tests/material-fields.spec.ts
+ M frontend/browser-tests/material-templates.spec.ts
+ M frontend/browser-tests/material-types.spec.ts
+ M frontend/browser-tests/narrow-faces.spec.ts
+ M frontend/browser-tests/perf-budget.spec.ts
+ M frontend/browser-tests/retry.spec.ts
+ M frontend/browser-tests/settings-memory.spec.ts
+ M frontend/browser-tests/story-face.spec.ts
+ M frontend/browser-tests/story-material-layout.spec.ts
+ M frontend/index.html
+ M frontend/package-lock.json
+ M frontend/package.json
+ M frontend/public/apple-touch-icon.png
+ M frontend/public/favicon-16.png
+ M frontend/public/favicon-32.png
+ M frontend/public/favicon.svg
+ M frontend/public/icon-192.png
+ M frontend/public/icon-512.png
+ M frontend/public/login.html
+ M frontend/public/logo.svg
+ M frontend/public/manifest.json
+ M frontend/src/App.test.tsx
+ M frontend/src/App.tsx
+ M frontend/src/components/editor/MarkdownEditor.test.tsx
+ M frontend/src/components/editor/MarkdownEditor.tsx
+ M frontend/src/components/editor/RemoteChange.tsx
+ M frontend/src/components/tree/DocumentTree.test.tsx
+ M frontend/src/components/tree/DocumentTree.tsx
+ M frontend/src/components/ui/ComposerAutocomplete.tsx
+ M frontend/src/components/ui/ConversationActions.tsx
+ M frontend/src/components/ui/PromptBar.test.tsx
+ M frontend/src/components/ui/PromptBar.tsx
+ M frontend/src/components/ui/SidebarNav.test.tsx
+ M frontend/src/components/ui/SidebarNav.tsx
+ M frontend/src/components/ui/Switch.tsx
+ M frontend/src/design/globals.css
+ M frontend/src/design/numeric-guard.test.ts
+ M frontend/src/design/token-guard.test.ts
+ M frontend/src/domain/agentStream.test.ts
+ M frontend/src/domain/agentStream.ts
+ M frontend/src/domain/workspace.test.ts
+ M frontend/src/features/agent/AuthorizationModeControl.test.tsx
+ M frontend/src/features/agent/AuthorizationModeControl.tsx
+ M frontend/src/features/agent/ChildRuns.test.tsx
+ M frontend/src/features/agent/ChildRuns.tsx
+ M frontend/src/features/agent/Composer.test.tsx
+ M frontend/src/features/agent/Composer.tsx
+ M frontend/src/features/agent/ModelPickerDialog.tsx
+ M frontend/src/features/agent/Timeline.test.tsx
+ M frontend/src/features/agent/Timeline.tsx
+ M frontend/src/features/agent/useAgentStream.test.tsx
+ M frontend/src/features/agent/useAgentStream.ts
+ M frontend/src/features/blueprint/BlueprintChapterActions.test.tsx
+ M frontend/src/features/blueprint/BlueprintChapterActions.tsx
+ M frontend/src/features/blueprint/BlueprintEditor.test.tsx
+ M frontend/src/features/blueprint/BlueprintEditor.tsx
+ M frontend/src/features/blueprint/BlueprintHistory.test.tsx
+ M frontend/src/features/blueprint/BlueprintHistory.tsx
+ M frontend/src/features/blueprint/BlueprintWorkspace.test.tsx
+ M frontend/src/features/blueprint/BlueprintWorkspace.tsx
+ M frontend/src/features/blueprint/BookBlueprintFields.tsx
+ M frontend/src/features/blueprint/ChapterBlueprintFields.tsx
+ M frontend/src/features/blueprint/editorDrafts.ts
+ M frontend/src/features/delivery/DeliveryPanel.test.tsx
+ M frontend/src/features/delivery/DeliveryPanel.tsx
+ M frontend/src/features/graph/StoryGraphWorkspace.test.tsx
+ M frontend/src/features/graph/StoryGraphWorkspace.tsx
+ M frontend/src/features/projects/ProjectSwitcher.test.tsx
+ M frontend/src/features/projects/ProjectSwitcher.tsx
+ M frontend/src/features/settings/SettingsPage.test.tsx
+ M frontend/src/features/settings/SettingsPage.tsx
+ M frontend/src/features/settings/SettingsPanel.test.tsx
+ M frontend/src/features/settings/SettingsPanel.tsx
+ M frontend/src/features/story/EntityCreatePanel.test.tsx
+ M frontend/src/features/story/EntityDetailPanel.test.tsx
+ M frontend/src/features/story/EntityDetailPanel.tsx
+ M frontend/src/features/story/EntityEditorFields.tsx
+ M frontend/src/features/story/EntityScopeSections.test.tsx
+ M frontend/src/features/story/EntityScopeSections.tsx
+ M frontend/src/features/story/HistoryPanel.test.tsx
+ M frontend/src/features/story/HistoryPanel.tsx
+ M frontend/src/features/story/MemoryPanel.test.tsx
+ M frontend/src/features/story/MemoryPanel.tsx
+ M frontend/src/features/story/StoryEventsPanel.tsx
+ M frontend/src/features/story/StoryEvidenceList.tsx
+ M frontend/src/features/story/StoryGraphPanel.test.tsx
+ M frontend/src/features/story/StoryGraphPanel.tsx
+ M frontend/src/features/story/StoryPanel.test.tsx
+ M frontend/src/features/story/StoryPanel.tsx
+ M frontend/src/features/story/StorySyncNotice.tsx
+ M frontend/src/features/story/StoryThreadNodesPanel.tsx
+ M frontend/src/features/story/character-profile/CharacterProfileEditor.test.tsx
+ M frontend/src/features/story/character-profile/CharacterProfileEditor.tsx
+ M frontend/src/features/story/entity-deletion/EntityDeletionAction.test.tsx
+ M frontend/src/features/story/entity-deletion/EntityDeletionAction.tsx
+ M frontend/src/features/story/entity-timeline/EntityTimelineSection.test.tsx
+ M frontend/src/features/story/entity-timeline/EntityTimelineSection.tsx
+ M frontend/src/features/story/material-copy/MaterialCopyDialog.test.tsx
+ M frontend/src/features/story/material-copy/MaterialCopyDialog.tsx
+ M frontend/src/features/story/material-editing/MaterialLeaveDialog.test.tsx
+ M frontend/src/features/story/material-editing/MaterialLeaveDialog.tsx
+ M frontend/src/features/story/material-fields/MaterialFieldsSection.test.tsx
+ M frontend/src/features/story/material-fields/MaterialFieldsSection.tsx
+ M frontend/src/features/story/material-library/MaterialCandidatePreview.test.tsx
+ M frontend/src/features/story/material-library/MaterialCandidatePreview.tsx
+ M frontend/src/features/story/material-library/MaterialLibrary.test.tsx
+ M frontend/src/features/story/material-library/MaterialLibrary.tsx
+ M frontend/src/features/story/material-library/MaterialListRow.tsx
+ M frontend/src/features/story/material-templates/MaterialTemplateManager.test.tsx
+ M frontend/src/features/story/material-templates/MaterialTemplateManager.tsx
+ M frontend/src/features/story/material-templates/MaterialTemplatePreview.test.tsx
+ M frontend/src/features/story/material-templates/MaterialTemplatePreview.tsx
+ M frontend/src/features/story/material-types/MaterialTypeEditor.test.tsx
+ M frontend/src/features/story/material-types/MaterialTypeEditor.tsx
+ M frontend/src/features/story/material-types/MaterialTypeManager.test.tsx
+ M frontend/src/features/story/material-types/MaterialTypeManager.tsx
+ M frontend/src/features/story/profile/StructuredProfileEditor.test.tsx
+ M frontend/src/features/story/profile/StructuredProfileEditor.tsx
+ M frontend/src/features/story/relation-types/RelationTypeManager.test.tsx
+ M frontend/src/features/story/relation-types/RelationTypeManager.tsx
+ M frontend/src/features/story/term-profile/TermProfileEditor.tsx
+ M frontend/src/features/story/world-rule/WorldRuleBindingSection.test.tsx
+ M frontend/src/features/story/world-rule/WorldRuleBindingSection.tsx
+ M frontend/src/features/story/world-rule/WorldRuleProfileEditor.tsx
+ M frontend/src/services/agent.test.ts
+ M frontend/src/services/agent.ts
+ M frontend/src/services/config.ts
+ M frontend/src/services/delivery.test.ts
+ M frontend/src/services/delivery.ts
+ M frontend/src/services/projects.ts
+ M frontend/src/services/retrieval.ts
+ M frontend/src/services/settings.test.ts
+ M frontend/src/services/story.ts
+ M frontend/src/services/storyMaterials.test.ts
+ M frontend/src/services/storyMaterials.ts
+ M frontend/src/shell/AgentWorkspace.tsx
+ M frontend/src/shell/DocumentDock.test.tsx
+ M frontend/src/shell/DocumentDock.tsx
+ M frontend/src/shell/ProjectShell.test.tsx
+ M frontend/src/shell/ProjectShell.tsx
+ M frontend/src/state/agent.test.ts
+ M frontend/src/state/agent.ts
+ M frontend/src/state/story.ts
+ M frontend/src/test-setup.ts
+ M frontend/vite.config.ts
+ M locales/de-DE.json
+ M locales/en-GB.json
+ M locales/en-US.json
+ M locales/es-ES.json
+ M locales/fr-FR.json
+ M locales/hu-HU.json
+ M locales/it-IT.json
+ M locales/ja-JP.json
+ M locales/pl-PL.json
+ M locales/ru-RU.json
+ M locales/sl-SI.json
+ M locales/zh-CN.json
+ M mcp_server/__init__.py
+ M mcp_server/server.py
+ M mcp_server/tools.py
+ M pyproject.toml
+ M pytest.ini
+ M requirements.txt
+ M run.py
+ M scripts/ha06_story_eval_report.py
+ M scripts/harness_artifact_pins.py
+ M scripts/p01_rss_controlled.py
+ M scripts/p10_install_start_proof.py
+ M skills/humanized-chinese-prose/SKILL.md
+ M tests/agent_core/test_tool_execution.py
+ M tests/agent_runtime/test_child_delegation_policy.py
+ M tests/agent_runtime/test_child_delegation_tool.py
+ M tests/agent_runtime/test_child_readonly_runner.py
+ M tests/agent_runtime/test_child_run_driver.py
+ M tests/agent_runtime/test_core_service_flow.py
+ M tests/agent_runtime/test_harness_runtime_guard.py
+ M tests/agent_runtime/test_provider_openai_compat.py
+ M tests/agent_runtime/test_tool_exposure.py
+ M tests/agent_store_schema_shape.json
+ M tests/child_process.py
+ M tests/conftest.py
+ M tests/story_evals/cases.py
+ M tests/story_evals/runner.py
+ M tests/story_evals/verifiers.py
+ M tests/stub_openai_server.py
+ M tests/test_021_branding.py
+ M tests/test_032_branding.py
+ M tests/test_agent_contracts.py
+ M tests/test_agent_core_boundaries.py
+ M tests/test_agent_loop_guard.py
+ M tests/test_agent_planning.py
+ M tests/test_agent_skills.py
+ M tests/test_agent_tool_contracts.py
+ M tests/test_agent_transcript_archive.py
+ M tests/test_ai_providers.py
+ M tests/test_backend_bootstrap.py
+ M tests/test_harness_adoption_migration_rehearsal.py
+ M tests/test_http_agent_router.py
+ M tests/test_mcp_story_tools.py
+ M vendor/harness/PROVENANCE.md
+ M vendor/harness/SHA256SUMS
+ D vendor/harness/mcp-gate-report.json
+ D vendor/harness/r5-installed-wheel.json
+ M vendor/harness/source.json
+ M vendor/harness/verification-report.md
+ D vendor/harness/yanxu_harness-0.3.0a1-py3-none-any.whl
+?? .github/workflows/desktop-installers.yml
+?? .pi/
+?? .playwright-mcp/
+?? backend/agent_budget_projection.py
+?? backend/agent_child_scope.py
+?? backend/agent_control_store.py
+?? backend/agent_plan_projection.py
+?? backend/agent_plan_service.py
+?? backend/agent_runtime/deployment.py
+?? backend/agent_runtime/dispatch_metering.py
+?? backend/agent_runtime/dispatch_phases.py
+?? backend/agent_runtime/execution_binding.py
+?? backend/agent_runtime/mcp_reconciliation.py
+?? backend/agent_runtime/mcp_runtime.py
+?? backend/agent_runtime/mcp_tools.py
+?? backend/agent_runtime/neutral_result.py
+?? backend/agent_runtime/plan_dispatch.py
+?? backend/agent_runtime/plan_executor.py
+?? backend/agent_runtime/plan_outbox.py
+?? backend/agent_runtime/shared_budget.py
+?? backend/agent_runtime/step_budget.py
+?? backend/agent_runtime/step_execution.py
+?? backend/agent_runtime/step_manifest_log.py
+?? backend/agent_runtime/step_materials.py
+?? backend/agent_runtime/step_recovery.py
+?? backend/agent_runtime/step_run.py
+?? backend/agent_runtime/stream_diagnostics.py
+?? backend/http/routers/agent_plans.py
+?? backend/http/routers/mcp.py
+?? backend/mcp_grants.py
+?? backend/mcp_secrets.py
+?? backend/mcp_settings.py
+?? backend/resource_paths.py
+?? desktop/
+?? docs/architecture/adr-0.6.0-electron-desktop-shell.md
+?? docs/architecture/adr-h50-host-control-store.md
+?? docs/implementation/about-settings-2026-10-20.md
+?? docs/implementation/agent-relationship-autonomy-2026-10-20.md
+?? docs/implementation/electron-desktop-deepseek-handoff.md
+?? docs/implementation/electron-desktop-install-checklist.md
+?? docs/implementation/electron-desktop-progress.md
+?? docs/implementation/electron-desktop-resources.md
+?? docs/implementation/evidence/about-settings/
+?? docs/implementation/evidence/agent-relationship-autonomy/
+?? docs/implementation/evidence/h50/
+?? docs/implementation/evidence/hup/
+?? docs/implementation/evidence/p06-repair-2026-10-18-budgets.json
+?? docs/implementation/evidence/p06-repair-2026-10-18-delivery.json
+?? docs/implementation/evidence/rb00/
+?? docs/implementation/evidence/rb04/
+?? docs/implementation/evidence/rss-controlled-2026-10-18.json
+?? docs/implementation/evidence/story-materials-simplification/
+?? docs/implementation/evidence/turn-timeline-2026-10-17.summary.json
+?? docs/implementation/evidence/ui-review-2026-11-01/
+?? docs/implementation/evidence/ymc07-packaging-proof.json
+?? docs/implementation/harness-0.5.0a1-acceptance.md
+?? docs/implementation/harness-0.5.0a1-assessment.md
+?? docs/implementation/harness-0.5.0a1-deepseek-handoff.md
+?? docs/implementation/harness-0.5.0a1-next-steps-2026-11-01.md
+?? docs/implementation/harness-0.5.0a1-progress.md
+?? docs/implementation/harness-adoption-repair-acceptance.md
+?? docs/implementation/harness-adoption-repair-deepseek-handoff.md
+?? docs/implementation/harness-adoption-repair-progress.md
+?? docs/implementation/harness-ui-production-completion-acceptance.md
+?? docs/implementation/harness-ui-production-completion-deepseek-handoff.md
+?? docs/implementation/harness-ui-production-completion-progress.md
+?? docs/implementation/mcp-client-host-acceptance.md
+?? docs/implementation/mcp-client-host-baseline.md
+?? docs/implementation/mcp-client-host-deepseek-handoff.md
+?? docs/implementation/mcp-client-host-progress.md
+?? docs/implementation/reviews/
+?? docs/implementation/skill-readiness-routing-acceptance.md
+?? docs/implementation/skill-readiness-routing-luna-handoff.md
+?? docs/implementation/skill-readiness-routing-progress.md
+?? docs/implementation/skill-readiness-routing/
+?? docs/implementation/story-materials-simplification-2026-10-20.md
+?? docs/implementation/story-subagent-acceptance.md
+?? docs/implementation/story-subagent-deepseek-handoff.md
+?? docs/implementation/story-subagent-progress.md
+?? docs/implementation/subagent-readback-repair-acceptance.md
+?? docs/implementation/subagent-readback-repair-handoff.md
+?? docs/implementation/subagent-readback-repair-progress.md
+?? docs/implementation/ui-restoration-2026-10-18.md
+?? docs/superpowers/plans/2026-10-18-harness-adoption-repair-deepseek-plan.md
+?? docs/superpowers/plans/2026-10-18-skill-readiness-routing-luna-plan.md
+?? docs/superpowers/plans/2026-10-19-subagent-readback-budget-history-repair-plan.md
+?? docs/superpowers/plans/2026-10-20-mcp-client-host-adoption-deepseek-plan.md
+?? docs/superpowers/plans/2026-10-24-electron-desktop-workspace-plan.md
+?? docs/superpowers/plans/2026-10-30-harness-0.5.0a1-adoption-deepseek-plan.md
+?? docs/superpowers/plans/2026-11-01-harness-ui-production-completion-deepseek-plan.md
+?? frontend/brand/yanxu-emblem-dark.png
+?? frontend/brand/yanxu-emblem.jpg
+?? frontend/brand/yanxu-emblem.png
+?? frontend/brand/yanxu-logo-lockup-dark.png
+?? frontend/brand/yanxu-logo-lockup.jpg
+?? frontend/brand/yanxu-logo-lockup.png
+?? frontend/browser-tests/about-settings.spec.ts
+?? frontend/browser-tests/capability-status.spec.ts
+?? frontend/browser-tests/child-runs.spec.ts
+?? frontend/browser-tests/context-compaction.spec.ts
+?? frontend/browser-tests/document-lazy-loading.spec.ts
+?? frontend/browser-tests/graph-lazy-loading.spec.ts
+?? frontend/browser-tests/heroui-interactions.ts
+?? frontend/browser-tests/lazy-loading-measurement.spec.ts
+?? frontend/browser-tests/mcp-settings.spec.ts
+?? frontend/browser-tests/optional-workspaces-lazy-loading.spec.ts
+?? frontend/browser-tests/project-management.spec.ts
+?? frontend/browser-tests/project-switcher.ts
+?? frontend/browser-tests/settings-lazy-loading.spec.ts
+?? frontend/browser-tests/story-engine-workflow.spec.ts
+?? frontend/browser-tests/turn-transcript.spec.ts
+?? frontend/browser-tests/workspace-settings.spec.ts
+?? frontend/public/logo-dark.svg
+?? frontend/scripts/finalize-dist.mjs
+?? frontend/src/components/editor/editorStateCache.ts
+?? frontend/src/components/forms/
+?? frontend/src/components/ui/GlideMenu.tsx
+?? frontend/src/components/ui/ModelPickerPopover.tsx
+?? frontend/src/design/agent-animation-guard.test.ts
+?? frontend/src/domain/contextUsage.ts
+?? frontend/src/domain/turnTranscript.test.ts
+?? frontend/src/domain/turnTranscript.ts
+?? frontend/src/features/agent/AuthorizationModePopover.tsx
+?? frontend/src/features/agent/ChapterActivityHeatmap.tsx
+?? frontend/src/features/agent/KnowledgeScopePicker.test.tsx
+?? frontend/src/features/agent/KnowledgeScopePicker.tsx
+?? frontend/src/features/agent/KnowledgeScopePopover.tsx
+?? frontend/src/features/agent/ModelPickerDialog.test.tsx
+?? frontend/src/features/agent/ReferenceProgressControls.test.tsx
+?? frontend/src/features/agent/ReferenceProgressControls.tsx
+?? frontend/src/features/agent/workflowPresets.ts
+?? frontend/src/features/blueprint/blueprint-heroui.css
+?? frontend/src/features/graph/story-graph.css
+?? frontend/src/features/projects/project-switcher.css
+?? frontend/src/features/settings/AboutPanel.test.tsx
+?? frontend/src/features/settings/AboutPanel.tsx
+?? frontend/src/features/settings/McpSettingsPanel.test.tsx
+?? frontend/src/features/settings/McpSettingsPanel.tsx
+?? frontend/src/features/settings/WebSearchSettingsPanel.test.tsx
+?? frontend/src/features/settings/WebSearchSettingsPanel.tsx
+?? frontend/src/features/settings/WorkspacePanel.test.tsx
+?? frontend/src/features/settings/WorkspacePanel.tsx
+?? frontend/src/features/settings/settings-heroui.css
+?? frontend/src/features/story/StoryMaterialWorkflowPanel.test.tsx
+?? frontend/src/features/story/StoryMaterialWorkflowPanel.tsx
+?? frontend/src/features/story/TimeModelPanel.test.tsx
+?? frontend/src/features/story/TimeModelPanel.tsx
+?? frontend/src/features/story/material-editing/material-leave-dialog.css
+?? frontend/src/features/story/material-fields/MaterialReferenceValue.test.tsx
+?? frontend/src/features/story/material-fields/MaterialReferenceValue.tsx
+?? frontend/src/features/story/material-management-heroui.css
+?? frontend/src/services/appUpdates.test.ts
+?? frontend/src/services/appUpdates.ts
+?? frontend/src/services/desktop.ts
+?? frontend/src/services/mcpSettings.ts
+?? frontend/src/services/storyChangesets.ts
+?? frontend/src/services/storyMaterialWorkflows.ts
+?? frontend/src/services/webSearchSettings.ts
+?? frontend/src/shell/LazyFeatureRegion.tsx
+?? requirements-mcp.lock
+?? requirements-mcp.txt
+?? scripts/h50_port_capability_probe.py
+?? scripts/sa05_child_eval_report.py
+?? scripts/skill_package_install_proof.py
+?? scripts/summarize_turn_timeline.py
+?? scripts/ymc_packaging_proof.py
+?? skills/__init__.py
+?? skills/humanized-chinese-prose/.storyide-routing.json
+?? skills/story-cover/
+?? skills/story-deslop/
+?? skills/story-import/
+?? skills/story-long-analyze/
+?? skills/story-long-scan/
+?? skills/story-long-write/
+?? skills/story-review/
+?? skills/story-setup/
+?? skills/story-short-analyze/
+?? skills/story-short-scan/
+?? skills/story-short-write/
+?? skills/story-web-research/
+?? skills/story/
+?? skills/webnovel-corpus/
+?? tests/agent_runtime/child_fault_script.py
+?? tests/agent_runtime/h50_claim_child.py
+?? tests/agent_runtime/h50_deployment_child.py
+?? tests/agent_runtime/h50_entered_crash_child.py
+?? tests/agent_runtime/h50_outbox_child.py
+?? tests/agent_runtime/h50_outbox_crash_child.py
+?? tests/agent_runtime/h50_run_commit_crash_child.py
+?? tests/agent_runtime/test_child_archive_backup_gates.py
+?? tests/agent_runtime/test_child_archive_crash_windows.py
+?? tests/agent_runtime/test_child_archive_windows.py
+?? tests/agent_runtime/test_child_artifact_scope.py
+?? tests/agent_runtime/test_child_budget_finalization.py
+?? tests/agent_runtime/test_child_delegation_admission.py
+?? tests/agent_runtime/test_child_fault_windows.py
+?? tests/agent_runtime/test_child_material_scope.py
+?? tests/agent_runtime/test_child_p1_defects.py
+?? tests/agent_runtime/test_child_product_chain.py
+?? tests/agent_runtime/test_child_public_projection.py
+?? tests/agent_runtime/test_child_root_budget.py
+?? tests/agent_runtime/test_child_run_identity.py
+?? tests/agent_runtime/test_child_terminal_state.py
+?? tests/agent_runtime/test_child_timeline_api.py
+?? tests/agent_runtime/test_child_transcript_archive.py
+?? tests/agent_runtime/test_h50_cancellation_boundaries.py
+?? tests/agent_runtime/test_preparation_conflict_terminal.py
+?? tests/agent_runtime/test_provider_stream_diagnostics.py
+?? tests/agent_runtime/test_provider_system_messages.py
+?? tests/agent_runtime/test_provider_tool_names.py
+?? tests/agent_runtime/test_read_first_batch_readiness.py
+?? tests/mcp_host/
+?? tests/story_evals/child_chain.py
+?? tests/storyide_merge_timeout.py
+?? tests/subagent_readback_fixtures.py
+?? tests/test_agent_relation_type_workflow.py
+?? tests/test_desktop_workspace_contract.py
+?? tests/test_h50_acceptance_guards.py
+?? tests/test_h50_closed_deployment.py
+?? tests/test_h50_control_capability.py
+?? tests/test_h50_control_delete.py
+?? tests/test_h50_control_store.py
+?? tests/test_h50_deployment.py
+?? tests/test_h50_dispatch_hook.py
+?? tests/test_h50_dispatch_metering.py
+?? tests/test_h50_dispatch_phases.py
+?? tests/test_h50_dispatch_replay.py
+?? tests/test_h50_entered_crash.py
+?? tests/test_h50_execution_binding.py
+?? tests/test_h50_legacy_budget_migration.py
+?? tests/test_h50_outbox_crash.py
+?? tests/test_h50_plan_approval_vs_tool_approval.py
+?? tests/test_h50_plan_creation_paths.py
+?? tests/test_h50_plan_dispatch.py
+?? tests/test_h50_plan_executor.py
+?? tests/test_h50_plan_http.py
+?? tests/test_h50_plan_outbox.py
+?? tests/test_h50_plan_service.py
+?? tests/test_h50_replan_budget.py
+?? tests/test_h50_restore_no_autoexec.py
+?? tests/test_h50_retry_budget.py
+?? tests/test_h50_review_regressions.py
+?? tests/test_h50_run_commit_crash.py
+?? tests/test_h50_shared_budget.py
+?? tests/test_h50_step_budget.py
+?? tests/test_h50_step_context_manifest.py
+?? tests/test_h50_step_execution.py
+?? tests/test_h50_step_materials.py
+?? tests/test_h50_step_recovery.py
+?? tests/test_h50_step_run.py
+?? tests/test_h50_unknown_not_refunded.py
+?? tests/test_ha06_story_eval_entry.py
+?? tests/test_harness_050_artifact.py
+?? tests/test_rss_controlled_probe.py
+?? tests/test_sa05_child_eval_report.py
+?? tests/test_skill_readiness_agent_service.py
+?? tests/test_skill_readiness_routing.py
+?? tests/test_turn_timeline_summary.py
+?? vault/
+?? vendor/harness/pypi-install-smoke.md
+?? vendor/harness/yanxu_harness-0.5.0a1-py3-none-any.whl
+?? "\344\272\272\347\211\251.md"

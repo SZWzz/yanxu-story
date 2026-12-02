@@ -6,10 +6,7 @@
 [专项进度](standalone-harness-adoption-progress.md)、**[AC01–AC20 验收记录](standalone-harness-adoption-acceptance.md)**、
 [C4 决策页](standalone-harness-adoption-c4-decision.md)、[HA03 迁移计划](standalone-harness-context-migration-plan.md)。
 
-状态：**HA00–HA06 的功能面已完成**（含长任务映射、只读子任务 S1–S4、评测协议）；**C4 已按作者决定落地**
-（B 新表 `agent_v2_tool_outputs` + W1 执行时定形，见 §4.1）；**性能按作者决定做了静态声明缓存**：交付与
-首事件两条预算已达标，整回合仍超 9.8% 并已定位到 `CoreHarness.run` 之外（见 §4.2）。**未宣布整个接入
-计划收口** —— 依据是 §4。
+当前状态（2026-10-18）：**HR 修复已交付，HA05 子 Agent 仍部分完成，HA 整体验收未关闭**。本次 HR 定向复核 67 passed；不据此宣称子运行产品首版完成。下一步按[修订 SA00–SA09 方案](../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)与[DeepSeek 交接提示](story-subagent-deepseek-handoff.md)接续，先补独立运行/租约、根预算、单槽等待、单孩子取消及真实进程恢复，再验收只读协作。只读/一层是策略限制，后续草稿、受限写入、多层委派有明确分期。C4 与既有已验收部分保留；下文 2026-10-17 数字为历史快照，性能新证据与勘误以 HR 验收记录为准。
 
 ## 1. 运行时只认这一份发行物
 
@@ -203,3 +200,12 @@ npm --prefix frontend run test:browser > /tmp/gate.log 2>&1
 **核验顺序（推送前后各一遍）**：整库 Python **32 failed / 4671 passed / 20 skipped**（32 项 = 接入前既有失败的严格子集，`comm` 双向为空）→ 文档锚点 **2257 OK / 0 缺陷** → 电池锚点体检 **301 条 0 坏** → `ha01_harness_install_proof.py` **11/11**、`p10_install_start_proof.py` **25 PASS / 1 FAIL**（唯一 FAIL 是"干净工作树"，作者机器上必红）→ 前端四门（typecheck/build 绿，unit 1632·21、browser 184·34·2 且**失败集合摘要与上次相同**）。
 
 **仍然未验证（不因推送而改变）**：真实 Provider 的写作质量（canary 未授权）、真实旧数据副本、Docker 镜像构建（守护进程不可用）、远程 CI（配置已含门，未实跑）、跨平台（Linux/Windows、Py3.10/3.11）、启动 RSS 的受控协议、3,120 字符整回合那 9.8% 的超额（已定位在 `CoreHarness.run` 之外）。**因此不宣布整个接入计划验收通过。**
+
+---
+
+**2026-10-18 状态同步（验收缺陷修复轮）**：独立验收发现的 2 个 P1 + 3 个 P2 与两个相邻门禁已在
+[HR00–HR07 修复方案](../superpowers/plans/2026-10-18-harness-adoption-repair-deepseek-plan.md) 下**全部关闭**
+（六项独立探针 6 passed；逐 node 证据见[修复进度](harness-adoption-repair-progress.md)与
+[验收表 HR-AC01–24](harness-adoption-repair-acceptance.md)）。本文档上文那条「仍然未验证」清单**不因本轮而改变**：
+真实 Provider 写作质量、真实旧库副本、Docker 镜像构建、远程 CI、跨平台仍未验证；
+**启动 RSS 与整回合两条预算仍未达标**（见上文预算表与 §5.2/§5.3 勘误），**整个 HA 接入仍未宣布验收通过**。

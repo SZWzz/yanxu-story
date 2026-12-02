@@ -1,4 +1,4 @@
-# StoryIDE Brand Guidelines v0.3.2
+# Yanxu Story Brand Guidelines v0.3.2
 
 > Status: implementation baseline
 > Scope: the current local-first writing workspace, its PWA assets, release metadata and user-facing documentation
@@ -25,7 +25,7 @@ gate now requires the brand tile colour, the paper area and the story line drawn
 
 ## Identity
 
-- Product name: `StoryIDE`
+- Product name: `Yanxu Story`
 - Chinese descriptor: `本地优先的故事创作工作台`
 - English descriptor: `A local-first workspace for long-form writing`
 - Personality: focused, calm, accountable
@@ -105,7 +105,7 @@ Use the supplied vector wordmark, not the application UI font. The custom constr
 
 | Surface | Asset | Minimum size |
 | --- | --- | --- |
-| Icon rail | `logo.svg` | 24px, rendered at 28px in StoryIDE — **not wired in 0.4.0**, see the Mark section |
+| Icon rail | `logo.svg` | 24px, rendered at 28px in Yanxu Story — **not wired in 0.4.0**, see the Mark section |
 | Login | `logo.svg` | mark 44px; the wordmark variant is not shipped, so the name is set in the UI font |
 | Browser tab | `favicon.svg`, `favicon-16.png`, `favicon-32.png` | 16px/32px |
 | Apple/PWA | `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` | safe maskable area |
@@ -116,10 +116,23 @@ Never stretch, rotate, crop, outline, shadow, recolor outside this palette, add 
 
 ## Voice
 
-StoryIDE is concise, author-respecting and explicit about state. Prefer “配置、测试、生成草稿、审阅、确认、恢复”. Avoid claims that imply autonomous authorship or conceal whether a change has been committed.
+Yanxu Story is concise, author-respecting and explicit about state. Prefer “配置、测试、生成草稿、审阅、确认、恢复”. Avoid claims that imply autonomous authorship or conceal whether a change has been committed.
 
 ## Compatibility boundary
 
-The default product identity is StoryIDE. The existing `APP_NAME` environment variable may remain as an explicit self-hosted display-name override, but it is not a brand asset and must not change the mark, `short_name`, package commands, cache namespace or data formats.
+The default product identity is Yanxu Story. The existing `APP_NAME` environment variable may remain as an explicit self-hosted display-name override, but it is not a brand asset and must not change the mark, package commands, cache namespace or data formats.
 
 The current product surface must not expose `NoteDiscovery` or old brand links. Existing migration-only environment names, browser keys, client aliases, archive prefixes, database names and historical capability references may remain when removing them would break local projects or integrations. They are legacy-only, are not written by new code, and must be covered by focused migration tests.
+
+## Desktop application icon (2026-11-04)
+
+The native desktop app uses the current Yanxu inkstone/scroll emblem already shipped
+as `frontend/public/icon-512.png`. Export the same artwork with
+`node scripts/render_desktop_icons.mjs`; this creates `desktop/assets/icon.png`
+(byte-identical to that launcher image), multi-size `icon.ico`, and `icon.icns`
+(including a 1024px representation for macOS). This is a format conversion and size
+ladder, not a logo redesign. Do not substitute Electron's default app icon.
+
+Forge embeds the ICNS/ICO into application bundles and uses the matching maker icons
+for macOS DMG and Windows Setup.exe. BrowserWindow loads the PNG for native window
+and Linux dock icons. The Linux portable ZIP does not install a system menu entry.

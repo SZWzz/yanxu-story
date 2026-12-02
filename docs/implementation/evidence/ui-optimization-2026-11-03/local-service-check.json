@@ -1,0 +1,9 @@
+{
+  "health": "healthy",
+  "root_http": 200,
+  "new_status_routes_present": true,
+  "turn_status_counts_unchanged": true,
+  "outcome_unknown_preserved": true,
+  "sse_reconnected": true,
+  "served_bundle_matches_current_build": true
+}

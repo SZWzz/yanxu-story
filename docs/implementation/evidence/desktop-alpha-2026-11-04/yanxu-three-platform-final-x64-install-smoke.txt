@@ -1,0 +1,72 @@
+正在检查“Protective Master Boot Record (MBR : 0)”的校验和…
+Protective Master Boot Record (MBR :：已验证CRC32 $9E5E2899
+正在检查“GPT Header (Primary GPT Header : 1)”的校验和…
+ GPT Header (Primary GPT Header : 1)：已验证CRC32 $A9D67755
+正在检查“GPT Partition Data (Primary GPT Table : 2)”的校验和…
+GPT Partition Data (Primary GPT Tabl：已验证CRC32 $056B5D9C
+正在检查“ (Apple_Free : 3)”的校验和…
+                    (Apple_Free : 3)：已验证CRC32 $00000000
+正在检查“disk image (Apple_HFS : 4)”的校验和…
+          disk image (Apple_HFS : 4)：已验证CRC32 $4C1A3C02
+正在检查“ (Apple_Free : 5)”的校验和…
+                    (Apple_Free : 5)：已验证CRC32 $00000000
+正在检查“GPT Partition Data (Backup GPT Table : 6)”的校验和…
+GPT Partition Data (Backup GPT Table：已验证CRC32 $056B5D9C
+正在检查“GPT Header (Backup GPT Header : 7)”的校验和…
+  GPT Header (Backup GPT Header : 7)：已验证CRC32 $96C4B3F6
+已验证CRC32 $CC592427
+hdiutil: WARNING: 'hdiutil attach -readonly -nobrowse -mountpoint ...' is deprecated. Please use 'diskutil image attach --readOnly --mountOptions nobrowse --mountPoint ...' instead.
+/dev/disk6          	GUID_partition_scheme          	
+/dev/disk6s1        	Apple_HFS                      	<temporary-path>
+hdiutil: WARNING: 'hdiutil detach ...' is deprecated. Please use 'diskutil eject ...' instead.
+"disk6" ejected.
+{
+  "app": "<temporary-path> Story.app/Contents/MacOS/Yanxu Story",
+  "sidecar": "<temporary-path> Story.app/Contents/Resources/sidecar/yanxu-sidecar",
+  "workspace": "<temporary-path>",
+  "firstRun": {
+    "report": {
+      "ok": true,
+      "phase": "ready",
+      "workspaceRoot": "<temporary-path>",
+      "serverOrigin": "http://127.0.0.1:61181",
+      "loadedUrl": "http://127.0.0.1:61181/",
+      "isPackaged": true,
+      "platform": "darwin",
+      "apiConfig": {
+        "workspaceRoot": "<temporary-path>",
+        "version": "0.6.0a1"
+      }
+    },
+    "exit": {
+      "code": 0,
+      "signal": null
+    }
+  },
+  "project": {
+    "createStatus": 200,
+    "noteStatus": 200
+  },
+  "noteBytes": 44,
+  "secondRun": {
+    "report": {
+      "ok": true,
+      "phase": "ready",
+      "workspaceRoot": "<temporary-path>",
+      "serverOrigin": "http://127.0.0.1:61220",
+      "loadedUrl": "http://127.0.0.1:61220/",
+      "isPackaged": true,
+      "platform": "darwin",
+      "apiConfig": {
+        "workspaceRoot": "<temporary-path>",
+        "version": "0.6.0a1"
+      }
+    },
+    "exit": {
+      "code": 0,
+      "signal": null
+    }
+  },
+  "problems": []
+}
+smoke: ok

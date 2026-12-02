@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设计预览 · 登录页与账号入口</title>
+<style>
+  :root {
+    color-scheme: light;
+    --canvas: oklch(0.943 0.004 205);
+    --page: oklch(0.976 0.003 205);
+    --surface: oklch(1 0 0);
+    --inset: oklch(0.964 0.004 205);
+    --hover: oklch(0.95 0.006 205);
+    --hover-2: oklch(0.925 0.009 205);
+    --ink: oklch(0.255 0.012 205);
+    --ink-2: oklch(0.48 0.012 205);
+    --ink-3: oklch(0.49 0.012 205);
+    --line: oklch(0.917 0.006 205);
+    --line-soft: oklch(0.945 0.004 205);
+    --field: oklch(0.964 0.004 205);
+    --accent: oklch(0.48 0.06 205);
+    --accent-ink: oklch(0.42 0.055 205);
+    --accent-tint: oklch(0.95 0.018 205);
+    --green: oklch(0.472 0.142 150.883);
+    --orange: oklch(0.556 0.152 49.902);
+    --red: oklch(0.508 0.178 23.042);
+    --red-tint: oklch(0.956 0.017 17.462);
+    --shadow-card: 0 0 0 1px var(--line), 0 2px 6px oklch(0 0 0 / 0.06);
+    --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.12);
+    --font-sans: 'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --text-display: 20px; --text-title: 17px; --text-body: 15px; --text-ui: 13px; --text-meta: 11px;
+  }
+  html.dark {
+    color-scheme: dark;
+    --canvas: oklch(0.185 0.007 205);
+    --page: oklch(0.235 0.008 205);
+    --surface: oklch(0.275 0.008 205);
+    --inset: oklch(0.255 0.008 205);
+    --hover: oklch(0.3 0.009 205);
+    --hover-2: oklch(0.335 0.012 205);
+    --ink: oklch(0.955 0.004 205);
+    --ink-2: oklch(0.75 0.012 205);
+    --ink-3: oklch(0.71 0.012 205);
+    --line: oklch(0.335 0.009 205);
+    --line-soft: oklch(0.3 0.008 205);
+    --field: oklch(0.29 0.009 205);
+    --accent: oklch(0.74 0.065 205);
+    --accent-ink: oklch(0.82 0.05 205);
+    --accent-tint: oklch(0.31 0.025 205);
+    --green: oklch(0.705 0.154 153.814);
+    --orange: oklch(0.746 0.156 55.642);
+    --red: oklch(0.666 0.18 21.433);
+    --red-tint: oklch(0.666 0.18 21.433 / 0.14);
+    --shadow-card: 0 0 0 1px var(--line), 0 2px 6px oklch(0 0 0 / 0.22);
+    --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.45);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--canvas); color: var(--ink); font: var(--text-body)/1.6 var(--font-sans); }
+  .preview-bar { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--page); }
+  .preview-bar h1 { margin: 0; font-size: var(--text-title); font-weight: 600; }
+  .preview-bar .spacer { flex: 1; }
+  .switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--field); }
+  .switch button { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font: var(--text-ui) var(--font-sans); cursor: pointer; }
+  .switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  main { display: grid; gap: 32px; padding: 32px 24px 64px; }
+  section { display: grid; gap: 16px; }
+  section > h2 { margin: 0; font-size: var(--text-ui); font-weight: 600; color: var(--ink-2); letter-spacing: .02em; }
+  .note { margin: 0; font-size: var(--text-meta); color: var(--ink-3); }
+
+  /* ── login ─────────────────────────────────────────── */
+  .stage { display: grid; place-items: center; padding: 32px 0; min-height: 620px; background: var(--canvas); }
+  .login-card { display: grid; grid-template-columns: 340px 1fr; width: min(880px, calc(100vw - 48px)); min-height: 520px; border-radius: 14px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-card); }
+  .brand { display: flex; flex-direction: column; gap: 16px; padding: 32px; background: var(--page); }
+  .brand img { width: auto; height: 132px; object-fit: contain; object-position: left center; }
+  html.dark .brand img.light-logo { display: none; }
+  html:not(.dark) .brand img.dark-logo { display: none; }
+  .brand h3 { margin: 0; font-size: var(--text-title); font-weight: 600; }
+  .brand p { margin: 0; font-size: var(--text-ui); color: var(--ink-2); }
+  .brand .spacer { flex: 1; }
+  .brand footer { display: grid; gap: 4px; padding-top: 16px; border-top: 1px solid var(--line-soft); font-size: var(--text-meta); color: var(--ink-3); }
+  .form-side { display: grid; align-content: center; padding: 40px; }
+  .form-side form { display: grid; gap: 8px; max-width: 320px; width: 100%; }
+  .form-side h3 { margin: 0 0 4px; font-size: var(--text-title); font-weight: 600; }
+  .form-side .sub { margin: 0 0 16px; font-size: var(--text-ui); color: var(--ink-2); }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: 8px; background: var(--field); margin-bottom: 12px; }
+  .tabs a { display: grid; place-items: center; height: 28px; border-radius: 6px; font-size: var(--text-ui); color: var(--ink-2); text-decoration: none; }
+  .tabs a[aria-current="page"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  label { font-size: var(--text-ui); color: var(--ink-2); }
+  input { height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--ink); font: var(--text-ui) var(--font-sans); }
+  input::placeholder { color: var(--ink-3); }
+  input:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+  .help { margin: 0; font-size: var(--text-meta); color: var(--ink-3); }
+  .primary { height: 32px; margin-top: 8px; border: 0; border-radius: 8px; background: var(--ink); color: var(--canvas); font: 600 var(--text-ui) var(--font-sans); cursor: pointer; }
+  .primary:hover { opacity: .92; }
+  .error { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 12px; padding: 12px; border-radius: 10px; background: var(--red-tint); color: var(--red); font-size: var(--text-ui); }
+  .error svg { flex: none; margin-top: 1px; }
+  .stage-caption { text-align: center; font-size: var(--text-meta); color: var(--ink-3); }
+
+  /* mobile frame */
+  .phone { width: 390px; height: 720px; margin: 0 auto; border-radius: 24px; overflow: hidden; background: var(--canvas); box-shadow: var(--shadow-card); display: flex; flex-direction: column; }
+  .phone .brand-row { display: flex; align-items: center; gap: 8px; height: 56px; padding: 0 24px; background: var(--page); }
+  .phone .brand-row .mark { display: block; flex: none; width: 44px; height: 56px; overflow: hidden; }
+  .phone .brand-row .mark img { display: block; width: auto; height: 58px; margin-top: -1px; }
+  .phone .brand-row img.dark-logo { display: none; }
+  html.dark .phone .brand-row img.light-logo { display: none; }
+  html.dark .phone .brand-row img.dark-logo { display: block; }
+  .phone .brand-row b { font-size: var(--text-title); font-weight: 600; }
+  .phone .form-side { padding: 24px; align-content: start; }
+
+  /* ── sidebar ───────────────────────────────────────── */
+  .rails { display: grid; grid-template-columns: repeat(2, 240px) repeat(2, 240px); gap: 24px; align-items: start; }
+  .rail { position: relative; display: flex; flex-direction: column; min-height: 460px; padding: 12px; border-radius: 14px; background: var(--page); box-shadow: var(--shadow-card); }
+  .rail .rail-label { font-size: var(--text-meta); color: var(--ink-3); padding: 0 8px 8px; }
+  .rail .filler { flex: 1; }
+  .rail .row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: var(--text-ui); color: var(--ink-2); }
+  .rail .row.active { background: var(--hover-2); color: var(--ink); }
+  .rail .footer { padding-top: 8px; border-top: 1px solid var(--line); }
+  .rail .settings-row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--ink-2); font-size: var(--text-ui); }
+  .account { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; margin-top: 4px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; font-family: var(--font-sans); }
+  .account:hover, .account[aria-expanded="true"] { background: var(--hover); }
+  .avatar { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-tint); color: var(--accent-ink); font-size: var(--text-ui); font-weight: 600; }
+  .avatar.neutral { background: var(--inset); color: var(--ink-3); }
+  .account .who { display: grid; min-width: 0; flex: 1; gap: 0; }
+  .account .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); color: var(--ink); }
+  .account .meta { display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-meta); color: var(--ink-3); }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .dot.online { background: var(--green); }
+  .dot.offline { background: var(--orange); }
+  .dot.revoked { background: var(--red); }
+  .menu { position: absolute; left: 8px; bottom: 8px; width: 248px; padding: 4px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-overlay); z-index: 2; }
+  .menu[hidden] { display: none; }
+  .menu .head { display: flex; gap: 8px; align-items: center; padding: 8px; }
+  .menu .head .info { display: grid; gap: 2px; min-width: 0; }
+  .menu .head .info b { font-size: var(--text-ui); font-weight: 600; color: var(--ink); }
+  .menu .head .info span { font-size: var(--text-meta); color: var(--ink-3); }
+  .menu .sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
+  .menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-2); font: var(--text-ui) var(--font-sans); text-align: left; cursor: pointer; }
+  .menu button:hover { background: var(--hover); color: var(--ink); }
+  .menu button.danger { color: var(--red); }
+  .collapsed { width: 64px; min-height: 460px; padding: 12px 8px; display: flex; flex-direction: column; align-items: center; gap: 8px; border-radius: 14px; background: var(--page); box-shadow: var(--shadow-card); }
+  .collapsed .icon-row { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--ink-2); }
+  .collapsed .icon-row.active { background: var(--hover-2); color: var(--ink); }
+  .collapsed .avatar { width: 28px; height: 28px; }
+
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: var(--text-meta); color: var(--ink-3); }
+</style>
+</head>
+<body>
+<div class="preview-bar">
+  <h1>设计预览 · 登录页与账号入口</h1>
+  <span class="spacer"></span>
+  <div class="switch" role="group" aria-label="外观">
+    <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+    <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+  </div>
+</div>
+
+<main>
+  <section>
+    <h2>01 · 登录（账号模式，桌面）</h2>
+    <p class="note">扉页面板 + 表单面。左栏只有字号、留白与一条分隔线；按钮用 ink（进入/创建），accent 只留给焦点环。</p>
+    <div class="stage">
+      <div class="login-card" id="login-card">
+        <div class="brand">
+          <img class="light-logo" src="../../../frontend/public/logo.svg" alt="砚叙故事台" />
+          <img class="dark-logo" src="../../../frontend/public/logo-dark.svg" alt="砚叙故事台" />
+          <p>把故事写下去。</p>
+          <span class="spacer"></span>
+          <footer>
+            <span>v0.6.0 · 本地优先</span>
+            <span>作品保存在这台设备</span>
+          </footer>
+        </div>
+        <div class="form-side">
+          <form id="login-form" autocomplete="on">
+            <h3 id="form-title">登录</h3>
+            <p class="sub" id="form-sub">用你的账号继续。</p>
+            <div class="tabs" role="tablist">
+              <a href="#" role="tab" data-mode="login" aria-current="page">登录</a>
+              <a href="#" role="tab" data-mode="register">邀请码注册</a>
+            </div>
+            <div class="error" id="demo-error" role="alert" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+              <span id="demo-error-text">邀请码无效、已使用或已过期。</span>
+            </div>
+            <label for="email">邮箱</label>
+            <input id="email" type="email" placeholder="you@example.com" />
+            <label for="password">密码</label>
+            <input id="password" type="password" placeholder="••••••••" />
+            <div id="register-only" hidden>
+              <label for="display">显示名（可选）</label>
+              <input id="display" placeholder="怎么称呼你" />
+              <label for="invite">邀请码</label>
+              <input id="invite" placeholder="yxinv_…" />
+              <p class="help">邀请码由管理员在账号服务的「邀请码」页签发，只能用一次。</p>
+            </div>
+            <button class="primary" type="submit" id="submit-btn">登录</button>
+          </form>
+        </div>
+      </div>
+      <p class="stage-caption">本地优先 · 不替你上传稿件</p>
+    </div>
+    <div class="legend">
+      <span>切换「邀请码注册」看注册表单</span>
+      <span>·</span>
+      <a href="#" id="toggle-error">显示错误态</a>
+    </div>
+  </section>
+
+  <section>
+    <h2>02 · 登录（账号模式，移动 390×720）</h2>
+    <p class="note">左栏收成 56px 品牌行；字段与按钮抬高到 36；页面无横向滚动。</p>
+    <div class="phone">
+      <div class="brand-row">
+        <span class="mark">
+          <img class="light-logo" src="../../../frontend/public/logo.svg" alt="" />
+          <img class="dark-logo" src="../../../frontend/public/logo-dark.svg" alt="" />
+        </span>
+        <b>砚叙故事台</b>
+      </div>
+      <div class="form-side">
+        <form>
+          <h3>登录</h3>
+          <p class="sub">用你的账号继续。</p>
+          <div class="tabs"><a href="#" aria-current="page">登录</a><a href="#">邀请码注册</a></div>
+          <label>邮箱</label>
+          <input placeholder="you@example.com" style="height:36px" />
+          <label>密码</label>
+          <input type="password" placeholder="••••••••" style="height:36px" />
+          <button class="primary" type="button" style="height:36px">登录</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>03 · 侧边栏账号入口（「设置」下方）</h2>
+    <p class="note">左一：在线。左二：离线（菜单展开）。左三：本地模式。右一：折叠态。名称与邮箱都截断，状态始终有文字。</p>
+    <div class="rails">
+      <div class="rail">
+        <div class="rail-label">项目与创作任务</div>
+        <div class="row">首页</div>
+        <div class="row active">文稿 <span style="margin-left:auto;color:var(--ink-3)">12</span></div>
+        <div class="row">故事资料</div>
+        <div class="row">图谱</div>
+        <div class="row">蓝图</div>
+        <div class="row">交付</div>
+        <div class="filler"></div>
+        <div class="footer">
+          <div class="settings-row">⚙ 设置</div>
+          <button class="account" type="button" aria-haspopup="menu" aria-expanded="false">
+            <span class="avatar" aria-hidden="true">沈</span>
+            <span class="who">
+              <span class="name">沈知微</span>
+              <span class="meta"><span class="dot online"></span>在线 · shen@example.com</span>
+            </span>
+            <span aria-hidden="true" style="color:var(--ink-3)">⋯</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="rail">
+        <div class="rail-label">项目与创作任务</div>
+        <div class="row">首页</div>
+        <div class="row active">文稿 <span style="margin-left:auto;color:var(--ink-3)">12</span></div>
+        <div class="row">故事资料</div>
+        <div class="row">图谱</div>
+        <div class="row">蓝图</div>
+        <div class="row">交付</div>
+        <div class="filler"></div>
+        <div class="footer">
+          <div class="settings-row">⚙ 设置</div>
+          <button class="account" type="button" aria-haspopup="menu" aria-expanded="true">
+            <span class="avatar" aria-hidden="true">沈</span>
+            <span class="who">
+              <span class="name">沈知微</span>
+              <span class="meta"><span class="dot offline"></span>离线 · 作品仍保存在本机</span>
+            </span>
+            <span aria-hidden="true" style="color:var(--ink-3)">⋯</span>
+          </button>
+        </div>
+        <div class="menu" role="menu" aria-label="账号菜单">
+          <div class="head">
+            <span class="avatar" aria-hidden="true">沈</span>
+            <span class="info">
+              <b>沈知微</b>
+              <span>shen@example.com</span>
+              <span style="display:flex;gap:4px;align-items:center"><span class="dot offline"></span>离线</span>
+            </span>
+          </div>
+          <div class="sep"></div>
+          <button role="menuitem">↻ 重新检查连接</button>
+          <button role="menuitem">⇥ 切换账号</button>
+          <div class="sep"></div>
+          <button role="menuitem" class="danger">⏻ 退出登录</button>
+        </div>
+      </div>
+
+      <div class="rail">
+        <div class="rail-label">项目与创作任务</div>
+        <div class="row">首页</div>
+        <div class="row active">文稿 <span style="margin-left:auto;color:var(--ink-3)">12</span></div>
+        <div class="row">故事资料</div>
+        <div class="row">图谱</div>
+        <div class="row">蓝图</div>
+        <div class="row">交付</div>
+        <div class="filler"></div>
+        <div class="footer">
+          <div class="settings-row">⚙ 设置</div>
+          <button class="account" type="button" aria-haspopup="menu" aria-expanded="false">
+            <span class="avatar neutral" aria-hidden="true">▤</span>
+            <span class="who">
+              <span class="name">本地工作区</span>
+              <span class="meta">未连接账号服务</span>
+            </span>
+            <span aria-hidden="true" style="color:var(--ink-3)">⋯</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="collapsed">
+        <div class="icon-row">＋</div>
+        <div class="icon-row">⌂</div>
+        <div class="icon-row active">▤</div>
+        <div class="icon-row">◈</div>
+        <div class="icon-row">◇</div>
+        <div class="icon-row">⇩</div>
+        <div class="filler"></div>
+        <div class="icon-row">⚙</div>
+        <button class="account" type="button" aria-label="账号：沈知微" style="justify-content:center;padding:0;height:44px">
+          <span class="avatar" aria-hidden="true">沈</span>
+        </button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const root = document.documentElement;
+  document.querySelectorAll('[data-theme-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dark = btn.dataset.themeBtn === 'dark';
+      root.classList.toggle('dark', dark);
+      document.querySelectorAll('[data-theme-btn]').forEach((b) =>
+        b.setAttribute('aria-pressed', String(b === btn))
+      );
+    });
+  });
+
+  if (location.hash === '#dark') {
+    root.classList.add('dark');
+    document.querySelectorAll('[data-theme-btn]').forEach((b) =>
+      b.setAttribute('aria-pressed', String(b.dataset.themeBtn === 'dark'))
+    );
+  }
+
+  const formTitle = document.getElementById('form-title');
+  const formSub = document.getElementById('form-sub');
+  const registerOnly = document.getElementById('register-only');
+  const submitBtn = document.getElementById('submit-btn');
+  document.querySelectorAll('.tabs a').forEach((tab) => {
+    tab.addEventListener('click', (event) => {
+      event.preventDefault();
+      const register = tab.dataset.mode === 'register';
+      document.querySelectorAll('.tabs a').forEach((t) =>
+        t.toggleAttribute('aria-current', t === tab)
+      );
+      formTitle.textContent = register ? '邀请码注册' : '登录';
+      formSub.textContent = register ? '用邀请码开通一个账号。' : '用你的账号继续。';
+      registerOnly.hidden = !register;
+      submitBtn.textContent = register ? '注册并登录' : '登录';
+    });
+  });
+
+  document.getElementById('toggle-error').addEventListener('click', (event) => {
+    event.preventDefault();
+    const box = document.getElementById('demo-error');
+    box.hidden = !box.hidden;
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "turn_id": "agent_turn_96942cf056324764a931290d7b6361d1",
+  "source": "read-only stored manifest, offline sync projection; no model call",
+  "discovery_calls": 4,
+  "expansion_count": 3,
+  "old_sync_error": "invalid tool exposure field: routing_trace.semantic_decision.candidate_budget.discovery.calls",
+  "new_sync_round_trip": true,
+  "new_trace": {
+    "calls": 4,
+    "expansions": 3,
+    "pending_capability_requests": []
+  },
+  "selected_tools_unchanged": true,
+  "declarations_fingerprint_unchanged": true,
+  "execution_contract_fingerprint_unchanged": true,
+  "production_file_unchanged_during_comparison": true
+}

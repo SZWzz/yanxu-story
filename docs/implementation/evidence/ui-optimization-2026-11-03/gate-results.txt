@@ -1,0 +1,24 @@
+UI optimization verification, 2026-11-04
+frontend full unit: 168 files / 1782 passed / 0 failed / 0 skipped; 26.47s
+typecheck + production build: PASS; 348 files; source digest 394 files
+browser nine affected specs: 51 passed; 1.3m
+browser final full: 265 passed / 0 failed / 0 skipped; 10.7m; final /plan entry implementation
+backend focused eight files with vaultguard: 140 passed; 19.14s; vaultguard clean
+backend order/repository/blueprint regression: 182 passed (overlapping scope, not additive)
+backend with release_paths: 158 passed / 1 failed; test_dockerfile_only_copies_files_a_clean_checkout_has; 144 untracked source files
+git diff --check: PASS
+browser first full (retained failure evidence):
+9 failed
+    browser-tests/agent-workspace.spec.ts:91:1 › a real turn streams once, fails honestly, and resumes from its cursor 
+    browser-tests/agent-workspace.spec.ts:284:1 › the chosen workflow is sent and becomes part of the turn record 
+    browser-tests/artifacts.spec.ts:60:1 › reading and refusing to act on the Agent answer writes no file into the vault 
+    browser-tests/authorization-mode.spec.ts:80:1 › 界面切到「自动执行」：PATCH 被收下、服务端记住这一档，下一笔低风险写就不再弹卡 ─────
+    browser-tests/document-tree.spec.ts:154:1 › a non-empty folder asks for confirmation with the backend’s numbers, then restores 
+    browser-tests/plan-authoring.spec.ts:93:1 › slash 拟定 → 编辑版本 → 批准 → 真实执行、产物可读、刷新后仍在 ─────────────
+    browser-tests/shell.spec.ts:3:1 › the built bundle boots against the real backend ──────────────
+    browser-tests/story-material-layout.spec.ts:243:1 › 390px 详情保留正文滚动区、编辑入口与返回列表 ──────────────────
+    browser-tests/ui-review-regressions.spec.ts:186:3 › 模型不可用的就近恢复（UI-08） › 失败卡提供「配置模型」，不伪造成功 ──────
+  255 passed (11.8m)
+plan entry/approval/stream recovery/pagination five specs: 21 passed; 1.3m
+release_paths final rerun: 19 passed / 1 failed; 145 untracked source files
+browser second full (retained): 263 passed / 1 failed; shell pagination duplicate click; fixed and verified with 22 seeded sessions

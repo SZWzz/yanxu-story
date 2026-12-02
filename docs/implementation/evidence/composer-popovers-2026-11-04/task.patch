@@ -1,0 +1,400 @@
+--- pre/frontend/src/features/agent/KnowledgeScopePopover.tsx
++++ post/frontend/src/features/agent/KnowledgeScopePopover.tsx
+@@ -10,6 +10,7 @@
+ import { Book } from 'iconoir-react';
+ 
+ import type { AgentContextSuggestion } from '../../services/agent';
++import './composer-popovers.css';
+ 
+ type KnowledgeMode = 'author' | 'character' | 'inherit';
+ type KnowledgeScopeChoice = 'author' | AgentContextSuggestion;
+@@ -81,7 +82,7 @@
+           placement="top start"
+           offset={8}
+           shouldFlip
+-          className="w-[min(312px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-card"
++          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-card"
+         >
+           <Popover.Dialog
+             aria-label="选择本次知识范围"
+@@ -99,12 +100,12 @@
+               <header className="flex min-h-8 items-center justify-between gap-3 px-2">
+                 <div className="min-w-0">
+                   <Popover.Heading className="text-ui font-medium text-ink">本次知识范围</Popover.Heading>
+-                  <p className="mt-1 truncate text-meta text-ink-3">当前视角：{fullLabel}</p>
++                  <p className="mt-1 break-words text-ui leading-5 text-ink-2">当前视角：{fullLabel}</p>
+                 </div>
+                 <HeroButton
+                   type="button"
+                   size="sm"
+-                  variant="tertiary"
++                  variant="ghost"
+                   aria-label="关闭知识范围菜单"
+                   className="size-7 shrink-0 p-0 text-ink-3 hover:bg-hover hover:text-ink"
+                   onPress={onClose}
+@@ -114,12 +115,13 @@
+               </header>
+ 
+               <section aria-label="人物视角筛选" className="mt-2">
+-                <h3 className="mb-2 px-2 text-meta text-ink-2">人物视角</h3>
++                <h3 className="mb-2 px-2 text-ui leading-5 font-medium text-ink-2">人物视角</h3>
+                 <SearchField
+                   aria-label="搜索人物视角"
+                   value={query}
+                   onChange={onQueryChange}
+                   variant="secondary"
++                  className="composer-scope-search"
+                 >
+                   <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-control border border-line bg-field px-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                     <SearchField.SearchIcon className="size-4 shrink-0 text-ink-3" />
+@@ -141,22 +143,26 @@
+                     onChange={selectValue}
+                     className="gap-1"
+                   >
+-                    <Radio value="author">
+-                      <Radio.Content className="group flex min-h-10 w-full items-start gap-2 rounded-control px-2.5 py-2 text-left text-ui text-ink transition-colors hover:bg-hover data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink">
+-                        <Radio.Control className="mt-1 size-4 shrink-0 rounded-full border border-line-strong group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent">
+-                          <Radio.Indicator className="size-2 rounded-full bg-surface" />
++                    <div onClick={(event) => {
++                      if (!(event.target as Element).closest('[data-slot="radio-content"]')) onSelect('author');
++                    }}>
++                    <Radio value="author" className="composer-scope-option">
++                      <Radio.Content className="w-full text-left">
++                        <Radio.Control>
++                          <Radio.Indicator />
+                         </Radio.Control>
+                         <span className="min-w-0 font-medium">作者</span>
+                       </Radio.Content>
+-                      <Description className="ml-[26px] -mt-1 block pb-1 text-meta text-ink-3">
++                      <Description>
+                         按作者可用资料回答
+                       </Description>
+                     </Radio>
+-
+-                    {status === 'loading' ? <p role="status" className="px-2 py-2 text-meta text-ink-3">正在读取人物…</p> : null}
+-                    {status === 'unauthorized' ? <p role="status" className="px-2 py-2 text-meta text-ink-3">登录后才能选择人物视角。</p> : null}
++                    </div>
++
++                    {status === 'loading' ? <p role="status" className="px-2 py-2 text-ui leading-5 text-ink-2">正在读取人物…</p> : null}
++                    {status === 'unauthorized' ? <p role="status" className="px-2 py-2 text-ui leading-5 text-ink-2">登录后才能选择人物视角。</p> : null}
+                     {status === 'failed' ? (
+-                      <div className="flex items-center justify-between gap-2 px-2 py-2 text-meta text-orange">
++                      <div className="flex items-center justify-between gap-2 px-2 py-2 text-ui leading-5 text-orange">
+                         <span>人物列表暂时读不到。</span>
+                         <HeroButton
+                           type="button"
+@@ -170,7 +176,7 @@
+                       </div>
+                     ) : null}
+                     {status === 'ready' && characters.length === 0 ? (
+-                      <p className="px-2 py-2 text-meta text-ink-3">
++                      <p className="px-2 py-2 text-ui leading-5 text-ink-2">
+                         {query.trim() ? '没有找到这个人物。' : '暂时没有可选人物。'}
+                       </p>
+                     ) : null}
+@@ -180,19 +186,19 @@
+                         value={character.sourceId}
+                         aria-label={`以${character.label}为人物视角`}
+                         isDisabled={!character.selectable}
+-                        className="min-w-0"
++                        className="composer-scope-option"
+                       >
+-                        <Radio.Content className="group flex min-h-10 w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-ui text-ink transition-colors hover:bg-hover data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50">
+-                          <Radio.Control className="size-4 shrink-0 rounded-full border border-line-strong group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent">
+-                            <Radio.Indicator className="size-2 rounded-full bg-surface" />
++                        <Radio.Content className="w-full text-left">
++                          <Radio.Control>
++                            <Radio.Indicator />
+                           </Radio.Control>
+-                          <span className="min-w-0 truncate">{character.label}</span>
++                          <span className="min-w-0 break-words font-medium">{character.label}</span>
+                         </Radio.Content>
+                       </Radio>
+                     )) : null}
+                   </RadioGroup>
+                   {status === 'ready' && hasMore ? (
+-                    <p className="px-2 py-2 text-meta text-ink-3">人物较多，可输入姓名缩小范围。</p>
++                    <p className="px-2 py-2 text-ui leading-5 text-ink-2">人物较多，可输入姓名缩小范围。</p>
+                   ) : null}
+                 </div>
+               </section>
+--- pre/frontend/src/features/agent/ReferenceProgressControls.tsx
++++ post/frontend/src/features/agent/ReferenceProgressControls.tsx
+@@ -1,6 +1,8 @@
+ import { Label, ListBox, Select } from '@heroui/react';
++import { useEffect, useState } from 'react';
+ 
+ import type { StoryPositionRow } from '../../services/story';
++import './composer-popovers.css';
+ 
+ const UNLIMITED_STORY_POSITION = '__unlimited_story_position__';
+ const SAME_AS_STORY_POSITION = '__same_as_story_position__';
+@@ -18,14 +20,29 @@
+   disabled: boolean;
+   onChange: (value: string) => void;
+ }) {
++  const [open, setOpen] = useState(false);
++  useEffect(() => {
++    if (!open) return;
++    const closeOnEscape = (event: KeyboardEvent) => {
++      if (event.key !== 'Escape') return;
++      event.preventDefault();
++      event.stopPropagation();
++      setOpen(false);
++    };
++    // Own the nested popup even while focus is transferring into its portal.
++    window.addEventListener('keydown', closeOnEscape, true);
++    return () => window.removeEventListener('keydown', closeOnEscape, true);
++  }, [open]);
+   return (
+     <Select
+       value={value}
+       isDisabled={disabled}
++      isOpen={open}
++      onOpenChange={setOpen}
+       onChange={(nextValue) => onChange(typeof nextValue === 'string' ? nextValue : '')}
+-      className="w-full"
++      className="composer-progress-select"
+     >
+-      <Label className="text-meta text-ink-3">{label}</Label>
++      <Label>{label}</Label>
+       <Select.Trigger
+         aria-label={label}
+         data-testid={`reference-progress-${label === '故事进度' ? 'story' : 'reader'}`}
+@@ -36,7 +53,7 @@
+       </Select.Trigger>
+       <Select.Popover
+         placement="top start"
+-        className="max-h-[min(240px,calc(100dvh-24px))] w-[min(280px,calc(100vw-24px))] overflow-hidden rounded-card border border-line bg-surface p-1 text-ink shadow-card"
++        className="composer-progress-options max-h-[min(240px,calc(100dvh-24px))] w-[var(--trigger-width)] max-w-[calc(100vw-24px)] overflow-hidden rounded-card border border-line bg-surface p-1 text-ink shadow-card"
+       >
+         <ListBox
+           aria-label={`${label}选项`}
+@@ -49,7 +66,7 @@
+               textValue={option.label}
+               className="flex min-h-9 w-full items-center justify-between gap-2 rounded-control px-2.5 text-left text-ui text-ink data-[focused=true]:bg-hover data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink"
+             >
+-              <span className="min-w-0 truncate">{option.label}</span>
++              <span className="min-w-0 break-words whitespace-normal">{option.label}</span>
+               <ListBox.ItemIndicator className="shrink-0 text-accent" />
+             </ListBox.Item>
+           ))}
+--- pre/frontend/src/features/agent/Composer.tsx
++++ post/frontend/src/features/agent/Composer.tsx
+@@ -839,6 +839,9 @@
+     };
+     const keyboard = (event: KeyboardEvent) => {
+       if (event.key !== 'Escape') return;
++      // Select keeps focus on its trigger until its opening animation settles.
++      // That expanded trigger still owns Escape even before the listbox is focused.
++      if (referencePanelRef.current?.querySelector('[data-testid^="reference-progress-"][aria-expanded="true"]')) return;
+       const eventTarget = event.target instanceof Element ? event.target : null;
+       const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+       const nestedPopupOwnsEscape = [eventTarget, activeElement].some((element) => {
+@@ -2043,12 +2046,12 @@
+               width: `${referencePanelPosition.width}px`,
+               maxHeight: `${referencePanelPosition.maxHeight}px`,
+             }}
+-            className="z-50 flex min-w-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-ui text-ink shadow-card outline-none"
++            className="composer-reference-panel z-50 flex min-w-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-ui text-ink shadow-card outline-none"
+           >
+             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-3 py-2.5">
+               <div className="min-w-0">
+                 <h2 className="text-ui font-medium text-ink">参考资料</h2>
+-                <p className="mt-1 text-meta text-ink-3">这条消息会用到的资料</p>
++                <p className="mt-1 text-ui leading-5 text-ink-2">这条消息会用到的资料</p>
+               </div>
+               <button
+                 type="button"
+@@ -2060,7 +2063,7 @@
+               </button>
+             </header>
+             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+-              <p className="text-meta leading-5 text-ink-3">
++              <p className="text-ui leading-5 text-ink-2">
+                 这些资料会和消息一起发给 Agent，帮助它了解故事背景。
+               </p>
+               <Suspense fallback={<p role="status" className="text-meta text-ink-3">正在打开进度选择…</p>}>
+--- pre/frontend/src/features/agent/authorization-mode.css
++++ post/frontend/src/features/agent/authorization-mode.css
+@@ -1,27 +1,2 @@
+-@reference '../../design/globals.css';
+-@import 'tw-animate-css';
+-@import '@heroui/styles/utilities';
+-@import '@heroui/styles/variants';
+-@import '@heroui/styles/components/popover.css' layer(components);
+-@import '@heroui/styles/components/radio-group.css' layer(components);
+-@import '@heroui/styles/components/radio.css' layer(components);
+-@import '@heroui/styles/components/description.css' layer(components);
+-
+-/* Keep the label and its accessible description on the same text column.
+- * These rules also win over styles loaded later by other optional workspaces. */
+-.authorization-mode-option {
+-  @apply m-0 grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-control p-3 text-left;
+-
+-  &:not([data-disabled]):hover,
+-  &[data-selected] {
+-    @apply bg-inset;
+-  }
+-
+-  & > [data-slot='radio-content'] {
+-    @apply col-span-2 flex min-w-0 items-center gap-3 text-ui leading-5;
+-  }
+-
+-  & > [data-slot='description'] {
+-    @apply col-start-2 m-0 w-full min-w-0 cursor-pointer p-0 text-ui leading-5 font-normal text-ink-2;
+-  }
+-}
++/* Compatibility entry for the authorization popover; shared with scope and progress. */
++@import './composer-popovers.css';
+--- pre/frontend/src/features/agent/KnowledgeScopePicker.test.tsx
++++ post/frontend/src/features/agent/KnowledgeScopePicker.test.tsx
+@@ -66,4 +66,15 @@
+     await waitFor(() => expect(document.activeElement).toBe(trigger));
+     expect(screen.queryByRole('dialog', { name: '选择本次知识范围' })).toBeNull();
+   });
++
++  it('点击作者说明也能选中作者范围，只提交一次选择', async () => {
++    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({ kind: 'ok', items: [selectableCharacter], hasMore: false });
++    const onSelect = vi.fn();
++    render(<KnowledgeScopePicker projectId="project-1" mode="character" compactLabel="林晚视角" fullLabel="林晚视角" selectedViewer={selectableCharacter} onSelect={onSelect} />);
++    fireEvent.click(screen.getByTestId('pov-status'));
++    fireEvent.click(await screen.findByText('按作者可用资料回答'));
++    expect(onSelect).toHaveBeenCalledTimes(1);
++    expect(onSelect).toHaveBeenCalledWith('author');
++    expect(screen.queryByRole('dialog', { name: '选择本次知识范围' })).toBeNull();
++  });
+ });
+--- pre/frontend/src/features/agent/composer-popovers.css
++++ post/frontend/src/features/agent/composer-popovers.css
+@@ -0,0 +1,61 @@
++@reference '../../design/globals.css';
++@import 'tw-animate-css';
++@import '@heroui/styles/utilities';
++@import '@heroui/styles/variants';
++@import '@heroui/styles/components/popover.css' layer(components);
++@import '@heroui/styles/components/radio-group.css' layer(components);
++@import '@heroui/styles/components/radio.css' layer(components);
++@import '@heroui/styles/components/description.css' layer(components);
++@import '@heroui/styles/components/label.css' layer(components);
++@import '@heroui/styles/components/search-field.css' layer(components);
++@import '@heroui/styles/components/select.css' layer(components);
++@import '@heroui/styles/components/list-box.css' layer(components);
++@import '@heroui/styles/components/list-box-item.css' layer(components);
++
++/* Keep the label and its accessible description on the same text column.
++ * These rules also win over styles loaded later by other optional workspaces. */
++.authorization-mode-option,
++.composer-scope-option {
++  @apply m-0 grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-control p-3 text-left;
++
++  &:not([data-disabled]):hover,
++  &[data-selected] {
++    @apply bg-inset;
++  }
++
++  & > [data-slot='radio-content'] {
++    @apply col-span-2 flex min-w-0 items-center gap-3 text-ui leading-5;
++  }
++
++  & > [data-slot='description'] {
++    @apply col-start-2 m-0 w-full min-w-0 cursor-pointer p-0 text-ui leading-5 font-normal text-ink-2;
++  }
++}
++
++.composer-scope-search [data-slot='search-field-group'] {
++  @apply h-10 border-line bg-field px-3 shadow-none;
++}
++.composer-scope-search input {
++  @apply text-ui leading-5 text-ink;
++}
++.composer-progress-select {
++  @apply flex w-full min-w-0 flex-col gap-1;
++}
++.composer-progress-select > [data-slot='label'] {
++  @apply m-0 text-ui leading-5 font-medium text-ink;
++}
++.composer-progress-select [data-slot='select-trigger'] {
++  @apply min-h-10 w-full min-w-0 rounded-control border-line bg-inset px-3 py-2 text-ui leading-5 text-ink shadow-none;
++}
++.composer-progress-select [data-slot='select-value'] {
++  @apply text-ui leading-5;
++}
++.composer-progress-options [data-slot='list-box-item'] {
++  @apply min-h-10 px-3 py-2 text-ui leading-5 font-normal text-ink;
++  &[data-focused='true'] { @apply bg-hover; }
++  &[data-selected='true'] { @apply bg-accent-tint text-accent-ink; }
++}
++.composer-reference-panel [role='status'],
++.composer-reference-panel [role='alert'] {
++  @apply text-ui leading-5;
++}
+--- pre/frontend/browser-tests/composer-popover-layout.spec.ts
++++ post/frontend/browser-tests/composer-popover-layout.spec.ts
+@@ -0,0 +1,66 @@
++import { expect, test } from '@playwright/test';
++import { startIsolatedBackend, type IsolatedBackend } from './isolatedBackend';
++let backend: IsolatedBackend;
++test.beforeAll(async () => {
++  backend = await startIsolatedBackend(4791);
++  expect((await backend.api.post('/api/agent/sessions?project_id=default', { data: { title: '弹层文字验收' } })).status()).toBe(200);
++  for (const name of ['沈遥', '林渡']) expect((await backend.api.post('/api/story/entities?project_id=default', { data: { kind: 'character', name } })).status()).toBe(200);
++});
++test.afterAll(async () => { await backend?.stop(); });
++for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [390, 'dark']] as const) {
++  for (const kind of ['knowledge', 'reference'] as const) {
++    test(`${kind} ${width}px ${theme} 文字层级与布局一致`, async ({ page }, info) => {
++      await page.goto(backend.origin);
++      await expect(page.getByTestId('workspace-status')).toBeVisible();
++      await page.evaluate(value => localStorage.setItem('storyide.theme.v1', value), theme);
++      await page.reload();
++      await page.getByRole('button', { name: /^弹层文字验收/ }).click();
++      await page.setViewportSize({ width, height: 836 });
++      const trigger = page.getByTestId(kind === 'knowledge' ? 'pov-status' : 'reference-panel-toggle');
++      await trigger.click();
++      const dialog = page.getByRole('dialog', { name: kind === 'knowledge' ? '选择本次知识范围' : '本次参考资料详情' });
++      await expect(dialog).toBeVisible();
++      await expect.poll(() => dialog.evaluate(e => {
++        let opacity = 1;
++        for (let n: Element | null = e; n; n = n.parentElement) opacity *= Number(getComputedStyle(n).opacity);
++        return opacity;
++      })).toBe(1);
++      if (kind === 'knowledge') await expect(dialog.getByRole('radio', { name: '以沈遥为人物视角' })).toBeVisible();
++      else await expect(dialog.getByTestId('reference-progress-story')).toBeVisible();
++      await page.screenshot({ path: info.outputPath(`${kind}-${theme}-${width}.png`) });
++      const box = (await dialog.boundingBox())!;
++      expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(width);
++      expect(box.y).toBeGreaterThanOrEqual(0); expect(box.y + box.height).toBeLessThanOrEqual(836);
++      if (kind === 'knowledge') {
++        const title = (await dialog.getByText('作者', { exact: true }).boundingBox())!;
++        const hint = dialog.getByText('按作者可用资料回答', { exact: true });
++        const desc = (await hint.boundingBox())!;
++        expect(Math.abs(title.x - desc.x)).toBeLessThanOrEqual(1);
++        expect(desc.y - title.y - title.height).toBeGreaterThanOrEqual(2);
++        expect(desc.y - title.y - title.height).toBeLessThanOrEqual(8);
++        expect(await hint.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
++        await expect(dialog.getByRole('searchbox', { name: '搜索人物视角' })).toBeFocused();
++      } else {
++        const intro = dialog.getByText('这些资料会和消息一起发给 Agent，帮助它了解故事背景。', { exact: true });
++        expect(await intro.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
++        const control = dialog.getByTestId('reference-progress-story');
++        expect(await control.locator('[data-slot="select-value"]').evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
++        const label = dialog.locator('[data-slot="label"]').filter({ hasText: '故事进度' });
++        expect(await label.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
++        const a = (await label.boundingBox())!, b = (await control.boundingBox())!;
++        expect(Math.abs(a.x - b.x)).toBeLessThanOrEqual(1);
++        expect(b.y - a.y - a.height).toBeGreaterThanOrEqual(2);
++        await control.click();
++        const list = page.getByRole('listbox', { name: '故事进度选项' });
++        await expect(list.getByRole('option', { name: '不限定故事进度' })).toBeVisible();
++        const optionsBox = (await list.boundingBox())!;
++        expect(optionsBox.x).toBeGreaterThanOrEqual(0); expect(optionsBox.x + optionsBox.width).toBeLessThanOrEqual(width);
++        expect(await list.getByRole('option', { name: '不限定故事进度' }).evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
++        await page.keyboard.press('Escape'); await expect(list).toBeHidden();
++        await expect(dialog).toBeVisible();
++      }
++      await page.keyboard.press('Escape'); await expect(dialog).toBeHidden();
++      await expect(trigger).toBeFocused();
++    });
++  }
++}

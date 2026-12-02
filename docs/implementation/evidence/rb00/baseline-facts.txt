@@ -1,0 +1,24 @@
+# RB00 基线事实（生成本文件的命令即本节各条）
+date: 2026-10-19T03:25:08Z
+branch: main
+head: bcec821e51ea2471be5c8a2817574012471c8d8a
+dirty_files: 331
+dirty_modified: 212 dirty_untracked: 119
+dirty_modified_by_top: [["frontend", 157], ["backend", 24], ["tests", 14], ["docs", 11], ["scripts", 2], ["ackend", 1], ["config.yaml", 1], ["pyproject.toml", 1], ["skills", 1]]
+dirty_untracked_by_top: [["frontend", 51], ["tests", 24], ["docs", 21], ["skills", 16], ["scripts", 3], [".pi", 1], [".playwright-mcp", 1], ["backend", 1], ["\"\\344\\272\\272\\347\\211\\251.md\"", 1]]
+harness_wheel: vendor/harness/yanxu_harness-0.2.0a1-py3-none-any.whl sha256: e61c30191e1e335ca7199c4598b8b20b92a75d98e07d7b45e127d620b98ab61a bytes: 500978
+harness_installed: <REPO>/.venv/lib/python3.12/site-packages/yanxu_harness/__init__.py version: 0.2.0a1
+harness_dist_info: ['yanxu_harness-0.2.0a1.dist-info']
+policy_version: child-policy-v1
+child_policy: {'max_depth': 1, 'max_children_per_parent': 4, 'budget_units': {'model_requests': 4.0}}
+root_request_limit: 48.0
+child_concurrency: 2
+forbidden_child_access: ('propose', 'mutate', 'author_action')
+raw_workspace_read_categories: ('workspace.read', 'workspace.git')
+child_forbidden_categories: ('conversation.question', 'conversation.question.discovery', 'conversation.story_direction')
+child_result_inline_chars: 4000
+complete_child_attempt_48k: True
+checkpoint_48k: True
+harness_hooks: ['after_tool_call', 'api_key', 'argument_validator', 'arrangement', 'attempt_id', 'before_tool_call', 'convert_to_llm', 'extra', 'get_api_key', 'get_follow_ups', 'get_steering_messages', 'initial_turns_used', 'max_concurrent_tools', 'max_turns', 'model', 'on_tool_batch_complete', 'persist_transformed_context', 'prepare_context', 'prepare_next_turn', 'read_inputs', 'reasoning', 'reserve_dispatch', 'settle_dispatch', 'should_stop_after_turn', 'should_suspend_after_batch', 'state_sink', 'stream_fn', 'tool_execution', 'tools', 'transform_context']
+frontend_dist_files: 348 bytes: 17124944
+frontend_index_sha256: e2f9acb027fd885792c723912944357ee106410baf25afb28f66564970e18a3b

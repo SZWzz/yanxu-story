@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-02",
+  "archive_sha256": "fda6253bbb3eda8b9ac83cfdf64b5a30616f5e16f2bea53e476e16337bd83841",
+  "active_probe_sha256": "e7f0244f4f018dabbf1d01615378e839e3a08e0c3c135c5aae496af51765eb63",
+  "unchanged_files": {
+    "backend/agent_runtime/step_execution.py": true,
+    "tests/test_h50_review_regressions.py": true,
+    "docs/implementation/evidence/hup/02-render-cap/2026-10-31-h50-recheck-probes.original.py": true
+  },
+  "red": {
+    "passed": 10,
+    "failed": 1,
+    "seconds": 9.13
+  },
+  "green": {
+    "passed": 38,
+    "failed": 0,
+    "seconds": 2.05
+  },
+  "vaultguard": "clean",
+  "scope": "three review probe files and full test_h50_review_regressions; no full-suite acceptance"
+}

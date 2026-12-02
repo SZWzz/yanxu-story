@@ -1,0 +1,21 @@
+diagnostic: fsync read-only file passed
+task list: 200 {"project_id": "default", "tasks": []}
+session list: 200 {"project_id": "default", "sessions": [], "next_cursor": null, "has_more": false}
+session create: 200
+message submission: 202 {"created": true, "session": {"id": "agent_session_51222af044df43da8b9ccedbffd2e2c5", "project_id": "default", "agent_id": "agent_6b2dd2a1c0254a2aaa18a69e1dc27895", "chapter_id": null, "title": "packaged Agent regression", "context": {}, "authorization_mode": "auto", "created_at": "2026-11-05T12:59:39.741809+00:00", "updated_at": "2026-11-05T12:59:39.741809+00:00", "archived": false}, "turn": null, "submission": {"submission_id": "agent_submission_d98c2ec5b255452cb11eea4f40f9d4ae", "session_id": "agent_session_51222af044df43da8b9ccedbffd2e2c5", "request_id": "packaged-turn-check", "status": "preparing", "turn_id": null, "preparation_attempt": 1, "error_code": "", "error_message": "", "created_at": "2026-11-05T12:59:39.755Z", "updated_at": "2026-11-05T12:59:39.755Z"}}
+final turn: {"id": "agent_turn_5b2b6ecd30d543cfadd64c187bce94a4", "session_id": "agent_session_51222af044df43da8b9ccedbffd2e2c5", "project_id": "default", "status": "succeeded", "pending_interaction": null, "request_id": "packaged-turn-check", "prompt": "请只回复一句确认，不修改文件。", "chapter_id": null, "context": {"agent_request_options": {"reasoning_effort": null, "skills": []}, "context_version": 2, "work_scope": "project", "knowledge_mode": "author", "resolved_knowledge_mode": "author", "scope": "author", "viewer_entity_id": "", "viewer_entity_source": "", "chapter_id": "", "story_position_id": "", "reader_position_id": "", "narration": "unspecified", "requires_context": false, "policy_fingerprint": "2b169a417688629057301ab1449252185e2fdfde8862efcfbcc2a3dd8938f379", "query": "请只回复一句确认，不修改文件。", "agent_memory_snapshot": {"project_id": "default", "agent_id": "agent_6b2dd2a1c0254a2aaa18a69e1dc27895", "memory_revision": 0, "scope_fingerprint": "2b169a417688629057301ab1449252185e2fdfde8862efcfbcc2a3dd8938f379", "sources": [], "omitted": [], "budget": {"token_limit": 1500, "included_tokens": 0, "byte_limit": 8192, "included_bytes": 257}, "fingerprint": "5612cc56002e4f162f13dbca3ceb812dabd8554bd00cc46c64bc691fd0ff6a70"}, "scene": "chapter_generation", "context_char_budget": 120000, "context_token_budget": 13333, "context_window_source": "unknown", "mcp_attachment": {"servers": [], "tool_aliases": [], "errors": []}}, "assistant_text": "Packaged Agent round trip verified.", "error_code": null, "error_message": null, "attempt_count": 1, "created_at": "2026-11-05T12:59:39.788981+00:00", "updated_at": "2026-11-05T12:59:39.927382+00:00", "version": 3, "attempts": [{"id": "agent_attempt_61e9adfe086c4014b9addcd83dd94467", "turn_id": "agent_turn_5b2b6ecd30d543cfadd64c187bce94a4", "run_id": "agent_run_e2df4dc6ff7946459f5fc851f2782f24", "attempt_no": 1, "trigger": "submit", "status": "succeeded", "retry_of_attempt_id": null, "error_code": null, "created_at": "2026-11-05T12:59:39.788981+00:00", "started_at": "2026-11-05T12:59:39.803387+00:00", "completed_at": "2026-11-05T12:59:39.927382+00:00", "usage": {"requests": 1, "tool_calls": 0, "input_tokens": 12, "max_input_tokens": 12, "output_tokens": 8, "total_tokens": 20, "cost": null, "price_version": null, "duration_ms": 65}, "feedback": null}], "usage": {"state": "complete", "attempts": 1, "reported_attempts": 1, "requests": 1, "tool_calls": 0, "input_tokens": 12, "output_tokens": 8, "total_tokens": 20, "cost": null, "price_version": null}, "can_
+packaged Agent turn: passed
+---- frozen sidecar log ----
+INFO:     Started server process [21088]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Vault index rebuilt in 0.00s (0 notes)
+INFO:     Uvicorn running on http://127.0.0.1:65070 (Press CTRL+C to quit)
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [21088]
+
+agent_v2_submissions [('queued', '', '')]
+agent_v2_turns [('succeeded', None, None)]
+agent_v2_attempts [('succeeded', None, None)]

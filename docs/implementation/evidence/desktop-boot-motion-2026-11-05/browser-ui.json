@@ -1,0 +1,47 @@
+{
+  "ok": true,
+  "results": [
+    {
+      "colorScheme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 860
+      },
+      "passed": true
+    },
+    {
+      "colorScheme": "light",
+      "viewport": {
+        "width": 440,
+        "height": 520
+      },
+      "passed": true
+    },
+    {
+      "colorScheme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 860
+      },
+      "passed": true
+    },
+    {
+      "colorScheme": "dark",
+      "viewport": {
+        "width": 440,
+        "height": 520
+      },
+      "passed": true
+    }
+  ],
+  "noDesktopBridge": "static",
+  "phases": [
+    "starting",
+    "error",
+    "first-run",
+    "stopping",
+    "ready",
+    "IPC recovery"
+  ],
+  "reducedMotion": "passed"
+}

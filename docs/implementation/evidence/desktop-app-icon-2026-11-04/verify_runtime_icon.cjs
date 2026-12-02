@@ -1,0 +1,10 @@
+const { createRequire } = require('node:module');
+const { createHash } = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
+const r = createRequire(require.resolve('@electron/packager', { paths: [path.resolve('desktop')] }));
+const asar = r('@electron/asar');
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const png = asar.extractFile(process.argv[2], 'assets/icon.png');
+if (digest(png) !== digest(fs.readFileSync('desktop/assets/icon.png'))) throw new Error('Packaged runtime icon does not match the project mark');
+console.log(JSON.stringify({ runtimeIcon: 'verified', sha256: digest(png) }));

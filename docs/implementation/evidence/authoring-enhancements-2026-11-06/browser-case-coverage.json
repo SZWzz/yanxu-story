@@ -1,0 +1,1132 @@
+{
+  "distinct_cases": 81,
+  "all_have_passing_record": true,
+  "observed_counts": {
+    "browser-verified": 13,
+    "browser-regression": 69,
+    "browser-resize-verified": 8,
+    "browser-release": 46,
+    "perf-release": 2
+  },
+  "cases": [
+    {
+      "file": "browser-tests/authoring-approval.spec.ts",
+      "title": "真实文件审批：先核对服务端diff、技术详情折叠，拒绝前后原稿不变",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "light 1440: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "light 749: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "light 390: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "dark 1440: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "dark 749: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authoring-enhancements.spec.ts",
+      "title": "dark 390: 专注、排版偏好与快开查阅返回保留写作上下文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "light 1440: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "light 749: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "light 390: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "dark 1440: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "dark 749: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-reading.spec.ts",
+      "title": "dark 390: manuscript reading, display options and chapter tabs",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-verified",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/approval-expiry.spec.ts",
+      "title": "审批卡挂到过期：屏幕上收成一个说得出原因的显式状态，且什么都没落库",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/approval.spec.ts",
+      "title": "审批卡：批准之前一笔都不落库，点下去之后那条记忆恰好出现一次",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/approval.spec.ts",
+      "title": "作者按下拒绝之后 › 拒绝之后那一笔既不执行也不再问，屏幕上也不留第二次批准的机会",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authorization-layout.spec.ts",
+      "title": "授权模式 732px light 标题说明同列、行距舒展且不越界",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authorization-layout.spec.ts",
+      "title": "授权模式 732px dark 标题说明同列、行距舒展且不越界",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authorization-layout.spec.ts",
+      "title": "授权模式 390px light 标题说明同列、行距舒展且不越界",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/authorization-layout.spec.ts",
+      "title": "授权模式 390px dark 标题说明同列、行距舒展且不越界",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/blueprint-layout.spec.ts",
+      "title": "蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅深色无横向溢出",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/chapter-review-revision.spec.ts",
+      "title": "作者确认章节报告后可逐段接受、保存恢复并显式写入候选",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "knowledge 732px light 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "reference 732px light 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "knowledge 732px dark 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "reference 732px dark 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "knowledge 390px light 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "reference 390px light 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "knowledge 390px dark 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/composer-popover-layout.spec.ts",
+      "title": "reference 390px dark 文字层级与布局一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-lazy-loading.spec.ts",
+      "title": "文稿首次打开等待编辑器 chunk，加载期间返回不会让迟到结果重开工作区",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-lazy-loading.spec.ts",
+      "title": "编辑器模块等作者选中文稿后再加载，且加载完成后恢复可编辑正文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-lazy-loading.spec.ts",
+      "title": "文稿 chunk 未完成时切项目，旧项目的迟到加载不挂到新项目",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/document-lazy-loading.spec.ts",
+      "title": "文稿 chunk 失败时提供局部返回，手动刷新后可恢复",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "中文输入法：组合期间不落草稿，上屏后文本与光标一致",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "列表续行与退出，全部走真实按键",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "切换标签不丢草稿和撤销历史",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "放大文稿再返回：撤销、未保存、滚动位置与选区都不丢",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "模型没配好也不挡人工编辑：能打字、能保存、服务端真的收到",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "十万字文档：打开、输入与滚动实测",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "刷新后本机草稿回来，服务端文件没有被偷偷写入",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "服务端已有新版本时，本机草稿先问一句再决定",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "预览不会执行文档里的东西，内部链接回到应用内",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/editor.spec.ts",
+      "title": "关闭带草稿的标签会被拦住，保存才写入服务器",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/layout.spec.ts",
+      "title": "wide desktop › splits into conversation + dock with a draggable separator",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/layout.spec.ts",
+      "title": "wide desktop › maximize gives the dock the whole area right of the rail",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/layout.spec.ts",
+      "title": "narrow window › shows exactly one face and offers a switcher",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/layout.spec.ts",
+      "title": "narrow window › the collapsed rail never wraps its text into a single column",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "图谱切换：取消留在原编辑区，保留草稿后返回仍是未保存的正文",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "保存并离开写入服务端，刷新后仍是保存值",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "放弃修改回到服务端值，且干净编辑区离开时不再打扰",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "保存失败时不离开，正文仍在编辑区",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "首页、任务与文稿入口同样先问；取消后仍停在故事资料面",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "档案区（人物设定）同样受保护，连点只问一次",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/material-navigation-guard.spec.ts",
+      "title": "切项目也要先问资料面的未保存输入：取消留原地",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "项目管理的脚本与样式只在打开切换器时加载",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "工作面分别显示局部加载状态，快速切面后迟到的旧模块不会覆盖当前工作区",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "工作面 chunk 未完成时切项目，旧项目的迟到模块不会挂到新项目",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "图谱打开资料的深链在资料面异步挂载后仍选中指定条目",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "创作起步的资料盘点入口进入工作流资料面",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "故事资料 chunk 失败后局部返回，刷新后可以恢复",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "蓝图 chunk 失败后局部返回，刷新后可以恢复",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "交付 chunk 失败后局部返回，刷新后可以恢复",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/optional-workspaces-lazy-loading.spec.ts",
+      "title": "多目标任务 chunk 失败后局部返回，刷新后可以恢复",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/perf-budget.spec.ts",
+      "title": "T20 性能门禁（§10.3） › 1000 个 MD 的树：展开文稿与输入反馈的 P95",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "perf-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/perf-budget.spec.ts",
+      "title": "T20 性能门禁（§10.3） › 1000 条历史消息的会话：打开、渲染与滚到最新",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "perf-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/plan-step-approval.spec.ts",
+      "title": "计划步骤的具体写入在批准前不落盘，批准后恢复并完成",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "写作查资料保留正文，本章关联与最近查看可返回，编辑选择保留草稿保护",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "文稿并排时资料详情保留阅读宽度，返回列表后可继续查找",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "新建资料按钮的浅深色文字均可读",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "搜索与整行选中保持一致，技术信息默认收起且可查看",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "设定采用段落阅读，人物性格优先且故事关联按需查看",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/story-material-layout.spec.ts",
+      "title": "390px 详情保留正文滚动区、编辑入口与返回列表",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-release",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "390px 已注册章节的所有工具栏动作均可点击，正文仍保留阅读宽度",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": false
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "390px 交付问题章节有可读宽度，操作完整落在容器内",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "390px 路由模式四项都在控件边界内，切分组保留项目草稿",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "图谱普通关系边可辨认，缩小容器后仍能看到选中节点",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "尺寸变化后图谱选中节点仍在画布内",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "已有普通会话的项目可从 UI 启用计划并审阅具体步骤",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "/plan 从首页进入时只建会话并打开表单，取消后没有计划或模型回合",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "browser-tests/ui-optimization.spec.ts",
+      "title": "纯手工章节可明确确认完成后生成交付文件，刷新仍保留",
+      "passed": true,
+      "observations": [
+        {
+          "log": "browser-regression",
+          "passed": true
+        },
+        {
+          "log": "browser-resize-verified",
+          "passed": true
+        }
+      ]
+    }
+  ]
+}

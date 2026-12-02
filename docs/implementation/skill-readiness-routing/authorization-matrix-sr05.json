@@ -1,0 +1,2999 @@
+{
+  "authorization_modes": [
+    "ask",
+    "auto",
+    "full"
+  ],
+  "baseline": {
+    "path": "docs/implementation/skill-readiness-routing/authorization-matrix-sr00.json",
+    "sha256": "5668660791d9d41db5e70fc2aafe29a42b3dcedc37db7c531a3e195cc12d04fc",
+    "tool_count": 115
+  },
+  "captured_at": "2026-10-18T23:18:52.773057+08:00",
+  "current_matrix_sha256": "e1f3ed295884938e255c9d71fbbb70bd96c1f5c8a1c290af7d51f39a6c617209",
+  "current_tool_count": 115,
+  "definition_metadata_difference_tools": [
+    "manage_chapter",
+    "refactor_story_semantics",
+    "run_story_narrative",
+    "write_chapter"
+  ],
+  "matrix": [
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "add_story_position_precedence",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "story.semantics",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "analyze_chapter_semantics",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.impact",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "analyze_story_change",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "workspace.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "apply_patch",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "workspace_write"
+      ]
+    },
+    {
+      "access": "author_action",
+      "category": "story.materials.apply",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        }
+      },
+      "name": "apply_story_proposals",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "context.artifact",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "artifact.read",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "conversation.story_direction",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "ask_story_direction",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "conversation.question",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "ask_user_question",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "math.calculate",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "calculate",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_material_extension_field",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "schema_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.review",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_audit",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "audit_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_card_set",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.delivery",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_delivery",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "delivery_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_narrative_run",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "workflow_run"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_position",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_relation_type",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "schema_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "create_story_setting_run",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "workflow_run"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "agent.delegation",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "delegate_readonly_analysis",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.history",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "diff_story_commit",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "discard_story_card_set",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "conversation.story_direction",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "draw_cards",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "propose",
+      "category": "story.chapter.drafts",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "finalize_chapter_draft",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "story.semantics",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "find_story_semantic_references",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "agent.memory",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "forget_agent_memory",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "project_memory_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "agent.memory",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_agent_memory",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "runtime.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_agent_runtime",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.context",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_current_context",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_material_detail",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_material_extension_properties",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_material_schema",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_material_state_at_position",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_card_set",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.delivery",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_delivery",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.entities",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_entity",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.facts",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_fact",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.graph",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_graph",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_narrative_run",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.project",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_project",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.relationships",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_relationship",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.rules",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_rules",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.threads",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_thread",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "get_story_time_model",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "workspace.git",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "git_diff",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "workspace.git",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "git_status",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "skills.content",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "inspect_attached_skill_archive",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "skills.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "install_attached_skill_archive",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "project_skill_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "workspace.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_directory",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.proposals",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_pending_proposals",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "skills.catalog",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_skills",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.review",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_audits",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_card_sets",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.chapters",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_chapters",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.history",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_commits",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_deliveries",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.diagnostics",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_diagnostics",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_draft_candidates",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.entities",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_entities",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.facts",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_facts",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.review",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_findings",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_narrative_runs",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.relationships",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_relation_types",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.relationships",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_relationships",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_setting_candidates",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.threads",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "list_story_threads",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.chapters",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "manage_chapter",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write",
+        "document_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "skills.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "manage_skill",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "project_skill_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "agent.history",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "open_agent_history",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.context",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "open_story_knowledge",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.context",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "preview_story_context",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.delivery",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "preview_story_delivery",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "agent.memory",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "propose_agent_memory",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "story.materials",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "query_story_state",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "blueprint.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "read_blueprint",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "read_chapter",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "workspace.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "read_document",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "workspace.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "read_file",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "refactor_story_semantics",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write",
+        "document_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.proposals",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "reject_story_proposals",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "replace_story_card",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "conversation.question.discovery",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "request_tool_capabilities",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "workspace.command",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "run_bash",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "external_process",
+        "workspace_mutation"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "high_risk_requires_approval",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "run_story_narrative",
+      "requires_approval": true,
+      "risk_level": "high",
+      "side_effects": [
+        "candidate_write",
+        "workflow_run"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "agent.history",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "search_agent_history",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "agent.memory",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "search_agent_memory",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "workspace.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "search_files",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.read",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "search_story",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "story.context",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "search_story_context",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "select_story_card",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "blueprint.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_blueprint_proposal",
+      "requires_approval": true,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_chapter_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.chapter.drafts",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_chapter_draft_segment",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_entity_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_fact_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_material_change",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_relationship_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_semantic_refactor",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_story_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_story_changeset",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_story_draft_candidate",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_story_setting_candidates",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "propose",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "stage_thread_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "story.evidence",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "trace_story_evidence",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.narrative",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "update_story_card",
+      "requires_approval": true,
+      "risk_level": "low",
+      "side_effects": [
+        "candidate_write"
+      ]
+    },
+    {
+      "access": "read",
+      "category": "story.propose",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "validate_story_changeset",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "skills.content",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "view_skill",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "web.search",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "web_fetch",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "read",
+      "category": "web.search",
+      "modes": {
+        "ask": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "read_only",
+          "requires_user_approval": false
+        }
+      },
+      "name": "web_search",
+      "requires_approval": false,
+      "risk_level": "low",
+      "side_effects": []
+    },
+    {
+      "access": "mutate",
+      "category": "story.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": false,
+          "reason": "author_confirmation_required",
+          "requires_user_approval": true
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_chapter",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write",
+        "document_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_entity_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_fact_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "workspace.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_file",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "workspace_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_material_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_relationship_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_story_time_model",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    },
+    {
+      "access": "mutate",
+      "category": "story.materials.write",
+      "modes": {
+        "ask": {
+          "allowed": false,
+          "reason": "author_approval_required",
+          "requires_user_approval": true
+        },
+        "auto": {
+          "allowed": true,
+          "reason": "author_project_grant",
+          "requires_user_approval": false
+        },
+        "full": {
+          "allowed": true,
+          "reason": "full_access_grant",
+          "requires_user_approval": false
+        }
+      },
+      "name": "write_thread_change",
+      "requires_approval": true,
+      "risk_level": "medium",
+      "side_effects": [
+        "canon_write"
+      ]
+    }
+  ],
+  "mode_decisions_identical": true,
+  "mode_difference_tools": [],
+  "schema_version": 1,
+  "tool_name_delta": []
+}

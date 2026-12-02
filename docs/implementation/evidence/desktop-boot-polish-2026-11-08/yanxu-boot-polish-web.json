@@ -1,0 +1,9 @@
+{
+  "origin": "http://127.0.0.1:8765",
+  "health": "ok",
+  "served_index_sha256": "96298fdb6401469db996da341167a7b4722514a8931ba566067cceaf1126346b",
+  "entry_assets_verified": 5,
+  "default_exists": true,
+  "default_implicit": false,
+  "default_named": true
+}

@@ -1,0 +1,10 @@
+[vaultguard] clean: no test touched <REPO>/data/.storyide
+E   AssertionError: {'plan_turn_status': 'running', 'plan_attempt_status': 'running', 'next_claim': None}
+E   AssertionError: {'plan_turn_status': 'running', 'plan_attempt_status': 'running', 'next_claim': None}
+E   AssertionError: {'plan_turn_status': 'running', 'plan_attempt_status': 'running', 'next_claim': None}
+E   AssertionError: {'receipt_read_refused': 'budget_refused: this tool dispatch has no budget right', 'host_entries': ['write_file'], 'actual_dispatches': 1}
+FAILED docs/implementation/reviews/2026-11-03-hup-recheck-probes.py::test_a_resume_exception_does_not_leave_the_shared_execution_slot_occupied[injected_conflict]
+FAILED docs/implementation/reviews/2026-11-03-hup-recheck-probes.py::test_a_resume_exception_does_not_leave_the_shared_execution_slot_occupied[future_checkpoint]
+FAILED docs/implementation/reviews/2026-11-03-hup-recheck-probes.py::test_a_resume_exception_does_not_leave_the_shared_execution_slot_occupied[paused_after_approval]
+FAILED docs/implementation/reviews/2026-11-03-hup-recheck-probes.py::test_an_applied_write_receipt_remains_readable_without_a_new_dispatch_budget
+4 failed, 1 passed in 1.54s

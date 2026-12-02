@@ -1,0 +1,22 @@
+[
+  {
+    "archive": "Yanxu Story-win32-x64-0.6.0-a1.zip",
+    "runtimeIcon": "verified",
+    "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2"
+  },
+  {
+    "archive": "Yanxu Story-linux-x64-0.6.0-a1.zip",
+    "runtimeIcon": "verified",
+    "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2"
+  },
+  {
+    "archive": "Yanxu Story-darwin-x64-0.6.0-a1.zip",
+    "runtimeIcon": "verified",
+    "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2"
+  },
+  {
+    "archive": "Yanxu Story-darwin-arm64-0.6.0-a1.zip",
+    "runtimeIcon": "verified",
+    "sha256": "33524044ef0ff3db77c25a49462ff90c209fdd6f086a7c62e51032264b31e9d2"
+  }
+]

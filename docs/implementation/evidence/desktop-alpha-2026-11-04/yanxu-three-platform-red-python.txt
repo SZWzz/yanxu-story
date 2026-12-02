@@ -1,0 +1,124 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_linux_verifier_requires_the_requested_architecture ____________
+
+self = ArgumentParser(prog='verify-artifacts.py', usage=None, description='Fail the build when a maker silently produced no i...latform win32 --arch x64\n', formatter_class=<class 'argparse.HelpFormatter'>, conflict_handler='error', add_help=True)
+args = ['--platform', 'linux', '--arch', 'x64']
+namespace = Namespace(platform=None, arch=None), intermixed = False
+
+    def _parse_known_args2(self, args, namespace, intermixed):
+        if args is None:
+            # args default to the system args
+            args = _sys.argv[1:]
+        else:
+            # make sure that args are mutable
+            args = list(args)
+    
+        # default Namespace built from parser defaults
+        if namespace is None:
+            namespace = Namespace()
+    
+        # add any action defaults that aren't present
+        for action in self._actions:
+            if action.dest is not SUPPRESS:
+                if not hasattr(namespace, action.dest):
+                    if action.default is not SUPPRESS:
+                        setattr(namespace, action.dest, action.default)
+    
+        # add any parser defaults that aren't present
+        for dest in self._defaults:
+            if not hasattr(namespace, dest):
+                setattr(namespace, dest, self._defaults[dest])
+    
+        # parse the arguments and exit if there are any errors
+        if self.exit_on_error:
+            try:
+>               namespace, args = self._parse_known_args(args, namespace, intermixed)
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:1943: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2184: in _parse_known_args
+    start_index = consume_optional(start_index)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2113: in consume_optional
+    take_action(action, args, option_string)
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2003: in take_action
+    argument_values = self._get_values(action, argument_strings)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2514: in _get_values
+    self._check_value(action, value)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = ArgumentParser(prog='verify-artifacts.py', usage=None, description='Fail the build when a maker silently produced no i...latform win32 --arch x64\n', formatter_class=<class 'argparse.HelpFormatter'>, conflict_handler='error', add_help=True)
+action = _StoreAction(option_strings=['--platform'], dest='platform', nargs=None, const=None, default=None, type=None, choices=['darwin', 'win32'], required=True, help=None, metavar=None)
+value = 'linux'
+
+    def _check_value(self, action, value):
+        # converted value must be one of the choices (if specified)
+        choices = action.choices
+        if choices is not None:
+            if isinstance(choices, str):
+                choices = iter(choices)
+            if value not in choices:
+                args = {'value': str(value),
+                        'choices': ', '.join(map(str, action.choices))}
+                msg = _('invalid choice: %(value)r (choose from %(choices)s)')
+>               raise ArgumentError(action, msg % args)
+E               argparse.ArgumentError: argument --platform: invalid choice: 'linux' (choose from darwin, win32)
+
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2573: ArgumentError
+
+During handling of the above exception, another exception occurred:
+
+tmp_path = PosixPath('<temporary-path>')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1067adeb0>
+
+    def test_linux_verifier_requires_the_requested_architecture(tmp_path, monkeypatch):
+        script = Path(__file__).resolve().parents[1] / "desktop/scripts/verify-artifacts.py"
+        spec = importlib.util.spec_from_file_location("desktop_artifact_verifier", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setattr(module, "ROOT", tmp_path)
+        monkeypatch.setattr(module, "MAKE_ROOT", tmp_path / "make")
+        archive = module.MAKE_ROOT / "zip/linux/arm64/Yanxu Story-linux-arm64.zip"
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b"wrong architecture")
+        monkeypatch.setattr("sys.argv", [str(script), "--platform", "linux", "--arch", "x64"])
+>       assert module.main() == 1
+               ^^^^^^^^^^^^^
+
+tests/test_desktop_artifacts.py:17: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+desktop/scripts/verify-artifacts.py:36: in main
+    args = parser.parse_args()
+           ^^^^^^^^^^^^^^^^^^^
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:1904: in parse_args
+    args, argv = self.parse_known_args(args, namespace)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:1914: in parse_known_args
+    return self._parse_known_args2(args, namespace, intermixed=False)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:1945: in _parse_known_args2
+    self.error(str(err))
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2650: in error
+    self.exit(2, _('%(prog)s: error: %(message)s\n') % args)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = ArgumentParser(prog='verify-artifacts.py', usage=None, description='Fail the build when a maker silently produced no i...latform win32 --arch x64\n', formatter_class=<class 'argparse.HelpFormatter'>, conflict_handler='error', add_help=True)
+status = 2
+message = "verify-artifacts.py: error: argument --platform: invalid choice: 'linux' (choose from darwin, win32)\n"
+
+    def exit(self, status=0, message=None):
+        if message:
+            self._print_message(message, _sys.stderr)
+>       _sys.exit(status)
+E       SystemExit: 2
+
+<HOME>/.pyenv/versions/3.12.13/lib/python3.12/argparse.py:2637: SystemExit
+----------------------------- Captured stderr call -----------------------------
+usage: verify-artifacts.py [-h] --platform {darwin,win32} --arch {arm64,x64}
+verify-artifacts.py: error: argument --platform: invalid choice: 'linux' (choose from darwin, win32)
+=========================== short test summary info ============================
+FAILED tests/test_desktop_artifacts.py::test_linux_verifier_requires_the_requested_architecture
+1 failed in 0.33s

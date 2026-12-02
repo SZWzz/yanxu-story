@@ -1,0 +1,26 @@
+{
+  "origin": "http://127.0.0.1:8765",
+  "entry_asset_count": 5,
+  "checks": [
+    {
+      "path": "/static/assets/index-CaHhcY4m.js",
+      "matches_dist": true
+    },
+    {
+      "path": "/static/assets/react-runtime-D1PwOGK2.js",
+      "matches_dist": true
+    },
+    {
+      "path": "/static/assets/task-shared-CiTh3w0A.js",
+      "matches_dist": true
+    },
+    {
+      "path": "/static/assets/default-task-rpVtMiw6.js",
+      "matches_dist": true
+    },
+    {
+      "path": "/static/assets/index-DTP-wecK.css",
+      "matches_dist": true
+    }
+  ]
+}

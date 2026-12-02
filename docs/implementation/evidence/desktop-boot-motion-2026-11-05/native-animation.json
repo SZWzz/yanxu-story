@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "firstRunLogo": "loaded from actual ASAR",
+  "loadingFrames": 77,
+  "opacityRange": [
+    0.48,
+    0.999999
+  ],
+  "startup": "ready",
+  "workspace": "isolated temporary folder",
+  "authorApp": "untouched"
+}

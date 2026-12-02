@@ -1,0 +1,42 @@
+{
+  "wheel": "yanxu_harness-0.5.0a1-py3-none-any.whl",
+  "requirement": "yanxu-harness==0.5.0a1",
+  "base": {
+    "sdk_spec": false,
+    "sdk_available": false,
+    "adapter_import_loaded_sdk": false,
+    "load_sdk": "McpExtraMissing",
+    "load_sdk_message": "the MCP client adapter needs the 'mcp' extra: pip install 'yanxu-harness[mcp]'",
+    "discover": "dependency_missing: the optional MCP SDK is not installed; pip install 'yanxu-harness[mcp]'",
+    "status": "dependency_missing"
+  },
+  "extra": {
+    "sdk_available": true,
+    "protocols": [
+      "2024-11-05",
+      "2025-03-26",
+      "2025-06-18",
+      "2025-11-25",
+      "2026-07-28"
+    ]
+  },
+  "ok": true,
+  "extra_requirements_from_wheel": [
+    "mcp==2.3.0",
+    "jsonschema>=4.20.0"
+  ],
+  "constrained_by": "requirements.txt (extras stripped)",
+  "wheelhouse_distributions": 29,
+  "offline_install": true,
+  "checks": {
+    "base_has_no_sdk": true,
+    "base_import_is_lazy": true,
+    "base_reports_missing": true,
+    "base_load_sdk_raises_extra_missing": true,
+    "base_discover_is_dependency_missing": true,
+    "base_status_is_dependency_missing": true,
+    "extra_has_sdk": true,
+    "extra_pins_both_protocols": true,
+    "installed_offline_from_a_wheelhouse": true
+  }
+}

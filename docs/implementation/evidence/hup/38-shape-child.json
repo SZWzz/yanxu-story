@@ -1,0 +1,24 @@
+{
+  "conditions": {
+    "shape": "in-process scripted provider; no network; no budget decision",
+    "turns": 3
+  },
+  "shapes_ms": {
+    "ordinary_turn": {
+      "n": 3,
+      "p50": 124.1
+    },
+    "plan_1_step": {
+      "n": 3,
+      "p50": 60.0
+    },
+    "plan_3_steps": {
+      "n": 3,
+      "p50": 128.8
+    },
+    "child_batch_2": {
+      "n": 3,
+      "p50": 235.2
+    }
+  }
+}

@@ -1,0 +1,58 @@
+2026-11-03 current working tree frontend review
+No production source / test assertion changes by this review.
+npm --prefix frontend run build: PASS (typecheck + Vite + map/digest checks)
+npm --prefix frontend test: 1742 passed / 25 failed, 8 failed files / 158 passed files
+npm --prefix frontend run test:browser: 237 passed / 18 failed / 2 did not run (257 total), 15.1m
+The full browser run used existing isolated test backends and local stub providers; not a real-provider quality canary.
+
+Unit failure nodes:
+ FAIL  src/App.test.tsx > <App> > searches on the server through the T13 parameter instead of filtering what loaded
+ FAIL  src/App.test.tsx > <App> > opening a task reads its timeline and holds exactly one event stream
+ FAIL  src/App.test.tsx > <App> > renders a provider failure as the server reported it, not as an empty answer
+ FAIL  src/App.test.tsx > <App> > sends the composer text to the real message endpoint with a request id
+ FAIL  src/App.test.tsx > <App> > blocks the composer with a reason when no task is open
+ FAIL  src/design/numeric-guard.test.ts > 读数一律等宽 > 对话 · 尝试与用量 带 font-mono 或 numeric
+ FAIL  src/design/scale-guard.test.ts > 元素之间的距离走 4pt 网格 > 不存在元素之间的半格间距
+ FAIL  src/design/scale-guard.test.ts > 圆角只有四档 > 不存在越档或任意值的圆角
+ FAIL  src/design/scale-guard.test.ts > 退休的散值（U02 迁移完成后解封） > 源码里不存在 10px / 12px / 14px / 16px / 19px 的字号
+ FAIL  src/design/token-guard.test.ts > 颜色类名必须来自那一张色板 > 没有任何用了但色板里没有的颜色类名
+ FAIL  src/services/agent.test.ts > session mutations > creates a session in one named project
+ FAIL  src/shell/ProjectShell.test.tsx > ProjectShell > refreshes a clean open document before locating fresh review evidence
+ FAIL  src/shell/ProjectShell.test.tsx > ProjectShell > moves story and delivery into the left navigation while preserving both document entries
+ FAIL  src/shell/ProjectShell.test.tsx > F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正文 > 宽屏（侧栏是常驻栏）选任务不该把侧栏收起来
+ FAIL  src/features/agent/Composer.test.tsx > composer task type > 工作流通过 slash 菜单选择，四项都在且默认不显示额外说明
+ FAIL  src/features/agent/Composer.test.tsx > composer slash commands and target selection > shows workflows and targets in one command palette and selection never sends the draft
+ FAIL  src/features/agent/Composer.test.tsx > composer document import > opens the picker and leaves the draft untouched when the chooser is canceled
+ FAIL  src/features/agent/Composer.test.tsx > composer document import > imports Markdown from the plus button, adds successful documents as @ references, and preserves the draft
+ FAIL  src/features/agent/Composer.test.tsx > composer document import > does not add a context reference or clear the draft when import fails
+ FAIL  src/features/agent/Timeline.test.tsx > Timeline > lists what an approval will do before offering 批准
+ FAIL  src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 运行中的回合把真实工具步骤显示在即时活动区，并保留取消操作
+ FAIL  src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 执行记录展开真实工具状态，Coding 显示文件路径但隐藏调用 ID 与结果
+ FAIL  src/features/agent/Timeline.test.tsx > Timeline 与成果卡片 > 真实思考流自动展开，并在最终回答开始时收起，思考段落错峰入场
+ FAIL  src/features/agent/Timeline.test.tsx > 结构化资料采用结果 > 直接显示部分采用和已确认提交，不能把工具成功当成全部完成
+ FAIL  src/features/agent/Timeline.test.tsx > Agent 能力状态 > 能力状态不显示时，同回合的已完成写入仍然可见
+
+Browser failure nodes:
+  1) browser-tests/agent-author-mode.spec.ts:51:1 › 作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID 发送 ────────────────
+  2) browser-tests/agent-runtime.spec.ts:170:1 › Agent 授权方式使用非模态单选 Popover，保留说明、草稿并关闭后回焦 ───────────
+  3) browser-tests/agent-workspace.spec.ts:163:1 › the authorization mode is a value on the wire, not a label 
+  4) browser-tests/agent-workspace.spec.ts:283:1 › the chosen workflow is sent and becomes part of the turn record 
+  5) browser-tests/approval-expiry.spec.ts:124:1 › 审批卡挂到过期：屏幕上收成一个说得出原因的显式状态，且什么都没落库 ───────────────
+  6) browser-tests/approval.spec.ts:85:1 › 审批卡：批准之前一笔都不落库，点下去之后那条记忆恰好出现一次 ──────────────────────────
+  7) browser-tests/approval.spec.ts:216:3 › 作者按下拒绝之后 › 拒绝之后那一笔既不执行也不再问，屏幕上也不留第二次批准的机会 ──────────────
+  8) browser-tests/authorization-mode.spec.ts:80:1 › 界面切到「自动执行」：PATCH 被收下、服务端记住这一档，下一笔低风险写就不再弹卡 ────
+  9) browser-tests/cancel.spec.ts:59:1 › 进行中的回合：按下取消，服务端收下并停在「已取消」，不会被当成回答完成 ───────────────────────
+  10) browser-tests/capability-status.spec.ts:278:1 › 取消后保留已生效能力事实，旧 Provider 响应不能再触发写入 ────────────
+  11) browser-tests/capability-status.spec.ts:365:1 › 租约过期恢复后显式重试生成新 run，旧 Provider 正文不能覆盖新结果 ──────
+  12) browser-tests/graph-face.spec.ts:44:1 › 画布支持拖动摆放、缩放平移，并能手动保存资料关系 ─────────────────────────────
+  13) browser-tests/material-details.spec.ts:25:1 › 同名的组织与地点按稳定 ID 互相打开，详情里没有编出来的上级层级 ──────────────
+  14) browser-tests/material-details.spec.ts:74:1 › 信息三轴各自成行：没登记就说没登记，模型范围默认仅作者查阅 ──────────────────
+  15) browser-tests/retrieval-index.spec.ts:41:1 › 打开检索组只读状态：基础安装回退，且不改任何东西 ────────────────────────
+  16) browser-tests/shell.spec.ts:3:1 › the built bundle boots against the real backend ────────────
+  17) browser-tests/shell.spec.ts:77:1 › every brand URL the entry document names is actually served 
+  18) browser-tests/story-material-layout.spec.ts:243:1 › 390px 详情保留正文滚动区、编辑入口与返回列表 ────────────────
+
+Browser summary:
+  18 failed
+  2 did not run
+  237 passed (15.1m)

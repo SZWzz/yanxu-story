@@ -1,0 +1,642 @@
+
+> yanxu-story-frontend@0.6.0-a1 test
+> vitest run src/features/settings/AboutPanel.test.tsx
+
+
+ RUN  v4.1.11 <repo>/frontend
+
+ ❯ src/features/settings/AboutPanel.test.tsx (11 tests | 5 failed) 1133ms
+   × shows the runtime version and project links without checking for updates on open 29ms
+   × uses the installed Harness version returned by the server 1008ms
+   × keeps the app version usable when Harness metadata is unavailable: undefined 11ms
+   × keeps the app version usable when Harness metadata is unavailable: null 8ms
+   × keeps the app version usable when Harness metadata is unavailable:  7ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/features/settings/AboutPanel.test.tsx > shows the runtime version and project links without checking for updates on open
+TestingLibraryElementError: Unable to find an element with the text: Harness 版本. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-label[39m=[32m"关于"[39m
+      [33mclass[39m=[32m"space-y-8"[39m
+      [33mdata-testid[39m=[32m"about-panel"[39m
+    [36m>[39m
+      [36m<header[39m
+        [33mclass[39m=[32m"flex items-center gap-4"[39m
+      [36m>[39m
+        [36m<img[39m
+          [33malt[39m=[32m""[39m
+          [33mclass[39m=[32m"size-12 shrink-0"[39m
+          [33mheight[39m=[32m"48"[39m
+          [33msrc[39m=[32m"/static/logo.svg"[39m
+          [33mwidth[39m=[32m"48"[39m
+        [36m/>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"min-w-0"[39m
+        [36m>[39m
+          [36m<h2[39m
+            [33mclass[39m=[32m"text-title font-semibold text-ink"[39m
+          [36m>[39m
+            [0m关于 Yanxu Story[0m
+          [36m</h2>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"mt-1 text-ui text-ink-2"[39m
+          [36m>[39m
+            [0m本地优先的长篇创作工作区[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</header>[39m
+      [36m<dl[39m
+        [33mclass[39m=[32m"space-y-3 text-ui"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-x-6 gap-y-2"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m当前版本[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"font-mono text-ink"[39m
+            [33mdata-testid[39m=[32m"about-version"[39m
+          [36m>[39m
+            [0mv0.6.0a1[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex items-center gap-6"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m开源协议[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"text-ink"[39m
+          [36m>[39m
+            [0mMIT[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+      [36m</dl>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-updates-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-updates-title"[39m
+        [36m>[39m
+          [0m软件更新[0m
+        [36m</h3>[39m
+        [36m<p[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+        [36m>[39m
+          [0m手动查询 GitHub 上的最新正式版本。[0m
+        [36m</p>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-3"[39m
+        [36m>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"inline-flex items-center justify-center font-medium select-none transition-[transform,background-color,opacity] duration-150 ease-out active:scale-[0.96] disabled:opacity-50 disabled:pointer-events-none bg-surface text-ink shadow-btn hover:bg-inset aria-expanded:bg-hover h-[27px] px-3 text-ui leading-none rounded-full gap-2"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0m检查更新[0m
+          [36m</button>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/releases"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m查看所有版本[0m
+          [36m</a>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33maria-atomic[39m=[32m"true"[39m
+          [33maria-live[39m=[32m"polite"[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+          [33mrole[39m=[32m"status"[39m
+        [36m>[39m
+          [0m尚未检查更新。[0m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-project-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-project-title"[39m
+        [36m>[39m
+          [0m项目与反馈[0m
+        [36m</h3>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-col gap-3"[39m
+        [36m>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0mGitHub · SZWzz/yanxu-story[0m
+          [36m</a>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/issues"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m反馈问题与建议[0m
+          [36m</a>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+ ❯ Object.getElementError node_modules/@testing-library/dom/dist/config.js:37:19
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:76:38
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:52:17
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:95:19
+ ❯ src/features/settings/AboutPanel.test.tsx:28:17
+     26|   render(<AboutPanel />);
+     27|   expect(await screen.findByText('v0.6.0a1')).toBeTruthy();
+     28|   expect(screen.getByText('Harness 版本')).toBeTruthy();
+       |                 ^
+     29|   expect(screen.getByTestId('about-harness-version').textContent).toBe…
+     30|   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  src/features/settings/AboutPanel.test.tsx > uses the installed Harness version returned by the server
+TestingLibraryElementError: Unable to find an element by: [data-testid="about-harness-version"]
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-label[39m=[32m"关于"[39m
+      [33mclass[39m=[32m"space-y-8"[39m
+      [33mdata-testid[39m=[32m"about-panel"[39m
+    [36m>[39m
+      [36m<header[39m
+        [33mclass[39m=[32m"flex items-center gap-4"[39m
+      [36m>[39m
+        [36m<img[39m
+          [33malt[39m=[32m""[39m
+          [33mclass[39m=[32m"size-12 shrink-0"[39m
+          [33mheight[39m=[32m"48"[39m
+          [33msrc[39m=[32m"/static/logo.svg"[39m
+          [33mwidth[39m=[32m"48"[39m
+        [36m/>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"min-w-0"[39m
+        [36m>[39m
+          [36m<h2[39m
+            [33mclass[39m=[32m"text-title font-semibold text-ink"[39m
+          [36m>[39m
+            [0m关于 Yanxu Story[0m
+          [36m</h2>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"mt-1 text-ui text-ink-2"[39m
+          [36m>[39m
+            [0m本地优先的长篇创作工作区[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</header>[39m
+      [36m<dl[39m
+        [33mclass[39m=[32m"space-y-3 text-ui"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-x-6 gap-y-2"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m当前版本[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"font-mono text-ink"[39m
+            [33mdata-testid[39m=[32m"about-version"[39m
+          [36m>[39m
+            [0mv0.6.0a1[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex items-center gap-6"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m开源协议[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"text-ink"[39m
+          [36m>[39m
+            [0mMIT[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+      [36m</dl>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-updates-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-updates-title"[39m
+        [36m>[39m
+          [0m软件更新[0m
+        [36m</h3>[39m
+        [36m<p[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+        [36m>[39m
+          [0m手动查询 GitHub 上的最新正式版本。[0m
+        [36m</p>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-3"[39m
+        [36m>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"inline-flex items-center justify-center font-medium select-none transition-[transform,background-color,opacity] duration-150 ease-out active:scale-[0.96] disabled:opacity-50 disabled:pointer-events-none bg-surface text-ink shadow-btn hover:bg-inset aria-expanded:bg-hover h-[27px] px-3 text-ui leading-none rounded-full gap-2"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0m检查更新[0m
+          [36m</button>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/releases"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m查看所有版本[0m
+          [36m</a>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33maria-atomic[39m=[32m"true"[39m
+          [33maria-live[39m=[32m"polite"[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+          [33mrole[39m=[32m"status"[39m
+        [36m>[39m
+          [0m尚未检查更新。[0m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-project-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-project-title"[39m
+        [36m>[39m
+          [0m项目与反馈[0m
+        [36m</h3>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-col gap-3"[39m
+        [36m>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0mGitHub · SZWzz/yanxu-story[0m
+          [36m</a>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/issues"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m反馈问题与建议[0m
+          [36m</a>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-label[39m=[32m"关于"[39m
+      [33mclass[39m=[32m"space-y-8"[39m
+      [33mdata-testid[39m=[32m"about-panel"[39m
+    [36m>[39m
+      [36m<header[39m
+        [33mclass[39m=[32m"flex items-center gap-4"[39m
+      [36m>[39m
+        [36m<img[39m
+          [33malt[39m=[32m""[39m
+          [33mclass[39m=[32m"size-12 shrink-0"[39m
+          [33mheight[39m=[32m"48"[39m
+          [33msrc[39m=[32m"/static/logo.svg"[39m
+          [33mwidth[39m=[32m"48"[39m
+        [36m/>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"min-w-0"[39m
+        [36m>[39m
+          [36m<h2[39m
+            [33mclass[39m=[32m"text-title font-semibold text-ink"[39m
+          [36m>[39m
+            [0m关于 Yanxu Story[0m
+          [36m</h2>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"mt-1 text-ui text-ink-2"[39m
+          [36m>[39m
+            [0m本地优先的长篇创作工作区[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</header>[39m
+      [36m<dl[39m
+        [33mclass[39m=[32m"space-y-3 text-ui"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-x-6 gap-y-2"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m当前版本[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"font-mono text-ink"[39m
+            [33mdata-testid[39m=[32m"about-version"[39m
+          [36m>[39m
+            [0mv0.6.0a1[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex items-center gap-6"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m开源协议[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"text-ink"[39m
+          [36m>[39m
+            [0mMIT[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+      [36m</dl>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-updates-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-updates-title"[39m
+        [36m>[39m
+          [0m软件更新[0m
+        [36m</h3>[39m
+        [36m<p[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+        [36m>[39m
+          [0m手动查询 GitHub 上的最新正式版本。[0m
+        [36m</p>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-3"[39m
+        [36m>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"inline-flex items-center justify-center font-medium select-none transition-[transform,background-color,opacity] duration-150 ease-out active:scale-[0.96] disabled:opacity-50 disabled:pointer-events-none bg-surface text-ink shadow-btn hover:bg-inset aria-expanded:bg-hover h-[27px] px-3 text-ui leading-none rounded-full gap-2"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0m检查更新[0m
+          [36m</button>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/releases"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m查看所有版本[0m
+          [36m</a>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33maria-atomic[39m=[32m"true"[39m
+          [33maria-live[39m=[32m"polite"[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+          [33mrole[39m=[32m"status"[39m
+        [36m>[39m
+          [0m尚未检查更新。[0m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-project-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-project-title"[39m
+        [36m>[39m
+          [0m项目与反馈[0m
+        [36m</h3>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-col gap-3"[39m
+        [36m>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0mGitHub · SZWzz/yanxu-story[0m
+          [36m</a>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/issues"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m反馈问题与建议[0m
+          [36m</a>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+ ❯ waitForWrapper node_modules/@testing-library/dom/dist/wait-for.js:163:27
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:86:33
+ ❯ src/features/settings/AboutPanel.test.tsx:39:23
+     37|   vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { …
+     38|   render(<AboutPanel />);
+     39|   expect(await screen.findByTestId('about-harness-version')).toHavePro…
+       |                       ^
+     40| });
+     41|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  src/features/settings/AboutPanel.test.tsx > keeps the app version usable when Harness metadata is unavailable: undefined
+ FAIL  src/features/settings/AboutPanel.test.tsx > keeps the app version usable when Harness metadata is unavailable: null
+ FAIL  src/features/settings/AboutPanel.test.tsx > keeps the app version usable when Harness metadata is unavailable: 
+TestingLibraryElementError: Unable to find an element by: [data-testid="about-harness-version"]
+
+Ignored nodes: comments, script, style
+[36m<body>[39m
+  [36m<div>[39m
+    [36m<section[39m
+      [33maria-label[39m=[32m"关于"[39m
+      [33mclass[39m=[32m"space-y-8"[39m
+      [33mdata-testid[39m=[32m"about-panel"[39m
+    [36m>[39m
+      [36m<header[39m
+        [33mclass[39m=[32m"flex items-center gap-4"[39m
+      [36m>[39m
+        [36m<img[39m
+          [33malt[39m=[32m""[39m
+          [33mclass[39m=[32m"size-12 shrink-0"[39m
+          [33mheight[39m=[32m"48"[39m
+          [33msrc[39m=[32m"/static/logo.svg"[39m
+          [33mwidth[39m=[32m"48"[39m
+        [36m/>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"min-w-0"[39m
+        [36m>[39m
+          [36m<h2[39m
+            [33mclass[39m=[32m"text-title font-semibold text-ink"[39m
+          [36m>[39m
+            [0m关于 Yanxu Story[0m
+          [36m</h2>[39m
+          [36m<p[39m
+            [33mclass[39m=[32m"mt-1 text-ui text-ink-2"[39m
+          [36m>[39m
+            [0m本地优先的长篇创作工作区[0m
+          [36m</p>[39m
+        [36m</div>[39m
+      [36m</header>[39m
+      [36m<dl[39m
+        [33mclass[39m=[32m"space-y-3 text-ui"[39m
+      [36m>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-x-6 gap-y-2"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m当前版本[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"font-mono text-ink"[39m
+            [33mdata-testid[39m=[32m"about-version"[39m
+          [36m>[39m
+            [0mv0.6.0a1[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex items-center gap-6"[39m
+        [36m>[39m
+          [36m<dt[39m
+            [33mclass[39m=[32m"text-ink-2"[39m
+          [36m>[39m
+            [0m开源协议[0m
+          [36m</dt>[39m
+          [36m<dd[39m
+            [33mclass[39m=[32m"text-ink"[39m
+          [36m>[39m
+            [0mMIT[0m
+          [36m</dd>[39m
+        [36m</div>[39m
+      [36m</dl>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-updates-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-updates-title"[39m
+        [36m>[39m
+          [0m软件更新[0m
+        [36m</h3>[39m
+        [36m<p[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+        [36m>[39m
+          [0m手动查询 GitHub 上的最新正式版本。[0m
+        [36m</p>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-wrap items-center gap-3"[39m
+        [36m>[39m
+          [36m<button[39m
+            [33mclass[39m=[32m"inline-flex items-center justify-center font-medium select-none transition-[transform,background-color,opacity] duration-150 ease-out active:scale-[0.96] disabled:opacity-50 disabled:pointer-events-none bg-surface text-ink shadow-btn hover:bg-inset aria-expanded:bg-hover h-[27px] px-3 text-ui leading-none rounded-full gap-2"[39m
+            [33mtype[39m=[32m"button"[39m
+          [36m>[39m
+            [0m检查更新[0m
+          [36m</button>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/releases"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m查看所有版本[0m
+          [36m</a>[39m
+        [36m</div>[39m
+        [36m<div[39m
+          [33maria-atomic[39m=[32m"true"[39m
+          [33maria-live[39m=[32m"polite"[39m
+          [33mclass[39m=[32m"text-ui text-ink-2"[39m
+          [33mrole[39m=[32m"status"[39m
+        [36m>[39m
+          [0m尚未检查更新。[0m
+        [36m</div>[39m
+      [36m</section>[39m
+      [36m<section[39m
+        [33maria-labelledby[39m=[32m"about-project-title"[39m
+        [33mclass[39m=[32m"space-y-3 border-t border-line pt-6"[39m
+      [36m>[39m
+        [36m<h3[39m
+          [33mclass[39m=[32m"text-ui font-semibold text-ink"[39m
+          [33mid[39m=[32m"about-project-title"[39m
+        [36m>[39m
+          [0m项目与反馈[0m
+        [36m</h3>[39m
+        [36m<div[39m
+          [33mclass[39m=[32m"flex flex-col gap-3"[39m
+        [36m>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0mGitHub · SZWzz/yanxu-story[0m
+          [36m</a>[39m
+          [36m<a[39m
+            [33mclass[39m=[32m"w-fit rounded-control text-ui text-accent-ink underline underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"[39m
+            [33mhref[39m=[32m"https://github.com/SZWzz/yanxu-story/issues"[39m
+            [33mrel[39m=[32m"noopener noreferrer"[39m
+            [33mtarget[39m=[32m"_blank"[39m
+          [36m>[39m
+            [0m反馈问题与建议[0m
+          [36m</a>[39m
+        [36m</div>[39m
+      [36m</section>[39m
+    [36m</section>[39m
+  [36m</div>[39m
+[36m</body>[39m
+ ❯ Object.getElementError node_modules/@testing-library/dom/dist/config.js:37:19
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:76:38
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:52:17
+ ❯ node_modules/@testing-library/dom/dist/query-helpers.js:95:19
+ ❯ src/features/settings/AboutPanel.test.tsx:46:17
+     44|   render(<AboutPanel />);
+     45|   await screen.findByText('v0.6.0a1');
+     46|   expect(screen.getByTestId('about-harness-version').textContent).toBe…
+       |                 ^
+     47|   expect(screen.getByRole('button', { name: '检查更新' })).toHaveProperty(…
+     48| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  5 failed | 6 passed (11)
+   Start at  17:55:27
+   Duration  1.85s (transform 51ms, setup 144ms, import 44ms, tests 1.13s, environment 454ms)
+

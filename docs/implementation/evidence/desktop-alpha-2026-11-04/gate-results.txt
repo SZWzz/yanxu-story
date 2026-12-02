@@ -1,0 +1,13 @@
+2026-11-04 three-platform alpha packaging
+Source commit: 9a1369cb6adc5d67e22a6f032737219ef968a8f3
+Actions: https://github.com/SZWzz/yanxu-story/actions/runs/41802535189
+Native jobs: macOS arm64/x64, Windows x64, Linux x64: 4/4 success.
+Desktop node suite: 73 passed.
+Packaging Python suite: 4 passed.
+Final unpacked source archive release/packaging suite with vaultguard: 24 passed, clean.
+Final download audit: 7/7 hashes and bytes match, four targets correct, four ZIPs x 396 frontend sources verified (Windows CRLF explicitly accounted for), configured credentials empty, no author vault, relative resource links and Unix executable modes verified.
+Final DMG arm64 install/copy/signature/start/write/restart: passed.
+Final DMG x64 install/copy/signature/start/write/restart on Rosetta: passed.
+Windows/Linux interactive desktop install/uninstall and native Intel hardware: not performed.
+Developer ID notarization / Windows signing / real Provider quality: not performed.
+Author main/HEAD/index preserved. No public release published.

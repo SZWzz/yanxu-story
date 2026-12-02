@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:;" />
+    <title>Yanxu Story</title>
+    <script src="boot-theme.js"></script>
+    <link rel="stylesheet" href="boot.css" />
+  </head>
+  <body>
+    <main class="shell" data-role="shell" data-phase="booting" role="main" aria-busy="true" aria-label="砚叙正在启动">
+      <header class="brand">
+        <img class="brand-mark" data-role="logo" src="../assets/icon.png" width="104" height="104" alt="" />
+        <span class="brand-name">砚叙</span>
+        <span class="brand-subtitle" lang="en">Yanxu Story</span>
+      </header>
+
+      <section class="panel" data-role="panel" aria-live="polite" aria-busy="true" aria-labelledby="boot-title" hidden>
+        <h1 class="title" id="boot-title" data-role="title">正在打开工作区…</h1>
+        <p class="lede" data-role="lede"></p>
+        <div class="wait" data-role="wait" hidden>
+          <p role="status">工作区仍在准备中，首次启动可能需要更久。</p>
+          <span data-role="elapsed" aria-live="off"></span>
+        </div>
+
+        <p class="path" data-role="path" hidden>
+          <span class="path-label">工作区位置</span>
+          <code data-role="path-value" tabindex="0" aria-label="工作区完整路径"></code>
+        </p>
+
+        <p class="notice" data-role="notice" hidden></p>
+        <details class="diagnostics" data-role="diagnostics" hidden>
+          <summary>查看技术详情</summary>
+          <pre class="detail" data-role="detail"></pre>
+        </details>
+
+        <div class="actions" data-role="actions"></div>
+      </section>
+
+      <footer class="foot">
+        <span data-role="footnote"></span>
+        <button type="button" class="link" data-action="quit">退出</button>
+      </footer>
+    </main>
+    <script src="boot.js"></script>
+  </body>
+</html>

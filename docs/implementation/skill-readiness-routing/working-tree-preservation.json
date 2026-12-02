@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-10-18T15:48:45+00:00",
+  "baseline": "baseline.json",
+  "baseline_dirty_paths": 312,
+  "unchanged_by_hash": 303,
+  "changed_since_baseline": [
+    {
+      "path": "backend/agent_child_runner.py",
+      "baseline_sha256": "013ceb4c6f0af505c9c096c7743fa09df7be62fafed8e5f2a7cc7918b70df70f",
+      "current_sha256": "13dbe89dd2ea020e7126a3644ca59b725f851bf549349185c2b7215ce6172a1f",
+      "edited_by_this_task": false
+    },
+    {
+      "path": "backend/agent_runtime/runner.py",
+      "baseline_sha256": "d59db96b3f3edf2537bcf7204d526c5dfdc27980e3ba81df9d660b6c24c59f6c",
+      "current_sha256": "ea214772c6e278cdcf646bb9de599bb697699f05e71cba9b7fae0d930b449730",
+      "edited_by_this_task": true
+    },
+    {
+      "path": "backend/agent_service.py",
+      "baseline_sha256": "9b8858d8082978ef8325fd3528abd58fe461daf19b749933a8dce8d768d7ae8a",
+      "current_sha256": "42d62ce6d4b94354fbdb368f08f239418f2e20fd6a52ccffe8b7d7b29f2d30a8",
+      "edited_by_this_task": true
+    },
+    {
+      "path": "backend/agent_tool_routing.py",
+      "baseline_sha256": "28c8e99f7f402fa26a48fdd798c9fab744bad4fee393d9bbb9f97df5ad254962",
+      "current_sha256": "c88762188de57f04040077786a394e0821fac6520f3d5c82e3e15698270a95ce",
+      "edited_by_this_task": true
+    },
+    {
+      "path": "backend/agent_tool_schemas.py",
+      "baseline_sha256": "d1622c8f5ef019919fd244ef5b4b6b85782f0a9083ccbc5d96a8115078bf5afa",
+      "current_sha256": "32a047f0701bc53c5ce0631d77ab24ac821a487f575a2e7ad13f611ceb0eb721",
+      "edited_by_this_task": false
+    },
+    {
+      "path": "docs/implementation/rebuild-progress.md",
+      "baseline_sha256": "eeeae5ba1c5be11afeacb73138bab503b12a496a3eefec9e519eaa175030603b",
+      "current_sha256": "4704e5c9be252547bd8a13a11b875a35d35755445ae9e4e1d3648d637955abba",
+      "edited_by_this_task": true
+    },
+    {
+      "path": "docs/implementation/skill-readiness-routing-luna-handoff.md",
+      "baseline_sha256": "005638f08b04575512698dacef7c0b0d2eec9abb8141e53d3c41a335735ea2b7",
+      "current_sha256": "50f9b5cac845a9aea6291cffb96dc4bb849d87edff24159287ad6464038c3bf8",
+      "edited_by_this_task": true
+    },
+    {
+      "path": "docs/superpowers/plans/2026-10-18-skill-readiness-routing-luna-plan.md",
+      "baseline_sha256": "cf492ce88f9e98bd496637b120e8c2b17306e98f0855a6409bb2d098e0715cac",
+      "current_sha256": "eaf29060f931c984bafdcff16b78f650f710ddc4ea9859eeab7023b3e82ee0c9",
+      "edited_by_this_task": true
+    }
+  ],
+  "baseline_paths_without_verifiable_hash": [
+    {
+      "path": "人物.md",
+      "baseline_status": "??",
+      "baseline_hash_record": "missing",
+      "current_sha256": null,
+      "verification_note": "The file remains present, but its content hash differed across verification passes; no stable current digest is recorded and the file was not edited by this task."
+    }
+  ],
+  "missing_paths": [],
+  "note": "No reset, checkout, stash operation, staging, commit, or push was performed. UI source paths hash-match SR00. Two non-scope backend paths changed after SR00 and were not edited by this task; current bytes are recorded above and preserved. The original Unicode untracked path was present in SR00 porcelain output but its quoted-path parser stored no hash, so its start content cannot be compared. The original untracked 人物.md file had no baseline content hash and its digest changed during later verification reads; this task left it untouched and records no current digest."
+}

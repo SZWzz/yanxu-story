@@ -1,0 +1,31 @@
+{
+  "baseline": "<TMPDIR>",
+  "paths": [
+    "desktop/ui/boot.html",
+    "desktop/ui/boot.css",
+    "desktop/ui/boot.js"
+  ],
+  "author_index_sha256": "649d6d52037d97555c1539f8e2ac20e648d32acf6612a49e57f4fc52120ddf2d",
+  "source_commit": "27de27809242d884592f991c09f8ae165d3d2f39",
+  "parent": "b2a0ac28b7943e3cbe872999d069d003b57f44d2",
+  "source_archive": "<REPO>/build/early-access-20261105/27de2780-source.tar",
+  "source_archive_sha256": "442375ab24fb9a9aed0365ee9662532b587f0825f52e72f927e0c4a24aabe2d7",
+  "stage": "<REPO>/build/early-access-20261105/boot-motion-27de2780",
+  "changed_paths": [
+    "desktop/ui/boot.html",
+    "desktop/ui/boot.css",
+    "desktop/ui/boot.js",
+    "desktop/test/boot-page.test.js",
+    "desktop/scripts/smoke-boot-ui.js"
+  ],
+  "reused_sidecar_source": "b2a0ac28b7943e3cbe872999d069d003b57f44d2",
+  "author_index_before_cross_platform": "649d6d52037d97555c1539f8e2ac20e648d32acf6612a49e57f4fc52120ddf2d",
+  "head_before_cross_platform": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "run_id": 41984817407,
+  "run_url": "https://github.com/SZWzz/yanxu-story/actions/runs/41984817407",
+  "branch": "codex/alpha-build-20261104-3ae95c28",
+  "status": "complete",
+  "packages": "<REPO>/build/early-access-20261105/packages",
+  "downloads_verified": 7,
+  "native_targets_passed": 4
+}
