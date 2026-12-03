@@ -11386,6 +11386,25 @@ class AgentStore:
                         "updated_at": now,
                     }
                     event_payload["context_state"] = context_state
+            # 2026-12-02：同一个 tool_call_id 的重放不得新增 `tool_finished` 行 ——
+            # 账本按行数被读成"调用了几次"（Timeline、用量、审计都这么算）。
+            # 能力回执那条路径原本就有这层去重（`persist_capability_statuses`），
+            # 但"重放时 handler 结果里没有 groups"会落到通用 append，于是多出一行。
+            if event_type == "tool_finished":
+                replayed_id = str(event_payload.get("tool_call_id") or "")
+                if replayed_id:
+                    # 作用域与 `persist_capability_statuses` 的同一层去重一致：**同一次尝试内**
+                    # 的同一 tool_call_id 才是重放。换 attempt（重试）后的同一 id 是新的执行，
+                    # 那一行必须留下 —— 否则账本会把重试的结果吞掉。
+                    prior = connection.execute(
+                        "SELECT * FROM agent_v2_events WHERE project_id = ? AND session_id = ?"
+                        " AND turn_id = ? AND run_id = ? AND attempt_id = ? AND type = 'tool_finished'"
+                        " AND json_extract(payload_json, '$.tool_call_id') = ?"
+                        " ORDER BY sequence LIMIT 1",
+                        (self.project_id, session_id, turn_id, run_id, attempt_id, replayed_id),
+                    ).fetchone()
+                    if prior is not None:
+                        return self._event_row(prior)
             event = self._append_event_connection(
                 connection,
                 session_id,
