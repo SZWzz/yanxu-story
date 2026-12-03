@@ -118,7 +118,11 @@ identity:
   # http://10.0.0.110:18080 and the direct self-signed https://10.0.0.110:18443 are
   # retired. Keep the ":8443" — the bare domain still answers 522.
   # Override via STORYIDE_IDENTITY_URL.
-  url: ""
+  #
+  # 2026-12-03 作者本机：这里显式写上公网入口，登录页才会出现。此前它一直是空串，
+  # 之前那次登录是靠启动命令里的 STORYIDE_IDENTITY_URL 临时打开的 —— 换一条启动命令
+  # 登录就"消失"了。写进配置后任何 `run.py` / uvicorn 启动都会要求登录。
+  url: "https://yanxu.983226.xyz:8443"
   # PEM file that signs the account service's certificate. Leave empty for a public
   # certificate — the entry above needs nothing here. Point it at a PEM only when the
   # service is self-signed (e.g. a LAN-only deployment). Verification is never
