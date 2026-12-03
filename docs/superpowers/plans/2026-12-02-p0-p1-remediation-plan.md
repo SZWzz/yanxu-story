@@ -497,3 +497,5 @@ ruff check backend               →  All checks passed
 - 回归：`licensing + gates + planning + tasks + memory + bootstrap` **146 passed**；`ruff` 全绿。
 - 全量首跑的两条红都是**预期内的契约变化**：系统 router 组多了 `/license`（已更新判据）、
   `Dockerfile` 复制 `backend` 时新文件还没进 git（提交后即消失，见 `test_release_paths`）。
+- **终验**：`.venv/bin/python -m pytest -q` → **5693 passed, 20 skipped, 1 xfailed, 0 failed**（11:03）；
+  `ruff check backend` 全绿。
