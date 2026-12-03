@@ -3,6 +3,13 @@ from pathlib import Path
 
 import pytest
 
+# 套件必须在**确定性的"没有账号服务"**环境下跑：`config.yaml` 是作者的工作区配置，
+# 2026-12-03 起 `identity.url` 指向公网账号服务（登录页）。若不在这里掐掉，所有走
+# `main.app` 的 HTTP 判据都会变成 401，CI 也会因为"这台机器开了登录"而红。
+# 必须在 `backend.main` 被导入之前设置：config 在导入期就从这里读一次。
+# 需要登录态的判据自己构造 snapshot / 显式传配置，不依赖这个进程级开关。
+os.environ["STORYIDE_IDENTITY_URL"] = ""
+
 
 #: 已知红名单（见 `tests/known_failures.txt` 的规则）。
 #: 名单内失败报 xfailed（套件仍绿），名单内**变绿**报 XPASS(strict) 硬红 ——

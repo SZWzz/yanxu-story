@@ -432,7 +432,7 @@ ruff check backend               →  All checks passed
 | P0-4 守卫登记 | `story_state_changes` 进 `_RESTORE_ORDER["entity"]` + 快照查询；`stage_story_changeset` 进 `STAGING_EXEMPTIONS`；`TIMELINE_KEYS` 加 `entity_state`；commit golden 重抓 | 新增 `test_pasting_back_restores_the_records_field_change_history`（先红后绿）；矩阵/审计/投影/协议 4 个文件绿 |
 | P0-5 契约漂移 | 12 条：UA 2、错误文案 2、事件序列 3、异步 4、模型目录 1；`wait_for_submission` 新 helper | 逐条绿；事件断言改成"计划先于真正要做的事"，不再钉逐字快照 |
 | P0-6 pin | 无正典条目时回退摘要，`pins` 新增 `resolved_via`（`resolved` 保持 `string[]`） | 3 条绿；`pins: {resolved:[…], resolved_via:{…:"summary_fallback"}}` 实测 |
-| P0-6b 重放 | `AgentStore.append_event` 对 `(turn, tool_call_id)` 的 `tool_finished` 去重（`json_extract` + `ORDER BY sequence LIMIT 1`） | 重放用例绿；同一 tool_call_id 不再产生第 3 行 |
+| P0-6b 重放 | `AgentStore.append_event` 对 `(turn, run, attempt, tool_call_id)` 的 `tool_finished` 去重（`json_extract` + `ORDER BY sequence LIMIT 1`；换 attempt 的重试仍留行） | 重放用例绿；同一 tool_call_id 不再产生第 3 行 |
 | P0-7 v6 夹具 | 改用**白名单拆表**（v6 已有的 17 张留下，其余 `agent_v2_*` 整表拆掉，FK 临时关闭），不再枚举式 DROP | 用例绿；迁移链真的跑到 `AGENT_SCHEMA_VERSION` |
 
 ### 夹具 provenance（原 #17）：不是"留着不修"，是换了个正确修法
