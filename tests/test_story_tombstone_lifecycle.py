@@ -264,6 +264,53 @@ def test_pasting_back_a_world_restores_its_world_profile(identity_vault):
     }
 
 
+def test_pasting_back_restores_the_records_field_change_history(identity_vault):
+    """字段变更流水随记录一起被删，就必须随它一起回来。
+
+    2026-12-02：`story_state_changes` 有 `entity_id … ON DELETE CASCADE`，删一条记录会带走
+    它的流水，但它当时既不在快照矩阵、也不在排除清单 —— 粘回之后作者看到的是"这段历史
+    从来没发生过"。矩阵守卫（本文件另一条用例）量出了这个缺口；这一条钉住修好之后的形状。
+    """
+
+    store, notes, write_people = identity_vault
+    write_people(["甲", "乙"])
+    sync_story_rule_documents(notes, store)
+    # `story_state_changes` 的 project_id 有外键；身份夹具不像 app 那样先建 project 行，
+    # 这里显式要一份（与真实入口一致），否则先红在 FK 上，量不到矩阵缺口。
+    store.get_project()
+    person = store.get_entity(ids_by_name(store)["甲"])
+    assert person is not None
+    position = store.create_position(label="第一章开头")
+    store.record_story_state_changes(
+        entity_id=person["id"],
+        effective_position_id=position["id"],
+        changes=[
+            {
+                "field_kind": "core",
+                "field_id": "summary",
+                "before": "旧的一句话",
+                "after": "新的一句话",
+            }
+        ],
+    )
+    history_before = store.list_story_state_changes(person["id"])
+    assert len(history_before) == 1
+
+    write_people(["乙"])
+    sync_story_rule_documents(notes, store)
+    assert store.get_entity(person["id"]) is None
+    assert store.list_story_state_changes(person["id"]) == [], "删记录时流水没被带走，前提不成立"
+
+    write_people(["甲", "乙"])
+    result = sync_story_rule_documents(notes, store)
+
+    assert [item["record_id"] for item in result["revived"] if item["record_type"] == "entity"] == [person["id"]]
+    history_after = store.list_story_state_changes(person["id"])
+    assert len(history_after) == 1, "粘回之后流水少了：快照矩阵漏了 story_state_changes"
+    assert history_after[0]["field_id"] == "summary"
+    assert history_after[0]["before"] == "旧的一句话"
+
+
 def test_pasting_back_an_organization_restores_profile_without_markdown_fields(identity_vault):
     store, notes, _write_people = identity_vault
     organization = store.create_entity(kind="organization", name="巡夜司", summary="王城夜间治安")

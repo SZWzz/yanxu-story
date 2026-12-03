@@ -51,6 +51,9 @@ _REFERENCE_TABLES = (
 _RESTORE_ORDER: dict[str, tuple[str, ...]] = {
     "entity": (
         "entities",
+        # 2026-12-02：字段变更流水按 entity_id 级联，删记录时会被带走；快照缺了它，
+        # 粘回之后作者会看到"这段历史从来没发生过"（矩阵守卫量出了这个缺口）。
+        "story_state_changes",
         "relationships",
         "relationship_episodes",
         "facts",
@@ -335,6 +338,13 @@ def _snapshot(
         )
         snapshot: dict[str, Any] = {
             "entities": [_raw_row(connection, "entities", project_id, record_id)],
+            "story_state_changes": _maybe_rows(
+                connection,
+                tables,
+                "story_state_changes",
+                "SELECT * FROM story_state_changes WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
             "relationships": relationships,
             "relationship_episodes": _children(
                 connection,
