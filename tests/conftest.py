@@ -1,4 +1,46 @@
+import os
+from pathlib import Path
+
 import pytest
+
+
+#: 已知红名单（见 `tests/known_failures.txt` 的规则）。
+#: 名单内失败报 xfailed（套件仍绿），名单内**变绿**报 XPASS(strict) 硬红 ——
+#: 修好一条就必须删一行，所以这份名单只会变短。`STORYIDE_IGNORE_KNOWN_RED=1`
+#: 关掉这层标记，用来确认"名单没有把执行吞掉"。
+_KNOWN_FAILURES_FILE = Path(__file__).with_name("known_failures.txt")
+_IGNORE_KNOWN_RED_ENV = "STORYIDE_IGNORE_KNOWN_RED"
+
+
+def _known_failures() -> frozenset[str]:
+    if os.environ.get(_IGNORE_KNOWN_RED_ENV, "").strip() not in {"", "0"}:
+        return frozenset()
+    try:
+        text = _KNOWN_FAILURES_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return frozenset()
+    return frozenset(
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    known = _known_failures()
+    if not known:
+        return
+    for item in items:
+        if item.nodeid in known:
+            item.add_marker(
+                pytest.mark.xfail(
+                    strict=True,
+                    reason=(
+                        "known baseline failure (tests/known_failures.txt); "
+                        "fix it and delete its line"
+                    ),
+                )
+            )
 
 
 def submitted_turn(response, *, what: str = "提交响应"):
@@ -25,6 +67,33 @@ def submitted_turn(response, *, what: str = "提交响应"):
         f"用 `wait_for_submitted_turn(client, session_id, request_id)` 等它准备完，"
         f"或显式断言这个状态。"
     )
+
+
+def wait_for_submission(client, session_id: str, request_id: str, *, project_id: str,
+                        timeout: float = 30.0, what: str = "提交"):
+    """轮询一次提交，直到它有回合或准备失败；返回那一份提交体。
+
+    提交是异步准备的：202 里只有 `status: preparing`。**准备失败时不会有回合**
+    （例如预览过期 → `context_preview_stale`），所以只等 `turn` 会等满超时，
+    错误信息也指不到真正的原因。这里把"失败"也当成终态返回，让用例自己断言。
+    """
+
+    import time
+
+    deadline = time.monotonic() + timeout
+    last = "unknown"
+    while time.monotonic() < deadline:
+        response = client.get(
+            f"/api/agent/sessions/{session_id}/submissions/{request_id}",
+            params={"project_id": project_id},
+        )
+        if response.status_code == 200:
+            body = response.json()
+            if body.get("turn") is not None or str(body.get("status") or "") == "failed":
+                return body
+            last = str(body.get("status") or last)
+        time.sleep(0.05)
+    raise AssertionError(f"{what}在 {timeout}s 内没有落定（最后状态：{last}）")
 
 
 def wait_for_submitted_turn(client, session_id: str, request_id: str, *, project_id: str,

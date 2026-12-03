@@ -668,6 +668,7 @@ def test_write_tool_is_deferred_until_author_approval(tmp_path):
         "model_started",
         "execution_plan",
         "request_budget",
+        "context_dispatched",
         "tool_requested",
         "approval_required",
         "run_waiting",

@@ -539,7 +539,7 @@ def test_request_id_is_idempotent_but_cannot_change_message_content(tmp_path):
     first, duplicate = _run(submit_twice())
     assert first.created is True
     assert duplicate.created is False
-    with pytest.raises(AgentConflict, match="different content"):
+    with pytest.raises(AgentConflict, match="different payload"):
         _run(
             service.submit_message(
                 "alpha", session["id"], request_id="same-request", content="改过的内容"

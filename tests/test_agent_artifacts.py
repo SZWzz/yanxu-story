@@ -362,57 +362,53 @@ def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_
     session = store.create_session()
     _turn, result = _finalize(store, session["id"], prompt="保留", text="旧成果", run_id="v6-artifact")
     artifact_id = result["artifact"]["artifact_id"]
+    # v6 的合成方式：**按白名单把"v6 之后才有的东西"整表拆掉**，而不是一条条 DROP。
+    # 2026-12-02：原先枚举式 DROP 每加一张新表就漏一张（先是 compression revisions，
+    # 再是 submissions，再是 child/tool/MCP 表），preflight 每次都正确地拒绝一份
+    # 自相矛盾的输入，被测的迁移链根本跑不到。白名单反过来写：「v6 已有的表留下，
+    # 其余 agent_v2_* 全拆」，新表再也不用改这份用例。
+    # 拆表期间关掉外键：子表先删的次序约束与"这条用例要造的形状"无关。
+    v6_tables = {
+        "agent_v2_schema_meta",
+        "agent_v2_sessions",
+        "agent_v2_turns",
+        "agent_v2_attempts",
+        "agent_v2_events",
+        "agent_v2_artifacts",
+        "agent_v2_tasks",
+        "agent_v2_task_items",
+        "agent_v2_task_sessions",
+        "agent_v2_task_summaries",
+        "agent_v2_task_decisions",
+        "agent_v2_task_batches",
+        "agent_v2_task_batch_items",
+        "agent_v2_task_batch_controls",
+        "agent_v2_interactions",
+        "agent_v2_operations",
+        "agent_v2_checkpoints",
+    }
     with store._connect() as connection:
-        connection.execute("DROP TABLE IF EXISTS agent_v2_event_snapshots")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_context_checkpoints")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_context_compressions")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_context_preparations")
-        # v13/v14 tables belong to the same rewind: leaving them behind makes the
-        # preflight guard read "partially upgraded" and skip the chain under test.
-        connection.execute("DROP TABLE IF EXISTS agent_v2_answer_feedback")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_author_confirmations")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_session_summaries")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_history_messages")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_history_terms")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_history_index_state")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_history_search_fts")
+        connection.execute("PRAGMA foreign_keys = OFF")
+        existing = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        ]
+        for table in existing:
+            if table.startswith("agent_v2_") and table not in v6_tables:
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_artifacts_parent")
         connection.execute("DROP INDEX IF EXISTS idx_agent_v2_attempts_retry_source")
+        # v6 不可能有这几列；拆掉它们，迁移链才会真的把它们加回来（用例名里的
+        # "adds lineage field" 才有对象）。
         connection.execute("ALTER TABLE agent_v2_artifacts DROP COLUMN parent_artifact_id")
         connection.execute("ALTER TABLE agent_v2_artifacts DROP COLUMN applied_result_json")
         connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN retry_of_attempt_id")
         connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN usage_json")
         connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 6 WHERE id = 1")
-        connection.execute("DROP TABLE IF EXISTS agent_v2_child_runs")
-        # v24 的溯源列同样属于「那个版本不可能有」的东西：留着它，preflight 会正确地拒绝这份
-        # 自相矛盾的输入，被测的迁移链就跑不到。
-        segment_columns = {
-            str(row[1])
-            for row in connection.execute(
-                'PRAGMA table_info("agent_v2_chapter_draft_segments")'
-            ).fetchall()
-        }
-        for column in ("turn_id", "attempt_id", "operation_id"):
-            if column in segment_columns:
-                connection.execute(
-                    f"ALTER TABLE agent_v2_chapter_draft_segments DROP COLUMN {column}"
-                )
-        draft_columns = {
-            str(row[1])
-            for row in connection.execute(
-                'PRAGMA table_info("agent_v2_chapter_drafts")'
-            ).fetchall()
-        }
-        # 先拆掉依赖这一列的索引，否则 SQLite 会拒绝 DROP COLUMN
-        # （error in index idx_agent_v2_chapter_drafts_task after drop column）。
-        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_chapter_drafts_task")
-        for column in ("writing_task_id", "draft_version"):
-            if column in draft_columns:
-                connection.execute(
-                    f"ALTER TABLE agent_v2_chapter_drafts DROP COLUMN {column}"
-                )
+        connection.execute("PRAGMA foreign_keys = ON")
 
     upgraded = AgentStore(story_store)
 

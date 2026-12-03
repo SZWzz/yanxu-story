@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import wait_for_submitted_turn
+
 from backend.agent_store import AgentStore
 from backend.story_state import StoryStateStore
 
@@ -606,6 +608,9 @@ def test_the_http_session_page_carries_attention_for_every_row(client):
         json={"request_id": "att-1", "content": "写一段"},
     )
     assert message.status_code in (200, 202), message.text
+    # 这一格量的是"页面上的 attention 来自服务端"，前提是那一跑真的进入了在跑状态；
+    # 异步准备期间还没有 attempt，读到 None 是时间点问题，不是产品没给字段。
+    wait_for_submitted_turn(client, busy["id"], "att-1", project_id=alpha)
 
     rows = {row["title"]: row for row in client.get(
         f"/api/agent/sessions?project_id={alpha}"

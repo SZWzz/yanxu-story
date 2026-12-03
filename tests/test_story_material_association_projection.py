@@ -17,6 +17,10 @@ from material_fixtures import material_store
 
 TIMELINE_KEYS = {
     "entity",
+    # 2026-12-02：时间线投影新增"该时点的人物状态"一格（`story_engine_queries` 在
+    # viewer 有状态行时给出）。它是合法输出，不是面包屑泄漏 —— 下面那条
+    # "不许出现 parent/breadcrumb/ancestor" 的断言仍然管着真正的泄漏形状。
+    "entity_state",
     "position",
     "relationships",
     "unplaced_relationships",

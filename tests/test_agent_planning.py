@@ -243,7 +243,9 @@ def test_harness_emits_plan_before_model_events(tmp_path):
     # 计划事件必须先于任何模型/工具事件：作者先看见「这一跑打算怎么做」，再看见它做的事。
     assert events[1].type == "request_budget", events[1:]
     assert events[1].payload["fit"] in {True, None}
-    assert events[2].type in {"tool_requested", "assistant_message_delta", "assistant_message_completed"}, events[2:]
+    # 2026-12-02：harness 在这一步先发 `context_dispatched`（上下文派发），再发工具/模型事件。
+    # 判据不变：计划与预算必须在"真正要做的事"之前。
+    assert events[2].type in {"context_dispatched", "tool_requested", "assistant_message_delta", "assistant_message_completed"}, events[2:]
 
 
 def test_resume_keeps_original_plan_when_model_prompt_is_none(tmp_path):

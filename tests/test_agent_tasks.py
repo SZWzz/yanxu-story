@@ -254,7 +254,10 @@ def test_task_batch_binds_selected_item_to_existing_turn_and_attempt(client, tmp
         json=request,
     )
     assert submitted.status_code == 202
-    turn = submitted.json()["turn"]
+    # 2026-12-02：提交是异步准备，202 里 `turn` 可以是 null；按产品节奏等它落地。
+    turn = wait_for_submitted_turn(
+        client, session["id"], "batch-turn-request-1", project_id="alpha"
+    )
 
     store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
     stored_batch = store.get_task_batch(task["task_id"], batch["batch_id"])

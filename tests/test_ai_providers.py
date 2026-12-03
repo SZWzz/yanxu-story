@@ -596,7 +596,7 @@ def test_opencode_go_sends_required_client_and_session_headers(tmp_path):
     sent = urlopen.call_args_list[0].args[0]
     assert sent.full_url == "https://opencode.ai/zen/go/v1/chat/completions"
     headers = {key.lower(): value for key, value in sent.header_items()}
-    assert headers["user-agent"].startswith("StoryIDE/")
+    assert headers["user-agent"].startswith("Yanxu/")
     assert headers["http-referer"] == "https://storyide.local"
     assert headers["x-title"] == "Yanxu Story"
     assert len(headers["x-opencode-session"]) >= 16
@@ -874,7 +874,13 @@ def test_list_provider_models_uses_draft_api_key_without_persisting_it(tmp_path)
     flash_metadata = result["model_metadata"].get("deepseek-v4-flash")
     if flash_metadata:
         assert flash_metadata["context_window"] > 0
-        assert flash_metadata["context_window_source"] in {"models.dev", "mixed"}
+        # 2026-12-02：provider 自带的文档来源（`backend/model_catalog.py` 的
+        # `"deepseek": "deepseek-docs"`）是一条合法来源，不是可疑值。
+        assert flash_metadata["context_window_source"] in {
+            "models.dev",
+            "mixed",
+            "deepseek-docs",
+        }
     sent = urlopen.call_args_list[0].args[0]
     assert sent.full_url == "https://api.deepseek.com/models"
     headers = {key.lower(): value for key, value in sent.header_items()}

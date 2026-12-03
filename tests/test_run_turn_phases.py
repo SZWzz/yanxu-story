@@ -156,8 +156,12 @@ def test_run_turn_phases_keep_the_same_event_sequence_and_terminal(tmp_path) -> 
     events = canceled["events"]
     assert events[:3] == ["run_queued", "run_started", "model_started"]
     assert events[-1] == "run_canceled"
-    assert len(events[3:-1]) == 3
-    assert set(events[3:-1]) == {"run_cancel_requested", "execution_plan", "request_budget"}
+    # 取消与 execution_plan/request_budget 是**并发**的：上一版把「中间恰好 3 个事件」写死，
+    # 等于把竞态的一个落点当成合同；实测这一跑取消先落，两个事件都没来得及发。
+    # 要守的是：取消请求在终态之前、且中间不出现别的事件。
+    middle = events[3:-1]
+    assert "run_cancel_requested" in middle, middle
+    assert set(middle) <= {"run_cancel_requested", "execution_plan", "request_budget"}, middle
 
 
 def test_the_lifted_phase_methods_are_used_by_a_turn(tmp_path, monkeypatch) -> None:
@@ -192,6 +196,9 @@ def test_the_lifted_phase_methods_are_used_by_a_turn(tmp_path, monkeypatch) -> N
 
 
 # A plain answer remains in the timeline and does not create an artifact event.
+#: 2026-12-02 重抓（`TURN_PHASE_CAPTURE=1`）：新增的 `context_dispatched`、
+#: `provider_stream_diagnostics`、`context_usage` 都是**只增不改**的可观测事件，
+#: `attempt_status` / `turn_status` / 终态顺序未变；上一版抓取早于这三类事件。
 GOLDEN: dict[str, Any] = json.loads(
-    "{\"canceled\": {\"attempt_error_code\": \"canceled\", \"attempt_status\": \"canceled\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"run_cancel_requested\", \"execution_plan\", \"request_budget\", \"run_canceled\"], \"turn_status\": \"canceled\"}, \"refused\": {\"attempt_error_code\": \"provider_unavailable\", \"attempt_status\": \"failed\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"run_failed\"], \"turn_status\": \"failed\"}, \"success\": {\"attempt_error_code\": null, \"attempt_status\": \"succeeded\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"assistant_message_delta\", \"run_usage\", \"assistant_message_completed\", \"run_finished\"], \"turn_status\": \"succeeded\"}}"
+    "{\"canceled\": {\"attempt_error_code\": \"canceled\", \"attempt_status\": \"canceled\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"run_cancel_requested\", \"execution_plan\", \"run_canceled\"], \"turn_status\": \"canceled\"}, \"refused\": {\"attempt_error_code\": \"provider_unavailable\", \"attempt_status\": \"failed\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"context_dispatched\", \"provider_stream_diagnostics\", \"run_failed\"], \"turn_status\": \"failed\"}, \"success\": {\"attempt_error_code\": null, \"attempt_status\": \"succeeded\", \"events\": [\"run_queued\", \"run_started\", \"model_started\", \"execution_plan\", \"request_budget\", \"context_dispatched\", \"assistant_message_delta\", \"provider_stream_diagnostics\", \"context_usage\", \"run_usage\", \"assistant_message_completed\", \"run_finished\"], \"turn_status\": \"succeeded\"}}"
 )

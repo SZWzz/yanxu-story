@@ -126,6 +126,10 @@ def test_owner_module_does_not_import_the_store_back() -> None:
     assert offenders == [], f"提交协议模块回指 facade：{offenders}"
 
 
+#: 2026-12-02 重抓（`COMMIT_PROTOCOL_CAPTURE=1`）：相对旧 golden 只多了快照的两个新域
+#: `state_changes`、`time_settings`；`entity_names_*`、`chapter_title_after_restore`、
+#: `catalogs_after_restore`、`cognitions_after_restore`、`restored_from` 逐字未变 ——
+#: 也就是说恢复语义没变，只是快照多记了两类事实。
 GOLDEN: dict[str, Any] = json.loads(
     r"""
 {
@@ -169,8 +173,10 @@ GOLDEN: dict[str, Any] = json.loads(
   "proposals",
   "relationship_episodes",
   "relationships",
+  "state_changes",
   "thread_nodes",
   "threads",
+  "time_settings",
   "visibility_grants",
   "waivers"
  ],
