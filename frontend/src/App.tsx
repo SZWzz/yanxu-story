@@ -4,6 +4,7 @@ import { fetchIdentityStatus, type IdentityProbe } from './services/identity';
 import type { AccountStatus, AccountView } from './components/ui/AccountMenu';
 import { fetchProjectCatalog, invalidateProjectCatalog, type ProjectCatalog } from './services/projects';
 import { useAgentStore } from './state/agent';
+import { useLicensingStore } from './state/licensing';
 import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
 import { ErrorBoundary } from './shell/ErrorBoundary';
@@ -49,6 +50,8 @@ export function App() {
       .then((result) => {
         if (result.kind === 'ok') {
           setState({ kind: 'ready', config: result.config });
+          // 闸门关着时这只是一次本地分支（不请求 /api/license）；开着才读授权。
+          void useLicensingStore.getState().hydrate(result.config.licenseEnforced === true);
           // 服务端的 defaultTheme 以前没人读；现在它只在作者没存过偏好时预置一次。
           useThemeStore.getState().applyServerDefault(result.config.defaultTheme);
         } else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });

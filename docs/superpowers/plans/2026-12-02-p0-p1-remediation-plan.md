@@ -499,3 +499,30 @@ ruff check backend               →  All checks passed
   `Dockerfile` 复制 `backend` 时新文件还没进 git（提交后即消失，见 `test_release_paths`）。
 - **终验**：`.venv/bin/python -m pytest -q` → **5693 passed, 20 skipped, 1 xfailed, 0 failed**（11:03）；
   `ruff check backend` 全绿。
+
+
+### T04 前端能力态（2026-12-03，完成）
+
+- **后端补一格**：`/api/config` 增 `licenseEnforced`（前端必须知道闸门开没开；关着时任何入口都不许显示成"已锁定"）。
+- **前端结构**：`services/license.ts`（类型化 `/api/license`）、`state/licensing.ts`（zustand：`hydrate/reload` +
+  `useCapability`）、`components/licensing/CapabilityNotice.tsx`（`CapabilityNotice` / `CapabilityGate`）、
+  `features/settings/LicensePanel.tsx`、`features/agent/ChapterTaskPanelGate.tsx`。
+- **Hydrate**：`App` 在 `/api/config` 就绪后调用 `hydrate(config.licenseEnforced === true)`；闸门关着时**不发**
+  `/api/license` 请求。
+- **已接闸门的入口**：计划面板（`AgentWorkspace`）、本章任务面板（`Composer` → 专用 Gate 组件）、
+  MCP 设置（`SettingsPanel`）、知识检索设置（`SettingsPage`）、关于页的授权区块（`AboutPanel`）。
+  记忆与跨项目知识**今天没有 UI 入口**（只有工具/后端面），记录在此，不假装有开关。
+- **文案纪律**：三态严格区分「免费档 / 已授权 / 授权文件无法验证」；读取失败单独一条，不冒充"没有授权"；
+  **"过期"这个词不出现在界面里**。授权文件位置与"不进 vault/备份/导出"写在面板里。
+- **顺带修**：`AboutPanel` 还写着「开源协议 MIT」——许可已改专有，这处陈旧文案会直接误导作者；已改成
+  「专有（第三方组件依原许可，全文见安装包 notices）」。
+- **判据**：新增前端 13 条（store 6 / LicensePanel 4 / CapabilityNotice 3）；`LicensePanel` 的四态与
+  "绝不说过期"都有断言。`npm --prefix frontend test` **196 文件 / 2055 用例全过**；`typecheck`、`build`、
+  `lint`（0 error / 34 warning）通过。
+- **浏览器门**：新增 `browser-tests/license-lock.spec.ts` 3 条（未授权锁知识检索、有效授权解锁并显示持有人、
+  invalid 说原因不说过期），用改写 `/api/config` + `/api/license` 只读响应的方式在真后端上跑；
+  单跑 **3 passed**。首版被"临时 vault 的初始化弹窗"挡住 —— 用既有 `ensureExistingStoryWorkspace` 修掉，
+  并记名：新 spec 必须自己认领项目，别依赖字母序。
+- **守卫适配**：`Composer` 有行数上限（2584），把闸门收进 `ChapterTaskPanelGate` 后仍是 2583 行；
+  `CapabilityNotice` 初版用了色板里没有的 `bg-surface-2`，token guard 抓到后改为 `bg-surface`。
+- 全量后端首跑 5691 passed + 2 条预期红（系统路由/未入库新文件），修完后逐条转绿。

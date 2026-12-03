@@ -223,6 +223,8 @@ def test_config_exposes_the_same_state(env, client) -> None:
     free = client.get("/api/config").json()
     assert free["licenseState"] == "none"
     assert free["licensePlan"] == ""
+    # 默认可不锁定任何入口；前端靠这一格决定是否渲染锁定态。
+    assert free["licenseEnforced"] is False
 
     _write(path, _payload(), private)
     paid = client.get("/api/config").json()

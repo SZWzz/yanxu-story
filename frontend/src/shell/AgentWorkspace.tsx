@@ -6,6 +6,7 @@ import { ChapterActivityHeatmap } from '../features/agent/ChapterActivityHeatmap
 import { ResumeWriting } from '../features/agent/ResumeWriting';
 import { Timeline } from '../features/agent/Timeline';
 import { PlanPanel } from '../features/agent/plan/PlanPanel';
+import { CapabilityGate } from '../components/licensing/CapabilityNotice';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { MoreHoriz, Page } from 'iconoir-react';
@@ -520,7 +521,9 @@ export function AgentWorkspace({
             ) : (
               <>
                 {/* HUP-09：计划卡属于当前会话；普通问答与离线手写不经过它。 */}
-                <PlanPanel projectId={projectId} sessionId={sessionId} />
+                <CapabilityGate feature="agent.plans">
+                  <PlanPanel projectId={projectId} sessionId={sessionId} />
+                </CapabilityGate>
                 <Timeline
                   projectId={projectId}
                   sessionId={sessionId}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { fetchAppConfig } from '../../services/config';
 import { checkForAppUpdates, PROJECT_GITHUB_URL, PROJECT_RELEASES_URL, type AppUpdateResult } from '../../services/appUpdates';
+import { LicensePanel } from './LicensePanel';
 
 type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string; harnessVersion: string | null } | { kind: 'failed' };
 
@@ -78,8 +79,10 @@ export function AboutPanel() {
             {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
           </dd>
         </div>
-        <div className="contents"><dt className="text-ink-2">开源协议</dt><dd className="text-ink">MIT</dd></div>
+        <div className="contents"><dt className="text-ink-2">许可协议</dt><dd className="text-ink">专有（第三方组件依原许可，全文见安装包 notices）</dd></div>
       </dl>
+
+      <LicensePanel />
 
       <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-6">
         <h3 id="about-updates-title" className="text-ui font-semibold text-ink">软件更新</h3>

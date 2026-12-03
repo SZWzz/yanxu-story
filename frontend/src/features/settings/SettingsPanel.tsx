@@ -12,6 +12,7 @@ import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore } from '../../state/settings';
 import { McpSettingsPanel } from './McpSettingsPanel';
+import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { WebSearchSettingsPanel } from './WebSearchSettingsPanel';
 
 type ReasoningEffortOption = { value: string; label?: string };
@@ -655,7 +656,11 @@ export function SettingsPanel({
         inert={section !== 'tools'}
         tabIndex={0}
       >
-        {visitedSections.includes('tools') ? <McpSettingsPanel key={projectId} projectId={projectId} /> : null}
+        {visitedSections.includes('tools') ? (
+          <CapabilityGate feature="tools.mcp">
+            <McpSettingsPanel key={projectId} projectId={projectId} />
+          </CapabilityGate>
+        ) : null}
       </div>
     </section>
   );

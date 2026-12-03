@@ -30,6 +30,13 @@ export interface AppConfig {
     enabled: boolean;
   };
   /**
+   * 本机买断授权（P1-T02/T03）。`licenseEnforced` 为假时前端不得显示任何"已锁定"：
+   * 闸门没开就还按免费档的全部入口工作。旧服务器没有这三格，按"未开启/免费档"处理。
+   */
+  licenseState?: 'none' | 'active' | 'invalid';
+  licensePlan?: string;
+  licenseEnforced?: boolean;
+  /**
    * Account-service mode. `configured` means this workspace requires a NAS sign-in;
    * `signedIn` is a local fact (the refresh token is on this machine), never a claim
    * that the NAS is reachable right now. Older servers omit the key.

@@ -6,7 +6,7 @@ import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { Button } from '../../components/ui/Button';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
 import { KnowledgeScopePicker } from './KnowledgeScopePicker';
-import { ChapterTaskPanel } from './ChapterTaskPanel';
+import { ChapterTaskPanelGate as ChapterTaskPanel } from './ChapterTaskPanelGate';
 import { requestPlanDraft } from './plan/planDraftRequest';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useTreeStore } from '../../state/tree';

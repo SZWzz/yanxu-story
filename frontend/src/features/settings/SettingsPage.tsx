@@ -11,6 +11,7 @@ import { ProjectNumberField } from '../../components/forms/ProjectNumberField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { SettingsPanel } from './SettingsPanel';
 import { AboutPanel } from './AboutPanel';
+import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { WorkspacePanel } from './WorkspacePanel';
 import { useLayoutStore } from '../../state/layout';
 import { useThemeStore } from '../../state/theme';
@@ -1609,6 +1610,7 @@ export function SettingsPage({
   const groupContent = (selectedGroup: SettingsGroup) => selectedGroup === 'connection' ? (
     <SettingsPanel projectId={projectId} onClose={onClose} embedded />
   ) : selectedGroup === 'knowledge' ? (
+    <CapabilityGate feature="retrieval.local_rag">
     <div className="space-y-6" data-testid="knowledge-settings">
       <RetrievalGroup projectId={projectId} />
       <Disclosure
@@ -1661,6 +1663,7 @@ export function SettingsPage({
         </Disclosure.Content>
       </Disclosure>
     </div>
+    </CapabilityGate>
   ) : selectedGroup === 'agent' ? (
     <SemanticRoutingGroup
       projectId={projectId}
