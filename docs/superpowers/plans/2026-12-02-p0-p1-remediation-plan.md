@@ -572,3 +572,33 @@ ruff check backend               →  All checks passed
 - **判据**：`tests/test_backup_retention.py` **6 passed**（份数、总量、手动备份与杂项不动、坏 zip、
   空目录 no-op、备份成功后确实调用 prune）。
 - 现状：真实 vault 的 `backups/` 仍是 1.1GB；下一次启动会按新策略清理 `auto-*`（历史手动备份不动）。
+
+
+### P1 终验（2026-12-03）
+
+| 门 | 结果 |
+| --- | --- |
+| `.venv/bin/python -m pytest -q` | **5712 passed / 20 skipped / 1 xfailed / 0 failed**（11:04） |
+| `npm --prefix frontend test` | **197 文件 / 2058 用例** |
+| `npm --prefix frontend run test:browser` | **374 passed / 0 failed**（16.6min） |
+| `npm --prefix frontend run typecheck / build / lint` | 通过（lint 0 error / 34 既有 warning） |
+| `npm --prefix desktop test` | **87 / 87** |
+| `build-sidecar.py --clean` + `smoke-sidecar.py` | ok：`/api/license state=none`、**3 third-party notices served**、vault 落点正确、SIGTERM 限时退出 |
+| `ruff check backend` | All checks passed |
+
+**P1 退出条件逐条**：免费档零行为变化（`licenseEnforced=false` 时前端不发 `/api/license`，
+`licensing.enforce=false` 时七条闸门全 no-op，各有判据）；买断态逐个能力通过 HTTP 闸门
+（`test_a_full_license_opens_every_gated_surface`，知识库只有工具面）；未授权 403 `license_required`
+（六条路线 + 工具网关）；`/api/license` 不含签名；安装包含 `docs/licenses` 且界面可读；
+备份保留有 6 条判据。
+
+### 未完成（作者门，按计划记名阻塞）
+
+1. **真实 Provider canary**：需要作者提供一次性 key（`STORYIDE_CANARY_API_KEY_FILE`），
+   本轮未调用、未用桩替代；现有报告仍是 2026-10-30 的 401。
+2. **macOS 签名 + 公证**：需要 Developer ID 证书与 Apple 账号；本轮未签。
+3. **Windows 真机安装**：需要 Windows 机器；NSIS 工作流未在本轮触发。
+4. **Electron 安装包层**：本轮验证到"冻结 sidecar + `_internal/docs/licenses` + sidecar smoke"，
+   未跑 `npm --prefix desktop run package`；安装包层属上述签名/真机验收。
+5. **P1-5 的 notices 清单时效**：`docs/licenses/` 里仍留 `pydantic-ai-slim-2.43.0.md`
+   （P10 已移除该依赖）。是否移入 `historical/` 还是删除，需要作者决定；本轮只保证"现有的随包分发"。
