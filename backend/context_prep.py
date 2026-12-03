@@ -1779,7 +1779,11 @@ def prepare_task_context(
         "viewer_filter_applied": effective_purpose == "pov_generation",
         "retrieval_source": rag_trace,
         # 作者点名的来源钉住了哪几格、哪几格被拒（不存在/别的项目）—— §8-3 要的就是这个可见性
-        "pins": {"resolved": list(pin_report["resolved"]), "refused": list(pin_report["refused"])},
+        "pins": {
+            "resolved": list(pin_report["resolved"]),
+            "resolved_via": dict(pin_report.get("resolved_via") or {}),
+            "refused": list(pin_report["refused"]),
+        },
         "manifest": sorted(
             [
                 {

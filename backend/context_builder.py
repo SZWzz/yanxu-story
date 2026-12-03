@@ -820,7 +820,7 @@ def collect_context_candidates(
                 existing["excerpt"] = item["excerpt"]
 
     requested_source_ids = {str(item).strip() for item in source_ids if str(item).strip()}
-    pin_report: dict[str, list[Any]] = {"resolved": [], "refused": []}
+    pin_report: dict[str, Any] = {"resolved": [], "refused": [], "resolved_via": {}}
     for source_id in sorted(requested_source_ids):
         kind, _, identifier = source_id.partition(":")
         selected_entity = store.get_entity(identifier) if kind == "entity" else None
@@ -841,18 +841,27 @@ def collect_context_candidates(
                 reason="作者固定的故事资料条目",
             )
             if pinned is None:
-                # Do not leave the auto-discovered summary under the same ID:
-                # that would look like the requested full entry had succeeded.
-                merged.pop(source_id, None)
-                pin_report["refused"].append({"source_id": source_id, "reason": "story_entry_missing_or_stale"})
+                # 作者明确 @ 了它，但这份资料今天没有正典 Markdown 条目。
+                # 2026-12-02 裁定 A：退回自动发现的那份摘要，并显式标 `summary_fallback`；
+                # 静默拒掉（旧行为）等于"作者点名了却什么也没给"。只有在连摘要都没有时才拒。
+                fallback = merged.get(source_id)
+                if fallback is None:
+                    pin_report["refused"].append({"source_id": source_id, "reason": "story_entry_missing_or_stale"})
+                    continue
+                fallback["priority"] = -1
+                fallback["reason"] = "作者固定来源（无全文条目，已按摘要固定）；" + fallback.get("reason", "")
+                pin_report["resolved"].append(source_id)
+                pin_report["resolved_via"][source_id] = "summary_fallback"
                 continue
             merged[source_id] = pinned
             pin_report["resolved"].append(source_id)
+            pin_report["resolved_via"][source_id] = "entry"
             continue
         if source_id in merged:
             merged[source_id]["priority"] = -1
             merged[source_id]["reason"] = "作者固定来源；" + merged[source_id].get("reason", "")
             pin_report["resolved"].append(source_id)
+            pin_report["resolved_via"][source_id] = "source"
             continue
         if kind == "note":
             path = identifier
