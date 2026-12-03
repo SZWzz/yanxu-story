@@ -128,3 +128,12 @@ identity:
   # Device name shown in the account service's device list.
   # Override via STORYIDE_IDENTITY_DEVICE_NAME.
   device_name: ""
+
+# 买断授权的**能力闸门**开关。默认 false：没有安装 license 时行为与免费档完全相同。
+# 校验是纯本地的 Ed25519（文件在用户配置目录，不在 vault）；与它配合的还有每项能力的
+# 默认关闭开关（例如 storage.agent_plans_enabled）：
+#   · 配置里**没写**那项开关 + 本机有有效 license → 视为开启（买断用户不必手改 config）；
+#   · 配置里**显式写** false → 仍是硬关（作者的明示优先）；
+#   · enforce=false → 闸门整体不生效（默认，这一版就是靠它做到"合入零变化"）。
+licensing:
+  enforce: false

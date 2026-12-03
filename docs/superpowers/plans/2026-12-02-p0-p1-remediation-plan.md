@@ -475,3 +475,25 @@ ruff check backend               →  All checks passed
 
 **下一步**：T03 能力闸门（`config.licensing.enforce` 默认 false；七个能力各一条权威闸门 +
 403 `license_required` + 买断后 200 + 免费档回归），随后 T04 前端能力态。
+
+
+### T03 能力闸门（2026-12-03，完成）
+
+- **新增** `backend/licensing_gate.py`：`ROUTE_FEATURES`（路线表）、`TOOL_FEATURES`（工具表）、
+  `enforce_enabled()`、`active_features()`、`capability_denied()`、`denial_detail()`、
+  `capability_for_tool()`（`mcp.` 前缀兜底）、`feature_for_path()`、`require_capability()`、
+  `LicenseGateMiddleware`（纯 ASGI，非匹配路径原样放行）。
+- **配置**：`licensing.enforce` 默认 false（`_validate_and_default` 里做布尔归一，`config.yaml` 也写出来）；
+  没有这个开关，"先合代码、再发 license"没法分两步走。
+- **执行面**：HTTP 走中间件（一处路线表，加路由只改一处）；工具走
+  `AgentToolRegistry._invoke_definition` 唯一网关，**在参数校验与授权判定之前**挡 ——
+  免费档缺的是"这项能力"，不是"参数写错了"或"这次没批"。
+- **计划三态（裁定 A）**：`plan_capability_config_enabled` 在键**未写**时，若闸门开启且 license
+  解锁 `agent.plans` 则视为开启；**显式 false 仍是硬关**；闸门关闭时保持旧默认（关）。
+- **知识库**今天没有 HTTP 入口（只有 `open_story_knowledge` 工具），所以只在工具表里登记。
+- **判据**：`tests/test_license_gates.py` **14 passed** —— 路线表一一对应、默认不生效、
+  六个能力入口逐个 403 + code、`/api/config` 基础面照常 200、license 只开它列出的能力、
+  计划三态、工具网关先挡且 `enforce=false` 时不挡。
+- 回归：`licensing + gates + planning + tasks + memory + bootstrap` **146 passed**；`ruff` 全绿。
+- 全量首跑的两条红都是**预期内的契约变化**：系统 router 组多了 `/license`（已更新判据）、
+  `Dockerfile` 复制 `backend` 时新文件还没进 git（提交后即消失，见 `test_release_paths`）。

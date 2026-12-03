@@ -40,12 +40,24 @@ REASON_SCHEMA_UNSUPPORTED = "schema_unsupported"
 
 
 def plan_capability_config_enabled(storage: Mapping[str, Any] | None) -> bool:
-    """与旧路由同一条解析规则（字符串 "true"/"1" 也算开）。"""
+    """与旧路由同一条解析规则（字符串 "true"/"1" 也算开）。
 
-    value = (storage or {}).get("agent_plans_enabled", False)
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
+    2026-12-02 裁定 A（三态）：配置里**没写** `agent_plans_enabled` 时，如果能力闸门
+    已开启且本机 license 解锁了 `agent.plans`，就视为开启 —— 买断用户不必手改
+    config.yaml；**显式写 false 仍是硬关**；闸门关闭时保持旧默认（关）。
+    """
+
+    settings = dict(storage or {})
+    if "agent_plans_enabled" in settings:
+        value = settings["agent_plans_enabled"]
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
+    from .licensing_gate import active_features, enforce_enabled
+
+    if not enforce_enabled():
+        return False
+    return "agent.plans" in active_features()
 
 
 @dataclass(frozen=True)

@@ -239,6 +239,7 @@ from .bootstrap.runtime import (
     current_runtime,
     set_default_runtime,
 )
+from .licensing_gate import LicenseGateMiddleware
 from .http.dependencies import (
     api_key_header,
     auth_enabled,
@@ -583,6 +584,10 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 # 请求耗时日志（2026-11-23 后端审计 P2-1）：uvicorn 的 access log 只记状态码，
 # 不记耗时 —— 线上变慢时无法定位是哪个端点。这条中间件只观察，不改写响应。
 app.add_middleware(RequestTimingMiddleware)
+
+# 买断能力闸门（2026-12-03，P1-T03）：`licensing.enforce` 默认 false，所以这条
+# 中间件在默认配置下是 no-op。放在认证中间件**之前**注册，认证仍是最外层先跑。
+app.add_middleware(LicenseGateMiddleware)
 
 # Session middleware for authentication. Local-only mode gets an ephemeral
 # secret when no persistent secret is configured; authenticated deployments
@@ -1741,6 +1746,7 @@ def create_app(snapshot=None) -> FastAPI:
         allow_headers=["*"],
     )
     application.add_middleware(GZipMiddleware, minimum_size=1000)
+    application.add_middleware(LicenseGateMiddleware)
     session_secret = str(settings.get('authentication', {}).get('secret_key') or '').strip()
     if not session_secret:
         session_secret = secrets.token_urlsafe(32)

@@ -116,6 +116,17 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
     identity["url"] = identity_url
     identity["device_name"] = str(identity.get("device_name") or "").strip()
     identity["ca_bundle"] = str(identity.get("ca_bundle") or "").strip()
+    licensing = config.setdefault("licensing", {})
+    if not isinstance(licensing, dict):
+        raise ConfigError("licensing must be a mapping")
+    # 默认 false：合入闸门代码当天零行为变化；作者装好自己的买断 license 后再打开。
+    raw_enforce = licensing.get("enforce", False)
+    if isinstance(raw_enforce, str):
+        licensing["enforce"] = raw_enforce.strip().lower() in {"1", "true", "yes", "on"}
+    elif isinstance(raw_enforce, bool):
+        licensing["enforce"] = raw_enforce
+    else:
+        raise ConfigError("licensing.enforce must be a boolean")
     ui = config.setdefault("ui", {})
     if not isinstance(search, dict):
         raise ConfigError("search must be a mapping")

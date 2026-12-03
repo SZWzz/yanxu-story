@@ -10,7 +10,9 @@ def test_system_routes_live_in_a_main_independent_router_group():
     api_paths = {route.path for route in api_router.routes}
     health_paths = {route.path for route in health_router.routes}
 
-    assert api_paths == {"/config"}
+    # 2026-12-03：P1-T02 加了本机授权状态（`GET /api/license`），系统组仍是"不依赖 main"的
+    # 独立 router 组；这条只钉组内形状，加端点时同步改这里。
+    assert api_paths == {"/config", "/license"}
     assert health_paths == {"/health", "/health/live", "/health/ready"}
 
     source_path = Path(__file__).resolve().parents[1] / "backend/http/routers/system.py"

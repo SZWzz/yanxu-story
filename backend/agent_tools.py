@@ -1204,6 +1204,15 @@ class AgentToolRegistry:
         """
         if serialized_size(raw_args) > MAX_TOOL_ARGS_CHARS:
             raise ToolRejected(f"payload_too_large: tool arguments exceed {MAX_TOOL_ARGS_CHARS} characters")
+        # P1-T03：买断能力闸门。放在**参数校验之前** —— 免费档缺的是"这项能力"，
+        # 不是"这一次参数写错了"；也放在授权判定之前，免得作者去点一张无用的审批卡。
+        # `licensing.enforce` 默认 false，因此默认部署在这里一次都不会命中。
+        from .licensing_gate import capability_denied, capability_for_tool, denial_detail
+
+        _capability = capability_for_tool(_definition.name)
+        if _capability and capability_denied(_capability):
+            _detail = denial_detail(_capability)
+            raise ToolRejected(f"license_required: {_detail['message']}")
         args = validate_tool_arguments(_definition, raw_args)
         inspected_receipt: Mapping[str, Any] | None = None
         if tool_context.loop_guard is not None:
