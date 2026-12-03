@@ -520,9 +520,11 @@ ruff check backend               →  All checks passed
   "绝不说过期"都有断言。`npm --prefix frontend test` **196 文件 / 2055 用例全过**；`typecheck`、`build`、
   `lint`（0 error / 34 warning）通过。
 - **浏览器门**：新增 `browser-tests/license-lock.spec.ts` 3 条（未授权锁知识检索、有效授权解锁并显示持有人、
-  invalid 说原因不说过期），用改写 `/api/config` + `/api/license` 只读响应的方式在真后端上跑；
-  单跑 **3 passed**。首版被"临时 vault 的初始化弹窗"挡住 —— 用既有 `ensureExistingStoryWorkspace` 修掉，
-  并记名：新 spec 必须自己认领项目，别依赖字母序。
+  invalid 说原因不说过期），用改写 `/api/config` + `/api/license` 只读响应的方式在真后端上跑。
+  全套浏览器门 **374 passed / 0 failed**（16.7min，含这 3 条）。首版被"临时 vault 的初始化弹窗"挡住 ——
+  用既有 `ensureExistingStoryWorkspace` 修掉，并记名：新 spec 必须自己认领项目，别依赖字母序。
+  另踩到 `dist-staleness` 门：改完 src 注释后没重建，浏览器门直接拒绝跑 —— 这是它该做的事，
+  重跑前 `npm --prefix frontend run build` 即可。
 - **守卫适配**：`Composer` 有行数上限（2584），把闸门收进 `ChapterTaskPanelGate` 后仍是 2583 行；
   `CapabilityNotice` 初版用了色板里没有的 `bg-surface-2`，token guard 抓到后改为 `bg-surface`。
 - 全量后端首跑 5691 passed + 2 条预期红（系统路由/未入库新文件），修完后逐条转绿。

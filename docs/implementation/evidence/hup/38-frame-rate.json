@@ -5,7 +5,7 @@
     "narrow": "390x844 idle after the run"
   },
   "desktop": {
-    "frames": 151,
+    "frames": 152,
     "p50_ms": 16.7,
     "p95_ms": 16.7,
     "max_ms": 16.8
