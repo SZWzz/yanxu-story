@@ -452,3 +452,26 @@ ruff check backend               →  All checks passed
 结果：`tests/test_commit_fixture_integrity.py` **11 passed / 1 skipped**。那条 skip 是判据自己写的
 「本机这份原始采集的 provenance 与提交副本不同，不能当同一输入重跑」（`p01-perf/p10-install-start.json`），
 是**设计好的**状态，不是红；哪天作者要在本机重采，它会自己跑起来。
+
+
+## 11. P1 实施记录
+
+### T01/T02 授权核心（2026-12-03，完成）
+
+- **新增** `backend/licensing.py`：`LICENSE_FEATURES` 七项；`license_path()`（用户配置目录，平台根与
+  `backend/remote/token_store.py` 同一套，可用 `STORYIDE_LICENSE_FILE` 覆盖）；`canonical_payload()`
+  （`sort_keys + separators + ensure_ascii=False`）；`license_status()` 三态；`license_summary()`。
+- **签名口径**：`base64url(ed25519(canonical))`，无 padding；payload 严格白名单，未知字段 / 未知能力 /
+  未知档位一律 `invalid`；`invalid` 的 reason 是 `bad_json|bad_schema|product|plan|features|signature|no_public_key|unreadable`，
+  **没有"过期"这一档**（买断无到期）。
+- **公钥默认留空**：`_PUBLIC_KEY_HEX = ""` 时任何 license 都 `invalid/no_public_key` —— 不拿开发密钥冒充发布密钥；
+  发布前用 T05 的 CLI 生成并粘入。
+- **HTTP**：`GET /api/license`（不含 `sig`）；`/api/config` 增 `licenseState` / `licensePlan`。
+- **判据**：`tests/test_licensing.py` **13 passed**（三态、篡改、截断/非 JSON、未知字段、未知能力/档位、
+  换签名者、未配置公钥、`features=["all"]`、文件位置、HTTP 不泄露签名、`/api/config` 一致、invalid 降级）。
+- **行为边界**：未装授权 = 免费档；**T03 之前没有任何闸门**，所以现状行为零变化。
+- 回归：`tests/test_licensing.py + test_backend_bootstrap.py + test_static_cache_gates.py +
+  test_frontend_api_paths.py` **57 passed**；`ruff check backend` 全绿。
+
+**下一步**：T03 能力闸门（`config.licensing.enforce` 默认 false；七个能力各一条权威闸门 +
+403 `license_required` + 买断后 200 + 免费档回归），随后 T04 前端能力态。

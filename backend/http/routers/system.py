@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from ...licensing import license_status, license_summary
 from ...auth.csrf import csrf_token_for_cookie, session_cookie_value
 from ...auth.service import auth_required_in
 from ...remote.identity_service import public_identity_config
@@ -106,10 +107,19 @@ async def get_config(request: Request):
         # Bound to the signed session cookie, so a token is useless without that cookie.
         # API-key clients never need it; browsers normally pass the Origin check instead.
         "csrfToken": _csrf_token(request, settings),
+        # 授权只是本地事实：状态与档位；不把 holder/签名带进首屏契约。
+        **license_summary(),
         # Local facts only: whether an account service is configured and who is signed
         # in. Live reachability is a separate probe so /api/config never waits on the NAS.
         "identity": public_identity_config(runtime),
     }
+
+
+@api_router.get("/license", tags=["System"])
+async def get_license():
+    """本机授权状态（不含签名）；未装授权是免费档，不是错误。"""
+
+    return license_status()
 
 
 def _csrf_token(request: Request, settings: dict) -> str:
