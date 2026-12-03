@@ -249,3 +249,19 @@ def test_the_same_tool_is_not_blocked_when_enforcement_is_off(monkeypatch, tmp_p
         )
     except Exception as exc:  # 例行校验会先拒（缺 memory_id），但不能是 license_required
         assert "license_required" not in str(exc)
+
+
+def test_a_full_license_opens_every_gated_surface(client, enforced, env) -> None:
+    """P1 退出条件：买断态下逐个能力都能通过 HTTP 闸门（知识库只有工具面）。"""
+
+    env(["all"])
+
+    assert client.get("/api/config").json()["licenseState"] == "active"
+    for feature, path in CAPABILITY_PATHS.items():
+        response = client.get(path)
+        blocked = (
+            response.status_code == 403
+            and response.json().get("detail", {}).get("code") == "license_required"
+        )
+        assert not blocked, (feature, path, response.text)
+    assert capability_denied("knowledge.cross_project") is False

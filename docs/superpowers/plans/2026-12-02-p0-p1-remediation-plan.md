@@ -528,3 +528,47 @@ ruff check backend               →  All checks passed
 - **守卫适配**：`Composer` 有行数上限（2584），把闸门收进 `ChapterTaskPanelGate` 后仍是 2583 行；
   `CapabilityNotice` 初版用了色板里没有的 `bg-surface-2`，token guard 抓到后改为 `bg-surface`。
 - 全量后端首跑 5691 passed + 2 条预期红（系统路由/未入库新文件），修完后逐条转绿。
+
+
+### T05 签发 CLI（2026-12-03，完成）
+
+- **新增** `scripts/issue_license.py`：`--generate-keypair`（私钥 0600、最后一行打印公钥 hex）、
+  `--private-key`（无默认、不读环境变量）、`--holder/--license-id/--features`（逗号或 `all`）、
+  `--issued-at/--nonce`、`--verify <file> --public-key <hex>`。
+- **canonical 只有一份**：直接 import `backend.licensing.canonical_payload`；签名 `base64url` 无 padding。
+- **拒绝而不是将就**：私钥文件权限不是 `0600`、未知能力、`all` 与显式能力混写、缺必填项 → 不落盘；
+  退出码 2 = 用法/私钥配置，3 = 内容或签名不合法。
+- **判据**：`tests/test_issue_license.py` **8 passed**（密钥权限、签出的文件能被产品端验、未知能力不落盘、
+  `all` 展开、CLI 必须显式 `--private-key`、CLI 签名+复核+篡改拒绝、未知能力退出码 3）。
+- 踩到仓库自己的守卫：脚本打印中文必须自行 pin stdout 编码（`test_release_paths` 抓到），已按既有写法补上。
+
+### P1-5 安装包第三方 notices（完成）
+
+- **后端**：`backend/http/routers/licenses.py` —— `GET /api/licenses`（列表）与 `GET /api/licenses/{name}`
+  （纯文本）；只从 `resource_root()/docs/licenses` 读，文件名白名单 + `resolve()` 后必须仍在目录内；
+  目录缺失返回空表（未安装分发的树里是正常状态）。
+- **打包**：`desktop/sidecar/yanxu-sidecar.spec` 的 `datas` 增加 `docs/licenses`；
+  构建后实测 `_internal/docs/licenses/` 有 3 份全文。
+- **桌面 smoke**：新增 `/api/license`（三态之一）与 `/api/licenses`（非空 + 能取到第一份）两项检查；
+  实跑 `smoke: 3 third-party notices served` / `smoke: ok`。
+- **界面**：`services/licenses.ts` + `ThirdPartyNotices`（关于页）；只链接到原文，不在前端内置摘要。
+- **判据**：后端 `tests/test_licenses_endpoint.py` **5 passed**（列表、单文件、404/穿越、缺目录空表、
+  解析器拒绝点文件名）；前端 `ThirdPartyNotices.test.tsx` 3 条；桌面 `packaging-contract`
+  增一条"sidecar 必须随附 docs/licenses"。
+
+### T06 桌面接入（完成，边界记名）
+
+- `/api/license` 与 `/api/licenses` 在冻结 sidecar 里都能用（smoke 实测，含首次启动无授权不阻断：
+  state=none 且 `/health` healthy）。
+- 设置页授权区块在桌面与浏览器同一份前端里，无需单独实现。
+- 边界：**Electron `package` 与签名/公证未跑**（作者门）；本轮证据是"冻结 sidecar + 资源目录"这一层，
+  不是安装包层。
+
+### P1-6 备份保留策略（完成）
+
+- `backend/story_backup.py` 新增 `prune_story_backups(store, notes_root, *, keep=14, max_total_bytes=10GiB)`：
+  只碰 `auto-*.zip`；份数优先；总量超限继续从最旧删但**永不删最新一份**；坏 zip 跳过并在 `skipped` 里报名；
+  删除失败只记日志。`ensure_fresh_backup` 在备份**成功之后**调用它，清理失败不把"备份成功"降级。
+- **判据**：`tests/test_backup_retention.py` **6 passed**（份数、总量、手动备份与杂项不动、坏 zip、
+  空目录 no-op、备份成功后确实调用 prune）。
+- 现状：真实 vault 的 `backups/` 仍是 1.1GB；下一次启动会按新策略清理 `auto-*`（历史手动备份不动）。
