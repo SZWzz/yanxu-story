@@ -25,6 +25,13 @@ references only and must not be restored as parallel runtimes.
 - Python focused suite: `.venv/bin/python -m pytest -q tests/test_story_state.py tests/test_story_api.py`
 - Bootstrap/UI-serving gate: `.venv/bin/python -m pytest -q tests/test_backend_bootstrap.py`
 - Full Python suite: `.venv/bin/python -m pytest -q`
+  The suite carries a **known-red ratchet** (`tests/known_failures.txt`, applied by
+  `tests/conftest.py`): entries are marked `xfail(strict=True)`, so listed failures keep the
+  suite green while **a listed test that starts passing fails the run** (XPASS) until its line
+  is deleted in the same change. Only shrink the list; a new entry needs a date, a task id and
+  why it is not fixed now. `STORYIDE_IGNORE_KNOWN_RED=1` disables the marker to see the raw red
+  set. 2026-12-02 baseline was 26; after P0 the list is **empty** (the mechanism stays so a future
+  regression can be quarantined with a date and a task id instead of being silently tolerated).
 - Real-vault guard (opt-in): `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` — fails if any test opens or mutates `data/.storyide/`. Not autouse because a running Yanxu Story server would trip it legitimately; run it whenever a change touches app startup, `main.config`, or anything that builds a `TestClient`.
 - Frontend install: `npm --prefix frontend ci`
 - Frontend typecheck/build: `npm --prefix frontend run typecheck`, `npm --prefix frontend run build`
