@@ -38,7 +38,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
 PI_REPO = Path("<UPSTREAM>")
-REPO = Path("<REPO>")
+REPO = Path(__file__).resolve().parents[1]
 DEST = REPO / "docs" / "reference" / "pi-0.86.1" / "upstream"
 
 # P02–P05 要逐符号对照的文件：agent core 4 个 + 它的两份上游测试 + pi-ai 值依赖闭包 4 个。

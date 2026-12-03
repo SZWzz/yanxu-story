@@ -328,6 +328,10 @@ def test_the_transform_is_deterministic_from_the_originals():
     mismatched_originals: list[str] = []
     for source in sorted(p for p in ORIGINALS.rglob("*") if p.is_file()):
         rel = source.relative_to(ORIGINALS).as_posix()
+        # 采集脚本的第二次落盘（原件树里套一层 docs/implementation/fixtures/）不是输入，
+        # 清单里也没有它们的清理版；跳过前缀由变换脚本自己声明，两边不各写一份。
+        if rel.startswith(FIX.IGNORED_ORIGINAL_PREFIXES):
+            continue
         target = CLEANED / rel
         assert target.is_file(), f"原件 {rel} 没有对应的清理版"
         raw = source.read_bytes()

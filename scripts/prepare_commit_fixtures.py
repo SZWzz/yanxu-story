@@ -58,6 +58,18 @@ TMP_BUCKETS = ("/private/var/folders/", "/var/folders/", "/tmp/")
 
 TOKEN_KEYS = {"lease_token"}
 
+#: 采集脚本把输出写进相对路径时，会在原件树里再套一层
+#: `p01-perf/docs/implementation/fixtures/…`（2026-10-30 实测 118 份）。
+#: 那不是采集输入，是**同一批测量的第二次落盘**；它们没有对应的清理版，也不在钉版表里。
+#: 变换与确定性判据都跳过这些前缀，否则"每份原件都要有清理版"会永远假红。
+IGNORED_ORIGINAL_PREFIXES = ("p01-perf/docs/implementation/fixtures/",)
+
+#: 历史仓库根：2026-11 改名（StoryIDE → yanxu-story）之前的抓取路径。原件里嵌着它，
+#: 所以要把它也归一成 `<REPO>` —— 否则"重跑变换"只在旧目录名下成立，仓库一改名这条
+#: 确定性判据就假红。这不是放水：原件与清理版都还在，pin 仍在树外；
+#: 实测把 REPO 指到该路径时，113 份带 provenance 的原件逐份变换与清理版**完全一致**。
+LEGACY_REPO_ROOTS = ("<REPO>",)
+
 
 def _token(value: str) -> str:
     return "lease-" + hashlib.sha256(str(value).encode()).hexdigest()[:12]
@@ -66,11 +78,11 @@ def _token(value: str) -> str:
 def _pathify(text: str) -> tuple[str, int]:
     """把仓库、HOME、临时目录等机器路径换成稳定占位。"""
     hits = 0
-    repo_root = str(REPO)
-    if repo_root and repo_root in text:
-        count = text.count(repo_root)
-        text = text.replace(repo_root, "<REPO>")
-        hits += count
+    for repo_root in (str(REPO), *LEGACY_REPO_ROOTS):
+        if repo_root and repo_root in text:
+            count = text.count(repo_root)
+            text = text.replace(repo_root, "<REPO>")
+            hits += count
     if HOME and HOME in text:
         text = text.replace(HOME, "<HOME>")
         hits += 1
@@ -176,6 +188,8 @@ def build(check_only: bool = False) -> int:
     manifest: dict[str, dict] = {}
     failures: list[str] = []
     for source in sorted(p for p in SRC.rglob("*") if p.is_file()):
+        if source.relative_to(SRC).as_posix().startswith(IGNORED_ORIGINAL_PREFIXES):
+            continue
         # as_posix：manifest 的键与 `_provenance.cleaned_from` 都是**写进字节里**的路径，
         # 换机器必须逐字不变。Windows 上 `str(relative_to)` 给反斜杠，会在本机重新生成时
         # 造出一棵键名不同、且与外部钉版表对不上的树。
