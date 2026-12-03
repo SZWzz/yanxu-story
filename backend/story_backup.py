@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import sqlite3
 import time
 from pathlib import Path, PurePosixPath
@@ -11,6 +13,8 @@ import shutil
 import tempfile
 import zipfile
 from typing import Any
+
+logger = logging.getLogger("uvicorn.error")
 
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from .agent_memory import AgentMemoryStore
@@ -570,6 +574,84 @@ def backup_is_stale(
     return age > max_age_seconds
 
 
+#: 默认保留份数与总量上限。"份数"优先：最新 N 份永远在，总量上限只在**多出来的旧份**里裁。
+DEFAULT_BACKUP_KEEP = 14
+DEFAULT_BACKUP_MAX_BYTES = 10 * 1024 * 1024 * 1024
+
+
+def _is_readable_backup(path: Path) -> bool:
+    """坏 zip 不删：删掉就再也查不出它为什么坏，也失去了"这份备份曾经存在"的证据。"""
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return "manifest.json" in archive.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def prune_story_backups(
+    store: StoryStateStore,
+    notes_root: str | Path,
+    *,
+    keep: int = DEFAULT_BACKUP_KEEP,
+    max_total_bytes: int = DEFAULT_BACKUP_MAX_BYTES,
+) -> dict[str, Any]:
+    """清理旧的自动备份：只碰 `auto-*.zip`，永不删最新一份，坏 zip 跳过并报名字。
+
+    返回值本身就是证据：`removed` / `skipped` / `kept` / `total_bytes`。
+    """
+
+    directory = backup_directory(store, notes_root)
+    if not directory.is_dir():
+        return {"removed": [], "skipped": [], "kept": 0, "total_bytes": 0,
+                "max_total_bytes": int(max_total_bytes)}
+    candidates = sorted(
+        (path for path in directory.glob("auto-*.zip") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        return {"removed": [], "skipped": [], "kept": 0, "total_bytes": 0,
+                "max_total_bytes": int(max_total_bytes)}
+    keep = max(1, int(keep))
+    total = sum(path.stat().st_size for path in candidates)
+    removed: list[str] = []
+    skipped: list[str] = []
+
+    def drop(path: Path) -> None:
+        nonlocal total
+        if not _is_readable_backup(path):
+            skipped.append(path.name)
+            return
+        try:
+            size = path.stat().st_size
+            path.unlink()
+        except OSError as exc:  # 删不动不该让启动或备份失败
+            logger.warning("backup prune could not remove %s: %s", path, exc)
+            skipped.append(path.name)
+            return
+        total -= size
+        removed.append(path.name)
+
+    # 1) 份数：超出 keep 的旧份一律删
+    for path in reversed(candidates[keep:]):
+        drop(path)
+    # 2) 总量：继续从最旧删，但**最新一份永远不动**
+    for path in reversed(candidates[1:]):
+        if total <= max_total_bytes:
+            break
+        if path.exists():
+            drop(path)
+    kept = len([path for path in candidates if path.exists()])
+    return {
+        "removed": removed,
+        "skipped": skipped,
+        "kept": kept,
+        "total_bytes": total,
+        "max_total_bytes": int(max_total_bytes),
+    }
+
+
 def ensure_fresh_backup(
     store: StoryStateStore,
     notes_root: str | Path,
@@ -593,6 +675,11 @@ def ensure_fresh_backup(
         create_story_backup(store, notes_root, destination)
     except Exception:  # noqa: BLE001 - 备份失败不该让应用起不来
         return False
+    # 备份成功之后再清旧的：清理失败只记日志，不把"备份成功"降级成失败。
+    try:
+        prune_story_backups(store, notes_root)
+    except Exception:  # noqa: BLE001
+        logger.warning("backup prune failed after a fresh backup", exc_info=True)
     return True
 
 

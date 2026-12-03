@@ -259,6 +259,7 @@ from .http.errors import (
 )
 from .http.story_json_budget import check_story_json_response
 from .http.story_json_budget import require_story_json_write_budget
+from .http.routers.licenses import router as licenses_api_router
 from .http.routers.system import (
     UI_NOT_BUILT,
     api_router as system_api_router,
@@ -945,6 +946,7 @@ def _reject_caller_revision(data: dict) -> None:
 
 
 api_router.include_router(system_api_router)
+api_router.include_router(licenses_api_router)
 
 
 # ============================================================================

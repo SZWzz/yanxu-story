@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/Button';
 import { fetchAppConfig } from '../../services/config';
 import { checkForAppUpdates, PROJECT_GITHUB_URL, PROJECT_RELEASES_URL, type AppUpdateResult } from '../../services/appUpdates';
 import { LicensePanel } from './LicensePanel';
+import { ThirdPartyNotices } from './ThirdPartyNotices';
 
 type VersionState = { kind: 'loading' } | { kind: 'ready'; version: string; harnessVersion: string | null } | { kind: 'failed' };
 
@@ -83,6 +84,8 @@ export function AboutPanel() {
       </dl>
 
       <LicensePanel />
+
+      <ThirdPartyNotices />
 
       <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-6">
         <h3 id="about-updates-title" className="text-ui font-semibold text-ink">软件更新</h3>

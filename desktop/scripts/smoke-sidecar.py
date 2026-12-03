@@ -310,6 +310,28 @@ def main() -> int:
             raise SystemExit(f"/api/config workspaceRoot={reported!r}, expected {expected!r}")
         print(f"smoke: /api/config workspaceRoot={reported} version={config.get('version')}")
 
+        status, body = _get(f"{base}/api/license")
+        if status != 200:
+            raise SystemExit(f"/api/license returned {status}")
+        license_state = json.loads(body).get("state")
+        if license_state not in {"none", "active", "invalid"}:
+            raise SystemExit(f"/api/license returned an unknown state: {license_state!r}")
+        print(f"smoke: /api/license state={license_state}")
+
+        status, body = _get(f"{base}/api/licenses")
+        if status != 200:
+            raise SystemExit(f"/api/licenses returned {status}")
+        notices = json.loads(body).get("licenses") or []
+        if not notices:
+            raise SystemExit(
+                "/api/licenses is empty: the installer must ship docs/licenses "
+                "(third-party notices are a distribution requirement)"
+            )
+        status, body = _get(f"{base}/api/licenses/{notices[0]['name']}")
+        if status != 200 or not body:
+            raise SystemExit(f"/api/licenses/{notices[0]['name']} returned {status}")
+        print(f"smoke: {len(notices)} third-party notices served")
+
         state = vault / ".storyide"
         if not state.is_dir():
             raise SystemExit(f"vault state directory was not created under {state}")

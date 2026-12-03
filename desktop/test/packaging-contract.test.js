@@ -139,3 +139,14 @@ test('all native jobs exercise the packaged first-run renderer', () => {
   assert.equal((workflow.match(/node desktop\/scripts\/smoke-first-run\.js --app/g) || []).length, 3);
   assert.match(workflow, /xvfb-run -a node desktop\/scripts\/smoke-first-run/);
 });
+
+test('the sidecar ships the third-party license texts', () => {
+  // 许可是分发义务：docs/licenses 必须随安装包走，不能只留在源码树。
+  const spec = fs.readFileSync(path.join(DESKTOP_ROOT, 'sidecar', 'yanxu-sidecar.spec'), 'utf8');
+  assert.match(
+    spec,
+    /docs["']?\s*\/\s*["']?licenses['"]?/,
+    'sidecar spec no longer bundles docs/licenses',
+  );
+  assert.match(spec, /third-party|licenses/i);
+});
