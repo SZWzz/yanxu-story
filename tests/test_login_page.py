@@ -204,3 +204,95 @@ def test_app_name_is_escaped():
     html = render_login_page(app_name='<script>alert(1)</script>', mode="password")
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
+
+
+def test_brand_panel_states_the_task_and_drops_the_local_first_claims():
+    """扉页只说作者要做的事，不再替产品做存储/隐私承诺。
+
+    2026-12-04 作者反馈：左栏底部「本地优先 / 作品保存在这台设备」与卡片外
+    「本地优先 · 不替你上传稿件」既不是定位语也不是必要信息，读起来像免责声明。
+    这三句都不该再出现；扉页只留一句 slogan 和版本号。
+    """
+
+    from backend.http.login_page import LOGIN_SLOGAN, render_login_page
+
+    html = render_login_page(app_name="Yanxu Story", mode="login", version="9.0.0-test")
+
+    assert LOGIN_SLOGAN in html
+    for claim in ("本地优先", "作品保存在这台设备", "不替你上传稿件"):
+        assert claim not in html, f"登录页不该再出现「{claim}」"
+
+
+def test_slogan_is_set_as_a_display_line_not_a_caption():
+    """slogan 是扉页的标题行，不是 logo 下面的一行灰色说明。
+
+    17px 是下限：13px 的 `ink-2` 正是上一版被作者否掉的「说明文字」形态。
+    颜色允许 `ink` 或 `ink-2`，但不允许 `ink-3`（那是版本号/帮助文字的档位）。
+    """
+
+    from backend.http.login_page import render_login_page
+
+    html = render_login_page(app_name="Yanxu Story", mode="login")
+    style = _style(html)
+    rule = re.search(r"\.brand \.slogan \{(.*?)\}", style, re.S)
+    assert rule is not None, "slogan 没有自己的样式规则"
+    body = rule.group(1)
+
+    size = re.search(r"font-size:\s*(\d+)px", body)
+    assert size is not None and int(size.group(1)) >= 17, "slogan 不能排成 13px 的说明文字"
+    assert "var(--ink)" in body or "var(--ink-2)" in body, "slogan 用正文墨色，不用三级灰"
+    assert "var(--ink-3)" not in body, "slogan 不能降到版本号那一档灰"
+
+
+def test_brand_panel_is_a_centred_title_page():
+    """logo 与 slogan 必须共用一条中轴。
+
+    2026-12-04 作者反馈：slogan 左对齐、logo 居中，两者错开 90px（logo 可见墨迹
+    只有 96px 宽、居中在 322，slogan 从 232 起排），看起来是坏的。扉页按书名页排：
+    logo 与 slogan 居中，版本号贴底。
+    """
+
+    from backend.http.login_page import render_login_page
+
+    html = render_login_page(app_name="Yanxu Story", mode="login")
+    style = _style(html)
+
+    brand = re.search(r"\.brand \{(.*?)\}", style, re.S)
+    assert brand is not None
+    assert "align-items: center" in brand.group(1), "扉页内容要水平居中"
+    assert "text-align: center" in brand.group(1), "slogan 要居中，不能左对齐"
+
+    lockup = re.search(r"\.brand \.lockup \{(.*?)\}", style, re.S)
+    assert lockup is not None, "logo 与 slogan 应包在一个 lockup 里"
+    assert "margin: auto 0" in lockup.group(1), "lockup 要在扉页里垂直居中"
+
+
+def test_slogan_fits_one_line_in_the_brand_panel():
+    """slogan 在 340px 扉页里必须单行，折行会把它变成两行说明文字。"""
+
+    from backend.http.login_page import LOGIN_SLOGAN
+
+    # 340px 面板 - 32px 内衬 × 2 = 276px 可用宽；20px 中文字约 20px/字。
+    assert len(LOGIN_SLOGAN) <= 12, f"slogan 太长（{len(LOGIN_SLOGAN)} 字），会在扉页里折行"
+    assert LOGIN_SLOGAN.endswith("。"), "slogan 以句号收尾，和产品其他文案一致"
+
+
+def test_colophon_keeps_only_the_version():
+    """版本号是扉页的版权页信息，保留；没有版本号时不留空壳。"""
+
+    from backend.http.login_page import render_login_page
+
+    html = render_login_page(app_name="Yanxu Story", mode="login", version="9.0.0-test")
+    assert '<p class="colophon">v9.0.0-test</p>' in html
+
+    blank = render_login_page(app_name="Yanxu Story", mode="login", version="")
+    assert 'class="colophon"' not in blank
+
+
+def test_the_page_has_no_outside_footnote():
+    """卡片外那行小字连同它的样式一起删掉，不留死代码。"""
+
+    from backend.http.login_page import render_login_page
+
+    html = render_login_page(app_name="Yanxu Story", mode="login")
+    assert "footnote" not in html

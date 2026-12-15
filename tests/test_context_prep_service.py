@@ -912,3 +912,91 @@ def test_a_stale_preview_is_refused_instead_of_executing_new_content(vault):
     assert {item["source_id"] for item in drift["changes"]} == {f"chapter:{chapter['id']}#scene"}, drift["changes"]
     assert drift["action"] == "rebuild"
     assert prep["fingerprint"] != drift["current_fingerprint"]
+
+
+def test_the_previous_chapter_reaches_the_model_even_when_the_budget_is_tight(vault):
+    """写第 N 章时，第 N-1 章的正文必须进包 —— 否则"接着写"没有可接的东西。
+
+    2026-12-08 在真实 vault 上实测：`build_context(scope="author")` 里 47 个实体、
+    46 条关系、12 条事实、7 条故事线、6 个事件把 50k 预算吃光，**9 章前文全部
+    `omitted: budget`**，模型只看到当前章契约与实体表。写第 11 章时看不到第 10 章。
+
+    成因是分桶：`chapter_text` 进 `evidence` 桶（`BUCKET_BY_TYPE`），而 `required`
+    只发给 `constraints` 桶与 `priority < 0` 的来源。于是前章正文永远排在实体之后，
+    预算一紧就先被截。`recent_summary` 桶留了 10% 预算，但没有任何生产者。
+
+    这一条钉的是最小承诺：**紧预算下，最近一章的正文仍然进包**（可以截，但要报缺口）。
+    """
+
+    store, notes = vault
+    previous = _chapter(store, notes, 1, body="上一章结尾：他把灯芯剪短了一截。" * 40)
+    current = _chapter(store, notes, 2, body="")
+    # 一堆无关资料，把 evidence 桶挤满 —— 真实 vault 的形状。
+    wen = store.create_entity(kind="character", name="顾宁")["id"]
+    for index in range(40):
+        store.create_fact(
+            subject_entity_id=wen,
+            predicate="knows",
+            object_value=f"无关背景第{index}条" + "。" * 200,
+            status="active",
+        )
+
+    # `author_view`：POV 模式缺视角人物时只给当前现场（那是设计行为，见
+    # `pov_viewer_unknown` 缺口），量不到"前章被实体挤掉"这件事。
+    prep = prepare_task_context(
+        store,
+        **_request(
+            store,
+            notes,
+            task_type="continue",
+            chapter_id=current["id"],
+            purpose="author_view",
+            budget={"max_chars": 3000, "max_tokens": 1200},
+        ),
+    )
+    included_ids = {item["source_id"] for item in prep["included"]}
+    assert f"chapter:{previous['id']}" in included_ids, (
+        "紧预算下上一章正文被挤掉了；模型没有可接的前文。"
+        f"实际进包：{sorted(included_ids)}"
+    )
+
+
+def test_earlier_chapters_reach_the_model_as_summaries(vault):
+    """更早的章节进不了全文，但必须进摘要 —— 否则长篇越写越失忆。
+
+    2026-12-08 实测：真实 vault 写第十章时，9 章前文里只有紧邻的第九章进包，
+    其余 8 章全部 `omitted: budget`。`recent_summary` 桶留了 10% 预算，
+    `BUCKET_BY_TYPE` 也写了 `"chapter_summary": "recent_summary"`，
+    但**没有任何生产者** —— 那个类型名全仓只出现一次，就是那张映射表。
+
+    这一条钉的是：紧邻上一章之外的更早章节，以 `chapter_summary` 进 `recent_summary` 桶。
+    """
+
+    store, notes = vault
+    chapters = [_chapter(store, notes, index, body=f"第{index}章正文。" * 60) for index in range(1, 6)]
+    current = _chapter(store, notes, 6, body="")
+
+    prep = prepare_task_context(
+        store,
+        **_request(
+            store,
+            notes,
+            task_type="continue",
+            chapter_id=current["id"],
+            purpose="author_view",
+            budget={"max_chars": 12_000, "max_tokens": 4000},
+        ),
+    )
+    summaries = [item for item in prep["included"] if item["type"] == "chapter_summary"]
+    assert summaries, (
+        "更早的章节一条摘要都没进包；recent_summary 桶仍然是空的。"
+        f"实际进包类型：{sorted({item['type'] for item in prep['included']})}"
+    )
+    assert all(item["bucket"] == "recent_summary" for item in summaries), (
+        f"摘要没有进 recent_summary 桶：{[(i['type'], i['bucket']) for i in summaries]}"
+    )
+    # 紧邻上一章仍然走全文，不重复占摘要额度
+    previous_id = chapters[-1]["id"]
+    assert not any(item["source_id"] == f"chapter_summary:{previous_id}" for item in summaries), (
+        "紧邻上一章已经有全文，不该再占一份摘要额度"
+    )

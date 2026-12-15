@@ -6,24 +6,117 @@ import { ChapterActivityHeatmap } from '../features/agent/ChapterActivityHeatmap
 import { ResumeWriting } from '../features/agent/ResumeWriting';
 import { Timeline } from '../features/agent/Timeline';
 import { PlanPanel } from '../features/agent/plan/PlanPanel';
+import { GoalPanel } from '../features/agent/GoalPanel';
+import { GoalBar } from '../features/agent/GoalBar';
 import { CapabilityGate } from '../components/licensing/CapabilityNotice';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { MoreHoriz, Page } from 'iconoir-react';
 import { useAgentStore } from '../state/agent';
+import type { AgentContextSelection } from '../state/agent';
 import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
 import type { AgentWorkflowPreset } from '../features/agent/workflowPresets';
 import { useArtifactsStore } from '../state/artifacts';
 import { useDocumentsStore } from '../state/documents';
 import { useSettingsStore } from '../state/settings';
 import type { AppConfig } from '../services/config';
-import type { WorkspaceSection } from '../domain/workspace';
+import { fetchStoryChapter } from '../services/story';
+import { previewAgentContext } from '../services/agent';
+import { isPluginSection, type WorkspaceSection } from '../domain/workspace';
+import { PluginPageHost } from '../features/plugins/PluginPageHost';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
 
 type DeferredStoryNavigationStore = {
   requestEntityOpen: (entityId: string) => void;
   setFace: (face: 'workflows') => void;
 };
+
+/**
+ * 「从这里开始」卡片点下去要真的跑起来，而不是把提示词塞进输入区等作者再按发送。
+ *
+ * 这里有一条不能绕过的规矩：**选工作流的回合要先有上下文预览**。服务端对
+ * `requires_context` 的回合要求带上 `context_preparation_id`，不然会以
+ * `waiting_user` 结束——界面于是显示"准备未完成；可检查错误后显式重试"，看起来像
+ * 失败（2026-12-12 作者就是这么撞上的）。所以这里照 Composer 的顺序走：
+ * 预览上下文 → 拿到 preparation_id → 再提交。
+ */
+export interface WorkflowStarterAgent {
+  setWorkflow: (workflow: AgentWorkflowPreset['id']) => void;
+  submit: (
+    projectId: string,
+    sessionId: string,
+    selection?: null,
+    contextSelection?: AgentContextSelection,
+    skillArchives?: undefined,
+    options?: { submittedContent?: string },
+  ) => Promise<string>;
+}
+
+export interface StarterContext {
+  context_version: 2;
+  scene: 'chapter_generation' | 'continuity_review';
+  knowledge_mode: 'inherit' | 'author';
+  work_scope: 'project';
+  workflow: AgentWorkflowPreset['id'];
+  query: string;
+  source_ids: string[];
+  excluded_source_ids: string[];
+}
+
+/** 两张卡各自的场景；和 Composer 里 `contextScene` 的映射保持一致。 */
+export function starterContext(preset: AgentWorkflowPreset): StarterContext {
+  const continuity = preset.id === 'continuity_check';
+  return {
+    context_version: 2,
+    scene: continuity ? 'continuity_review' : 'chapter_generation',
+    knowledge_mode: continuity ? 'author' : 'inherit',
+    work_scope: 'project',
+    workflow: preset.id,
+    query: preset.prompt,
+    source_ids: [],
+    excluded_source_ids: [],
+  };
+}
+
+export type PreviewOutcome =
+  | { kind: 'ok'; preparationId: string; fingerprint: string }
+  | { kind: 'failed'; reason: string };
+
+export type WorkflowStarterOutcome =
+  | { kind: 'started' }
+  | { kind: 'prepare-failed'; reason: string }
+  | { kind: 'submit-failed'; reason: string };
+
+export async function submitWorkflowStarter(
+  agent: WorkflowStarterAgent,
+  projectId: string,
+  sessionId: string,
+  preset: AgentWorkflowPreset,
+  preview: (context: StarterContext) => Promise<PreviewOutcome>,
+): Promise<WorkflowStarterOutcome> {
+  const context = starterContext(preset);
+  const prepared = await preview(context);
+  if (prepared.kind !== 'ok') return { kind: 'prepare-failed', reason: prepared.reason };
+  agent.setWorkflow(preset.id);
+  const outcome = await agent.submit(
+    projectId,
+    sessionId,
+    null,
+    {
+      scene: context.scene,
+      knowledgeMode: context.knowledge_mode,
+      workScope: context.work_scope,
+      sourceIds: [],
+      excludedSourceIds: [],
+      contextPreparationId: prepared.preparationId,
+      contextFingerprint: prepared.fingerprint,
+    },
+    undefined,
+    { submittedContent: preset.prompt },
+  );
+  if (outcome === 'accepted' || outcome === 'preparing') return { kind: 'started' };
+  return { kind: 'submit-failed', reason: outcome };
+}
 
 function createLazyStoryGraphWorkspace() {
   return lazy(() => import('../features/graph/StoryGraphWorkspace').then(({ StoryGraphWorkspace }) => ({
@@ -122,6 +215,7 @@ export function AgentWorkspace({
   config,
   projectId,
   projectName,
+  authorName = '',
   sessionId,
   taskTitle,
   workspaceSection,
@@ -129,6 +223,7 @@ export function AgentWorkspace({
   onOpenWritingDocuments,
   onSelectTask,
   onOpenSettings,
+  onOpenVersion,
   onWorkspaceSelect,
   onOpenBlueprint,
   onOpenBlueprintBook,
@@ -138,6 +233,8 @@ export function AgentWorkspace({
 }: {
   config: AppConfig;
   projectId: string;
+  /** 首页问候里的作者名；空串时保持原文案。 */
+  authorName?: string;
   projectName?: string;
   sessionId: string | null;
   taskTitle: string | null;
@@ -146,6 +243,8 @@ export function AgentWorkspace({
   onOpenWritingDocuments?: () => void;
   onSelectTask: (taskId: string) => void;
   onOpenSettings: () => void;
+  /** 版本管理是整页工作面；故事资料面里的「历史」只留一个入口。 */
+  onOpenVersion?: () => void;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   /** 从任务面板深链到某一章的蓝图（B13）。 */
   onOpenBlueprint?: (chapterId: string) => void;
@@ -160,9 +259,108 @@ export function AgentWorkspace({
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
   const [taskContextMounted, setTaskContextMounted] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  /** 正在"点一下就跑"的起步卡片；同一时刻只允许一张，避免连点建出两条对话。 */
+  const [startingWorkflow, setStartingWorkflow] = useState<string | null>(null);
+  const [starterNotice, setStarterNotice] = useState<string | null>(null);
+  /**
+   * 待提交的起步卡片：**必须等 `sessionId` 真的切到这条会话之后再提交**。
+   * 在还停在家页（sessionId 为 null）时就 submit，会对未绑定的输入区发一轮更新，
+   * 实测会撞上 React 的 "Maximum update depth exceeded"。
+   */
+  const [starterPending, setStarterPending] = useState<{ sessionId: string; preset: AgentWorkflowPreset } | null>(null);
+
+  const deferStoryNavigation = (
+    expectedSection: WorkspaceSection,
+    prepare: (store: DeferredStoryNavigationStore) => void,
+  ) => {
+    const generation = storyNavigationContext.current.generation + 1;
+    storyNavigationContext.current = { ...storyNavigationContext.current, generation };
+    const isCurrent = () => {
+      const current = storyNavigationContext.current;
+      return current.generation === generation
+        && current.projectId === projectId
+        && current.workspaceSection === expectedSection
+        && current.sessionId === sessionId;
+    };
+    void import('../state/story').then(
+      ({ useStoryStore }) => {
+        if (!isCurrent()) return;
+        prepare(useStoryStore.getState());
+        onWorkspaceSelect('story');
+      },
+      () => {
+        if (isCurrent()) onWorkspaceSelect('story');
+      },
+    );
+
+  };
+  const runWorkflowStarter = useCallback(async (preset: AgentWorkflowPreset) => {
+    if (onRequireProject?.() === false) return;
+    // 「资料全量盘点」走的不是提示词：它有按批次续跑的专门面板（故事资料 → 工作流）。
+    if (preset.id === 'canon_completion') {
+      deferStoryNavigation('task', (store) => store.setFace('workflows'));
+      return;
+    }
+    if (startingWorkflow !== null) return;
+    setStartingWorkflow(preset.id);
+    setStarterNotice(null);
+    const created = await useAgentStore.getState().createAndOpen(projectId, preset.title);
+    if (!created) {
+      setStartingWorkflow(null);
+      setStarterNotice('没能新建对话，稍后再试。');
+      return;
+    }
+    // 先把工作面切到这条会话；提交放在 effect 里，等 sessionId 落地。
+    setStarterPending({ sessionId: created, preset });
+    onSelectTask(created);
+  }, [deferStoryNavigation, onRequireProject, onSelectTask, projectId, startingWorkflow]);
+
+  /**
+   * 起步卡片的第一轮：等会话真的成为当前会话再发。
+   *
+   * `submit` 读的是当前工作流与会话；在家页（sessionId 为 null）调用它，会让未绑定的
+   * 输入区在"有会话"和"没会话"两种状态之间来回触发更新（实测 React #185）。
+   */
+  useEffect(() => {
+    if (!starterPending || sessionId !== starterPending.sessionId) return;
+    const { sessionId: target, preset } = starterPending;
+    setStarterPending(null);
+    void submitWorkflowStarter(
+      useAgentStore.getState(),
+      projectId,
+      target,
+      preset,
+      async (context) => {
+            const preview = await previewAgentContext(projectId, target, { ...context });
+        if (preview.kind === 'ok') {
+          return {
+            kind: 'ok' as const,
+            preparationId: preview.preview.preparation_id,
+            fingerprint: preview.preview.fingerprint,
+          };
+        }
+        return {
+          kind: 'failed' as const,
+          reason: preview.kind === 'refused' ? preview.message : preview.kind,
+        };
+      },
+    ).then((outcome) => {
+      setStartingWorkflow(null);
+      if (outcome.kind === 'started') return;
+      setStarterNotice(
+        outcome.reason === 'unauthorized'
+          ? '登录状态已失效，重新登录后再跑这一项。'
+          : outcome.kind === 'prepare-failed'
+            ? `上下文没能准备好：${outcome.reason}`
+            : '这一轮没能开始；对话已经建好，可以直接在里面重发。',
+      );
+    });
+  }, [projectId, sessionId, starterPending]);
+
   const moreMenuId = useId();
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
@@ -198,30 +396,6 @@ export function AgentWorkspace({
   useEffect(() => () => {
     storyNavigationContext.current.generation += 1;
   }, []);
-  const deferStoryNavigation = (
-    expectedSection: WorkspaceSection,
-    prepare: (store: DeferredStoryNavigationStore) => void,
-  ) => {
-    const generation = storyNavigationContext.current.generation + 1;
-    storyNavigationContext.current = { ...storyNavigationContext.current, generation };
-    const isCurrent = () => {
-      const current = storyNavigationContext.current;
-      return current.generation === generation
-        && current.projectId === projectId
-        && current.workspaceSection === expectedSection
-        && current.sessionId === sessionId;
-    };
-    void import('../state/story').then(
-      ({ useStoryStore }) => {
-        if (!isCurrent()) return;
-        prepare(useStoryStore.getState());
-        onWorkspaceSelect('story');
-      },
-      () => {
-        if (isCurrent()) onWorkspaceSelect('story');
-      },
-    );
-  };
   const composerMotionRef = useRef<HTMLDivElement>(null);
   const previousComposerPosition = useRef<{ left: number; top: number } | null>(null);
   const previousSessionId = useRef(sessionId);
@@ -276,6 +450,15 @@ export function AgentWorkspace({
     void useSettingsStore.getState().load(projectId);
   }, [projectId]);
 
+  // Plugin pages are host-rendered declarative surfaces; they own no chat composer.
+  if (isPluginSection(workspaceSection)) {
+    return (
+      <section aria-label="当前工作区" className="flex h-full min-w-0 flex-col overflow-hidden">
+        <PluginPageHost section={workspaceSection} projectId={projectId} />
+      </section>
+    );
+  }
+
   // 图谱是整块工作面，不是“对话列里多一点内容”：它自己带页头、工具条和图布，
   // 并且不开输入区 —— 在图谱上写小说是没有意义的一件事。
   if (workspaceSection === 'graph') {
@@ -290,6 +473,12 @@ export function AgentWorkspace({
               onOpenEntity={(entityId) => {
                 // 打开动作的所有者仍是故事资料面：这里只挂上请求，然后把工作面切过去。
               deferStoryNavigation('graph', (store) => store.requestEntityOpen(entityId));
+              }}
+              onOpenChapter={(chapterId) => {
+                // 章节节点直接跳正文：图谱上看到一章，不该再回文稿区自己找。
+                void fetchStoryChapter(projectId, chapterId).then((result) => {
+                  if (result.kind === 'ok') openChapterDocument(result.chapter.note_path);
+                });
               }}
             />
           </Suspense>
@@ -332,15 +521,18 @@ export function AgentWorkspace({
           Figma 204/205 的中栏里没有这一行（那两帧只有左栏＋中栏，中栏自带页头），
           所以工作面不画它：文稿入口在轨道那一格，交付/故事资料不需要它。 */}
       {workspaceSection === 'task' ? (
-      <header className="flex h-7 shrink-0 items-center gap-3">
+      <header className="relative flex h-7 shrink-0 items-center">
+        {/* 标题与 768px 阅读列同轴（2026-12-14）：标题自己居中，动作按钮绝对贴右。
+            以前标题贴中栏最左，正文却从居中阅读列开始，两者差 230px。 */}
         {taskTitle !== null ? (
           // `min-w-0` 是必需的：flex 子项默认不肯缩到内容宽度以下，长任务名会把
           // 390px 的视口撑出横向滚动（narrow-faces 那条量具量的就是这个）。
-          <h1 className="min-w-0 shrink truncate text-display font-semibold">
+          // `pr-20` 给右上角两颗动作按钮留出命中区；窄屏时标题在它们之前截断。
+          <h1 className="mx-auto min-w-0 w-full max-w-[var(--reading-max)] shrink truncate pr-20 text-display font-semibold">
             {taskTitle.trim() || '未命名任务'}
           </h1>
         ) : null}
-        <span className="flex-1" />
+        <div className="absolute right-0 flex items-center gap-1">
         <Button
           variant="quiet"
           size="xs"
@@ -397,6 +589,15 @@ export function AgentWorkspace({
               <button
                 type="button"
                 role="menuitem"
+                aria-pressed={goalOpen}
+                onClick={() => { setGoalOpen((open) => !open); closeMore(); }}
+                className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+              >
+                {goalOpen ? '收起目标模式' : '目标模式'}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 aria-pressed={taskContextOpen}
                 onClick={() => {
                   setTaskContextOpen((open) => !open);
@@ -423,6 +624,7 @@ export function AgentWorkspace({
               ) : null}
             </div>
           ) : null}
+        </div>
         </div>
       </header>
       ) : null}
@@ -454,6 +656,7 @@ export function AgentWorkspace({
             <Suspense fallback={<LazyFeatureLoading area="故事资料" onReturn={() => onWorkspaceSelect('task')} />}>
               <InitialStoryPanel
                 projectId={projectId}
+                onOpenVersion={onOpenVersion}
                 onContinueWorkflow={(prompt) => {
                   useAgentStore.getState().prefillComposer(prompt);
                   onWorkspaceSelect('task');
@@ -509,18 +712,18 @@ export function AgentWorkspace({
                   decoding="async"
                   className="yanxu-home-logo mx-auto -mt-2 mb-9 hidden h-auto w-[clamp(184px,22vw,240px)] dark:block"
                 />
-                <div className="yanxu-home-copy space-y-1">
+                <div className="yanxu-home-copy">
                   <h1 className="text-display font-semibold tracking-tight">
-                    今天，想把故事推进到哪一步？
+                    {authorName ? `${authorName}，` : ''}今天，想把故事推进到哪一步？
                   </h1>
-                  <p className="text-ui text-ink-2">
-                    描述你的创作目标，或从下面选一个方向开始。
-                  </p>
                 </div>
               </header>
             ) : (
               <>
                 {/* HUP-09：计划卡属于当前会话；普通问答与离线手写不经过它。 */}
+                {goalOpen ? (
+                  <GoalPanel projectId={projectId} sessionId={sessionId} onClose={() => setGoalOpen(false)} />
+                ) : null}
                 <CapabilityGate feature="agent.plans">
                   <PlanPanel projectId={projectId} sessionId={sessionId} />
                 </CapabilityGate>
@@ -534,6 +737,9 @@ export function AgentWorkspace({
                 />
               </>
             )}
+            {sessionId ? (
+              <GoalBar projectId={projectId} sessionId={sessionId} onOpenDetails={() => setGoalOpen(true)} />
+            ) : null}
             <div
               ref={composerMotionRef}
               className={sessionId === null
@@ -549,6 +755,7 @@ export function AgentWorkspace({
                 onOpenGuideBlueprint={onOpenGuideBlueprint}
                 onOpenGuideMaterials={() => onWorkspaceSelect('story')}
                 onSessionCreated={onSelectTask}
+                onOpenGoal={() => setGoalOpen(true)}
                 browsedChapterId={browsedChapterId}
                 onSelectTask={onSelectTask}
                 onBeforeSubmit={onRequireProject}
@@ -557,6 +764,9 @@ export function AgentWorkspace({
             {sessionId === null ? (
               <section aria-label="创作起步提示" className="row-start-4 mx-auto w-full max-w-[var(--reading-max)] space-y-3 self-start">
                 <h2 className="text-ui font-medium text-ink-2">可以从这里开始</h2>
+                {starterNotice ? (
+                  <p role="status" className="text-ui text-orange">{starterNotice}</p>
+                ) : null}
                 <ResumeWriting key={projectId} projectId={projectId} onOpenDocument={(path) => openChapterDocument(path, true)} onOpenBlueprint={() => onWorkspaceSelect('blueprint')} onSelectTask={onSelectTask} />
                 <div className="grid gap-3 sm:grid-cols-3">
                   {AGENT_WORKFLOW_PRESETS.map((starter) => (
@@ -564,16 +774,9 @@ export function AgentWorkspace({
                       key={starter.id}
                       type="button"
                     aria-label={`启动工作流：${starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}`}
-                      onClick={() => {
-                      if (onRequireProject?.() === false) return;
-                      if (starter.id === 'canon_completion') {
-                        deferStoryNavigation('task', (store) => store.setFace('workflows'));
-                        return;
-                      }
-                        const agent = useAgentStore.getState();
-                        agent.setWorkflow(starter.id);
-                        agent.prefillComposer(starter.prompt);
-                      }}
+                      aria-busy={startingWorkflow === starter.id || undefined}
+                      disabled={startingWorkflow !== null}
+                      onClick={() => { void runWorkflowStarter(starter); }}
                       className="group flex min-h-[116px] flex-col items-start gap-3 rounded-card border border-line bg-surface p-3.5 text-left transition-[transform,border-color,background-color] duration-150 hover:border-line-strong hover:bg-inset motion-safe:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none"
                     >
                       <span className="flex w-full items-center justify-between">
@@ -595,7 +798,9 @@ export function AgentWorkspace({
                       </span>
                       <span className="space-y-1">
                         <span className="block text-ui font-medium text-ink">
-                          {starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
+                          {startingWorkflow === starter.id
+                            ? '正在开始…'
+                            : starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
                         </span>
                         <span className="block text-meta leading-relaxed text-ink-2">
                           {starter.id === 'canon_completion'

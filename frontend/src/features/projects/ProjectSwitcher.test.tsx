@@ -95,7 +95,8 @@ describe('ProjectSwitcher', () => {
 
     const line = await screen.findByTestId('new-project-workspace');
     expect(line.textContent).toContain('<HOME>/Documents/Yanxu Story');
-    expect(line.textContent).toContain('按自己的 ID 隔离');
+    // 项目隔离的保证说在上面那句正文里，不再在小字里重复一遍。
+    expect(screen.getByText(/和当前项目完全分开/)).toBeTruthy();
   });
 
   it('closes the project modal on Escape and returns through its owner callback', async () => {

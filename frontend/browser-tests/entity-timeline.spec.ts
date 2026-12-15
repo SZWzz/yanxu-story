@@ -1,10 +1,16 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openAdvancedMaterialDetails, openStoryPanel } from './story-navigation';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 let project = '';
 let stamp = '';
 
 test.use({ viewport: { width: 1600, height: 900 } });
+
+// 一次性 vault 的首屏初始化弹窗会拦住所有点击；先认领默认项目，单独跑这个文件也能过。
+test.beforeAll(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 test.beforeEach(async ({ request }, testInfo) => {
   project = (await (await request.get('/api/config')).json()).story.projectId;
@@ -57,7 +63,7 @@ test('author timeline waits for a chosen position and stays within narrow and wi
   const timeline = detail.getByRole('region', { name: '故事时点与资料依据' });
   const chooser = timeline.getByRole('button', { name: /查看时点/ });
   await expect(chooser).toContainText('选择故事位置');
-  await expect(timeline).toContainText('选择一个故事位置');
+  await expect(timeline).toContainText('选择故事位置查看此时点的关系、事件与依据');
 
   const timelineResponsePromise = page.waitForResponse((response) =>
     response.url().includes(`/api/story/entities/${entity.id}/timeline`) &&

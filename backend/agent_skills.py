@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 import zipfile
 import zlib
@@ -484,6 +485,32 @@ class SkillRuntime:
                     return records, skipped
         return records, skipped
 
+    def audit(self, *, stale_after_days: int = 90) -> dict[str, Any]:
+        """只读审计：哪些技能很久没动过。
+
+        没有使用记录，所以只能按 `SKILL.md` 的 mtime 判 —— 这是弱代理：一个技能可能天天用
+        但从不改。因此这里**只报不删**；自动归档会删掉正在用但没编辑过的技能。
+        """
+
+        records, _skipped = self._records()
+        now = time.time()
+        stale: list[dict[str, Any]] = []
+        for record in records:
+            try:
+                modified = record.skill_file.stat().st_mtime
+            except OSError:
+                continue
+            age_days = int((now - modified) // 86_400)
+            if age_days >= int(stale_after_days):
+                stale.append(
+                    {"name": record.name, "source": record.source, "age_days": age_days}
+                )
+        return {
+            "stale": stale,
+            "stale_after_days": int(stale_after_days),
+            "count": len(records),
+        }
+
     def list_skills(self) -> dict[str, Any]:
         records, skipped = self._records()
         descriptors = [record.descriptor() for record in records]
@@ -491,6 +518,7 @@ class SkillRuntime:
             "skills": descriptors,
             "skipped": skipped,
             "count": len(descriptors),
+            "audit": self.audit(),
             "fingerprint": _sha256_text(json.dumps(
                 [
                     {
@@ -993,6 +1021,7 @@ class SkillRuntime:
         relative_path: str = "",
         file_content: str = "",
         expected_hash: str | None = None,
+        reason: str = "",
     ) -> dict[str, Any]:
         operation = str(action or "").strip().casefold()
         directory = self._canonical_directory(name)
@@ -1052,6 +1081,8 @@ class SkillRuntime:
             "before_hash": _sha256_text(before) if before is not None else None,
             "after_hash": _sha256_text(after) if after is not None else None,
             "diff": diff,
+            # 为什么现在提这个：审批卡上只给一份 diff，作者看不出它是不是一时兴起。
+            "reason": str(reason or "").strip()[:400],
             "reversible": True,
         }
 
@@ -1064,6 +1095,7 @@ class SkillRuntime:
         relative_path: str = "",
         file_content: str = "",
         expected_hash: str | None = None,
+        reason: str = "",
     ) -> dict[str, Any]:
         preview = self.preview_manage(
             action=action,
@@ -1072,6 +1104,7 @@ class SkillRuntime:
             relative_path=relative_path,
             file_content=file_content,
             expected_hash=expected_hash,
+            reason=reason,
         )
         operation = preview["action"]
         directory = self._canonical_directory(name)

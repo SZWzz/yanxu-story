@@ -2,9 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from 'react-dom';
 import { Filter } from 'iconoir-react';
 
-import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
+import { PromptBar } from '../../components/ui/PromptBar';
 import { Button } from '../../components/ui/Button';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
+import { modelSummaryOf } from './modelSummary';
+import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import { KnowledgeScopePicker } from './KnowledgeScopePicker';
 import { ChapterTaskPanelGate as ChapterTaskPanel } from './ChapterTaskPanelGate';
 import { requestPlanDraft } from './plan/planDraftRequest';
@@ -39,7 +41,6 @@ import {
   fetchStoryPositions,
   type StoryPositionRow,
 } from '../../services/story';
-import type { ModelSettings, SettingsStatus } from '../../state/settings';
 import { fetchBlueprintChapters } from '../blueprint/services';
 import type { BlueprintChapterSummary } from '../blueprint/types';
 import type { ComposerAutocompleteItem } from '../../components/ui/ComposerAutocomplete';
@@ -65,21 +66,6 @@ type ReferencePreviewState = {
   preview?: AgentContextPreview;
   detail?: string;
 };
-
-/**
- * 「读到了但没配」「还没读到」「读失败了」「要登录」是四件不同的事，必须说四句话。
- *
- * 这一格原本是 `models={[]}` 一个字面量 —— 于是无论服务端配没配，界面都写「未配置模型」。
- * F01 实测到最坏的一种：桩 provider 已经写进服务端配置且写入成功，屏幕上仍然是那句假话。
- * 判据按服务端真形状来（空 vault 实测 `status:"offline"`、`model:""`），不靠"有没有数组"。
- */
-export function modelSummaryOf(status: SettingsStatus, settings: ModelSettings | null): ModelSummary {
-  if (status === 'unauthorized') return { label: '需要登录才能读取模型配置', tone: 'warn' };
-  if (status === 'failed') return { label: '读取模型配置失败，可在设置里重试', tone: 'error' };
-  if (status !== 'ready' || settings === null) return { label: '模型配置读取中…', tone: 'neutral' };
-  if (settings.status === 'offline' || settings.model.trim() === '') return { label: '未配置模型', tone: 'warn' };
-  return { label: settings.model, tone: 'ok' };
-}
 
 const NOOP_OPEN_DOCUMENT = (_path: string) => {};
 const NOOP_SESSION_CREATED = (_sessionId: string) => {};
@@ -195,6 +181,7 @@ export function Composer({
   browsedChapterId = null,
   onSelectTask,
   onBeforeSubmit,
+  onOpenGoal,
 }: {
   projectId: string;
   sessionId: string | null;
@@ -214,6 +201,8 @@ export function Composer({
   /** 切到另一条任务（不一致时「切到本章任务」用的就是它）。 */
   onSelectTask?: (sessionId: string) => void;
   onBeforeSubmit?: () => boolean;
+  /** Open the session goal panel; `/goal` is the explicit goal-mode entry. */
+  onOpenGoal?: () => void;
 }) {
   const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
   const settingsStatus = useSettingsStore((state) => state.status);
@@ -1305,6 +1294,16 @@ export function Composer({
       });
     }
     rows.push({
+      id: 'goal:create',
+      label: '开启目标模式',
+      displayToken: '/goal',
+      description: sessionId
+        ? '为当前会话建立一个跨轮次目标；先审阅，再明确推进'
+        : '先创建或选择任务，再开启目标模式',
+      group: '目标',
+      disabled: !sessionId,
+    });
+    rows.push({
       id: 'target:none',
       label: '未指定目标',
       displayToken: '/目标 未指定',
@@ -1616,6 +1615,10 @@ export function Composer({
       if (!option || unavailableWorkflows.includes(option.id)) return;
       setWorkflow(option.id);
       setWorkflowNotice(null);
+      return;
+    }
+    if (item.id === 'goal:create') {
+      onOpenGoal?.();
       return;
     }
     if (item.id === 'target:none') {
@@ -1950,7 +1953,7 @@ export function Composer({
           data-testid="chapter-mismatch-notice"
           className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2"
         >
-          <span>这条任务绑定的是另一章，而你在看本章的蓝图：选一条再发，别把要求交给错的章。</span>
+          <span>这条任务绑定的是另一章，而你在看本章的蓝图。</span>
           {sessionForBrowsedChapter ? (
             <Button
               size="xs"
@@ -2352,9 +2355,11 @@ export function Composer({
               aria-controls="composer-reference-panel"
               title="管理自动参考范围"
               data-testid="reference-panel-toggle"
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-hover disabled:pointer-events-none disabled:opacity-50"
+              className={COMPOSER_TOOL_CONTROL}
             >
-              <Filter aria-hidden className="size-4" />
+              <Filter aria-hidden className={COMPOSER_TOOL_ICON} />
+              {/* 漏斗单独出现读不出"参考范围"（2026-12-14）。 */}
+              <span>参考</span>
             </button>
             <KnowledgeScopePicker
               projectId={projectId}

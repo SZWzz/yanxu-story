@@ -1,7 +1,22 @@
 import type { AppConfig } from '../services/config';
 
 /** The author-facing surface shown in the centre pane. */
-export type WorkspaceSection = 'task' | 'story' | 'graph' | 'blueprint' | 'delivery';
+export type WorkspaceSection =
+  | 'task'
+  | 'story'
+  | 'graph'
+  | 'blueprint'
+  | 'delivery'
+  | `plugin:${string}:${string}`;
+
+/** A plugin-contributed page, addressed as `plugin:<plugin id>:<page id>`. */
+export function isPluginSection(section: WorkspaceSection): section is `plugin:${string}:${string}` {
+  return section.startsWith('plugin:');
+}
+
+export function pluginSection(pluginId: string, pageId: string): WorkspaceSection {
+  return `plugin:${pluginId}:${pageId}`;
+}
 
 /**
  * 工作面的作者语言名字（2026-11-23 审计 P3-3）。
@@ -9,7 +24,7 @@ export type WorkspaceSection = 'task' | 'story' | 'graph' | 'blueprint' | 'deliv
  * 与侧栏 `SidebarNav` 的文案同源 —— 标签页标题、侧栏、面包屑说的是同一个词。
  * `task` 是默认面，标题里不重复写「任务」。
  */
-export const WORKSPACE_SECTION_LABELS: Record<WorkspaceSection, string> = {
+export const WORKSPACE_SECTION_LABELS: Record<string, string> = {
   task: '任务',
   story: '故事资料',
   graph: '图谱',

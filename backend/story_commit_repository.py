@@ -8,7 +8,9 @@ keeps same-signature facades, so no caller changes.
 from __future__ import annotations
 
 import hashlib
+import base64
 import json
+import zlib
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
@@ -195,39 +197,45 @@ def set_proposal_status(
 def create_commit(store: Any, *, message: str, author: str='author') -> dict[str, Any]:
         message = store._required_text(message, "message")
         author = store._required_text(author, "author")
-        snapshot = store._story_snapshot()
-        now = _now()
-        with store._connect() as connection:
-            parent = connection.execute(
-                """
-                SELECT id FROM story_commits
-                WHERE project_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT 1
-                """,
-                (store.project_id,),
-            ).fetchone()
-            commit_id = store._new_id("commit")
-            connection.execute(
-                """
-                INSERT INTO story_commits
-                (id, project_id, message, author, parent_id, snapshot_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    commit_id,
-                    store.project_id,
-                    message,
-                    author,
-                    parent["id"] if parent else None,
-                    json.dumps(snapshot, ensure_ascii=False),
-                    now,
-                ),
-            )
-            row = connection.execute(
-                "SELECT * FROM story_commits WHERE id = ? AND project_id = ?",
-                (commit_id, store.project_id),
-            ).fetchone()
+        # 快照与插入必须在同一个事务里：`_story_snapshot` 会多次读库，
+        # 事务外构建会被并发写切出撕裂快照。
+        with store.transaction():
+            snapshot = store._story_snapshot()
+            payload = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+            compressed = zlib.compress(payload, 6)
+            now = _now()
+            with store._connect() as connection:
+                parent = connection.execute(
+                    """
+                    SELECT id FROM story_commits
+                    WHERE project_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (store.project_id,),
+                ).fetchone()
+                commit_id = store._new_id("commit")
+                connection.execute(
+                    """
+                    INSERT INTO story_commits
+                    (id, project_id, message, author, parent_id, snapshot_json,
+                     snapshot_encoding, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'zlib+json', ?)
+                    """,
+                    (
+                        commit_id,
+                        store.project_id,
+                        message,
+                        author,
+                        parent["id"] if parent else None,
+                        compressed,
+                        now,
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM story_commits WHERE id = ? AND project_id = ?",
+                    (commit_id, store.project_id),
+                ).fetchone()
         return store._commit(row)  # type: ignore[arg-type]
 
 
@@ -274,15 +282,12 @@ def diff_commit(store: Any, base_commit_id: str, *, target_commit_id: str | None
             "relationships": store._diff_collection(
                 base_snapshot.get("relationships", []), target_snapshot.get("relationships", [])
             ),
-            "proposals": store._diff_collection(
-                base_snapshot.get("proposals", []), target_snapshot.get("proposals", [])
+            "blueprint_heads": store._diff_collection(
+                base_snapshot.get("blueprint_heads", []),
+                target_snapshot.get("blueprint_heads", []),
             ),
             "chapters": store._diff_collection(
                 base_snapshot.get("chapters", []), target_snapshot.get("chapters", [])
-            ),
-            "chapter_revisions": store._diff_collection(
-                base_snapshot.get("chapter_revisions", []),
-                target_snapshot.get("chapter_revisions", []),
             ),
             "facts": store._diff_collection(
                 base_snapshot.get("facts", []), target_snapshot.get("facts", [])
@@ -370,21 +375,116 @@ def diff_commit(store: Any, base_commit_id: str, *, target_commit_id: str | None
         }
 
 
-def list_commits(store: Any, *, limit: int=50) -> list[dict[str, Any]]:
-        if not isinstance(limit, int) or not 1 <= limit <= 200:
-            raise StoryStateError("limit must be between 1 and 200")
-        with store._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT id, project_id, message, author, parent_id, created_at
-                FROM story_commits
-                WHERE project_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT ?
-                """,
-                (store.project_id, limit),
-            ).fetchall()
-        return [store._commit(row) for row in rows]
+def _encode_commit_cursor(created_at: str, commit_id: str) -> str:
+    raw = json.dumps({"created_at": created_at, "id": commit_id}, ensure_ascii=False, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _decode_commit_cursor(cursor: str) -> tuple[str, str]:
+    padded = str(cursor or "") + "=" * (-len(str(cursor or "")) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StoryStateError("invalid commit cursor") from exc
+    if not isinstance(payload, dict):
+        raise StoryStateError("invalid commit cursor")
+    created_at = str(payload.get("created_at") or "")
+    commit_id = str(payload.get("id") or "")
+    if not created_at or not commit_id:
+        raise StoryStateError("invalid commit cursor")
+    return created_at, commit_id
+
+
+def list_commits_page(
+    store: Any,
+    *,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """One page of commits, newest first, with a keyset cursor."""
+
+    limit = max(1, min(int(limit), 200))
+    where = ["project_id = ?"]
+    params: list[Any] = [store.project_id]
+    if cursor:
+        after_created_at, after_id = _decode_commit_cursor(cursor)
+        where.append("(created_at < ? OR (created_at = ? AND id < ?))")
+        params += [after_created_at, after_created_at, after_id]
+    params.append(limit + 1)
+    with store._connect() as connection:
+        rows = connection.execute(
+            "SELECT id, project_id, message, author, parent_id, snapshot_encoding, created_at"
+            " FROM story_commits WHERE " + " AND ".join(where)
+            + " ORDER BY created_at DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    has_more = len(rows) > limit
+    page = list(rows[:limit])
+    last = page[-1] if has_more else None
+    tags_by_commit: dict[str, list[str]] = {}
+    for tag in list_commit_tags(store):
+        tags_by_commit.setdefault(str(tag["commit_id"]), []).append(str(tag["name"]))
+    return {
+        "commits": [
+            {**store._commit(row), "tags": tags_by_commit.get(str(row["id"]), [])}
+            for row in page
+        ],
+        "next_cursor": (
+            _encode_commit_cursor(str(last["created_at"]), str(last["id"]))
+            if last is not None
+            else None
+        ),
+        "has_more": has_more,
+        "tags": list_commit_tags(store),
+    }
+
+
+def list_commit_tags(store: Any) -> list[dict[str, Any]]:
+    with store._connect() as connection:
+        rows = connection.execute(
+            "SELECT name, commit_id, created_at FROM story_commit_tags"
+            " WHERE project_id = ? ORDER BY created_at, name",
+            (store.project_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_commit_tag(store: Any, *, commit_id: str, name: str) -> dict[str, Any]:
+    clean_name = store._required_text(name, "name")[:60]
+    commit = store.get_commit(commit_id)
+    if commit is None:
+        raise StoryStateError("commit not found")
+    now = _now()
+    with store._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO story_commit_tags (project_id, name, commit_id, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(project_id, name) DO UPDATE SET
+                commit_id = excluded.commit_id,
+                created_at = excluded.created_at
+            """,
+            (store.project_id, clean_name, str(commit_id), now),
+        )
+    return {"name": clean_name, "commit_id": str(commit_id), "created_at": now}
+
+
+def delete_commit_tag(store: Any, *, name: str) -> dict[str, Any]:
+    clean_name = store._required_text(name, "name")[:60]
+    with store._connect() as connection:
+        cursor = connection.execute(
+            "DELETE FROM story_commit_tags WHERE project_id = ? AND name = ?",
+            (store.project_id, clean_name),
+        )
+    if cursor.rowcount != 1:
+        raise StoryStateError("commit tag not found")
+    return {"name": clean_name, "deleted": True}
+
+
+def list_commits(store: Any, *, limit: int = 50) -> list[dict[str, Any]]:
+    """The newest `limit` commits as a plain list (the pre-pagination shape)."""
+
+    return list_commits_page(store, limit=limit)["commits"]
 
 
 def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> dict[str, Any]:
@@ -428,10 +528,7 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                 connection.execute("DELETE FROM facts WHERE project_id = ?", (store.project_id,))
                 connection.execute("DELETE FROM relationships WHERE project_id = ?", (store.project_id,))
                 connection.execute("DELETE FROM threads WHERE project_id = ?", (store.project_id,))
-                connection.execute("DELETE FROM chapter_revisions WHERE project_id = ?", (store.project_id,))
-                connection.execute("DELETE FROM chapters WHERE project_id = ?", (store.project_id,))
                 connection.execute("DELETE FROM entities WHERE project_id = ?", (store.project_id,))
-                connection.execute("DELETE FROM proposals WHERE project_id = ?", (store.project_id,))
                 # 导航投影先清后建：引用先于目录（目录有自引用外键，父在子之前回来）。
                 connection.execute("DELETE FROM story_catalog_members WHERE project_id = ?", (store.project_id,))
                 connection.execute("DELETE FROM story_catalogs WHERE project_id = ?", (store.project_id,))
@@ -457,12 +554,23 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                         ),
                     )
 
-                chapter_ids: set[str] = set()
+                # 章节是**文稿**，不是正典：恢复只更新已存在章节的元数据，
+                # 不重建已删除的章节、也不删恢复点之后新建的章节。
+                # `current_revision_id` / `content_hash` 是正文的指针，一律不动。
+                chapter_ids = {
+                    str(row["id"])
+                    for row in connection.execute(
+                        "SELECT id FROM chapters WHERE project_id = ?", (store.project_id,)
+                    )
+                }
+                skipped_chapters: list[str] = []
                 for chapter in snapshot.get("chapters", []):
                     if chapter.get("project_id") != store.project_id:
                         raise StoryStateError("commit contains a cross-project chapter")
                     chapter_id = store._required_text(chapter.get("id"), "chapter.id")
-                    chapter_ids.add(chapter_id)
+                    if chapter_id not in chapter_ids:
+                        skipped_chapters.append(chapter_id)
+                        continue
                     pov_entity_id = chapter.get("pov_entity_id")
                     if pov_entity_id is not None and pov_entity_id not in entity_ids:
                         raise StoryStateError("commit contains a dangling chapter POV endpoint")
@@ -473,57 +581,30 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                         raise StoryStateError("commit contains a dangling chapter participant endpoint")
                     connection.execute(
                         """
-                        INSERT INTO chapters
-                        (id, project_id, note_path, title, status, pov_entity_id,
-                         participant_entity_ids_json, contract_json, current_revision_id,
-                         content_hash, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        UPDATE chapters
+                        SET title = ?, status = ?, pov_entity_id = ?,
+                            participant_entity_ids_json = ?, contract_json = ?, updated_at = ?
+                        WHERE project_id = ? AND id = ?
                         """,
                         (
-                            chapter_id,
-                            store.project_id,
-                            store._required_text(chapter.get("note_path"), "chapter.note_path"),
                             store._required_text(chapter.get("title"), "chapter.title"),
                             chapter.get("status", "planned"),
                             pov_entity_id,
                             json.dumps(participants, ensure_ascii=False),
                             json.dumps(chapter.get("contract", {}), ensure_ascii=False),
-                            store._required_text(
-                                chapter.get("current_revision_id"),
-                                "chapter.current_revision_id",
-                            ),
-                            str(chapter.get("content_hash") or ""),
-                            chapter.get("created_at", _now()),
-                            chapter.get("updated_at", _now()),
+                            _now(),
+                            store.project_id,
+                            chapter_id,
                         ),
                     )
 
-                revision_ids: set[str] = set()
-                for revision in snapshot.get("chapter_revisions", []):
-                    if revision.get("project_id") != store.project_id:
-                        raise StoryStateError("commit contains a cross-project chapter revision")
-                    if revision.get("chapter_id") not in chapter_ids:
-                        raise StoryStateError("commit contains a dangling chapter revision")
-                    revision_ids.add(store._required_text(revision.get("id"), "chapter_revision.id"))
-                    connection.execute(
-                        """
-                        INSERT INTO chapter_revisions
-                        (id, chapter_id, project_id, base_revision_id, content_hash,
-                         content_length, content, author, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            store._required_text(revision.get("id"), "chapter_revision.id"),
-                            revision["chapter_id"],
-                            store.project_id,
-                            revision.get("base_revision_id"),
-                            str(revision.get("content_hash") or ""),
-                            int(revision.get("content_length", 0)),
-                            str(revision.get("content") or ""),
-                            store._required_text(revision.get("author", "author"), "chapter_revision.author"),
-                            revision.get("created_at", _now()),
-                        ),
+                revision_ids = {
+                    str(row["id"])
+                    for row in connection.execute(
+                        "SELECT id FROM chapter_revisions WHERE project_id = ?",
+                        (store.project_id,),
                     )
+                }
 
                 for fact in snapshot.get("facts", []):
                     if fact.get("project_id") != store.project_id:
@@ -630,38 +711,12 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                         ),
                     )
 
-                proposal_ids: set[str] = set()
-                for proposal in snapshot.get("proposals", []):
-                    if proposal.get("project_id") != store.project_id:
-                        raise StoryStateError("commit contains a cross-project proposal")
-                    proposal_ids.add(store._required_text(proposal.get("id"), "proposal.id"))
-                    connection.execute(
-                        """
-                        INSERT INTO proposals
-                        (id, project_id, kind, payload_json, status, source_revision,
-                         payload_hash, before_json, after_json, affected_json, conflicts_json,
-                         risks_json, source_fingerprint, idempotency_key, commit_message,
-                         actor, operation_id, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            proposal["id"], store.project_id, proposal["kind"],
-                            json.dumps(proposal.get("payload", {}), ensure_ascii=False),
-                            proposal.get("status", "pending"), proposal.get("source_revision"),
-                            proposal.get("payload_hash", ""),
-                            json.dumps(proposal.get("before", {}), ensure_ascii=False),
-                            json.dumps(proposal.get("after", {}), ensure_ascii=False),
-                            json.dumps(proposal.get("affected", {}), ensure_ascii=False),
-                            json.dumps(proposal.get("conflicts", []), ensure_ascii=False),
-                            json.dumps(proposal.get("risks", []), ensure_ascii=False),
-                            proposal.get("source_fingerprint", ""),
-                            proposal.get("idempotency_key", ""),
-                            proposal.get("commit_message", ""),
-                            proposal.get("actor", "author"),
-                            proposal.get("operation_id"),
-                            proposal.get("created_at", _now()), proposal.get("updated_at", _now()),
-                        ),
+                proposal_ids = {
+                    str(row["id"])
+                    for row in connection.execute(
+                        "SELECT id FROM proposals WHERE project_id = ?", (store.project_id,)
                     )
+                }
 
                 restore_context = {
                     "entity_ids": entity_ids,
@@ -683,4 +738,6 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
             "restored_from": commit_id,
             "checkpoint": checkpoint,
             "commit": restored_commit,
+            # 快照里有、但现在不存在的章节：恢复不重建它们（章节是文稿，不是正典）。
+            "skipped_chapters": skipped_chapters,
         }

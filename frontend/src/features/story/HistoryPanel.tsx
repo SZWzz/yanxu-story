@@ -21,9 +21,8 @@ import './material-management-heroui.css';
 const COLLECTION_LABELS: Record<string, string> = {
   entities: '设定',
   relationships: '关系',
-  proposals: '提案',
+  blueprint_heads: '蓝图采用',
   chapters: '章节',
-  chapter_revisions: '章节版本',
   facts: '事实',
   threads: '伏笔',
   audits: '审阅',
@@ -52,7 +51,13 @@ const COLLECTION_LABELS: Record<string, string> = {
   delivery_artifacts: '交付成果',
 };
 
-export function HistoryPanel({ projectId }: { projectId: string }) {
+export function HistoryPanel({
+  projectId,
+  onOpenVersion,
+}: {
+  projectId: string;
+  onOpenVersion?: () => void;
+}) {
   const commits = useHistoryStore((state) => state.commits);
   const loading = useHistoryStore((state) => state.loading);
   const detail = useHistoryStore((state) => state.detail);
@@ -109,6 +114,14 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-ui" data-testid="history-panel">
+      {onOpenVersion ? (
+        <div className="flex items-center justify-between gap-2 rounded-chip bg-inset px-2 py-1.5">
+          <span className="text-meta text-ink-3">时间线、差异与正文版本在整页里看。</span>
+          <Button size="xs" variant="secondary" onClick={onOpenVersion}>
+            打开完整版本管理
+          </Button>
+        </div>
+      ) : null}
       <div className="flex items-end gap-2 border-b border-line pb-2">
         <ProjectTextField
           label="本版说明"
@@ -224,8 +237,8 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
               <AlertDialog.Body className="mt-1 text-ui text-ink-2">
                 <p>
                   恢复只回退结构化状态（设定、关系、事实、章节登记、提案与生成记录），
-                  <span className="font-medium">不会</span>改写任何 Markdown 正文文件；正文仍是你现在写的这一份。
-                  服务端会先自动存一版当前的结构化状态，再回到那一版。
+                  <span className="font-medium">不会</span>改写 Markdown 正文。
+                  恢复前会自动存一版当前状态。
                 </p>
               </AlertDialog.Body>
               <AlertDialog.Footer className="mt-2 flex items-center justify-end gap-2">

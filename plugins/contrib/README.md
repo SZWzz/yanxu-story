@@ -1,72 +1,51 @@
+> Source of truth for these two plugins:
+> `<REPO>-plugs/note_stats`
+> and `<REPO>-plugs/search_open_tasks`
+> (two independent open-source repositories). The `.yxplugin` files here are local
+> builds for this working copy.
+
 # 🧩 Contributed Plugins
 
-Plugins in this folder are **not loaded**. The loader only looks at `.py` files
-sitting directly in `plugins/`, so everything here stays inert until you install
-it yourself.
+Files in this folder are **not loaded**. The app only runs signed `.yxplugin` packages
+installed from **Settings → Plugins**; a raw `.py` file is ignored.
 
-These come from the community rather than the core project. They are lightly
-reviewed, maintained by whoever contributed them, and not covered by the
-project's own testing. Read one before you run it.
+`note_stats_legacy.py` and `search_open_tasks.py` are kept as references for the old
+in-process API. The signed packages below are the supported format (publisher fingerprint
+`sha256:f27065abe3e6d777d6f3e241609698540b94d496155b8b6f0d763037b6f4c89b`); install them
+from Settings → Plugins:
 
-## Installing one
+- `note_stats-1.0.0.yxplugin` — note metrics endpoint;
+- `search_open_tasks-1.0.0.yxplugin` — `@task` / `@tasks` search hook.
 
-With the StoryIDE repository checked out, copy the file up one directory and restart:
+## Installing a contributed plugin
 
-```bash
-cp plugins/contrib/<plugin>.py plugins/
-docker-compose restart
-```
+Ask the contributor for a signed `.yxplugin` package, then:
 
-### On Docker
+1. Settings → Plugins → 安装插件;
+2. review the publisher, public-key fingerprint and requested permissions;
+3. choose “信任并安装”.
 
-Customising plugins means mounting a host folder — uncomment
-`- ./plugins:/app/plugins` in `compose.yaml` — and that mount hides the
-`contrib/` folder bundled in the image. Copy the approved plugin file from your
-team's source into the mounted folder:
+To publish your own build from this repository:
 
 ```bash
-cp <approved-plugin-source>/<plugin>.py plugins/
-docker compose restart
+python scripts/sign_plugin.py keygen --out publisher-key.json
+python scripts/sign_plugin.py pack ./my-plugin-src --key publisher-key.json \
+  --out my_plugin-1.0.0.yxplugin
 ```
 
-Or lift the whole bundled folder out of the image once, and mount that:
+The private key stays on your machine; never commit it or put it in a project vault.
 
-```bash
-docker cp storyide:/app/plugins ./plugins
-# uncomment the plugins volume in compose.yaml
-cp plugins/contrib/<plugin>.py plugins/
-docker compose up -d
-```
+## Removing one
 
-Copying a file into a running container without a mount appears to work, but it's
-gone the next time the container is recreated.
-
-### Removing one
-
-Delete it from `plugins/` and restart. To keep it installed but switch it off,
-toggle it in Settings → Plugins.
+Settings → Plugins → 卸载 removes the package and its private storage. Disabling keeps it
+installed but stops its hooks and HTTP routes immediately.
 
 ## Contributing one
 
-The rules are in [CONTRIBUTING.md](../../CONTRIBUTING.md). In short: one
-self-contained file, no new dependencies, no core changes, and a docstring at
-the top of the file that tells someone what they're installing.
+Read [docs/PLUGINS.md](../../docs/PLUGINS.md) for the package layout, manifest, signing
+and permission rules. In short:
 
-```python
-"""
-Plugin Name
-One line on what it does.
-
-Trigger: how a user sets it off (a search prefix, a hook, an endpoint)
-Install: cp plugins/contrib/my_plugin.py plugins/
-Author:  @your-github-handle
-Caveats: anything known to be rough
-"""
-```
-
-That docstring is the documentation, and this folder's file listing is the index.
-Nothing shared needs editing when a plugin is added, so two people can contribute
-in the same week without stepping on each other.
-
-For the hooks themselves — what's available, plugin context, plugin-owned routes —
-see [documentation/PLUGINS.md](../../documentation/PLUGINS.md).
+- one self-contained package; no new dependencies unless shipped as wheels in the package;
+- declare only the permissions you need;
+- the docstring/README should say what it does, how it is triggered, and any caveats;
+- the package must be signed; unsigned files are not loaded.

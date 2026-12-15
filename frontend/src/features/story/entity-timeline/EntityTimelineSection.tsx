@@ -200,7 +200,7 @@ export function EntityTimelineSection({
       {selectedPositionId && timeline.kind === 'loading' ? <p role="status" className="mt-2 text-ui text-ink-3">正在组合此时点的关系、事件和依据…</p> : null}
       {selectedPositionId && timeline.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">时点资料读不到：{timeline.detail}</p> : null}
       {positions.kind === 'ready' && positionOptions.length > 0 && !selectedPositionId ? (
-        <p className="mt-2 text-ui text-ink-3">选择一个故事位置，查看此时点的关系、事件与原文依据。不会按章节顺序自动推断。</p>
+        <p className="mt-2 text-ui text-ink-3">选择故事位置查看此时点的关系、事件与依据；不按章节顺序推断。</p>
       ) : null}
 
       {selected ? (
@@ -214,7 +214,7 @@ export function EntityTimelineSection({
 
           <section aria-label="此时点的人物与设定状态" className="min-w-0 rounded-chip border border-line bg-surface p-2 2xl:col-span-2">
             <h4 className="text-ui font-medium">字段状态</h4>
-            <p className="mt-1 text-meta text-ink-3">只显示有明确时点依据的值；没有历史记录的当前值会单独标出。</p>
+            <p className="mt-1 text-meta text-ink-3">只显示有明确时点依据的值。</p>
             {selected.entity_state?.fields.length ? (
               <dl className="mt-2 grid gap-2 sm:grid-cols-2">
                 {selected.entity_state.fields.map((field) => {

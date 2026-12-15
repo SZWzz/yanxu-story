@@ -10,7 +10,7 @@ def test_story_record_routes_live_in_a_main_independent_router():
     routes = api_router.routes
     # Pin the router inventory so moving handlers behind main cannot silently drop routes.
     # 2026-11-25 快照更新：实际 103 条（新增了 profile / timeline / engine-state 等）。
-    assert len(routes) == 103
+    assert len(routes) == 105
     assert routes[0].path == "/story/entity-types"
     assert routes[-1].path == "/story/proposals/{proposal_id}"
     assert all(route.path.startswith("/story/") for route in routes)

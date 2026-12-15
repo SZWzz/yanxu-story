@@ -1766,7 +1766,6 @@ export function EntityDetailPanel({
         {(presentation.sections.timeline || presentation.sections.scope || presentation.sections.cognitions) ? (
           <details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)} className="border-t border-line-soft pt-4" data-testid="material-advanced-settings">
             <summary className="cursor-pointer rounded-control py-2 font-medium text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">时点、知情与可见范围</summary>
-            <p className="mb-3 text-meta text-ink-2">需要检查某个时点、人物知情或读者披露时，在这里维护。</p>
             <div hidden={!advancedOpen} className="space-y-5">
         {presentation.sections.timeline && activeRelationshipPhaseId === null ? (
           <EntityTimelineSection

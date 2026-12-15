@@ -121,7 +121,7 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
           <div className="min-w-0 flex-1">
             <h3 id="story-time-settings-title" className="font-semibold">项目时间约定</h3>
             <p className="mt-1 text-meta text-ink-3">
-              统一说明故事使用的历法、纪元与最小单位。自由标签只负责展示；实际先后关系以显式位置连线为准。
+              历法、纪元与最小单位。先后关系以显式位置连线为准。
             </p>
           </div>
           <span className="shrink-0 text-meta text-ink-3">版本 {model.value.settings.revision_id}</span>
@@ -174,7 +174,7 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
           <span className="text-meta text-ink-3">{positions.length}</span>
         </div>
         <p className="mt-1 text-meta text-ink-3">
-          Agent 可按你的指示登记位置、连接明确的先后顺序，并为人物或设定字段记录生效时点。未连线的位置不会被自动排成时间顺序。
+          Agent 可按你的指示登记位置并连接先后顺序；未连线的位置不会自动排序。
         </p>
         {positions.length ? (
           <ul className="mt-3 divide-y divide-line">

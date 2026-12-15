@@ -40,8 +40,7 @@ export function CapabilityNotice({ feature }: { feature: string }) {
       <h3 className="font-semibold text-ink">「{label}」需要买断授权</h3>
       <p className="text-ink-2">{reason}</p>
       <p className="text-ink-2">
-        免费档仍可写作、导出、备份与查看已有内容；被锁的只是这项自动化能力。
-        在「设置 → 关于 → 授权」里可以查看当前状态与授权文件位置。
+        免费档仍可写作、导出、备份与查看已有内容。授权状态在「设置 → 关于」里。
       </p>
     </section>
   );

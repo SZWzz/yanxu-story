@@ -210,7 +210,7 @@ export function CharacterProfileEditor({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 id="character-profile-title" className="text-ui font-medium text-ink">人物设定</h3>
-          {mode === 'edit' ? <p className="mt-1 text-meta text-ink-3">写下这个人的性情、想要的东西和样子，暂时没想好可以留空。</p> : null}
+          {mode === 'edit' ? <p className="mt-1 text-meta text-ink-3">暂时没想好可以留空。</p> : null}
         </div>
         {mode === 'read' ? (
           <Button

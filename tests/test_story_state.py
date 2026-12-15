@@ -543,3 +543,45 @@ def test_relationship_validation_facade_delegates_to_domain_module(tmp_path, mon
     }
     assert store._validate_relationship_values(**values) == expected
     assert calls == [(store, values)]
+
+
+def test_diagnostics_report_a_marker_whose_record_was_deleted(tmp_path):
+    """正文里指向已删除记录的标记，要在诊断里报出来。
+
+    2026-12-08 在真实 vault 上实测：`data/关系.md` 有一处
+    `<!-- storyide:fact:fact_3859… -->`，指向的 fact 已被删除，后面紧跟的
+    「### 顾宁修为境界炼气三层」因此不再进模型上下文 —— 而作者看不到任何提示。
+
+    读路径已经容忍（`filter_records_for_scope` 把悬空引用按判不动处理），
+    但"容忍"不等于"没问题"：作者以为那段设定还在生效。这一条要求诊断把它报出来，
+    让问题可见，而不是静默失效。
+    """
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    notes = tmp_path / "notes"
+    (notes / "章节").mkdir(parents=True)
+    wen = store.create_entity(kind="character", name="顾宁")["id"]
+    fact = store.create_fact(subject_entity_id=wen, predicate="realm", object_value="炼气三层")
+    chapter = store.create_chapter(note_path="章节/第1章.md", title="第1章", status="drafting")
+    body = (
+        "正文一段。\n"
+        f"<!-- storyide:fact:{fact['id']} -->\n"
+        "### 顾宁修为境界炼气三层\n"
+        "- 主体：顾宁\n"
+    )
+    (notes / "章节" / "第1章.md").write_text(body, encoding="utf-8")
+    store.update_chapter(
+        chapter["id"],
+        content_hash="sha256:deadbeef",
+        content_length=len(body),
+        content=body,
+    )
+    store.delete_fact(fact["id"], expected_revision_id=store.get_fact(fact["id"])["revision_id"])
+
+    diagnostics = store.list_diagnostics(notes_root=notes)
+    dangling = [item for item in diagnostics if item["code"] == "dangling_marker"]
+    assert dangling, f"悬空标记没有被报出来；实际诊断：{[item['code'] for item in diagnostics]}"
+    assert dangling[0]["severity"] == "warning"
+    assert dangling[0]["record_type"] == "fact"
+    assert dangling[0]["record_id"] == fact["id"]
+    assert dangling[0]["path"] == "章节/第1章.md"

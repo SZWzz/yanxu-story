@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * 蓝图工作区：无模型也能手工走完的那条链（B14）。
@@ -15,6 +16,14 @@ import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from '.
  */
 
 let project = '';
+
+/**
+ * 这个文件里既有「自带隔离后端」的用例，也有直接用共享工作区的用例。后者不能在
+ * 一次性 vault 还停在首屏初始化时开跑——初始化弹窗会拦住所有点击。
+ */
+test.beforeAll(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 test.beforeEach(async ({ request }) => {
   project = (await (await request.get('/api/config')).json()).story.projectId;
@@ -26,14 +35,15 @@ function stamp(info: import('@playwright/test').TestInfo) {
 
 /** 左栏「蓝图」在收起/展开两种摆法下各有一个同名入口：点可见的那一个。 */
 /**
- * 流程机器默认收起（设计规范 §6.3）：状态条只说事实，要碰提案 / 采用 / 历史的用例
- * 先展开「版本与提案」那一组。已经展开时不重复点（`details` 的 open 是 DOM 属性）。
+ * 2026-12-11：提案审阅与版本历史搬到版本管理页。蓝图工作区那条「版本与提案」折叠条
+ * 已经拆掉——AI 动作、起草来源、工作流、审稿直接留在内容面，提案去版本页确认。
  */
-async function openVersionsPanel(workspace: Locator) {
-  const trigger = workspace.getByRole('button', { name: '版本与提案' }).first();
-  await expect(trigger).toBeAttached();
-  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
-  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+async function openProposalInbox(page: Page) {
+  await page.getByRole('button', { name: '版本管理', exact: true }).first().click();
+  const pane = page.getByTestId('version-workspace');
+  await expect(pane).toBeVisible();
+  await pane.getByTestId('version-tab-proposals').click();
+  return pane;
 }
 
 async function openBlueprintSection(page: Page) {
@@ -154,7 +164,9 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
   // 空态用真实填写计数与字段占位表达，不补造规划内容。
   await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
   await expect(page.getByText('0 / 6 已填写', { exact: true })).toBeVisible();
-  await expect(page.getByText('尚未采用任何版本')).toBeVisible();
+  // 2026-12-11：版本事实从底部的折叠条挪到了标题旁的状态胶囊。
+  const contentCard = page.getByTestId('blueprint-content-card');
+  await expect(contentCard.getByText('尚未开始', { exact: true }).first()).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('blueprint-book-empty-1280.png'), fullPage: true });
 
   await page.getByRole('button', { name: '编辑蓝图' }).click();
@@ -166,7 +178,7 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
 
   await page.getByRole('button', { name: '采用此版本' }).click();
   await expect(page.getByText('已采用。当前蓝图版本已更新；正文与章节状态未被改动。')).toBeVisible();
-  await expect(page.getByText('尚未采用任何版本')).toHaveCount(0);
+  await expect(contentCard.getByText('尚未开始', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('blueprint-book-adopted-1280.png'), fullPage: true });
 
   // 服务端事实：这一版真的被采用了……
@@ -559,7 +571,6 @@ async function exerciseAiProposalFlow(
       await workspace.getByRole('button', { name: title, exact: true }).click();
       await expect(workspace.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
     }
-    await openVersionsPanel(workspace);
     await workspace.getByRole('button', {
       name: scope === 'book' ? '拟定全书蓝图提案' : '拟定章节蓝图提案',
     }).click();
@@ -608,20 +619,21 @@ async function exerciseAiProposalFlow(
       await adoptBookVersion(`作者明确采用的全书 V2-${suffix}`, 'v2');
     }
 
-    await openBlueprintSection(page);
-    const reviewWorkspace = page.getByTestId('blueprint-workspace');
-    if (scope === 'chapter') {
-      await reviewWorkspace.getByRole('button', { name: title, exact: true }).click();
-      await expect(reviewWorkspace.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-    }
-    await openVersionsPanel(reviewWorkspace);
-    const proposals = reviewWorkspace.getByTestId('blueprint-proposals');
-    await proposals.getByRole('button', { name: '刷新', exact: true }).click();
-    await expect(proposals).toContainText('1 份待处理');
+    // 提案收件箱在版本管理页：跨 scope 列出，选中一条即可采用 / 驳回 / 以此提案编辑。
+    const inbox = await openProposalInbox(page);
+    const rows = inbox.getByTestId('version-proposal-row');
+    await expect(rows.first()).toBeVisible();
+    const row = rows.filter({ hasText: scope === 'book' ? '全书蓝图' : title }).first();
+    await expect(row).toBeVisible();
     if (changeBookAfterProposal) {
-      await expect(proposals).toContainText('基础版本已变化');
+      // 章节提案冻结了 V1；全书采用 V2 之后它必须显示过期，不能悄悄当成新来源。
+      await expect(row).toContainText('已过期');
     }
-    await proposals.getByRole('button', { name: '以此提案编辑' }).click();
+    await row.click();
+    await inbox.getByRole('button', { name: '以此提案编辑' }).click();
+    // 复制成工作副本并跳到蓝图工作区，作者接着改。
+    const reviewWorkspace = page.getByTestId('blueprint-workspace');
+    await expect(reviewWorkspace).toBeVisible();
     await reviewWorkspace.getByRole('button', { name: '编辑蓝图' }).click();
     const editedField = scope === 'book' ? '创作前提' : '本章目的';
     const sourceText = scope === 'book' ? proposal.premise : proposal.purpose;
@@ -881,7 +893,6 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       await openBlueprintSection(page);
       const workspace = page.getByTestId('blueprint-workspace');
       await workspace.getByRole('button', { name: title, exact: true }).click();
-      await openVersionsPanel(workspace);
       const selection = workspace.getByRole('region', { name: '起草来源' });
       if (sourceKind === 'blueprint_draft') {
         await selection.getByRole('button', { name: '按采用蓝图起草', exact: true }).click();
@@ -1005,7 +1016,6 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const candidateWorkspace = page.getByTestId('blueprint-workspace');
     await candidateWorkspace.getByRole('button', { name: title, exact: true }).click();
-    await openVersionsPanel(candidateWorkspace);
     const candidateSourcePicker = candidateWorkspace.getByRole('region', { name: '起草来源' });
     const reviewCandidateButton = candidateSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,
@@ -1130,7 +1140,6 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const confirmedWorkspace = page.getByTestId('blueprint-workspace');
     await confirmedWorkspace.getByRole('button', { name: title, exact: true }).click();
-    await openVersionsPanel(confirmedWorkspace);
     const confirmedSourcePicker = confirmedWorkspace.getByRole('region', { name: '起草来源' });
     await confirmedSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,

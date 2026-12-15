@@ -418,18 +418,45 @@ def filter_records_for_scope(store: Any, records: Iterable[tuple[str, str]], *, 
 
         排除那一堆**只带类型、id 与理由**，不带正文 —— §4.3 要的是"不要揭露"的约束
         尽量不把秘密本身塞进上下文，连"顺带回声"都不该有。
+
+        悬空引用按"判不动"处理，不让整趟失败：记录被写进笔记正文时留下
+        `<!-- storyide:fact:<id> -->` 标记，记录被删除时只清了库里的行，正文里的标记
+        留着。打包层把这些标记当"嵌着的记录"送来判定，判定对不存在的记录抛错 ——
+        2026-12-08 实测：真实 vault 的 `build_context(scope="author")` 因此直接失败，
+        而 agent 的默认 scope 就是 `author`，整条写作路径是断的。
+
+        写入时拒绝悬空引用（`record_cognition` / `record_disclosure` 仍然抛错）不变；
+        这里管的是**读路径遇到历史数据**：判不动就排除并记覆盖缺口，不静默放行。
         """
         allowed: list[dict[str, Any]] = []
         excluded: list[dict[str, Any]] = []
         gaps = 0
         for record_type, record_id in records:
-            scope = store.record_scope(
-                record_type=record_type,
-                record_id=record_id,
-                viewer_entity_id=viewer_entity_id,
-                at_position_id=at_position_id,
-                reader_position_id=reader_position_id,
-            )
+            try:
+                scope = store.record_scope(
+                    record_type=record_type,
+                    record_id=record_id,
+                    viewer_entity_id=viewer_entity_id,
+                    at_position_id=at_position_id,
+                    reader_position_id=reader_position_id,
+                )
+            except StoryStateError as exc:
+                # 只有"所指不存在"走这条路；其它 StoryStateError（类型不支持、
+                # 跨项目）仍然是调用方的错，照旧抛。
+                if "missing record" not in str(exc):
+                    raise
+                gaps += 1
+                excluded.append(
+                    {
+                        "record_type": str(record_type),
+                        "record_id": str(record_id),
+                        "epistemic": "unknown",
+                        "reason": "record no longer exists; the embedded marker is stale",
+                        "evidence_state": "unverifiable",
+                        "coverage_gap": True,
+                    }
+                )
+                continue
             if scope["allowed"]:
                 allowed.append(scope)
             else:

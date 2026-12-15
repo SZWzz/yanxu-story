@@ -198,7 +198,7 @@ export function ChapterWorkflowPanel({
       ) : null}
       {message && status === 'ready' ? <p role="status" className="mt-1 text-ui text-orange">{message}</p> : null}
       <p className="mt-1 text-meta text-ink-3">
-        这里列出的是已保存的成果；采用/写入正文仍要你在编辑器或候选面板里明确确认。
+        采用或写入正文仍要你在编辑器里确认。
       </p>
     </section>
   );

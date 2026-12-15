@@ -62,7 +62,7 @@ export function MaterialQuickAccess({ projectId, recent, activePath, onOpen, onC
       </div>
       {!readingChapter ? (
         <>
-          {recent.length === 0 ? <p className="px-1 text-meta text-ink-2">打开过的资料会出现在这里，本次打开期间保留。</p> : null}
+          {recent.length === 0 ? <p className="px-1 text-meta text-ink-2">打开过的资料会出现在这里。</p> : null}
           <ul className="flex max-h-24 flex-wrap gap-1 overflow-auto">
             {recent.map((row) => <li key={row.id} className="max-w-full"><Button size="xs" variant="quiet" className="max-w-full" aria-label={`最近查看 ${row.name}`} title={row.name} onClick={() => onOpen(row.id)}><span className="truncate">{row.name}</span></Button></li>)}
           </ul>

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from .story_state_base import (
@@ -126,7 +127,75 @@ def locate_record(store: Any, record_type: str, record_id: str) -> str | None:
         return str(row["project_id"]) if row is not None else None
 
 
-def list_diagnostics(store: Any) -> list[dict[str, Any]]:
+def _dangling_marker_diagnostics(store: Any, notes_root: str | Path | None = None) -> list[dict[str, Any]]:
+    """Report `<!-- storyide:<type>:<id> -->` markers whose record no longer exists.
+
+    Deleting a fact/relationship/event/thread clears the database row and its references
+    but leaves the marker in the note body. The read path tolerates that (a dangling
+    reference is treated as "cannot judge" rather than failing the whole context build),
+    but tolerating it silently is how an author keeps believing a setting is still in
+    force while it has stopped reaching the model. Measured 2026-12-08 on the real vault:
+    `data/关系.md` carried a marker for a deleted fact, and the paragraph under it was
+    silently dropped from every context pack.
+
+    Read-only: this never edits the note. Cleaning the body is the author's call.
+    """
+
+    from .vault_notes import EMBEDDED_MARKER_RE, get_note_content
+    from .vault_scan import scan_notes_fast_walk
+
+    root = notes_root if notes_root is not None else getattr(store, "vault_root", None)
+    if root is None:
+        return []
+    # 扫**全部**笔记，不只是章节：标记也会落在资料文档里（真实 vault 的那一处就在
+    # `关系.md`，不是任何一章的正文）。
+    try:
+        notes, _ = scan_notes_fast_walk(str(root), use_cache=False)
+    except (OSError, UnicodeError):
+        return []
+    chapter_by_path = {
+        str(item.get("note_path") or ""): str(item.get("id") or "")
+        for item in store.chapter_sequence()
+    }
+    diagnostics: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for note in notes:
+        note_path = str(note.get("path") or "")
+        if not note_path:
+            continue
+        try:
+            body = get_note_content(str(root), note_path) or ""
+        except (OSError, UnicodeError):
+            continue
+        for match in EMBEDDED_MARKER_RE.finditer(body):
+            record_type, record_id = match.group(1), match.group(2)
+            key = (note_path, record_type, record_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                store.record_scope(record_type=record_type, record_id=record_id)
+            except Exception as exc:  # noqa: BLE001
+                if "missing record" not in str(exc):
+                    continue
+                diagnostics.append(
+                    {
+                        "code": "dangling_marker",
+                        "severity": "warning",
+                        "message": (
+                            "正文里的记录标记指向一条已删除的记录；标记下面那段正文不会再进模型上下文。"
+                            "确认后可以删掉标记，或把那段内容重新登记成一条记录。"
+                        ),
+                        "record_type": record_type,
+                        "record_id": record_id,
+                        "path": note_path,
+                        "chapter_id": chapter_by_path.get(note_path, ""),
+                    }
+                )
+    return diagnostics
+
+
+def list_diagnostics(store: Any, *, notes_root: str | Path | None = None) -> list[dict[str, Any]]:
         """Run cheap deterministic checks without invoking a model or provider."""
         diagnostics: list[dict[str, Any]] = []
         relationships = store.list_relationships()
@@ -162,4 +231,5 @@ def list_diagnostics(store: Any) -> list[dict[str, Any]]:
                         "relationship_id": relationship["id"],
                     })
                 seen_symmetric.add(pair)
+        diagnostics.extend(_dangling_marker_diagnostics(store, notes_root))
         return diagnostics

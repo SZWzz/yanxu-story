@@ -141,7 +141,7 @@ export function WorldRuleBindingSection({
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-[180px] flex-1">
           <h3 id="world-rule-owner-title" className="text-ui font-medium text-ink">所属世界</h3>
-          <p className="mt-1 text-meta text-ink-3">世界规则使用专属归属设置，不登记成普通关系。</p>
+          <p className="mt-1 text-meta text-ink-3"></p>
         </div>
         <div className="flex min-w-[220px] flex-1 items-end gap-2 sm:max-w-[430px]">
           <ProjectSelect

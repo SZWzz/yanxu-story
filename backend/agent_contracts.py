@@ -285,6 +285,23 @@ class AgentMemoryRevisionRequest(AgentRequestModel):
     expected_revision: int = Field(ge=1, le=1_000_000)
 
 
+class AgentLayeredMemoryRequest(AgentRequestModel):
+    """One entry for the account or project layer (always-on, author-editable)."""
+
+    text: str = Field(min_length=1, max_length=2_000)
+    # 0 is a valid revision here: an empty layer file starts at 0, unlike a memory row.
+    expected_revision: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+class AgentLayeredMemoryUpdateRequest(AgentRequestModel):
+    text: str = Field(min_length=1, max_length=2_000)
+    expected_revision: int = Field(ge=0, le=1_000_000)
+
+
+class AgentLayeredMemoryDeleteRequest(AgentRequestModel):
+    expected_revision: int = Field(ge=0, le=1_000_000)
+
+
 # Match the bounded durable batch size in AgentStore. A smaller public cap can
 # silently drop the tail of a valid approval batch and leave its turn waiting.
 MAX_PUBLIC_PENDING_CHARS = 64_000

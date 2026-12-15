@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -10,6 +11,7 @@ import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import type { DocumentEdit, EditorEditRequest } from '../../state/documents';
 import { getEditorState, rememberEditorState } from './editorStateCache';
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
+import { headingDecorations } from './editorDecorations';
 
 export { forgetEditorState, hasEditorState } from './editorStateCache';
 
@@ -102,7 +104,8 @@ const storyideHighlightStyle = HighlightStyle.define([
   },
   // 引用正文比正文淡一档；引用标记与其它标记一起退到最淡。
   { tag: tags.quote, color: 'var(--color-ink-2)' },
-  { tag: [tags.processingInstruction, tags.comment], color: 'var(--color-ink-3)' },
+  // 标记（`#`、`**`、列表点）一律常规字重：标题那一行会整体变粗，标记跟着粗就更像源码。
+  { tag: [tags.processingInstruction, tags.comment], color: 'var(--color-ink-3)', fontWeight: '400' },
 ]);
 
 const editorTheme = EditorView.theme({
@@ -138,22 +141,138 @@ const editorTheme = EditorView.theme({
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
     backgroundColor: 'var(--color-accent-tint)',
   },
-  '.cm-search': {
+  // 标题层级：字号不变（保住行网格），靠字重与上间距分层。
+  '.cm-heading-1': { paddingTop: '18px', fontWeight: '700' },
+  '.cm-heading-2': { paddingTop: '14px', fontWeight: '600' },
+  '.cm-heading-3, .cm-heading-4, .cm-heading-5, .cm-heading-6': { paddingTop: '10px', fontWeight: '600' },
+  // 这几个 class 打在编辑器根节点上，选择器必须用 `&` 起头：CodeMirror 的
+  // StyleModule 会把主题自己的 class 前缀到整条选择器前面，写成 `.cm-x .cm-line`
+  // 会变成"根节点的后代"，而 class 恰恰就在根节点上，永远匹配不到（实测过）。
+  '&.cm-indent-first-line .cm-prose-line': { textIndent: '2em' },
+  '&.cm-gap-small .cm-line': { paddingBottom: '0.35em' },
+  '&.cm-gap-large .cm-line': { paddingBottom: '0.8em' },
+  // 聚焦段落：光标所在行之外整体退后，但仍读得见（不是隐藏）。
+  '&.cm-focus-paragraph .cm-line': { opacity: '0.42', transition: 'opacity 120ms ease-out' },
+  '&.cm-focus-paragraph .cm-line.cm-activeLine': { opacity: '1' },
+  '&.cm-focus-paragraph .cm-line:hover': { opacity: '0.9' },
+  // 查找替换面板：CodeMirror 默认是一张灰底表单，中文替换时按钮太窄、文字太挤。
+  '.cm-panels': {
     backgroundColor: 'var(--color-surface)',
-    border: '1px solid var(--color-line)',
-    borderRadius: 'var(--radius-control)',
+    color: 'var(--color-ink)',
+    borderTop: '1px solid var(--color-line)',
   },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--color-line)', borderTop: 'none' },
+  '.cm-search': {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '8px 10px',
+    backgroundColor: 'var(--color-surface)',
+    border: 'none',
+    borderRadius: '0',
+    fontFamily: 'var(--font-sans)',
+    fontSize: 'var(--text-ui)',
+  },
+  '.cm-search label': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    color: 'var(--color-ink-2)',
+    fontSize: 'var(--text-meta)',
+    whiteSpace: 'nowrap',
+  },
+  '.cm-search label input[type="checkbox"]': { width: '14px', height: '14px', minWidth: '14px', margin: '0', accentColor: 'var(--color-accent)' },
+  '.cm-search input.cm-textfield, .cm-search .cm-textfield': {
+    height: '28px',
+    minWidth: '140px',
+    maxWidth: '220px',
+    flex: '0 1 220px',
+    padding: '0 8px',
+    border: '1px solid var(--color-line-strong)',
+    borderRadius: 'var(--radius-control)',
+    background: 'var(--color-field)',
+    color: 'var(--color-ink)',
+    outline: 'none',
+  },
+  '.cm-search input.cm-textfield:focus, .cm-search .cm-textfield:focus': { boxShadow: '0 0 0 2px var(--color-accent)' },
+  '.cm-search br': { display: 'none' },
+  '.cm-search button[name="close"]': {
+    marginLeft: 'auto',
+    border: 'none',
+    background: 'transparent',
+    fontSize: '16px',
+    lineHeight: '1',
+    padding: '0 6px',
+  },
+  '.cm-search button, .cm-search .cm-button': {
+    height: '28px',
+    padding: '0 10px',
+    border: '1px solid var(--color-line-strong)',
+    borderRadius: 'var(--radius-control)',
+    background: 'var(--color-surface)',
+    color: 'var(--color-ink)',
+    fontSize: 'var(--text-ui)',
+    cursor: 'pointer',
+  },
+  '.cm-search button:hover, .cm-search .cm-button:hover': { background: 'var(--color-hover)' },
+  '.cm-search .cm-button[name="replace"], .cm-search .cm-button[name="replaceAll"]': {
+    background: 'var(--color-accent)',
+    color: 'var(--color-accent-foreground)',
+    borderColor: 'var(--color-accent)',
+  },
+  '.cm-search .cm-panel-close': { color: 'var(--color-ink-2)' },
 });
 
 const lineNumbersConfig = new Compartment();
 const callbackConfig = new Compartment();
+const presentationConfig = new Compartment();
+
+/** 阅读/写作偏好里影响整块画布的几项，映射成编辑器根节点上的 class。 */
+function presentationExtensions(preferences: MarkdownEditorProps['readingPreferences']): Extension {
+  const classes: string[] = [];
+  if (preferences?.indentFirstLine) classes.push('cm-indent-first-line');
+  if (preferences?.paragraphGap === 'small') classes.push('cm-gap-small');
+  if (preferences?.paragraphGap === 'large') classes.push('cm-gap-large');
+  if (preferences?.focusParagraph) classes.push('cm-focus-paragraph');
+  return EditorView.editorAttributes.of(classes.length ? { class: classes.join(' ') } : {});
+}
 
 function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[] {
   return [
     history(),
+    // 查找面板的按钮与标签来自 phrases 表；不翻译的话中文界面里会冒出一整块英文。
+    EditorState.phrases.of({
+      Find: '查找',
+      Replace: '替换',
+      next: '下一个',
+      previous: '上一个',
+      all: '全部选中',
+      'match case': '区分大小写',
+      regexp: '正则',
+      'by word': '全词',
+      replace: '替换',
+      'replace all': '全部替换',
+      close: '关闭',
+      'current match': '当前匹配',
+      'Go to line': '跳到行',
+      go: '跳转',
+      'on line': '所在行',
+    } as unknown as Record<string, string>),
     search(),
     markdown({ base: markdownLanguage }),
     lineNumbersConfig.of(handlers.current.showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+    presentationConfig.of(presentationExtensions(handlers.current.readingPreferences)),
+    headingDecorations,
+    // 中文标点配对：编辑器默认只认 ()[]{} 与英文引号，作者每开一句「都要自己收尾。
+    // 这一版 closeBrackets() 不收参数，括号表走语言数据（`closeBrackets` 这一项）。
+    EditorState.languageData.of(() => [{
+      closeBrackets: {
+        brackets: ['(', '[', '{', '“', '‘', '「', '『', '（', '【', '《'],
+        before: ')]}:;>”’」』）】》',
+      },
+    }]),
+    closeBrackets(),
     syntaxHighlighting(storyideHighlightStyle, { fallback: true }),
     EditorView.lineWrapping,
     editorTheme,
@@ -162,6 +281,27 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
     keymap.of([indentWithTab]),
     callbackConfig.of(buildCallbacks(handlers)),
   ];
+}
+
+/**
+ * 打字机模式：光标所在行保持在视口约 42% 处。
+ *
+ * 不这样做时，写到屏幕底部眼睛就得往下追、写完一句还要手动滚 —— 长篇手写最累的
+ * 就是这个动作。只在光标移动时调整，且差值小于 8px 不动，避免每敲一个字都滚一下。
+ */
+function keepCaretCentered(view: EditorView) {
+  try {
+    const head = view.state.selection.main.head;
+    const coords = view.coordsAtPos(head);
+    if (!coords) return;
+    const scroller = view.scrollDOM;
+    const box = scroller.getBoundingClientRect();
+    const target = box.top + box.height * 0.42;
+    const delta = coords.top - target;
+    if (Math.abs(delta) > 8) scroller.scrollTop += delta;
+  } catch {
+    // 布局还没就绪（隐藏的工作面、首帧）时什么都不做，下一次光标移动会补上。
+  }
 }
 
 function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[] {
@@ -177,7 +317,7 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[]
       },
       { key: 'Mod-f', run: openSearchPanel, preventDefault: true },
     ]),
-    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     EditorView.updateListener.of((update) => {
       const sink = handlers.current;
       // The cached state is the document's undo stack: keep it current on every
@@ -205,6 +345,9 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[]
       if (update.selectionSet) {
         const range = update.state.selection.main;
         sink.onSelect({ start: range.from, end: range.to });
+        if (sink.readingPreferences?.typewriter && !update.view.composing) {
+          keepCaretCentered(update.view);
+        }
       }
     }),
     EditorView.domEventHandlers({
@@ -223,7 +366,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const viewRef = useRef<EditorView | null>(null);
   const handlers = useRef(props);
   handlers.current = props;
-  useEffect(() => { viewRef.current?.requestMeasure(); }, [props.readingPreferences]);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: presentationConfig.reconfigure(presentationExtensions(props.readingPreferences)),
+    });
+    view.requestMeasure();
+  }, [props.readingPreferences]);
 
   // One view for the lifetime of the dock, so switching documents is a state swap.
   useEffect(() => {

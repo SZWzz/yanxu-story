@@ -645,3 +645,91 @@ def test_skill_delete_moves_to_recoverable_project_trash(tmp_path):
     trash_path = Path(result["trash_path"])
     assert trash_path.is_dir()
     assert (trash_path / "SKILL.md").read_text(encoding="utf-8") == content
+
+
+def test_the_skill_audit_reports_skills_that_have_not_changed_in_a_while(tmp_path):
+    """只读审计：按 `SKILL.md` 的 mtime 报"很久没动过"。
+
+    没有使用记录，所以 mtime 是弱代理（一个技能可能天天用但从不改）——
+    因此这里**只报不删**，自动归档会删掉正在用但没编辑过的技能。
+    """
+
+    import os
+    import time
+
+    _write_skill(tmp_path, "old-skill")
+    _write_skill(tmp_path, "fresh-skill")
+    old = time.time() - 200 * 86_400
+    os.utime(tmp_path / "skills" / "old-skill" / "SKILL.md", (old, old))
+
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+    audit = runtime.audit(stale_after_days=90)
+
+    assert [item["name"] for item in audit["stale"]] == ["old-skill"]
+    assert audit["count"] == 2
+    assert audit["stale_after_days"] == 90
+
+
+def test_the_skill_catalog_carries_the_audit(tmp_path):
+    _write_skill(tmp_path, "story-review")
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+
+    catalog = runtime.list_skills()
+
+    assert catalog["audit"]["stale"] == []
+    assert catalog["audit"]["count"] == 1
+
+
+def test_the_prompt_asks_for_a_skill_when_a_workflow_repeats(tmp_path):
+    """沉淀那一半：模型要知道"重复的流程可以提议成技能"，而不是等作者想起来。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        store=store,
+        notes_root=tmp_path,
+        context_snapshot={"scope": "author"},
+        available_tool_names=frozenset({"manage_skill", "list_skills", "view_skill"}),
+    )
+
+    instructions = instructions_for(context)
+
+    assert "Skill distillation" in instructions
+    assert "manage_skill" in instructions
+
+
+def test_the_distillation_rule_is_absent_when_skill_writes_are_not_exposed(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        store=store,
+        notes_root=tmp_path,
+        context_snapshot={"scope": "author"},
+        available_tool_names=frozenset({"read_chapter", "write_chapter"}),
+    )
+
+    assert "Skill distillation" not in instructions_for(context)
+
+
+def test_the_skill_preview_carries_the_reason(tmp_path):
+    """审批卡要说出"为什么现在提这个"，否则作者只看到一份 diff。"""
+
+    _write_skill(tmp_path, "story-review")
+    runtime = SkillRuntime(tmp_path, builtin_roots=[tmp_path / "empty-builtins"])
+
+    preview = runtime.preview_manage(
+        action="create",
+        name="new-skill",
+        content="---\nname: new-skill\ndescription: 新技能\n---\n\n正文\n",
+        reason="这个流程这一会话已经走过两次。",
+    )
+
+    assert preview["reason"] == "这个流程这一会话已经走过两次。"

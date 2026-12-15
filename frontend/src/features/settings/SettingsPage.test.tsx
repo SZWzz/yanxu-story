@@ -262,30 +262,20 @@ describe('settings page', () => {
 
   it('links settings field labels and help text for assistive technology', async () => {
     mount();
-    await openGroup('项目');
-
-    const nameField = await screen.findByLabelText('项目名字');
-    const nameDescriptionId = nameField.getAttribute('aria-describedby');
-    expect(nameDescriptionId).toBeTruthy();
-    expect(document.getElementById(nameDescriptionId!)?.textContent).toContain('作者在轨道顶部看到的就是它。');
-
     await openGroup('检索');
+
     const modeField = await screen.findByLabelText('检索方式');
     const modeDescriptionId = modeField.getAttribute('aria-describedby');
     expect(modeDescriptionId).toBeTruthy();
 
-    const enabledSwitch = screen.getByRole('switch', { name: '启用检索' });
-    const enabledDescriptionId = enabledSwitch.getAttribute('aria-describedby');
-    expect(enabledDescriptionId).toBeTruthy();
-    expect(document.getElementById(enabledDescriptionId ?? '')?.textContent)
-      .toContain('关掉后取稿不再读手稿与故事资料');
+    expect(screen.getByRole('switch', { name: '启用检索' })).toBeTruthy();
 
     const resultLimit = screen.getByLabelText('单次返回条数');
     const resultLimitDescriptionId = resultLimit.getAttribute('aria-describedby');
     expect(resultLimitDescriptionId).toBeTruthy();
     expect(document.getElementById(resultLimitDescriptionId ?? '')?.textContent)
-      .toContain('范围 1–100');
-    expect(document.getElementById(modeDescriptionId!)?.textContent).toContain('混合 = 词面 + 向量 + 图三条路');
+      .toContain('1–100');
+    expect(document.getElementById(modeDescriptionId!)?.textContent).toContain('混合 = 词面 + 向量 + 图三路合成');
   });
 
   it('keeps an unknown saved select value visible until the author changes it', async () => {
@@ -424,11 +414,9 @@ describe('settings page', () => {
     await openGroup('语义路由');
     await screen.findByLabelText('工具路由模式');
 
-    expect(screen.getByText(/规则优先：完整规则命中不调用语义模型/)).toBeTruthy();
-    expect(screen.getByText(/决策模型可识别读取、创作和应用任务/)).toBeTruthy();
+    expect(screen.getByText(/规则优先：规则命中不调模型/)).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: '决策模型优先' }));
-    expect(screen.getByText(/优先识别完整任务/)).toBeTruthy();
-    expect(screen.getByText(/创作和应用任务/)).toBeTruthy();
+    expect(screen.getByText(/优先模型识别/)).toBeTruthy();
   });
 
   it('associates semantic model and timeout guidance with their fields', async () => {
@@ -441,7 +429,7 @@ describe('settings page', () => {
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
 
-    expect(describedText(model)).toContain('TypeSafe 默认 jev-latest');
+    expect(describedText(model)).toContain('默认 jev-latest');
     expect(describedText(model)).toContain('Jev 上下文窗口');
     expect(describedText(timeout)).toContain('1–30 秒');
   });
@@ -582,7 +570,7 @@ describe('settings page', () => {
     await screen.findByText('storyide-local-hash-384');
 
     expect(screen.getByText('384')).toBeTruthy();
-    expect(screen.getAllByText('密钥：不需要密钥。').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('默认模型在本机运行，不需要密钥。').length).toBeGreaterThan(0);
 
     const embeddingGroup = screen.getByRole('region', { name: '向量' });
     fireEvent.click(within(embeddingGroup).getByRole('tab', { name: 'API' }));

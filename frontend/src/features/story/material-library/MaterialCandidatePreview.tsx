@@ -289,7 +289,7 @@ export function MaterialCandidatePreview({
       {preview.new_attribute_suggestions.length ? (
         <div className="mt-2 space-y-1" data-testid="material-candidate-suggestions">
           <p className="text-meta text-ink-2">
-            新属性不会被自动采用；勾选上方对应条目并采用后，会一起创建字段并保存字段值：
+            新属性不会被自动采用；勾选并采用后会一并创建字段：
           </p>
           <ul className="space-y-1">
             {preview.new_attribute_suggestions.map((item) => (

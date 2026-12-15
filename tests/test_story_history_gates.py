@@ -135,6 +135,7 @@ def test_every_story_commit_route_has_a_call_in_the_history_client() -> None:
         "/story/commits/{commit_id}": None,  # reached by the diff/restore templates below
         "/story/commits/{commit_id}/diff": r"\$\{BASE\}/\$\{encodeURIComponent\(commitId\)\}/diff\?project_id",
         "/story/commits/{commit_id}/restore": r"\$\{BASE\}/\$\{encodeURIComponent\(commitId\)\}/restore\?project_id",
+        "/story/commits/{commit_id}/tags": r"\$\{BASE\}/\$\{encodeURIComponent\(commitId\)\}/tags\?project_id",
     }
     missing = sorted(
         route

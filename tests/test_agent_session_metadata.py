@@ -622,3 +622,21 @@ def test_the_http_session_page_carries_attention_for_every_row(client):
         "id", "project_id", "agent_id", "chapter_id", "title", "context",
         "authorization_mode", "created_at", "updated_at", "archived", "attention",
     }
+
+
+def test_the_list_reports_how_many_sessions_are_idle(tmp_path):
+    """会话会一直堆着：列表要能说出"有几个超过 N 天没动"。
+
+    只报数，不自动归档 —— 归档是作者的动作，而且项目里没有定时器。
+    """
+
+    store = _store(tmp_path)
+    fresh = store.create_session(title="刚开的")
+    old = store.create_session(title="很久没动")
+    _stamp(old["id"], tmp_path, "2020-01-01T00:00:00+00:00")
+
+    page = store.list_sessions()
+
+    assert page["idle"]["days"] == 90
+    assert page["idle"]["count"] == 1
+    assert [row["id"] for row in page["sessions"]] == [fresh["id"], old["id"]]

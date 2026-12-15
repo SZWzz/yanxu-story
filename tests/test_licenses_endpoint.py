@@ -18,6 +18,8 @@ def client(monkeypatch, tmp_path):
     licenses.mkdir(parents=True)
     (licenses / "beautiful-ui-MIT.txt").write_text("MIT notice", encoding="utf-8")
     (licenses / "harness-APACHE.md").write_text("Apache notice", encoding="utf-8")
+    # 目录自身的索引页不是随包的第三方 notices，不能出现在列表里。
+    (licenses / "README.md").write_text("# 索引", encoding="utf-8")
     (tmp_path / "docs" / "secret.txt").write_text("do not read me", encoding="utf-8")
 
     monkeypatch.setenv("STORYIDE_RESOURCE_ROOT", str(tmp_path))

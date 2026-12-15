@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { fetchBlueprintChapters, fetchBlueprintCurrent } from './services';
-import type { BlueprintChapterSummary, BlueprintCurrent } from './types';
+import type { BlueprintChapterSummary, BlueprintContent, BlueprintCurrent } from './types';
 
 /**
  * 蓝图工作区的状态（B06）。
@@ -29,6 +29,18 @@ export type BlueprintStatus =
 interface BlueprintWorkspaceState {
   reviewRequest: { projectId: string; scopeKey: string; draftId?: string; token: number } | null;
   requestReview: (projectId: string, scopeKey: string, draftId?: string) => void;
+  /**
+   * 「以此提案编辑」：版本管理页把提案内容交给蓝图工作区，等工作区读完 current 再
+   * 种进编辑器。直接在版本页 seed 会被编辑器挂载时的基线 seed 覆盖掉。
+   */
+  copyRequest: {
+    projectId: string;
+    scopeKey: string;
+    content: BlueprintContent;
+    token: number;
+  } | null;
+  requestCopyToEdit: (projectId: string, scopeKey: string, content: BlueprintContent) => void;
+  clearCopyRequest: () => void;
   projectId: string | null;
   scopeKey: string;
   /** 项目 epoch：切项目/遗忘/重置时 +1，两条读取流都据此作废。 */
@@ -54,8 +66,10 @@ let currentInFlight: AbortController | null = null;
 let chaptersInFlight: AbortController | null = null;
 
 let reviewToken = 0;
+let copyToken = 0;
 const EMPTY = {
   reviewRequest: null as BlueprintWorkspaceState['reviewRequest'],
+  copyRequest: null as BlueprintWorkspaceState['copyRequest'],
   projectId: null as string | null,
   scopeKey: 'book',
   generation: 0,
@@ -191,6 +205,12 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
   requestReview: (projectId, scopeKey, draftId) => {
     set({ reviewRequest: { projectId, scopeKey, draftId, token: ++reviewToken } });
   },
+
+  requestCopyToEdit: (projectId, scopeKey, content) => {
+    set({ copyRequest: { projectId, scopeKey, content, token: ++copyToken } });
+  },
+
+  clearCopyRequest: () => set({ copyRequest: null }),
 
   selectScope: async (projectId, scopeKey) => {
     // 只换当前作用域；目录由工作区在项目切换时读，不在每次选章时重置。

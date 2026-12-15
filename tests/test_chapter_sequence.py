@@ -82,7 +82,13 @@ def test_prior_chapter_body_is_optional_evidence_with_explicit_manuscript_order_
 
     assert source["type"] == "chapter_text"
     assert source["bucket"] == "evidence"
-    assert source["required"] is False
+    # 2026-12-08 语义变更：紧邻的上一章从"可选证据"改成"必需证据"。
+    # 原断言是 `required is False`，理由是"前章不是作者点名的必需项"——那仍然成立，
+    # 但它同时意味着"预算一紧就先被截"。真实 vault 实测：47 实体 + 46 关系吃光 50k，
+    # 9 章前文全部 `omitted: budget`，模型写第 11 章时看不到第 10 章。
+    # `required=True` 的语义是"放不下时先报缺口、再借全局空位"，正是这里需要的；
+    # 它不改桶额度（仍是 evidence），所以这条用例量的"跟着稿件顺序走"不受影响。
+    assert source["required"] is True
     assert source["status"] == "drafting"
     assert source["path"] == prior_path
     assert source["revision_id"] == prior["current_revision_id"]

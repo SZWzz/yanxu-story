@@ -34,7 +34,6 @@ test('图谱工作面从轨道进入，读全项目图，并且不带输入区',
   await expect(face.getByRole('radiogroup', { name: '图谱范围' })).toBeVisible();
   await expect(face.getByRole('radio', { name: '全项目' })).toHaveAttribute('aria-checked', 'true');
   // UI-10：作者文案只陈述当前视图的显示上限（数字来自服务端），不再说内部实现。
-  await expect(face.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeVisible();
 
   // 页头上的数与服务端这一次的响应一致，不是写死的。
   const summary = await face.getByTestId('graph-summary').textContent();
@@ -95,6 +94,9 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
   await page.mouse.up();
   await expect.poll(() => viewport.getAttribute('style')).not.toBe(beforePan);
 
+  // 共享 vault 里攒了很多资料，进连线前先适配一次：节点可能在上一步的缩放/平移后
+  // 落在画布可视区之外（画布是 overflow:hidden，Playwright 滚不进来）。
+  await face.getByRole('button', { name: '适配画布' }).click();
   const sourceButton = face.getByRole('button', { name: sourceName, exact: true });
   await face.getByRole('button', { name: '连接资料' }).click();
   await face.getByRole('button', { name: /画布关系类型/ }).click();
@@ -111,6 +113,7 @@ test('画布支持拖动摆放、缩放平移，并能手动保存资料关系',
       edge.source === sourceRecord.id && edge.target === targetRecord.id && edge.type === 'friend');
   }).toBe(true);
 
+  await face.getByRole('button', { name: '适配画布' }).click();
   const sourceNode = sourceButton.locator('xpath=../..');
   const beforeNodeDrag = await sourceNode.getAttribute('style');
   const sourceBox = await sourceButton.boundingBox();

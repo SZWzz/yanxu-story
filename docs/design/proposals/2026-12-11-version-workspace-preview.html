@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设计预览 · 版本管理</title>
+<style>
+  :root {
+    color-scheme: light;
+    --canvas: oklch(0.943 0.004 205);
+    --page: oklch(0.976 0.003 205);
+    --surface: oklch(1 0 0);
+    --inset: oklch(0.964 0.004 205);
+    --hover: oklch(0.95 0.006 205);
+    --hover-2: oklch(0.925 0.009 205);
+    --ink: oklch(0.255 0.012 205);
+    --ink-2: oklch(0.48 0.012 205);
+    --ink-3: oklch(0.49 0.012 205);
+    --line: oklch(0.917 0.006 205);
+    --line-soft: oklch(0.945 0.004 205);
+    --field: oklch(0.964 0.004 205);
+    --accent: oklch(0.48 0.06 205);
+    --accent-ink: oklch(0.42 0.055 205);
+    --accent-tint: oklch(0.95 0.018 205);
+    --green: oklch(0.472 0.142 150.883);
+    --orange: oklch(0.556 0.152 49.902);
+    --red: oklch(0.508 0.178 23.042);
+    --red-tint: oklch(0.956 0.017 17.462);
+    --shadow-card: 0 0 0 1px var(--line), 0 2px 6px oklch(0 0 0 / 0.06);
+    --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.12);
+    --font-sans: 'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, monospace;
+    --text-display: 20px; --text-title: 17px; --text-body: 15px; --text-ui: 13px; --text-meta: 11px;
+  }
+  html.dark {
+    color-scheme: dark;
+    --canvas: oklch(0.185 0.007 205);
+    --page: oklch(0.235 0.008 205);
+    --surface: oklch(0.275 0.008 205);
+    --inset: oklch(0.255 0.008 205);
+    --hover: oklch(0.3 0.009 205);
+    --hover-2: oklch(0.335 0.012 205);
+    --ink: oklch(0.955 0.004 205);
+    --ink-2: oklch(0.75 0.012 205);
+    --ink-3: oklch(0.71 0.012 205);
+    --line: oklch(0.335 0.009 205);
+    --line-soft: oklch(0.3 0.008 205);
+    --field: oklch(0.29 0.009 205);
+    --accent: oklch(0.74 0.065 205);
+    --accent-ink: oklch(0.82 0.05 205);
+    --accent-tint: oklch(0.31 0.025 205);
+    --green: oklch(0.705 0.154 153.814);
+    --orange: oklch(0.746 0.156 55.642);
+    --red: oklch(0.666 0.18 21.433);
+    --red-tint: oklch(0.666 0.18 21.433 / 0.14);
+    --shadow-card: 0 0 0 1px var(--line), 0 2px 6px oklch(0 0 0 / 0.22);
+    --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.45);
+  }
+  * { box-sizing: border-box; }
+  .icon { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .icon.sm { width: 12px; height: 12px; }
+  .icon.lg { width: 16px; height: 16px; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--canvas); color: var(--ink); font: var(--text-body)/1.6 var(--font-sans); }
+  .preview-bar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--page); }
+  .preview-bar h1 { margin: 0; font-size: var(--text-title); font-weight: 600; }
+  .preview-bar .spacer { flex: 1; }
+  .switch { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--field); }
+  .switch button { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font: var(--text-ui) var(--font-sans); cursor: pointer; }
+  .switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  main { display: grid; gap: 32px; padding: 32px 24px 64px; }
+  section { display: grid; gap: 12px; }
+  section > h2 { margin: 0; font-size: var(--text-ui); font-weight: 600; color: var(--ink-2); letter-spacing: .02em; }
+  .note { margin: 0; font-size: var(--text-meta); color: var(--ink-3); }
+
+  /* ── window ─────────────────────────────────────────── */
+  .window { display: grid; grid-template-rows: auto 1fr; min-height: 640px; border-radius: 14px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-card); }
+  .window-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .window-head h3 { margin: 0; font-size: var(--text-title); font-weight: 600; }
+  .window-head .spacer { flex: 1; }
+  .tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--field); }
+  .tabs button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font: var(--text-ui) var(--font-sans); cursor: pointer; }
+  .tabs button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  .body { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+  .pane { display: flex; flex-direction: column; min-height: 0; }
+  .pane + .pane { border-left: 1px solid var(--line); }
+
+  /* ── timeline ───────────────────────────────────────── */
+  .search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
+  .search input { flex: 1; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--ink); font: var(--text-ui) var(--font-sans); }
+  .search input::placeholder { color: var(--ink-3); }
+  .timeline { flex: 1; overflow: auto; padding: 6px 0 12px; }
+  .day { display: grid; grid-template-columns: 28px 1fr; gap: 8px; padding: 10px 14px 2px 10px; font-size: var(--text-meta); color: var(--ink-3); letter-spacing: .04em; }
+  .day .lane::before { top: -8px; bottom: -10px; }
+  .row { position: relative; display: grid; grid-template-columns: 28px 1fr; gap: 8px; padding: 6px 14px 6px 10px; cursor: pointer; }
+  .row:hover { background: var(--hover); }
+  .row[aria-selected="true"] { background: var(--accent-tint); }
+  .lane { position: relative; display: grid; place-items: center; }
+  .lane::before { content: ""; position: absolute; top: -8px; bottom: -8px; left: 50%; width: 2px; transform: translateX(-50%); background: color-mix(in oklch, var(--ink-3) 42%, transparent); }
+  .row:first-of-type .lane::before { top: 50%; }
+  .row:last-of-type .lane::before { bottom: 50%; }
+  .dot { position: relative; z-index: 1; width: 9px; height: 9px; border-radius: 50%; background: var(--surface); box-shadow: 0 0 0 2px var(--ink-3); }
+  .row[aria-selected="true"] .dot { background: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .dot.head { box-shadow: 0 0 0 2px var(--green); }
+  .dot.current { background: transparent; box-shadow: 0 0 0 2px var(--ink-3); border: 0; }
+  .row-main { min-width: 0; }
+  .row-title { display: flex; align-items: center; gap: 6px; font-size: var(--text-ui); color: var(--ink); }
+  .row-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-meta { display: flex; align-items: center; gap: 6px; font-size: var(--text-meta); color: var(--ink-3); }
+  .hash { font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+  .chip { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px; font-size: 10px; letter-spacing: .02em; }
+  .chip.head { background: var(--accent-tint); color: var(--accent-ink); }
+  .chip.tag { background: var(--inset); color: var(--ink-2); box-shadow: 0 0 0 1px var(--line); }
+  .more { display: flex; justify-content: center; padding: 10px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--field); color: var(--ink); font: var(--text-ui) var(--font-sans); cursor: pointer; box-shadow: 0 0 0 1px var(--line); }
+  .btn.primary { background: var(--ink); color: var(--surface); box-shadow: none; }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--ink-2); }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: var(--text-meta); }
+
+  /* ── detail ─────────────────────────────────────────── */
+  .detail { flex: 1; overflow: auto; padding: 18px 20px 24px; }
+  .detail-head { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
+  .detail-head h4 { margin: 0 0 4px; font-size: var(--text-body); font-weight: 600; }
+  .detail-head .meta { font-size: var(--text-meta); color: var(--ink-3); }
+  .detail-head .spacer { flex: 1; }
+  .compare { display: flex; align-items: center; gap: 8px; padding: 12px 0; font-size: var(--text-ui); color: var(--ink-2); }
+  .select { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--field); box-shadow: 0 0 0 1px var(--line); font-size: var(--text-ui); }
+  .collection { border-bottom: 1px solid var(--line-soft); }
+  .collection > summary { display: flex; align-items: center; gap: 8px; padding: 9px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; list-style: none; font-size: var(--text-ui); }
+  .collection > summary:hover { background: var(--hover); }
+  .collection > summary::-webkit-details-marker { display: none; }
+  .collection > summary .name { font-weight: 500; }
+  .collection > summary .counts { margin-left: auto; font-size: var(--text-meta); color: var(--ink-3); }
+  .collection > summary .caret { width: 14px; font-size: 12px; line-height: 1; color: var(--ink-2); transition: transform .15s; }
+  .collection[open] > summary .caret { transform: rotate(90deg); }
+  .items { display: grid; gap: 6px; padding: 0 0 10px 20px; }
+  .item { padding: 6px 8px; border-radius: 6px; background: var(--inset); font-size: var(--text-ui); }
+  .item .item-head { display: flex; align-items: center; gap: 6px; }
+  .item .item-head .op { font-size: 10px; padding: 0 4px; border-radius: 3px; }
+  .op.add { background: color-mix(in oklch, var(--green) 16%, transparent); color: var(--green); }
+  .op.del { background: var(--red-tint); color: var(--red); }
+  .op.mod { background: color-mix(in oklch, var(--orange) 16%, transparent); color: var(--orange); }
+  .fields { display: grid; gap: 2px; margin-top: 4px; padding-left: 2px; font-size: var(--text-meta); color: var(--ink-2); }
+  .fields .field { display: grid; grid-template-columns: 64px 1fr; gap: 8px; }
+  .fields .field .k { color: var(--ink-3); }
+  .fields .field .v { font-family: var(--font-mono); font-size: 10.5px; }
+  .fields .field .v del { color: var(--red); text-decoration: line-through; }
+  .fields .field .v ins { color: var(--green); text-decoration: none; }
+  .detail-foot { display: flex; align-items: center; gap: 8px; padding-top: 16px; }
+  .detail-foot .hint { font-size: var(--text-meta); color: var(--ink-3); }
+
+  /* ── prose tab ──────────────────────────────────────── */
+  .chapters { flex: 1; overflow: auto; padding: 6px 0; }
+  .chapter { display: flex; align-items: center; gap: 8px; padding: 8px 14px; font-size: var(--text-ui); cursor: pointer; }
+  .chapter:hover { background: var(--hover); }
+  .chapter[aria-selected="true"] { background: var(--accent-tint); color: var(--accent-ink); }
+  .chapter .num { width: 22px; font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+  .revisions { display: grid; gap: 2px; padding: 4px 0 12px; }
+  .revision { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 6px; font-size: var(--text-ui); cursor: pointer; }
+  .revision:hover { background: var(--hover); }
+  .revision[aria-selected="true"] { background: var(--accent-tint); }
+  .revision .when { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); }
+  .revision .who { font-size: var(--text-meta); color: var(--ink-2); }
+  .preview-box { margin-top: 12px; padding: 12px 14px; border-radius: 8px; background: var(--inset); font-size: var(--text-ui); line-height: 1.9; color: var(--ink-2); max-height: 220px; overflow: auto; }
+  .preview-box p { margin: 0 0 8px; }
+  .preview-box p:last-child { margin-bottom: 0; }
+
+  /* ── menu + legend ──────────────────────────────────── */
+  .menu-demo { width: 220px; padding: 6px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-overlay); }
+  .menu-item { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; font-size: var(--text-ui); color: var(--ink-2); }
+  .menu-item:hover { background: var(--hover); }
+  .menu-item[aria-current="true"] { background: var(--accent-tint); color: var(--accent-ink); }
+  .menu-item .icon { color: var(--ink-3); }
+  .menu-item[aria-current="true"] .icon { color: var(--accent-ink); }
+  .legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 24px; padding: 16px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card); }
+  .legend div { display: flex; align-items: center; gap: 8px; font-size: var(--text-ui); color: var(--ink-2); }
+  .legend .icon { color: var(--ink-3); }
+
+  /* ── proposals ──────────────────────────────────────── */
+  .proposal-card { border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; }
+  .proposal-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
+  .proposal-head h4 { margin: 0; font-size: var(--text-ui); font-weight: 600; }
+  .proposal-head .spacer { flex: 1; }
+  .proposal { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
+  .proposal:last-child { border-bottom: 0; }
+  .proposal .what { font-size: var(--text-ui); }
+  .proposal .why { margin-top: 2px; font-size: var(--text-meta); color: var(--ink-3); }
+  .proposal .actions { display: flex; gap: 6px; }
+
+  /* ── dialog ─────────────────────────────────────────── */
+  .stage { display: grid; place-items: center; padding: 24px; border-radius: 14px; background: var(--canvas); }
+  .dialog { width: min(520px, 100%); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-overlay); overflow: hidden; }
+  .dialog header { padding: 16px 18px 8px; }
+  .dialog header h4 { margin: 0; font-size: var(--text-body); font-weight: 600; }
+  .dialog .content { padding: 0 18px 8px; font-size: var(--text-ui); color: var(--ink-2); }
+  .dialog ul { margin: 8px 0; padding-left: 18px; display: grid; gap: 4px; }
+  .dialog li { font-size: var(--text-ui); }
+  .dialog li b { color: var(--ink); font-weight: 600; }
+  .dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-git-commit" viewBox="0 0 24 24">
+    <path d="M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z"/>
+    <path d="M9 12H3"/><path d="M15 12L21 12"/>
+  </symbol>
+  <symbol id="i-page" viewBox="0 0 24 24">
+    <path d="M4 21.4V2.6C4 2.26863 4.26863 2 4.6 2H16.2515C16.4106 2 16.5632 2.06321 16.6757 2.17574L19.8243 5.32426C19.9368 5.43679 20 5.5894 20 5.74853V21.4C20 21.7314 19.7314 22 19.4 22H4.6C4.26863 22 4 21.7314 4 21.4Z"/>
+    <path d="M8 10L16 10"/><path d="M8 18L16 18"/><path d="M8 14L12 14"/><path d="M16 2V5.4C16 5.73137 16.2686 6 16.6 6H20"/>
+  </symbol>
+  <symbol id="i-book" viewBox="0 0 24 24">
+    <path d="M4 19V5C4 3.89543 4.89543 3 6 3H19.4C19.7314 3 20 3.26863 20 3.6V16.7143"/>
+    <path d="M6 17L20 17"/><path d="M6 21L20 21"/>
+    <path d="M6 21C4.89543 21 4 20.1046 4 19C4 17.8954 4.89543 17 6 17"/>
+    <path d="M9 7L15 7"/>
+  </symbol>
+  <symbol id="i-book-stack" viewBox="0 0 24 24">
+    <path d="M5 19.5V5C5 3.89543 5.89543 3 7 3H18.4C18.7314 3 19 3.26863 19 3.6V21"/>
+    <path d="M9 7L15 7"/><path d="M6.5 15L19 15"/><path d="M6.5 18L19 18"/><path d="M6.5 21L19 21"/>
+    <path d="M6.5 18C5.5 18 5 17.3284 5 16.5C5 15.6716 5.5 15 6.5 15"/>
+  </symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24">
+    <path d="M12 6L12 12L18 12"/>
+    <path d="M21.8883 10.5C21.1645 5.68874 17.013 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C16.1006 22 19.6248 19.5318 21.1679 16"/>
+    <path d="M17 16H21.4C21.7314 16 22 16.2686 22 16.6V21"/>
+  </symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24">
+    <path d="M2 12.5V3.6C2 3.26863 2.26863 3 2.6 3H11.5C11.7652 3 12.0196 3.10536 12.2071 3.29289L21.2071 12.2929C21.5976 12.6834 21.5976 13.3166 21.2071 13.7071L13.7071 21.2071C13.3166 21.5976 12.6834 21.5976 12.2929 21.2071L3.29289 12.2071C3.10536 12.0196 3 11.7652 3 11.5V12.5Z"/>
+    <path d="M7 7.01L7.01 6.99889"/>
+  </symbol>
+  <symbol id="i-info" viewBox="0 0 24 24">
+    <path d="M12 11.5V16.5"/><path d="M12 7.51L12.01 7.49889"/>
+    <path d="M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22Z"/>
+  </symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24">
+    <path d="M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z"/>
+    <path d="M19.6224 10.3954L18.7644 8.06471L20.0359 5.56951C20.208 5.23836 20.1003 4.83059 19.7817 4.62671L16.4085 2.48059C16.1031 2.28577 15.7029 2.35394 15.4767 2.64142L13.9049 4.64142C13.3096 4.5625 12.6801 4.5625 12.0848 4.64142L10.513 2.64142C10.2868 2.35394 9.88657 2.28577 9.58118 2.48059L6.20799 4.62671C5.88939 4.83059 5.78172 5.23836 5.95379 5.56951L7.22528 8.06471L6.36728 10.3954C5.87723 10.8822 5.87723 11.1178 6.36728 11.6046L7.22528 13.9353L5.95379 16.4305C5.78172 16.7616 5.88939 17.1694 6.20799 17.3733L9.58118 19.5194C9.88657 19.7142 10.2868 19.6461 10.513 19.3586L12.0848 17.3586C12.6801 17.4375 13.3096 17.4375 13.9049 17.3586L15.4767 19.3586C15.7029 19.6461 16.1031 19.7142 16.4085 19.5194L19.7817 17.3733C20.1003 17.1694 20.208 16.7616 20.0359 16.4305L18.7644 13.9353L19.6224 11.6046C20.1125 11.1178 20.1125 10.8822 19.6224 10.3954Z"/>
+  </symbol>
+</svg>
+<div class="preview-bar">
+  <h1>设计预览 · 版本管理</h1>
+  <span class="spacer"></span>
+  <div class="switch" role="group" aria-label="主题">
+    <button type="button" data-theme="light" aria-pressed="true">浅色</button>
+    <button type="button" data-theme="dark" aria-pressed="false">深色</button>
+  </div>
+</div>
+
+<main>
+  <section>
+    <h2>入口</h2>
+    <p class="note">侧栏项目菜单里一项；故事面板"历史"面顶部也有一个同样的入口，两处指向同一个全页。</p>
+    <div class="menu-demo">
+      <div class="menu-item"><svg class="icon"><use href="#i-settings"/></svg>设置</div>
+      <div class="menu-item" aria-current="true"><svg class="icon"><use href="#i-git-commit"/></svg>版本管理</div>
+      <div class="menu-item"><svg class="icon"><use href="#i-info"/></svg>关于</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>一、正典检查点</h2>
+    <p class="note">左栏是提交图（单车道，因为链是线性的）；右栏是选中提交与对比对象的差异。顶部「当前状态」是空心点，代表还没提交的现在。</p>
+    <div class="window">
+      <div class="window-head">
+        <h3>版本管理</h3>
+        <span class="spacer"></span>
+        <div class="tabs" role="group" aria-label="视图">
+          <button type="button" aria-pressed="true"><svg class="icon sm"><use href="#i-git-commit"/></svg>正典检查点</button>
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-page"/></svg>正文版本</button>
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-book"/></svg>蓝图版本</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="pane">
+          <div class="search">
+            <input type="search" placeholder="搜索提交消息…" aria-label="搜索提交消息" />
+          </div>
+          <div class="timeline">
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot current"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>当前状态（未提交）</span></div>
+                <div class="row-meta">3 处未提交变更</div>
+              </div>
+            </div>
+            <div class="day"><div class="lane"></div><div>2026-12-11</div></div>
+            <div class="row" aria-selected="true">
+              <div class="lane"><span class="dot head"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>玉佩线进度同步至第十章</span><span class="chip head">HEAD</span></div>
+                <div class="row-meta">09:12 · 作者 · <span class="hash">bfad274f</span></div>
+              </div>
+            </div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>Agent 已确认的故事变更</span></div>
+                <div class="row-meta">09:11 · Agent · <span class="hash">784a420f</span></div>
+              </div>
+            </div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>Agent 已确认的故事变更</span></div>
+                <div class="row-meta">09:10 · Agent · <span class="hash">ae9dc4a6</span></div>
+              </div>
+            </div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-book"/></svg><span>蓝图：第 3 章大纲更新</span></div>
+                <div class="row-meta">09:08 · Agent · <span class="hash">5b7c1e02</span></div>
+              </div>
+            </div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-restore"/></svg><span>恢复：回到 12-09 的检查点</span></div>
+                <div class="row-meta">09:05 · 作者 · <span class="hash">2f9a44d1</span></div>
+              </div>
+            </div>
+            <div class="day"><div class="lane"></div><div>2026-12-10</div></div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>同步规则文档 人物</span><span class="chip tag">完稿</span></div>
+                <div class="row-meta">21:40 · 作者 · <span class="hash">c1f0a93b</span></div>
+              </div>
+            </div>
+            <div class="row" aria-selected="false">
+              <div class="lane"><span class="dot"></span></div>
+              <div class="row-main">
+                <div class="row-title"><span>统一称谓：灯塔→守灯台</span></div>
+                <div class="row-meta">20:15 · 作者 · <span class="hash">9d2e77c4</span></div>
+              </div>
+            </div>
+            <div class="more"><button type="button" class="btn sm">加载更早</button></div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="detail">
+            <div class="detail-head">
+              <div>
+                <h4>玉佩线进度同步至第十章</h4>
+                <div class="meta">2026-12-11 09:12 · 作者 · <span class="hash">bfad274f</span> · 快照 72KB</div>
+              </div>
+              <span class="spacer"></span>
+              <button type="button" class="btn sm">标记这一版</button>
+            </div>
+            <div class="compare">
+              对比
+              <span class="select">当前状态 ▾</span>
+              <span class="note">或选另一条提交</span>
+            </div>
+
+            <details class="collection" open>
+              <summary>
+                <span class="caret">▸</span>
+                <span class="name">人物</span>
+                <span class="counts">1 新增 · 0 删除 · 2 修改</span>
+              </summary>
+              <div class="items">
+                <div class="item">
+                  <div class="item-head"><span class="op add">新增</span> 小满</div>
+                  <div class="fields">
+                    <div class="field"><span class="k">身份</span><span class="v">灯奴</span></div>
+                    <div class="field"><span class="k">简介</span><span class="v">在灯座下长大的孩子，认得每一道刻痕。</span></div>
+                  </div>
+                </div>
+                <div class="item">
+                  <div class="item-head"><span class="op mod">修改</span> 示例人物</div>
+                  <div class="fields">
+                    <div class="field"><span class="k">名字</span><span class="v"><del>示例人物</del> → <ins>示例人物</ins></span></div>
+                    <div class="field"><span class="k">简介</span><span class="v"><del>守灯人的徒弟。</del> → <ins>守灯人的徒弟，十年前那场火的唯一目击者。</ins></span></div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="collection">
+              <summary>
+                <span class="caret">▸</span>
+                <span class="name">关系</span>
+                <span class="counts">0 新增 · 1 删除 · 0 修改</span>
+              </summary>
+              <div class="items">
+                <div class="item">
+                  <div class="item-head"><span class="op del">删除</span> 示例人物 — 师徒 → 示例人物乙</div>
+                </div>
+              </div>
+            </details>
+
+            <details class="collection">
+              <summary>
+                <span class="caret">▸</span>
+                <span class="name">事实</span>
+                <span class="counts">0 新增 · 0 删除 · 3 修改</span>
+              </summary>
+              <div class="items">
+                <div class="item">
+                  <div class="item-head"><span class="op mod">修改</span> 玉佩的来历</div>
+                  <div class="fields">
+                    <div class="field"><span class="k">内容</span><span class="v"><del>示例人物在灯座下捡到的。</del> → <ins>示例人物的父亲留下的，内侧刻着半个字。</ins></span></div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="collection">
+              <summary>
+                <span class="caret">▸</span>
+                <span class="name">故事线</span>
+                <span class="counts">0 新增 · 0 删除 · 1 修改</span>
+              </summary>
+              <div class="items">
+                <div class="item">
+                  <div class="item-head"><span class="op mod">修改</span> 玉佩线</div>
+                  <div class="fields">
+                    <div class="field"><span class="k">状态</span><span class="v"><del>open</del> → <ins>resolved</ins></span></div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div class="detail-foot">
+              <button type="button" class="btn primary">确认回退正典</button>
+              <span class="hint">只回退结构化状态；正文、修订链与提案都不动。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>二、正文版本</h2>
+    <p class="note">正文有自己的修订链。恢复一段正文会写回文件并产生一条新修订，所以它本身也可回退。</p>
+    <div class="window">
+      <div class="window-head">
+        <h3>版本管理</h3>
+        <span class="spacer"></span>
+        <div class="tabs" role="group" aria-label="视图">
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-git-commit"/></svg>正典检查点</button>
+          <button type="button" aria-pressed="true"><svg class="icon sm"><use href="#i-page"/></svg>正文版本</button>
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-book"/></svg>蓝图版本</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="pane">
+          <div class="search">
+            <input type="search" placeholder="搜索章节…" aria-label="搜索章节" />
+          </div>
+          <div class="chapters">
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">01</span> 灯灭之夜</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">02</span> 灯下无光</div>
+            <div class="chapter" aria-selected="true"><svg class="icon sm"><use href="#i-page"/></svg><span class="num">03</span> 夹层里的钥匙</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">04</span> 守灯人的名字</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">05</span> 十年之前</div>
+            <div class="chapter"><span class="num">06</span> 半个字</div>
+            <div class="chapter"><span class="num">07</span> 风从东北来</div>
+            <div class="chapter"><span class="num">08</span> 灯座之下</div>
+            <div class="chapter"><span class="num">09</span> 夺灯之主</div>
+            <div class="chapter"><span class="num">10</span> 长夜将尽</div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="detail">
+            <div class="detail-head">
+              <div>
+                <h4>第 3 章 · 夹层里的钥匙</h4>
+                <div class="meta">当前修订 <span class="hash">rev_8c21</span> · 3,204 字</div>
+              </div>
+            </div>
+            <div class="revisions">
+              <div class="revision" aria-selected="true">
+                <div><div>12-11 09:12</div><div class="who">作者 · 3,204 字</div></div>
+                <span class="chip head">当前</span>
+              </div>
+              <div class="revision" aria-selected="false">
+                <div><div>12-10 21:40</div><div class="who">作者 · 3,180 字</div></div>
+                <button type="button" class="btn sm">查看</button>
+              </div>
+              <div class="revision" aria-selected="false">
+                <div><div>12-09 18:02</div><div class="who">Agent · 3,102 字</div></div>
+                <button type="button" class="btn sm">查看</button>
+              </div>
+              <div class="revision" aria-selected="false">
+                <div><div>12-08 11:20</div><div class="who">作者 · 2,940 字</div></div>
+                <button type="button" class="btn sm">查看</button>
+              </div>
+            </div>
+            <div class="preview-box">
+              <p>灯座底下有一道缝，窄得只够伸进两根手指。示例人物乙把手探进去的时候，示例人物正站在门口，没有出声。</p>
+              <p>“你早就知道。”她说。</p>
+              <p>“我知道。”示例人物说，“但我不知道你会来。”</p>
+            </div>
+            <div class="detail-foot">
+              <button type="button" class="btn">恢复这段正文</button>
+              <span class="hint">会写回文件并产生一条新修订；当前这一版不会丢。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>三、蓝图版本</h2>
+    <p class="note">蓝图有自己的修订链，但不再在蓝图编辑器里单独开一个"版本"区——它是版本页的第三个标签。恢复按那一版内容新增一个采用版本，所以恢复本身也可回退。</p>
+    <div class="window">
+      <div class="window-head">
+        <h3>版本管理</h3>
+        <span class="spacer"></span>
+        <div class="tabs" role="group" aria-label="视图">
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-git-commit"/></svg>正典检查点</button>
+          <button type="button" aria-pressed="false"><svg class="icon sm"><use href="#i-page"/></svg>正文版本</button>
+          <button type="button" aria-pressed="true"><svg class="icon sm"><use href="#i-book"/></svg>蓝图版本</button>
+        </div>
+      </div>
+      <div class="body">
+        <div class="pane">
+          <div class="search">
+            <input type="search" placeholder="搜索范围…" aria-label="搜索范围" />
+          </div>
+          <div class="chapters">
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-book-stack"/></svg> 全书蓝图</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">01</span> 灯灭之夜</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">02</span> 灯下无光</div>
+            <div class="chapter" aria-selected="true"><svg class="icon sm"><use href="#i-page"/></svg><span class="num">03</span> 夹层里的钥匙</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">04</span> 守灯人的名字</div>
+            <div class="chapter"><svg class="icon sm" style="color:var(--ink-3)"><use href="#i-page"/></svg><span class="num">05</span> 十年之前</div>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="detail">
+            <div class="detail-head">
+              <div>
+                <h4>第 3 章 · 夹层里的钥匙</h4>
+                <div class="meta">当前采用 <span class="hash">bp_rev_4f21</span> · 来源：作者手工调整</div>
+              </div>
+            </div>
+            <div class="revisions">
+              <div class="revision" aria-selected="true">
+                <div><div>12-11 09:12</div><div class="who">作者 · 手工调整</div></div>
+                <span class="chip head">当前</span>
+              </div>
+              <div class="revision" aria-selected="false">
+                <div><div>12-10 21:40</div><div class="who">Agent · 采用提案</div></div>
+                <button type="button" class="btn sm">查看</button>
+              </div>
+              <div class="revision" aria-selected="false">
+                <div><div>12-09 18:02</div><div class="who">作者 · 手工调整</div></div>
+                <button type="button" class="btn sm">查看</button>
+              </div>
+            </div>
+            <div class="preview-box">
+              <p><b>本章目标</b>：让示例人物第一次主动开口问起父亲。</p>
+              <p><b>关键转折</b>：示例人物乙把半枚玉佩交出去，但没有说它是谁的。</p>
+              <p><b>收束</b>：章末停在"她认得那半个字"。</p>
+            </div>
+            <div class="detail-foot">
+              <button type="button" class="btn">恢复这一版</button>
+              <span class="hint">按这一版内容新增一个采用版本；当前这一版不会丢。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>四、蓝图编辑器里只留提案</h2>
+    <p class="note">提案是编辑循环的一部分（改蓝图 → Agent 提 → 采用/拒绝），搬到版本页会让这个循环断掉。版本历史走链接。</p>
+    <div class="proposal-card">
+      <div class="proposal-head">
+        <h4>提案</h4>
+        <span class="chip head">2 条待处理</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn sm">查看版本历史 →</button>
+      </div>
+      <div class="proposal">
+        <div>
+          <div class="what">第 3 章：把"钥匙"改成"半枚玉佩"</div>
+          <div class="why">Agent 提案 · 基于 12-10 21:40 的采用版本</div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn sm">采用</button>
+          <button type="button" class="btn sm">复制到编辑器</button>
+          <button type="button" class="btn sm ghost">拒绝</button>
+        </div>
+      </div>
+      <div class="proposal">
+        <div>
+          <div class="what">全书：第二卷压缩到二十章</div>
+          <div class="why">Agent 提案 · 基于 12-09 18:02 的采用版本</div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn sm">采用</button>
+          <button type="button" class="btn sm">复制到编辑器</button>
+          <button type="button" class="btn sm ghost">拒绝</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>五、回退确认</h2>
+    <p class="note">对话框逐条说明会与不会动什么，按钮写「确认回退正典」而不是「回到这一版」。</p>
+    <div class="stage">
+      <div class="dialog" role="dialog" aria-label="确认回退正典">
+        <header><h4>回退到「玉佩线进度同步至第十章」？</h4></header>
+        <div class="content">
+          <p>服务端会先自动存一版当前状态，再回退下面这些：</p>
+          <ul>
+            <li><b>会回退</b>：人物、关系、事实、故事线、事件与位置、认知与披露、目录、资料字段、生成记录，章节的标题、状态、POV、参与者与契约，以及蓝图的当前采用版本。</li>
+            <li><b>不会动</b>：Markdown 正文文件、章节修订链、当前修订指针、提案、蓝图的修订链。</li>
+          </ul>
+          <p class="note">这一版与当前状态相比：人物 1 新增 · 2 修改，关系 1 删除，事实 3 修改，故事线 1 修改。</p>
+        </div>
+        <footer>
+          <button type="button" class="btn ghost">先不恢复</button>
+          <button type="button" class="btn primary">确认回退正典</button>
+        </footer>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>图标</h2>
+    <p class="note">全部取自 Iconoir，1.6px 描边、圆头圆角，和现有界面同一套。</p>
+    <div class="legend">
+      <div><svg class="icon"><use href="#i-git-commit"/></svg>版本管理 · 正典检查点</div>
+      <div><svg class="icon"><use href="#i-page"/></svg>正文版本 · 章节</div>
+      <div><svg class="icon"><use href="#i-book"/></svg>蓝图版本 · 蓝图变更提交</div>
+      <div><svg class="icon"><use href="#i-book-stack"/></svg>全书蓝图</div>
+      <div><svg class="icon"><use href="#i-restore"/></svg>恢复提交</div>
+      <div><svg class="icon"><use href="#i-tag"/></svg>标记</div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const root = document.documentElement;
+  document.querySelectorAll('[data-theme]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const dark = button.dataset.theme === 'dark';
+      root.classList.toggle('dark', dark);
+      document.querySelectorAll('[data-theme]').forEach((item) => {
+        item.setAttribute('aria-pressed', String(item === button));
+      });
+    });
+  });
+</script>
+</body>
+</html>

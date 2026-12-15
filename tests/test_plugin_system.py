@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from backend.plugins import PluginManager, PluginRouteError
+
+
+def _manifest(plugin_id: str, permissions: list[str] | None = None) -> dict:
+    return {
+        "schema": 1,
+        "id": plugin_id,
+        "name": plugin_id.replace("_", " ").title(),
+        "version": "1.0.0",
+        "entry": "plugin.main:Plugin",
+        "publisher": "Test Publisher",
+        "description": "",
+        "permissions": permissions if permissions is not None else ["notes:read", "notes:write", "log"],
+        "python": ">=3.11",
+    }
+
+
+def install_package(
+    plugins_dir: Path,
+    plugin_id: str,
+    *,
+    permissions: list[str] | None = None,
+    fingerprint: str = "sha256:test",
+    tools: list[dict] | None = None,
+) -> Path:
+    package = plugins_dir / "packages" / plugin_id
+    (package / "plugin").mkdir(parents=True)
+    manifest = _manifest(plugin_id, permissions)
+    if tools:
+        manifest["schema"] = 2
+        manifest["contributes"] = {"tools": tools}
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (package / "plugin" / "main.py").write_text("class Plugin:\n    pass\n", encoding="utf-8")
+    files = {
+        path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in package.rglob("*")
+        if path.is_file()
+    }
+    (package / ".installed.json").write_text(json.dumps({
+        "schema": 1,
+        "manifest": manifest,
+        "fingerprint": fingerprint,
+        "public_key": "test-key",
+        "archive_sha256": "archive",
+        "files": files,
+    }), encoding="utf-8")
+    return package
+
+
+class FakeProcess:
+    """Records hook/route calls; behaviour is looked up per plugin id."""
+
+    behaviour: dict[str, dict] = {}
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.plugin_id = kwargs["plugin_id"]
+        self.notes_read_dir = kwargs.get("notes_read_dir")
+        self.project_id = kwargs.get("project_id")
+        self.running = False
+        self.calls: list[tuple[str, dict]] = []
+        self.route_calls: list[dict] = []
+
+    def start(self):
+        self.running = True
+        return {"protocol": 1, "name": self.plugin_id, "version": "1.0.0"}
+
+    def stop(self):
+        self.running = False
+
+    def hook(self, name: str, **params):
+        self.calls.append((name, params))
+        handler = self.behaviour.get(self.plugin_id, {}).get(name)
+        if handler is not None:
+            return handler(params)
+        return {"handled": True, "result": params.get("content")}
+
+    def route(self, **params):
+        self.route_calls.append(params)
+        return {"status": 200, "headers": {"content-type": "application/json"}, "body": "e30="}  # {}
+
+    def call_tool(self, name, arguments, *, timeout=None):
+        self.calls.append(("tool", {"name": name, "arguments": arguments}))
+        return {"on": self.plugin_id, "name": name, "args": arguments}
+
+
+@pytest.fixture(autouse=True)
+def reset_behaviour():
+    FakeProcess.behaviour = {}
+    yield
+    FakeProcess.behaviour = {}
+
+
+def manager_for(plugins_dir: Path, *, state: dict[str, bool] | None = None) -> PluginManager:
+    if state is not None:
+        (plugins_dir / "plugin_config.json").write_text(json.dumps(state), encoding="utf-8")
+    return PluginManager(str(plugins_dir), process_factory=FakeProcess)
+
+
+def test_legacy_python_files_are_ignored(tmp_path):
+    plugins = tmp_path / "plugins"
+    (plugins / "packages").mkdir(parents=True)
+    (plugins / "legacy.py").write_text("raise SystemExit('must not be imported')\n", encoding="utf-8")
+
+    manager = manager_for(plugins)
+
+    assert len(manager) == 0
+
+
+def test_installed_package_is_listed_with_permissions_and_fingerprint(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+
+    [row] = manager.list_plugins()
+
+    assert row["id"] == "demo_plugin"
+    assert row["version"] == "1.0.0"
+    assert row["permissions"] == ["notes:read", "notes:write", "log"]
+    assert row["fingerprint"] == "sha256:test"
+    assert row["enabled"] is True
+    assert row["status"] == "stopped"
+
+
+def test_tampered_package_is_refused_and_reported(tmp_path):
+    plugins = tmp_path / "plugins"
+    package = install_package(plugins, "demo_plugin")
+    (package / "plugin" / "main.py").write_text("class Plugin:\n    raise SystemExit('tampered')\n", encoding="utf-8")
+
+    manager = manager_for(plugins)
+
+    [row] = manager.list_plugins()
+    assert row["enabled"] is False
+    assert row["status"] == "error"
+    assert "改动" in (row["error"] or "")
+
+
+def test_legacy_state_file_disables_a_package_before_first_dispatch(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins, state={"demo_plugin": False})
+
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "body"
+
+
+def test_enabled_plugin_transforms_content_and_is_stopped_on_disable(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+
+    class Suffix:
+        def __call__(self, params):
+            return {"handled": True, "result": params["content"] + "!"}
+
+    FakeProcess.behaviour["demo_plugin"] = {"on_note_save": Suffix()}
+
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "body!"
+    manager.disable_plugin("demo_plugin")
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "body"
+
+
+def test_plugin_without_notes_read_never_receives_content(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "reader", permissions=["notes:read", "notes:write"])
+    install_package(plugins, "blind", permissions=["log"])
+    manager = manager_for(plugins)
+    FakeProcess.behaviour["reader"] = {"on_note_save": lambda p: {"handled": True, "result": p["content"] + "R"}}
+    FakeProcess.behaviour["blind"] = {"on_note_save": lambda p: {"handled": True, "result": "BLIND"}}
+
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "bodyR"
+
+
+def test_plugin_without_notes_write_cannot_replace_content(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "readonly", permissions=["notes:read"])
+    manager = manager_for(plugins)
+    FakeProcess.behaviour["readonly"] = {"on_note_save": lambda p: {"handled": True, "result": "overwritten"}}
+
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "body"
+
+
+def test_invalid_return_type_is_ignored(tmp_path, caplog):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "broken")
+    manager = manager_for(plugins)
+    FakeProcess.behaviour["broken"] = {"on_note_save": lambda p: {"handled": True, "result": 42}}
+
+    assert manager.dispatch("on_note_save", note_path="a.md", content="body") == "body"
+    assert "expected str" in caplog.text
+
+
+def test_http_proxy_refuses_disabled_plugins_and_forwards_when_enabled(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    manager.disable_plugin("demo_plugin")
+
+    with pytest.raises(PluginRouteError) as caught:
+        manager.route("demo_plugin", method="GET", path="/ping", query="", headers={}, body=b"")
+    assert caught.value.code == "plugin_disabled"
+
+    manager.enable_plugin("demo_plugin")
+    result = manager.route("demo_plugin", method="GET", path="/ping", query="a=1", headers={}, body=b"")
+    assert result["status"] == 200
+
+
+def test_toggle_api_lists_and_persists_state(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from backend import main
+    from backend.http.routers import discovery as discovery_router
+
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    monkeypatch.setattr(discovery_router, "get_plugin_manager", lambda: manager)
+
+    client = TestClient(main.app)
+    listed = client.get("/api/plugins")
+    assert listed.status_code == 200
+    assert listed.json()["plugins"][0]["id"] == "demo_plugin"
+
+    toggled = client.post("/api/plugins/demo_plugin/toggle", json={"enabled": False})
+    assert toggled.status_code == 200, toggled.text
+    assert toggled.json()["enabled"] is False
+    assert json.loads((plugins / "plugin_config.json").read_text(encoding="utf-8")) == {
+        "demo_plugin": False
+    }
+
+    missing = client.post("/api/plugins/nope/toggle", json={"enabled": True})
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "plugin_not_found"
+
+
+def _echo_tool() -> dict:
+    return {
+        "name": "echo",
+        "title": "Echo",
+        "description": "Echo the supplied text.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+        "access": "read",
+        "risk": "low",
+        "timeout_seconds": 5,
+    }
+
+
+def test_plugin_tools_are_exposed_as_tool_definitions_and_called_via_the_manager(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("STORYIDE_PLUGIN_TOOLS", "1")
+    plugins = tmp_path / "plugins"
+    install_package(
+        plugins, "demo_plugin",
+        permissions=["notes:read", "agent:tools"], tools=[_echo_tool()],
+    )
+    manager = manager_for(plugins)
+
+    [definition] = manager.agent_tool_definitions()
+
+    assert definition.name == "plugin_demo_plugin_echo"
+    assert definition.access == "read"
+    assert definition.requires_approval is False
+    assert definition.description.startswith("[Demo Plugin]")
+    result = asyncio.run(
+        definition.handler(SimpleNamespace(project_id="alpha"), {"text": "hi"})
+    )
+    assert result == {"on": "demo_plugin", "name": "echo", "args": {"text": "hi"}}
+
+    manager.disable_plugin("demo_plugin")
+    assert manager.agent_tool_definitions() == []
+
+
+def test_plugin_tool_definitions_are_opt_out_for_the_suite(monkeypatch, tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(
+        plugins, "demo_plugin",
+        permissions=["notes:read", "agent:tools"], tools=[_echo_tool()],
+    )
+    monkeypatch.setenv("STORYIDE_PLUGIN_TOOLS", "0")
+    assert manager_for(plugins).agent_tool_definitions() == []
+
+
+def test_route_mounts_the_project_notes_directory_read_only(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin", permissions=["notes:read"])
+    manager = manager_for(plugins)
+    notes = tmp_path / "project-notes"
+    notes.mkdir()
+
+    manager.route(
+        "demo_plugin", method="GET", path="/page/report", query="",
+        headers={}, body=b"", notes_dir=notes,
+    )
+
+    process = manager.get("demo_plugin").process
+    assert process.notes_read_dir == notes.resolve()
+
+
+def test_tool_calls_mount_the_project_notes_for_manuscript_tools(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin", permissions=["notes:read", "agent:tools"], tools=[_echo_tool()])
+    manager = manager_for(plugins)
+    notes = tmp_path / "notes"
+    notes.mkdir()
+
+    manager.call_tool("demo_plugin", "echo", {"text": "hi"}, notes_dir=notes)
+
+    assert manager.get("demo_plugin").process.notes_read_dir == notes.resolve()

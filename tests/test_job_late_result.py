@@ -228,7 +228,7 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
     (notes / "章节" / "0001.md").write_text("# 第1章\n\n信标整夜没灭。\n", encoding="utf-8")
     (notes / "章节" / "0002.md").write_text("# 第2章\n\n账簿被翻出来了。\n", encoding="utf-8")
 
-    def explode(_store, _texts):
+    def explode(_store, _texts, idf=None):
         raise RuntimeError("嵌入服务在半路断了")
 
     monkeypatch.setattr(story_rag, "_embed_texts", explode)

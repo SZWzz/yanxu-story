@@ -172,6 +172,24 @@ async def blueprint_drafts(
         raise blueprint_http_error(exc) from exc
 
 
+@api_router.get("/proposals")
+async def blueprint_pending_proposals(
+    limit: int = Query(50, ge=1, le=100),
+    project_id: str | None = None,
+):
+    """跨 scope 的待处理提案收件箱（版本管理页的「提案」标签）。"""
+
+    try:
+        return get_blueprint_service(project_id).pending_proposals(limit=limit)
+    except (
+        BlueprintValidationError,
+        BlueprintCursorStale,
+        BlueprintConflict,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
 @api_router.get("/drafts/{draft_id}")
 async def blueprint_draft(draft_id: str, project_id: str | None = None):
     try:

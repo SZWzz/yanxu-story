@@ -115,3 +115,7 @@ frontend/vendor/source-han/
 /.playwright-mcp/
 /vault/
 /.pi/
+
+# Installed plugin packages and per-plugin venvs/storage (local runtime state).
+plugins/packages/
+plugins/data/

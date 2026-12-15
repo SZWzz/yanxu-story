@@ -249,3 +249,33 @@ export function toolChipSummary(call: ExecutionCall): { icon: ToolChipIconKind; 
   ) || call.toolName;
   return { icon: 'tool', label: action, detail, mono: detail === call.toolName };
 }
+
+export interface MemoryScopeNotice {
+  withheld: number;
+  unjudged: number;
+  reason: string;
+}
+
+/**
+ * 本轮被挡的记忆。
+ *
+ * `memory_scope` 事件只在有东西被挡时才有内容；作者看不到它，就分不清
+ * "这条记忆没生效"和"这条记忆不存在"。
+ */
+export function memoryScopeNotice(events: AgentEventPayload[]): MemoryScopeNotice | null {
+  const latest = [...events].reverse().find((event) => event.type === 'memory_scope');
+  if (!latest) return null;
+  const payload = recordValue(latest.payload);
+  const withheld = Array.isArray(payload.withheld) ? payload.withheld : [];
+  const unjudged = typeof payload.unjudged_prose === 'number' ? payload.unjudged_prose : 0;
+  if (withheld.length + unjudged <= 0) return null;
+  const first = withheld[0] && typeof withheld[0] === 'object'
+    ? withheld[0] as Record<string, unknown>
+    : {};
+  const reason = typeof first.reason === 'string' && first.reason.trim()
+    ? first.reason.trim()
+    : unjudged > 0
+      ? '判不动（没有可判的记录引用）'
+      : '视角范围';
+  return { withheld: withheld.length, unjudged, reason };
+}

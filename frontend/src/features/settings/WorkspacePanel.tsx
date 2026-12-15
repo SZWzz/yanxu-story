@@ -86,9 +86,6 @@ export function WorkspacePanel() {
     <section aria-label="工作区" className="space-y-6" data-testid="workspace-panel">
       <header>
         <h2 className="text-title font-semibold text-ink">存储位置</h2>
-        <p className="mt-1 text-ui text-ink-2">
-          项目、文稿和 <code>.storyide</code> 状态都保存在下面这个文件夹里。
-        </p>
       </header>
 
       <div className="space-y-1">
@@ -137,8 +134,7 @@ export function WorkspacePanel() {
           </>
         ) : (
           <p className="text-ui text-ink-2" data-testid="workspace-browser-note">
-            浏览器版的位置由启动命令决定（<code>NOTES_DIR</code> 或 <code>config.yaml</code> 的{' '}
-            <code>storage.notes_dir</code>）；桌面版可以在这里直接更改。
+            浏览器版由启动命令决定位置（<code>NOTES_DIR</code>）；桌面版可在此更改。
           </p>
         )}
       </div>
@@ -148,8 +144,7 @@ export function WorkspacePanel() {
       ) : null}
 
       <p className="text-meta text-ink-3">
-        更换位置只切换工作区：旧位置的数据不会移动、复制或删除，仍然留在原来的文件夹里。
-        新建项目会存放在当前工作区内，并按项目 ID 隔离。
+        更换位置不会移动旧数据；新项目建在当前工作区。
       </p>
     </section>
   );

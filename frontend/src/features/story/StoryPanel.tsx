@@ -117,9 +117,11 @@ function optionsFailure(result: { kind: string; detail?: string }): string {
 export function StoryPanel({
   projectId,
   onContinueWorkflow,
+  onOpenVersion,
 }: {
   projectId: string;
   onContinueWorkflow?: (prompt: string) => void;
+  onOpenVersion?: () => void;
 }) {
   const face = useStoryStore((state) => state.face);
   const filters = useStoryStore((state) => state.filters);
@@ -1381,7 +1383,7 @@ export function StoryPanel({
               icon={<BookStack className="size-8" />}
               description={hasMaterialFilters
                 ? '试试其他关键词，或清除筛选后查看资料。'
-                : '记录人物、地点或世界设定；之后可在资料卡中补充关系，并关联章节与原文证据。'}
+                : '记录人物、地点或世界设定。'}
               action={hasMaterialFilters
                 ? { label: '清除资料筛选', onClick: () => {
                   setFilters({ q: '', kind: '', status: 'active' });
@@ -1510,7 +1512,6 @@ export function StoryPanel({
               <WorkspaceEmptyState
                 label="资料阅读提示"
                 title="选择一条资料"
-                description="从左侧目录选择资料，阅读设定、故事关联与原文证据。也可以先按类型筛选，或搜索名称、别名和简介。"
                 icon={<BookStack className="size-8 text-accent-ink" aria-hidden />}
                 className="hidden rounded-card bg-surface @min-[48rem]/materials:flex"
               />
@@ -1692,7 +1693,7 @@ export function StoryPanel({
 
       {face === 'memory' ? <MemoryPanel projectId={projectId} /> : null}
 
-      {face === 'history' ? <HistoryPanel projectId={projectId} /> : null}
+      {face === 'history' ? <HistoryPanel projectId={projectId} onOpenVersion={onOpenVersion} /> : null}
 
       {face === 'time' ? <TimeModelPanel projectId={projectId} /> : null}
 
@@ -1843,7 +1844,7 @@ export function StoryPanel({
                           {threadEntityOptions.rows.length === 0 ? <li className="text-ink-3">没有匹配的设定。</li> : null}
                         </ul>
                       ) : null}
-                      <p className="text-meta text-ink-3">搜索覆盖服务端列出的各状态；每档最多显示 200 条，缩小关键词可继续查找。保存使用稳定 ID。</p>
+                      <p className="text-meta text-ink-3">搜索覆盖各状态；每档最多 200 条，缩小关键词继续查找。</p>
                     </fieldset>
                     <fieldset className="grid gap-2 rounded-chip border border-line p-2 sm:col-span-2">
                       <legend className="px-1 text-meta text-ink-2">关联章节</legend>

@@ -154,3 +154,61 @@ def set_word_count_target(store: Any, *, words: int | None, characters: int | No
             """,
             (store.project_id, words, characters, now),
         )
+
+
+def _ensure_chapter_target_table(store: Any) -> None:
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS story_chapter_word_targets (
+                project_id TEXT NOT NULL,
+                chapter_id TEXT NOT NULL,
+                words INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, chapter_id)
+            )
+            """
+        )
+
+
+def get_chapter_word_target(store: Any, chapter_id: str) -> dict[str, int | None] | None:
+    """读某一章的字数目标；没设过返回 None。"""
+
+    _ensure_chapter_target_table(store)
+    with store._connect() as connection:
+        row = connection.execute(
+            "SELECT words FROM story_chapter_word_targets WHERE project_id = ? AND chapter_id = ?",
+            (store.project_id, chapter_id),
+        ).fetchone()
+    if row is None or row["words"] is None:
+        return None
+    return {"words": int(row["words"])}
+
+
+def set_chapter_word_target(store: Any, chapter_id: str, *, words: int | None) -> dict[str, int | None] | None:
+    """设/清某一章的字数目标。传 None 就是清空。"""
+
+    if words is not None and (not isinstance(words, int) or isinstance(words, bool) or words < 0):
+        raise ValueError("words target must be a non-negative integer or None")
+    _ensure_chapter_target_table(store)
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    with store._connect() as connection:
+        if words is None:
+            connection.execute(
+                "DELETE FROM story_chapter_word_targets WHERE project_id = ? AND chapter_id = ?",
+                (store.project_id, chapter_id),
+            )
+            return None
+        connection.execute(
+            """
+            INSERT INTO story_chapter_word_targets (project_id, chapter_id, words, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(project_id, chapter_id) DO UPDATE SET
+                words = excluded.words,
+                updated_at = excluded.updated_at
+            """,
+            (store.project_id, chapter_id, words, now),
+        )
+    return {"words": words}

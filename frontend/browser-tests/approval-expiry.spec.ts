@@ -53,8 +53,8 @@ test.beforeAll(async () => {
   writeFileSync(
     planFile,
     JSON.stringify([
-      [{ id: 'call_mem_a', function: { name: 'propose_agent_memory', arguments: { kind: 'preference', content: CONTENT } } }],
-      [{ id: 'call_mem_b', function: { name: 'propose_agent_memory', arguments: { kind: 'preference', content: CONTENT } } }],
+      [{ id: 'call_mem_a', function: { name: 'propose_agent_memory', arguments: { kind: 'workflow', content: CONTENT, layer: 'project' } } }],
+      [{ id: 'call_mem_b', function: { name: 'propose_agent_memory', arguments: { kind: 'workflow', content: CONTENT, layer: 'project' } } }],
     ]),
     'utf-8',
   );
@@ -90,9 +90,9 @@ test.afterAll(async () => {
 
 async function candidateCount(): Promise<number> {
   const face = (await (await backend.api.get(`/api/agent/memory?project_id=${scoped}&limit=50`)).json()) as {
-    candidates?: { id: string }[];
+    layers?: { project?: { entries?: { id: string }[] } };
   };
-  return (face.candidates ?? []).length;
+  return (face.layers?.project?.entries ?? []).length;
 }
 
 async function turnFace(sessionId: string): Promise<{ id: string; status: string; error_code: string | null }> {

@@ -16,8 +16,14 @@ async function selectSession(page: Page) {
   if (await rail.first().isVisible().catch(() => false)) await rail.first().click();
   const expand = page.getByRole('button', { name: '展开对话列表' });
   if (await expand.isVisible().catch(() => false)) await expand.click();
-  if (!await page.getByRole('searchbox').isVisible().catch(() => false)) await page.getByRole('button', { name: '搜索对话', exact: true }).click();
-  await page.getByRole('searchbox').fill('起步验证');
+  // 侧栏的搜索框要**限定在侧栏里**：蓝图工作区也有一个「搜索章节」的 searchbox，
+  // 不限定范围时 `getByRole('searchbox')` 命中两个，strict 模式直接抛错。
+  const sidebar = page.locator('aside[aria-label="项目与创作任务"]');
+  const search = sidebar.getByRole('searchbox');
+  if (!await search.isVisible().catch(() => false)) {
+    await sidebar.getByRole('button', { name: '搜索对话', exact: true }).click();
+  }
+  await search.fill('起步验证');
   await page.locator('#sidebar-task-list li').filter({ hasText: '起步验证' }).getByTestId('sidebar-task-select').click();
 }
 async function openGuide(page: Page) {
@@ -88,27 +94,28 @@ test('起步预填→真实草案审阅与采用→资料→首章交接；没�
   expect((await backend.api.post('/api/story/projects/' + project + '/creation-guide/actions', {
     data: { session_id: session, action: 'start', expected_version: 0, operation_id: 'browser-start' },
   })).ok()).toBe(true);
-  const proposal = stageBook();
+  stageBook();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
   await expect(guide.getByTestId('creation-guide-details')).not.toHaveAttribute('open', '');
   await expect(guide.getByRole('button', { name: '查看蓝图草案' })).not.toBeVisible();
   await page.screenshot({ path: info.outputPath('creation-guide-active-collapsed-dark-1440.png'), animations: 'disabled' });
   await openGuide(page);
+  // 2026-12-11：提案审阅统一到版本管理页的收件箱；不再跳回蓝图工作区内嵌审阅。
   await guide.getByRole('button', { name: '查看蓝图草案' }).click();
-  const selected = page.getByTestId('selected-blueprint-proposal');
-  await expect(selected).toContainText('修补师能听见旧物的最后一句话。');
-  await expect(selected).toContainText('尚未采用');
-  await expect(selected).toBeInViewport();
-  const row = page.locator('[data-selected-proposal="true"]');
-  await expect(row).toContainText(proposal.id);
+  const inbox = page.getByTestId('version-workspace');
+  await expect(inbox).toBeVisible();
+  const row = inbox.getByTestId('version-proposal-row').first();
+  await expect(row).toContainText('全书蓝图');
+  await row.click();
+  await expect(inbox).toContainText('修补师能听见旧物的最后一句话。');
+  await expect(inbox).toContainText('Agent 提案');
   const currentUrl = '/api/story/blueprints/current?project_id=' + project + '&scope_key=book';
   expect((await (await backend.api.get(currentUrl)).json()).adopted_revision_id).toBeNull();
   await page.screenshot({ path: info.outputPath('creation-guide-book-review-dark-1440.png'), animations: 'disabled' });
-  await row.getByRole('button', { name: '采用提案', exact: true }).click();
-  await expect(page.getByRole('region', { name: '蓝图编辑' })).toContainText('已采用');
-  await expect(row).toHaveCount(0);
-  await expect(selected).toContainText('已处理');
+  await inbox.getByRole('button', { name: '采用这一版' }).click();
+  await expect(inbox.getByRole('status')).toContainText('已采用这一版蓝图');
+  await expect(inbox.getByTestId('version-proposal-row')).toHaveCount(0);
   expect((await (await backend.api.get(currentUrl)).json()).adopted_revision_id).toBeTruthy();
   await selectSession(page);
   await openGuide(page);

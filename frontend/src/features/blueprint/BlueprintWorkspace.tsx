@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Disclosure, Label, SearchField } from '@heroui/react';
-import { NavArrowRight, Page, Plus, Search } from 'iconoir-react';
+import { Label, SearchField } from '@heroui/react';
+import { Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
@@ -9,13 +9,11 @@ import { useAgentStore } from '../../state/agent';
 import { BlueprintAgentActions } from './BlueprintAgentActions';
 import { BlueprintEditor } from './BlueprintEditor';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
-import { BlueprintHistory } from './BlueprintHistory';
-import { BlueprintProposalReview, type ProposalSummary } from './BlueprintProposalReview';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
-import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './editorDrafts';
 import { chapterNotePath, chapterTitleFromInput, newOperationId } from './chapterPreparation';
+import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './editorDrafts';
 import { fetchDocumentOperation } from '../../services/documents';
 import { createStoryChapter } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
@@ -26,7 +24,6 @@ import {
   chapterIdOfScope,
   isBookScope,
   type BlueprintAlignment,
-  type BlueprintContent,
   type BlueprintChapterSummary,
 } from './types';
 
@@ -52,10 +49,6 @@ function alignmentClass(alignment: BlueprintAlignment): string {
   if (alignment === 'adopted') return 'text-green';
   if (alignment === 'external-change') return 'text-orange';
   return 'text-ink-3';
-}
-
-function revisionLabel(id: string): string {
-  return id.length > 24 ? `${id.slice(0, 8)}…${id.slice(-8)}` : id;
 }
 
 export function BlueprintWorkspace({
@@ -103,14 +96,8 @@ export function BlueprintWorkspace({
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [directoryOpen, setDirectoryOpen] = useState(false);
-  const [versionStripOpen, setVersionStripOpen] = useState(false);
-  const reviewRequest = useBlueprintStore(state => state.reviewRequest);
-  const reviewTarget = reviewRequest?.projectId === projectId && reviewRequest.scopeKey === scopeKey ? reviewRequest : null;
-  useEffect(() => { if (reviewTarget) setVersionStripOpen(true); }, [reviewTarget?.token]);
 
   const titleInput = useRef<HTMLInputElement>(null);
-  const [proposalSummary, setProposalSummary] = useState<{ projectId: string; scopeKey: string; value: ProposalSummary } | null>(null);
-  const proposalState = proposalSummary?.projectId === projectId && proposalSummary.scopeKey === scopeKey ? proposalSummary.value : null;
   const visibleChapters = chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const scopeOptions = [
     { id: 'book', label: '全书蓝图' },
@@ -196,21 +183,38 @@ export function BlueprintWorkspace({
         : '新建章节失败；可以换一个标题重试。');
   };
 
-  const copyProposalToEdit = async (content: BlueprintContent): Promise<string | null> => {
-    if (!current) return '蓝图尚未读取完成；稍后再试。';
+  /**
+   * 「以此提案编辑」由版本管理页发起：它把提案内容放进 `copyRequest`，这里等
+   * `current` 真的读完再种进编辑器。顺序有意义——编辑器挂载时自己会按服务端基线
+   * seed 一次，先种会被那一次覆盖掉。
+   */
+  const copyRequest = useBlueprintStore((state) => state.copyRequest);
+  const clearCopyRequest = useBlueprintStore((state) => state.clearCopyRequest);
+  useEffect(() => {
+    if (!copyRequest || !current) return;
+    if (copyRequest.projectId !== projectId || copyRequest.scopeKey !== scopeKey) return;
     const identity = blueprintEditorIdentity(projectId, scopeKey);
     const drafts = useEditorDrafts.getState();
     const existing = drafts.read(identity);
     if (existing && editorDraftDirty(existing)) {
-      return '本地还有未保存的蓝图修改；先保存或放弃，再把提案复制成手工副本。';
+      // 作者自己的改动优先：不覆盖，只把请求作废。
+      clearCopyRequest();
+      return;
     }
-    drafts.seed(identity, {
-      content,
-      baseContentHash: current.content_hash,
-      baseAdoptedRevisionId: current.adopted_revision_id,
-    }, { replace: true });
-    return null;
-  };
+    drafts.seed(
+      identity,
+      {
+        content: copyRequest.content,
+        // 基线是服务端当前那一版：副本本来就和已采用版本不同，标成脏才对——
+        // 干净的副本会被下一次基线 seed 悄悄盖掉。
+        baseContent: current.content,
+        baseContentHash: current.content_hash,
+        baseAdoptedRevisionId: current.adopted_revision_id,
+      },
+      { replace: true },
+    );
+    clearCopyRequest();
+  }, [copyRequest, current, projectId, scopeKey, clearCopyRequest]);
 
   return (
     <section aria-label="蓝图" className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5" data-testid="blueprint-workspace">
@@ -340,40 +344,7 @@ export function BlueprintWorkspace({
             }}
             onRefresh={refreshBlueprint}
           />
-          {/* 版本与提案保持默认收起；诊断与未知结果留在内容面。 */}
-          <Disclosure
-            className={`group mt-auto border-t border-line ${proposalState?.status === 'ready' && proposalState.count > 0 ? 'bg-accent-tint' : ''}`}
-            data-testid="blueprint-version-strip"
-            isExpanded={versionStripOpen}
-            onExpandedChange={setVersionStripOpen}
-          >
-            <Disclosure.Heading>
-            <Disclosure.Trigger
-              aria-label="版本与提案"
-              className="flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-left text-ui text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <span
-                title={`规划版本 ${current.content_hash} · 采用版本 ${current.adopted_revision_id ?? '无'} · 正文版本 ${current.chapter_revision_id ?? '无'}`}
-                className="contents"
-              >
-              <span className="min-w-0 break-all font-mono text-meta">
-                规划版本 {current.content_hash.slice(0, 12)} ·{' '}
-                {current.adopted_revision_id
-                  ? `采用版本 ${revisionLabel(current.adopted_revision_id)}`
-                  : '尚未采用任何版本'}
-                {current.chapter_revision_id ? ` · 正文版本 ${revisionLabel(current.chapter_revision_id)}` : ''}
-              </span>
-              <span className={`text-meta ${proposalState?.status === 'failed' ? 'text-orange' : proposalState?.status === 'ready' && proposalState.count > 0 ? 'text-accent-ink' : 'text-ink-3'}`}>
-                {proposalState?.status === 'failed' ? '提案读取失败' : proposalState?.status === 'ready' ? `${proposalState.hasMore ? '已读 ' : ''}${proposalState.count} 条待处理提案` : '正在读取提案…'}
-              </span>
-              <span className="flex-1" />
-              <span className="shrink-0 text-ink-2">版本与提案</span>
-              <NavArrowRight aria-hidden className="size-3 shrink-0 transition-transform group-data-[expanded=true]:rotate-90" />
-              </span>
-            </Disclosure.Trigger>
-            </Disclosure.Heading>
-            <Disclosure.Content>
-            <Disclosure.Body className="flex min-w-0 flex-col gap-3 p-2">
+          {/* 提案审阅与版本历史在版本管理页；这里只留起草与工作流。 */}
           <BlueprintAgentActions
             scopeKey={scopeKey}
             sessionId={sessionId}
@@ -381,22 +352,6 @@ export function BlueprintWorkspace({
             onPrefill={(text) => {
               if (sessionId) useAgentStore.getState().setDraft(sessionId, text);
             }}
-          />
-          <BlueprintProposalReview
-            targetDraftId={reviewTarget?.draftId}
-            key={`${projectId}:${scopeKey}`}
-            projectId={projectId}
-            scopeKey={scopeKey}
-            current={current}
-            onCopyToEdit={copyProposalToEdit}
-            onSummary={(value) => setProposalSummary({ projectId, scopeKey, value })}
-            onRefresh={refreshBlueprint}
-          />
-          <BlueprintHistory
-            projectId={projectId}
-            scopeKey={scopeKey}
-            current={current}
-            onRefresh={refreshBlueprint}
           />
           {chapterId ? (
             <WorkflowSourceSelection
@@ -422,9 +377,6 @@ export function BlueprintWorkspace({
             // B07：审稿可读主体是**共享 body**，蓝图面与旧对话入口同一份取数/状态/CAS。
             <ChapterReviewBody projectId={projectId} chapterId={chapterId} refreshKey={scopeKey} />
           ) : null}
-            </Disclosure.Body>
-            </Disclosure.Content>
-          </Disclosure>
         </>
       ) : null}
         </div>

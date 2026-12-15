@@ -6,6 +6,7 @@ import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 import { fetchWordCount, type DeliveryIssue, type WordCountReport } from '../../services/delivery';
+import { fetchChapters, type StoryChapterRow } from '../../services/story';
 import { storyChapterStatusLabel } from '../story/storyLabels';
 import { DeliveryHistoryRow } from './DeliveryHistoryRow';
 import { useDeliveryStore } from '../../state/delivery';
@@ -84,8 +85,20 @@ export function DeliveryPanel({
   const notice = useDeliveryStore((state) => state.notice);
   const load = useDeliveryStore((state) => state.load);
   const setFormat = useDeliveryStore((state) => state.setFormat);
+  const selectedChapterIds = useDeliveryStore((state) => state.selectedChapterIds);
+  const setSelectedChapterIds = useDeliveryStore((state) => state.setSelectedChapterIds);
   const create = useDeliveryStore((state) => state.create);
   const forgetProject = useDeliveryStore((state) => state.forgetProject);
+
+  // 选章导出（2026-12-08）：投稿/给编辑常常只要一卷或一章，不该被迫导整本。
+  const [chapters, setChapters] = useState<StoryChapterRow[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchChapters(projectId).then((result) => {
+      if (!cancelled && result.kind === 'ok') setChapters(result.chapters);
+    });
+    return () => { cancelled = true; };
+  }, [projectId]);
 
   // 全书字数（2026-11-24 创作者缺失功能 2）：长篇作者靠它决定今天写不写。
   const [wordCount, setWordCount] = useState<WordCountReport | null>(null);
@@ -151,6 +164,47 @@ export function DeliveryPanel({
           labelClassName="sr-only"
           triggerClassName="h-8! rounded-control! border-0! bg-field! pl-3! pr-2! font-mono! text-meta! text-ink!"
         />
+        {chapters.length > 1 ? (
+          <details className="relative shrink-0" data-testid="delivery-chapter-scope">
+            <summary className="cursor-pointer list-none rounded-control bg-field px-2 py-1 text-meta text-ink-2">
+              {selectedChapterIds.length === 0
+                ? `全部 ${chapters.length} 章`
+                : `已选 ${selectedChapterIds.length} 章`}
+            </summary>
+            <div className="absolute left-0 top-full z-20 mt-1 max-h-64 w-64 overflow-auto rounded-card bg-surface p-2 shadow-overlay">
+              <label className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={selectedChapterIds.length === 0}
+                  onChange={() => {
+                    setSelectedChapterIds([]);
+                    void load(projectId);
+                  }}
+                />
+                全部章节
+              </label>
+              {chapters.map((chapter) => {
+                const checked = selectedChapterIds.includes(chapter.id);
+                return (
+                  <label key={chapter.id} className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        const next = checked
+                          ? selectedChapterIds.filter((id) => id !== chapter.id)
+                          : [...selectedChapterIds, chapter.id];
+                        setSelectedChapterIds(next);
+                        void load(projectId);
+                      }}
+                    />
+                    <span className="truncate">{chapter.title || chapter.note_path}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </details>
+        ) : null}
         <span
           data-testid="delivery-preflight"
           role="status"
@@ -303,11 +357,9 @@ export function DeliveryPanel({
         <ul className="mt-2 flex flex-col gap-2">
           {artifacts.length === 0 ? (
             <li className="flex min-h-14 items-center rounded-control bg-inset px-4 py-3 text-ui text-ink-2">
-              {blocked
-                ? '处理上方问题后即可生成交付文件，生成的文件会显示在这里。'
-                : preview?.status === 'ready'
-                  ? '预检已通过。点击“生成交付文件”后，文件会显示在这里。'
-                  : '还没有生成过交付文件。'}
+              {preview?.status === 'ready' && !blocked
+                ? '预检已通过，可以生成。'
+                : '还没有生成过交付文件。'}
             </li>
           ) : null}
           {artifacts.map(artifact => <DeliveryHistoryRow key={artifact.id} artifact={artifact} projectId={projectId} projectName={projectName} />)}

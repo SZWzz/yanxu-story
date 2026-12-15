@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
 
 import { chooseComposerCommand } from './composerCommands';
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { evidenceDir } from './evidence';
 
 /**
  * HUP-09/10/11：作者在现有任务对话里拟定 → 编辑 → 审阅 → 批准 → 看进度/产物。
@@ -19,7 +19,7 @@ const ANSWER = '雨夜资料要点：旧站台、未撑伞、来客在第七圈�
 const TITLE = '计划作者路径';
 
 const repoRoot = join(process.cwd(), '..');
-const EVIDENCE = join(repoRoot, 'docs', 'implementation', 'evidence', 'hup', 'visual');
+const EVIDENCE = evidenceDir('hup', 'visual');
 let stub: ChildProcess;
 let backend: IsolatedBackend;
 let project = '';
@@ -45,7 +45,6 @@ test.beforeAll(async () => {
   // 用同一产品端点做确定性 setup（GET 能力仍不迁移，产品路径不变）。
   const enabled = await backend.api.post(`/api/projects/${project}/agent/plans/enable`);
   expect(enabled.status()).toBe(200);
-  mkdirSync(EVIDENCE, { recursive: true });
   const configured = await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
     data: {
       provider: 'openai',

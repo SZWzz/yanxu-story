@@ -200,6 +200,11 @@ class ManageSkillArgs(StrictToolArgs):
     path: str = Field(default="", max_length=400, description="Relative supporting file path")
     file_content: str = Field(default="", max_length=100_000, description="Supporting text file content")
     expected_hash: str | None = Field(default=None, min_length=64, max_length=64, description="Expected hash from the approval preview")
+    reason: str = Field(
+        default="",
+        max_length=400,
+        description="Why this Skill is being proposed now; shown in the approval preview",
+    )
 
 
 class GitStatusArgs(StrictToolArgs):
@@ -527,8 +532,22 @@ class OpenStoryKnowledgeArgs(StrictToolArgs):
 
 
 class SearchAgentMemoryArgs(StrictToolArgs):
-    query: str = Field(default="", max_length=500, description="Agent memory concept to retrieve")
+    query: str = Field(
+        default="",
+        max_length=500,
+        description=(
+            "Optional lexical filter. Empty returns the most recent active notes, which is "
+            "the normal case: the plot layer is a handful of author-confirmed notes, not a corpus."
+        ),
+    )
     limit: int = Field(default=8, ge=1, le=20, description="Maximum active memories to return")
+    record_type: Literal[
+        "entity", "fact", "relationship", "event", "thread", "thread_node", "chapter"
+    ] | None = Field(
+        default=None,
+        description="With record_id: only notes that cite this story record.",
+    )
+    record_id: str | None = Field(default=None, max_length=200)
 
 
 class SearchAgentHistoryArgs(StrictToolArgs):
@@ -548,12 +567,37 @@ class GetAgentMemoryArgs(StrictToolArgs):
     memory_id: str = Field(min_length=1, max_length=200, description="Agent memory identifier")
 
 
+class MemoryRecordRef(StrictToolArgs):
+    """One story record a plot note is about; the POV gate judges the note by these."""
+
+    record_type: Literal[
+        "entity", "fact", "relationship", "event", "thread", "thread_node", "chapter"
+    ]
+    record_id: str = Field(min_length=1, max_length=200)
+
+
 class ProposeAgentMemoryArgs(StrictToolArgs):
     kind: Literal["preference", "workflow", "lesson", "episode", "constraint", "summary"]
     content: str = Field(min_length=1, max_length=20_000, description="Memory content without secrets or hidden reasoning")
     title: str = Field(default="", max_length=240, description="Short memory title")
     summary: str = Field(default="", max_length=2_000, description="Optional bounded memory summary")
     confidence: float = Field(default=0.5, ge=0, le=1, description="Confidence in the proposed memory")
+    layer: Literal["plot", "author", "project"] = Field(
+        default="plot",
+        description=(
+            "plot = a candidate plot note; it needs a record reference and passes the POV gate. "
+            "author = the author's own voice/preference; effective immediately in every scope. "
+            "project = how this book is worked on; effective immediately in author scope only."
+        ),
+    )
+    record_refs: list[MemoryRecordRef] = Field(
+        default_factory=list,
+        max_length=8,
+        description=(
+            "Required for layer='plot': the story records this note is about. "
+            "A note that cannot point at a record belongs in the project layer instead."
+        ),
+    )
 
 
 class ForgetAgentMemoryArgs(StrictToolArgs):
@@ -1226,3 +1270,24 @@ class WriteThreadChangeArgs(StageThreadChangeArgs):
     """Immediate author-authorized story-thread write; deletes remain proposal-only."""
 
     action: Literal["create", "update"]
+
+
+class CreateGoalArgs(StrictToolArgs):
+    """Arguments for creating one persisted session goal."""
+
+    objective: str = Field(min_length=1, max_length=4000, description="Concrete objective")
+    max_rounds: int | None = Field(default=None, ge=1, le=64, description="Optional round bound")
+
+
+class GetGoalArgs(StrictToolArgs):
+    """No arguments; identity comes from the current Agent session."""
+
+
+class UpdateGoalArgs(StrictToolArgs):
+    """Arguments for controlling the current session goal."""
+
+    action: str = Field(pattern=r"^(edit|pause|resume|complete|blocked|cancel)$")
+    objective: str | None = Field(default=None, max_length=4000)
+    summary: str | None = Field(default=None, max_length=8000)
+    blocked_reason: str | None = Field(default=None, max_length=4000)
+    expected_version: int | None = Field(default=None, ge=1)

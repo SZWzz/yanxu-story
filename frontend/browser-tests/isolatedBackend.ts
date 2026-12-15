@@ -51,6 +51,11 @@ export async function startIsolatedBackend(
         NOTES_DIR: vault,
         PLUGINS_DIR: join(vault, 'plugins'),
         AUTHENTICATION_ENABLED: 'false',
+        // Same reason as `playwright.config.ts`: the repository `config.yaml` sets a real
+        // `identity.url` for the author's machine, and inheriting it turns every request
+        // in this throwaway vault into a 401. A spec that wants account mode passes its
+        // own value through `extraEnv`.
+        STORYIDE_IDENTITY_URL: '',
         PYDANTIC_AI_NO_BANNER: '1',
         STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'credentials', 'providers.json'),
         OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json'),

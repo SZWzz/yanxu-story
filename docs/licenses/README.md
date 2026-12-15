@@ -1,0 +1,24 @@
+# 第三方许可清单（索引）
+
+`docs/licenses/` 是**随包分发**的第三方 notices 目录：开发树、Docker 镜像与 PyInstaller
+sidecar 读的是同一份（`backend/http/routers/licenses.py` 的 `/api/licenses` 只列本目录
+**顶层**普通文件，`historical/` 子目录不在其中）。
+
+## 当前随包分发
+
+| 文件 | 组件 | 说明 |
+| --- | --- | --- |
+| `beautiful-ui-MIT.txt` | beautiful-ui | MIT 全文 |
+| `storyide-frontend-third-party-notices.md` | 前端依赖闭包 | 逐包列出许可与来源 |
+
+## 历史条目（`historical/`，不再随包分发）
+
+| 文件 | 组件 | 说明 |
+| --- | --- | --- |
+| `historical/pydantic-ai-slim-2.43.0.md` | `pydantic-ai-slim[openai]==2.43.0` | **0.6.0 起不再随包**：P10 移除了 PydanticAI 模型循环，`pydantic-ai-slim` 与它带进来的 `httpx2` 已从 `requirements.txt` / `pyproject.toml` 退出声明，生产代码也不再 import（守卫：`tests/test_agent_core_boundaries.py::test_removed_model_engine_is_not_a_declared_dependency`、`::test_no_production_module_imports_the_removed_model_engine`）。保留此条只为记录 0.4.x / 0.5.x 早期构建**曾经分发**过该组件。 |
+
+## 维护规则
+
+- 新增依赖 → 在顶层加条目；移除依赖 → 移到 `historical/` 并在上表记一句「从哪个版本起不再随包」，
+  或直接删除（若该组件从未出现在任何已分发构建里）。
+- 不要把本目录当成「当前依赖闭包」的证据：依赖闭包以 `requirements.txt` / `pyproject.toml` 为准。

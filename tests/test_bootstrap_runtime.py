@@ -144,15 +144,40 @@ def test_context_routes_keep_global_rag_settings_inside_each_app_runtime(tmp_pat
     assert second_settings.json()["max_results"] == 20
 
 
-def test_two_app_instances_mount_routes_from_their_own_plugin_directories(tmp_path):
+def _write_plugin_package(plugins_dir: Path, plugin_id: str, name: str) -> None:
+    import hashlib
+    import json
+
+    package = plugins_dir / "packages" / plugin_id
+    (package / "plugin").mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema": 1, "id": plugin_id, "name": name, "version": "1.0.0",
+        "entry": "plugin.main:Plugin", "publisher": "Test", "description": "",
+        "permissions": [], "python": ">=3.11",
+    }
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (package / "plugin" / "main.py").write_text("class Plugin:\n    pass\n", encoding="utf-8")
+    files = {
+        path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in package.rglob("*") if path.is_file()
+    }
+    (package / ".installed.json").write_text(json.dumps({
+        "schema": 1, "manifest": manifest, "fingerprint": "sha256:test",
+        "public_key": "key", "archive_sha256": "archive", "files": files,
+    }), encoding="utf-8")
+    # Keep the plugin installed but stopped: these tests are about isolation, not runtime.
+    (plugins_dir / "plugin_config.json").write_text(
+        json.dumps({plugin_id: False}), encoding="utf-8"
+    )
+
+
+def test_two_app_instances_only_see_their_own_plugin_packages(tmp_path):
     from fastapi.testclient import TestClient
 
     from backend import main
 
     first_snapshot = _snapshot(
-        tmp_path / "first-plugin",
-        "First",
-        "first-plugin-project",
+        tmp_path / "first-plugin", "First", "first-plugin-project",
         environ_overrides={
             "AUTHENTICATION_ENABLED": "true",
             "AUTHENTICATION_API_KEY": "first-plugin-token",
@@ -160,67 +185,43 @@ def test_two_app_instances_mount_routes_from_their_own_plugin_directories(tmp_pa
         },
     )
     second_snapshot = _snapshot(
-        tmp_path / "second-plugin",
-        "Second",
-        "second-plugin-project",
+        tmp_path / "second-plugin", "Second", "second-plugin-project",
         environ_overrides={
             "AUTHENTICATION_ENABLED": "true",
             "AUTHENTICATION_API_KEY": "second-plugin-token",
             "AUTHENTICATION_SECRET_KEY": "second-plugin-session-secret-long-enough",
         },
     )
-
-    def write_plugin(snapshot, marker):
-        plugins_dir = Path(snapshot.as_dict()["storage"]["plugins_dir"])
-        plugins_dir.mkdir(parents=True)
-        (plugins_dir / "probe.py").write_text(
-            "from fastapi import APIRouter\n"
-            "class Plugin:\n"
-            "    enabled = True\n"
-            "    def get_routes(self):\n"
-            "        router = APIRouter()\n"
-            "        @router.get('/origin')\n"
-            f"        async def origin(): return {{'marker': '{marker}'}}\n"
-            "        return router\n",
-            encoding="utf-8",
-        )
-
-    write_plugin(first_snapshot, "first")
-    write_plugin(second_snapshot, "second")
+    _write_plugin_package(Path(first_snapshot.as_dict()["storage"]["plugins_dir"]), "probe_first", "First probe")
+    _write_plugin_package(Path(second_snapshot.as_dict()["storage"]["plugins_dir"]), "probe_second", "Second probe")
     first_app = main.create_app(first_snapshot)
     second_app = main.create_app(second_snapshot)
 
     with TestClient(first_app) as first_client:
-        first_unauthenticated = first_client.get("/api/plugins/probe/origin")
+        unauthenticated = first_client.get("/api/plugins")
         first = first_client.get(
-            "/api/plugins/probe/origin",
-            headers={"Authorization": "Bearer first-plugin-token"},
+            "/api/plugins", headers={"Authorization": "Bearer first-plugin-token"}
         )
-        first_rejects_second = first_client.get(
-            "/api/plugins/probe/origin",
-            headers={"Authorization": "Bearer second-plugin-token"},
+        wrong_token = first_client.get(
+            "/api/plugins", headers={"Authorization": "Bearer second-plugin-token"}
         )
     with TestClient(second_app) as second_client:
         second = second_client.get(
-            "/api/plugins/probe/origin",
-            headers={"Authorization": "Bearer second-plugin-token"},
+            "/api/plugins", headers={"Authorization": "Bearer second-plugin-token"}
+        )
+    with TestClient(first_app) as restarted_client:
+        restarted = restarted_client.get(
+            "/api/plugins", headers={"Authorization": "Bearer first-plugin-token"}
         )
 
-    with TestClient(first_app) as first_client:
-        restarted_first = first_client.get(
-            "/api/plugins/probe/origin",
-            headers={"Authorization": "Bearer first-plugin-token"},
-        )
-
-    assert first_unauthenticated.status_code == first_rejects_second.status_code == 401
-    assert first.status_code == second.status_code == 200
-    assert first.json() == {"marker": "first"}
-    assert second.json() == {"marker": "second"}
-    assert restarted_first.json() == {"marker": "first"}
+    assert unauthenticated.status_code == wrong_token.status_code == 401
+    assert [row["id"] for row in first.json()["plugins"]] == ["probe_first"]
+    assert [row["id"] for row in second.json()["plugins"]] == ["probe_second"]
+    assert [row["id"] for row in restarted.json()["plugins"]] == ["probe_first"]
 
 
 def test_factory_app_does_not_inherit_plugins_from_a_started_default_app(tmp_path):
-    """`main.app` 的启动插件路由不得进入后续 factory app 的静态路由表。"""
+    """A factory app must build its plugin host from its own plugins dir, not main.app's."""
     import json
     import os
 
@@ -230,19 +231,7 @@ def test_factory_app_does_not_inherit_plugins_from_a_started_default_app(tmp_pat
     second_root = tmp_path / "factory-app"
     first = _snapshot(first_root, "Default", "default-project")
     second = _snapshot(second_root, "Factory", "factory-project")
-    plugins = Path(first.as_dict()["storage"]["plugins_dir"])
-    plugins.mkdir(parents=True)
-    (plugins / "private_probe.py").write_text(
-        "from fastapi import APIRouter\n"
-        "class Plugin:\n"
-        "    enabled = True\n"
-        "    def get_routes(self):\n"
-        "        router = APIRouter()\n"
-        "        @router.get('/origin')\n"
-        "        async def origin(): return {'owner': 'FIRST_PRIVATE_PLUGIN'}\n"
-        "        return router\n",
-        encoding="utf-8",
-    )
+    _write_plugin_package(Path(first.as_dict()["storage"]["plugins_dir"]), "private_probe", "Private probe")
     script = """
 import json, os
 from pathlib import Path
@@ -251,29 +240,29 @@ from backend import main
 from backend.bootstrap.config import load_config_snapshot
 main._sweep_stale_archives = lambda: None
 with TestClient(main.app) as first_client:
-    first = first_client.get('/api/plugins/private_probe/origin')
+    first = first_client.get('/api/plugins').json()
     root = Path(os.environ['SECOND_CONFIG']).parent
     snapshot = load_config_snapshot(source_root=root, cwd=root,
         environ={'STORYIDE_CONFIG_FILE': os.environ['SECOND_CONFIG']})
     second_app = main.create_app(snapshot)
     with TestClient(second_app) as second_client:
-        second = second_client.get('/api/plugins/private_probe/origin')
-        print(json.dumps({'first': first.status_code, 'second': second.status_code,
-                          'body': second.text}))
+        second = second_client.get('/api/plugins').json()
+        print(json.dumps({'first': [row['id'] for row in first['plugins']],
+                          'second': [row['id'] for row in second['plugins']]}))
 """
     env = dict(os.environ)
     env.update(
         STORYIDE_CONFIG_FILE=str(first_root / "config.yaml"),
         NOTES_DIR=str(first_root / "vault"),
-        PLUGINS_DIR=str(plugins),
+        PLUGINS_DIR=str(Path(first.as_dict()["storage"]["plugins_dir"])),
         SECOND_CONFIG=str(second_root / "config.yaml"),
     )
     result = run_python_child(["-c", script], cwd=Path(__file__).resolve().parents[1], env=env, timeout=25)
 
     assert result.returncode == 0, result.stderr
     output = json.loads(result.stdout.strip().splitlines()[-1])
-    assert output["first"] == 200, output
-    assert output["second"] == 404, output
+    assert output["first"] == ["private_probe"], output
+    assert output["second"] == [], output
 
 
 def test_failed_project_file_removal_can_resume_after_runtime_restart(tmp_path, monkeypatch):

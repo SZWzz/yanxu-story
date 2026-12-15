@@ -40,7 +40,7 @@ describe('BlueprintAgentActions', () => {
     const merged = onPrefill.mock.calls[0]![0] as string;
     expect(merged.startsWith('作者正在写的另一件事')).toBe(true);
     expect(merged).toContain('全书蓝图提案');
-    expect(screen.getByText(/追加这段请求，不会替换它/)).toBeTruthy();
+    expect(screen.getByText(/追加到现有输入，不替换、也不自动发送/)).toBeTruthy();
   });
 
   it('writes about the chapter when the chapter scope is open', () => {
@@ -51,7 +51,7 @@ describe('BlueprintAgentActions', () => {
     expect(onPrefill.mock.calls[0]![0] as string).toContain('章节蓝图提案');
   });
 
-  it('cannot prefill without a task, and says why manual editing still works', () => {
+  it('cannot prefill without a task, and says what to do instead', () => {
     const onPrefill = renderActions({ sessionId: null });
 
     const button = screen.getByRole('button', { name: '拟定全书蓝图提案' }) as HTMLButtonElement;
@@ -59,7 +59,7 @@ describe('BlueprintAgentActions', () => {
     fireEvent.click(button);
 
     expect(onPrefill).not.toHaveBeenCalled();
-    expect(screen.getByText(/蓝图仍可手工编辑与采用/)).toBeTruthy();
+    expect(screen.getByText(/先在左侧选择或新建一个任务/)).toBeTruthy();
   });
 
   it('builds requests and merges them purely', () => {

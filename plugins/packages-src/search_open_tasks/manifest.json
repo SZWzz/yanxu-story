@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "search_open_tasks",
+  "name": "Open Task Search",
+  "version": "1.0.0",
+  "entry": "plugin.main:Plugin",
+  "publisher": "Yanxu Story (example)",
+  "description": "把 @task / @tasks 搜索变成全库未完成任务清单。",
+  "permissions": [
+    "notes:read",
+    "log"
+  ],
+  "python": ">=3.11"
+}

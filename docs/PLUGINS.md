@@ -1,0 +1,271 @@
+# 插件（Plugins）
+
+Yanxu Story 的插件是**签名的 `.yxplugin` 包**，在独立子进程中运行。旧式 `plugins/*.py`
+不再加载；`plugins/contrib/` 里的文件只是参考，不会被执行。
+
+设计、威胁模型和平台矩阵见
+[ADR：插件分发重做](architecture/adr-plugin-packages-and-sandbox.md)。
+
+## 安装 / 升级 / 卸载
+
+设置 → 插件 → 安装插件，选择一个 `.yxplugin` 包：
+
+1. 应用先验签并显示：插件名、版本、发布者、公钥指纹、申请的权限；
+2. 新发布者需要你点“信任并安装”，指纹会被记住；之后同一发布者的升级直接安装；
+3. 指纹变了会拒绝安装（先撤销旧 key 再装）；
+4. 停用、启用、卸载立即生效，不需要重启应用；
+5. 卸载会删除插件包与它的私有存储。
+
+> 只安装你信任的发布者。插件运行在子进程里，但仍是一个真实的程序。
+
+## 权限
+
+| 权限 | 含义 |
+|---|---|
+| `notes:read` | 宿主把正文/搜索结果交给插件（Hook 才能看到内容） |
+| `notes:write` | 宿主接受插件返回的新正文（必须同时有 `notes:read`） |
+| `network` | 系统沙箱允许出站网络 |
+| `storage` | 一个插件私有目录，可读写 |
+| `log` | 插件的 stderr 进入服务端日志 |
+| `agent:tools` | 可以向 Agent 注册只读工具 |
+| `ui:pages` | 可以声明页面与设置 |
+| `story:read` | 通过宿主 API 读取结构化故事数据（只读） |
+| `story:propose` | 通过宿主 API 提交待审阅的故事变更提案（不能 commit） |
+| `provider:read` | 通过宿主 API `provider.credential` 读取白名单内模型供应商（目前仅 `command-code`）的 API Key |
+
+未知权限会被拒绝安装。没有 `notes:read` 的插件收不到正文；没有 `notes:write` 的插件
+改不动正文。
+
+`provider:read` 返回的是作者保存的明文密钥，安装审阅界面会把它标成「读取模型供应商密钥」。宿主只回答白名单内的 provider（目前仅 `command-code`），密钥只经插件子进程的 stdio RPC 返回，不进入 HTTP 响应或日志。
+
+## 包格式
+
+```
+manifest.json
+signature.json
+plugin/…       代码（entry 指向这里）
+wheels/…       可选，离线依赖 wheel
+README.md / LICENSE
+```
+
+`manifest.json`：
+
+```json
+{
+  "schema": 1,
+  "id": "my_plugin",
+  "name": "My Plugin",
+  "version": "1.0.0",
+  "entry": "plugin.main:Plugin",
+  "publisher": "Your name",
+  "description": "一句话说明",
+  "permissions": ["notes:read", "notes:write", "log"],
+  "python": ">=3.11"
+}
+```
+
+签名使用 Ed25519，发布者自签名；签名覆盖规范 JSON 的清单与所有文件哈希。
+创建与签名：
+
+```bash
+python scripts/sign_plugin.py keygen --out publisher-key.json
+python scripts/sign_plugin.py pack ./my-plugin-src --key publisher-key.json --out my_plugin-1.0.0.yxplugin
+python scripts/sign_plugin.py inspect my_plugin-1.0.0.yxplugin
+```
+
+私钥只留在本机，不要提交、不要放进作品 vault。
+
+## 插件代码
+
+入口类与旧 API 相同：
+
+```python
+class Plugin:
+    name = "My Plugin"
+    version = "1.0.0"
+
+    def setup(self, ctx):
+        self.log = ctx.logger
+
+    def on_note_save(self, note_path, content):
+        return content          # 返回 None 表示不改
+
+    def get_routes(self):
+        router = APIRouter()
+        @router.get("/ping")
+        def ping():
+            return {"ok": True}
+        return router
+```
+
+- Hook：`on_app_startup` / `on_app_shutdown` / `on_note_create` / `on_note_save` /
+  `on_note_load` / `on_note_delete` / `on_search`。
+- 多个插件按插件 id 排序执行；后一个看到前一个改过的值。
+- 变换必须幂等：编辑器保存的是 `on_note_load` 之后看到的内容，下次保存会再交给
+  `on_note_save`。
+- 插件路由挂在 `/api/plugins/<id>/…`，由宿主代理到子进程；停用后统一返回
+  `404 plugin_disabled`。
+- 插件依赖放在 `wheels/`，安装时离线装进它自己的 venv；安装过程不联网。
+
+
+## Agent 工具（manifest schema 2）
+
+插件可以给 Agent 注册只读工具。`manifest.json` 增加 `contributes.tools`，并申请
+`agent:tools` 权限：
+
+```json
+{
+  "schema": 2,
+  "permissions": ["notes:read", "agent:tools"],
+  "contributes": {
+    "tools": [{
+      "name": "count_words",
+      "title": "统计字数",
+      "description": "统计一段文本的字数、句数、字符数与预计阅读时间。",
+      "input_schema": {
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "access": "read",
+      "risk": "low",
+      "timeout_seconds": 5
+    }]
+  }
+}
+```
+
+插件实现 `get_tools()`：
+
+```python
+def get_tools(self):
+    return {"count_words": self.count_words}
+
+def count_words(self, args):
+    return {"words": len(args["text"].split())}
+```
+
+宿主把它注册为 `plugin_<id>_<tool>`，走现有 Agent 工具网关：参数校验、审批、风险等级、
+审计、结果上限（20k 字符）、1–30 秒超时都沿用内置工具那一套。第一版只接受
+`access: "read"` / `risk: "low"`；写工具要等 proposal-only 阶段，插件不能直接 commit。
+
+## 页面与设置（manifest schema 2）
+
+插件可以声明宿主渲染的页面（不执行插件 HTML）：
+
+```json
+{
+  "permissions": ["notes:read", "ui:pages"],
+  "contributes": {
+    "pages": [{
+      "id": "open_tasks",
+      "title": "未完成任务",
+      "nav": "workspace",
+      "layout": {"kind": "list"},
+      "permissions": ["notes:read"]
+    }],
+    "settings": {
+      "schema": {
+        "type": "object",
+        "properties": {"limit": {"type": "integer", "default": 20}},
+        "additionalProperties": false
+      }
+    }
+  }
+}
+```
+
+页面数据由插件自己的路由提供（例如 `GET /page/open_tasks`），宿主按 `layout.kind`
+渲染 `items` / `cards` / `markdown`；页面入口会出现在侧栏「项目内容」下。设置通过
+`GET/PUT /api/plugins/<id>/settings` 读取/保存，存在插件私有目录，服务端按 schema 校验。
+
+第一版只支持 `markdown`、`list`、`dashboard` 三种声明式布局；任意 HTML/JS 页面在后续
+iframe 阶段提供。
+
+
+## 读取模型供应商的 API Key（provider:read）
+
+插件可以在 `get_tools()` / `get_routes()` 的处理里调用：
+
+```python
+def quota_overview(self, args):
+    return self.host.call("provider.credential", {"provider": "command-code"})
+```
+
+返回 `{"provider": "command-code", "configured": true, "api_key": "..."}`；未配置时
+`configured` 为 `false`、`api_key` 为空串。当前只接受 `command-code`（别名
+`commandcode` / `command_code` / `command code` 会归一化）；其它 provider 返回
+`invalid_arguments`。没有 `provider:read` 权限时返回 `permission_denied`。
+
+## 结构化故事 API（阶段 4）
+
+插件不直接打开故事数据库，而是通过宿主的只读/提案 API：
+
+```python
+def get_tools(self):
+    return {"overview": self.overview}
+
+def overview(self, args):
+    return self.host.call("story.snapshot", {})
+```
+
+权限：
+
+- `story:read`：允许 `story.snapshot`、`story.list_entities`、`story.get_entity`、
+  `story.list_chapters`、`story.get_chapter`、`story.list_relationships`；
+- `story:propose`：允许 `story.propose`，参数 `{ "actions": [...] }`，走现有
+  Story ChangeSet 校验并暂存为 **pending proposal**；正典不变，作者在现有审阅界面采用后才写入。
+  插件拿不到 commit API。
+
+结果有 100 条上限；未知方法、越权项目、非法 action 都会被宿主拒绝。
+
+
+## sandbox iframe 页面（阶段 3）
+
+自定义页面用 `layout.kind: "iframe"`：
+
+```json
+{
+  "pages": [{
+    "id": "overview",
+    "title": "插件概览",
+    "nav": "workspace",
+    "layout": {"kind": "iframe", "entry": "pages/overview/index.html"},
+    "permissions": ["story:read"]
+  }]
+}
+```
+
+- 宿主用 `<iframe sandbox="allow-scripts">` 加载，**没有** `allow-same-origin`：页面拿到
+  opaque origin，读不到主应用的 DOM、cookie、storage；
+- 代理给 `/pages/` 文档加 `default-src 'none'` / `connect-src 'none'` 的 CSP，只允许
+  内联脚本与样式，不能发网络请求；
+- 页面只能通过 `postMessage` 请求白名单动作：`get_theme`、`get_context`；其他动作返回
+  `unsupported_action`，宿主只接受来自该 iframe 的消息；
+- 插件自己的 HTTP 路由负责返回 HTML/JS；卸载/停用后 iframe 随页面一起消失。
+
+## 运行时与隔离
+
+- 每个插件一个进程，stdio 上换行 JSON-RPC；hook 5s、route 15s 超时，超时杀进程；
+  崩溃只影响该插件，并在列表里显示原因。
+- macOS：`sandbox-exec` 默认拒绝，禁止读用户主目录/外部卷，只放行解释器、应用运行时、
+  包目录与私有存储；`network` 权限才放行出站。
+- Linux：`bwrap` 提供同样的只读绑定与网络隔离；没有 bwrap 时拒绝运行。
+- Windows：AppContainer 适配尚未完成；在此之前 Windows 上插件**拒绝运行**，不会退回
+  无隔离进程。恢复步骤与验收清单见
+  [plugin-system-handoff-2026-12-14.md](implementation/plugin-system-handoff-2026-12-14.md)。
+- 应用启动时只加载已安装包的元数据；插件代码只在子进程里 import，绝不进入主进程。
+
+## 迁移
+
+旧的 `plugins/*.py` 不再加载。`plugins/contrib/note_stats_legacy.py` 与
+`plugins/contrib/search_open_tasks.py` 是旧 API 的参考实现；对应的签名包
+`note_stats-1.0.0.yxplugin`、`search_open_tasks-1.0.0.yxplugin` 可从设置里安装。
+
+## 排查
+
+- 列表里的红色原因就是启动失败原因（签名、依赖、沙箱不可用、Hook 超时）。
+- `GET /api/plugins` 返回 `status`（running/stopped/error）、权限、发布者与指纹。
+- 服务端日志里插件输出带 `uvicorn.error.plugins.<id>` 前缀。
+- 信任库在用户配置目录（`plugin-trust.json`），不在作品的 vault 里。

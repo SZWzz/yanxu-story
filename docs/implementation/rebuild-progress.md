@@ -1,5 +1,335 @@
 # Yanxu（砚叙故事台）重建实施进度
 
+## 2026-12-13 文稿界面 P0+P1：为"手写"补的工具
+
+作者评审后点了 P0 全做、P1 的写作节奏两项。这一轮的判据都落在编辑器与文稿面自身，
+不动数据流（除本章字数目标新增一张小表）。
+
+### P0
+
+1. **文档内大纲**：`editorDecorations.ts#parseHeadings` 解析标题（跳过代码块），
+   文稿面左侧出现大纲栏，按层级缩进，当前节高亮；点击走既有的选区请求通道跳到那一行。
+   没有标题时开关置灰。章目录的读取仍只在接了蓝图回调时发生（沿用原有约束）。
+2. **标题层级**：字号不变（守住行网格），H1/H2/H3 各自的上间距与字重不同；`#` 本身
+   降到常规字重——此前它跟着标题一起变粗，整行读起来像 Markdown 源码。
+3. **中文标点配对**：`closeBrackets` 的括号表在 CM 这一版走语言数据（`closeBrackets`
+   项），补上 `「」『』“”‘’（）【】《》`。判据是 `insertBracket` 直接产出 `「」`。
+4. **首行缩进与段间距**：进「阅读偏好」。缩进只作用于正文段（标题/列表/引用/代码不吃），
+   2em，软换行的后续行不缩。
+5. **保存按钮降级**：自动保存一直开着，底部也写着「已同步」；那颗主按钮改成次要按钮，
+   aria 说明是"立即保存（Ctrl/⌘+S）· 平时也会自动保存"。
+
+### P1
+
+6. **打字机模式 / 聚焦段落**：前者把光标行保持在视口约 42% 处（差值 <8px 不动，
+   避免每敲一个字都滚）；后者把非当前行淡化到 0.42，悬停可读。
+7. **今日字数与连续天数**：`domain/writingStats.ts`，按字数**净增量**累计，基线按
+   文稿分开（切章不串账），删字不扣当天。只存本机。页脚显示「今日 N 字 · 连续 M 天」。
+8. **本章字数目标**：新表 `story_chapter_word_targets` + `GET/PUT
+   /story/chapters/{id}/word-target`；文稿头部显示「本章目标 3,000 字（41%）」，点开可改可清。
+9. **查找替换面板**：换成中文 phrase 表（查找/替换/下一个/上一个/全部选中/区分大小写/
+   正则/全词/关闭），并把面板改成两行紧凑布局。
+
+### 一处踩过的坑
+
+主题里那几条"根节点 class"规则必须用 `&.cm-x` 起头。CodeMirror 的 StyleModule 会把主题
+class 前缀到整条选择器前面，写成 `.cm-indent-first-line .cm-prose-line` 会变成"根节点的
+后代"，而 class 就在根节点上——规则永远不生效（实测 `textIndent` 恒为 0）。
+
+### 没做
+
+**撤销历史跨刷新**（原 P1-10）。CodeMirror 的 undo 栈只活在 `EditorState` 里，不可序列化；
+要做到"刷新后还能撤销"等于自建一套撤销栈并接管 `history()`，风险远大于收益。刷新后的
+草稿恢复本来就有（`useDraftRecovery`）。这一条留到 P2 再议。
+
+### 验证
+
+Python 全量 **5,821 passed / 2 failed**，两条都是本轮之前的既有红灯：`test_docs_anchor_check`
+（`v0.6.0-frontend-workspace-progress.md:36` 的行号引用漂了，已改成符号引用）与
+`test_release_paths`（新文件未 `git add`）。修完各自单跑通过，`ruff check backend` 干净，
+`docs_anchor_check` 3072 个锚点全过。
+
+前端 **2,106 passed / 2 failed**，两条都在单跑时通过（`AuthorizationModeControl` 的
+popover 在满负载下抢不到焦点），属环境抖动。
+
+浏览器门 **377 passed / 0 failed**。中途三次失败都不是产品问题：两条 `document-reading`
+390px 是工具条换行（大纲按钮溢出，已改成窄屏只从菜单开），一条图谱深链是共享 vault 节点
+太多、节点落在画布可视区外（已在该用例里先「适配画布」）。也踩到一条流程教训：门禁跑的
+时候又起第二个 Playwright 会共用 4173 上的 vault，造出同名重复资料，一堆看起来像产品
+回归的失败。
+
+## 2026-12-12 起步卡片补上上下文预览
+
+上一轮改成"点一下就跑"之后，作者点下去看到的是：
+
+> 准备未完成；可检查错误后显式重试。
+> 提交结果尚未核实，原始输入与上下文已保留…
+
+真实 vault 里那笔提交的 `error_code` 是 **`waiting_user`**：服务端对"选了工作流的回合"要求带上 `context_preparation_id`，否则一律以 `waiting_user` 结束——它要的是先预览再发，而不是报错。我上一轮直接 `submit` 跳过了预览，于是被按规矩挡下，界面把"等你确认上下文"说成了"准备未完成"。
+
+**改法**：起步卡片照 Composer 的顺序走——先 `POST /context-preview` 拿到 `preparation_id` 与 `fingerprint`，再带着它们提交。两张卡各自的场景映射也写进 `starterContext()`（写章节 = `chapter_generation` + 跟随任务默认视角；审校 = `continuity_review` + 作者视角）。预览失败就不提交，并如实说"上下文没能准备好：…"。
+
+**判据**：`AgentWorkspace.starters.test.ts` 从 3 条扩到 4 条——先预览再带 preparation_id 提交、两张卡各自场景、预览失败不提交、提交被拒带回原因；`home-starters.spec.ts` 新增一条断言：点完之后**不许**出现「准备未完成」。
+
+**实测**（隔离 vault，没配模型）：点卡片 → 建出「按蓝图写章节」对话 → 提示词作为第一条用户消息贴上去 → 回合以「失败 模型服务暂不可用，请检查模型连接后重试」收场，输入区干净、没有占位残留。配上模型时这一轮就会真的跑。
+
+**验证**：前端 **2,089 passed**；浏览器门 **376 passed / 1 failed** —— 唯一那条 `approval-expiry` 报的是 SQLite `database is locked`（跨进程过期竞态），单独重跑 **1 passed**，与本次改动无关；`typecheck`、`build` 通过。没有改后端。
+
+## 2026-12-12 首页起步卡片改成一键开跑
+
+作者要求：「按蓝图写章节 / 审校并修订章节」点了之后直接进对话把这轮跑起来，而不是只把提示词塞进输入区。
+
+**改法**：点卡片 → 建一条对话（标题就是卡片标题）→ 把工作面切过去 → 选好工作流 → 用整段提示词提交第一轮。提交走 `submittedContent`，不动作者的草稿。「资料全量盘点」保持原样：它不是提示词，而是按批次续跑的工作流面板（故事资料 → 工作流），涂成提示词反而会丢掉分批与续跑能力。
+
+**过程中撞到两个真问题**，都不是这次新写的逻辑本身：
+
+1. **在 sessionId 还是 null 时提交**：未绑定的输入区与"已有会话"的 store 状态来回触发更新，React 报 #185。现在先建会话并切过去，等 `sessionId` 真的等于这条会话后由 effect 提交。
+2. **`Timeline` 的 pending 消息 selector 每次返回新对象字面量**：zustand 用 `Object.is` 比较快照，于是 React 认为 store 每渲染一次都变了 —— 只有在"有 pending、还没有乐观消息"这个状态才触发（一键开跑正好落在这里）。改成分别选原语、再用 `useMemo` 拼对象。
+
+**判据**：新增 `home-starters.spec.ts`（点卡片后会话数 +1、工作面切到这条会话、不出现错误边界、提示词真的进了这一轮；第二张卡仍进工作流面板）与 `AgentWorkspace.starters.test.ts`（先选工作流再提交、提示词作为本轮内容、被拒时带回原因），以及 ProjectShell 里"点一下会建对话并交给工作面"一条。先红后绿。
+
+**验证**：前端 **2,088 passed**；浏览器门 **377 passed / 0 failed**（新增两条起步卡片用例）；`typecheck`、`build` 通过。没有改后端。
+
+## 2026-12-12 输入区模型格不再跳
+
+作者反馈「首页选择模型的按钮会跳来跳去」。
+
+**根因**：那一格的宽度跟着文案变（「模型配置读取中…」101px →「未配置模型」65px → 配上模型名更长），而它右边靠右对齐（`ml-auto` + `justify-end`），宽度一变整格就横移。实测在 1440 宽下位移 **85px**（1015 → 930），模型名更长时位移会到两百多像素。
+
+**改法**：模型格固定宽度 `clamp(7.5rem, 20vw, 12rem)`，文案在格内截断、左对齐，箭头固定在右端；模型选择器与「打开模型设置」两个分支用同一个宽度常量。这样文案怎么变都不动。
+
+**判据**：新增浏览器用例 `composer-stability.spec.ts` —— 把 `/api/story/model-settings` 压慢 900ms，连续采样模型格的位置与宽度 30 次，要求位移与宽度变化都 ≤2px。先在没有修复的构建上确认变红（日志里是 `1015,1015,…,930,930,…`），修复后转绿。
+
+**验证**：前端 **2,084 passed**；浏览器门 **374 passed / 1 failed**（`agent-runtime` 那条卡在隔离后端 `ECONNRESET`，单独重跑 7 passed，与本次改动无关）；`typecheck`、`build` 通过。没有改后端。
+
+## 2026-12-12 图谱收尾：搜索与布图
+
+上一轮记的两件"还没做"。
+
+**搜索不再只认标题。** 资料节点现在带 `aliases` 与 `summary`（真实 vault 47 份资料合计 6KB，最长的摘要 200 字），搜索同时匹配标题、别名、简介；命中别名或简介时结果行会写明「别名：示例人物」「简介：…旧伤…」，否则搜「示例人物」跳出「示例人物」看起来像搜错了。
+
+**布图重写。** 原来是一把固定的斥力/弹簧（6200 / 132）在固定 880 宽的画布上跑 140 轮，50 个节点以上就压不住——56 节点 82 条边会挤成中间一坨。现在：
+
+- 拆成 `features/graph/graphLayout.ts`（纯函数，可单测）；
+- **分簇播种**：人物/地点/组织/物件术语/世界观各占一个扇区，章节与故事线落在更外一圈；
+- **物理量随规模缩放**：目标最近邻距离取 `sqrt(面积/节点数)`，弹簧长度、斥力、迭代次数都由它推出来（24 个节点 160 轮、70 个以内 220 轮、更多 260 轮）；
+- **同类向心力**：关系边比类别强得多，只靠弹簧最后还是会搅在一起，给每类一个很小的向心项让"同类聚在一起"看得见；
+- **碰撞消解**：按可见胶囊尺寸推到不重叠，两个点都顶在边界时沿另一根轴让一步（否则会被夹死）；
+- **画布长宽比**：高度原来只按"最宽标签能放几列"算，56 个节点会得到 1700px 高的画布，fitView 一缩放字就小到读不出；现在同时按 `sqrt(n × 1.6)` 取列数，贴近可视区比例。
+
+新增 5 条布局判据（56 节点不重叠、120 节点不重叠、全部落在画布内、同输入同落点、同类平均距离小于跨类），以及 2 条搜索判据。实测 56 节点 82 条边的截图：标签可读、无重叠、不再是一坨。
+
+**验证**：前端 **2,082 passed**；Python 全量 **5,817 passed / 0 failed**；浏览器门 **374 passed / 0 failed**；`ruff check backend`、`typecheck`、`build` 通过。图谱 DTO 的 GOLDEN 与 `test_story_navigation` 按新字段再次捕获（资料节点多 `aliases` / `summary`）。
+
+## 2026-12-12 图谱按评审修复
+
+评审发现画布上分不清三类连接、分不清节点类型、章节是孤岛、零关系没有空态。按收益顺序修了六项：
+
+**① 三类边分开 + 图例。** 关系实线、事实虚线、故事线强调色加粗、章节边一根更淡的结构线；「身份未披露」仍是灰色粗虚线。所有边现在都带 `family`（关系/事实/故事线/章节），画布、清单、详情共用同一个 `edgeLabel`。顺手修掉一个真实缺陷：故事线边在投影里没有 label，前端回退到 `edge.type`，于是画布和清单上都显示英文 `thread`。画布上故事线/章节边不常驻文字（每章重复同一句只会盖住节点），选中时才显示。
+
+**② 章节不再是孤岛。** `build_story_graph` 补上章节 → 视角人物（`pov_entity_id`）、章节 → 出场人物（`participant_entity_ids`）两族边，同一人既在视角名单又在出场名单时只画一条。章节详情新增「打开正文」，跳转由 `AgentWorkspace` 取 `note_path` 后交给既有的文稿打开逻辑。真实 vault 上 10 章全部有视角人物，这一项把 6 个孤立章节接上了图。
+
+**③ 节点按类别着色。** 人物/地点/组织·势力/物件·术语/世界观五桶点色；章节灰底、故事线青底，与资料区分开。图例同时说明点色与底色。
+
+**④ 三个缺口说出来。** 有节点但零关系时提示「这些节点之间还没有关系」；「按视角人物」没选人时明说「现在显示的还是全项目」；焦点邻域的中心节点加一圈 accent 环。
+
+**⑤ 「只看」下钻到资料类别。** 原来只有资料/章节/故事线三档，47 份资料塞在一个桶里等于没筛。新增按 `kind` 的多选（人物 6 / 地点 3 / 组织 2 这样的实时计数）。
+
+**⑥ 画布上限。** 超过 120 个节点只画关联最多的那一批，并说明截掉了多少——布局是 O(n²)×140 次迭代跑在主线程，无上限迟早会卡死。
+
+**验证**：新增判据 14 条（后端 4 条章节边、前端 10 条：图例、故事线文案、零边提示、POV 提示、焦点环、类别筛选、节点上限、章节详情打开正文等），先红后绿。Python 全量 **5,816 passed / 0 failed**；前端 **2,075 passed**；浏览器门 **374 passed / 0 failed**；`ruff check backend`、`typecheck`、`build` 通过。图谱 DTO 的 GOLDEN 与 `test_story_navigation` 的字面量按新形状重新捕获（每条边多一个 `family`）。
+
+**还没做**：密集图仍然会挤成一团（布局算法本身，评审里列为第 6 项的第二半）；搜索仍只匹配标签，不匹配别名与简介。
+
+## 2026-12-12 蓝图按钮可辨
+
+作者反馈「有些按钮难以分辨是不是按钮」。用一次性 vault 起隔离后端截图核对，问题集中在四处：
+
+1. **页头五个动作排成一行、全是同色文字**：放弃修改 / 保存工作副本 / 采用此版本 / 打开正文 / 确认本章完成。只有「采用此版本」有底色，其余四个看着像说明文字。
+2. **页内跳转**（立意／故事／执行、本章目标／怎么写／备注）是纯文字，和分组标题同形。
+3. **添加目标／添加节拍**是纯文字，和字段名同形；**删除目标／删除节拍**还是纯文字，没有任何危险色。
+4. **编辑态的输入框**和阅读态的灰卡片几乎一样（都是 `bg-inset`），作者点进编辑后看不出哪些格子能改。
+
+改法：
+
+- 页头按"改这一版"与"离开这一版"分成两组，中间一根竖线。组内分层：采用此版本仍是唯一的实心主按钮；保存工作副本、编辑蓝图、打开正文、确认本章完成一律描边（`secondary`）；放弃修改描边 + 红字。
+- 页内跳转做成胶囊（`rounded-chip bg-inset`），和右侧「概览／全文」分段控件同一视觉族。
+- 添加目标／添加节拍改描边小按钮；删除改红字。
+- 编辑态输入框换成 `bg-surface` + `border-line-strong`，与阅读态灰卡片区分。
+- AI 动作的「拟定全书蓝图提案」也改描边，否则它在卡片右侧像一行说明。
+
+**验证**：前端 **2,068 passed**（设计守卫全绿：四档圆角、4pt 网格、字阶）；蓝图四个浏览器用例 **19 passed**；浅色与深色各截一张核对。没有改后端。
+
+## 2026-12-11 版本页差异说人话
+
+版本管理页的正典差异里，蓝图那两族直接显示 `blueprint_rev_33b72d44…`——那是快照行的主键，作者读不出任何东西，还占满一行。
+
+**改动**
+
+1. **去掉 `blueprint_revisions` 这一族差异。** 快照里的修订行永远由 head 指过去，它是 head 的实现细节；heads 的变化已经说清"这一版改用哪个版本"。恢复仍然按修订行原样写回。
+2. **蓝图行按范围说话。** `blueprint_heads` 的新增/修改显示「全书蓝图 · 采用 #33b72d44」，章节范围显示章节标题（版本页自己读一次章节目录，只为拿标题）。
+3. **id 一律折成短号。** 所有 `blueprint_rev_*` / `chapter_rev_*` / `commit_*` 在差异里显示成 `#前八位`，不再整串铺出来。
+4. **字段名说中文。** `scope_key` / `current_revision_id` / `adopted_at` 这些改成「范围 / 当前版本 / 采用时间」。
+5. **结构化字段不铺 JSON。** 章节契约、蓝图、载荷这类对象按子字段拆开：`章节契约 · 目标 · g4` 直接给出改前改后的那一句，`章节契约 · 蓝图 · 采用版本` 给出 `#e0c50cb9 → #33b72d44`。数组按 id 对齐（目标/提纲/故事线安排），说清哪一条新增、移除或改写；没有 id 的按「第 N 条」编号。
+6. **时间戳折成日期。** `2026-12-11T04:46:05.669704+00:00` 显示成 `2026-12-11 12:46`，长文本超过 120 字截断。
+7. **每一族都说人话。** 事实显示成「顾宁 持有 玉佩」（主语与宾语走实体名表），关系显示成「顾宁 mentor …」，任务显示成「重建检索索引 · 已完成」，任务事件显示成「排队」「完成」，章节/故事线/事件/位置各自用标题或名称。状态值也翻成中文（`succeeded` → 已完成）。规则收在 `features/version/diffLabels.ts`，同一套也负责字段值：`ent_*` 走名字表、版本号折短号、`status` 翻中文。
+
+**验证**：新增判据 6 条（蓝图范围说人话、事实说人话、任务事件说人话、不铺原始 JSON、时间戳格式化、深一层说明改了哪一条目标），先红后绿；前端 **2,068 passed**，Python 全量 **5,812 passed / 0 failed**，`ruff check backend` 通过。真实快照抽查：`facts → 顾宁 持有 玉佩`、`jobs → 重建检索索引 · 已完成`、`job_events → 排队`、`chapters → 第二章 灯下无光`。
+
+## 2026-12-11 提案收件箱
+
+提案原来只在蓝图工作区底部那条**默认收起**的「版本与提案」里，而且只显示当前 scope。真实 vault 里 2 条待处理蓝图提案分属全书和某一章——在全书蓝图下只能看到第一条；另有 1 条 2026-10-19 的正典提案（`chapter_create`）**根本没有界面**，前端只有"按 id 取单条"的调用。
+
+**版本管理页加第四个标签「提案」**，作为全项目收件箱：
+
+- 跨 scope 列出所有待处理蓝图提案（全书 + 各章），带范围名、来源、新鲜度、时间。
+- 选中一条显示与当前蓝图的字段级差异，可以直接「采用这一版」或「驳回」。
+- 正典提案也列出来（只读），避免它们悄悄挂着——确认仍在对话里做。
+
+**蓝图工作区那条折叠条拆掉了**：AI 动作、起草来源、工作流、审稿直接留在内容面，提案审阅与版本历史只在版本管理页。
+
+「以此提案编辑」也随之搬到版本页。它不能简单地"种完再跳"：编辑器挂载时会按服务端基线 seed 一次，先种的副本会被那一次盖掉。所以走一个一次性的交接——版本页把提案内容放进 `blueprintStore.copyRequest`，蓝图工作区等 `current` 真的读完再种进编辑器，并把基线设成当前版本（副本本来就与已采用版本不同，标成脏才不会在下一次基线 seed 时被静默覆盖）。跳转时如果已经停在这一章就不再重读，重读会再触发一次 seed。
+
+**后端**：`story_blueprint_repository.list_pending_drafts`（不按 scope 过滤）+ `BlueprintService.pending_proposals`（补上 `scope_label` / `scope_kind` / `chapter_id`）+ `GET /story/blueprints/proposals`。
+
+**验证**：新增判据 8 条（`test_story_blueprint_pending_proposals.py` 4 条、`VersionWorkspace.test.tsx` 2 条、`BlueprintWorkspace.test.tsx` 2 条），先红后绿。`BlueprintProposalReview` 与 `BlueprintHistory` 两个组件已无挂载点，连同它们的测试一起删除。浏览器侧：`blueprint-layout` / `blueprint-provider-recovery` 里对折叠条的断言改成直接断言内容面，`blueprint-workflow` 的提案流程改走版本页收件箱，并在 `beforeAll` 里认领工作区（否则一次性 vault 的首屏初始化弹窗会拦住点击）。Python 全量 **5,812 passed / 0 failed**（20 skipped、1 xfailed，666.26s）；前端 **2,077 passed**（200 文件）；真实 vault 上 `pending_proposals()` 返回 2 条：第六章（章节）与全书蓝图。
+
+## 2026-12-11 本地向量与重排序
+
+`storyide-local-hash-384` 与 `storyide-local-reranker-v1` 是零配置默认（没有 `llama-server` 的安装也靠它们检索）。三处改动：
+
+**1. 两个哈希索引都取符号。** 旧版 `vector[first_index] += weight` 恒为正，每个 token 都往向量里加一份正质量，所有文档于是共享一个同向分量。真实语料 72 个 chunk、2,556 对：中位余弦 **0.548**，80.9% 的对超过 0.4，最低的一对也有 0.167——没有一对是"不相似"的。改成两个索引都按 digest 取符号后：中位 **0.164**，超过 0.4 的只剩 **1.0%**。
+
+**2. 加语料 IDF。** 高频 bigram 主导方向（`的` 出现在全部 72 个 chunk，`一` 70 个）。索引构建时从这一代的全部 chunk 算 IDF，查询侧从 `story_rag_index_tokens` 读同一份统计——两边必须用同一份，否则不在一个空间里。
+
+**3. 重排序重写。** 旧版是 `0.62*fused + 0.23*词重叠 + 0.15*整句命中`，而 `fused` 里已经含词法通道，词重叠又是同一个信号，等于把同一件事算了两遍——实测两个真实查询重排后的顺序和 fused 完全一致，它没有改变任何排序。新版换成三个 fused 里没有的信号：IDF 加权覆盖、长度饱和、邻近度、标题命中，并且用**整篇正文**而不是 snippet（snippet 是围绕命中截的窗口，查询词在里面永远挨在一起，邻近度恒为 1）。
+
+**模型名改成 `storyide-local-hash-384-v2`**：名字变了 `config_id` 才会变，旧索引才会按新空间重建。旧名字在读取时映射到新名字，不需要作者手动改设置。
+
+**验证**：新增判据 10 条（`test_story_rag_local_quality.py`），其中符号两条与长度饱和一条在旧实现上确认变红。RAG 相关 199 passed；Python 全量 **5,808 passed / 0 failed**（20 skipped、1 xfailed，653.27s）；`ruff check backend` 通过。真实语料重建后的索引：73 个向量，两两余弦中位 **0.060**、最大 0.382、超过 0.4 的 **0%**（旧索引是 0.548 / 0.798 / 80.9%）。
+
+## 2026-12-11 Story Commit 重做与版本管理页
+
+按[设计提案](../design/proposals/2026-12-11-story-commit-redesign.md)实施。核心是把提交从"全文快照"改成"正典检查点"，并给它一个整页的管理界面。
+
+**P0 语义与存储**
+
+1. **快照瘦身**：`_story_snapshot` 去掉 `proposals`（审阅队列，不是正典）与 `chapter_revisions`（正文历史）；章节只存元数据，不再存 `current_revision_id` / `content_hash`（正文指针存进快照会在恢复时与文件脱节）。
+2. **压缩**：`story_commits` 加 `snapshot_encoding` 列，新提交写 `zlib+json`，读路径两种都认。实测单条 1342KB → 72KB（约 19 倍），336 条从 216MB 降到约 15MB。
+3. **原子提交**：`create_commit` 自己包一层 `store.transaction()`。快照在事务外构建时，`_story_snapshot` 里每个 `list_*` 各开一个连接，并发写会切出撕裂快照。
+4. **恢复语义**：只回退正典与章节元数据。不删 `chapter_revisions`、不动 `current_revision_id` / `content_hash`、不碰 `proposals`；章节只更新已存在的那几条（章节是文稿，不是正典），快照里有、现在没有的记进 `skipped_chapters`。
+5. **分页**：新增 `list_commits_page(limit, cursor)`（游标分页），`list_commits` 保持返回列表，旧调用不受影响。
+6. **单条修订读取**：`GET /story/chapters/{id}/revisions/{revision_id}` 返回正文。
+7. **蓝图进快照**：新增 `blueprint` 快照域，只存每个 scope 的 head 与当前修订内容（约 5KB），不存整条修订链；恢复时写回 head，修订链只增不删。
+
+**P1 版本管理页**
+
+全页工作面（`features/version/VersionWorkspace.tsx`），三个标签：正典检查点（时间线 + 差异 + 恢复 + 标记）、正文版本（章节 + 修订 + 预览 + 恢复这段正文）、蓝图版本（范围 + 采用版本 + 预览 + 恢复这一版）。入口两处：侧栏「版本管理」与故事资料「历史」面顶部的「打开完整版本管理」。
+
+差异从"只有计数"改成可展开到字段级（新增/删除/修改，修改显示 `before → after`），对比对象可切"当前状态"或另一条提交。标记用 `story_commit_tags`（项目内名字唯一，提交不可变所以标记只是指向它）。
+
+**P2 清理**
+
+`parent_id` 保留（时间线按 `created_at` 排，暂不需要它）；旧提交的一次性压缩脚本未做——新提交已经压缩，旧数据继续占空间但不影响使用。
+
+**验证**：Python 全量 **5,798 passed / 0 failed**（20 skipped、1 xfailed，662.28s）；前端 **2,075 passed / 0 failed**（200 文件）；`typecheck` 与 `build` 通过（357 产物）；`ruff check backend` 通过；浏览器门 **374 passed / 0 failed**（16.7min）。新增判据 13 条（`test_story_commit_redesign` 11、`VersionWorkspace.test.tsx` 2），全部先红后绿。
+
+**边界**：没有改真实 vault 的正文/正典/配置；没有调用真实 Provider；没有重打安装包。
+
+## 2026-12-11 记忆系统第二轮修复（六项）
+
+2026-12-11 的全面评估在真实 vault 上量到六条，按 §13 的方案逐条修。每条先写失败判据。
+
+1. **情节层不再按字面重合选**（`agent_service.py#_agent_memory_snapshot_for`）：回合快照原本走 `context_sources(query)` → `search(query)`，按字面重合筛。实测两条已激活的笔记，查询"把这段改紧一点"返回 0 条——作者正在改第三章的措辞、笔记说"那个反转先别写"，它不会进上下文。现在取全部 active，按"引用了当前章节"优先、其余按时间倒序，再交给 token 上限去截。
+2. **首次登录迁移本地偏好**（`vault_owner.py#_claim_local_memory`）：未登录时偏好写在 `local-<vault hash>/`，绑定账号后改指 `accounts/<user_id>/`，本地那份再也不会被读。现在绑定成功后搬一次，账号档案非空时不搬。
+3. **损坏的文件报错**（`agent_memory_layers.py#LayeredMemoryStore._read_unlocked`）：`_read_json` 把 `JSONDecodeError` 吞成 `None`，损坏读成空。现在区分"文件不存在"（空）与"读不出来/版本不认识"（抛错）；回合注入那条路仍吞掉异常，面板会显示"读不到记忆面"。
+4. **两层从上下文预算里扣掉**（`agent_service.py#_layered_memory_chars`）：实测空层 2853 tokens、两层写满 5453 tokens，这 2600 不在预算账上。现在三处入口都从 `char_budget` 里扣掉 `layered_chars`（下限 2000）。
+5. **清掉 `story.sqlite3` 里的旧记忆表**（`story_state.py#StoryStateStore._initialize`）：记忆表搬到 `agent.sqlite3` 之后，`story.sqlite3` 还留着三张旧表（0/0/4 行）。现在带守卫地 DROP；备份对账清单不含这三张表，删除不影响恢复门。
+6. **时间线显示本轮被挡的记忆**（`eventProjection.ts#memoryScopeNotice` + `Timeline.tsx`）：`memory_scope` 事件写进了库但前端没有一处读。现在答案下方渲染「记忆：本轮 N 条被挡（原因）」，只在 N > 0 时出现。
+
+**验证**：Python 全量 **5,787 passed / 0 failed**（20 skipped、1 xfailed，625.02s）；前端 **2,073 passed / 0 failed**（199 文件）；`typecheck` 与 `build` 通过（355 产物）；`ruff check backend` 通过；浏览器门 **374 passed / 0 failed**（16.7min）。新增判据 15 条（`test_agent_memory` 2、`test_agent_memory_layers` 8、`eventProjection.test.ts` 3、`Timeline.test.tsx` 2），全部先红后绿。
+
+**边界**：没有改真实 vault 的正文/正典/配置；没有调用真实 Provider；没有重打安装包。
+
+## 2026-12-10 技能沉淀：从"只会用"到"会提"
+
+`manage_skill` 早就能创建技能，但系统提示里只有"遇到匹配的技能要先加载"和"作者附了 zip 时怎么装"，没有一句是"这个流程你做过两次了，提一个技能吧"——沉淀完全靠作者自己想起来。
+
+**改法**：`instructions_for` 在 `manage_skill` 可用时加一条 **Skill distillation** 规则：刚走完一个本会话已经走过一次的多步流程、且没有现成技能覆盖时，用 `manage_skill(action='create')` 提议，并在 `reason` 里说明为什么重复；一次性任务不提，一轮最多提一个。`ManageSkillArgs` 新增 `reason`（≤400 字），`preview_manage` / `apply_manage` 透传，审批卡渲染成「为什么：…」。
+
+**为什么不做自动写入**：技能是生成内容，按项目原则必须留在可审阅的位置。`manage_skill` 本来就是 `requires_approval=True` + `risk_level="high"`，审批预览就是那道审阅——所以"提议"落在这里已经够了，不需要再造一套候选表。
+
+**验证**：Python 全量 **5,777 passed / 0 failed**（20 skipped、1 xfailed，638.24s）；前端 **2,068 passed / 0 failed**（198 文件）；`typecheck` 与 `build` 通过（355 产物）；`ruff check backend` 通过；浏览器门 **374 passed / 0 failed**（16.7min）。新增判据 5 条（`test_agent_skills` 3、`ApprovalCard.test.tsx` 2），全部先红后绿。
+
+**边界**：没有改真实 vault 的技能目录；没有调用真实 Provider；没有重打安装包。
+
+## 2026-12-10 记忆维护：备份、召回协议、审计
+
+承接同日[记忆三层](reviews/../design/proposals/2026-12-10-memory-three-layers.md)的实施，按 §12 清单做 P0–P3。
+
+**P0 备份覆盖**：`story_backup.py` 的白名单新增 `agent-memory/project.json` 与 `agent-memory/account.json`。恢复时项目层直接写回；账户层**只在当前为空时**写回 —— 账户层跨书共享，一次旧备份不该把另一本书里刚改的偏好回滚掉。账户层按**最终目录**落键而不是 staging（staging 是随机临时名，按它算出来的档案恢复完就找不到）。旧备份没有这两个成员时跳过，不报错。
+
+**P1 召回协议与预算**：`instructions_for` 在两层之后加一句「它们已经在提示里，不要用 `search_agent_memory` 重复取」；上限 600/600 → 1200/2000（参考 Hermes 真实部署的 4400/2200）；`snapshot_for_turn` 的 `byte_size` 不再把 `layered` 算进 8192 字节上限 —— 3200 个中文字约 9600 字节，不摘出来会顶破那个上限，而裁剪循环只弹 `selected`、弹不动 `layered`。
+
+**P2 记忆审计**：`LayeredMemoryStore.audit(stale_after_days=90)` 报过期条目 id 与重复组，接进 `GET /api/agent/memory` 的 `layers.*`，面板显示「N 条超过 90 天没更新 / N 组重复」。只报 id 与年龄，不报正文 —— 诊断面可能被 Agent 读到，正文可能是剧透。
+
+**P3 只做审计，自动化推迟**：`SkillRuntime.audit()` 按 `SKILL.md` 的 mtime 报「很久没动过」，接进 `list_skills`；`AgentStore.list_sessions` 新增 `idle: {days: 90, count}`。两条都**只报不删**：技能没有使用记录，mtime 是弱代理（天天用但从不改的技能会被误判）；会话归档是作者的动作，项目里没有定时器，启动时静默归档会让作者下次打开发现会话不见了。
+
+**验证**：Python 全量 **5,774 passed / 0 failed**（20 skipped、1 xfailed，801.14s）；前端 **2,066 passed / 0 failed**（197 文件）；`typecheck` 与 `build` 通过（355 产物）；`ruff check backend` 通过；浏览器门 **374 passed / 0 failed**（17.3min）。新增判据 12 条（`test_agent_memory_layers` 8、`test_agent_skills` 2、`test_agent_session_metadata` 1、`MemoryPanel.test.tsx` 1），全部先红后绿。
+
+**边界**：没有改真实 vault 的正文/正典/配置；没有调用真实 Provider；没有重打安装包。
+
+## 2026-12-10 记忆三层：账户层 / 项目层 / 情节层
+
+依据 [记忆三层设计提案](../design/proposals/2026-12-10-memory-three-layers.md) 的 §9 实施排序做完整轮。每项先写失败判据再实现。
+
+**问题**：记忆层有四层存储、四条注入路径、两道闸、零个生产者。真实 vault 读数：长期记忆 0 条、切片 0 条、事件 4 条全是 `short_term_replaced`，`working.md` 停在 2026-10-08。三个实测缺陷：读一次就把 13KB 的 `working.md` 变成 109 字节；POV 回合里长期记忆 100% 被丢；64 维特征哈希的 dense 通道把无关记忆当成"相关"（190 对无关句子里约一成越过 0.25 的放行阈值）。
+
+**根因**：不是检索做得不好，是根本不该用检索。作者要 Agent 记住的是"我讨厌破折号""这本书每章三千字"，这类东西条数少、变化慢、每一条都该一直生效；用相似度决定"一条偏好这一轮要不要生效"，前提就错了。
+
+**做了什么**
+
+1. **前置**：`_compact_markdown` 不再整份替换。没有任何 section 放得下时按字节安全截断保留尾部，事件记 `dropped_chars`。
+2. **账户层**（`agent_memory_layers.py#LayeredMemoryStore`）：一份 JSON，按 vault owner 落在账号目录下，未登录时按 vault 哈希落键（不按机器 —— 否则同机两个作者的偏好会串）。600 字符硬顶，超限**拒绝并返回当前条目与占用率**，不静默截断。`instructions_for` 新增 `<author-profile>` 块，进所有 scope。
+3. **项目层**：同一个类，路径在 vault 内；`<project-notes>` 只在 author/project 档注入 —— 它可能写着"第三章那个反转先别写"，用 scope 做硬保证。
+4. **情节层**：按 kind 分信任等级（`preference / workflow / constraint / lesson` 无引用时放行，`episode / summary` 与工作记忆仍走引用判定）；`layer="plot"` 必须带可判引用；删掉 dense 通道、切片表与 `_insert_memory_chunks`；`search_agent_memory` 支持按记录精确查。
+5. **迁移与清理**：`working.md` 一次性导入项目层（跳过旧版自动写入的回合转录），原文件改名保留；删掉 `append_short_term`、`record_turn_summary`、`cleanup_expired_short_term`、`expires_at`、`supersedes_id`、`remember_agent_memory` 标签。
+
+**与提案不一致的地方**（理由见提案 §11）：`working.md` 没有完全退役，保留为自由记要（`test_agent_author_workflow_integration` 用它验证"排队中的子任务不吃父回合后来的记忆更新"，删掉会连判据一起删）；`agent_memory_items` 没有加恒为 `plot` 的 `layer` 列（那会是新的死字段）；`propose_agent_memory` 三层都保留 `requires_approval=True`（审批是工具级的，不能按参数分）；情节层仍自动进回合快照（改成纯工具资源会改变回合契约，留作后续决定）。
+
+**验证**：Python 全量 **5,762 passed / 0 failed**（20 skipped、1 xfailed，623.38s）；前端 **2,065 passed / 0 failed**（197 文件）；`npm --prefix frontend run typecheck` 与 `build` 通过（355 产物）；`ruff check backend` 通过；浏览器门 **374 passed / 0 failed**（16.6min）。新增判据 30 条（`test_agent_memory` 3、`test_agent_memory_layers` 22、`test_agent_memory_scope` 5），全部先红后绿。真实 vault 实测：`working.md` 的 4 段全是旧版回合转录，按新规则跳过；账户层路径解析到 `accounts/usr_5f8a…/memory.json`。
+
+**浏览器判据的改动**：`approval.spec.ts` / `approval-expiry.spec.ts` / `authorization-mode.spec.ts` 三处原本用 `propose_agent_memory` 的候选堆验证审批流；情节层现在要求可判引用，所以它们改用 `layer: 'project'` 并读 `layers.project.entries`。审批流本身没变，变的只是「批准之后落在哪一层」。
+
+**边界**：没有改真实 vault 的正文/正典/配置；没有调用真实 Provider；没有重打安装包。真实 vault 的 `working.md` 会在下次打开时迁移：4 段全是旧版回合转录，按新规则跳过，文件改名保留。
+
+## 2026-12-10 按分级清单修复 1–6 项
+
+依据 [2026-12-08 问题分级清单](reviews/2026-12-08-issue-triage.md)，按顺序修完前六项。每项先写失败判据再实现。
+
+1. **P0-2 章节摘要**（`context_builder.py#_chapter_summary_text`）：`recent_summary` 桶此前有 10% 预算、有类型映射，但**没有任何生产者**。现在紧邻上一章之外的更早章节以 `chapter_summary` 进包：优先用 `contract.summary`，没有就取本章开头与结尾做有界摘录（320 字，跳过 Markdown 标题），并在 `reason` 里标明是"自动摘录"而不是摘要。窗口取最近 8 章（`CHAPTER_SUMMARY_WINDOW`），因为桶只有 10% 预算。真实 vault 实测：写第十章时 8 条摘要进包（此前 0 条）。
+2. **P0-1(c) 诊断报孤儿标记**（`story_diagnostics_repository.py#_dangling_marker_diagnostics`）：删除记录只清库里的行，正文里的 `<!-- storyide:<type>:<id> -->` 标记留着，标记下面那段正文因此不再进模型上下文，而作者看不到提示。现在 `list_diagnostics` 扫**全部笔记**（不只是章节 —— 真实 vault 的那一处就在 `关系.md`），把悬空标记报成 `dangling_marker`（warning）。只读，不动正文。真实 vault 实测：报出 1 条。
+3. **P2-1 章节契约进写作界面**（`DocumentDock.tsx#chapterContractOf`）：契约此前只出现在 Agent 面板与蓝图面，而作者真正需要它的时刻是正在写这一章。现在文稿头下方有一个可折叠的「本章契约」面板，列出目标与作者备注；没有契约时不画空面板。只读，写入仍走 `manage_chapter` / 蓝图采用。
+4. **P1-2/P1-3 导出补规范**（`story_narrative.py#_render_epub` / `#_render_docx`）：EPUB 补 `nav.xhtml` 并在 OPF 里声明 `properties="nav"`（EPUB 3 规范要求，缺了部分阅读器不给目录或报错）；DOCX 补 `styles.xml`（Title / Heading1）、章节 `pageBreakBefore` 与 `word/_rels/document.xml.rels`。产物用标准库 `ElementTree` 逐部件解析验证。
+5. **P1-1 导出支持选章**（`story_narrative.py#_delivery_chapters`）：`preview_delivery` / `create_delivery` 新增 `chapter_ids`；选章保持稿件顺序，未知 id 直接拒绝（`chapter_not_found`），不静默导出别的。HTTP 路由与前端交付面板（`DeliveryPanel.tsx` 的「全部 N 章 / 已选 N 章」下拉）都已接上。
+6. **P2-2/P2-3 写作连续性**（`DocumentDock.tsx`）：文稿头加「上一章 / 下一章」（按服务端章节表的 `note_path` 自然序，首末章按钮禁用而不是消失）；状态栏加全书字数与目标（`dock-project-progress`），读不到就明说读不到。
+
+**验证**：Python 全量 **5,731 passed / 0 failed**（674.59s）；前端 **2,064 passed / 0 failed**（197 文件）；`ruff check backend` 通过；`docs_anchor_check.py` exit 0。新增判据 12 条（`test_context_prep_service` 1、`test_story_state` 1、`test_delivery_export_formats` 6、`DocumentDock.test.tsx` 4）。真实 vault 逐项实测：摘要 8 条进包、孤儿标记 1 条、EPUB nav 存在、DOCX 分页 2 处、选章导出 1 章。
+
+**语义变更记录**：`tests/test_chapter_sequence.py:85` 的 `required is False` 改为 `True` —— 紧邻上一章从"可选证据"变成"必需证据"。原意"不是作者点名的必需项"仍成立，但它同时意味着"预算一紧就先被截"；真实 vault 实测 9 章前文全部 `omitted: budget`。`required=True` 的语义是"放不下时先报缺口、再借全局空位"，不改桶额度。
+
+**边界**：没有改真实 vault 的正文/正典/配置；没有调用真实 Provider；没有重打安装包。孤儿标记的**根因**（删除记录时不清理正文标记）仍未修 —— 本轮只让读路径容忍并让诊断报出来，清理工具需要作者决定"删记录时要不要动正文"。
+
+## 2026-12-04 登录页扉页：换掉三句「本地优先」承诺，改成书名页
+
+- 作者反馈左栏底部「本地优先 / 作品保存在这台设备」与卡片外「本地优先 · 不替你上传稿件」太丑且不该存在。三句都是同一件事的重复，读起来像免责声明，也不是定位语。
+- 扉页只留一句 slogan：`长篇，慢慢写。`（`backend/http/login_page.py#LOGIN_SLOGAN`），20px/600、正文墨色。底部只保留版本号 `v0.6.0a1`（无版本号时不渲染空壳）。卡片外那行小字连同 `.footnote` 样式一起删除。
+- **位置重排（第二轮作者反馈）**：第一版把 slogan 左对齐放在居中的 logo 下面，实测两者错开 90px —— logo 可见墨迹只有 96px 宽、居中在 x=322，slogan 从 x=232 起排，看起来是坏的。改为书名页式：logo 与 slogan 包进 `.lockup`，`align-items: center` + `text-align: center` 共用一条中轴（实测两者中心都在 x=370），lockup 在扉页里 `margin: auto 0` 垂直居中，版本号 `align-self: stretch` 贴底。logo 从 132px 抬到 176px、lockup 间距 28px，让标记成为扉页主体而不是浮在面板里的一枚印章。
+- 顺带修掉两个实测布局缺陷：① ≤640 时 `.card` 只有 `min-height:100vh`，两行 auto 轨道平分剩余空间，56px 品牌行被拉到 265px，logo 下留白带；改为 `grid-template-rows: auto 1fr`。② 641–900 折叠成单栏后表单仍钉在左侧 320px 列，右侧大片空白；改为 `justify-items: center`，lockup 转为横排（logo + 15px slogan），≤640 时 slogan 隐藏。
+- 5 项反例先失败（`tests/test_login_page.py`：三句承诺不得出现、slogan 不得排成 13px 说明文字、扉页必须居中且 lockup 垂直居中、slogan 单行不折行、colophon 只留版本号、无 `footnote`），实现后 **15 passed**；`test_032_branding.py` + `test_product_copy_gates.py` + `test_backend_bootstrap.py` + 页面/鉴权四套 **107 passed**；ruff check 通过；`docs_anchor_check.py` exit 0。
+- 浏览器实测（Playwright，1280/1024/900/700/390 五档，浅深两色）：无横向溢出；slogan 单行（30px 行高 = 1 行）；对比度 slogan 浅色 14.67:1、深色 14.61:1，colophon 5.82:1 / 6.49:1，平板档 slogan 6.07:1 / 7.51:1，均过 WCAG 正文门槛。密码模式单独起隔离后端截图确认，两种模式共用一套壳。
+- **已知红（非本轮引入）**：`frontend/browser-tests/login-page.spec.ts:39`「本地密码模式」在 HEAD 上同样失败 —— 该 spec 用 `AUTHENTICATION_ENABLED=true` 起隔离后端，但仓库 `config.yaml` 的 `identity.url` 已写死，`/login` 因此渲染账号模式而非「输入访问密码」。用 `STORYIDE_IDENTITY_URL=` 起同一后端即回到密码模式。未改该 spec，也未把它记进 `tests/known_failures.txt`（那是 Python 侧棘轮）。
+
 ## 2026-11-06 全站后续精修
 
 - 按作者要求继续全部后续优化，沿用墨青基线与既有首页。覆盖主工作面、资料子面与设置分组；实际截图发现深色图谱内部 `.light` 重置表面 token、格式选择器宽度冲突、手机交付文件名被压缩，以及放大文稿后进入设置仍被文稿覆盖。

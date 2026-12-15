@@ -23,6 +23,8 @@ interface DeliveryState {
   projectId: string | null;
   generation: number;
   format: string;
+  /** 空数组 = 整本；非空 = 只导这几章（2026-12-08 选章导出）。 */
+  selectedChapterIds: string[];
   preview: DeliveryPreview | null;
   artifacts: DeliveryArtifact[];
   loading: boolean;
@@ -31,6 +33,7 @@ interface DeliveryState {
   notice: string | null;
   setNotice: (notice: string | null) => void;
   setFormat: (format: string) => void;
+  setSelectedChapterIds: (chapterIds: string[]) => void;
   load: (projectId: string) => Promise<void>;
   create: () => Promise<DeliveryOutcome>;
   forgetProject: (projectId: string) => void;
@@ -45,6 +48,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     projectId: null,
     generation: 0,
     format: 'markdown',
+    selectedChapterIds: [],
     preview: null,
     artifacts: [],
     loading: false,
@@ -56,11 +60,19 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
 
     setFormat: (format) => set({ format }),
 
+    setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds }),
+
     load: async (projectId) => {
       const generation = get().generation + 1;
       const format = get().format;
+      const selectedChapterIds = get().selectedChapterIds;
       set({ projectId, generation, loading: true, detail: '' });
-      const [preview, list] = await Promise.all([previewDelivery(projectId, format), listDeliveries(projectId)]);
+      // 空选择 = 整本：**不传**第三个参数（不是传 undefined），调用形状与没有选章功能时一致。
+      const scope = selectedChapterIds.length ? [selectedChapterIds] as const : [] as const;
+      const [preview, list] = await Promise.all([
+        previewDelivery(projectId, format, ...scope),
+        listDeliveries(projectId),
+      ]);
       if (!mine(projectId, generation)) return;
       set({ loading: false });
       if (preview.kind !== 'ok' || list.kind !== 'ok') {
@@ -72,7 +84,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     },
 
     create: async () => {
-      const { projectId, format, preview } = get();
+      const { projectId, format, preview, selectedChapterIds } = get();
       if (!projectId || !preview) return 'failed';
       if (preview.status !== 'ready') {
         // 服务器会自己再算一次 preflight；界面不替它猜"这次也许可以"。
@@ -81,7 +93,8 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       }
       const generation = get().generation;
       set({ creating: true });
-      const result = await createDelivery(projectId, format);
+      const scope = selectedChapterIds.length ? [selectedChapterIds] as const : [] as const;
+      const result = await createDelivery(projectId, format, ...scope);
       if (!mine(projectId, generation)) return 'failed';
       set({ creating: false });
       if (result.kind === 'refused') {

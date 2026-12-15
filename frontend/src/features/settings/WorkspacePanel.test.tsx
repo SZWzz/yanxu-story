@@ -9,7 +9,7 @@ vi.mock('../../services/config', () => ({ fetchAppConfig: vi.fn() }));
 
 const config: AppConfig = {
   name: 'Yanxu Story',
-  version: '0.6.0a1',
+  version: '0.6.3a2',
   workspaceRoot: '<HOME>/Documents/Yanxu Story',
   searchEnabled: true,
   demoMode: false,
@@ -72,7 +72,7 @@ describe('WorkspacePanel', () => {
     );
     expect(screen.getByTestId('workspace-browser-note').textContent).toContain('NOTES_DIR');
     expect(screen.queryByTestId('workspace-switch')).toBeNull();
-    expect(screen.getByText(/不会移动、复制或删除/)).toBeTruthy();
+    expect(screen.getByText(/更换位置不会移动旧数据/)).toBeTruthy();
   });
 
   it('reports a failed read instead of inventing a path', async () => {

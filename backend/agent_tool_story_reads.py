@@ -589,7 +589,7 @@ async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, A
 
 async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
     active = _tool_scope(ctx)
-    rows = ctx.store.list_diagnostics()
+    rows = ctx.store.list_diagnostics(notes_root=ctx.notes_root)
     # 诊断行自己写着它说的是哪条记录（`relationship_id` 这类键）：那一格过同一道闸。
     # 2026-09-27 实测：这一面此前一次判定都没跑，被挡那条关系的 id 连同"它缺证据"一起进了模型输入。
     kept, withheld = _scope_window(

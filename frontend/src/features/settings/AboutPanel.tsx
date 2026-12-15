@@ -80,31 +80,31 @@ export function AboutPanel() {
             {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
           </dd>
         </div>
-        <div className="contents"><dt className="text-ink-2">许可协议</dt><dd className="text-ink">专有（第三方组件依原许可，全文见安装包 notices）</dd></div>
       </dl>
 
       <LicensePanel />
 
       <ThirdPartyNotices />
 
-      <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-6">
+      <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-5">
         <h3 id="about-updates-title" className="text-ui font-semibold text-ink">软件更新</h3>
-        <p className="text-ui text-ink-2">手动查询 GitHub 上的最新正式版本。</p>
         <div className="flex flex-wrap items-center gap-3">
           <Button size="sm" disabled={checking || version.kind !== 'ready'} onClick={() => void check()}>{checking ? '正在检查…' : '检查更新'}</Button>
           <a className={linkClass} href={PROJECT_RELEASES_URL} target="_blank" rel="noopener noreferrer">查看所有版本</a>
+          {update && 'releaseUrl' in update ? (
+            <a className={linkClass} href={update.releaseUrl} target="_blank" rel="noopener noreferrer">查看发布说明</a>
+          ) : null}
         </div>
-        <div role="status" aria-live="polite" aria-atomic="true" className="text-ui text-ink-2">
-          {checking ? '正在查询最新版本…' : update ? updateMessage(update) : '尚未检查更新。'}
-        </div>
-        {update && 'releaseUrl' in update ? (
-          <a className={`inline-block ${linkClass}`} href={update.releaseUrl} target="_blank" rel="noopener noreferrer">查看发布说明</a>
+        {checking || update ? (
+          <p role="status" aria-live="polite" aria-atomic="true" className="text-ui text-ink-2">
+            {checking ? '正在查询最新版本…' : update ? updateMessage(update) : ''}
+          </p>
         ) : null}
       </section>
 
-      <section aria-labelledby="about-project-title" className="space-y-3 border-t border-line pt-6">
+      <section aria-labelledby="about-project-title" className="space-y-3 border-t border-line pt-5">
         <h3 id="about-project-title" className="text-ui font-semibold text-ink">项目与反馈</h3>
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
           <a className={linkClass} href={PROJECT_GITHUB_URL} target="_blank" rel="noopener noreferrer">GitHub · SZWzz/yanxu-story</a>
           <a className={linkClass} href={`${PROJECT_GITHUB_URL}/issues`} target="_blank" rel="noopener noreferrer">反馈问题与建议</a>
         </div>

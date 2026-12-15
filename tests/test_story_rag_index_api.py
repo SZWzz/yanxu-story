@@ -179,7 +179,7 @@ def test_a_provider_failure_is_reconcilable_from_the_job_and_never_auto_retried(
     notes = _project(api_client, tmp_path)
     (notes / "a.md").write_text("灯塔。", encoding="utf-8")
 
-    def unavailable(store, texts):
+    def unavailable(store, texts, idf=None):
         raise ValueError("embedding provider unavailable")
 
     monkeypatch.setattr(story_rag, "_embed_texts", unavailable)
@@ -202,7 +202,7 @@ def test_an_unknown_outcome_is_reported_as_such_over_http(api_client, tmp_path, 
     notes = _project(api_client, tmp_path)
     (notes / "a.md").write_text("灯塔。", encoding="utf-8")
 
-    def unknown(store, texts):
+    def unknown(store, texts, idf=None):
         raise RagIndexOutcomeUnknown("delivered but unconfirmed")
 
     monkeypatch.setattr(story_rag, "_embed_texts", unknown)

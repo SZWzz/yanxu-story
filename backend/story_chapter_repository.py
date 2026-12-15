@@ -221,6 +221,26 @@ def list_chapter_revisions(store: Any, chapter_id: str) -> list[dict[str, Any]]:
         return [store._chapter_revision(row) for row in rows]
 
 
+def get_chapter_revision(store: Any, *, chapter_id: str, revision_id: str) -> dict[str, Any]:
+    """One revision with its body. Cross-project reads are refused."""
+
+    if store.get_chapter(chapter_id) is None:
+        raise StoryStateError("chapter not found")
+    with store._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT id, chapter_id, project_id, base_revision_id, content_hash,
+                   content_length, content, author, created_at
+            FROM chapter_revisions
+            WHERE id = ? AND chapter_id = ? AND project_id = ?
+            """,
+            (str(revision_id or "").strip(), chapter_id, store.project_id),
+        ).fetchone()
+    if row is None:
+        raise StoryStateError("chapter revision not found")
+    return store._chapter_revision(row)
+
+
 def chapter_activity(
     store: Any,
     *,

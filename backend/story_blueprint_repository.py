@@ -192,6 +192,23 @@ def list_drafts(
     return [item for item in (_draft(row) for row in rows) if item is not None]
 
 
+def list_pending_drafts(store: Any, *, limit: int) -> list[dict[str, Any]]:
+    """跨 scope 的待处理提案，最新的在前。
+
+    版本管理页的收件箱要一次看到全书与各章的提案；按 scope 过滤的 `list_drafts`
+    做不到这件事（作者得先把编辑器切到那一章）。
+    """
+
+    with store._connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM story_blueprint_drafts"
+            " WHERE project_id = ? AND status = 'proposed'"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (store.project_id, int(limit)),
+        ).fetchall()
+    return [item for item in (_draft(row) for row in rows) if item is not None]
+
+
 def get_operation(store: Any, operation_id: str) -> dict[str, Any] | None:
     with store._connect() as connection:
         row = connection.execute(

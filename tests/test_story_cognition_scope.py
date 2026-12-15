@@ -300,3 +300,40 @@ def test_cognitions_survive_a_commit_restore_and_are_counted(tmp_path):
     assert store.record_scope(
         record_type="fact", record_id=fact, viewer_entity_id=wen
     )["epistemic"] == "misbelieved"
+
+
+def test_a_dangling_embedded_marker_does_not_block_the_whole_context(store):
+    """正文里指向已删除记录的标记，不能让整章写不了。
+
+    2026-12-08 在真实 vault 上实测：`build_context(scope="author")` 直接抛
+    `scope reference points at a missing record: fact:fact_3859…`，而 agent 的默认
+    scope 就是 `author`（`agent_service.py:1753`）—— 也就是说这个 vault 的写作路径
+    是断的。
+
+    成因是一条完整的链：记录被写进笔记正文时留下 `<!-- storyide:fact:<id> -->` 标记，
+    记录被删除时只清了库里的行与引用，正文里的标记留着；打包层把标记当"嵌着的记录"
+    送去统一范围判定，判定对不存在的记录抛错，整个 context 构建失败。
+
+    正确行为：悬空标记按"判不动"处理（排除并记 coverage gap），不是让整趟失败。
+    写入时拒绝悬空引用（`test_cognition_and_disclosure_targets_must_be_real_records_in_this_project`）
+    仍然成立；这一条管的是**读路径遇到历史数据**。
+    """
+
+    wen, _ = _cast(store)
+    fact = _fact(store, wen)
+    chapter = store.create_chapter(note_path="章节/第1章.md", title="第1章", status="drafting")
+    store.update_chapter(
+        chapter["id"],
+        content_hash="sha256:deadbeef",
+        content_length=64,
+        content=f"正文一段。\n<!-- storyide:fact:{fact} -->\n账簿藏在灯塔底座。\n",
+    )
+
+    # 记录被删掉，正文里的标记留下 —— 这正是真实 vault 的形状。
+    store.delete_fact(fact, expected_revision_id=store.get_fact(fact)["revision_id"])
+
+    verdicts = store.filter_records_for_scope([("fact", fact)])
+    assert verdicts["allowed"] == [], "已删除的记录不能被判成可用"
+    assert len(verdicts["excluded"]) == 1
+    assert verdicts["excluded"][0]["record_id"] == fact
+    assert verdicts["coverage_gaps"] == 1, "判不动的记录要记成覆盖缺口，不是静默放行"

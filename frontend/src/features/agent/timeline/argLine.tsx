@@ -63,5 +63,4 @@ export const APPROVAL_ACTION_LABELS: Record<string, string> = {
   write_file: '写入文件',
   write_material_change: '修改故事资料',
   propose_agent_memory: '暂存记忆候选',
-  remember_agent_memory: '保存记忆',
 };

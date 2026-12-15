@@ -215,7 +215,7 @@ def _install_stub(dimensions: int, calls: set[str]) -> Callable[[], None]:
         calls.add("backend.story_rag.retrieve_story_context")
         return original["retrieve_story_context"](notes_root, store, query, **kwargs)
 
-    def stub_embed_texts(store, texts):
+    def stub_embed_texts(store, texts, idf=None):
         return [controlled_vector(str(text), dimensions) for text in texts], "builtin-local"
 
     story_rag.ensure_rag_index = spy_ensure

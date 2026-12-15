@@ -100,7 +100,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await expect(editor).toContainText('旧船终于归航。');
     await dock.getByRole('button', { name: '返回写作文稿', exact: true }).click();
     await expect(editor).toContainText('灯塔');
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('storyide.writing-preferences.v1') ?? 'null'))).toEqual({ fontSize: 18, lineHeight: 2.2, width: 640 });
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('storyide.writing-preferences.v1') ?? 'null'))).toMatchObject({ fontSize: 18, lineHeight: 2.2, width: 640 });
     await page.reload();
     await expect(page.getByRole('button', { name: '搜索与跳转', exact: true })).toBeVisible();
     await page.keyboard.press(`${mod}+k`);

@@ -13,6 +13,7 @@ import { ChapterReviewReport } from './ChapterReviewReport';
 import {
   answerSources,
   executionCalls,
+  memoryScopeNotice,
   thinkingText,
 } from './timeline/eventProjection';
 import { ToolCallChips } from './timeline/ToolCalls';
@@ -58,23 +59,31 @@ export function Timeline({
   onOpenSettings?: () => void;
 }) {
   const stream = useAgentStore((state) => (sessionId ? state.streams[sessionId] : undefined));
-  const pendingMessage = useAgentStore((state) => {
+  /**
+   * 这一步必须**分开选、再用 useMemo 拼对象**。
+   *
+   * 原来是一个直接返回对象字面量的 selector：zustand 用 Object.is 比较快照，字面量每次
+   * 都是新对象，于是 React 认为 store 每渲染一次都变了 —— 有 pending 但还没有乐观消息
+   * 时（点「按蓝图写章节」直接开跑就是这个状态）会撞上 "Maximum update depth exceeded"。
+   */
+  const optimisticMessage = useAgentStore((state) => (sessionId ? state.optimisticMessages[sessionId] : undefined));
+  const pendingRequest = useAgentStore((state) => (sessionId ? state.pending[sessionId] : undefined));
+  const submissionStatusOfSession = useAgentStore((state) => (sessionId ? state.submissions[sessionId]?.status : undefined));
+  const submittingSession = useAgentStore((state) => (sessionId ? Boolean(state.submitting[sessionId]) : false));
+  const pendingMessage = useMemo(() => {
     if (!sessionId) return null;
-    const optimistic = state.optimisticMessages[sessionId];
-    if (optimistic) return optimistic;
-    const request = state.pending[sessionId];
-    if (!request) return null;
-    const submissionStatus = state.submissions[sessionId]?.status;
-    if (submissionStatus === 'failed' || submissionStatus === 'canceled') return null;
-    const active = state.submitting[sessionId] ||
-      ['waiting_predecessor', 'preparing', 'compacting', 'queued'].includes(submissionStatus ?? '');
+    if (optimisticMessage) return optimisticMessage;
+    if (!pendingRequest) return null;
+    if (submissionStatusOfSession === 'failed' || submissionStatusOfSession === 'canceled') return null;
+    const active = submittingSession ||
+      ['waiting_predecessor', 'preparing', 'compacting', 'queued'].includes(submissionStatusOfSession ?? '');
     return {
-      id: request.requestId,
-      prompt: request.content,
-      submittedAt: request.submittedAt ?? null,
-      status: submissionStatus === 'outcome_unknown' || !active ? 'checking' as const : 'running' as const,
+      id: pendingRequest.requestId,
+      prompt: pendingRequest.content,
+      submittedAt: pendingRequest.submittedAt ?? null,
+      status: submissionStatusOfSession === 'outcome_unknown' || !active ? 'checking' as const : 'running' as const,
     };
-  });
+  }, [optimisticMessage, pendingRequest, sessionId, submissionStatusOfSession, submittingSession]);
   const submittedAtByTurn = useAgentStore((state) => state.submittedAtByTurn);
   const detail = useAgentStore((state) => state.detail);
   const sessions = useAgentStore((state) => state.sessions);
@@ -136,7 +145,7 @@ export function Timeline({
     return (
       // flex-1 不是装饰：这一格不生长，输入区就会跟着浮上去（见 AgentWorkspace 的阅读列注释）。
       <p className="min-h-0 flex-1 text-ui text-ink-3">
-        还没有打开任务。左侧选一个，或直接新建一个创作任务——正文、设定和回收区都不会被顺带改动。
+        还没有打开任务。左侧选一个，或新建一个。
       </p>
     );
   }
@@ -232,7 +241,7 @@ export function Timeline({
       >
         {turns.length === 0 && !pendingMessage ? (
           <li className="text-ui text-ink-3">
-            这个任务还没有回合。下面输入这一章想要什么；提交后所有状态都来自服务端事件。
+            这个任务还没有回合。在下面输入你的要求。
           </li>
         ) : (
           <>
@@ -298,6 +307,8 @@ const TurnRow = memo(function TurnRow({
     Record<string, { message: string; answer?: string }>
   >({});
   const [retryNeedsReview, setRetryNeedsReview] = useState(false);
+  // 本轮被挡的记忆：作者看不到它，就分不清"没生效"和"不存在"。
+  const memoryNotice = memoryScopeNotice(events);
   const running = turn.outcome === 'running';
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
@@ -435,6 +446,11 @@ const TurnRow = memo(function TurnRow({
               ) : null}
             </p>
           ) : null}
+          {memoryNotice ? (
+            <p data-testid="memory-scope-notice" className="mt-1 px-1 text-meta text-ink-3">
+              记忆：本轮 {memoryNotice.withheld + memoryNotice.unjudged} 条被挡（{memoryNotice.reason}）
+            </p>
+          ) : null}
           {!running ? (
             <AnswerFooter
               prompt={turn.prompt}
@@ -555,7 +571,7 @@ function AppliedOperationReview({
       data-testid="applied-operation-review"
       className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-ink"
     >
-      <p role="status">这个旧回合缺少安全的继续记录。下面列出已经落地的操作结果；请核对后新建请求继续。</p>
+      <p role="status">这个旧回合缺少安全的继续记录。核对已落地的结果后，请新建请求继续。</p>
       {phase === 'loading' ? <p className="text-ink-2">正在读取已落地内容…</p> : null}
       {phase === 'failed' ? (
         <p role="alert" className="text-red">

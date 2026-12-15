@@ -22,6 +22,10 @@ router = APIRouter(prefix="/licenses", tags=["System"])
 #: 只允许普通文件名（不含目录分隔符、不以点开头）；实际的穿越防护在 `_resolve` 里再做一次。
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
+#: 目录自身的索引页（`docs/licenses/README.md`）：它是给维护者看的清单说明，不是随包的
+#: 第三方 notices。列进 `/api/licenses` 会让设置里的许可列表多出一条假条目。
+_INDEX_FILES = frozenset({"README.md"})
+
 
 def licenses_dir() -> Path:
     return resource_root() / "docs" / "licenses"
@@ -48,7 +52,7 @@ def list_licenses() -> dict[str, object]:
     rows = [
         {"name": path.name, "bytes": path.stat().st_size}
         for path in sorted(directory.iterdir(), key=lambda item: item.name)
-        if path.is_file() and not path.name.startswith(".")
+        if path.is_file() and not path.name.startswith(".") and path.name not in _INDEX_FILES
     ]
     return {
         "licenses": rows,

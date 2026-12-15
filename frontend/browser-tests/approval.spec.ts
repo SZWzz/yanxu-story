@@ -41,7 +41,7 @@ test.beforeAll(async () => {
   const planFile = join(tmpdir(), `approval-tool-plan-${process.pid}.json`);
   writeFileSync(
     planFile,
-    JSON.stringify([[{ id: 'call_mem_1', function: { name: 'propose_agent_memory', arguments: { kind: 'preference', content: CONTENT } } }]]),
+    JSON.stringify([[{ id: 'call_mem_1', function: { name: 'propose_agent_memory', arguments: { kind: 'workflow', content: CONTENT, layer: 'project' } } }]]),
     'utf-8',
   );
   backend = await startIsolatedBackend(BACKEND_PORT);
@@ -74,12 +74,12 @@ test.afterAll(async () => {
   await backend?.stop();
 });
 
-/** 候选那一堆：批准之前必须是空的，之后必须恰好一条。 */
+/** 项目约定那一层：批准之前必须是空的，之后必须恰好一条。 */
 async function candidateIds(): Promise<string[]> {
   const face = (await (await backend.api.get(`/api/agent/memory?project_id=${scoped}&limit=50`)).json()) as {
-    candidates?: { id: string }[];
+    layers?: { project?: { entries?: { id: string }[] } };
   };
-  return (face.candidates ?? []).map((item) => item.id);
+  return (face.layers?.project?.entries ?? []).map((item) => item.id);
 }
 
 test('审批卡：批准之前一笔都不落库，点下去之后那条记忆恰好出现一次', async ({ page }) => {
@@ -132,10 +132,10 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
   await expect.poll(async () => (await candidateIds()).length, '批准之后没有落成候选').toBe(1);
   const written = await candidateIds();
 
-  // 作者看得见的那一条：候选堆里就是这一句，而不是别的什么。
+  // 作者看得见的那一条：项目约定那一层里就是这一句，而不是别的什么。
   await openStoryPanel(page);
   await selectStoryFace(page, '记忆');
-  await expect(page.getByTestId('memory-candidate-row').filter({ hasText: CONTENT })).toHaveCount(1);
+  await expect(page.getByTestId('memory-layer-project-row').filter({ hasText: CONTENT })).toHaveCount(1);
 
   // 硬重放一次批准（绕开界面直接再 POST 那一回合）：不许写第二笔，也不许 5xx。
   const replay = await backend.api.post(
@@ -166,7 +166,7 @@ test.describe('作者按下拒绝之后', () => {
     const planFile = join(tmpdir(), `deny-tool-plan-${process.pid}.json`);
     writeFileSync(
       planFile,
-      JSON.stringify([[{ id: 'call_mem_deny', function: { name: 'propose_agent_memory', arguments: { kind: 'preference', content: DENY_CONTENT } } }]]),
+      JSON.stringify([[{ id: 'call_mem_deny', function: { name: 'propose_agent_memory', arguments: { kind: 'workflow', content: DENY_CONTENT, layer: 'project' } } }]]),
       'utf-8',
     );
     denyBackend = await startIsolatedBackend(BACKEND_PORT);
@@ -208,9 +208,9 @@ test.describe('作者按下拒绝之后', () => {
 
   async function candidates(): Promise<string[]> {
     const face = (await (await denyBackend.api.get(`/api/agent/memory?project_id=${denyProject}&limit=50`)).json()) as {
-      candidates?: { id: string }[];
+      layers?: { project?: { entries?: { id: string }[] } };
     };
-    return (face.candidates ?? []).map((item) => item.id);
+    return (face.layers?.project?.entries ?? []).map((item) => item.id);
   }
 
   test('拒绝之后那一笔既不执行也不再问，屏幕上也不留第二次批准的机会', async ({ page }) => {

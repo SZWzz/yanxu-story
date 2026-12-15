@@ -65,7 +65,8 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
       <nav ref={navigation} aria-label="蓝图阅读导航" className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-soft bg-surface py-2">
         <div className="flex min-w-0 flex-wrap gap-2">
           {names.map((name, index) => <Button
-            key={name} size="sm" variant="quiet" className="min-h-11 px-2 sm:min-h-8"
+            key={name} size="sm" variant="quiet"
+            className="min-h-11 rounded-chip bg-inset px-2.5 text-ink-2 hover:bg-hover-2 sm:min-h-8"
             aria-label={`定位${name}`} aria-controls={`${id}-group-${index}`}
             onClick={() => {
               const target = sections.current[index];

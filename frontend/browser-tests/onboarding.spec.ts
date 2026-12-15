@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   api = await apiRequest.newContext({ baseURL: ORIGIN });
   server = spawn(backendPython(join(process.cwd(), '..')), ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', '4201', '--log-level', 'warning'], {
     cwd: join(process.cwd(), '..'),
-    env: { ...process.env, NOTES_DIR: vault, PLUGINS_DIR: join(vault, 'plugins'), AUTHENTICATION_ENABLED: 'false', STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'providers.json'), OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json') },
+    env: { ...process.env, NOTES_DIR: vault, PLUGINS_DIR: join(vault, 'plugins'), AUTHENTICATION_ENABLED: 'false', STORYIDE_IDENTITY_URL: '', STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'providers.json'), OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json') },
     stdio: 'ignore',
   });
   for (let i = 0; i < 80; i++) {

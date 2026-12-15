@@ -1884,3 +1884,38 @@ describe('流式回答的可访问性', () => {
     });
   });
 });
+
+describe('本轮被挡的记忆', () => {
+  it('says how many memories were withheld and why', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '继续写' } },
+      {
+        sequence: 2,
+        type: 'memory_scope',
+        turn_id: 't1',
+        status: 'withheld',
+        payload: { withheld: [{ reason: '视角范围' }], unjudged_prose: 1 },
+      },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '好。' } },
+      { sequence: 4, type: 'run_finished', turn_id: 't1', status: 'succeeded' },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const notice = screen.getByTestId('memory-scope-notice');
+    expect(notice.textContent).toContain('2 条被挡');
+    expect(notice.textContent).toContain('视角范围');
+  });
+
+  it('stays absent when nothing was withheld', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '继续写' } },
+      { sequence: 2, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '好。' } },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded' },
+    ]);
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(screen.queryByTestId('memory-scope-notice')).toBeNull();
+  });
+});

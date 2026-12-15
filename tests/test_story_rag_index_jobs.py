@@ -139,7 +139,7 @@ def test_a_provider_failure_never_publishes_and_keeps_the_old_pointer(tmp_path, 
     _write(notes, "b.md", "新材料。")
     job = _enqueue(store, notes, request_id="req-fail")
 
-    def unavailable(store_arg, texts):
+    def unavailable(store_arg, texts, idf=None):
         raise ValueError("embedding provider unavailable")
 
     monkeypatch.setattr(story_rag, "_embed_texts", unavailable)
@@ -163,7 +163,7 @@ def test_an_invalid_batch_is_reported_as_invalid_output(tmp_path, monkeypatch):
     store, notes = _project(tmp_path)
     _write(notes, "a.md", "灯塔。")
     job = _enqueue(store, notes, request_id="req-invalid")
-    monkeypatch.setattr(story_rag, "_embed_texts", lambda s, texts: ([[0.0, 0.0, 0.0]], "builtin-local"))
+    monkeypatch.setattr(story_rag, "_embed_texts", lambda s, texts, idf=None: ([[0.0, 0.0, 0.0]], "builtin-local"))
     settled = _worker(store, notes).run_once(job["job_id"])
     assert settled["status"] == "failed"
     assert settled["error"]["code"] == "rag_index_invalid_output", settled
@@ -174,7 +174,7 @@ def test_an_unknown_outcome_is_its_own_terminal_state_and_is_not_retried(tmp_pat
     _write(notes, "a.md", "灯塔。")
     job = _enqueue(store, notes, request_id="req-unknown")
 
-    def unknown(store_arg, texts):
+    def unknown(store_arg, texts, idf=None):
         raise RagIndexOutcomeUnknown("the embedding request was delivered but not confirmed")
 
     monkeypatch.setattr(story_rag, "_embed_texts", unknown)
@@ -202,7 +202,7 @@ def test_a_lost_lease_rolls_back_the_publication(tmp_path, monkeypatch):
     monkeypatch.setattr(
         story_rag, "embedding_spec",
         lambda inner, **kwargs: dataclasses.replace(
-            original_spec(inner, **kwargs), model="storyide-local-hash-384-v2"
+            original_spec(inner, **kwargs), model="storyide-local-hash-384-v3"
         ),
     )
     job = _enqueue(store, notes, request_id="req-lease")
@@ -249,7 +249,7 @@ def test_a_model_change_before_the_run_makes_the_job_stale(tmp_path, monkeypatch
     monkeypatch.setattr(
         story_rag, "embedding_spec",
         lambda inner, **kwargs: dataclasses.replace(
-            original_spec(inner, **kwargs), model="storyide-local-hash-384-v2"
+            original_spec(inner, **kwargs), model="storyide-local-hash-384-v3"
         ),
     )
 

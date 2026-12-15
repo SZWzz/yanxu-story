@@ -174,6 +174,92 @@ def _restore_plain(name: str) -> Callable[[Any, sqlite3.Connection, Mapping[str,
     return restore
 
 
+def snapshot_blueprint(store: Any) -> dict[str, Any]:
+    """每个 scope 的当前采用版本：head + 那一版的内容。
+
+    修订链不进快照 —— 那是蓝图自己的历史，不该塞进每个提交。
+    """
+
+    with store._connect() as connection:
+        if not store._table_exists(connection, "story_blueprint_heads"):
+            return {"blueprint_heads": [], "blueprint_revisions": []}
+        heads = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM story_blueprint_heads WHERE project_id = ? ORDER BY scope_key",
+                (store.project_id,),
+            ).fetchall()
+        ]
+        revisions: list[dict[str, Any]] = []
+        for head in heads:
+            revision_id = str(head.get("current_revision_id") or "")
+            if not revision_id:
+                continue
+            row = connection.execute(
+                "SELECT * FROM story_blueprint_revisions WHERE project_id = ? AND id = ?",
+                (store.project_id, revision_id),
+            ).fetchone()
+            if row is not None:
+                revisions.append(dict(row))
+    return {"blueprint_heads": heads, "blueprint_revisions": revisions}
+
+
+def restore_blueprint_rows(
+    store: Any,
+    connection: sqlite3.Connection,
+    snapshot: Mapping[str, Any],
+) -> None:
+    if not store._table_exists(connection, "story_blueprint_heads"):
+        return
+    heads = snapshot.get("blueprint_heads") or []
+    revisions = snapshot.get("blueprint_revisions") or []
+    connection.execute(
+        "DELETE FROM story_blueprint_heads WHERE project_id = ?", (store.project_id,)
+    )
+    for revision in revisions:
+        if str(revision.get("project_id") or "") != store.project_id:
+            raise StoryStateError("commit contains a cross-project blueprint revision")
+        # 修订链只增不删：已存在就跳过。
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO story_blueprint_revisions
+            (id, project_id, scope_key, content_json, content_hash, parent_revision_id,
+             draft_id, source_json, adopted_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(revision["id"]),
+                store.project_id,
+                str(revision["scope_key"]),
+                str(revision.get("content_json") or "{}"),
+                str(revision.get("content_hash") or ""),
+                revision.get("parent_revision_id"),
+                revision.get("draft_id"),
+                str(revision.get("source_json") or "{}"),
+                str(revision.get("adopted_at") or ""),
+                str(revision.get("created_at") or ""),
+            ),
+        )
+    for head in heads:
+        if str(head.get("project_id") or "") != store.project_id:
+            raise StoryStateError("commit contains a cross-project blueprint head")
+        connection.execute(
+            """
+            INSERT INTO story_blueprint_heads
+            (project_id, scope_key, chapter_id, current_revision_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                store.project_id,
+                str(head["scope_key"]),
+                head.get("chapter_id"),
+                head.get("current_revision_id"),
+                str(head.get("created_at") or ""),
+                str(head.get("updated_at") or ""),
+            ),
+        )
+
+
 SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
     SnapshotDomain("workflow", ("audits", "findings", "waivers", "proposal_meta", "jobs", "job_events"), snapshot_workflow, _restore_workflow),
     SnapshotDomain("catalog", ("catalogs", "catalog_members"), snapshot_catalog, _restore_plain("restore_catalog_rows")),
@@ -194,6 +280,12 @@ SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
         ("time_settings", "state_changes"),
         snapshot_story_time,
         _restore_plain("restore_story_time_rows"),
+    ),
+    SnapshotDomain(
+        "blueprint",
+        ("blueprint_heads", "blueprint_revisions"),
+        snapshot_blueprint,
+        _restore_plain("restore_blueprint_rows"),
     ),
 )
 

@@ -295,26 +295,36 @@ export function BlueprintEditor({
           {current.adopted_revision_id ? `采用版本 ${current.adopted_revision_id}` : '尚无采用版本'}
           {dirty ? ' · 有未保存修改' : ''}
         </span>
+        {/*
+          动作分两组：左边是"改这一版"（编辑/放弃/保存/采用），右边是"离开这一版"
+          （打开正文、确认本章完成）。组间一根竖线，否则五个同色文字排成一行，
+          作者分不出哪个是按钮、哪个是主操作。
+        */}
         <span className="ml-auto flex flex-wrap items-center gap-1">
           {editing ? (
-            <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="quiet" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
-              放弃修改
-            </Button>
+            <>
+              <Button className={presentation ? 'h-8 rounded-control! text-red' : 'text-red'} size="sm" variant="secondary" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
+                放弃修改
+              </Button>
+              <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="secondary" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
+                {buffer?.inFlight ? '正在保存…' : '保存工作副本'}
+              </Button>
+            </>
           ) : (
-            <Button className={presentation ? 'h-8 rounded-control! text-ink-2' : undefined} size="sm" variant="quiet" onClick={startEditing} aria-label="编辑蓝图">
+            <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="secondary" onClick={startEditing} aria-label="编辑蓝图">
               编辑蓝图
             </Button>
           )}
-          {(!presentation || editing) ? <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="quiet" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
-            {buffer?.inFlight ? '正在保存…' : '保存工作副本'}
-          </Button> : null}
           {(!presentation || current.content.kind === 'book' || editing) ? <Button className={presentation ? 'h-8 rounded-control! bg-accent-ink dark:bg-accent dark:text-canvas' : undefined} size="sm" variant="accent" disabled={!canAdopt} onClick={() => { void adopt(); }}>
             采用此版本
           </Button> : null}
-          {presentation?.onOpenDocument ? <Button className="h-8 rounded-control! text-ink-2" size="sm" variant="quiet" onClick={presentation.onOpenDocument}>打开正文</Button> : null}
+          {presentation?.onOpenDocument || presentation?.chapterActions ? (
+            <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line-strong" />
+          ) : null}
+          {presentation?.onOpenDocument ? <Button className="h-8 rounded-control!" size="sm" variant="secondary" onClick={presentation.onOpenDocument}>打开正文</Button> : null}
           {presentation?.chapterActions}
           {buffer?.unknown ? (
-            <Button size="sm" variant="quiet" onClick={() => { void reconcile(); }}>核对操作结果</Button>
+            <Button size="sm" variant="secondary" onClick={() => { void reconcile(); }}>核对操作结果</Button>
           ) : null}
         </span>
       </div>

@@ -249,6 +249,7 @@ from .http.dependencies import (
     verify_api_key,
     verify_password,
 )
+from .local_secret import local_session_secret
 from .http.rate_limits import create_limiter, rate_limit
 from .http.errors import (
     http_exception_handler,
@@ -590,14 +591,11 @@ app.add_middleware(RequestTimingMiddleware)
 # 中间件在默认配置下是 no-op。放在认证中间件**之前**注册，认证仍是最外层先跑。
 app.add_middleware(LicenseGateMiddleware)
 
-# Session middleware for authentication. Local-only mode gets an ephemeral
-# secret when no persistent secret is configured; authenticated deployments
-# are rejected above until they provide an explicit secret.
-# Security: Session ID is regenerated after login to prevent session fixation attacks
-_session_secret = str(config.get('authentication', {}).get('secret_key') or '').strip()
-if not _session_secret:
-    _session_secret = secrets.token_urlsafe(32)
-    logger.info("Generated an ephemeral local session secret because no secret_key is configured")
+# Session middleware for authentication. When the deployment has no explicit
+# `authentication.secret_key`, a stable local secret is persisted under the user config
+# directory; generating a fresh one per process logs the author out on every restart.
+# Security: Session ID is regenerated after login to prevent session fixation attacks.
+_session_secret = local_session_secret(config)
 app.add_middleware(
     SessionMiddleware,
     secret_key=_session_secret,
@@ -718,27 +716,18 @@ plugin_manager = _PluginManagerCompatibilityProxy()
 
 
 def _start_runtime_plugins(runtime: AppRuntime, application: FastAPI) -> None:
+    """Start enabled signed plugins. HTTP routes are proxied by the discovery router."""
     manager = get_plugin_manager()
-    if not runtime.plugin_routes_registered:
-        plugin_api_router = APIRouter(
-            prefix="/api",
-            dependencies=[Depends(require_auth)],
-        )
-        plugin_api_router.include_router(manager.build_router())
-        application.include_router(plugin_api_router)
-        # Keep dynamically mounted plugin APIs before the SPA fallback, whose
-        # router must remain the final route group on every app instance.
-        routes = application.router.routes
-        plugin_routes = routes.pop()
-        fallback_index = next(
-            index
-            for index, route in enumerate(routes)
-            if getattr(route, "original_router", None) is pages_router
-        )
-        routes.insert(fallback_index, plugin_routes)
-        application.router._mark_routes_changed()
-        runtime.plugin_routes_registered = True
+    manager.start_all()
     manager.dispatch('on_app_startup')
+
+
+def _stop_runtime_plugins(_runtime: AppRuntime) -> None:
+    manager = get_plugin_manager()
+    try:
+        manager.dispatch('on_app_shutdown')
+    finally:
+        manager.stop_all()
 
 
 def _runtime_project_id() -> str:
@@ -1393,6 +1382,16 @@ async def reject_story_draft_candidate(candidate_id: str, project_id: str | None
         raise workflow_http_error(exc) from exc
 
 
+def _delivery_chapter_ids(value: Any) -> list[str] | None:
+    """选章导出：`None` = 整本；给了列表就只导那几章（顺序仍按稿件顺序）。"""
+
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("chapter_ids must be a list of chapter ids")
+    return [str(item) for item in value]
+
+
 @api_router.get("/story/deliveries/preview", tags=["Story Delivery"])
 async def preview_story_delivery(format: str = "markdown", project_id: str | None = None):
     try:
@@ -1404,7 +1403,10 @@ async def preview_story_delivery(format: str = "markdown", project_id: str | Non
 @api_router.post("/story/deliveries/preview", tags=["Story Delivery"])
 async def preview_story_delivery_post(data: dict, project_id: str | None = None):
     try:
-        return get_story_narrative(project_id).preview_delivery(format=data.get("format", "markdown"))
+        return get_story_narrative(project_id).preview_delivery(
+            format=data.get("format", "markdown"),
+            chapter_ids=_delivery_chapter_ids(data.get("chapter_ids")),
+        )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -1416,6 +1418,7 @@ async def create_story_delivery(data: dict, project_id: str | None = None):
             format=data.get("format", "markdown"),
             title=data.get("title"),
             source_story_commit_id=data.get("source_story_commit_id"),
+            chapter_ids=_delivery_chapter_ids(data.get("chapter_ids")),
         )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
@@ -1680,7 +1683,7 @@ async def _runtime_lifespan(_application, *, runtime: AppRuntime | None = None):
     hooks = LifecycleHooks(
         prepare_directories=lambda active: ensure_directories(active.config),
         start_plugins=lambda active, application: _start_runtime_plugins(active, application),
-        stop_plugins=lambda _active: get_plugin_manager().dispatch('on_app_shutdown'),
+        stop_plugins=lambda active: _stop_runtime_plugins(active),
         sweep_archives=lambda _active: _sweep_stale_archives(),
         recover_story_jobs=lambda _active: _recover_story_jobs(),
         start_note_index=lambda active: _warmup_note_index(
@@ -1749,9 +1752,7 @@ def create_app(snapshot=None) -> FastAPI:
     )
     application.add_middleware(GZipMiddleware, minimum_size=1000)
     application.add_middleware(LicenseGateMiddleware)
-    session_secret = str(settings.get('authentication', {}).get('secret_key') or '').strip()
-    if not session_secret:
-        session_secret = secrets.token_urlsafe(32)
+    session_secret = local_session_secret(settings)
     application.add_middleware(
         SessionMiddleware,
         secret_key=session_secret,

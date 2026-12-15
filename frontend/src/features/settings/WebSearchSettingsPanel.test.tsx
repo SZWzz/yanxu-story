@@ -51,6 +51,6 @@ describe('WebSearchSettingsPanel HeroUI fields', () => {
     const descriptionId = field.getAttribute('aria-describedby');
     expect(descriptionId).toBeTruthy();
     expect(document.getElementById(descriptionId ?? '')?.textContent)
-      .toContain('不会显示或发送回浏览器');
+      .toContain('已加密保存在本机，不会回显');
   });
 });

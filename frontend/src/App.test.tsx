@@ -320,6 +320,38 @@ describe('<App>', () => {
     );
   });
 
+  it('greets the signed-in author by name on the home screen', async () => {
+    stubRoutes({
+      '/api/config': ok(config({
+        identity: { configured: true, signedIn: true, email: 'author@example.com', displayName: '顾宁' },
+      })),
+      '/api/auth/identity/status': ok({
+        status: 'ok',
+        user: { user_id: 'usr_1', email: 'author@example.com', display_name: '顾宁', status: 'active' },
+      }),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole('heading', { name: '顾宁，今天，想把故事推进到哪一步？' }),
+    ).toBeTruthy();
+  });
+
+  it('does not paste a device label into the greeting when there is no account', async () => {
+    stubRoutes({
+      '/api/config': ok(config({ authentication: { enabled: true } })),
+      '/api/agent/sessions?': pageOf([]),
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole('heading', { name: '今天，想把故事推进到哪一步？' }),
+    ).toBeTruthy();
+  });
+
   it('calls the password workspace what it is instead of inventing an account', async () => {
     stubRoutes({
       '/api/config': ok(config({ authentication: { enabled: true } })),

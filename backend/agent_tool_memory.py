@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .agent_limits import bounded_value as _bounded
-from .agent_memory import AgentMemoryConflict, AgentMemoryStore, memory_reference_records
+from .agent_memory import (
+    AgentMemoryConflict,
+    AgentMemoryStore,
+    memory_needs_scope_gate,
+    memory_reference_records,
+)
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
 from .agent_tool_files import project_skill_material_hidden as _project_skill_material_hidden
 from .agent_tool_schemas import (
@@ -16,6 +21,19 @@ from .agent_tool_schemas import (
 )
 from .agent_tool_scope import _judgeable, _scope_window, tool_scope as _tool_scope
 from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError
+
+
+def _references_record(row: Mapping[str, Any], record_type: str, record_id: str) -> bool:
+    """这条记忆引用了指定的那条记录吗？只认 `source_refs` 里的精确 id。"""
+
+    for reference in row.get("source_refs") or []:
+        if not isinstance(reference, Mapping):
+            continue
+        kind = str(reference.get("record_type") or reference.get("type") or "").strip()
+        identifier = str(reference.get("record_id") or reference.get("id") or "").strip()
+        if kind == record_type and identifier == record_id:
+            return True
+    return False
 
 
 def _memory_gate(
@@ -93,9 +111,12 @@ def _memory_gate(
             )
             continue
         if not any(record in judgeable_keys for record in references):
-            # DEC-005：判不动 ⇒ 计数之后丢掉（不留行、也不把正文留在回包里）
-            unjudged += 1
-            continue
+            # 判不动：没有可判引用，或引用全都不可判。
+            # 偏好 / 工作约定 / 教训 / 约束是作者层的语气与流程，不含剧透 ⇒ 放行；
+            # 情节类与工作记忆仍按 DEC-005 裁掉。**判过且被挡**的那一支在上面，与 kind 无关。
+            if memory_needs_scope_gate(item):
+                unjudged += 1
+                continue
         kept.append(item)
     return kept, withheld, unjudged
 
@@ -114,12 +135,23 @@ async def _search_agent_memory(ctx: AgentToolContext, args: SearchAgentMemoryArg
         unjudged += page_unjudged
         return kept, blocked
 
-    # 检索列按融合分数排（同分稳定），所以这一格也能"往下走一格"：被挡的那条不许占掉可给那条的名额
-    long_term, withheld = _scope_window(
-        args.limit,
-        lambda offset, size: memory.search(args.query, limit=size, offset=offset),
-        judge,
-    )
+    if args.record_type and args.record_id:
+        # 按记录精确查：只回引用了这条记录的记忆。这一支不走分页窗口 ——
+        # 过滤发生在取数之后，先切再筛会漏掉排在后面的那几条。
+        rows = [
+            row
+            for row in memory.list_long_term(status="active", limit=50)
+            if _references_record(row, args.record_type, args.record_id)
+        ]
+        long_term, withheld = judge(rows[: args.limit])
+    else:
+        # 检索列按词面 + 时间排（同分稳定），所以这一格也能"往下走一格"：
+        # 被挡的那条不许占掉可给那条的名额
+        long_term, withheld = _scope_window(
+            args.limit,
+            lambda offset, size: memory.search(args.query, limit=size, offset=offset),
+            judge,
+        )
     short_term_content = str(short_term.get("content") or "")
     if active["filtered"] and short_term_content.strip():
         # 工作记忆是一份自由文本，没有任何记录引用可判：它照样能抄进秘密
@@ -195,11 +227,31 @@ def _preview_propose_agent_memory(
     args: ProposeAgentMemoryArgs,
 ) -> Mapping[str, Any]:
     del ctx
+    if args.layer in {"author", "project"}:
+        return {
+            "operation": "propose_agent_memory",
+            "summary": (
+                "写入作者偏好（立即生效，所有视角）"
+                if args.layer == "author"
+                else "写入项目约定（立即生效，仅作者档）"
+            ),
+            "target": "作者偏好" if args.layer == "author" else "项目约定",
+            "layer": args.layer,
+            "content_preview": str(args.content or "")[:800],
+            "canonical": False,
+            "risk": "low",
+            "reversible": True,
+            "requires_author_confirmation": True,
+        }
     return {
         "operation": "propose_agent_memory",
         "summary": f"保存一条待作者确认的 Agent 长期记忆（{args.kind}）",
         "target": "Agent 长期记忆",
         "kind": args.kind,
+        "record_refs": [
+            {"record_type": ref.record_type, "record_id": ref.record_id}
+            for ref in args.record_refs
+        ],
         "content_preview": str(args.content or "")[:800],
         "canonical": False,
         "risk": "medium",
@@ -208,10 +260,77 @@ def _preview_propose_agent_memory(
     }
 
 
+def _layered_store(ctx: AgentToolContext, layer: str):
+    from .agent_memory_layers import account_memory_store, project_memory_store
+
+    if layer == "author":
+        return account_memory_store(ctx.store.vault_root)
+    return project_memory_store(ctx.store)
+
+
+def _write_layered_memory(ctx: AgentToolContext, args: ProposeAgentMemoryArgs) -> dict[str, Any]:
+    """Write one entry to the account or project layer.
+
+    These two layers are always-on and author-editable, so a write takes effect on the
+    next turn instead of waiting for a candidate to be adopted.  Over capacity is an
+    explicit refusal that hands back the current list — never a silent truncation.
+    """
+
+    from .agent_memory_layers import LayeredMemoryOverCapacity
+
+    store = _layered_store(ctx, args.layer)
+    try:
+        written = store.add(args.content)
+    except LayeredMemoryOverCapacity as exc:
+        return {
+            "project_id": ctx.project_id,
+            "layer": args.layer,
+            "status": "over_capacity",
+            "message": "这一层已经写满；先合并或删掉一条再写。",
+            "usage": {
+                "used_chars": exc.used_chars,
+                "max_chars": exc.max_chars,
+                "entries": exc.entries,
+            },
+        }
+    entries = written["entries"]
+    return {
+        "project_id": ctx.project_id,
+        "layer": args.layer,
+        "status": "active",
+        "entry": entries[-1] if entries else None,
+        "revision": int(written["revision"]),
+        "usage": {
+            "used_chars": sum(len(entry["text"]) for entry in entries),
+            "max_chars": store.max_chars,
+        },
+        "message": (
+            "已写入作者偏好，下一轮起在所有视角生效。"
+            if args.layer == "author"
+            else "已写入项目约定，下一轮起在作者档生效。"
+        ),
+    }
+
+
 async def _propose_agent_memory(
     ctx: AgentToolContext,
     args: ProposeAgentMemoryArgs,
 ) -> dict[str, Any]:
+    if args.layer in {"author", "project"}:
+        return _write_layered_memory(ctx, args)
+    # 情节层必须指明它讲的是哪条记录：没有可判引用的笔记在 POV 档里只能被裁掉，
+    # 与其让它静默消失，不如在写入端就拒绝，并指向项目约定层。
+    references = [
+        {"type": ref.record_type, "id": ref.record_id} for ref in args.record_refs
+    ]
+    judgeable = ctx.store.judgeable_records(
+        [(ref.record_type, ref.record_id) for ref in args.record_refs]
+    )
+    if not judgeable:
+        raise StoryStateError(
+            "情节笔记必须指明它讲的是哪条记录（entity / fact / relationship / event / "
+            "thread / thread_node / chapter）；没有可判引用的笔记请写进项目约定层。"
+        )
     memory = AgentMemoryStore(ctx.store)
     item = memory.propose_long_term(
         kind=args.kind,
@@ -222,11 +341,12 @@ async def _propose_agent_memory(
         source_session_id=ctx.session_id,
         source_turn_id=ctx.turn_id,
         source_refs=[
+            *references,
             {
                 "type": "agent_turn",
                 "session_id": ctx.session_id,
                 "turn_id": ctx.turn_id,
-            }
+            },
         ],
         idempotency_key=_agent_idempotency_key(ctx, "propose_agent_memory"),
     )

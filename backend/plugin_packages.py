@@ -1,0 +1,562 @@
+"""Signed plugin packages: manifest, archive safety, Ed25519 signature verification.
+
+Why this exists (2026-12-14): the first plugin system loaded any `.py` dropped into
+`plugins/` inside the app process. That model cannot answer "who wrote this" or "what
+may it touch", and a single typo could take the editor down. From this change on, a
+plugin is a `.yxplugin` archive with a manifest and a publisher signature; the app
+verifies the archive before it ever runs. Unsigned files are no longer loaded.
+
+Package layout::
+
+    manifest.json
+    signature.json
+    plugin/…          the plugin's own Python package (entry points here)
+    wheels/…          optional offline dependency wheels (installed into its venv)
+    README.md / LICENSE
+
+The signature covers the canonical JSON of ``{"manifest": ..., "files": {path: sha256}}``
+where ``files`` excludes ``manifest.json`` and ``signature.json`` (the manifest is
+covered semantically; reformatting it must not invalidate a package).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import re
+import shutil
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from yanxu_plugin_sdk import PackageError as SdkPackageError
+from yanxu_plugin_sdk import verify_package as sdk_verify_package
+
+PACKAGE_SUFFIX = ".yxplugin"
+# The signature payload format is independent of the manifest schema: bumping the
+# manifest must not invalidate packages that were signed under the old payload.
+SIGNATURE_SCHEMA = 1
+MANIFEST_SCHEMAS = frozenset({1, 2})
+INSTALL_METADATA_SCHEMA = 1
+MAX_PACKAGE_BYTES = 20 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES = 80 * 1024 * 1024
+MAX_ENTRIES = 2_000
+MAX_FILE_BYTES = 20 * 1024 * 1024
+
+ALLOWED_PERMISSIONS = frozenset(
+    {
+        "notes:read",   # host hands hook content to the plugin
+        "notes:write",  # host accepts transformed content back
+        "network",      # OS confinement allows outbound network
+        "storage",      # plugin-private directory
+        "log",          # stderr is captured into the server log
+        "agent:tools",  # may contribute Agent tools
+        "ui:pages",     # may contribute pages/settings
+        "story:read",   # may read structured story data through the host API
+        "story:propose",  # may stage story proposals (never commit)
+        "provider:read",  # may read an allow-listed model provider key via the host API
+    }
+)
+ROOT_FILES = frozenset({"manifest.json", "signature.json"})
+ROOT_PREFIXES = ("plugin/", "wheels/")
+ROOT_EXTRA = frozenset({"README.md", "README.txt", "LICENSE", "LICENSE.md", "NOTICE"})
+
+_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?$")
+_ENTRY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class PluginPackageError(ValueError):
+    """A package the host refuses to run; ``code`` is stable for the HTTP layer."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class PluginPageSpec:
+    id: str
+    title: str
+    nav: str
+    layout: dict[str, Any]
+    permissions: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "nav": self.nav,
+            "layout": self.layout,
+            "permissions": list(self.permissions),
+        }
+
+
+@dataclass(frozen=True)
+class PluginToolSpec:
+    name: str
+    title: str
+    description: str
+    input_schema: dict[str, Any]
+    access: str
+    risk: str
+    timeout_seconds: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "input_schema": self.input_schema,
+            "access": self.access,
+            "risk": self.risk,
+            "timeout_seconds": self.timeout_seconds,
+        }
+
+
+@dataclass(frozen=True)
+class PluginManifest:
+    schema: int
+    id: str
+    name: str
+    version: str
+    entry: str
+    publisher: str
+    description: str
+    permissions: tuple[str, ...]
+    python: str
+    homepage: str
+    tools: tuple[PluginToolSpec, ...] = ()
+    pages: tuple[PluginPageSpec, ...] = ()
+    settings_schema: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "entry": self.entry,
+            "publisher": self.publisher,
+            "description": self.description,
+            "permissions": list(self.permissions),
+            "python": self.python,
+            "homepage": self.homepage,
+            "tools": [tool.as_dict() for tool in self.tools],
+            "pages": [page.as_dict() for page in self.pages],
+            "settings_schema": self.settings_schema,
+        }
+
+
+@dataclass(frozen=True)
+class VerifiedPackage:
+    manifest: PluginManifest
+    fingerprint: str
+    key_id: str
+    public_key_b64: str
+    archive: bytes
+    files: dict[str, str]
+
+    @property
+    def archive_sha256(self) -> str:
+        return hashlib.sha256(self.archive).hexdigest()
+
+
+def canonical_json(value: Any) -> bytes:
+    """Stable bytes for signing/verifying. Reformatting a file must not break a signature."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def parse_manifest(raw: bytes) -> PluginManifest:
+    """Public wrapper used by the signing CLI; runtime verification goes through ``verify_package``."""
+    return _parse_manifest(raw)[0]
+
+
+def fingerprint_of(public_key_b64: str) -> str:
+    raw = base64.b64decode(public_key_b64)
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _safe_name(name: str) -> bool:
+    if name.startswith(("/", "\\")) or "\\" in name or "\x00" in name:
+        return False
+    if re.match(r"^[A-Za-z]:", name):
+        return False
+    parts = name.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+
+def _entry_path(entry: str) -> str:
+    module = entry.split(":", 1)[0]
+    return module.replace(".", "/")
+
+
+def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PluginPackageError("invalid_manifest", "manifest.json 不是合法的 JSON") from exc
+    if not isinstance(data, dict):
+        raise PluginPackageError("invalid_manifest", "manifest.json 必须是对象")
+    schema = data.get("schema")
+    if schema not in MANIFEST_SCHEMAS:
+        raise PluginPackageError("unsupported_schema", "插件包 schema 版本不受支持")
+
+    def text(key: str, *, required: bool = True, default: str = "") -> str:
+        value = data.get(key, default)
+        if not isinstance(value, str) or (required and not value.strip()):
+            raise PluginPackageError("invalid_manifest", f"manifest 缺少 {key}")
+        return value.strip()
+
+    plugin_id = text("id")
+    if not _ID_RE.match(plugin_id):
+        raise PluginPackageError("invalid_manifest", "插件 id 只能是小写字母、数字与下划线")
+    version = text("version")
+    if not _VERSION_RE.match(version):
+        raise PluginPackageError("invalid_manifest", "插件 version 不是合法的版本号")
+    entry = text("entry")
+    if not _ENTRY_RE.match(entry):
+        raise PluginPackageError("invalid_manifest", "entry 必须是 package.module:Class")
+
+    permissions_value = data.get("permissions", [])
+    if not isinstance(permissions_value, list) or not all(
+        isinstance(item, str) for item in permissions_value
+    ):
+        raise PluginPackageError("invalid_manifest", "permissions 必须是字符串数组")
+    permissions = tuple(dict.fromkeys(item.strip() for item in permissions_value if item.strip()))
+    unknown = sorted(set(permissions) - ALLOWED_PERMISSIONS)
+    if unknown:
+        raise PluginPackageError("unknown_permission", f"未知权限：{', '.join(unknown)}")
+    if "notes:write" in permissions and "notes:read" not in permissions:
+        raise PluginPackageError("invalid_manifest", "notes:write 必须同时声明 notes:read")
+
+    tools = _parse_tools(data.get("contributes"), schema=schema, permissions=permissions)
+    pages, settings_schema = _parse_pages_and_settings(
+        data.get("contributes"), schema=schema, permissions=permissions
+    )
+
+    manifest = PluginManifest(
+        schema=schema,
+        id=plugin_id,
+        name=text("name"),
+        version=version,
+        entry=entry,
+        publisher=text("publisher"),
+        description=text("description", required=False),
+        permissions=permissions,
+        python=text("python", required=False, default=">=3.11"),
+        homepage=text("homepage", required=False),
+        tools=tools,
+        pages=pages,
+        settings_schema=settings_schema,
+    )
+    return manifest, data
+
+
+
+def _parse_tools(
+    contributes: Any, *, schema: int, permissions: tuple[str, ...]
+) -> tuple[PluginToolSpec, ...]:
+    if contributes is None:
+        return ()
+    if schema != 2:
+        raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
+    if not isinstance(contributes, dict):
+        raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
+    raw_tools = contributes.get("tools", [])
+    if not isinstance(raw_tools, list):
+        raise PluginPackageError("invalid_manifest", "contributes.tools 必须是数组")
+    if raw_tools and "agent:tools" not in permissions:
+        raise PluginPackageError("invalid_manifest", "声明工具必须同时申请 agent:tools 权限")
+
+    tools: list[PluginToolSpec] = []
+    seen: set[str] = set()
+    for item in raw_tools:
+        if not isinstance(item, dict):
+            raise PluginPackageError("invalid_manifest", "contributes.tools 里有非对象条目")
+        name = item.get("name")
+        if not isinstance(name, str) or not re.match(r"^[a-z][a-z0-9_]{1,40}$", name):
+            raise PluginPackageError("invalid_manifest", "工具名只能是小写字母、数字与下划线（2–41 字符）")
+        if name in seen:
+            raise PluginPackageError("invalid_manifest", f"工具名重复：{name}")
+        seen.add(name)
+        description = item.get("description")
+        if not isinstance(description, str) or not description.strip():
+            raise PluginPackageError("invalid_manifest", f"工具 {name} 缺少 description")
+        title = item.get("title", name)
+        if not isinstance(title, str):
+            raise PluginPackageError("invalid_manifest", f"工具 {name} 的 title 必须是字符串")
+        input_schema = item.get("input_schema")
+        if not isinstance(input_schema, dict) or input_schema.get("type") != "object":
+            raise PluginPackageError("invalid_manifest", f"工具 {name} 的 input_schema 必须是 type=object 的 JSON Schema")
+        try:
+            Draft202012Validator.check_schema(input_schema)
+        except SchemaError as exc:
+            raise PluginPackageError("invalid_manifest", f"工具 {name} 的 input_schema 不合法：{exc.message}") from exc
+        access = item.get("access", "read")
+        if access != "read":
+            # Phase 1 only ships read-only tools; propose/write arrive in phase 4.
+            raise PluginPackageError("invalid_manifest", f"工具 {name}：第一版只允许 access=read")
+        risk = item.get("risk", "low")
+        if risk != "low":
+            raise PluginPackageError("invalid_manifest", f"工具 {name}：只读工具必须是 risk=low")
+        if item.get("requires_approval") is True:
+            raise PluginPackageError("invalid_manifest", f"工具 {name}：只读工具不需要审批")
+        timeout = item.get("timeout_seconds", 10)
+        if not isinstance(timeout, (int, float)) or not 1 <= float(timeout) <= 30:
+            raise PluginPackageError("invalid_manifest", f"工具 {name} 的 timeout_seconds 必须在 1–30 之间")
+        tools.append(PluginToolSpec(
+            name=name,
+            title=title.strip() or name,
+            description=description.strip(),
+            input_schema=input_schema,
+            access="read",
+            risk="low",
+            timeout_seconds=float(timeout),
+        ))
+    return tuple(tools)
+
+
+
+def _parse_pages_and_settings(
+    contributes: Any, *, schema: int, permissions: tuple[str, ...]
+) -> tuple[tuple[PluginPageSpec, ...], dict[str, Any] | None]:
+    if contributes is None:
+        return (), None
+    if schema != 2:
+        raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
+    if not isinstance(contributes, dict):
+        raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
+    raw_pages = contributes.get("pages", [])
+    if not isinstance(raw_pages, list):
+        raise PluginPackageError("invalid_manifest", "contributes.pages 必须是数组")
+    if raw_pages and "ui:pages" not in permissions:
+        raise PluginPackageError("invalid_manifest", "声明页面必须同时申请 ui:pages 权限")
+
+    pages: list[PluginPageSpec] = []
+    seen: set[str] = set()
+    for item in raw_pages:
+        if not isinstance(item, dict):
+            raise PluginPackageError("invalid_manifest", "contributes.pages 里有非对象条目")
+        page_id = item.get("id")
+        if not isinstance(page_id, str) or not re.match(r"^[a-z][a-z0-9_]{1,40}$", page_id):
+            raise PluginPackageError("invalid_manifest", "页面 id 只能是小写字母、数字与下划线（2–41 字符）")
+        if page_id in seen:
+            raise PluginPackageError("invalid_manifest", f"页面 id 重复：{page_id}")
+        seen.add(page_id)
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise PluginPackageError("invalid_manifest", f"页面 {page_id} 缺少 title")
+        nav = item.get("nav", "workspace")
+        if nav != "workspace":
+            raise PluginPackageError("invalid_manifest", f"页面 {page_id}：第一版只支持 nav=workspace")
+        layout = item.get("layout")
+        if not isinstance(layout, dict) or layout.get("kind") not in {"markdown", "list", "dashboard", "iframe"}:
+            raise PluginPackageError(
+                "invalid_manifest",
+                f"页面 {page_id} 的 layout.kind 必须是 markdown/list/dashboard/iframe",
+            )
+        if layout.get("kind") == "iframe":
+            entry = layout.get("entry", f"pages/{page_id}/index.html")
+            if not isinstance(entry, str) or not entry or entry.startswith("/") or ".." in entry.split("/"):
+                raise PluginPackageError("invalid_manifest", f"页面 {page_id} 的 iframe entry 必须是包内相对路径")
+            layout = {**layout, "entry": entry}
+        page_permissions = item.get("permissions", [])
+        if not isinstance(page_permissions, list) or not all(
+            isinstance(value, str) and value in ALLOWED_PERMISSIONS for value in page_permissions
+        ):
+            raise PluginPackageError("invalid_manifest", f"页面 {page_id} 的 permissions 不合法")
+        pages.append(PluginPageSpec(
+            id=page_id,
+            title=title.strip(),
+            nav="workspace",
+            layout=layout,
+            permissions=tuple(page_permissions),
+        ))
+
+    settings = contributes.get("settings")
+    settings_schema: dict[str, Any] | None = None
+    if settings is not None:
+        if "ui:pages" not in permissions:
+            raise PluginPackageError("invalid_manifest", "声明设置必须同时申请 ui:pages 权限")
+        if not isinstance(settings, dict) or not isinstance(settings.get("schema"), dict):
+            raise PluginPackageError("invalid_manifest", "contributes.settings.schema 必须是 JSON Schema 对象")
+        settings_schema = settings["schema"]
+        if settings_schema.get("type") != "object":
+            raise PluginPackageError("invalid_manifest", "contributes.settings.schema 必须是 type=object")
+        try:
+            Draft202012Validator.check_schema(settings_schema)
+        except SchemaError as exc:
+            raise PluginPackageError("invalid_manifest", f"设置 schema 不合法：{exc.message}") from exc
+    return tuple(pages), settings_schema
+
+
+def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:
+    """Validate every member and return ``path -> sha256`` plus the member order."""
+    if len(archive.infolist()) > MAX_ENTRIES:
+        raise PluginPackageError("too_large", "插件包文件数过多")
+    total = 0
+    hashes: dict[str, str] = {}
+    names: list[str] = []
+    for info in archive.infolist():
+        name = info.filename
+        if info.is_dir():
+            continue
+        if not _safe_name(name):
+            raise PluginPackageError("unsafe_path", f"插件包含不安全路径：{name}")
+        if info.flag_bits & 0x1:
+            raise PluginPackageError("encrypted_archive", "不支持加密的插件包")
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise PluginPackageError("unsafe_path", "插件包不能包含符号链接")
+        total += info.file_size
+        if info.file_size > MAX_FILE_BYTES or total > MAX_UNCOMPRESSED_BYTES:
+            raise PluginPackageError("too_large", "插件包解压后过大")
+        if name in hashes or name in names:
+            raise PluginPackageError("duplicate_entry", f"插件包有重复条目：{name}")
+        if not (name in ROOT_FILES or name in ROOT_EXTRA or name.startswith(ROOT_PREFIXES)):
+            raise PluginPackageError("unsafe_path", f"插件包里有不允许的顶层文件：{name}")
+        hashes[name] = hashlib.sha256(archive.read(info)).hexdigest()
+        names.append(name)
+    return hashes, names
+
+
+def _load_signature(raw: bytes) -> dict[str, str]:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PluginPackageError("missing_signature", "signature.json 无法解析") from exc
+    if not isinstance(data, dict):
+        raise PluginPackageError("missing_signature", "signature.json 必须是对象")
+    if data.get("algorithm") != "ed25519":
+        raise PluginPackageError("invalid_signature", "只支持 ed25519 签名")
+    for key in ("public_key", "signature"):
+        if not isinstance(data.get(key), str) or not data[key]:
+            raise PluginPackageError("invalid_signature", f"signature.json 缺少 {key}")
+    return {
+        "public_key": data["public_key"],
+        "signature": data["signature"],
+        "key_id": str(data.get("key_id") or ""),
+        "signed_at": str(data.get("signed_at") or ""),
+    }
+
+
+def verify_package(archive_bytes: bytes) -> VerifiedPackage:
+    # The shared SDK is the authority for archive/signature verification; this module
+    # still parses the richer manifest dataclasses the application needs.
+    try:
+        sdk_verify_package(archive_bytes)
+    except SdkPackageError as exc:
+        raise PluginPackageError(exc.code, str(exc)) from exc
+    if len(archive_bytes) > MAX_PACKAGE_BYTES:
+        raise PluginPackageError("too_large", "插件包超过 20 MB")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(archive_bytes))
+    except zipfile.BadZipFile as exc:
+        raise PluginPackageError("invalid_archive", "不是有效的插件包（zip）") from exc
+
+    with archive:
+        names = {info.filename for info in archive.infolist()}
+        if "manifest.json" not in names:
+            raise PluginPackageError("missing_manifest", "插件包缺少 manifest.json")
+        if "signature.json" not in names:
+            raise PluginPackageError("missing_signature", "插件包没有签名，拒绝安装")
+        manifest, manifest_raw = _parse_manifest(archive.read("manifest.json"))
+        hashes, _ = _read_files(archive)
+        signature = _load_signature(archive.read("signature.json"))
+
+    # The entry point has to exist as a module (package or plain module).
+    entry_path = _entry_path(manifest.entry)
+    if (
+        f"{entry_path}.py" not in hashes
+        and f"{entry_path}/__init__.py" not in hashes
+    ):
+        raise PluginPackageError("entry_missing", f"entry 指向的模块不存在：{entry_path}")
+
+    payload = {
+        "schema": SIGNATURE_SCHEMA,
+        "manifest": manifest_raw,
+        "files": {path: digest for path, digest in hashes.items()
+                  if path not in ("manifest.json", "signature.json")},
+    }
+    try:
+        public_key = Ed25519PublicKey.from_public_bytes(
+            base64.b64decode(signature["public_key"], validate=True)
+        )
+        public_key.verify(
+            base64.b64decode(signature["signature"], validate=True),
+            canonical_json(payload),
+        )
+    except (InvalidSignature, ValueError) as exc:
+        raise PluginPackageError("invalid_signature", "签名校验失败：包内容或清单被改过") from exc
+
+    fingerprint = fingerprint_of(signature["public_key"])
+    if signature["key_id"] and signature["key_id"] != fingerprint:
+        raise PluginPackageError("invalid_signature", "签名里的 key_id 与公钥指纹不一致")
+
+    return VerifiedPackage(
+        manifest=manifest,
+        fingerprint=fingerprint,
+        key_id=signature["key_id"] or fingerprint,
+        public_key_b64=signature["public_key"],
+        archive=archive_bytes,
+        files=hashes,
+    )
+
+
+def read_package(path: str | Path) -> VerifiedPackage:
+    source = Path(path)
+    try:
+        size = source.stat().st_size
+    except OSError as exc:
+        raise PluginPackageError("missing_package", f"读不到插件包：{source.name}") from exc
+    if size > MAX_PACKAGE_BYTES:
+        raise PluginPackageError("too_large", "插件包超过 20 MB")
+    return verify_package(source.read_bytes())
+
+
+def installed_metadata(verified: VerifiedPackage) -> dict[str, Any]:
+    return {
+        "schema": INSTALL_METADATA_SCHEMA,
+        "manifest": verified.manifest.as_dict(),
+        "fingerprint": verified.fingerprint,
+        "public_key": verified.public_key_b64,
+        "archive_sha256": verified.archive_sha256,
+        "files": verified.files,
+    }
+
+
+def extract_verified(verified: VerifiedPackage, target: Path) -> dict[str, Any]:
+    """Write a verified archive to ``target`` atomically, never overwriting an install."""
+    if target.exists():
+        raise PluginPackageError("already_installed", f"插件 {verified.manifest.id} 已经安装")
+    staging = target.parent / f".{target.name}.install-{hashlib.sha256(verified.archive).hexdigest()[:12]}"
+    if staging.exists():
+        raise PluginPackageError("install_in_progress", "同一插件包正在安装")
+    staging.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(io.BytesIO(verified.archive)) as archive:
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                destination = staging / info.filename
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive.read(info))
+        (staging / ".installed.json").write_text(
+            json.dumps(installed_metadata(verified), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        staging.rename(target)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return installed_metadata(verified)

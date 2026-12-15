@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import shutil
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
 
 from ... import note_index
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import safe_error_message, workflow_http_error
 from ...http.rate_limits import rate_limit
+from ...plugin_environment import PluginEnvironmentError, ensure_plugin_environment
 from ...plugin_host import get_plugin_manager
+from ...plugin_packages import (
+    MAX_PACKAGE_BYTES,
+    PluginPackageError,
+    extract_verified,
+    verify_package,
+)
+from ...plugins import PluginRouteError
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
 from ...story_knowledge import build_unified_graph
 from ...story_state import StoryStateError
@@ -64,7 +74,11 @@ async def search(
         else:
             results = search_notes(get_project_notes_dir(project_id), q)
 
-        hooked = get_plugin_manager().dispatch("on_search", query=q, results=results)
+        hooked = get_plugin_manager().dispatch(
+            "on_search", query=q, results=results,
+            notes_dir=get_project_notes_dir(project_id),
+            project_id=project_id or current_runtime().project_id,
+        )
         plugin_replaced = hooked is not results
         results = hooked
 
@@ -124,27 +138,287 @@ async def get_graph(
 
 @api_router.get("/plugins", tags=["Plugins"])
 async def list_plugins():
-    """List all available plugins."""
+    """List installed signed plugins with status, permissions and publisher fingerprint."""
     return {"plugins": get_plugin_manager().list_plugins()}
+
+
+async def _read_plugin_upload(file: UploadFile) -> bytes:
+    data = await file.read(MAX_PACKAGE_BYTES + 1)
+    if len(data) > MAX_PACKAGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "too_large", "message": "插件包超过 20 MB"},
+        )
+    return data
+
+
+def _package_error(exc: PluginPackageError) -> HTTPException:
+    return HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)})
+
+
+@api_router.post("/plugins/inspect", tags=["Plugins"])
+@rate_limit("20/minute")
+async def inspect_plugin(request: Request, file: UploadFile = File(...)):
+    """Verify a package before installing: publisher, fingerprint, permissions."""
+    try:
+        verified = verify_package(await _read_plugin_upload(file))
+    except PluginPackageError as exc:
+        raise _package_error(exc) from exc
+    manager = get_plugin_manager()
+    return {
+        "manifest": verified.manifest.as_dict(),
+        "fingerprint": verified.fingerprint,
+        "public_key": verified.public_key_b64,
+        "trusted": manager.trust_store.is_trusted(
+            verified.fingerprint, verified.public_key_b64
+        ),
+        "archive_sha256": verified.archive_sha256,
+    }
+
+
+@api_router.post("/plugins/install", tags=["Plugins"])
+@rate_limit("10/minute")
+async def install_plugin(
+    request: Request,
+    file: UploadFile = File(...),
+    fingerprint: str = Form(...),
+    trust: bool = Form(False),
+):
+    """Install a verified package, pinning a new publisher key only on explicit trust."""
+    try:
+        verified = verify_package(await _read_plugin_upload(file))
+    except PluginPackageError as exc:
+        raise _package_error(exc) from exc
+    if fingerprint != verified.fingerprint:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "fingerprint_mismatch",
+                "message": "安装确认的指纹与包内签名不一致，请重新选择文件",
+            },
+        )
+
+    manager = get_plugin_manager()
+    if manager.get(verified.manifest.id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "already_installed", "message": "这个插件已经安装；先卸载再安装新版本"},
+        )
+    trusted = manager.trust_store.is_trusted(verified.fingerprint, verified.public_key_b64)
+    if not trusted:
+        if not trust:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "untrusted_publisher",
+                    "message": "发布者尚未被信任",
+                    "publisher": verified.manifest.publisher,
+                    "fingerprint": verified.fingerprint,
+                    "public_key": verified.public_key_b64,
+                },
+            )
+        manager.trust_store.trust(
+            fingerprint=verified.fingerprint,
+            publisher=verified.manifest.publisher,
+            public_key=verified.public_key_b64,
+        )
+
+    target = manager.packages_dir / verified.manifest.id
+    try:
+        extract_verified(verified, target)
+    except PluginPackageError as exc:
+        raise _package_error(exc) from exc
+    try:
+        ensure_plugin_environment(target, manager.data_dir / verified.manifest.id)
+    except PluginEnvironmentError as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        raise HTTPException(
+            status_code=400, detail={"code": "environment_failed", "message": str(exc)}
+        ) from exc
+
+    manager.reload()
+    manager.start_all()
+    described = manager.enable_plugin(verified.manifest.id)
+    return {"installed": described, "plugins": manager.list_plugins()}
+
+
+@api_router.get("/plugins/market")
+async def marketplace_catalog():
+    from ...plugin_market import MarketplaceError, fetch_catalog
+
+    runtime = current_runtime()
+    try:
+        catalog = fetch_catalog(runtime)
+    except MarketplaceError as exc:
+        raise HTTPException(
+            status_code=exc.status,
+            detail={"code": exc.code, "message": str(exc), **({"extra": exc.detail} if exc.detail else {})},
+        ) from exc
+    manager = get_plugin_manager()
+    rows = []
+    for plugin in catalog["plugins"]:
+        installed = manager.get(str(plugin.get("id") or ""))
+        rows.append({
+            **plugin,
+            "installed": installed is not None,
+            "installed_version": installed.manifest.version if installed else None,
+            "enabled": installed.enabled if installed else None,
+        })
+    return {
+        "revision": catalog["revision"],
+        "generated_at": catalog["generated_at"],
+        "cached": catalog.get("cached", False),
+        "cached_at": catalog.get("cached_at", ""),
+        "plugins": rows,
+    }
+
+
+@api_router.post("/plugins/market/install")
+async def marketplace_install(payload: dict = Body(...)):
+    from ...plugin_market import MarketplaceError, install
+
+    plugin_id = str(payload.get("id") or "").strip()
+    version = payload.get("version")
+    trust = payload.get("trust") is True
+    if not plugin_id:
+        raise HTTPException(status_code=422, detail={"code": "invalid_request", "message": "id is required"})
+    try:
+        installed = install(
+            current_runtime(), plugin_id,
+            str(version) if version is not None else None,
+            trust=trust,
+        )
+    except MarketplaceError as exc:
+        raise HTTPException(
+            status_code=exc.status,
+            detail={"code": exc.code, "message": str(exc), **({"extra": exc.detail} if exc.detail else {})},
+        ) from exc
+    return {"installed": installed, "plugins": get_plugin_manager().list_plugins()}
+
+
+@api_router.get("/plugins/{plugin_name}/settings")
+async def get_plugin_settings(plugin_name: str):
+    from ...plugins import PluginToolError
+
+    try:
+        values = get_plugin_manager().get_settings(plugin_name)
+    except PluginToolError as exc:
+        status = 404 if exc.code == "plugin_not_found" else 400
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
+    plugin = get_plugin_manager().get(plugin_name)
+    return {
+        "values": values,
+        "schema": plugin.manifest.settings_schema if plugin else None,
+    }
+
+
+@api_router.put("/plugins/{plugin_name}/settings")
+async def put_plugin_settings(plugin_name: str, values: dict = Body(...)):
+    from ...plugins import PluginToolError
+
+    try:
+        saved = get_plugin_manager().save_settings(plugin_name, values)
+    except PluginToolError as exc:
+        status = 404 if exc.code == "plugin_not_found" else 400
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
+    return {"values": saved}
+
+
+@api_router.delete("/plugins/{plugin_name}", tags=["Plugins"])
+@rate_limit("10/minute")
+async def uninstall_plugin(request: Request, plugin_name: str):
+    """Stop and remove an installed plugin (package and its private storage)."""
+    manager = get_plugin_manager()
+    try:
+        manager.uninstall(plugin_name)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "plugin_not_found", "message": f"插件 {plugin_name} 不存在"},
+        ) from exc
+    return {"success": True, "plugin": plugin_name, "plugins": manager.list_plugins()}
 
 
 @api_router.post("/plugins/{plugin_name}/toggle", tags=["Plugins"])
 @rate_limit("10/minute")
 async def toggle_plugin(request: Request, plugin_name: str, enabled: dict):
     """Enable or disable a plugin."""
+    manager = get_plugin_manager()
     try:
-        is_enabled = enabled.get("enabled", False)
-        if is_enabled:
-            get_plugin_manager().enable_plugin(plugin_name)
-        else:
-            get_plugin_manager().disable_plugin(plugin_name)
-
-        return {"success": True, "plugin": plugin_name, "enabled": is_enabled}
+        is_enabled = bool(enabled.get("enabled", False))
+        described = (
+            manager.enable_plugin(plugin_name) if is_enabled else manager.disable_plugin(plugin_name)
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "plugin_not_found", "message": f"插件 {plugin_name} 不存在"},
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
             detail=safe_error_message(exc, "Failed to toggle plugin"),
+        ) from exc
+    return {
+        "success": True,
+        "plugin": plugin_name,
+        "enabled": described["enabled"],
+        "status": described["status"],
+        "error": described["error"],
+    }
+
+
+# Keep this proxy after the static /plugins routes: FastAPI matches in declaration order,
+# so /plugins/{id}/toggle must win before the catch-all.
+@api_router.api_route(
+    "/plugins/{plugin_name}/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    tags=["Plugins"],
+    include_in_schema=False,
+)
+@rate_limit("120/minute")
+async def plugin_http(plugin_name: str, path: str, request: Request):
+    """Proxy a request to the plugin's own HTTP routes inside its sandboxed process."""
+    body = await request.body()
+    headers = {
+        key.lower(): value
+        for key, value in request.headers.items()
+        if key.lower() in {"content-type", "accept", "accept-language"}
+    }
+    project_id = request.query_params.get("project_id")
+    try:
+        result = get_plugin_manager().route(
+            plugin_name,
+            method=request.method,
+            path="/" + path if path else "/",
+            query=request.url.query,
+            headers=headers,
+            body=body,
+            notes_dir=get_project_notes_dir(project_id) if project_id else None,
+            project_id=project_id,
         )
+    except PluginRouteError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+    response_headers = {
+        key: value
+        for key, value in (result.get("headers") or {}).items()
+        if key.lower() not in {"content-length", "transfer-encoding", "connection"}
+    }
+    if path.startswith("pages/"):
+        # Sandboxed iframe documents may run inline script, but no network, no external
+        # assets, and they may not escape the host's frame ancestry.
+        response_headers["content-security-policy"] = (
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "img-src data:; connect-src 'none'; frame-ancestors 'self'"
+        )
+        response_headers["cache-control"] = "no-store"
+    return Response(
+        content=base64.b64decode(result.get("body") or ""),
+        status_code=int(result.get("status", 502)),
+        headers=response_headers,
+    )
 
 
 @api_router.get("/index/stats", tags=["System"])
@@ -163,7 +437,7 @@ async def get_stats(request: Request, project_id: str | None = None):
         summary = note_index.summary(notes_dir)
 
         templates_count = len(get_templates(notes_dir))
-        enabled_plugins = sum(1 for plugin in get_plugin_manager().plugins.values() if plugin.enabled)
+        enabled_plugins = sum(1 for plugin in get_plugin_manager().list_plugins() if plugin['enabled'])
 
         version = "unknown"
         version_file = Path(__file__).resolve().parents[3] / "VERSION"

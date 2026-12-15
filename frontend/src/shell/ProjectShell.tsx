@@ -1,6 +1,7 @@
 import type { GuideBlueprintTarget } from '../features/creation-guidance/service';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
+import { fetchPlugins } from '../services/plugins';
 import type { AccountView } from '../components/ui/AccountMenu';
 import type { SidebarSessionActionResult } from '../components/ui/ConversationActions';
 import { Button } from '../components/ui/Button';
@@ -15,7 +16,7 @@ import { useBlueprintStore } from '../features/blueprint/state';
 import type { QuickOpenTarget } from './QuickOpenDialog';
 import { writeWorkspaceLocation } from '../state/workspaceLocation';
 import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/layout';
-import { WORKSPACE_SECTION_LABELS, type WorkspaceSection } from '../domain/workspace';
+import { WORKSPACE_SECTION_LABELS, isPluginSection, pluginSection, type WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
@@ -35,6 +36,14 @@ function createLazySettingsPage() {
 }
 
 const InitialSettingsPage = createLazySettingsPage();
+
+function createLazyVersionWorkspace() {
+  return lazy(() => import('../features/version/VersionWorkspace').then(({ VersionWorkspace }) => ({
+    default: VersionWorkspace,
+  })));
+}
+
+const InitialVersionWorkspace = createLazyVersionWorkspace();
 
 function createLazyProjectSwitcher() {
   return lazy(() => import('../features/projects/ProjectSwitcher').then(({ ProjectSwitcher }) => ({
@@ -64,6 +73,7 @@ export function ProjectShell({
   config,
   account = null,
   accountLoading = false,
+  authorName = '',
   onAccountLogout,
   onAccountRelogin,
   onAccountSwitch,
@@ -101,6 +111,8 @@ export function ProjectShell({
   config: AppConfig;
   account?: AccountView | null;
   accountLoading?: boolean;
+  /** 首页问候里的作者名；空串表示不拼名字（密码工作区没有"人"）。 */
+  authorName?: string;
   onAccountLogout?: () => void;
   onAccountRelogin?: () => void;
   onAccountSwitch?: () => void;
@@ -142,7 +154,17 @@ export function ProjectShell({
   /** 左栏「文稿 N」的 N。 */
   documentCount?: number;
 }) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  /**
+   * 中栏一时刻只站一个工作面（2026-12-13 评审 P0）。
+   *
+   * 以前 `settingsOpen` 与 `versionOpen` 是两个独立布尔：从版本管理点设置，两块
+   * 会并排出现、两块都高亮，版本详情只剩 166px。作者看到的是"两个当前工作面"，
+   * 而产品只有一个中栏。这里收敛成单一状态，入口只改它，渲染只认它。
+   */
+  const [centerSurface, setCenterSurface] = useState<'task' | 'settings' | 'version'>('task');
+  const settingsOpen = centerSurface === 'settings';
+  const versionOpen = centerSurface === 'version';
+  const [versionTab, setVersionTab] = useState<'canon' | 'prose' | 'blueprint' | 'proposals'>('canon');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [focusProject, setFocusProject] = useState<string | null>(null);
   const [quickOpenFor, setQuickOpenFor] = useState<string | null>(null);
@@ -163,6 +185,39 @@ export function ProjectShell({
   /** 被拦下来的那个目标项目；非空时界面上就在问作者。 */
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
+  const [pluginPages, setPluginPages] = useState<{ section: WorkspaceSection; title: string }[]>([]);
+  const [pluginPagesLoaded, setPluginPagesLoaded] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      void fetchPlugins().then((result) => {
+        if (!live) return;
+        if (result.kind !== 'ok') {
+          setPluginPages([]);
+          setPluginPagesLoaded(true);
+          return;
+        }
+        setPluginPages(result.plugins.flatMap((plugin) => (plugin.pages ?? [])
+          .filter((page) => page.nav === 'workspace')
+          .map((page) => ({ section: pluginSection(plugin.id, page.id), title: page.title }))));
+        setPluginPagesLoaded(true);
+      });
+    };
+    refresh();
+    window.addEventListener('storyide:plugins-changed', refresh);
+    return () => {
+      live = false;
+      window.removeEventListener('storyide:plugins-changed', refresh);
+    };
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!pluginPagesLoaded) return;
+    if (isPluginSection(workspaceSection) && !pluginPages.some((page) => page.section === workspaceSection)) {
+      setWorkspaceSection('task');
+    }
+  }, [pluginPages, pluginPagesLoaded, workspaceSection]);
 
   /**
    * 蓝图面此刻浏览的那一章（B10）：只看**显式在蓝图面上**选的那一章，避免其它面上的
@@ -235,8 +290,20 @@ export function ProjectShell({
     const layout = useLayoutStore.getState();
     if (layout.mode === 'maximized') toggleDockMaximized();
     if (useLayoutStore.getState().mode === 'single-pane') showTaskPane();
+    // 中栏太窄时文稿栏先让位：1280 下并排只剩 ~400px，设置表单会被压成一条缝。
+    // 1512 下仍有 ~500px，保留"边看文稿边改设置"的既定用法。
+    const current = useLayoutStore.getState();
+    if (
+      current.mode === 'split' &&
+      current.dockOpen &&
+      mainWidth(current.viewportWidth, current.sidebarCollapsed || current.sidebarIsDrawer) -
+        current.dockWidthPx <
+        480
+    ) {
+      closeDock();
+    }
     setSettingsMountedFor(projectId);
-    setSettingsOpen(true);
+    setCenterSurface('settings');
     if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
   }
 
@@ -247,8 +314,38 @@ export function ProjectShell({
     return false;
   }, [projectConfigured, setup.facts, setup.open]);
 
+  function openVersion(tab: 'canon' | 'prose' | 'blueprint' | 'proposals' = 'canon') {
+    onAuthorNavigate?.();
+    navigationEpoch.current += 1;
+    const layout = useLayoutStore.getState();
+    if (layout.mode === 'maximized') toggleDockMaximized();
+    // 版本管理是一整块工作面：文稿栏留在旁边只会把 340px 列表 + 详情压到不可用
+    // （1280 实测详情列 68px）。草稿与撤销历史都在，重新点「文稿」即可回来。
+    if (useLayoutStore.getState().dockOpen) closeDock();
+    if (useLayoutStore.getState().mode === 'single-pane') showTaskPane();
+    setVersionTab(tab);
+    setCenterSurface('version');
+    if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
+  }
+
+  function closeVersion() {
+    setCenterSurface((current) => (current === 'version' ? 'task' : current));
+  }
+
+  /** 版本页的「以此提案编辑」：关掉版本页，切到蓝图工作区并落到那一章。 */
+  function openBlueprintAt(scopeKey: string) {
+    setCenterSurface('task');
+    setWorkspaceSection('blueprint');
+    const store = useBlueprintStore.getState();
+    // 已经停在这一章就不用重读：重读会让编辑器按服务端基线再 seed 一次，
+    // 把刚交过去的提案副本盖掉。
+    if (store.projectId !== projectId || store.scopeKey !== scopeKey || !store.current) {
+      void store.selectScope(projectId, scopeKey);
+    }
+  }
+
   function closeSettings() {
-    setSettingsOpen(false);
+    setCenterSurface((current) => (current === 'settings' ? 'task' : current));
     // Collapsing the mobile drawer replaces its expanded navigation buttons.
     const opener = settingsOpener.current;
     if (opener?.isConnected) opener.focus();
@@ -288,7 +385,7 @@ export function ProjectShell({
     setSettingsDirty(false);
     setSettingsMountedFor(null);
     setPendingSwitch(null);
-    setSettingsOpen(false);
+    setCenterSurface('task');
     settingsOpener.current = null;
   }, [projectId]);
 
@@ -411,8 +508,8 @@ export function ProjectShell({
       // 作者已经自己选过工作面了：迟到的刷新提示一律作废。
       initialSectionApplied.current = true;
       setWorkspaceSection(section);
-      // 从设置里点工作面：设置占的就是中栏那块，不关掉就看不到自己刚选的面。
-      setSettingsOpen(false);
+      // 从设置/版本管理里点工作面：它们占的就是中栏那块，不关掉就看不到自己刚选的面。
+      setCenterSurface('task');
       const layout = useLayoutStore.getState();
       if (layout.mode === 'maximized') {
         if (section === 'story' && useDocumentsStore.getState().activeDocumentId) {
@@ -441,12 +538,12 @@ export function ProjectShell({
       onAuthorNavigate?.();
       // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
       initialSectionApplied.current = true;
-      setSettingsOpen(false);
+      setCenterSurface('task');
       openDock();
       if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
       if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
     });
-  }, [onAuthorNavigate, openDock, setSettingsOpen, setSidebarCollapsed, toggleDockMaximized, withMaterialGuard, requireProject]);
+  }, [onAuthorNavigate, openDock, setSidebarCollapsed, toggleDockMaximized, withMaterialGuard, requireProject]);
   const chooseQuickOpen = useCallback((target: QuickOpenTarget) => {
     closeQuickOpen(false);
     withMaterialGuard('switch-workspace', () => {
@@ -476,7 +573,7 @@ export function ProjectShell({
       const target = useDocumentsStore.getState().openDocuments.find(document => document.documentId === returnWriting.documentId && (!document.projectId || document.projectId === projectId));
       if (!target) { setReturnWriting(null); return; }
       useDocumentsStore.getState().setActive(target.documentId);
-      setSettingsOpen(false);
+      setCenterSurface('task');
       setWorkspaceSection(returnWriting.section);
       openDock();
       if (useLayoutStore.getState().dockMaximized !== returnWriting.maximized) toggleDockMaximized();
@@ -489,8 +586,13 @@ export function ProjectShell({
 
   const openGuideBlueprint = useCallback((target: GuideBlueprintTarget) => {
     withMaterialGuard('switch-workspace', () => {
+      // 起步提示有两条入口：**看草案**是审阅一份待确认提案（版本管理页的收件箱），
+      // **看蓝图**是回到蓝图工作区。混成一条会把"我想看这一章现在怎么规划的"也送进收件箱。
+      if (target.draftId) {
+        openVersion('proposals');
+        return;
+      }
       void useBlueprintStore.getState().loadCurrent(projectId, target.scopeKey);
-      useBlueprintStore.getState().requestReview(projectId, target.scopeKey, target.draftId);
       enterWorkspace('blueprint');
     });
   }, [projectId, withMaterialGuard, enterWorkspace]);
@@ -748,7 +850,7 @@ export function ProjectShell({
       ref={regionRef}
       data-resizing={dragging ? 'true' : 'false'}
       data-theme-frame={useFramePageSurface ? 'legacy-page' : 'theme-v2-canvas'}
-      className={`flex h-dvh gap-2 p-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
+      className={`flex h-full min-h-0 gap-2 p-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
     >
       {/* 跳过导航（2026-11-22 审计 P2-3）：键盘作者原本要先过 15 个侧栏控件才到正文。
           只在获得焦点时可见，不占版面。 */}
@@ -765,7 +867,7 @@ export function ProjectShell({
           type="button"
           aria-label="关闭任务侧栏"
           onClick={() => setSidebarCollapsed(true)}
-          className="fixed inset-0 z-20 bg-canvas/70"
+          className="fixed inset-0 z-20 bg-scrim"
         />
       ) : null}
       <div
@@ -794,6 +896,7 @@ export function ProjectShell({
           selectedTaskId={selectedTaskId}
           collapsed={sidebarCollapsed}
           workspaceSection={workspaceSection}
+          pluginPages={pluginPages}
           onWorkspaceSelect={activateWorkspace}
           onCollapsedChange={setSidebarCollapsed}
           onSelectTask={selectTask}
@@ -803,6 +906,8 @@ export function ProjectShell({
           onOpenDocuments={openDocumentsFullscreen}
           onOpenSettings={openSettings}
           settingsOpen={settingsOpen}
+          onOpenVersion={() => openVersion()}
+          versionOpen={versionOpen}
           documentsOpen={showDock}
           documentsOnlyPane={showDock && !showTask}
           onOpenProjectSwitcher={openProjectSwitcher}
@@ -860,7 +965,19 @@ export function ProjectShell({
             </LazyFeatureRegion>
           </div>
         ) : null}
-        {showTask && !settingsOpen ? (
+        {versionOpen ? (
+          <div className="min-w-0 flex-1" data-testid="version-pane">
+            <Suspense fallback={<LazyFeatureLoading area="版本管理" onReturn={closeVersion} />}>
+              <InitialVersionWorkspace
+                projectId={projectId}
+                onClose={closeVersion}
+                onOpenBlueprint={openBlueprintAt}
+                initialTab={versionTab}
+              />
+            </Suspense>
+          </div>
+        ) : null}
+        {showTask && !settingsOpen && !versionOpen ? (
           <div
             className="flex min-w-0 flex-1 flex-col"
             style={
@@ -873,6 +990,7 @@ export function ProjectShell({
               config={config}
               projectId={projectId}
               projectName={projectName}
+              authorName={authorName}
               sessionId={selectedTaskId}
               taskTitle={selected?.title ?? null}
               workspaceSection={workspaceSection}
@@ -880,6 +998,7 @@ export function ProjectShell({
               onOpenWritingDocuments={openDocumentsFullscreen}
               onSelectTask={onSelectTask}
               onOpenSettings={openSettings}
+              onOpenVersion={() => openVersion()}
               onWorkspaceSelect={activateWorkspace}
               onNewTask={createTask}
               browsedChapterId={browsedChapterId}

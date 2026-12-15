@@ -138,6 +138,7 @@ GOLDEN: dict[str, Any] = json.loads(
  "graph": {
   "edges": [
    {
+    "family": "relationship",
     "id": "rel_id12",
     "source": "ent_id1",
     "status": "active",
@@ -145,6 +146,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "friend"
    },
    {
+    "family": "fact",
     "id": "fact_id15",
     "label": "witnessed",
     "source": "ent_id1",
@@ -153,6 +155,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "fact"
    },
    {
+    "family": "thread",
     "id": "thread_id10:ent_id1",
     "source": "thread_id10",
     "status": "open",
@@ -160,6 +163,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "thread"
    },
    {
+    "family": "thread",
     "id": "thread_id10:ent_id5",
     "source": "thread_id10",
     "status": "open",
@@ -167,6 +171,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "thread"
    },
    {
+    "family": "thread",
     "id": "thread_id10:chapter_id7",
     "source": "thread_id10",
     "status": "open",
@@ -176,24 +181,30 @@ GOLDEN: dict[str, Any] = json.loads(
   ],
   "nodes": [
    {
+    "aliases": [],
     "id": "ent_id3",
     "kind": "character",
     "label": "\u6797\u5ddd",
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id1",
     "kind": "character",
     "label": "\u6c88\u781a",
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id5",
     "kind": "location",
     "label": "\u706f\u5854",
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
@@ -513,6 +524,7 @@ GOLDEN: dict[str, Any] = json.loads(
  "scoped_author": {
   "edges": [
    {
+    "family": "relationship",
     "id": "rel_id12",
     "scope": {
      "allowed": true,
@@ -541,6 +553,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "friend"
    },
    {
+    "family": "fact",
     "id": "fact_id15",
     "label": "witnessed",
     "scope": {
@@ -570,6 +583,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "fact"
    },
    {
+    "family": "thread",
     "id": "thread_id10:ent_id1",
     "source": "thread_id10",
     "status": "open",
@@ -577,6 +591,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "thread"
    },
    {
+    "family": "thread",
     "id": "thread_id10:ent_id5",
     "source": "thread_id10",
     "status": "open",
@@ -584,6 +599,7 @@ GOLDEN: dict[str, Any] = json.loads(
     "type": "thread"
    },
    {
+    "family": "thread",
     "id": "thread_id10:chapter_id7",
     "source": "thread_id10",
     "status": "open",
@@ -593,6 +609,7 @@ GOLDEN: dict[str, Any] = json.loads(
   ],
   "nodes": [
    {
+    "aliases": [],
     "id": "ent_id3",
     "kind": "character",
     "label": "\u6797\u5ddd",
@@ -618,9 +635,11 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id1",
     "kind": "character",
     "label": "\u6c88\u781a",
@@ -646,9 +665,11 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id5",
     "kind": "location",
     "label": "\u706f\u5854",
@@ -674,6 +695,7 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
@@ -744,6 +766,7 @@ GOLDEN: dict[str, Any] = json.loads(
   "edges": [],
   "nodes": [
    {
+    "aliases": [],
     "id": "ent_id3",
     "kind": "character",
     "label": "\u6797\u5ddd",
@@ -769,9 +792,11 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id1",
     "kind": "character",
     "label": "\u6c88\u781a",
@@ -797,9 +822,11 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {
+    "aliases": [],
     "id": "ent_id5",
     "kind": "location",
     "label": "\u706f\u5854",
@@ -825,6 +852,7 @@ GOLDEN: dict[str, Any] = json.loads(
      "visibility": ""
     },
     "status": "active",
+    "summary": "",
     "type": "entity"
    },
    {

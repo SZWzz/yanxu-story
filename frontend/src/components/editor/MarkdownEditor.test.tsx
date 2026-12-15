@@ -430,3 +430,39 @@ describe('promotion edit request', () => {
     expect(handled).toHaveBeenCalledWith(9, 'conflict');
   });
 });
+
+describe('中文写作的输入与排版', () => {
+  it('输入「会自动补上」', async () => {
+    const { insertBracket } = await import('@codemirror/autocomplete');
+    const { view } = mountEditor({ value: '' });
+    view.dispatch({ selection: { anchor: 0 } });
+
+    // 走 closeBrackets 自己的入口：它按语言数据里的括号表决定补什么。
+    const transaction = insertBracket(view.state, '「');
+    expect(transaction).not.toBeNull();
+    view.dispatch(transaction!);
+    expect(view.state.doc.toString()).toBe('「」');
+  });
+
+  it('标题行带上层级 class，正文行标成 cm-prose-line', async () => {
+    const { view } = mountEditor({ value: '# 第一章\n正文一段。\n## 一节' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = Array.from(view.contentDOM.querySelectorAll('.cm-line'));
+    expect(lines[0].className).toContain('cm-heading-1');
+    expect(lines[1].className).toContain('cm-prose-line');
+    expect(lines[2].className).toContain('cm-heading-2');
+  });
+
+  it('开了首行缩进与段间距时，编辑器根节点带上对应 class', () => {
+    const { view } = mountEditor({
+      value: '正文',
+      readingPreferences: {
+        fontSize: 16, lineHeight: 1.9, width: 768,
+        indentFirstLine: true, paragraphGap: 'large', typewriter: true, focusParagraph: true,
+      },
+    });
+    expect(view.dom.className).toContain('cm-indent-first-line');
+    expect(view.dom.className).toContain('cm-gap-large');
+    expect(view.dom.className).toContain('cm-focus-paragraph');
+  });
+});

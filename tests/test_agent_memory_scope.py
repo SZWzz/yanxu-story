@@ -11,20 +11,24 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from backend.agent_memory import AgentMemoryStore
 from backend.agent_tools import (
     AgentToolContext,
     GetAgentMemoryArgs,
+    ProposeAgentMemoryArgs,
     SearchAgentMemoryArgs,
     _get_agent_memory,
+    _propose_agent_memory,
     _search_agent_memory,
 )
-from backend.story_state import StoryStateStore
+from backend.story_state import StoryStateError, StoryStateStore
 from backend.utils import save_note
 
 SECRET = "示例人物乙把钥匙藏进了灯座的夹层"
 WORKING_MARKER = "工作备忘：下一场让示例人物先说谎，再说灯塔"
-UNANNOTATED_MARKER = "作者偏好：三行以内，不许连续同长度"
+UNANNOTATED_MARKER = "情节备忘：示例人物乙在灯座那一夜就认出他了"
 
 
 def _novel(tmp_path):
@@ -45,9 +49,9 @@ def _novel(tmp_path):
     return store, notes, shen, chapter, secret
 
 
-def _memory(store, *, content: str, refs: list[dict]) -> dict:
+def _memory(store, *, content: str, refs: list[dict], kind: str = "preference") -> dict:
     memory = AgentMemoryStore(store)
-    candidate = memory.propose_long_term(kind="preference", content=content, source_refs=refs)
+    candidate = memory.propose_long_term(kind=kind, content=content, source_refs=refs)
     return memory.activate_long_term(candidate["id"], expected_revision=1)
 
 
@@ -93,10 +97,11 @@ def test_a_memory_citing_a_forbidden_record_is_not_content_for_this_viewer(tmp_p
 
 
 def test_unjudgeable_memory_text_is_not_carried_into_a_pov_run_in_either_face(tmp_path):
-    """DEC-005 把这一族裁掉了：判不动的记忆文本（工作记忆 + 没有引用的长期记忆）不进被过滤那一趟。
+    """DEC-005 把这一族裁掉了：判不动的**情节类**记忆文本（工作记忆 + 没有引用的 episode）不进被过滤那一趟。
 
-    片 11 当时钉的是"照带但自报缺口"，因为那时处置还没裁（OPEN-022）。裁定下来了，
-    这一条把它改成"不带 + 仍然自报"，并且两头都钉：
+    2026-12-10 起按 kind 分信任等级：`preference / workflow / constraint / lesson` 是作者层的
+    语气与流程，判不动也放行（见 `test_a_preference_memory_reaches_a_pov_turn_without_a_reference`）；
+    这一条钉的是**情节类**那一半仍然裁，并且两头都钉：
     - 作者档**照旧读得到**（裁的是模型面，不是把记忆删了）；
     - 工作记忆那一段留指纹与修订号，只清正文 —— 全清会被读成"工作记忆是空的"。
     还有第三头：判得动且可给的那条不许被顺带裁掉（防"一刀切"式假安全）。
@@ -105,7 +110,7 @@ def test_unjudgeable_memory_text_is_not_carried_into_a_pov_run_in_either_face(tm
     store, notes, _shen, chapter, _secret = _novel(tmp_path)
     memory = AgentMemoryStore(store)
     memory.replace_short_term("# 工作记忆\n\n- " + WORKING_MARKER + "\n")
-    _memory(store, content=UNANNOTATED_MARKER, refs=[])
+    _memory(store, kind="episode", content=UNANNOTATED_MARKER, refs=[])
     _memory(store, content="灯座风向：今晚东北风", refs=[{"type": "chapter", "id": chapter["id"]}])
 
     pov = asyncio.run(
@@ -144,7 +149,7 @@ def test_reading_one_unjudgeable_memory_by_id_does_not_fall_back_to_the_row(tmp_
     """
 
     store, notes, _shen, chapter, _secret = _novel(tmp_path)
-    item = _memory(store, content=UNANNOTATED_MARKER, refs=[])
+    item = _memory(store, kind="episode", content=UNANNOTATED_MARKER, refs=[])
 
     result = asyncio.run(
         _get_agent_memory(
@@ -173,7 +178,12 @@ def test_a_memory_whose_only_reference_died_counts_as_unjudgeable_in_the_tool_fa
     与 `#partition_memory_sources` 对齐之后它和空引用同一处置：不带、单独计数。
     """
     store, notes, _shen, chapter, secret = _novel(tmp_path)
-    item = _memory(store, content="备忘：灯座那一夜示例人物乙说过一句反话", refs=[{"type": "fact", "id": secret["id"]}])
+    item = _memory(
+        store,
+        kind="episode",
+        content="备忘：灯座那一夜示例人物乙说过一句反话",
+        refs=[{"type": "fact", "id": secret["id"]}],
+    )
     store.delete_fact(secret["id"], expected_revision_id=secret["revision_id"])
 
     pov = asyncio.run(
@@ -200,14 +210,14 @@ def test_a_memory_whose_only_reference_died_counts_as_unjudgeable_in_the_tool_fa
 
 
 def test_a_memory_with_nothing_to_judge_says_so_instead_of_looking_clean(tmp_path):
-    """没有可判引用的那条只能"报"：不许让 `withheld == []` 被读成"这条已按视角核过"。"""
+    """没有可判引用的**情节类**那条只能"报"：不许让 `withheld == []` 被读成"这条已按视角核过"。"""
     store, notes, shen, chapter, _secret = _novel(tmp_path)
-    _memory(store, content="作者喜欢短句，不喜欢连续三句同样长度", refs=[])
+    _memory(store, kind="episode", content="情节备忘：示例人物乙在灯座那一夜就认出他了", refs=[])
 
     result = asyncio.run(
         _search_agent_memory(
             _ctx(store, notes, {"scope": "pov", "chapter_id": chapter["id"]}, tmp_path),
-            SearchAgentMemoryArgs(query="短句"),
+            SearchAgentMemoryArgs(query="灯座"),
         )
     )
 
@@ -232,3 +242,141 @@ def test_reading_one_memory_by_id_obeys_the_same_gate(tmp_path):
 
     assert SECRET not in json.dumps(result, ensure_ascii=False)
     assert [row["record_id"] for row in result["withheld"]] == [item["id"]]
+
+
+def test_a_preference_memory_reaches_a_pov_turn_without_a_reference(tmp_path):
+    """偏好不含剧透：它不该因为"没有可判引用"就被裁掉。
+
+    2026-12-10 起按 kind 分信任等级：`preference / workflow / constraint / lesson` 是作者层的
+    语气与流程，直接放行；只有 `episode / summary` 与工作记忆仍走引用判定。
+    """
+
+    store, notes, shen, chapter, _secret = _novel(tmp_path)
+    _memory(store, content="作者偏好：短句优先，少用形容词。", refs=[])
+
+    pov = asyncio.run(
+        _search_agent_memory(
+            _ctx(store, notes, {"scope": "pov", "chapter_id": chapter["id"]}, tmp_path),
+            SearchAgentMemoryArgs(query=""),
+        )
+    )
+
+    assert "短句优先" in json.dumps(pov, ensure_ascii=False)
+    assert pov["scope"]["unjudged_prose"] == 0
+
+
+def test_an_episode_memory_without_a_reference_is_still_dropped(tmp_path):
+    """情节类没有可判引用 ⇒ 仍然裁：它可能装着未披露材料。"""
+
+    store, notes, shen, chapter, _secret = _novel(tmp_path)
+    _memory(store, kind="episode", content="情节备忘：示例人物乙其实早就知道钥匙在哪。", refs=[])
+
+    pov = asyncio.run(
+        _search_agent_memory(
+            _ctx(store, notes, {"scope": "pov", "chapter_id": chapter["id"]}, tmp_path),
+            SearchAgentMemoryArgs(query=""),
+        )
+    )
+
+    assert "示例人物乙其实早就知道" not in json.dumps(pov, ensure_ascii=False)
+    assert pov["scope"]["unjudged_prose"] >= 1
+
+
+def test_the_packing_layer_uses_the_same_kind_rule(tmp_path):
+    """打包层与工具面同一口径：两处各判一次就会漂。"""
+
+    from backend.agent_memory import partition_memory_sources
+
+    store, _notes, shen, _chapter, _secret = _novel(tmp_path)
+    rows = [
+        {
+            "source_id": "agent-memory:a",
+            "type": "agent_long_term_memory",
+            "memory_kind": "preference",
+            "source_refs": [],
+        },
+        {
+            "source_id": "agent-memory:b",
+            "type": "agent_long_term_memory",
+            "memory_kind": "episode",
+            "source_refs": [],
+        },
+    ]
+
+    kept, _withheld, unjudged, _rows = partition_memory_sources(
+        store, rows, viewer_entity_id=shen, story_position_id=None
+    )
+
+    assert [row["source_id"] for row in kept] == ["agent-memory:a"]
+    assert unjudged == 1
+
+
+def test_a_plot_note_without_a_record_reference_is_refused(tmp_path):
+    """情节层必须指明它讲的是哪条记录：没有可判引用 ⇒ 在写入端就拒绝。"""
+
+    store, notes, _shen, _chapter, _secret = _novel(tmp_path)
+
+    with pytest.raises(StoryStateError):
+        asyncio.run(
+            _propose_agent_memory(
+                _ctx(store, notes, {"scope": "author"}, tmp_path),
+                ProposeAgentMemoryArgs(kind="episode", content="作者否掉了黑化方向。"),
+            )
+        )
+
+
+def test_a_plot_note_with_a_chapter_reference_is_visible_in_pov(tmp_path):
+    """带可判引用的情节笔记，在 POV 档里真的能出现 —— 这才是"修好"，不是"放宽闸"。"""
+
+    store, notes, _shen, chapter, _secret = _novel(tmp_path)
+    proposed = asyncio.run(
+        _propose_agent_memory(
+            _ctx(store, notes, {"scope": "author"}, tmp_path),
+            ProposeAgentMemoryArgs(
+                kind="episode",
+                content="灯座那一夜示例人物乙说过一句反话。",
+                record_refs=[{"record_type": "chapter", "record_id": chapter["id"]}],
+            ),
+        )
+    )
+    AgentMemoryStore(store).activate_long_term(
+        proposed["memory"]["id"], expected_revision=1
+    )
+
+    pov = asyncio.run(
+        _search_agent_memory(
+            _ctx(store, notes, {"scope": "pov", "chapter_id": chapter["id"]}, tmp_path),
+            SearchAgentMemoryArgs(query="灯座"),
+        )
+    )
+
+    assert "示例人物乙说过一句反话" in json.dumps(pov, ensure_ascii=False)
+
+
+def test_searching_by_record_returns_only_notes_that_cite_it(tmp_path):
+    """按记录精确查：只回引用了这条记录的记忆，不做模糊匹配。"""
+
+    store, notes, _shen, chapter, secret = _novel(tmp_path)
+    _memory(
+        store,
+        kind="episode",
+        content="灯座那一夜示例人物乙说过一句反话。",
+        refs=[{"type": "chapter", "id": chapter["id"]}],
+    )
+    _memory(
+        store,
+        kind="episode",
+        content="夹层里那把钥匙。",
+        refs=[{"type": "fact", "id": secret["id"]}],
+    )
+
+    result = asyncio.run(
+        _search_agent_memory(
+            _ctx(store, notes, {"scope": "author"}, tmp_path),
+            SearchAgentMemoryArgs(record_type="chapter", record_id=chapter["id"]),
+        )
+    )
+
+    blob = json.dumps(result, ensure_ascii=False)
+    assert "示例人物乙说过一句反话" in blob
+    assert "夹层里那把钥匙" not in blob

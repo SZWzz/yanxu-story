@@ -16,7 +16,7 @@ import re
 import tempfile
 import threading
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -25,11 +25,9 @@ from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryS
 
 SHORT_TERM_MEMORY_RELATIVE_PATH = ".storyide/agent/memory/working.md"
 DEFAULT_SHORT_TERM_MEMORY_MAX_BYTES = 64 * 1024
-DEFAULT_SHORT_TERM_MEMORY_TTL_DAYS = 30
 SHORT_TERM_MEMORY_COMPACTION_THRESHOLD = 0.80
 MAX_LONG_TERM_MEMORY_CHARS = 20_000
 MAX_MEMORY_SEARCH_RESULTS = 50
-MEMORY_EMBEDDING_DIMENSIONS = 64
 MEMORY_STATUSES = {"candidate", "active", "superseded", "deleted"}
 MEMORY_KINDS = {"preference", "workflow", "lesson", "episode", "constraint", "summary"}
 EXCLUSIVE_MEMORY_KINDS = {"workflow", "constraint"}
@@ -123,35 +121,15 @@ def _safe_utf8_prefix(value: str, max_bytes: int) -> str:
     return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
-def _memory_vector(value: str, dimensions: int = MEMORY_EMBEDDING_DIMENSIONS) -> list[float]:
-    """Build a deterministic local lexical-semantic vector for small memories.
+def _safe_utf8_suffix(value: str, max_bytes: int) -> str:
+    """Return a valid UTF-8 suffix without splitting a code point."""
 
-    Agent memory must remain useful when the configured provider is offline.
-    This feature-hash vector is intentionally modest: it is not presented as a
-    provider embedding, but gives the local hybrid retriever a stable dense
-    signal without credentials, network calls, or a heavyweight dependency.
-    """
-
-    dimensions = max(8, int(dimensions))
-    vector = [0.0] * dimensions
-    tokens = _WORD_RE.findall(str(value or "").casefold())
-    for token in tokens:
-        digest = hashlib.sha256(token.encode("utf-8")).digest()
-        index = int.from_bytes(digest[:4], "big") % dimensions
-        sign = 1.0 if digest[4] & 1 else -1.0
-        vector[index] += sign
-    norm = math.sqrt(sum(item * item for item in vector))
-    if norm <= 0:
-        return vector
-    return [round(item / norm, 8) for item in vector]
-
-
-def _cosine(left: Iterable[float], right: Iterable[float]) -> float:
-    values_left = list(left)
-    values_right = list(right)
-    if not values_left or len(values_left) != len(values_right):
-        return 0.0
-    return sum(a * b for a, b in zip(values_left, values_right))
+    if max_bytes <= 0:
+        return ""
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[-max_bytes:].decode("utf-8", errors="ignore")
 
 
 def _sectionize(markdown: str) -> list[tuple[int, str, list[str]]]:
@@ -183,22 +161,30 @@ def _section_priority(heading: str) -> int:
     return 2
 
 
-def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool]:
-    """Keep complete useful sections until the Markdown byte budget is met."""
+def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool, int]:
+    """Keep complete useful sections until the Markdown byte budget is met.
+
+    Returns ``(text, compacted, dropped_chars)``.
+
+    When not even one section fits, the **tail** of the note is kept instead of
+    replacing the whole thing with a placeholder.  The old behaviour turned a
+    13KB note into 109 bytes on the first read — a read must never destroy what
+    the author wrote, and "compacted" must never mean "gone".
+    """
 
     clean = _sanitize_memory_markdown(markdown)
     if len(clean.encode("utf-8")) <= max_bytes:
-        return clean, False
+        return clean, False, 0
     if max_bytes < 96:
         raise AgentMemoryLimitError("short-term memory limit is too small for a valid Markdown header")
 
+    header = "# Agent 工作记忆\n\n"
     sections = _sectionize(clean)
     ranked = sorted(
         enumerate(sections),
         key=lambda item: (_section_priority(item[1][1]), -item[1][0]),
     )
     selected: set[int] = set()
-    header = "# Agent 工作记忆\n\n"
     for section_index, (_start, heading, lines) in ranked:
         candidate_indexes = sorted((*selected, section_index))
         body = "\n\n".join(
@@ -211,11 +197,13 @@ def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool]:
             selected.add(section_index)
 
     if not selected:
-        fallback = (
-            "# Agent 工作记忆\n\n"
-            "> 短期记忆已达到硬上限，旧 section 已省略；请从当前任务继续。\n"
-        )
-        return _safe_utf8_prefix(fallback, max_bytes), True
+        # 一个 section 都放不下：保留尾部（最新的内容），并在前面标出省略了多少。
+        notice_template = "> 已省略前 {dropped} 字符（超出短期记忆上限）。\n\n"
+        reserve = len((header + notice_template.format(dropped=len(clean))).encode("utf-8"))
+        tail = _safe_utf8_suffix(clean, max(0, max_bytes - reserve))
+        dropped = len(clean) - len(tail)
+        result = header + notice_template.format(dropped=dropped) + tail
+        return _safe_utf8_prefix(result, max_bytes), True, dropped
 
     body = "\n\n".join(
         "\n".join(sections[index][2]).strip()
@@ -234,7 +222,7 @@ def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool]:
                 if "\n".join(sections[index][2]).strip()
             )
             result = header + body
-    return result, True
+    return result, True, max(0, len(clean) - len(body))
 
 
 def _short_term_compaction_limit(max_bytes: int) -> int:
@@ -248,6 +236,27 @@ MEMORY_SOURCE_TYPES = {
     "agent_memory",
     "agent_long_term_memory",
 }
+
+#: 只有这两类可能装情节。其余（偏好 / 工作约定 / 教训 / 约束）是作者层的语气与流程，
+#: 不含剧透，所以不需要过引用判定 —— 用引用或相似度去决定"一条偏好这一轮要不要生效"
+#: 本身就是错的。工作记忆（`memory_kind == "working"`）是自由文本，仍然判不动 ⇒ 仍然裁。
+SAFE_MEMORY_KINDS = frozenset({"preference", "workflow", "constraint", "lesson"})
+
+
+def memory_needs_scope_gate(row: Mapping[str, Any]) -> bool:
+    """这条记忆要不要过引用判定？
+
+    两种要：可能装情节的那几类（`episode` / `summary` / 工作记忆），以及**带引用**的那些 ——
+    一条偏好如果引了某条记录，它就是在讲那条记录，引用悬空时不能因为"它是偏好"就放行。
+    只有"完全没引用 + 安全 kind"才是纯语气与流程，直接放行。
+
+    打包层的行带 `memory_kind`，工具面的行带 `kind` —— 两处口径必须一致，所以只在这里判。
+    """
+
+    kind = str(row.get("memory_kind") or row.get("kind") or "").strip().casefold()
+    if kind not in SAFE_MEMORY_KINDS:
+        return True
+    return bool(memory_reference_records(row))
 
 
 def partition_memory_sources(
@@ -328,8 +337,12 @@ def partition_memory_sources(
             withheld.append((row, hits[0]))
             continue
         if not any(key in judgeable_keys for key in refs):
-            unjudged_rows.append(row)
-            continue
+            # 判不动：没有可判引用，或引用全都不可判。
+            # 偏好 / 工作约定 / 教训 / 约束是作者层的语气与流程，不含剧透 ⇒ 放行；
+            # 情节类与工作记忆仍按 DEC-005 裁掉。**判过且被挡**的那一支在上面，与 kind 无关。
+            if memory_needs_scope_gate(row):
+                unjudged_rows.append(row)
+                continue
         kept.append(row)
     return kept, withheld, len(unjudged_rows), unjudged_rows
 
@@ -352,6 +365,55 @@ def memory_reference_records(memory: Mapping[str, Any]) -> list[tuple[str, str]]
     return found
 
 
+def _working_memory_entries(content: str) -> list[str]:
+    """把一份 `##` 分段的 Markdown 拆成条目；没有标题时整份算一条。"""
+
+    entries: list[str] = []
+    current: list[str] = []
+    for line in str(content or "").splitlines():
+        if line.startswith("## "):
+            if current:
+                entries.append("\n".join(current).strip())
+            current = [line[3:].strip()]
+        elif line.startswith("# "):
+            # 文件自己的标题不是内容：`# Agent 工作记忆` 不该变成一条记忆。
+            continue
+        else:
+            current.append(line)
+    if current:
+        entries.append("\n".join(current).strip())
+    return [entry for entry in entries if entry]
+
+
+def memory_root_for(story_store: Any, memory_root: str | Path | None = None) -> Path:
+    """Where one project's Agent memory lives; always inside the vault.
+
+    Module-level so the layered (account/project) store can resolve the same
+    directory without constructing an :class:`AgentMemoryStore` (which would
+    create the long-term tables as a side effect).
+    """
+
+    if memory_root is not None:
+        candidate = Path(memory_root).expanduser().resolve(strict=False)
+    elif story_store.project_id == story_store.default_project_id:
+        candidate = story_store.vault_root / ".storyide" / "agent" / "memory"
+    else:
+        candidate = (
+            story_store.vault_root
+            / ".storyide"
+            / "projects"
+            / story_store.project_id
+            / "agent"
+            / "memory"
+        )
+    root = story_store.vault_root.resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise AgentMemoryError("Agent memory path must stay inside the vault") from exc
+    return candidate
+
+
 class AgentMemoryStore:
     """Memory storage bound to one project-owned Agent identity."""
 
@@ -361,16 +423,12 @@ class AgentMemoryStore:
         *,
         memory_root: str | Path | None = None,
         max_short_term_bytes: int = DEFAULT_SHORT_TERM_MEMORY_MAX_BYTES,
-        short_term_ttl_days: int = DEFAULT_SHORT_TERM_MEMORY_TTL_DAYS,
     ) -> None:
         if isinstance(max_short_term_bytes, bool) or int(max_short_term_bytes) < 256:
             raise ValueError("max_short_term_bytes must be at least 256 bytes")
-        if isinstance(short_term_ttl_days, bool) or not 1 <= int(short_term_ttl_days) <= 3650:
-            raise ValueError("short_term_ttl_days must be between 1 and 3650")
         self.story_store = story_store
         self.project_id = story_store.project_id
         self.max_short_term_bytes = int(max_short_term_bytes)
-        self.short_term_ttl_days = int(short_term_ttl_days)
         # A direct store can be opened before the caller has touched the
         # project catalog.  Preserve the existing implicit-project behavior
         # and make its Agent identity in the same operation.
@@ -382,25 +440,7 @@ class AgentMemoryStore:
         self._initialize()
 
     def _resolve_memory_root(self, memory_root: str | Path | None) -> Path:
-        if memory_root is not None:
-            candidate = Path(memory_root).expanduser().resolve(strict=False)
-        elif self.project_id == self.story_store.default_project_id:
-            candidate = self.story_store.vault_root / ".storyide" / "agent" / "memory"
-        else:
-            candidate = (
-                self.story_store.vault_root
-                / ".storyide"
-                / "projects"
-                / self.project_id
-                / "agent"
-                / "memory"
-            )
-        root = self.story_store.vault_root.resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise AgentMemoryError("Agent memory path must stay inside the vault") from exc
-        return candidate
+        return memory_root_for(self.story_store, memory_root)
 
     def _initialize(self) -> None:
         with self._lock, self.story_store._agent_connect() as connection:
@@ -421,10 +461,8 @@ class AgentMemoryStore:
                     source_turn_id TEXT,
                     source_refs_json TEXT NOT NULL DEFAULT '[]',
                     content_fingerprint TEXT NOT NULL,
-                    supersedes_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    expires_at TEXT,
                     FOREIGN KEY(agent_id) REFERENCES agent_profiles(id) ON DELETE CASCADE
                 );
 
@@ -432,28 +470,6 @@ class AgentMemoryStore:
                     ON agent_memory_items(project_id, agent_id, status, kind, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_agent_memory_items_fingerprint
                     ON agent_memory_items(project_id, agent_id, content_fingerprint);
-
-                CREATE TABLE IF NOT EXISTS agent_memory_chunks (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    agent_id TEXT NOT NULL,
-                    memory_id TEXT NOT NULL,
-                    chunk_index INTEGER NOT NULL,
-                    text TEXT NOT NULL,
-                    normalized_text TEXT NOT NULL,
-                    content_fingerprint TEXT NOT NULL,
-                    embedding_json TEXT,
-                    embedding_provider TEXT NOT NULL DEFAULT '',
-                    embedding_model TEXT NOT NULL DEFAULT '',
-                    embedding_dimensions INTEGER,
-                    created_at TEXT NOT NULL,
-                    UNIQUE(memory_id, chunk_index),
-                    FOREIGN KEY(memory_id) REFERENCES agent_memory_items(id) ON DELETE CASCADE,
-                    FOREIGN KEY(agent_id) REFERENCES agent_profiles(id) ON DELETE CASCADE
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_agent_memory_chunks_search
-                    ON agent_memory_chunks(project_id, agent_id, normalized_text);
 
                 CREATE TABLE IF NOT EXISTS agent_memory_events (
                     id TEXT PRIMARY KEY,
@@ -472,6 +488,78 @@ class AgentMemoryStore:
                     ON agent_memory_events(project_id, agent_id, created_at, id);
                 """
             )
+            # 2026-12-10：向量通道已删除（64 维特征哈希的碰撞率足以把无关记忆放进
+            # "作者确认过的"那一堆）。旧库在这里一次性清掉切片表；新库没有这张表。
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_memory_chunks'"
+            ).fetchone():
+                connection.execute("DROP TABLE IF EXISTS agent_memory_chunks")
+        self._migrate_working_memory_once()
+
+    def _migrate_working_memory_once(self) -> None:
+        """2026-12-10：`working.md` 退役，内容一次性导入项目层。
+
+        它已经没人写了（自动写入在 2026-10 被拆成会话摘要），TTL 清理也从来没接上，
+        所以它只是一份越来越旧的手写笔记。导入之后原文件改名保留，不再被任何读路径打开。
+        迁移失败不阻塞：原文件还在，下次打开再试。
+        """
+
+        marker = self.memory_root / ".working-migrated"
+        if marker.exists():
+            return
+        if not self.working_path.exists():
+            self._write_migration_marker(marker)
+            return
+        try:
+            content = self.working_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return
+        from .agent_memory_layers import LayeredMemoryError, project_memory_store
+
+        store = project_memory_store(self.story_store)
+        kept: list[str] = []
+        used = 0
+        for text in _working_memory_entries(content):
+            if "<!-- agent-turn:" in text:
+                # 旧版自动写入的回合转录，不是作者笔记：会话历史里已经有了，
+                # 搬进项目层只会把 600 字符的额度占满。
+                continue
+            try:
+                cleaned = _sanitize_memory_markdown(text)
+            except Exception:  # noqa: BLE001 - a broken entry must not block the rest
+                continue
+            cleaned = " ".join(cleaned.split())
+            if not cleaned:
+                continue
+            remaining = store.max_chars - used
+            if remaining <= 0:
+                break
+            if len(cleaned) > remaining:
+                cleaned = cleaned[:remaining]
+            kept.append(cleaned)
+            used += len(cleaned)
+        if kept:
+            try:
+                current = store.read()
+                store.replace(
+                    [*current["entries"], *({"id": "", "text": text} for text in kept)],
+                    expected_revision=current["revision"],
+                )
+            except (LayeredMemoryError, OSError):
+                return
+        try:
+            self.working_path.rename(self.working_path.with_name("working.md.migrated"))
+        except OSError:
+            pass
+        self._write_migration_marker(marker)
+
+    @staticmethod
+    def _write_migration_marker(marker: Path) -> None:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("2026-12-10\n", encoding="utf-8")
+        except OSError:
+            pass
 
     def profile(self) -> dict[str, Any]:
         value = self.story_store.get_agent_profile()
@@ -480,7 +568,6 @@ class AgentMemoryStore:
             "memory_root": str(self.memory_root),
             "short_term_path": str(self.working_path),
             "short_term_max_bytes": self.max_short_term_bytes,
-            "short_term_ttl_days": self.short_term_ttl_days,
         }
 
     def _record_event(
@@ -507,46 +594,6 @@ class AgentMemoryStore:
                     _canonical(dict(payload or {})),
                     str(idempotency_key or "").strip(),
                     _now(),
-                ),
-            )
-
-    def _insert_memory_chunks(
-        self,
-        connection: Any,
-        *,
-        memory_id: str,
-        content: str,
-        content_fingerprint: str,
-        created_at: str,
-    ) -> None:
-        """Persist bounded local dense vectors for the hybrid memory index."""
-
-        chunks = [
-            content[index : index + 1_600].strip()
-            for index in range(0, len(content), 1_600)
-            if content[index : index + 1_600].strip()
-        ] or [""]
-        for chunk_index, chunk in enumerate(chunks):
-            connection.execute(
-                """
-                INSERT INTO agent_memory_chunks
-                    (id, project_id, agent_id, memory_id, chunk_index, text,
-                     normalized_text, content_fingerprint, embedding_json,
-                     embedding_provider, embedding_model, embedding_dimensions, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'local-hash', 'agent-memory-v1', ?, ?)
-                """,
-                (
-                    f"agent_memory_chunk_{uuid.uuid4().hex}",
-                    self.project_id,
-                    self.agent_id,
-                    memory_id,
-                    chunk_index,
-                    chunk,
-                    chunk.casefold(),
-                    content_fingerprint,
-                    _canonical(_memory_vector(chunk)),
-                    MEMORY_EMBEDDING_DIMENSIONS,
-                    created_at,
                 ),
             )
 
@@ -602,7 +649,7 @@ class AgentMemoryStore:
                 content = self.working_path.read_text(encoding="utf-8")
             except (OSError, UnicodeError) as exc:
                 raise AgentMemoryError("Agent short-term memory could not be read") from exc
-            clean, compacted = _compact_markdown(
+            clean, compacted, dropped_chars = _compact_markdown(
                 content,
                 _short_term_compaction_limit(self.max_short_term_bytes),
             )
@@ -622,6 +669,7 @@ class AgentMemoryStore:
                     payload={
                         "memory_revision": revision,
                         "byte_size": len(clean.encode("utf-8")),
+                        "dropped_chars": dropped_chars,
                     },
                 )
             return {
@@ -650,7 +698,7 @@ class AgentMemoryStore:
                 raise AgentMemoryConflict(
                     f"short-term memory revision conflict: expected {expected_revision}, current {current_revision}"
                 )
-            clean, compacted = _compact_markdown(
+            clean, compacted, dropped_chars = _compact_markdown(
                 content,
                 _short_term_compaction_limit(self.max_short_term_bytes),
             )
@@ -677,62 +725,12 @@ class AgentMemoryStore:
                     "memory_revision": result["memory_revision"],
                     "byte_size": result["byte_size"],
                     "compacted": compacted,
+                    "dropped_chars": dropped_chars,
                     "source_session_id": str(source_session_id or "")[:200],
                     "source_turn_id": str(source_turn_id or "")[:200],
                 },
             )
             return result
-
-    def append_short_term(
-        self,
-        heading: str,
-        content: str,
-        *,
-        expected_revision: int | None = None,
-        source_session_id: str | None = None,
-        source_turn_id: str | None = None,
-    ) -> dict[str, Any]:
-        normalized_heading = str(heading or "").strip().lstrip("#").strip()
-        if not normalized_heading:
-            raise AgentMemoryError("short-term memory heading is required")
-        current = self.read_short_term()
-        section = f"## {normalized_heading}\n\n{_sanitize_memory_markdown(content)}"
-        combined = "\n\n".join(item for item in (current["content"], section) if item)
-        return self.replace_short_term(
-            combined,
-            expected_revision=expected_revision if expected_revision is not None else current["memory_revision"],
-            source_session_id=source_session_id,
-            source_turn_id=source_turn_id,
-        )
-
-    def record_turn_summary(
-        self,
-        *,
-        prompt: str,
-        assistant_text: str,
-        source_session_id: str,
-        source_turn_id: str,
-    ) -> dict[str, Any]:
-        """Compatibility shim that writes only to the owning session summary."""
-
-        clean_session_id = str(source_session_id or "").strip()
-        clean_turn_id = str(source_turn_id or "").strip()
-        if not clean_session_id or not clean_turn_id:
-            raise AgentMemoryError("source session and turn are required for a turn summary")
-        from .agent_history import deterministic_session_summary
-        from .agent_store import AgentStore
-
-        store = AgentStore(self.story_store)
-        turn = store.get_turn(clean_turn_id)
-        if turn is None or str(turn.get("session_id") or "") != clean_session_id:
-            raise AgentMemoryError("summary source turn does not belong to the source session")
-        context = turn.get("context") if isinstance(turn.get("context"), Mapping) else {}
-        return store.record_session_summary(
-            clean_session_id,
-            summary=deterministic_session_summary(prompt, assistant_text),
-            source_turn_id=clean_turn_id,
-            scope_fingerprint=str(context.get("policy_fingerprint") or ""),
-        )
 
     @staticmethod
     def _memory_row(row: Any) -> dict[str, Any] | None:
@@ -760,7 +758,6 @@ class AgentMemoryStore:
         source_turn_id: str | None = None,
         source_refs: Iterable[Mapping[str, Any]] | None = None,
         idempotency_key: str = "",
-        expires_at: str | None = None,
     ) -> dict[str, Any]:
         kind = self._validate_kind(kind)
         clean = _sanitize_memory_markdown(content)
@@ -814,8 +811,8 @@ class AgentMemoryStore:
                 INSERT INTO agent_memory_items
                     (id, project_id, agent_id, kind, title, content, summary, status,
                      confidence, revision, source_session_id, source_turn_id,
-                     source_refs_json, content_fingerprint, created_at, updated_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     source_refs_json, content_fingerprint, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -833,15 +830,7 @@ class AgentMemoryStore:
                     fingerprint,
                     now,
                     now,
-                    expires_at,
                 ),
-            )
-            self._insert_memory_chunks(
-                connection,
-                memory_id=memory_id,
-                content=clean,
-                content_fingerprint=fingerprint,
-                created_at=now,
             )
             row = connection.execute(
                 "SELECT * FROM agent_memory_items WHERE id = ? AND project_id = ?",
@@ -997,7 +986,11 @@ class AgentMemoryStore:
             return self.get_long_term(memory_id)  # type: ignore[return-value]
 
     def search(self, query: str, *, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
-        """按融合分数排好的长期记忆，取第 `offset` 格往后的 `limit` 条。
+        """按词面 + 时间排好的长期记忆，取第 `offset` 格往后的 `limit` 条。
+
+        没有向量通道。旧的 64 维带符号特征哈希碰撞率高到足以把无关记忆放进"作者确认过的"
+        那一堆（实测 190 对无关句子里约一成越过放行阈值），而情节层是作者确认过的少数几条 ——
+        全给比猜哪三条相关更可靠。
 
         `offset` 是给"先判范围再截断"那条链往下走的：本回合读不到的那几条不许占掉可给那几条的名额。
         排序是 `score` 倒排 + 稳定排序（同分保持 `list_long_term` 的顺序），所以同一趟里翻页不重不漏。
@@ -1007,29 +1000,9 @@ class AgentMemoryStore:
         needle = str(query or "").strip().casefold()
         results = self.list_long_term(status="active", limit=MAX_MEMORY_SEARCH_RESULTS)
         if not results:
-            # Chunks only score active memories. Avoid hashing the query and
-            # reading the chunk table when there is nothing to rank.
             return []
         query_terms = set(_WORD_RE.findall(needle))
-        query_vector = _memory_vector(needle) if needle else []
         now = datetime.now(timezone.utc)
-        with self.story_store._agent_connect() as connection:
-            chunk_rows = connection.execute(
-                """
-                SELECT memory_id, embedding_json
-                FROM agent_memory_chunks
-                WHERE project_id = ? AND agent_id = ?
-                ORDER BY chunk_index ASC
-                """,
-                (self.project_id, self.agent_id),
-            ).fetchall()
-        vectors_by_memory: dict[str, list[list[float]]] = {}
-        for row in chunk_rows:
-            vector = _json(row["embedding_json"], [])
-            if isinstance(vector, list) and vector and all(isinstance(value, (int, float)) for value in vector):
-                vectors_by_memory.setdefault(str(row["memory_id"]), []).append(
-                    [float(value) for value in vector]
-                )
 
         ranked: list[dict[str, Any]] = []
         for item in results:
@@ -1040,13 +1013,6 @@ class AgentMemoryStore:
             exact = 1.0 if needle and needle in haystack else 0.0
             overlap = len(query_terms & terms) / max(1, len(query_terms)) if needle else 0.0
             lexical_score = min(1.0, exact * 0.7 + overlap * 0.3)
-            dense_score = 0.0
-            if query_vector:
-                dense_score = max(
-                    (_cosine(query_vector, vector) for vector in vectors_by_memory.get(str(item["id"]), [])),
-                    default=0.0,
-                )
-                dense_score = max(0.0, min(1.0, dense_score))
             try:
                 updated_at = datetime.fromisoformat(str(item.get("updated_at") or "").replace("Z", "+00:00"))
                 if updated_at.tzinfo is None:
@@ -1056,13 +1022,11 @@ class AgentMemoryStore:
                 age_days = 3650.0
             recency_score = 1.0 / (1.0 + age_days / 30.0)
             if needle:
-                # Require either a lexical hit or a meaningful dense hit; the
-                # dense path lets related wording work without making every
-                # memory appear for every query.
-                if lexical_score <= 0 and dense_score < 0.25:
+                # 没有词面命中就不返回：宁可少给，也不许把无关记忆当成"相关"。
+                if lexical_score <= 0:
                     continue
-                score = lexical_score * 0.55 + dense_score * 0.35 + recency_score * 0.10
-                channel = "hybrid"
+                score = lexical_score * 0.85 + recency_score * 0.15
+                channel = "lexical"
             else:
                 score = recency_score
                 channel = "recency"
@@ -1073,7 +1037,6 @@ class AgentMemoryStore:
                     "retrieval_channel": channel,
                     "retrieval_trace": {
                         "lexical_score": round(lexical_score, 6),
-                        "dense_score": round(dense_score, 6),
                         "recency_score": round(recency_score, 6),
                         "fused_score": round(score, 6),
                     },
@@ -1187,8 +1150,15 @@ class AgentMemoryStore:
         max_bytes: int = 8_192,
         candidate_sources: Iterable[Mapping[str, Any]] | None = None,
         pre_omitted: Iterable[Mapping[str, Any]] = (),
+        layered_blocks: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Freeze active, author-approved memory under independent token and byte caps."""
+        """Freeze active, author-approved memory under independent token and byte caps.
+
+        ``layered_blocks`` carries the account and project layers (see
+        :mod:`agent_memory_layers`).  They are frozen into the same snapshot so the
+        fingerprint covers them: a preview that showed one preference list must not
+        silently run against another.
+        """
 
         import json
 
@@ -1196,6 +1166,11 @@ class AgentMemoryStore:
 
         token_limit = max(0, min(int(token_budget), 1_500))
         byte_limit = max(512, min(int(max_bytes), 8_192))
+        layered = {
+            str(key): str(value)
+            for key, value in dict(layered_blocks or {}).items()
+            if str(value or "").strip()
+        }
         candidates = (
             [dict(source) for source in candidate_sources if isinstance(source, Mapping)]
             if candidate_sources is not None
@@ -1212,8 +1187,10 @@ class AgentMemoryStore:
                 "scope_fingerprint": str(scope_fingerprint or ""),
                 "sources": sources,
                 "omitted": omissions,
+                # `layered` 不在这里：两层有自己的字符上限，不该再挤占情节层的字节预算。
                 "budget": {
                     "token_limit": token_limit,
+                    "layered_chars": sum(len(value) for value in layered.values()),
                     "included_tokens": sum(int(source.get("included_tokens") or 0) for source in sources),
                     "byte_limit": byte_limit,
                 },
@@ -1270,15 +1247,18 @@ class AgentMemoryStore:
             "scope_fingerprint": str(scope_fingerprint or ""),
             "sources": selected,
             "omitted": omitted,
+            "layered": layered,
             "budget": {
                 "token_limit": token_limit,
                 "included_tokens": included_tokens,
                 "byte_limit": byte_limit,
                 "included_bytes": byte_size(selected, omitted),
+                # 两层的字符数单独报：它们不占这个字节预算，但作者要看得见总量。
+                "layered_chars": sum(len(value) for value in layered.values()),
             },
         }
         snapshot["fingerprint"] = _sha256(_canonical(snapshot))
-        while selected and len(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")) > byte_limit:
+        while selected and byte_size(selected, omitted) > byte_limit:
             removed = selected.pop()
             included_tokens -= int(removed.get("included_tokens") or 0)
             omitted.append(
@@ -1295,17 +1275,3 @@ class AgentMemoryStore:
             snapshot["budget"]["included_bytes"] = byte_size(selected, omitted)
             snapshot["fingerprint"] = _sha256(_canonical({key: value for key, value in snapshot.items() if key != "fingerprint"}))
         return snapshot
-
-    def cleanup_expired_short_term(self) -> dict[str, Any]:
-        """Clear an old working file while retaining an auditable event."""
-
-        with self._lock:
-            if not self.working_path.exists():
-                return {"deleted": False, "reason": "missing", "path": str(self.working_path)}
-            modified = datetime.fromtimestamp(self.working_path.stat().st_mtime, tz=timezone.utc)
-            if modified >= datetime.now(timezone.utc) - timedelta(days=self.short_term_ttl_days):
-                return {"deleted": False, "reason": "within_ttl", "path": str(self.working_path)}
-            self.working_path.unlink()
-            self.story_store.bump_agent_memory_revision()
-            self._record_event("short_term_expired")
-            return {"deleted": True, "reason": "ttl", "path": str(self.working_path)}

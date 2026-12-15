@@ -18,6 +18,11 @@ logger = logging.getLogger("uvicorn.error")
 
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from .agent_memory import AgentMemoryStore
+from .agent_memory_layers import (
+    account_memory_path,
+    account_memory_store,
+    project_memory_path,
+)
 from .delivery_paths import (
     DELIVERY_EXTENSIONS,
     delivery_root,
@@ -166,6 +171,7 @@ _OPTIONAL_COUNTED_TABLES = (
     "setting_candidates",
     "delivery_artifacts",
     "story_model_settings",
+    "story_commit_tags",
     # Document identity and its operation journal: without these two a restore
     # would verify every table except the ones that decide which file is which
     # document, so a lost identity row would pass as a healthy backup.
@@ -229,6 +235,7 @@ _OPTIONAL_COUNTED_TABLES = (
     # 全书字数目标（2026-11-24 创作者缺失功能 2）。它是作者手设的长期目标，
     # 不是缓存 —— 恢复后丢了，作者会以为「我明明设过 40 万字」。
     "story_word_count_target",
+    "story_chapter_word_targets",
 )
 
 
@@ -683,6 +690,27 @@ def ensure_fresh_backup(
     return True
 
 
+def _scope_goal_snapshot(source: Path, destination: Path, project_id: str) -> None:
+    """Copy one goal/evidence SQLite file and remove other projects' rows."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    reader = sqlite3.connect(str(source), timeout=30)
+    writer = sqlite3.connect(str(destination))
+    try:
+        reader.backup(writer)
+        writer.row_factory = sqlite3.Row
+        tables = {
+            str(row[0])
+            for row in writer.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        for table in ("goal_rounds", "goal_events", "goal_requests", "goal_records", "goal_evidence"):
+            if table in tables:
+                writer.execute(f"DELETE FROM {table} WHERE namespace != ?", (project_id,))
+        writer.commit()
+    finally:
+        writer.close()
+        reader.close()
+
+
 def create_story_backup(
     store: StoryStateStore,
     notes_root: str | Path,
@@ -768,6 +796,16 @@ def create_story_backup(
             _scope_snapshot(knowledge_database, store.project_id)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc
+        goal_members: dict[str, Path] = {}
+        for name, member in (
+            ("goals.sqlite3", "goals/goals.sqlite3"),
+            ("goal_evidence.sqlite3", "goals/evidence.sqlite3"),
+        ):
+            source_goal = notes_root / ".storyide" / name
+            if source_goal.is_file():
+                scoped_goal = temporary_path / name
+                _scope_goal_snapshot(source_goal, scoped_goal, store.project_id)
+                goal_members[member] = scoped_goal
         files: dict[str, dict[str, Any]] = {
             "story.sqlite3": {"sha256": _digest(database), "size": database.stat().st_size},
             "agent.sqlite3": {"sha256": _digest(agent_database), "size": agent_database.stat().st_size},
@@ -775,6 +813,8 @@ def create_story_backup(
                 "sha256": _digest(knowledge_database), "size": knowledge_database.stat().st_size
             },
         }
+        for member, path in goal_members.items():
+            files[member] = {"sha256": _digest(path), "size": path.stat().st_size}
         delivery_files: dict[str, dict[str, str]] = {}
         delivery_payloads: dict[str, bytes] = {}
         connection = sqlite3.connect(database)
@@ -843,6 +883,22 @@ def create_story_backup(
                 "sha256": _digest(memory_path),
                 "size": memory_path.stat().st_size,
             }
+        # 2026-12-10 记忆三层：项目层在 vault 里，账户层在 vault 外（跟着账号走）。
+        # 两层都是作者手写的、不可再生的内容，备份必须带上；账户层在恢复时另有守卫。
+        project_memory_file = project_memory_path(store)
+        project_memory_member = "agent-memory/project.json"
+        if project_memory_file.is_file():
+            files[project_memory_member] = {
+                "sha256": _digest(project_memory_file),
+                "size": project_memory_file.stat().st_size,
+            }
+        account_memory_file = account_memory_path(store.vault_root)
+        account_memory_member = "agent-memory/account.json"
+        if account_memory_file.is_file():
+            files[account_memory_member] = {
+                "sha256": _digest(account_memory_file),
+                "size": account_memory_file.stat().st_size,
+            }
         counts = _snapshot_counts(database, agent_database, knowledge_database, store.project_id)
         manifest = {
             "format": "storyide-backup",
@@ -868,12 +924,18 @@ def create_story_backup(
             archive.write(database, "story.sqlite3")
             archive.write(agent_database, "agent.sqlite3")
             archive.write(knowledge_database, "knowledge.sqlite3")
+            for member, path in goal_members.items():
+                archive.write(path, member)
             for path, member in document_paths:
                 archive.write(path, member)
             for member, payload in delivery_payloads.items():
                 archive.writestr(member, payload)
             if memory_member in files:
                 archive.write(memory_path, memory_member)
+            if project_memory_member in files:
+                archive.write(project_memory_file, project_memory_member)
+            if account_memory_member in files:
+                archive.write(account_memory_file, account_memory_member)
         shutil.copyfile(temporary_zip, destination)
     return destination
 
@@ -1035,6 +1097,12 @@ def restore_story_backup(
                 staging / "knowledge.sqlite3",
                 restored_root / ".storyide" / "knowledge.sqlite3",
             )
+        for member, target_name in (
+            ("goals/goals.sqlite3", "goals.sqlite3"),
+            ("goals/evidence.sqlite3", "goal_evidence.sqlite3"),
+        ):
+            if (staging / member).is_file():
+                shutil.copy2(staging / member, restored_root / ".storyide" / target_name)
         for document in sorted((staging / "documents").rglob("*")) if (staging / "documents").exists() else []:
             if document.is_file():
                 relative = document.relative_to(staging / "documents")
@@ -1096,6 +1164,20 @@ def restore_story_backup(
             restored_memory = AgentMemoryStore(restored_store)
             restored_memory.working_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(staging / "agent-memory" / "working.md", restored_memory.working_path)
+        if (staging / "agent-memory" / "project.json").exists():
+            restored_project_memory = project_memory_path(restored_store)
+            restored_project_memory.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staging / "agent-memory" / "project.json", restored_project_memory)
+        if (staging / "agent-memory" / "account.json").exists():
+            # 账户层跨书共享：只在当前为空时写回。否则一次旧备份会把另一本书里
+            # 刚改过的偏好回滚掉，而作者不会知道。
+            # 账户层按**最终目录**落键，不是 staging：staging 是随机临时名，
+            # 按它算出来的档案恢复完就再也找不到了。
+            restored_account_memory = account_memory_store(target)
+            if not restored_account_memory.read()["entries"]:
+                restored_account_path = account_memory_path(target)
+                restored_account_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staging / "agent-memory" / "account.json", restored_account_path)
         actual_counts = _counts(restored_store)
         if not _counts_match(manifest.get("counts"), actual_counts, manifest.get("counted_tables")):
             raise BackupError("restored state counts do not match manifest")

@@ -25,6 +25,7 @@ so even a file whose size and timestamps were restored is caught.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import stat
 import time
@@ -176,6 +177,27 @@ def chunk_text(content: str, *, size: int, overlap: int) -> list[str]:
     return parts
 
 
+def corpus_idf(
+    texts: Sequence[str],
+    tokenize: Callable[[str], set[str]],
+) -> dict[str, float]:
+    """这一代语料上的 IDF：token 出现在越少的 chunk 里，权重越高。
+
+    本地哈希向量没有 IDF 时，`的`/`一` 这类出现在几乎每个 chunk 里的 bigram
+    会主导方向，任意两段的余弦都被抬到 0.5 上下，稠密通道就分不出东西了。
+    """
+
+    frequency: dict[str, int] = {}
+    for text in texts:
+        for token in set(tokenize(text)):
+            frequency[token] = frequency.get(token, 0) + 1
+    total = len(texts)
+    return {
+        token: math.log((total + 1) / (count + 1)) + 1.0
+        for token, count in frequency.items()
+    }
+
+
 class RagIndexService:
     """Reconcile files against one project index generation."""
 
@@ -183,7 +205,10 @@ class RagIndexService:
         self,
         store: StoryStateStore,
         *,
-        embed_texts: Callable[[Sequence[str]], tuple[list[tuple[float, ...]], str]],
+        embed_texts: Callable[
+            [Sequence[str], Mapping[str, float] | None],
+            tuple[list[tuple[float, ...]], str],
+        ],
         read_spec: Callable[[], EmbeddingSpec],
         tokenize: Callable[[str], set[str]],
     ) -> None:
@@ -374,8 +399,12 @@ class RagIndexService:
         used_provider = str(spec.provider or "builtin-local")
         if refreshed:
             texts = [text for _path, _hash, _stamp, chunks in refreshed for text in chunks]
+            # 本地哈希向量按语料 IDF 加权；远端语义向量不需要（也不该）走这一步。
+            idf = corpus_idf(texts, self.tokenize) if used_provider == "builtin-local" else None
             for start in range(0, len(texts), EMBED_BATCH_SIZE):
-                batch_vectors, used_provider = self.embed_texts(texts[start:start + EMBED_BATCH_SIZE])
+                batch_vectors, used_provider = self.embed_texts(
+                    texts[start:start + EMBED_BATCH_SIZE], idf
+                )
                 vectors.extend(batch_vectors)
             if len(vectors) != len(texts):
                 raise ValueError("embedding provider returned an invalid vector batch")

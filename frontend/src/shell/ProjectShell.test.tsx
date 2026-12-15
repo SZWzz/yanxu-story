@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useState } from 'react';
 import { EditorView } from '@codemirror/view';
 import { ProjectShell } from './ProjectShell';
+import { createSession, sendMessage } from '../services/agent';
 import { useLayoutStore } from '../state/layout';
 import { LAYOUT } from '../domain/layout';
 import { useDocumentsStore } from '../state/documents';
@@ -34,6 +35,23 @@ vi.mock('../services/agent', async () => ({
   fetchAgentTaskSummaries: vi.fn(async () => ({ kind: 'ok', summaries: [] })),
   fetchAgentTaskDecisions: vi.fn(async () => ({ kind: 'ok', decisions: [] })),
   streamAgentEvents: vi.fn(() => new Promise<void>(() => {})),
+  createSession: vi.fn(async () => ({
+    kind: 'ok',
+    session: {
+      id: 'sess-new', project_id: 'alpha', title: '按蓝图写章节', status: 'idle',
+      authorization_mode: 'auto', created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z',
+      archived: false, pinned: false, chapter_id: null, last_turn_id: null,
+    },
+  })),
+  sendMessage: vi.fn(async () => ({
+    kind: 'accepted', created: true,
+    session: {
+      id: 'sess-new', project_id: 'alpha', title: '按蓝图写章节', status: 'running',
+      authorization_mode: 'auto', created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z',
+      archived: false, pinned: false, chapter_id: null, last_turn_id: 'turn-1',
+    },
+    turn: { id: 'turn-1', session_id: 'sess-new', status: 'running', created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z' },
+  })),
 }));
 
 vi.mock('../services/documents', async () => ({
@@ -229,6 +247,18 @@ describe('ProjectShell', () => {
     await screen.findByRole('heading', { name: '可以从这里开始' });
     expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
   });
+  it('首页起步卡片点一下会建对话并交给工作面，而不是把提示词留在输入区', async () => {
+    const onSelectTask = vi.fn();
+    renderShell({ onSelectTask });
+    const card = await screen.findByRole('button', { name: '启动工作流：按蓝图写章节' });
+    fireEvent.click(card);
+
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', expect.objectContaining({ title: '按蓝图写章节' })));
+    // 提交发生在会话真的成为当前会话之后（组件里由 effect 触发）；这里量的是"交出去"。
+    await waitFor(() => expect(onSelectTask).toHaveBeenCalledWith('sess-new'));
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it('Ctrl K优先于编辑器快捷键，不删正文，长按重复也不透传到编辑器', async () => {
     useDocumentsStore.getState().openDocument({ projectId: 'alpha', documentId: 'quick-priority', path: '章节/1.md', content: '这段正文不应被快捷键删除', fingerprint: 'f1' });
     useLayoutStore.getState().openDock();

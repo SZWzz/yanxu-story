@@ -158,3 +158,66 @@ def test_the_global_timeout_leaves_room_for_the_slowest_specs():
     assert match, "playwright.config.ts 没有顶层 timeout，用的是 Playwright 默认 30s"
     value = int(match.group(1).replace("_", ""))
     assert value >= 60_000, f"全局 timeout 只有 {value}ms，比实测最慢的 26.3s 余量不足"
+
+
+def test_the_browser_gate_never_inherits_the_repository_identity_config():
+    """浏览器门必须显式关掉账号服务，否则仓库 `config.yaml` 一改就全红。
+
+    2026-12-03 的 `bfdfa757` 把 `identity.url` 写进 `config.yaml`（作者本机要登录），
+    而 `playwright.config.ts` 只设了 `AUTHENTICATION_ENABLED=false`。引擎在
+    `identity.url` 非空时要求账号会话，于是临时 vault 里每个 `/api/*` 都回 401：
+    实测 **283 failed / 5 passed**，失败信息全是
+    `Cannot read properties of undefined (reading 'projectId')` —— 指不到真正的原因。
+
+    判据钉的是「门禁的输入不来自仓库配置」：**每一个**自己起后端的入口都必须显式给出
+    `STORYIDE_IDENTITY_URL`（空串也算显式）。只查 `playwright.config.ts` 和
+    `isolatedBackend.ts` 不够 —— 第一版就是这么写的，全量跑仍有 `onboarding` 与
+    `perf-budget` 两条红，因为它们各自 `spawn` 后端、各自继承 `process.env`。
+    """
+
+    config = (ROOT / "frontend" / "playwright.config.ts").read_text(encoding="utf-8")
+    assert "STORYIDE_IDENTITY_URL" in config, (
+        "playwright.config.ts 的 webServer.env 没有显式设置 STORYIDE_IDENTITY_URL；"
+        "仓库 config.yaml 一旦写上 identity.url，整个浏览器门会因 401 全红"
+    )
+
+    offenders = []
+    for path in sorted(BROWSER_TESTS.glob("*.ts")):
+        source = path.read_text(encoding="utf-8")
+        if "spawn(" not in source:
+            continue
+        if "STORYIDE_IDENTITY_URL" not in source:
+            offenders.append(path.name)
+
+    assert not offenders, (
+        "这些文件自己起后端却继承了仓库的 identity 配置，会因 401 全红：\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+def test_the_browser_gate_does_not_rewrite_committed_evidence():
+    """跑门禁不该改动版本库里的截图证据。
+
+    2026-12-02 评分卡记过这条：`material-acceptance`、`plan-authoring`、
+    `ui-review-regressions` 等把截图直接写进 `docs/implementation/**`，跑完 374 项后
+    `git status` 多出 9 个已跟踪 PNG 被改。后果不是"多一步还原"，而是**证据会漂**：
+    提交过的截图被下一次跑覆盖，而文档仍按旧图描述，谁也不知道哪张是真的。
+
+    判据：spec 里的截图路径必须经过 `evidencePath()`（默认落 Playwright 输出目录，
+    只有显式设 `STORYIDE_EVIDENCE_DIR` 才写回 `docs/`），不许直接 `join(... 'docs' ...)`。
+    """
+
+    offenders = []
+    for path in sorted(BROWSER_TESTS.glob("*.ts")):
+        source = _strip_comments(path.read_text(encoding="utf-8"))
+        for number, line in enumerate(source.splitlines(), start=1):
+            if "join(" not in line:
+                continue
+            if "'docs'" not in line and '"docs"' not in line:
+                continue
+            offenders.append(f"{path.name}:{number} 直接拼了 docs/ 路径")
+
+    assert not offenders, (
+        "这些 spec 直接往 docs/ 写截图，跑一次门禁就改一次已提交的证据：\n  "
+        + "\n  ".join(offenders)
+    )

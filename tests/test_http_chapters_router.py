@@ -13,6 +13,11 @@ def test_chapter_and_semantic_routes_live_in_a_main_independent_router():
         ("/story/chapters", ["POST"]),
         ("/story/chapters/{chapter_id}", ["GET"]),
         ("/story/chapters/{chapter_id}/revisions", ["GET"]),
+        # 2026-12-11：版本管理页要读单条修订的正文。
+        ("/story/chapters/{chapter_id}/revisions/{revision_id}", ["GET"]),
+        # 2026-12-13：本章字数目标（写作面底部那一行）。
+        ("/story/chapters/{chapter_id}/word-target", ["GET"]),
+        ("/story/chapters/{chapter_id}/word-target", ["PUT"]),
         # 作者手动改章节状态（2026-11-25 快照更新：实际路由多了这两条）。
         ("/story/chapters/{chapter_id}/author-status", ["POST"]),
         ("/story/chapters/{chapter_id}/author-status/{operation_id}", ["GET"]),

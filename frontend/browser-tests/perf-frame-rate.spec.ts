@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { evidenceDir } from './evidence';
 
 /**
  * AC38：设备帧率实测（本机 headless Chromium，不作为跨机器性能承诺）。
@@ -18,7 +19,7 @@ const ANSWER = '雨夜资料要点：旧站台、未撑伞、来客在第七圈�
 const TITLE = '帧率采样';
 
 const repoRoot = join(process.cwd(), '..');
-const EVIDENCE = join(repoRoot, 'docs', 'implementation', 'evidence', 'hup');
+const EVIDENCE = evidenceDir('hup');
 let stub: ChildProcess;
 let backend: IsolatedBackend;
 let project = '';
@@ -40,7 +41,6 @@ test.beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   project = (await (await backend.api.get('/api/config')).json()).story.projectId;
-  mkdirSync(EVIDENCE, { recursive: true });
   const configured = await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
     data: {
       provider: 'openai',

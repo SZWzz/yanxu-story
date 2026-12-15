@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { evidenceDir } from './evidence';
 
 /**
  * AC21：生产路径的 rejected 步骤在界面上出现「按允许重试这一步」，点击后真的新建一次
@@ -20,7 +20,7 @@ const ANSWER = '太短。';
 const TITLE = '计划退回重试';
 
 const repoRoot = join(process.cwd(), '..');
-const EVIDENCE = join(repoRoot, 'docs', 'implementation', 'evidence', 'hup', 'visual');
+const EVIDENCE = evidenceDir('hup', 'visual');
 let stub: ChildProcess;
 let backend: IsolatedBackend;
 let project = '';
@@ -42,7 +42,6 @@ test.beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   project = (await (await backend.api.get('/api/config')).json()).story.projectId;
-  mkdirSync(EVIDENCE, { recursive: true });
   const configured = await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
     data: {
       provider: 'openai',

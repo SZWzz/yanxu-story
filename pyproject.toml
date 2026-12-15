@@ -50,6 +50,8 @@ dependencies = [
     "slowapi>=0.1.9",
     "colorama>=0.4.6",
     "pydantic>=2.0.0",
+    # Plugin manifest/arguments are validated with real JSON Schema, not a hand-rolled subset.
+    "jsonschema>=4.0.0",
     # 直接 import 就得自己声明：传递依赖会在别人升级那天消失（守卫见
     # tests/test_agent_core_boundaries.py::test_every_third_party_module_the_backend_imports_is_declared）。
     # 下限取的是「现在实际生效的那一条」：starlette 由 fastapi 自己要求 >=0.46.0。
@@ -62,7 +64,8 @@ dependencies = [
     # `vendor/harness/`，digest 在 `scripts/harness_artifact_pins.py`，本地/CI/容器一律先从
     # wheelhouse 安装这一份（`scripts/build_harness_wheel.py`），不跟 PyPI 索引漂移，
     # 也不再从项目内 `packages/agent-harness` 现场打包（方案 §6；门见 tests/test_harness_artifact_lock.py）。
-    "yanxu-harness==0.5.0a1",
+    "yanxu-harness==0.6.0a1",
+    "yanxu-plugin-sdk==0.2.0",
 ]
 
 [project.optional-dependencies]
@@ -70,7 +73,7 @@ dependencies = [
 # 基础安装不装 SDK；未启用 MCP 时普通启动、全部既有测试与 Docker 默认构建都不需要它。
 # 树外安装证明见 `scripts/ymc_packaging_proof.py`。
 mcp = [
-    "yanxu-harness[mcp]==0.5.0a1",
+    "yanxu-harness[mcp]==0.6.0a1",
 ]
 dev = [
     "pytest>=7.0.0",
@@ -102,7 +105,7 @@ storyide = "backend.cli:main"
 storyide-mcp = "mcp_server:main"
 
 [tool.setuptools]
-packages = ["backend", "backend.agent_core", "backend.agent_runtime", "backend.auth", "backend.bootstrap", "backend.http", "backend.http.routers", "backend.remote", "mcp_server", "plugins", "skills"]
+packages = ["backend", "backend.agent_core", "backend.agent_runtime", "backend.auth", "backend.bootstrap", "backend.http", "backend.http.routers", "backend.plugin_sandbox", "backend.remote", "mcp_server", "plugins", "skills"]
 include-package-data = true
 
 [tool.setuptools.dynamic]

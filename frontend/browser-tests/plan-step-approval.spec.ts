@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { evidenceDir } from './evidence';
 
 /**
  * AC20：计划批准**不**替代具体工具批准。
@@ -22,7 +23,7 @@ const ANSWER = '已按批准写入。';
 const RELATIVE = 'notes/plan-approved.md';
 
 const repoRoot = join(process.cwd(), '..');
-const EVIDENCE = join(repoRoot, 'docs', 'implementation', 'evidence', 'hup', 'visual');
+const EVIDENCE = evidenceDir('hup', 'visual');
 let stub: ChildProcess;
 let backend: IsolatedBackend;
 let project = '';
@@ -58,7 +59,6 @@ test.beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   project = (await (await backend.api.get('/api/config')).json()).story.projectId;
-  mkdirSync(EVIDENCE, { recursive: true });
   const configured = await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
     data: {
       provider: 'openai',

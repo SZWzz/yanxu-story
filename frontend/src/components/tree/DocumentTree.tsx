@@ -361,7 +361,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       ) : null}
 
       <p id="tree-search-hint" className="px-1 text-meta text-ink-3">
-        输入即时按名称筛选，回车向服务端查全文。
+        回车查全文。
       </p>
 
       {search.status !== 'idle' ? (

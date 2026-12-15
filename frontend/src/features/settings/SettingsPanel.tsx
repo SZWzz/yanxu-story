@@ -499,7 +499,7 @@ export function SettingsPanel({
                 label="模型"
                 value={draft.model}
                 placeholder="选择或输入模型名"
-                description="可从服务商目录选择，也可以输入目录之外的模型名。"
+                description="可输入目录之外的模型名。"
                 options={[
                   ...(!draft.model || catalog.models.includes(draft.model)
                     ? []
@@ -513,7 +513,6 @@ export function SettingsPanel({
                 ariaLabel="模型"
                 label="模型"
                 value={draft.model}
-                description="模型目录不可用时可填写服务端支持的模型名。"
                 onChange={changeModel}
               />
             )}
@@ -546,7 +545,7 @@ export function SettingsPanel({
           />
         </div>
 
-        <SettingsDetails title="高级连接参数" description="自定义服务地址、覆盖模型上下文长度；通常可沿用默认值。" className="mt-4">
+        <SettingsDetails title="高级连接参数" className="mt-4">
           {settings ? <p data-testid="model-config-diagnostics" className="break-words text-meta text-ink-3 sm:col-span-2">连接标识：{settings.provider} · {settings.status}</p> : null}
           <TextField className="flex min-w-0 flex-col gap-1 text-meta text-ink-3 sm:col-span-2">
             <Label className="text-meta text-ink-3">上下文长度</Label>
@@ -593,7 +592,7 @@ export function SettingsPanel({
             onChange={(baseUrl) => setDraft((current) => ({ ...current, baseUrl }))}
           />
         </SettingsDetails>
-        {invalidContextWindowOverride ? <p role="alert" className="mt-2 text-meta text-orange">上下文长度需要正整数；请展开高级连接参数检查。</p> : null}
+        {invalidContextWindowOverride ? <p role="alert" className="mt-2 text-meta text-orange">上下文长度需为正整数。</p> : null}
 
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line-soft pt-5">
           <Button className="h-8 rounded-control! px-3.5" size="sm" variant="accent" onClick={() => void submit()} disabled={saving || invalidContextWindowOverride}>

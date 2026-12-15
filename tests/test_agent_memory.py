@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -131,6 +132,63 @@ def test_short_term_memory_compacts_at_the_headroom_threshold(tmp_path):
     assert "较早内容。" not in loaded["content"]
 
 
+def test_compaction_keeps_the_tail_of_a_note_with_no_headings(tmp_path):
+    """整份替换会把作者写的东西全丢掉：没有标题的长笔记必须保留尾部。
+
+    旧实现里 `_compact_markdown` 只保留"整段放得下"的 section；一个都放不下时
+    返回一句占位符，于是读一次就把 13KB 的笔记变成 109 字节。这条钉住"读不再销毁"。
+    """
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store, max_short_term_bytes=1_024)
+    memory.working_path.parent.mkdir(parents=True, exist_ok=True)
+    memory.working_path.write_text("作者要求：每章结尾留钩子。" * 200, encoding="utf-8")
+
+    loaded = memory.read_short_term()
+
+    assert loaded["status"] == "compacted"
+    assert "每章结尾留钩子" in loaded["content"], "没有标题的长笔记被整份换成了占位符"
+    assert loaded["byte_size"] <= int(
+        memory.max_short_term_bytes * agent_memory_module.SHORT_TERM_MEMORY_COMPACTION_THRESHOLD
+    )
+
+
+def test_compaction_keeps_the_tail_of_one_oversized_section(tmp_path):
+    """单个 section 本身就超预算时，保留它的尾部，而不是整段丢掉。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store, max_short_term_bytes=1_024)
+    memory.working_path.parent.mkdir(parents=True, exist_ok=True)
+    memory.working_path.write_text(
+        "## 设定\n\n" + "示例人物的师父十年前失踪。" * 200, encoding="utf-8"
+    )
+
+    loaded = memory.read_short_term()
+
+    assert "示例人物的师父十年前失踪" in loaded["content"]
+
+
+def test_compaction_records_how_much_it_dropped(tmp_path):
+    """丢了东西就要报数：事件里没有 `dropped_chars`，事后没人分得清"压缩过"与"丢过"。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store, max_short_term_bytes=1_024)
+    memory.working_path.parent.mkdir(parents=True, exist_ok=True)
+    memory.working_path.write_text("旧内容。" * 400, encoding="utf-8")
+
+    memory.read_short_term()
+
+    with store._agent_connect() as connection:
+        row = connection.execute(
+            "SELECT payload_json FROM agent_memory_events "
+            "WHERE project_id = ? AND event_type = 'short_term_compacted'",
+            ("alpha",),
+        ).fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["dropped_chars"] > 0
+
+
 def test_long_term_conflict_creates_a_new_version_instead_of_overwriting(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     memory = AgentMemoryStore(store)
@@ -192,21 +250,20 @@ def test_agent_memory_search_is_bounded_and_does_not_require_a_provider(tmp_path
     results = memory.search("失败原因", limit=1000)
 
     assert len(results) == 1
-    assert results[0]["retrieval_channel"] == "hybrid"
+    assert results[0]["retrieval_channel"] == "lexical"
     assert results[0]["retrieval_trace"]["lexical_score"] > 0
-    assert results[0]["retrieval_trace"]["dense_score"] >= 0
+    assert "dense_score" not in results[0]["retrieval_trace"]
     assert results[0]["project_id"] == "alpha"
 
 
-def test_empty_active_memory_search_skips_vectorization_and_chunk_scan(tmp_path, monkeypatch):
+def test_empty_active_memory_search_does_not_touch_the_database(tmp_path, monkeypatch):
     store = StoryStateStore(tmp_path, project_id="alpha")
     memory = AgentMemoryStore(store)
     monkeypatch.setattr(memory, "list_long_term", lambda **_kwargs: [])
 
     def unexpected(*_args, **_kwargs):
-        pytest.fail("empty active-memory search must not vectorize or load chunks")
+        pytest.fail("empty active-memory search must not open the agent database")
 
-    monkeypatch.setattr(agent_memory_module, "_memory_vector", unexpected)
     monkeypatch.setattr(store, "_connect", unexpected)
 
     assert memory.search("把这一段改紧一点") == []
@@ -605,3 +662,55 @@ def test_routed_preference_memory_is_subject_filtered_and_bounded():
     assert "不能自动注入" not in prompt
     assert "尚未确认" not in prompt
     assert estimate_context_tokens(prompt) <= 256
+
+
+def test_the_plot_layer_is_not_filtered_by_the_prompt(tmp_path):
+    """情节笔记不该因为和 prompt 没有字面重合就被丢掉。
+
+    实测过的坏行为：两条已激活的笔记，查询"把这段改紧一点"返回 0 条 ——
+    而作者正在改第三章的措辞、笔记说"那个反转先别写"。
+    """
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store)
+    for text in ("第三章那个反转先别写。", "灯座的钥匙在夹层。"):
+        item = memory.propose_long_term(
+            kind="episode",
+            content=text,
+            source_refs=[{"type": "chapter", "id": "chapter_x"}],
+        )
+        memory.activate_long_term(item["id"], expected_revision=1)
+
+    snapshot = AgentService._agent_memory_snapshot_for(
+        "alpha", store, {"scope": "author"}, query="把这段改紧一点"
+    )
+
+    assert len(snapshot["sources"]) == 2
+
+
+def test_a_note_about_the_current_chapter_comes_first(tmp_path):
+    """引用了当前章节的笔记排在前面，其余按时间倒序 —— 结构信号比字面重合可靠。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    chapter = store.create_chapter(
+        note_path="章节/0001.md", title="第1章", status="drafting"
+    )
+    memory = AgentMemoryStore(store)
+    older = memory.propose_long_term(
+        kind="episode",
+        content="这一章的反转先别写。",
+        source_refs=[{"type": "chapter", "id": chapter["id"]}],
+    )
+    memory.activate_long_term(older["id"], expected_revision=1)
+    newer = memory.propose_long_term(
+        kind="episode",
+        content="另一条不相干的笔记。",
+        source_refs=[{"type": "chapter", "id": "chapter_other"}],
+    )
+    memory.activate_long_term(newer["id"], expected_revision=1)
+
+    snapshot = AgentService._agent_memory_snapshot_for(
+        "alpha", store, {"scope": "author", "chapter_id": chapter["id"]}, query="继续写"
+    )
+
+    assert [source["memory_id"] for source in snapshot["sources"]] == [older["id"], newer["id"]]

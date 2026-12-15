@@ -1974,15 +1974,23 @@ async def search_story_state(
 @api_router.get("/story/diagnostics", tags=["Story"])
 async def list_story_diagnostics(project_id: str | None = None):
     try:
-        return {"diagnostics": get_story_store(project_id).list_diagnostics()}
+        return {
+            "diagnostics": get_story_store(project_id).list_diagnostics(
+                notes_root=get_project_notes_dir(project_id)
+            )
+        }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
 
 @api_router.get("/story/commits", tags=["Story Control"])
-async def list_story_commits(limit: int = 50, project_id: str | None = None):
+async def list_story_commits(
+    limit: int = 50,
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
     try:
-        return {"commits": get_story_store(project_id).list_commits(limit=limit)}
+        return get_story_store(project_id).list_commits_page(limit=limit, cursor=cursor)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -2020,6 +2028,30 @@ async def get_story_commit(commit_id: str, project_id: str | None = None):
         if commit is None:
             raise HTTPException(status_code=404, detail="commit not found")
         return commit
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/commits/{commit_id}/tags", status_code=201, tags=["Story Control"])
+async def create_story_commit_tag(
+    commit_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "tag": get_story_store(project_id).create_commit_tag(
+                commit_id, name=str(data.get("name") or "")
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/commit-tags/{name}", tags=["Story Control"])
+async def delete_story_commit_tag(name: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).delete_commit_tag(name)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

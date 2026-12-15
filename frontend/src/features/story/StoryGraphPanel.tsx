@@ -292,7 +292,7 @@ export function StoryGraphPanel({
               })}
             </svg>
           </div>
-          <p className="mt-1 text-meta text-ink-3">图形用于快速查看相邻关系；下方节点和关系清单可用键盘操作。</p>
+          <p className="mt-1 text-meta text-ink-3">下方节点和关系清单可用键盘操作。</p>
 
           <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
             <section aria-label="局部图节点清单">

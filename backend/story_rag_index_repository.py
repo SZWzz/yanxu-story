@@ -717,6 +717,38 @@ class RagIndexRepository:
                 )
             }
 
+    def active_generation_id(self) -> str:
+        """当前生效的索引代；没有就返回空串。"""
+
+        with self.store._connect() as connection:
+            if not index_schema_present(connection):
+                return ""
+            head = self._head(connection)
+            return str(head["active_generation"] or "") if head else ""
+
+    def token_document_frequency(self, generation_id: str) -> tuple[dict[str, int], int]:
+        """每个 token 出现在多少个 chunk 里，以及这一代的 chunk 总数。
+
+        本地哈希向量要用它算 IDF：没有 IDF 时"的""一"这类高频 bigram 主导方向，
+        任意两段的余弦都被抬到 0.5 上下（实测中位 0.548），稠密通道就失去了区分力。
+        """
+
+        generation = _generation_id(generation_id)
+        with self.store._connect() as connection:
+            if not index_schema_present(connection):
+                return {}, 0
+            rows = connection.execute(
+                "SELECT token, COUNT(*) AS n FROM story_rag_index_tokens "
+                "WHERE project_id = ? AND generation_id = ? GROUP BY token",
+                (self.project_id, generation),
+            ).fetchall()
+            total = connection.execute(
+                "SELECT COUNT(*) FROM story_rag_index_vectors "
+                "WHERE project_id = ? AND generation_id = ?",
+                (self.project_id, generation),
+            ).fetchone()[0]
+        return {str(row["token"]): int(row["n"]) for row in rows}, int(total)
+
     def document_paths(self, generation_id: str) -> list[str]:
         """Ready document paths of one generation, in stable order."""
 

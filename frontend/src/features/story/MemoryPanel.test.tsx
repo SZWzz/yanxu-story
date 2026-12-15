@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { activateLongTerm, fetchMemoryFace, proposeLongTerm } from '../../services/memory';
+import { activateLongTerm, addLayerEntry, fetchMemoryFace, proposeLongTerm } from '../../services/memory';
 import type { MemoryRow } from '../../services/memory';
 import { useMemoryStore } from '../../state/memory';
 import { MemoryPanel } from './MemoryPanel';
@@ -12,6 +12,9 @@ vi.mock('../../services/memory', () => ({
   activateLongTerm: vi.fn(),
   forgetLongTerm: vi.fn(),
   replaceShortTerm: vi.fn(),
+  addLayerEntry: vi.fn(),
+  updateLayerEntry: vi.fn(),
+  removeLayerEntry: vi.fn(),
 }));
 
 function row(over: Partial<MemoryRow> = {}): MemoryRow {
@@ -96,5 +99,83 @@ describe('memory panel', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('读不到记忆面：network');
+  });
+});
+
+describe('memory panel layers', () => {
+  it('edits an always-on layer without a candidate step', async () => {
+    vi.mocked(fetchMemoryFace).mockResolvedValueOnce(
+      face({
+        layers: {
+          author: {
+            layer: 'author',
+            revision: 2,
+            used_chars: 5,
+            max_chars: 600,
+            entries: [{ id: 'e1', text: '短句优先。', created_at: '', updated_at: '' }],
+          },
+          project: { layer: 'project', revision: 0, used_chars: 0, max_chars: 600, entries: [] },
+        },
+      }) as never,
+    );
+    vi.mocked(addLayerEntry).mockResolvedValueOnce({
+      kind: 'ok',
+      layer: {
+        layer: 'author',
+        revision: 3,
+        used_chars: 12,
+        max_chars: 600,
+        entries: [
+          { id: 'e1', text: '短句优先。', created_at: '', updated_at: '' },
+          { id: 'e2', text: '少用形容词。', created_at: '', updated_at: '' },
+        ],
+      },
+    } as never);
+
+    render(<MemoryPanel projectId="alpha" />);
+    await waitFor(() => expect(screen.getByTestId('memory-layer-author-row')).toBeTruthy());
+    expect(screen.getByText('短句优先。')).toBeTruthy();
+
+    const authorSection = within(screen.getByTestId('memory-layer-author'));
+    fireEvent.change(authorSection.getByLabelText('作者偏好'), { target: { value: '少用形容词。' } });
+    fireEvent.click(authorSection.getByRole('button', { name: '添加' }));
+
+    await waitFor(() =>
+      expect(addLayerEntry).toHaveBeenCalledWith('alpha', 'author', '少用形容词。', 2),
+    );
+    await waitFor(() => expect(screen.getAllByTestId('memory-layer-author-row')).toHaveLength(2));
+  });
+});
+
+describe('memory panel audit', () => {
+  it('flags stale entries without printing their text', async () => {
+    vi.mocked(fetchMemoryFace).mockResolvedValueOnce(
+      face({
+        layers: {
+          author: {
+            layer: 'author',
+            revision: 1,
+            used_chars: 5,
+            max_chars: 1200,
+            entries: [{ id: 'e1', text: '短句优先。', created_at: '', updated_at: '' }],
+            audit: { stale: ['e1'], duplicates: [], stale_after_days: 90 },
+          },
+          project: {
+            layer: 'project',
+            revision: 0,
+            used_chars: 0,
+            max_chars: 2000,
+            entries: [],
+            audit: { stale: [], duplicates: [], stale_after_days: 90 },
+          },
+        },
+      }) as never,
+    );
+
+    render(<MemoryPanel projectId="alpha" />);
+
+    await waitFor(() => expect(screen.getByTestId('memory-layer-author-audit')).toBeTruthy());
+    expect(screen.getByTestId('memory-layer-author-audit').textContent).toContain('90');
+    expect(screen.queryByTestId('memory-layer-project-audit')).toBeNull();
   });
 });

@@ -24,6 +24,9 @@ const REASON_LABEL: Record<string, string> = {
  *
  * 只读展示 + 重新读取；写入授权文件是作者/签发动作者的动作，界面不假装能"购买"。
  * 三态文案严格区分"免费档"与"无法验证"：买断没有到期时间，绝不显示"已过期"。
+ *
+ * 闸门关着时这一节收成一行：本构建不按授权解锁任何能力，把路径与"换机拷贝"的说明
+ * 摆出来只是在解释一个这里做不到的操作。
  */
 export function LicensePanel() {
   const enforced = useLicensingStore((state) => state.enforced);
@@ -41,57 +44,61 @@ export function LicensePanel() {
         ? '授权状态读取失败'
         : '免费档';
   const reason = status?.reason ? REASON_LABEL[status.reason] ?? status.reason : '';
+  const row = 'grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-6';
 
   return (
-    <section aria-labelledby="license-title" className="space-y-3 border-t border-line pt-6">
+    <section aria-labelledby="license-title" className="space-y-2 border-t border-line pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 id="license-title" className="text-ui font-semibold text-ink">授权</h3>
-        <Button size="sm" variant="quiet" disabled={!enforced || !loaded} onClick={() => void reload()}>
-          重新读取
-        </Button>
+        {enforced ? (
+          <Button size="sm" variant="quiet" disabled={!loaded} onClick={() => void reload()}>
+            重新读取
+          </Button>
+        ) : null}
       </div>
 
-      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-6 gap-y-2 text-ui">
-        <div className="contents">
-          <dt className="text-ink-2">状态</dt>
-          <dd data-testid="license-state" className="text-ink">{label}</dd>
-        </div>
-        {state === 'active' ? (
-          <>
-            <div className="contents"><dt className="text-ink-2">档位</dt><dd className="text-ink">买断</dd></div>
-            <div className="contents"><dt className="text-ink-2">持有人</dt><dd data-testid="license-holder" className="min-w-0 break-words text-ink">{status?.holder || '—'}</dd></div>
-            <div className="contents">
-              <dt className="text-ink-2">已解锁</dt>
-              <dd data-testid="license-features" className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-ink">
-                {status?.features.length
-                  ? status.features.map((feature) => <span key={feature}>{capabilityLabel(feature)}</span>)
-                  : '—'}
-              </dd>
-            </div>
-          </>
-        ) : null}
-        {state === 'invalid' ? (
-          <div className="contents">
-            <dt className="text-ink-2">原因</dt>
-            <dd data-testid="license-reason" className="min-w-0 break-words text-ink">{reason || '无法读取授权文件'}</dd>
-          </div>
-        ) : null}
-      </dl>
+      <div className={`${row} text-ui`}>
+        <span className="text-ink-2">状态</span>
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span data-testid="license-state" className="text-ink">{label}</span>
+          {!enforced ? <span data-testid="license-enforcement-off" className="text-ink-3">· 本构建未开启授权闸门</span> : null}
+        </span>
+      </div>
 
-      <p className="text-meta text-ink-3">
-        授权文件放在用户配置目录的 <span className="font-mono">storyide/license.json</span>
-        （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/license.json</span>），
-        不写进作品目录、备份或导出。买断没有到期时间，换机时拷贝该文件即可。
-      </p>
-      {!enforced ? (
-        <p data-testid="license-enforcement-off" className="text-meta text-ink-2">
-          本构建未开启授权闸门（<span className="font-mono">licensing.enforce=false</span>），
-          所有能力按免费档开放；安装授权后由维护者开启闸门才会按授权解锁。
+      {state === 'active' ? (
+        <div className={`${row} text-ui`}>
+          <span className="text-ink-2">持有人</span>
+          <span data-testid="license-holder" className="min-w-0 break-words text-ink">{status?.holder || '—'}</span>
+        </div>
+      ) : null}
+
+      {state === 'active' && status?.features.length ? (
+        <div className={`${row} text-ui`}>
+          <span className="text-ink-2">已解锁</span>
+          <span data-testid="license-features" className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-ink">
+            {status.features.map((feature) => <span key={feature}>{capabilityLabel(feature)}</span>)}
+          </span>
+        </div>
+      ) : null}
+
+      {state === 'invalid' ? (
+        <div className={`${row} text-ui`}>
+          <span className="text-ink-2">原因</span>
+          <span data-testid="license-reason" className="min-w-0 break-words text-ink">{reason || '无法读取授权文件'}</span>
+        </div>
+      ) : null}
+
+      {error ? (
+        <p data-testid="license-error" className="text-ui text-ink-2">
+          读取失败：{error}。这不等于没有授权。
         </p>
       ) : null}
-      {error ? (
-        <p data-testid="license-error" className="text-meta text-ink-2">
-          读取授权状态失败：{error}。这不等于没有授权，可以稍后重试。
+
+      {enforced ? (
+        <p className="text-meta text-ink-3">
+          授权文件：用户配置目录的 <span className="font-mono">storyide/license.json</span>
+          （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/</span>）；
+          不写进作品目录、备份或导出，换机时拷贝该文件即可。
         </p>
       ) : null}
     </section>

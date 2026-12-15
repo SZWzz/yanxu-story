@@ -44,9 +44,9 @@ def _spy_embeddings(monkeypatch):
     seen: list[str] = []
     original = story_rag._embed_texts
 
-    def spy(store, texts):
+    def spy(store, texts, idf=None):
         seen.extend(str(text) for text in texts)
-        return original(store, texts)
+        return original(store, texts, idf)
 
     monkeypatch.setattr(story_rag, "_embed_texts", spy)
     return seen
@@ -234,9 +234,9 @@ def test_embedding_batches_never_exceed_the_cap(tmp_path, monkeypatch):
     sizes: list[int] = []
     original = story_rag._embed_texts
 
-    def spy(store_arg, texts):
+    def spy(store_arg, texts, idf=None):
         sizes.append(len(texts))
-        return original(store_arg, texts)
+        return original(store_arg, texts, idf)
 
     monkeypatch.setattr(story_rag, "_embed_texts", spy)
     story_rag.ensure_rag_index(notes, store, full=True)

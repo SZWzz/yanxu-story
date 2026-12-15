@@ -206,7 +206,7 @@ describe('StoryGraphWorkspace', () => {
     expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' });
   });
 
-  it('reads the whole project unbounded and shows counts, chips and the focus-only limit', async () => {
+  it('reads the whole project unbounded and shows counts and chips', async () => {
     renderWorkspace();
 
     await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledWith('alpha', { mode: 'full' }));
@@ -216,7 +216,6 @@ describe('StoryGraphWorkspace', () => {
     expect(screen.getByRole('button', { name: /资料 2/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /章节 1/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /故事线 1/ })).toBeTruthy();
-    expect(screen.getByText('当前视图最多显示 100 个节点、200 条边。')).toBeTruthy();
     expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '城北驿站' })).toBeTruthy();
@@ -338,7 +337,7 @@ describe('StoryGraphWorkspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '示例人物' }));
     fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
 
-    await screen.findByText('当前视图最多显示 100 个节点、200 条边。');
+    await waitFor(() => expect(screen.getByTestId('graph-summary').textContent).toContain('邻域'));
     expect(screen.queryByTestId('graph-truncated')).toBeNull();
   });
 
@@ -611,5 +610,142 @@ describe('图谱 · 时间线读法', () => {
 
     expect(await screen.findByText(/还没归位的事件/)).toBeTruthy();
     expect(screen.getByText('还没归位的事')).toBeTruthy();
+  });
+});
+
+describe('图谱视觉词汇', () => {
+  it('故事线边在画布与清单上都显示「故事线」，不显示英文 thread', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({
+        edges: [
+          {
+            id: 'thread:thread_1:ent_1', source: 'thread_1', target: 'ent_1',
+            source_type: 'thread', target_type: 'entity',
+            family: 'thread', type: 'thread', label: '', status: 'open', level: 1,
+          },
+        ],
+      }),
+    });
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('radio', { name: '清单' }));
+    const relations = await screen.findByRole('region', { name: '关系清单' });
+    expect(relations.textContent).toContain('故事线');
+    expect(relations.textContent).not.toContain('thread');
+  });
+
+  it('图例说明三类连接与虚线', async () => {
+    renderWorkspace();
+    const legend = await screen.findByTestId('graph-legend');
+    expect(legend.textContent).toContain('关系');
+    expect(legend.textContent).toContain('事实');
+    expect(legend.textContent).toContain('故事线');
+    expect(legend.textContent).toContain('身份未披露');
+  });
+});
+
+describe('图谱的缺口与上限', () => {
+  it('有节点但没有一条边时说出来，而不是让作者以为图画坏了', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({
+        nodes: [
+          { id: 'ent_1', type: 'entity', kind: 'character', label: '示例人物', status: 'active', level: 0 },
+          { id: 'ent_2', type: 'entity', kind: 'place', label: '城北驿站', status: 'active', level: 0 },
+        ],
+        edges: [],
+      }),
+    });
+    renderWorkspace();
+    const hint = await screen.findByTestId('graph-no-edges');
+    expect(hint.textContent).toContain('还没有关系');
+  });
+
+  it('选了「按视角人物」但没选人时给出提示，不假装这就是全图', async () => {
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('radio', { name: '按视角人物' }));
+    const hint = await screen.findByTestId('graph-pov-hint');
+    expect(hint.textContent).toContain('视角人物');
+  });
+
+  it('焦点节点在画布上标出来', async () => {
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: '示例人物' }));
+    fireEvent.click(await screen.findByRole('button', { name: '以它为焦点看邻域' }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-focus="true"]')).toBeTruthy();
+    });
+  });
+
+  it('资料类别可以单独筛，不必把八种资料当一个桶', async () => {
+    renderWorkspace();
+    const group = await screen.findByRole('toolbar', { name: '资料类别' });
+    fireEvent.click(within(group).getByRole('button', { name: /地点/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '城北驿站' })).toBeNull());
+    expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
+  });
+
+  it('节点太多时只画关联最多的那一批，并说明截掉了多少', async () => {
+    const nodes = Array.from({ length: 130 }, (_, index) => ({
+      id: `ent_${index}`,
+      type: 'entity' as const,
+      kind: 'character',
+      label: `人物${index}`,
+      status: 'active',
+      level: 0,
+    }));
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({
+        nodes,
+        edges: [{
+          id: 'rel_0', source: 'ent_0', target: 'ent_1', source_type: 'entity', target_type: 'entity',
+          family: 'relationship', type: 'friend', label: '朋友', status: 'active', level: 1,
+        }],
+      }),
+    });
+    renderWorkspace();
+    const cap = await screen.findByTestId('graph-node-cap');
+    expect(cap.textContent).toContain('120');
+    expect(cap.textContent).toContain('10');
+  });
+});
+
+describe('图谱搜索', () => {
+  beforeEach(() => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({
+        nodes: [
+          {
+            id: 'ent_1', type: 'entity', kind: 'character', label: '示例人物', status: 'active', level: 0,
+            aliases: ['示例人物'], summary: '守灯人，右手有旧伤。',
+          },
+          { id: 'ent_2', type: 'entity', kind: 'place', label: '城北驿站', status: 'active', level: 0 },
+        ],
+      }),
+    });
+  });
+
+  it('按别名搜到资料，并说明是别名命中', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+
+    fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: '示例人物' } });
+
+    const results = await screen.findByRole('region', { name: '节点搜索结果' });
+    expect(within(results).getByRole('button', { name: '定位示例人物' })).toBeTruthy();
+    expect(within(results).getByTestId('graph-search-why').textContent).toContain('别名：示例人物');
+  });
+
+  it('按简介搜到资料', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+
+    fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: '旧伤' } });
+
+    const results = await screen.findByRole('region', { name: '节点搜索结果' });
+    expect(within(results).getByRole('button', { name: '定位示例人物' })).toBeTruthy();
+    expect(within(results).getByText(/简介：/)).toBeTruthy();
   });
 });

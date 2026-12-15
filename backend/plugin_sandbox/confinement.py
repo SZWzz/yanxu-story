@@ -1,0 +1,156 @@
+"""OS-level confinement for plugin subprocesses.
+
+The rule is: if the platform cannot establish confinement, the plugin does not run.
+There is no silent fallback to an unsandboxed subprocess — a "sandbox" that only
+promises good behaviour is worse than no sandbox, because the UI would claim isolation.
+
+Verified here: macOS (`sandbox-exec`). Linux uses `bwrap` when installed. Windows
+needs an AppContainer helper that is not implemented yet, so it raises
+``sandbox_unavailable`` instead of pretending.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+READ_ONLY_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ssl", "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/ld.so.cache")
+
+
+class SandboxUnavailable(RuntimeError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _app_read_roots() -> list[Path]:
+    roots = {Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent}
+    return [root.resolve() for root in roots if root.exists()]
+
+
+def _escape_profile(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _darwin_profile(*, package_dir: Path, storage_dir: Path, worker_path: Path, permissions: set[str], site_packages: tuple[Path, ...] = (), notes_read_dir: Path | None = None) -> str:
+    """Deny-by-default profile that still lets Python start.
+
+    Reads are allowed broadly at the system level, then the user's home, external
+    volumes and /private/var/folders are denied; the interpreter, app runtime, package
+    and private storage are re-allowed (a specific allow wins over the broad deny).
+    That keeps ``~/Documents`` and other projects unreadable while Python can still
+    load its standard library and FastAPI from the app's own environment.
+    """
+    read_paths = [
+        package_dir,
+        storage_dir,
+        worker_path.parent,
+        *site_packages,
+        *([notes_read_dir] if notes_read_dir else []),
+        *(_app_read_roots()),
+    ]
+    deny_paths = ["/Users", "/Volumes", "/private/var/root", "/private/var/folders"]
+    lines = [
+        "(version 1)",
+        "(deny default)",
+        "(allow process*)",
+        "(allow sysctl-read)",
+        "(allow file-read*)",
+        "(deny file-read* " + " ".join(f'(subpath "{_escape_profile(p)}")' for p in deny_paths) + ")",
+        "(allow file-read* " + " ".join(f'(subpath "{_escape_profile(str(p))}")' for p in read_paths) + ")",
+        f'(allow file-write* (subpath "{_escape_profile(str(storage_dir))}"))',
+        '(allow file-write* (literal "/dev/null"))',
+    ]
+    if "network" in permissions:
+        lines.append("(allow network-outbound)")
+    return "\n".join(lines)
+
+
+def _sandbox_exec(python: str, args: list[str], *, package_dir: Path, storage_dir: Path, worker_path: Path, permissions: set[str], site_packages: tuple[Path, ...] = (), notes_read_dir: Path | None = None) -> list[str]:
+    executable = shutil.which("sandbox-exec")
+    if not executable:
+        raise SandboxUnavailable("sandbox_unavailable", "macOS sandbox-exec 不可用，拒绝运行插件")
+    profile = _darwin_profile(package_dir=package_dir, storage_dir=storage_dir, worker_path=worker_path, permissions=permissions, site_packages=site_packages, notes_read_dir=notes_read_dir)
+    return [executable, "-p", profile, "--", python, *args]
+
+
+def _bwrap(python: str, args: list[str], *, package_dir: Path, storage_dir: Path, worker_path: Path, permissions: set[str], site_packages: tuple[Path, ...] = (), notes_read_dir: Path | None = None) -> list[str]:
+    executable = shutil.which("bwrap")
+    if not executable:
+        raise SandboxUnavailable(
+            "sandbox_unavailable",
+            "没有找到 bubblewrap（bwrap），无法在 Linux 上隔离插件；请安装 bwrap 后再试",
+        )
+    command = [
+        executable,
+        "--die-with-parent",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--new-session",
+        "--proc", "/proc",
+        "--dev", "/dev",
+        "--chdir", str(package_dir),
+    ]
+    # bwrap uses a user namespace for an unprivileged caller; without it, creating
+    # the network namespace fails on ``loopback: RTM_NEWADDR`` (measured 2026-12-14
+    # inside a Linux container as uid 1000).
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        command.append("--unshare-user")
+    if "network" not in permissions:
+        command.append("--unshare-net")
+    for root in READ_ONLY_ROOTS:
+        if Path(root).exists():
+            command += ["--ro-bind", root, root]
+    for root in _app_read_roots():
+        command += ["--ro-bind", str(root), str(root)]
+    for root in site_packages:
+        command += ["--ro-bind", str(root), str(root)]
+    if notes_read_dir is not None:
+        command += ["--ro-bind", str(notes_read_dir), str(notes_read_dir)]
+    command += ["--ro-bind", str(worker_path.parent), str(worker_path.parent)]
+    command += [
+        "--ro-bind", str(package_dir), str(package_dir),
+        "--bind", str(storage_dir), str(storage_dir),
+        "--",
+        python, *args,
+    ]
+    return command
+
+
+def build_launch(
+    *,
+    python: str,
+    worker_path: Path,
+    package_dir: Path,
+    storage_dir: Path,
+    permissions: tuple[str, ...] | set[str],
+    site_packages: tuple[Path, ...] = (),
+    notes_read_dir: Path | None = None,
+) -> list[str]:
+    """Return the argv that runs the worker under OS confinement, or raise."""
+    package_dir = package_dir.resolve()
+    storage_dir = storage_dir.resolve()
+    granted = set(permissions)
+    args = [
+        "-s",
+        "-u",
+        str(worker_path.resolve()),
+        "--package", str(package_dir),
+        "--storage", str(storage_dir),
+        *[arg for site in site_packages for arg in ("--site", str(site))],
+    ]
+    if sys.platform == "darwin":
+        return _sandbox_exec(python, args, package_dir=package_dir, storage_dir=storage_dir, worker_path=worker_path, permissions=granted, site_packages=tuple(site_packages), notes_read_dir=notes_read_dir)
+    if sys.platform.startswith("linux"):
+        return _bwrap(python, args, package_dir=package_dir, storage_dir=storage_dir, worker_path=worker_path, permissions=granted, site_packages=tuple(site_packages), notes_read_dir=notes_read_dir)
+    if sys.platform == "win32" or os.name == "nt":
+        raise SandboxUnavailable(
+            "windows_appcontainer_unavailable",
+            "Windows 的 AppContainer 隔离尚未实现；为避免无隔离运行，插件在 Windows 上暂不可用",
+        )
+    raise SandboxUnavailable(
+        "sandbox_unavailable", f"当前平台 {sys.platform} 没有可用的插件隔离机制"
+    )

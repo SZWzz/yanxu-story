@@ -43,7 +43,7 @@ export function ChapterBlueprintFields({
         value={content.title}
         disabled={disabled}
         className="text-ui font-medium text-ink-2"
-        inputClassName="mt-1 min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+        inputClassName="mt-1 min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
         onChange={(value) => changeText('title', value)}
       />
 
@@ -55,7 +55,7 @@ export function ChapterBlueprintFields({
           rows={field.rows}
           disabled={disabled}
           className="text-ui font-medium text-ink-2"
-          textareaClassName="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+          textareaClassName="mt-1 min-h-11 w-full resize-y rounded-control border border-line-strong bg-surface px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
           onChange={(value) => changeText(field.key, value)}
         />
       ))}
@@ -66,7 +66,7 @@ export function ChapterBlueprintFields({
           <Button
             className="ml-auto"
             size="xs"
-            variant="quiet"
+            variant="secondary"
             disabled={disabled}
             onClick={() => onChange({
               ...content,
@@ -86,7 +86,7 @@ export function ChapterBlueprintFields({
                 label={`目标 ${index + 1}`}
                 labelClassName="sr-only"
                 className="min-w-0 flex-1"
-                inputClassName="min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                inputClassName="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={goal.text}
                 disabled={disabled}
                 onChange={(value) => onChange({
@@ -99,6 +99,7 @@ export function ChapterBlueprintFields({
               <Button
                 size="xs"
                 variant="quiet"
+                className="text-red"
                 disabled={disabled}
                 onClick={() => onChange({ ...content, goals: content.goals.filter((item) => item.id !== goal.id) })}
               >
@@ -115,7 +116,7 @@ export function ChapterBlueprintFields({
           <Button
             className="ml-auto"
             size="xs"
-            variant="quiet"
+            variant="secondary"
             disabled={disabled}
             onClick={() => onChange({
               ...content,
@@ -134,7 +135,7 @@ export function ChapterBlueprintFields({
                 label={`节拍 ${index + 1}`}
                 labelClassName="sr-only"
                 className="min-w-0 flex-1"
-                inputClassName="min-h-9 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+                inputClassName="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
                 value={beat.text}
                 disabled={disabled}
                 onChange={(value) => onChange({
@@ -147,6 +148,7 @@ export function ChapterBlueprintFields({
               <Button
                 size="xs"
                 variant="quiet"
+                className="text-red"
                 disabled={disabled}
                 onClick={() => onChange({ ...content, outline: content.outline.filter((item) => item.id !== beat.id) })}
               >
@@ -159,7 +161,7 @@ export function ChapterBlueprintFields({
 
       <p className="text-meta text-ink-3">
         视角人物 {content.pov_entity_id ?? '未指定'} · 出场人物 {content.participant_entity_ids.length} 人 ·
-        资料引用 {content.references.length} 条（人物与引用在各自的资料面维护）
+        资料引用 {content.references.length} 条
       </p>
     </div>
   );

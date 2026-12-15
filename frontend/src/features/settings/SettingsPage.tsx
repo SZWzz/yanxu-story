@@ -73,14 +73,14 @@ export type SettingsGroup =
   | 'appearance'
   | 'about';
 
-const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
-  { id: 'connection', label: '模型与连接', hint: '模型、搜索与外部工具' },
-  { id: 'knowledge', label: '知识检索', hint: '策略、索引与检索模型' },
-  { id: 'agent', label: 'Agent 行为', hint: '工具选择与语义路由' },
-  { id: 'project', label: '项目', hint: '名字与简介' },
-  { id: 'workspace', label: '工作区', hint: '存储位置与桌面版' },
-  { id: 'appearance', label: '外观', hint: '主题与布局' },
-  { id: 'about', label: '关于', hint: '版本、更新与项目链接' },
+const GROUPS: { id: SettingsGroup; label: string }[] = [
+  { id: 'connection', label: '模型与连接' },
+  { id: 'knowledge', label: '知识检索' },
+  { id: 'agent', label: 'Agent 行为' },
+  { id: 'project', label: '项目' },
+  { id: 'workspace', label: '工作区' },
+  { id: 'appearance', label: '外观' },
+  { id: 'about', label: '关于' },
 ];
 
 type Load<T> =
@@ -145,7 +145,7 @@ function GroupFrame({
   children,
 }: {
   title: string;
-  description: string;
+  description?: string;
   notice: string | null;
   footer?: React.ReactNode;
   children: React.ReactNode;
@@ -153,7 +153,7 @@ function GroupFrame({
   return (
     <section aria-label={title} className="w-full text-ui">
       <h2 className="text-title font-semibold">{title}</h2>
-      <p className="mt-1 text-ui text-ink-2">{description}</p>
+      {description ? <p className="mt-1 text-ui text-ink-2">{description}</p> : null}
       {notice ? <p role="status" data-testid="settings-group-notice" className="mt-2 text-ui text-ink-2">{notice}</p> : null}
       <div className="mt-3 space-y-3">{children}</div>
       {footer ? <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">{footer}</div> : null}
@@ -312,7 +312,7 @@ function IndexPanel({ projectId }: { projectId: string }) {
         {jobActive && job ? <Button size="sm" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
         {activeJobId ? <Button size="sm" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
       </div>
-      <p className="mt-2 text-meta text-ink-3">刷新走的是一次性任务队列；失败或结果未知不会自动重试，先核对原任务再决定下一步。</p>
+      <p className="mt-2 text-meta text-ink-3">失败不会自动重试。</p>
       {job ? <p className="mt-1 text-ui text-ink-2">刷新任务：{INDEX_JOB_TEXT[job.status]}{job.errorCode ? `（${job.errorCode}）` : ''}</p> : null}
       {problem ? <p role="alert" className="mt-1 text-ui text-red">{problem}</p> : null}
     </fieldset>
@@ -354,18 +354,16 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
   return (
     <GroupFrame
       title="检索策略"
-      description="决定 agent 取稿前从手稿与故事资料里读回什么。改动即刻生效，下一回合就按新的走。"
       notice={notice}
     >
       <ProjectSwitch
         checked={value.enabled}
         onChange={(checked) => patch({ enabled: checked })}
         label="启用检索"
-        description="关掉后取稿不再读手稿与故事资料，重排与索引一并停用。"
       />
       <ProjectSelect
         label="检索方式"
-        description="混合 = 词面 + 向量 + 图三条路，按下面三个权重合成一份排序。"
+        description="混合 = 词面 + 向量 + 图三路合成。"
         value={value.retrievalMode}
         options={[{ id: 'lexical', label: '词面' }, { id: 'hybrid', label: '混合' }]}
         onChange={(retrievalMode) => {
@@ -377,16 +375,15 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
         minValue={1}
         maxValue={100}
         value={value.maxResults}
-        description="范围 1–100，默认 20。"
+        description="1–100，默认 20。"
         onChange={(next) => patch({ maxResults: next ?? 0 })}
       />
       <ProjectSwitch
           checked={value.includeStoryData}
           onChange={(checked) => patch({ includeStoryData: checked })}
           label="把故事资料一起检索"
-        description="除手稿外，把人物、地点、事实、故事线一并纳入取回。"
         />
-      <SettingsDetails title="检索调优与诊断" description="调整三路权重与试跑检索；索引状态和失败提示始终显示在外层。">
+      <SettingsDetails title="检索调优与诊断">
       <fieldset className="rounded-control border border-line p-3">
         <legend className="px-1 text-ui text-ink-2">三路权重</legend>
         <div className="grid gap-2 sm:grid-cols-3">
@@ -410,7 +407,7 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
           ))}
         </div>
         <p className="mt-2 text-meta text-ink-3">
-          这三个数是相对权重：不要求和为 1，但必须非负、不能全为 0（全 0 服务端拒收）。
+          相对权重，不必和为 1；不能全为 0。
         </p>
       </fieldset>
       <p className="text-meta text-ink-3">
@@ -427,7 +424,6 @@ function RetrievalGroup({ projectId }: { projectId: string }) {
             value={trialQuery}
             onChange={setTrialQuery}
             placeholder="她后来又回了一次城北驿站"
-            description="拿一句话试一次，看现在的设置到底取回了什么。"
           />
           <Button
             size="sm"
@@ -497,7 +493,7 @@ function LocalRagModelManagerCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
-          <p className="mt-1 text-meta text-ink-3">仅当前选择“本地”来源时使用；模型不会自动下载。</p>
+          <p className="mt-1 text-meta text-ink-3">仅“高级”来源使用；不会自动下载。</p>
         </div>
         <div className="flex shrink-0 gap-2">
           {model?.running ? (
@@ -560,8 +556,8 @@ function LocalRagModelManagerCard({
           ) : model.downloaded ? (
             <p role="status" className="text-meta text-ink-3">
               {model.running
-                ? '已下载并校验；本机推理服务正在运行。点击“停止”后，下次实际使用时会自动重新启动。'
-                : '文件已下载；可手动启动，也会在首次使用时按需启动本机推理服务。'}
+                ? '已下载并校验；推理服务运行中。'
+                : '已下载；首次使用时自动启动。'}
             </p>
           ) : model.status === 'partial' ? (
             <p role="status" className="text-meta text-ink-3">
@@ -572,7 +568,7 @@ function LocalRagModelManagerCard({
               尚未下载（约 {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB）。
             </p>
           ) : model.status === 'invalid' ? (
-            <p role="alert" className="text-meta text-red">已有模型文件与清单不符；重新下载会替换这个不完整文件。</p>
+            <p role="alert" className="text-meta text-red">文件与清单不符；重新下载会替换它。</p>
           ) : model.error ? (
             <p role="alert" className="text-meta text-red">{model.error}</p>
           ) : null}
@@ -688,11 +684,6 @@ function ProviderGroup({
   return (
     <GroupFrame
       title={kind === 'embedding' ? '向量' : '重排'}
-      description={
-        kind === 'embedding'
-          ? '向量和重排分别选择“默认、高级或 API”，组合互不限制。此处设置向量来源。'
-          : '向量和重排分别选择“默认、高级或 API”，组合互不限制。此处设置重排来源。'
-      }
       notice={notice}
     >
       <Row label="模型来源">
@@ -705,7 +696,7 @@ function ProviderGroup({
         />
       </Row>
       <p className="text-meta text-ink-3">
-        选择来源后会自动保存并立即生效；向量与重排独立设置，每项一次只使用一种来源。高级使用本机 Qwen3 INT4 模型，例如高级向量可以搭配 API 重排。
+        选择后自动保存并生效。
       </p>
       {isBuiltin ? (
         <>
@@ -717,9 +708,8 @@ function ProviderGroup({
             ) : null}
           </dl>
           <p className="text-meta text-ink-3">
-            此处的默认模型只在本机处理，不联网也不需要密钥；另一项若选择 API，仍会按该项设置发送输入。
+            默认模型在本机运行，不需要密钥。
           </p>
-          <p className="text-meta text-ink-3">密钥：不需要密钥。</p>
         </>
       ) : isLocalAdvanced ? (
         <>
@@ -735,7 +725,7 @@ function ProviderGroup({
             minValue={1}
             maxValue={120}
             defaultValue={value.timeoutSeconds}
-            description="范围 1–120。首次加载模型可能需要更长时间。"
+            description="1–120 秒；首次加载可能更久。"
             onBlur={(event) => {
               const next = Number(event.target.value);
               if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
@@ -743,9 +733,8 @@ function ProviderGroup({
           />
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '此处的向量在本机生成；若重排选择 API，候选片段仍会发送给重排 API。'
-              : '此处的重排在本机完成；若向量选择 API，文稿分段和查询仍会发送给向量 API。'}
-            {' '}本机推理不需要 API 密钥；本机高级模型可以在下方单独下载、启动或停止。
+              ? '本机生成，不需要密钥；若重排选择 API，候选片段仍会发送给重排 API。'
+              : '本机完成，不需要密钥；若向量选择 API，文稿分段仍会发送给向量 API。'}
           </p>
         </>
       ) : (
@@ -783,7 +772,7 @@ function ProviderGroup({
             minValue={1}
             maxValue={120}
             defaultValue={value.timeoutSeconds}
-            description="范围 1–120。"
+            description="1–120 秒。"
             onBlur={(event) => {
               const next = Number(event.target.value);
               if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
@@ -801,9 +790,8 @@ function ProviderGroup({
           </div>
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? 'API 向量会把文稿分段发送给远程服务建索引，并在查询时发送问题文本。'
-              : 'API 重排会把候选标题和片段发送给远程服务。'}
-            {' '}使用 OpenAI-compatible {kind === 'embedding' ? '/embeddings' : '/rerank'} 请求；推理时需要此项自己的 API 密钥。
+              ? '文稿分段与查询会发送给远程服务；需要此项自己的密钥。'
+              : '候选标题与片段会发送给远程服务；需要此项自己的密钥。'}
           </p>
         </>
       )}
@@ -1002,7 +990,6 @@ function AgenticGroup({
   return (
     <GroupFrame
       title="Agentic 检索"
-      description="另一套独立的模型配置：agent 自己多轮检索时用它，和「模型与连接」不是同一个东西。"
       notice={notice}
     >
       <ProjectSwitch
@@ -1134,7 +1121,7 @@ function AgenticGroup({
               description={invalidContextWindowOverride ? (
                 <span className="text-orange">请输入正整数令牌数。</span>
               ) : (
-                '优先读取服务商模型清单；智谱已公布的规格使用官网数据，其它缺项再由 models.dev 补充。修改后保存为手动覆盖。'
+                '优先取服务商清单；修改后保存为手动覆盖。'
               )}
               onChange={setContextWindowOverride}
               onBlur={(event) => {
@@ -1291,7 +1278,6 @@ function SemanticRoutingGroup({
   return (
     <GroupFrame
       title="语义路由"
-      description="决策模型可识别读取、创作和应用任务；具体工具调用仍受作者权限与审批约束。"
       notice={notice}
     >
       <div className="flex flex-col gap-1">
@@ -1307,12 +1293,12 @@ function SemanticRoutingGroup({
         />
         <span className="text-meta text-ink-3">
           {strategy === 'off'
-            ? '关闭：不按任务裁剪工具，执行仍遵循权限与审批。'
+            ? '关闭：不按任务裁剪工具。'
             : strategy === 'rules_only'
-              ? '纯规则：本地规则识别读取、创作和应用任务，不调用决策模型。'
+              ? '纯规则：本地规则识别，不调用模型。'
               : strategy === 'rules_first'
-                ? '规则优先：完整规则命中不调用语义模型；未覆盖、弱命中或冲突时至多调用一次。'
-                : '决策模型优先：优先识别完整任务，不可用或不确定时回退规则。'}
+                ? '规则优先：规则命中不调模型；未覆盖时至多调一次。'
+                : '决策模型优先：优先模型识别，不可用时回退规则。'}
         </span>
       </div>
       {requiresSemanticModel ? <>
@@ -1333,7 +1319,7 @@ function SemanticRoutingGroup({
         label="模型"
         value={model}
         disabled={saving}
-        description={`TypeSafe 默认 jev-latest；CommandCode 默认 typesafe/jev。${contextWindowLabel}`}
+        description={`默认 jev-latest；${contextWindowLabel}`}
         onChange={setModel}
       />
       {provider === 'typesafe' ? (
@@ -1374,10 +1360,10 @@ function SemanticRoutingGroup({
             </span>
             <Button size="sm" variant="quiet" onClick={onOpenConnection}>打开模型与连接</Button>
           </div>
-          <p className="text-meta text-ink-3">这里不收集或另存 CommandCode 密钥；Agent 运行时直接读取现有凭据。</p>
+          <p className="text-meta text-ink-3">不另存密钥；运行时读取现有凭据。</p>
         </div>
       )}
-      <SettingsDetails title="决策模型高级参数" description="设置识别任务的等待时间，超时后继续使用规则结果。">
+      <SettingsDetails title="决策模型高级参数">
       <ProjectTextField
         ariaLabel="语义路由超时"
         label="决策超时（秒）"
@@ -1385,44 +1371,26 @@ function SemanticRoutingGroup({
         value={timeoutSeconds}
         invalid={!validTimeout}
         disabled={saving}
-        description="1–30 秒；超时或回答不确定时继续使用规则结果。"
+        description="1–30 秒；超时回退规则。"
         onChange={setTimeoutSeconds}
       />
       </SettingsDetails>
-      {!validTimeout ? <p role="alert" className="text-meta text-orange">决策超时需在 1–30 秒之间；请展开决策模型高级参数检查。</p> : null}
+      {!validTimeout ? <p role="alert" className="text-meta text-orange">决策超时需在 1–30 秒之间。</p> : null}
       </> : null}
-      <div className="rounded-control border border-line p-3 text-meta text-ink-3">
-        <p>
-          首批未加载的工具可在本轮按需申请：发现只看部署允许的能力，不会因此获得任何写入批准；
-          正文等正典写入仍需你逐次确认。
-        </p>
-        <p className="mt-1">
-          所选：{strategy === 'off' ? '关闭' : strategy === 'rules_only' ? '纯规则' : strategy === 'decision_first' ? '决策模型优先' : '规则优先'}；
-          已保存：{value?.strategy === 'off' ? '关闭' : value?.strategy === 'rules_only' ? '纯规则' : value?.strategy === 'decision_first' ? '决策模型优先' : '规则优先'}；
-          有效工具路由：{effectiveRoutingMode === 'off' ? '关闭' : effectiveRoutingMode === 'shadow' ? '影子' : '任务路由'}；
-          覆盖原因：{routingOverrideReason === 'environment' ? '环境设置' : routingOverrideReason === 'semantic_strategy' ? '所选模式' : '部署默认'}。
-        </p>
-        <p className="mt-1">
-          {routingStatus === 'routing_off'
-            ? effectiveRoutingMode === 'off'
-              ? '任务工具路由与语义判断均已关闭；可见工具仍受部署配置、作者授权和项目权限约束。'
-              : '语义判断已关闭；工具暴露继续遵循显式环境配置。'
-            : routingStatus === 'rules_only'
-              ? effectiveRoutingMode === 'shadow'
-                ? '纯规则不调用语义模型；影子模式只计算候选，不裁剪当前工具集。'
-                : '纯规则模式按确定性规则选择工具，不调用语义模型。'
-              : routingStatus === 'missing_api_key'
-                ? '语义模型凭据未配置；语义判断不可用时按规则回退。'
-                : strategy === 'decision_first'
-                  ? '语义模型配置尚未验证；每个新作者请求优先识别完整任务，不可用或不确定时回退规则。'
-                  : '语义模型配置尚未验证；完整规则命中会跳过它，未覆盖、弱命中或冲突时至多调用一次。'}
-        </p>
-      </div>
+      <p className="text-meta text-ink-3">
+        已保存：{value?.strategy === 'off' ? '关闭' : value?.strategy === 'rules_only' ? '纯规则' : value?.strategy === 'decision_first' ? '决策模型优先' : '规则优先'}
+        {' · '}有效工具路由：{effectiveRoutingMode === 'off' ? '关闭' : effectiveRoutingMode === 'shadow' ? '影子' : '任务路由'}
+        {' · '}覆盖原因：{routingOverrideReason === 'environment' ? '环境设置' : routingOverrideReason === 'semantic_strategy' ? '所选模式' : '部署默认'}
+      </p>
+      {routingStatus === 'missing_api_key' ? (
+        <p className="text-meta text-orange">语义模型凭据未配置；按规则回退。</p>
+      ) : routingStatus === 'configured_unverified' ? (
+        <p className="text-meta text-ink-3">语义模型配置尚未验证；不可用时回退规则。</p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={!dirty || saving || (requiresSemanticModel && (!model.trim() || !validTimeout))} onClick={save}>
           {saving ? '正在保存…' : '保存语义路由设置'}
         </Button>
-        {requiresSemanticModel && !validTimeout ? <span role="alert" className="text-meta text-orange">超时需在 1–30 秒之间。</span> : null}
       </div>
     </GroupFrame>
   );
@@ -1479,14 +1447,12 @@ function ProjectGroup({
   return (
     <GroupFrame
       title="项目"
-      description="名字与简介存在项目库里；项目 id 只读，用来对应磁盘上的目录。"
       notice={notice}
     >
       <ProjectTextField
         label="项目名字"
         name="project-name"
         value={name}
-        description="作者在轨道顶部看到的就是它。"
         onChange={setName}
       />
       <ProjectTextField
@@ -1520,7 +1486,6 @@ function AppearanceGroup() {
   return (
     <GroupFrame
       title="外观"
-      description="这四项都跟着项目存在本地，不经过服务端。"
       notice={null}
     >
       <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center" data-testid="theme-row">
@@ -1544,7 +1509,6 @@ function AppearanceGroup() {
         minValue={260}
         maxValue={900}
         value={dockWidthPx}
-        description="现在也能靠拖分隔条改。"
         onChange={(next) => setDockWidth(next ?? 0)}
       />
       <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center" data-testid="dock-side-row">
@@ -1558,9 +1522,6 @@ function AppearanceGroup() {
             onChange={(side) => setDockSide(side)}
           />
         </div>
-        <span className="text-meta text-ink-3">
-          写作区放左边还是右边。这个选择只保存在这台设备上，不会改动项目资料，也不经过服务端。
-        </span>
       </div>
     </GroupFrame>
   );
@@ -1630,7 +1591,7 @@ export function SettingsPage({
             <Disclosure.Indicator />
           </Disclosure.Trigger>
         </Disclosure.Heading>
-        <p id={advancedRetrievalDescriptionId} className="px-2 text-meta text-ink-3">
+        <p id={advancedRetrievalDescriptionId} className="sr-only">
           向量模型、重排模型、Agentic 检索
         </p>
         <Disclosure.Content>
@@ -1722,14 +1683,13 @@ export function SettingsPage({
               aria-pressed={group === row.id}
               onClick={() => selectGroup(row.id)}
               className={
-                'flex h-12 w-full flex-col justify-center gap-1 rounded-control border-l-2 px-2.5 py-1.5 text-left ' +
+                'flex h-9 w-full items-center rounded-control border-l-2 px-2.5 text-left text-ui font-medium ' +
                 (group === row.id
                   ? 'border-accent bg-surface text-ink'
                   : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')
               }
             >
-              <span className="block text-ui font-medium">{row.label}</span>
-              <span className="block text-meta text-ink-3">{row.hint}</span>
+              {row.label}
             </button>
           ))}
         </nav>

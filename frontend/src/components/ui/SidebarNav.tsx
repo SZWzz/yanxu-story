@@ -4,8 +4,10 @@ import {
   BookStack,
   Compass,
   Delivery,
+  GitCommit,
   GraphUp,
   Home,
+  NavArrowDown,
   Page,
   Plus,
   Search,
@@ -88,6 +90,7 @@ export interface SidebarNavProps {
   selectedTaskId: string | null;
   collapsed: boolean;
   workspaceSection: WorkspaceSection;
+  pluginPages?: readonly { section: WorkspaceSection; title: string }[];
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onSelectTask: (taskId: string) => void;
@@ -98,6 +101,9 @@ export interface SidebarNavProps {
   newTaskPending?: boolean;
   onOpenDocuments: () => void;
   onOpenSettings: () => void;
+  /** 版本管理是整页工作面，和设置同一层。 */
+  onOpenVersion?: () => void;
+  versionOpen?: boolean;
   /** 设置页开着的时候，「设置」那一格要说得出“现在在这里”。 */
   settingsOpen?: boolean;
   /** 文稿栏开着的时候，「文稿」那一格同理。 */
@@ -156,6 +162,7 @@ export function SidebarNav({
   selectedTaskId,
   collapsed,
   workspaceSection,
+  pluginPages = [],
   onWorkspaceSelect,
   onCollapsedChange,
   onSelectTask,
@@ -164,6 +171,8 @@ export function SidebarNav({
   newTaskPending = false,
   onOpenDocuments,
   onOpenSettings,
+  onOpenVersion,
+  versionOpen,
   settingsOpen = false,
   documentsOpen = false,
   documentsOnlyPane = false,
@@ -262,10 +271,27 @@ export function SidebarNav({
             <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
             <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
             <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
+            {pluginPages.slice(0, 3).map((page) => (
+              <CollapsedAction
+                key={page.section}
+                icon={<Page className="size-[18px]" aria-hidden />}
+                label={page.title}
+                active={!settingsOpen && !documentsOnlyPane && workspaceSection === page.section}
+                onClick={() => onWorkspaceSelect(page.section)}
+              />
+            ))}
           </nav>
         </GlideMenu>
         <span className="flex-1" />
-        <GlideMenu className="flex flex-col items-center">
+        <GlideMenu className="flex flex-col items-center gap-2">
+          {onOpenVersion ? (
+            <CollapsedAction
+              icon={<GitCommit className="size-[18px]" aria-hidden />}
+              label="版本管理"
+              active={versionOpen === true}
+              onClick={onOpenVersion}
+            />
+          ) : null}
           <CollapsedAction
             icon={<Settings className="size-[18px]" aria-hidden />}
             label="设置"
@@ -305,7 +331,7 @@ export function SidebarNav({
         >
           <ProjectMark name={projectName} />
           <span className="sidebar-copy min-w-0 flex-1 truncate text-ui font-medium">{projectName}</span>
-          <ArrowDown className="sidebar-copy size-3.5 shrink-0 text-ink-3" aria-hidden />
+          <NavArrowDown className="sidebar-copy size-3.5 shrink-0 text-ink-3" aria-hidden />
         </button>
         {/* One control, two stacked icons. Two buttons would both be named
             "展开任务侧栏" while collapsed, which reads as a duplicate to a screen
@@ -591,12 +617,31 @@ export function SidebarNav({
             active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'delivery'}
             onClick={() => onWorkspaceSelect('delivery')}
           />
+          {pluginPages.map((page) => (
+            <NavItem
+              key={page.section}
+              icon={<Page className="size-[18px] shrink-0" aria-hidden />}
+              label={page.title}
+              active={!settingsOpen && !documentsOnlyPane && workspaceSection === page.section}
+              onClick={() => onWorkspaceSelect(page.section)}
+            />
+          ))}
         </nav>
       </GlideMenu>
 
       {/* 底部 · 设置：它是单独一条，不跟在「项目内容」四格里；账号入口在它下面。 */}
       <div className="sidebar-row sidebar-footer-actions shrink-0 border-t border-line pt-2">
         <GlideMenu className="flex flex-col">
+          {onOpenVersion ? (
+            <FooterAction
+              icon={<GitCommit className="size-4" aria-hidden />}
+              label="版本管理"
+              active={versionOpen === true}
+              onClick={onOpenVersion}
+            >
+              版本管理
+            </FooterAction>
+          ) : null}
           <FooterAction
             icon={<Settings className="size-4" aria-hidden />}
             label="设置"

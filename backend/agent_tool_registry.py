@@ -107,6 +107,9 @@ from .agent_tool_schemas import (
     WriteRelationshipChangeArgs,
     WriteThreadChangeArgs,
     _NoArgs,
+    CreateGoalArgs,
+    GetGoalArgs,
+    UpdateGoalArgs,
 )
 
 
@@ -178,6 +181,49 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             sequential=True,
             max_result_chars=MAX_CONTEXT_TOOL_RESULT_CHARS,
             handler=handlers['_get_current_context'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="get_goal",
+            description=(
+                "Read the one persisted goal for this Agent session: objective, phase, rounds, "
+                "last blocker/summary, and recent round ledger. No goal returns goal=null."
+            ),
+            args_model=GetGoalArgs,
+            category="agent.goal",
+            access="read",
+            handler=handlers['_get_goal'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="create_goal",
+            description=(
+                "Create the session's single persisted goal. Use only for a long objective that "
+                "needs bounded rounds; ordinary one-turn work must not create one."
+            ),
+            args_model=CreateGoalArgs,
+            category="agent.goal",
+            access="write",
+            requires_approval=True,
+            side_effects=("agent_goal_write",),
+            handler=handlers['_create_goal'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="update_goal",
+            description=(
+                "Control the current goal: edit its objective, pause, resume, complete with a "
+                "summary, or block with a concrete reason. Completion needs evidence."
+            ),
+            args_model=UpdateGoalArgs,
+            category="agent.goal",
+            access="write",
+            requires_approval=True,
+            side_effects=("agent_goal_write",),
+            handler=handlers['_update_goal'],
         )
     )
     definitions.append(

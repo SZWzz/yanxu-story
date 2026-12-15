@@ -51,7 +51,7 @@ export function ApprovalChangePreview({ preview, target, onOpenTarget }: {
       </details> : null}
       {diff ? <details className="rounded-control bg-field p-3">
         <summary className="cursor-pointer text-ui font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">查看正文差异</summary>
-        <p className="mt-2 text-meta text-ink-3">服务端提供的差异预览，＋为新增，−为移除。</p>
+        <p className="mt-2 text-meta text-ink-3">＋ 新增，− 移除。</p>
         <ol aria-label="正文差异预览" className="mt-2 max-h-72 overflow-auto text-ui">
           {diffLines.map((line, index) => {
             const added = line.startsWith('+') && !line.startsWith('+++');

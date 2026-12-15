@@ -1,7 +1,14 @@
 @import '@xyflow/react/dist/style.css';
 
-[data-testid='graph-canvas'] {
+/*
+ * 这三个变量挂在工作面上，不只是画布上：图例在画布外面，挂在画布里它就读不到
+ * `var(--story-graph-thread)`，那几笔示意线会整根消失（实测：浅色下看不见）。
+ */
+[data-testid='graph-workspace'] {
   --story-graph-edge: var(--ink-3);
+  /* 事实边与关系同色、靠虚线区分；故事线用强调色，因为它是作者自己划的线。 */
+  --story-graph-fact: var(--ink-3);
+  --story-graph-thread: var(--accent);
 }
 
 [data-testid='graph-canvas'] .graph-node-muted {

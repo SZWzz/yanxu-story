@@ -160,6 +160,50 @@ async def list_story_chapter_revisions(chapter_id: str, project_id: str | None =
         raise story_http_error(exc) from exc
 
 
+@api_router.get("/story/chapters/{chapter_id}/revisions/{revision_id}", tags=["Story"])
+async def get_story_chapter_revision(
+    chapter_id: str,
+    revision_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "revision": get_project_context(project_id).story_store.get_chapter_revision(
+                chapter_id, revision_id
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/word-target", tags=["Story"])
+async def get_chapter_word_target(chapter_id: str, project_id: str | None = None):
+    try:
+        store = get_project_context(project_id).story_store
+        if store.get_chapter(chapter_id) is None:
+            raise StoryStateError("chapter not found")
+        return {"chapter_id": chapter_id, "target": store.get_chapter_word_target(chapter_id)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.put("/story/chapters/{chapter_id}/word-target", tags=["Story"])
+async def put_chapter_word_target(chapter_id: str, data: dict, project_id: str | None = None):
+    try:
+        store = get_project_context(project_id).story_store
+        if store.get_chapter(chapter_id) is None:
+            raise StoryStateError("chapter not found")
+        raw = data.get("words")
+        if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+            raise StoryStateError("words must be an integer or null")
+        target = store.set_chapter_word_target(chapter_id, words=raw)
+        return {"chapter_id": chapter_id, "target": target}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @api_router.post("/story/chapters/{chapter_id}/author-status", tags=["Story"])
 async def set_author_chapter_status(chapter_id: str, data: dict, project_id: str | None = None):
     try:

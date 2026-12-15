@@ -325,7 +325,7 @@ export function StoryEventsPanel({
         <Button size="sm" variant="quiet" disabled={saving} onClick={() => void load(selectedEventId)}>
           重新读取事件列表
         </Button>
-        <span className="text-meta text-ink-3">事件可供多条故事线引用；登记事件不会自动生成进展。</span>
+        <span className="text-meta text-ink-3">登记事件不会自动生成进展。</span>
       </div>
       {notice ? <p role="status" className="mt-2 text-meta text-ink-2">{notice}</p> : null}
       {needsReconcile ? <p role="status" className="mt-2 text-meta text-red">完成重新读取前不能再次写入。</p> : null}
@@ -384,7 +384,7 @@ export function StoryEventsPanel({
             rows={2}
           />
           {events.kind !== 'ok' ? (
-            <p className="text-meta text-ink-3 sm:col-span-2">先成功读取同项目事件，再登记；这也用于核对上次写入是否已落库。</p>
+            <p className="text-meta text-ink-3 sm:col-span-2">先读取同项目事件，再登记。</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
             <Button

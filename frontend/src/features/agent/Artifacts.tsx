@@ -693,7 +693,7 @@ function ArtifactDiff({
         {diff && diff.stats.added === 0 && diff.stats.removed === 0 ? '（内容与目标一致）' : ''}
       </p>
       <p className="text-ink-3" data-testid="artifact-scope">
-        这里比较与应用的都是**整份成果**；段落级选择只在服务端证明这份成果关联到某个修稿候选时出现。
+        这里比较与应用的都是整份成果；段落级选择只在这份成果关联修稿候选时出现。
       </p>
       {linkedCandidateId ? (
         onOpenCandidate ? (

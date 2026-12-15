@@ -1,24 +1,27 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 
-def test_plugin_manager_dispatches_shutdown_hook_only_to_enabled_plugins():
+class _Process:
+    def __init__(self):
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+
+def test_stop_all_stops_every_started_plugin_process():
     from backend.plugins import PluginManager
 
-    calls = []
     manager = PluginManager.__new__(PluginManager)
-    manager.plugins = {
-        "active": SimpleNamespace(
-            enabled=True,
-            on_app_shutdown=lambda: calls.append("active"),
-        ),
-        "disabled": SimpleNamespace(
-            enabled=False,
-            on_app_shutdown=lambda: calls.append("disabled"),
-        ),
-    }
+    manager._lock = threading.RLock()
+    active = SimpleNamespace(process=_Process())
+    idle = SimpleNamespace(process=None)
+    manager._plugins = {"active": active, "idle": idle}
 
-    manager.dispatch("on_app_shutdown")
+    manager.stop_all()
 
-    assert calls == ["active"]
+    assert active.process is None
+    assert idle.process is None

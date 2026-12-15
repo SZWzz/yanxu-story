@@ -53,6 +53,49 @@ def _short(value: Any, limit: int = 1400) -> str:
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
+#: How many earlier chapters get a summary in the `recent_summary` bucket.
+#: The bucket holds 10% of the budget (5k chars at the 50k ceiling); at ~300 chars a
+#: summary that is ~16 chapters, so 8 leaves room for the author's own notes.
+CHAPTER_SUMMARY_WINDOW = 8
+#: A summary is a *bounded* statement of what happened, not a second copy of the prose.
+CHAPTER_SUMMARY_MAX_CHARS = 320
+
+
+def _chapter_summary_text(chapter: Mapping[str, Any], body: str) -> tuple[str, str]:
+    """Return ``(text, reason)`` for one earlier chapter.
+
+    An author- or Agent-written ``contract.summary`` wins. Without one we fall back to a
+    bounded digest of the chapter's opening and closing paragraphs — labelled as a digest,
+    because calling an excerpt a summary would let the model believe it read the chapter.
+
+    The digest is deliberately crude: it is the difference between "the model has never
+    seen this chapter" and "the model knows how it opened and how it ended". A real
+    summary is the author's call (or a staged Agent proposal), not something this
+    function should invent.
+    """
+
+    contract = chapter.get("contract") if isinstance(chapter.get("contract"), Mapping) else {}
+    written = _text(contract.get("summary")).strip()
+    if written:
+        return _short(written, CHAPTER_SUMMARY_MAX_CHARS), "作者或 Agent 写下的章节摘要"
+
+    # 跳过 Markdown 标题：它和 label 重复，占掉摘要额度却不带信息。
+    paragraphs = [
+        line.strip()
+        for line in _text(body).splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not paragraphs:
+        return "", ""
+    head = paragraphs[0]
+    tail = paragraphs[-1] if len(paragraphs) > 1 else ""
+    budget = CHAPTER_SUMMARY_MAX_CHARS - (len(tail) + 1 if tail else 0)
+    digest = head[: max(0, budget)]
+    if tail and tail != head:
+        digest = f"{digest}…{tail}" if digest else tail
+    return _short(digest, CHAPTER_SUMMARY_MAX_CHARS), "自动摘录（本章开头与结尾；作者可写 contract.summary 替换）"
+
+
 def estimate_context_tokens(value: Any) -> int:
     """Estimate provider tokens conservatively without requiring a tokenizer.
 
@@ -505,7 +548,8 @@ def _note_sources(
             current_index = next(index for index, item in enumerate(chapter_list) if item["id"] == chapter["id"])
         except StopIteration:
             current_index = len(chapter_list)
-        for previous in chapter_list[:current_index]:
+        earlier = chapter_list[:current_index]
+        for previous in earlier:
             note_path = _text(previous.get("note_path")).replace("\\", "/")
             if note_path not in note_map:
                 continue
@@ -524,6 +568,32 @@ def _note_sources(
                     project_id=store.project_id,
                     path=note_path,
                     status=previous.get("status", ""),
+                )
+            )
+
+        # 更早的章节进不了全文，但必须进摘要 —— 否则写到第 100 章时模型只看得到第 99 章。
+        # 紧邻的上一章已经有全文（`context_prep` 把它标成 required），不再占摘要额度。
+        # 窗口取最近 N 章：`recent_summary` 桶只有 10% 预算，全量摘要会把它撑爆。
+        for previous in earlier[-CHAPTER_SUMMARY_WINDOW - 1 : -1]:
+            note_path = _text(previous.get("note_path")).replace("\\", "/")
+            if note_path not in note_map:
+                continue
+            content = get_note_content(str(root), note_path) or ""
+            summary, summary_reason = _chapter_summary_text(previous, content)
+            if not summary:
+                continue
+            sources.append(
+                _source(
+                    f"chapter_summary:{previous['id']}",
+                    "chapter_summary",
+                    previous.get("title", Path(note_path).stem),
+                    summary,
+                    priority=55,
+                    reason=summary_reason,
+                    project_id=store.project_id,
+                    path=note_path,
+                    status=previous.get("status", ""),
+                    revision_id=str(previous.get("current_revision_id") or ""),
                 )
             )
 

@@ -30,7 +30,7 @@ vi.mock('../../services/story', async () => ({
   fetchDraftCandidate: vi.fn(),
 }));
 
-import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintDrafts } from './services';
+import { fetchBlueprintChapters, fetchBlueprintCurrent } from './services';
 import {
   createStoryChapter,
   fetchEntity,
@@ -143,16 +143,6 @@ describe('BlueprintWorkspace', () => {
 
     await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith('alpha', 'chapter:ch_1', expect.anything()));
     expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch_1');
-  });
-
-  it('状态条展示真实提案数量，读取失败不冒充零条', async () => {
-    vi.mocked(fetchBlueprintDrafts).mockResolvedValue({ kind: 'failed', detail: 'offline' });
-    renderWorkspace();
-    const strip = await screen.findByTestId('blueprint-version-strip');
-    const disclosure = within(strip).getByRole('button', { name: '版本与提案' });
-    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
-    await waitFor(() => expect(strip.textContent).toContain('提案读取失败'));
-    expect(strip.textContent).not.toContain('0 条待处理提案');
   });
 
   it('目录可搜索并返回全书，内容按立意、故事、执行分组且保存入口按编辑状态出现', async () => {
@@ -457,48 +447,43 @@ describe('BlueprintWorkspace', () => {
 });
 
 /**
- * 2026-11-24 作者反馈：蓝图采用之后，左侧章节列表仍显示旧状态，要刷新网页才对。
- *
- * 根因：`onRefresh` 只重读 `current`（内容面），**没有重读章节列表** ——
- * 列表里的 `alignment` 是上一次 `loadChapters` 的快照。
+ * 2026-12-11：「以此提案编辑」由版本管理页发起，工作区等 current 读完再种进编辑器。
+ * 先种会被编辑器挂载时按服务端基线的 seed 覆盖掉。
  */
-describe('蓝图采用后列表跟着更新', () => {
-  it('采用成功后重读章节列表，不只重读内容面', async () => {
+describe('提案复制成工作副本', () => {
+  it('把版本页交来的提案内容种进编辑器，点「编辑蓝图」就能看到', async () => {
     vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
       kind: 'ok',
       value: bookCurrent('alpha', 'hash_1', 'adopted'),
     });
-    vi.mocked(fetchBlueprintChapters)
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        value: {
-          items: [chapterRow({ alignment: 'legacy', adopted_revision_id: null })],
-          next_cursor: null,
-          has_more: false,
-        },
-      })
-      // 采用之后服务端会回 adopted；列表必须重新拉一次才看得到。
-      .mockResolvedValue({
-        kind: 'ok',
-        value: {
-          items: [chapterRow({ alignment: 'adopted', adopted_revision_id: 'rev_2' })],
-          next_cursor: null,
-          has_more: false,
-        },
-      });
+    useBlueprintStore.setState({
+      copyRequest: {
+        projectId: 'alpha',
+        scopeKey: 'book',
+        content: {
+          kind: 'book',
+          premise: '提案里的前提',
+          themes: '',
+          synopsis: '',
+          structure: '',
+          style_requirements: '',
+          author_notes: '',
+          references: [],
+          thread_plans: [],
+          chapter_notes: [],
+        } as never,
+        token: 1,
+      },
+    });
 
     renderWorkspace();
-    await waitFor(() => expect(document.querySelector('[data-blueprint-chapter]')).toBeTruthy());
 
-    const callsBefore = vi.mocked(fetchBlueprintChapters).mock.calls.length;
-    // 版本与提案区默认收起；展开后才有「采用历史」的刷新入口。
-    fireEvent.click(screen.getByRole('button', { name: '版本与提案' }));
-    const refreshButtons = await screen.findAllByRole('button', { name: /重新读取|刷新/ });
-    expect(refreshButtons.length).toBeGreaterThan(0);
-    fireEvent.click(refreshButtons[0]!);
-
-    await waitFor(() => {
-      expect(vi.mocked(fetchBlueprintChapters).mock.calls.length).toBeGreaterThan(callsBefore);
-    });
+    await waitFor(() => expect(useBlueprintStore.getState().copyRequest).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: '编辑蓝图' }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('textbox', { name: '创作前提' }) as HTMLTextAreaElement).value,
+      ).toContain('提案里的前提'),
+    );
   });
 });

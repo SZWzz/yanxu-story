@@ -102,7 +102,7 @@ export default function AuthorizationModePopover({
               </header>
               {helpOpen ? (
                 <p id={helpId} role="note" className="px-2 pt-1 pb-2 text-meta text-ink-2">
-                  授权仅作用于当前任务。完全访问权限仍受 Yanxu Story 服务端安全规则限制。
+                  授权仅作用于当前任务；完全访问仍受服务端安全规则限制。
                 </p>
               ) : null}
 

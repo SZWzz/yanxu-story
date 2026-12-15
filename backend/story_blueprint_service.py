@@ -332,6 +332,39 @@ class BlueprintService:
             "has_more": has_more,
         }
 
+    def pending_proposals(self, *, limit: int = 50) -> dict[str, Any]:
+        """跨 scope 的待处理提案收件箱。
+
+        每条带上作者看得懂的范围名（全书蓝图 / 章节标题），因为收件箱里没有
+        "当前 scope" 这个上下文可以依赖。
+        """
+
+        size = max(1, min(int(limit), MAX_PAGE_SIZE))
+        rows = repo.list_pending_drafts(self.store, limit=size)
+        titles = {
+            str(chapter.get("id")): str(chapter.get("title") or "")
+            for chapter in self.store.list_chapters()
+        }
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            summary = self._draft_summary(row)
+            scope_key = str(row.get("scope_key") or "")
+            if scope_key == BOOK_SCOPE:
+                summary["scope_kind"] = "book"
+                summary["scope_label"] = "全书蓝图"
+                summary["chapter_id"] = None
+            else:
+                chapter_id = scope_key.split(":", 1)[1] if ":" in scope_key else ""
+                summary["scope_kind"] = "chapter"
+                summary["scope_label"] = titles.get(chapter_id) or chapter_id
+                summary["chapter_id"] = chapter_id
+            items.append(summary)
+        return {
+            "project_id": self.store.project_id,
+            "items": items,
+            "count": len(items),
+        }
+
     def _drafts_fingerprint(self, scope_key: str) -> str:
         rows = repo.list_drafts(self.store, scope_key, limit=MAX_PAGE_SIZE * 4)
         return list_fingerprint([

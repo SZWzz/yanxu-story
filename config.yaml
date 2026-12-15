@@ -141,3 +141,10 @@ identity:
 #   · enforce=false → 闸门整体不生效（默认，这一版就是靠它做到"合入零变化"）。
 licensing:
   enforce: false
+
+
+# Official plugin market (served by the same public identity origin).
+marketplace:
+  url: "https://yanxu.983226.xyz:8443/v1/marketplace"
+  # Catalog signing public key (not a plugin publisher key).
+  catalog_public_key: "DsGPPp/dHyHOsNayi5p2Mdv4pFp7jkz9VytYLT32maA="

@@ -154,7 +154,7 @@ function PlanDraftDialog({
         {mode === 'create' ? '拟定执行计划' : '编辑计划（保存为新版本）'}
       </h3>
       <p className="mt-1 text-meta text-ink-3">
-        计划批准只允许这里列出的步骤按依赖顺序执行；写入文稿、MCP 等具体操作仍会单独确认。
+        批准后只执行这里列出的步骤；写入与 MCP 操作仍需单独确认。
       </p>
       <label className="mt-3 block text-meta text-ink-2">
         标题
@@ -649,7 +649,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                         {criterion.verifier_id === 'plan.candidate_present' ? '已生成待审产物' : `自定义验收：${criterion.criterion_id}`}
                       </li>)}
                     </ul>
-                    <p className="mt-2 text-meta text-ink-3">批准本计划只允许按以上说明执行步骤。具体文稿写入和高风险操作仍需单独确认。</p>
+                    <p className="mt-2 text-meta text-ink-3">批准后按上述步骤执行；文稿写入与高风险操作仍需单独确认。</p>
                   </details>
                   {step.artifact_id && sessionId ? (
                     <ArtifactViewer

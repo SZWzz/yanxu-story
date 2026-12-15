@@ -2437,6 +2437,10 @@ class AgentStore:
             params += [after_updated_at, after_updated_at, after_id]
 
         params.append(limit + 1)
+        idle_days = 90
+        idle_cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=idle_days)
+        ).isoformat(timespec="microseconds")
         with self._lock, self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM agent_v2_sessions"
@@ -2446,6 +2450,15 @@ class AgentStore:
             ).fetchall()
             page_ids = [str(row["id"]) for row in rows[:limit]]
             attention = self._attention_flags(connection, page_ids)
+            # 会话会一直堆着：列表要能说出"有几个超过 N 天没动"。
+            # 只报数，不自动归档 —— 归档是作者的动作，而且项目里没有定时器。
+            idle_count = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM agent_v2_sessions"
+                    " WHERE project_id = ? AND archived = 0 AND updated_at < ?",
+                    (self.project_id, idle_cutoff),
+                ).fetchone()[0]
+            )
 
         has_more = len(rows) > limit
         page = list(rows[:limit])
@@ -2467,6 +2480,7 @@ class AgentStore:
                 else None
             ),
             "has_more": has_more,
+            "idle": {"days": idle_days, "count": idle_count},
         }
 
     def _attention_flags(self, connection, session_ids: list[str]) -> dict[str, str | None]:

@@ -143,7 +143,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
         <div className="min-w-0 max-w-full">
           <h2 className="text-ui font-semibold text-ink">章节活动</h2>
           <p className="mt-1 text-meta text-ink-3">
-            统计已写入正文的改动，包含手动修改；空白章节和提案不计。
+            已写入正文的改动，含手动修改。
           </p>
         </div>
         <div role="group" aria-label="章节活动统计方式" className="flex shrink-0 items-center gap-1 rounded-control border border-line p-0.5">

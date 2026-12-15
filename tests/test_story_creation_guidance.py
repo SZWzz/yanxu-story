@@ -276,8 +276,11 @@ def test_commit_comparison_ignores_a_guidance_flag_in_an_earlier_snapshot(env):
     _, root, _ = env
     store = StoryStateStore(root, project_id='alpha')
     commit = store.create_commit(message='早期快照')
+    snapshot = store.get_commit(commit['id'])['snapshot']
+    snapshot['project']['creation_guide_fresh'] = 1
     with store._connect() as connection:
-        snapshot = json.loads(connection.execute('SELECT snapshot_json FROM story_commits WHERE id=?', (commit['id'],)).fetchone()[0])
-        snapshot['project']['creation_guide_fresh'] = 1
-        connection.execute('UPDATE story_commits SET snapshot_json=? WHERE id=?', (json.dumps(snapshot), commit['id']))
+        connection.execute(
+            "UPDATE story_commits SET snapshot_json=?, snapshot_encoding='json' WHERE id=?",
+            (json.dumps(snapshot), commit['id']),
+        )
     assert store.diff_commit(commit['id'])['project_changed'] is False

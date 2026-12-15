@@ -1,8 +1,8 @@
+import { evidenceDir } from './evidence';
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const EVIDENCE = join(process.cwd(), '..', 'docs', 'implementation', 'evidence', 'hup', 'visual');
+const EVIDENCE = evidenceDir('hup', 'visual');
 
 /**
  * HUP-12/13：2026-11-01 全面 UI 评审的十项问题回归（真后端 + 真构建产物）。
@@ -17,7 +17,6 @@ let stamp = '';
 test.beforeEach(async ({ request }, testInfo) => {
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 6);
-  mkdirSync(EVIDENCE, { recursive: true });
 });
 
 async function importDocs(request: APIRequestContext, items: { path: string; content: string }[]) {

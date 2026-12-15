@@ -197,7 +197,7 @@ def test_embedding_spec_reads_the_existing_settings_owner(tmp_path):
     default = embedding_spec(store)
     assert default.provider == "builtin-local"
     assert default.endpoint == ""
-    assert default.model == "storyide-local-hash-384"
+    assert default.model == "storyide-local-hash-384-v2"
     assert default.requested_dimensions is None
     assert (default.chunk_size, default.chunk_overlap) == (1200, 120)
     assert default.preprocessing_version == PREPROCESSING_VERSION

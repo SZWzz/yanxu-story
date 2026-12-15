@@ -9,6 +9,10 @@ import pytest
 # 必须在 `backend.main` 被导入之前设置：config 在导入期就从这里读一次。
 # 需要登录态的判据自己构造 snapshot / 显式传配置，不依赖这个进程级开关。
 os.environ["STORYIDE_IDENTITY_URL"] = ""
+# Plugin Agent tools are opt-in for the suite: the repository's installed plugins must
+# not change the built-in tool catalogue of unrelated tests. Tool tests set this to "1"
+# (or call the bridge directly).
+os.environ.setdefault("STORYIDE_PLUGIN_TOOLS", "0")
 
 
 #: 已知红名单（见 `tests/known_failures.txt` 的规则）。

@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ...bootstrap.runtime import current_runtime
 from ...document_service import DocumentService
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
+from ...plugin_host import get_plugin_manager
 from ...story_knowledge import story_rule_module_for_path, sync_story_rule_documents
 from ...story_save_receipts import (
     PROMOTION_LEGACY_RECEIPT_UNAVAILABLE,
@@ -204,7 +205,14 @@ async def get_document(document_id: str, project_id: str | None = None, include:
                 # 而 `content_fingerprint` 算的正是归一后的那串文本。原来这里直接解字节，
                 # 于是同一份回包里的正文与它自己的版本戳对不上 —— 前端没法核对"盘上没变"。
                 text = raw.decode("utf-8", errors="replace")
-                document["content"] = text.replace("\r\n", "\n").replace("\r", "\n")
+                normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+                # 插件的读取变换（如解密）：只改作者看到的内容，内容指纹仍是盘上那串字节。
+                transformed = get_plugin_manager().dispatch(
+                    'on_note_load',
+                    note_path=str(document.get("path") or ""),
+                    content=normalized,
+                )
+                document["content"] = transformed if isinstance(transformed, str) else normalized
                 document["content_truncated"] = target.stat().st_size > len(raw)
         return {"project_id": service.store.project_id, "document": document}
     except StoryStateError as exc:
@@ -250,6 +258,16 @@ async def save_document_content(
             raise HTTPException(
                 status_code=404, detail={'code': 'not_found', 'message': 'document not found'}
             )
+        # 插件的写入变换（如加密）：在版本预检之前改正文，写进盘、版本链与 story
+        # 同步的都是插件交回来的那串内容。放在这里而不是 `DocumentService` 里，
+        # 是因为插件是 HTTP 边界的扩展点，服务层要保持可单测、无全局状态。
+        transformed = get_plugin_manager().dispatch(
+            'on_note_save',
+            note_path=str(document.get("path") or ""),
+            content=content,
+        )
+        if isinstance(transformed, str):
+            content = transformed
         # No chapter refusal here: `DocumentService.save` keeps the revision chain for a
         # chapter-bound path and refuses a stale one atomically, which is stronger than
         # sending the author's own editor to a route they cannot use.

@@ -6,6 +6,7 @@ import { useDocumentsStore } from '../state/documents';
 import { useTreeStore } from '../state/tree';
 import { saveDocument } from '../services/documents';
 import { fetchChapters } from '../services/story';
+import { fetchWordCount } from '../services/delivery';
 
 vi.mock('../services/documents', async () => ({
   ...(await vi.importActual<typeof import('../services/documents')>('../services/documents')),
@@ -24,6 +25,13 @@ vi.mock('../services/documents', async () => ({
 vi.mock('../services/story', async () => ({
   ...(await vi.importActual<typeof import('../services/story')>('../services/story')),
   fetchChapters: vi.fn(),
+  fetchChapterWordTarget: vi.fn(async () => ({ kind: 'ok', words: null })),
+  saveChapterWordTarget: vi.fn(async (_projectId: string, _chapterId: string, words: number | null) => ({ kind: 'ok', words })),
+}));
+
+vi.mock('../services/delivery', async () => ({
+  ...(await vi.importActual<typeof import('../services/delivery')>('../services/delivery')),
+  fetchWordCount: vi.fn(),
 }));
 
 const chapterRow = (id: string, notePath: string) => ({
@@ -74,6 +82,7 @@ beforeEach(() => {
   useDocumentsStore.getState().reset();
   useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [chapterRow('ch-1', '章节/1.md')] });
+  vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'failed', detail: 'not mocked' } as never);
 });
 
 describe('DocumentDock · 就近跳转（B13）', () => {
@@ -323,5 +332,184 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe('DocumentDock · 章节契约（2026-12-08）', () => {
+  it('写作时能看见当前章的契约目标与作者备注，不用切到蓝图面', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: [
+        {
+          ...chapterRow('ch-1', '章节/1.md'),
+          contract: {
+            goals: [
+              { id: 'g1', text: '顾宁仍压在炼气三层，不得跳级' },
+              { id: 'g2', text: '系统提示只用【任务】/【奖励】/【警告】三类' },
+            ],
+            author_notes: '【红线】不结算因果，反噬留到本卷后段。',
+          },
+        },
+      ],
+    });
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenBlueprint={vi.fn()} />);
+
+    const panel = await screen.findByTestId('chapter-contract');
+    expect(panel).toBeTruthy();
+    expect(panel.textContent).toContain('顾宁仍压在炼气三层');
+    expect(panel.textContent).toContain('系统提示只用');
+    expect(panel.textContent).toContain('不结算因果');
+  });
+
+  it('没有契约时不画一个空面板', async () => {
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenBlueprint={vi.fn()} />);
+    await waitFor(() => expect(fetchChapters).toHaveBeenCalled());
+    expect(screen.queryByTestId('chapter-contract')).toBeNull();
+  });
+});
+
+describe('DocumentDock · 章节导航（2026-12-08）', () => {
+  it('写作时能直接跳到上一章/下一章，不用回文件树点', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: [
+        chapterRow('ch-1', '章节/1.md'),
+        chapterRow('ch-2', '章节/2.md'),
+        chapterRow('ch-3', '章节/3.md'),
+      ],
+    });
+    openDocument('章节/2.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenBlueprint={vi.fn()} />);
+
+    const previous = await screen.findByRole('button', { name: '上一章' });
+    const next = await screen.findByRole('button', { name: '下一章' });
+    expect(previous).toBeTruthy();
+    expect(next).toBeTruthy();
+  });
+
+  it('第一章没有上一章、最后一章没有下一章：按钮禁用而不是消失', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: [chapterRow('ch-1', '章节/1.md'), chapterRow('ch-2', '章节/2.md')],
+    });
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenBlueprint={vi.fn()} />);
+
+    const previous = await screen.findByRole('button', { name: '上一章' });
+    expect((previous as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('DocumentDock · 写作进度（2026-12-08）', () => {
+  it('写作时状态栏显示全书字数与目标，不用切到交付面', async () => {
+    vi.mocked(fetchWordCount).mockResolvedValue({
+      kind: 'ok',
+      report: {
+        chapters: [],
+        total: { words: 24302, characters: 24302 },
+        target: { words: 300000 },
+      },
+    } as never);
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+
+    const progress = await screen.findByTestId('dock-project-progress');
+    expect(progress.textContent).toContain('24,302');
+    expect(progress.textContent).toContain('300,000');
+  });
+
+  it('读不到字数时说明读不到，不静默消失', async () => {
+    vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'failed', detail: 'http_500' } as never);
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+
+    const progress = await screen.findByTestId('dock-project-progress');
+    expect(progress.textContent).toContain('读不到');
+  });
+});
+
+describe('文档内大纲', () => {
+  beforeEach(() => {
+    useDocumentsStore.getState().reset();
+    useTreeStore.setState({
+      projectId: 'alpha',
+      tree: { notes: [], folders: [], documents: [], orphaned: [] },
+      status: 'ready',
+      selectedPath: null,
+    } as never);
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] } as never);
+    vi.mocked(fetchWordCount).mockResolvedValue({
+      kind: 'ok',
+      report: { chapters: [], total: { words: 0, characters: 0 }, target: null },
+    } as never);
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:章节/1.md',
+      path: '章节/1.md',
+      content: '# 第一章 入铺五年\n\n正文一段。\n\n## 一、井边的账\n\n又一段。',
+      fingerprint: 'fp_1',
+    });
+  });
+
+  it('打开大纲后列出标题，点击跳转到那一行', async () => {
+    const jump = vi.fn();
+    const original = useDocumentsStore.getState().requestEditorSelection;
+    useDocumentsStore.setState({ requestEditorSelection: jump });
+    renderDock();
+    const toggle = await screen.findByRole('button', { name: '文档大纲' });
+    fireEvent.click(toggle);
+
+    const outline = await screen.findByTestId('document-outline');
+    expect(within(outline).getByRole('button', { name: '第一章 入铺五年' })).toBeTruthy();
+    expect(within(outline).getByRole('button', { name: '一、井边的账' })).toBeTruthy();
+
+    fireEvent.click(within(outline).getByRole('button', { name: '一、井边的账' }));
+
+    // 跳转走的是既有的选区请求通道：编辑器收到它就会滚到那里。
+    const offset = '# 第一章 入铺五年\n\n正文一段。\n\n'.length;
+    expect(jump).toHaveBeenCalledWith('doc:章节/1.md', { start: offset, end: offset }, expect.any(Number));
+    useDocumentsStore.setState({ requestEditorSelection: original });
+  });
+
+  it('没有标题时大纲开关不可用', async () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:章节/2.md',
+      path: '章节/2.md',
+      content: '只有正文。',
+      fingerprint: 'fp_2',
+    });
+    renderDock();
+
+    const toggle = await screen.findByRole('button', { name: '文档大纲' });
+    expect(toggle.hasAttribute('disabled') || toggle.getAttribute('aria-disabled') === 'true').toBe(true);
+  });
+});
+
+describe('本章字数目标', () => {
+  it('显示目标与完成比例，也能从文稿头部设一个', async () => {
+    const { fetchChapterWordTarget, saveChapterWordTarget } = await import('../services/story');
+    vi.mocked(fetchChapterWordTarget).mockResolvedValue({ kind: 'ok', words: 3000 });
+    useDocumentsStore.getState().reset();
+    useTreeStore.setState({ projectId: 'alpha', tree: null, status: 'idle', selectedPath: null });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [chapterRow('ch-1', '章节/1.md')] });
+    vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'ok', report: { chapters: [], total: { words: 0, characters: 0 }, target: null } } as never);
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:章节/1.md',
+      path: '章节/1.md',
+      content: '正文',
+      fingerprint: 'fp_1',
+    });
+
+    renderDock({ onOpenBlueprint: vi.fn() });
+    const button = await screen.findByTestId('chapter-word-target');
+    await waitFor(() => expect(button.textContent).toContain('3,000'));
+
+    fireEvent.click(button);
+    const input = await screen.findByLabelText('本章字数目标');
+    fireEvent.change(input, { target: { value: '4500' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(saveChapterWordTarget).toHaveBeenCalledWith('alpha', 'ch-1', 4500));
   });
 });

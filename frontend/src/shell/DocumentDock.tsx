@@ -3,11 +3,13 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { forgetEditorState } from '../components/editor/editorStateCache';
 import { MarkdownPreview } from '../components/editor/MarkdownPreview';
 import { ReadingPreferences } from '../components/editor/ReadingPreferences';
+import { activeHeadingIndex, parseHeadingsFromText } from '../components/editor/editorDecorations';
+import { progressOf, readWritingStats, recordWords, writeWritingStats, type WritingProgress } from '../domain/writingStats';
 import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button as HeroButton, ToggleButton } from '@heroui/react';
-import { ArrowLeft, EditPencil, Expand, Eye, FloppyDisk, LayoutLeft, LayoutRight, MoreHoriz, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { ArrowLeft, EditPencil, Expand, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
 import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
 import { shouldOverlayDockTree } from '../domain/layout';
@@ -17,10 +19,41 @@ import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
 import { recoveryStore } from '../services/recovery';
 import { readDocument } from '../services/documents';
-import { fetchChapters } from '../services/story';
+import { fetchChapterWordTarget, saveChapterWordTarget, fetchChapters } from '../services/story';
+import { fetchWordCount } from '../services/delivery';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
+
+type ChapterContractGoal = { id: string; text: string };
+
+/**
+ * 当前章的契约目标与作者备注（2026-12-08）。
+ *
+ * 契约确实进了模型上下文（`context_builder.py` 把它当"当前章节契约"注入），但此前只出现在
+ * Agent 面板的章节任务卡和蓝图面的"作者备注"里 —— 而作者真正需要它的时刻是**正在写这一章**。
+ * 写到第三章想确认"系统提示能不能加表情"，得切到蓝图面去翻。
+ *
+ * 这里只读：契约的写入仍走 `manage_chapter` / 蓝图采用，不在文稿面提供编辑入口。
+ */
+function chapterContractOf(contract: Record<string, unknown> | undefined): {
+  goals: ChapterContractGoal[];
+  notes: string;
+} {
+  if (!contract) return { goals: [], notes: '' };
+  const rawGoals = contract.goals;
+  const goals = Array.isArray(rawGoals)
+    ? rawGoals.flatMap((item) => {
+        if (!item || typeof item !== 'object') return [];
+        const goal = item as Record<string, unknown>;
+        return typeof goal.text === 'string' && goal.text.trim()
+          ? [{ id: typeof goal.id === 'string' ? goal.id : goal.text, text: goal.text }]
+          : [];
+      })
+    : [];
+  const notes = typeof contract.author_notes === 'string' ? contract.author_notes.trim() : '';
+  return { goals, notes };
+}
 
 function createLazyMarkdownEditor() {
   return lazy(() => import('../components/editor/MarkdownEditor').then(({ MarkdownEditor }) => ({
@@ -121,6 +154,14 @@ export function DocumentDock({
   );
   const [preview, setPreview] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
+  /** 文档内大纲：长章里"跳到第二节"是最高频的动作，默认收起以免挤占正文。 */
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  /** 本章字数目标（服务端按章存；读不到就当没设）。 */
+  const [chapterTarget, setChapterTarget] = useState<number | null>(null);
+  const [targetDraft, setTargetDraft] = useState('');
+  const [targetEditing, setTargetEditing] = useState(false);
+  /** 今日字数与连续天数：本机统计，按字数净增量累计。 */
+  const [writingProgress, setWritingProgress] = useState<WritingProgress>(() => progressOf(readWritingStats()));
   const readingPreferences = useWritingPreferences(state => state.preferences);
   /** 草稿树开合（Figma 017）：这是这一栏自己的摆法，跟文稿栏宽度无关。 */
   const [treeCollapsed, setTreeCollapsed] = useState(false);
@@ -166,7 +207,17 @@ export function DocumentDock({
    * 没有回调（没接蓝图面）就不取、也不画这个动作。
    */
   const [chapterByPath, setChapterByPath] = useState<
-    Record<string, { id: string; title: string; status: string; savedRevisionId: string | null }>
+    Record<
+      string,
+      {
+        id: string;
+        title: string;
+        status: string;
+        savedRevisionId: string | null;
+        contract: Record<string, unknown>;
+        path: string;
+      }
+    >
   >({});
   const [chapterStatusEpoch, setChapterStatusEpoch] = useState(0);
   const chapterMenu = useRef<HTMLDetailsElement>(null);
@@ -237,6 +288,8 @@ export function DocumentDock({
                 title: row.title || row.note_path,
                 status: row.status ?? 'planned',
                 savedRevisionId: row.current_revision_id ?? null,
+                contract: row.contract ?? {},
+                path: row.note_path,
               },
             ]),
           ),
@@ -246,6 +299,96 @@ export function DocumentDock({
     return () => { mounted = false; };
   }, [wantsChapterActions, projectId, chapterStatusEpoch]);
   const chapterForActive = active ? chapterByPath[active.path] ?? null : null;
+  const activeContract = useMemo(
+    () => chapterContractOf(chapterForActive?.contract),
+    [chapterForActive?.contract],
+  );
+  const hasContract = activeContract.goals.length > 0 || Boolean(activeContract.notes);
+  /**
+   * 上一章/下一章（2026-12-08）：写完第三章想接着写第四章，此前得回文件树点。
+   * 顺序用服务端章节表的 `note_path` 自然序（`fetchChapters` 返回的就是那个顺序），
+   * 不按标题或文件名猜。
+   */
+  /**
+   * 全书进度（2026-12-08）：此前写作热力图只在"还没开始对话"的空态出现
+   * （`AgentWorkspace.tsx` 的 `sessionId === null`），真正在写的时候看不到这周写了多少。
+   * 这里放一行全书字数与目标，读不到就明说读不到。
+   */
+  const [projectProgress, setProjectProgress] = useState<
+    { kind: 'loading' } | { kind: 'ready'; words: number; target: number | null } | { kind: 'failed' }
+  >({ kind: 'loading' });
+  useEffect(() => {
+    let cancelled = false;
+    setProjectProgress({ kind: 'loading' });
+    void fetchWordCount(projectId).then((result) => {
+      if (cancelled) return;
+      if (result.kind === 'ok') {
+        setProjectProgress({
+          kind: 'ready',
+          words: result.report.total.words,
+          target: result.report.target?.words ?? null,
+        });
+      } else {
+        setProjectProgress({ kind: 'failed' });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [projectId]);
+
+  /** 当前文档的标题列表；随草稿变化重算，不额外读接口。 */
+  const outlineEntries = useMemo(
+    () => (active ? parseHeadingsFromText(active.draft) : []),
+    [active],
+  );
+  const activeOutlineIndex = useMemo(
+    () => (active ? activeHeadingIndex(outlineEntries, active.selection?.start ?? 0) : -1),
+    [active, outlineEntries],
+  );
+
+  const jumpToHeading = useCallback((offset: number) => {
+    if (!active) return;
+    useDocumentsStore.getState().requestEditorSelection(
+      active.documentId,
+      { start: offset, end: offset },
+      Date.now(),
+    );
+  }, [active]);
+
+  useEffect(() => {
+    const chapterId = chapterForActive?.id;
+    setChapterTarget(null);
+    setTargetEditing(false);
+    if (!chapterId) return;
+    let cancelled = false;
+    void fetchChapterWordTarget(projectId, chapterId).then((result) => {
+      if (cancelled || result.kind !== 'ok') return;
+      setChapterTarget(result.words);
+    });
+    return () => { cancelled = true; };
+  }, [projectId, chapterForActive?.id]);
+
+  const saveTarget = useCallback(async (words: number | null) => {
+    const chapterId = chapterForActive?.id;
+    if (!chapterId) return;
+    const result = await saveChapterWordTarget(projectId, chapterId, words);
+    if (result.kind === 'ok') {
+      setChapterTarget(result.words);
+      setTargetEditing(false);
+    }
+  }, [chapterForActive?.id, projectId]);
+
+  const chapterNeighbours = useMemo(() => {
+    if (!chapterForActive) return { previous: null, next: null };
+    const ordered = Object.values(chapterByPath).sort((left, right) =>
+      left.path.localeCompare(right.path, 'zh-CN', { numeric: true }),
+    );
+    const index = ordered.findIndex((row) => row.id === chapterForActive.id);
+    if (index < 0) return { previous: null, next: null };
+    return {
+      previous: index > 0 ? ordered[index - 1] : null,
+      next: index < ordered.length - 1 ? ordered[index + 1] : null,
+    };
+  }, [chapterByPath, chapterForActive]);
   const dockSideHint = dockSideLockedReason
     ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`;
 
@@ -413,6 +556,21 @@ export function DocumentDock({
 
   const stats = useMemo(() => textStats(active?.draft ?? ''), [active?.draft]);
 
+  /**
+   * 今日字数：只在"当前文稿的字数"变化时记一笔。基线按文稿分开，所以切章不会把
+   * 上一章的字算进来，删字也不会从今天扣（口径写在 `domain/writingStats`）。
+   */
+  useEffect(() => {
+    if (!active) return;
+    setWritingProgress((current) => {
+      const recorded = recordWords(readWritingStats(), active.documentId, stats.words);
+      writeWritingStats(recorded.stats);
+      return recorded.progress.today === current.today && recorded.progress.streak === current.streak
+        ? current
+        : recorded.progress;
+    });
+  }, [active?.documentId, stats.words]);
+
   return (
     <section
       id="document-panel"
@@ -454,11 +612,31 @@ export function DocumentDock({
             {preview ? <EditPencil className="size-4 shrink-0" aria-hidden /> : <Eye className="size-4 shrink-0" aria-hidden />}
             <span>{preview ? '编辑' : '预览'}</span>
           </ToggleButton>
-          <HeroButton className={toolbarActionClass} variant="primary" size="sm" onPress={() => void saveNow()} isDisabled={!active}>
+          {/* 自动保存一直开着（底部状态栏写着「已同步」/「保存中」）。这一颗是手动
+              兜底，不该占主按钮的位置——主按钮给人一种"不点就不存"的错觉。 */}
+          <HeroButton
+            className={toolbarActionClass}
+            variant="tertiary"
+            size="sm"
+            onPress={() => void saveNow()}
+            isDisabled={!active}
+          >
             <FloppyDisk className="size-4 shrink-0" aria-hidden /><span>保存</span>
           </HeroButton>
           </div>
           <div role="group" aria-label="文稿布局" className="flex items-center gap-1 border-l border-line pl-2">
+          {/* 窄屏工具条只有一行，放不下这一颗；那里改从「文稿更多选项」里开。 */}
+          <ToggleButton
+            variant="ghost"
+            size="sm"
+            className={cn(toolbarIconClass, 'hidden! sm:inline-flex!')}
+            aria-label="文档大纲"
+            isSelected={outlineOpen}
+            isDisabled={!active || outlineEntries.length === 0}
+            onChange={() => setOutlineOpen((open) => !open)}
+          >
+            <List className="size-4" aria-hidden />
+          </ToggleButton>
           <span className="inline-flex" title={focused ? '退出专注写作（Esc）' : maximized ? '返回任务，保留当前文稿' : '放大文稿'}>
           <ToggleButton className={toolbarIconClass} variant="ghost" size="sm" onChange={focused ? toggleFocus : onToggleMaximize} isSelected={focused || maximized} aria-label={focused ? '退出专注' : maximized ? '返回任务' : '放大'}>
             {maximized ? <ArrowLeft className="size-4" aria-hidden /> : <Expand className="size-4" aria-hidden />}
@@ -472,6 +650,16 @@ export function DocumentDock({
           <p className="px-2 text-meta text-ink-3">阅读与布局</p>
           {onQuickOpen ? <HeroButton variant="ghost" size="sm" onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onQuickOpen(); }} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">搜索与跳转</HeroButton> : null}
           {onToggleFocus ? <HeroButton variant="ghost" size="sm" isDisabled={!active} onPress={toggleFocus} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">{focused ? '退出专注写作' : '专注写作'}</HeroButton> : null}
+          <ToggleButton
+            variant="ghost"
+            size="sm"
+            isSelected={outlineOpen}
+            isDisabled={!active || outlineEntries.length === 0}
+            onChange={() => { setOutlineOpen((open) => !open); if (chapterMenu.current) chapterMenu.current.open = false; }}
+            className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!"
+          >
+            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{outlineOpen ? '✓' : ''}</span><span>文档大纲</span>
+          </ToggleButton>
           <ReadingPreferences />
           <ToggleButton variant="ghost" size="sm" isSelected={showLineNumbers} onChange={setShowLineNumbers} className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!">
             <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? '✓' : ''}</span><span>显示行号</span>
@@ -616,6 +804,93 @@ export function DocumentDock({
                 <div className="mx-auto w-full max-w-[var(--reading-max)] px-[clamp(16px,3cqi,40px)] py-4">
                 <h3 className="truncate text-title font-semibold" title={chapterForActive?.title || active.path}>{chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '')}</h3>
                 <p className="mt-1 truncate text-meta text-ink-3" title={active.path}>{active.path}</p>
+                {chapterForActive ? (
+                  <div className="mt-2 flex items-center gap-1" data-testid="chapter-neighbours">
+                    <button
+                      type="button"
+                      className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover disabled:opacity-40"
+                      disabled={!chapterNeighbours.previous}
+                      onClick={() => {
+                        const target = chapterNeighbours.previous;
+                        if (target) void openByPath(target.path);
+                      }}
+                    >
+                      上一章
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover disabled:opacity-40"
+                      disabled={!chapterNeighbours.next}
+                      onClick={() => {
+                        const target = chapterNeighbours.next;
+                        if (target) void openByPath(target.path);
+                      }}
+                    >
+                      下一章
+                    </button>
+                    <span aria-hidden className="mx-1 h-4 w-px bg-line" />
+                    {targetEditing ? (
+                      <span className="flex items-center gap-1">
+                        <input
+                          aria-label="本章字数目标"
+                          type="number"
+                          min={0}
+                          step={100}
+                          value={targetDraft}
+                          autoFocus
+                          onChange={(event) => setTargetDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              const parsed = Number(targetDraft);
+                              void saveTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null);
+                            }
+                            if (event.key === 'Escape') setTargetEditing(false);
+                          }}
+                          className="h-7 w-24 rounded-control border border-line-strong bg-field px-2 text-meta text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        />
+                        <button type="button" className="rounded-control px-2 py-1 text-meta text-accent-ink hover:bg-hover" onClick={() => {
+                          const parsed = Number(targetDraft);
+                          void saveTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null);
+                        }}>保存</button>
+                        <button type="button" className="rounded-control px-1 py-1 text-meta text-ink-3 hover:bg-hover" onClick={() => { setTargetDraft(''); void saveTarget(null); }}>清除</button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="chapter-word-target"
+                        className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover"
+                        title="本章字数目标只影响这一章的进度显示"
+                        onClick={() => {
+                          setTargetDraft(chapterTarget === null ? '' : String(chapterTarget));
+                          setTargetEditing(true);
+                        }}
+                      >
+                        {chapterTarget === null
+                          ? '设本章目标'
+                          : `本章目标 ${chapterTarget.toLocaleString('zh-CN')} 字（${Math.min(100, Math.round((stats.words / chapterTarget) * 100))}%）`}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+                {hasContract ? (
+                  <details className="mt-2 rounded-control bg-inset px-2 py-1.5" data-testid="chapter-contract">
+                    <summary className="cursor-pointer text-meta text-ink-2">
+                      本章契约
+                      {activeContract.goals.length > 0 ? ` · ${activeContract.goals.length} 条目标` : ''}
+                      {activeContract.notes ? ' · 有作者备注' : ''}
+                    </summary>
+                    {activeContract.goals.length > 0 ? (
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-meta text-ink-2">
+                        {activeContract.goals.map((goal) => (
+                          <li key={goal.id}>{goal.text}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {activeContract.notes ? (
+                      <p className="mt-2 whitespace-pre-wrap text-meta text-ink-3">{activeContract.notes}</p>
+                    ) : null}
+                  </details>
+                ) : null}
                 </div>
               </header>
               {preview ? (
@@ -638,7 +913,36 @@ export function DocumentDock({
                   />
                 </div>
               ) : (
-                <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex min-h-0 flex-1">
+                  {outlineOpen && outlineEntries.length > 0 ? (
+                    <nav
+                      aria-label="文档大纲"
+                      className="w-52 shrink-0 overflow-y-auto border-r border-line-soft py-2 pl-2 pr-1"
+                      data-testid="document-outline"
+                    >
+                      <ul className="flex flex-col">
+                        {outlineEntries.map((entry, index) => (
+                          <li key={`${entry.from}-${entry.level}`}>
+                            <button
+                              type="button"
+                              onClick={() => jumpToHeading(entry.from)}
+                              aria-current={index === activeOutlineIndex ? 'location' : undefined}
+                              data-level={entry.level}
+                              className={cn(
+                                'block w-full truncate rounded-control py-1 pr-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                                index === activeOutlineIndex ? 'bg-accent-tint text-accent-ink' : 'text-ink-2',
+                              )}
+                              style={{ paddingLeft: `${(entry.level - 1) * 12 + 8}px` }}
+                              title={entry.text}
+                            >
+                              {entry.text || '（未命名标题）'}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </nav>
+                  ) : null}
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                   <Suspense fallback={(
                     <div
                       role="status"
@@ -681,12 +985,28 @@ export function DocumentDock({
                       }}
                     />
                   </Suspense>
+                  </div>
                 </div>
               )}
               <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
                 <span>·</span>
                 <span>{stats.words} 词 / {stats.characters} 字</span>
+                <span>·</span>
+                <span data-testid="dock-today-progress" title="按字数净增量累计；只记在本机">
+                  今日 {writingProgress.today.toLocaleString('zh-CN')} 字
+                  {writingProgress.streak > 1 ? ` · 连续 ${writingProgress.streak} 天` : ''}
+                </span>
+                <span>·</span>
+                <span data-testid="dock-project-progress">
+                  {projectProgress.kind === 'loading'
+                    ? '全书字数读取中…'
+                    : projectProgress.kind === 'failed'
+                      ? '全书字数读不到'
+                      : projectProgress.target
+                        ? `全书 ${projectProgress.words.toLocaleString('zh-CN')} 字 / 目标 ${projectProgress.target.toLocaleString('zh-CN')} 字（${Math.round((projectProgress.words / projectProgress.target) * 100)}%）`
+                        : `全书 ${projectProgress.words.toLocaleString('zh-CN')} 字`}
+                </span>
                 {active.selection && active.selection.end > active.selection.start ? <span>· 选中 {active.selection.end - active.selection.start} 字</span> : null}
                 {feedback && (
                   <span
@@ -708,8 +1028,8 @@ export function DocumentDock({
               title="从一份文稿开始"
               icon={<Page className="size-8" />}
               description={treeCollapsed
-                ? '打开目录，选择已有文稿，或通过「＋」新建、导入 Markdown 文稿。'
-                : '从左侧目录打开文稿，或通过目录上方的「＋」新建、导入 Markdown 文稿。'}
+                ? '打开目录选择文稿，或用「＋」新建。'
+                : '从左侧目录打开，或用「＋」新建。'}
               action={treeCollapsed ? { label: '浏览文稿目录', onClick: () => setTreeCollapsed(false) } : undefined}
             />
           )}

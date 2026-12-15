@@ -1,0 +1,486 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { PluginSettingsForm } from './PluginSettingsForm';
+import { fetchMarketplace, installMarketplacePlugin, marketSummary, marketVersion, type MarketPlugin } from '../../services/marketplace';
+import {
+  fetchPlugins,
+  installPlugin,
+  inspectPlugin,
+  togglePlugin,
+  uninstallPlugin,
+  type PluginInspection,
+  type PluginSummary,
+} from '../../services/plugins';
+
+type ListState =
+  | { kind: 'loading' }
+  | { kind: 'ready'; plugins: PluginSummary[] }
+  | { kind: 'unauthorized' }
+  | { kind: 'failed'; detail: string };
+
+const PERMISSION_LABELS: Record<string, string> = {
+  'notes:read': '读取正文',
+  'notes:write': '改写正文',
+  network: '联网',
+  storage: '私有存储',
+  log: '写日志',
+  'provider:read': '读取模型供应商密钥',
+};
+
+function notifyPluginsChanged(): void {
+  window.dispatchEvent(new Event('storyide:plugins-changed'));
+}
+
+function permissionLabel(permission: string): string {
+  return PERMISSION_LABELS[permission] ?? permission;
+}
+
+function failureText(detail: string): string {
+  if (detail === 'network') return '本地服务没有响应，插件状态暂时读不到。';
+  return detail.startsWith('http_') ? `插件列表读取失败（${detail}）。` : detail;
+}
+
+/**
+ * 设置 → 插件（2026-12-14）。
+ *
+ * 安装的是签名 `.yxplugin` 包：先 inspect 让作者看清发布者指纹与权限，再决定是否
+ * 信任并安装。插件在独立子进程里运行，停用/卸载立即生效，不需要重启应用。
+ */
+export function PluginsSettingsPanel() {
+  const [state, setState] = useState<ListState>({ kind: 'loading' });
+  const [reload, setReload] = useState(0);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [review, setReview] = useState<{ file: File; inspection: PluginInspection } | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [uninstallFor, setUninstallFor] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [marketOpen, setMarketOpen] = useState(false);
+  const [marketState, setMarketState] = useState<{ kind: 'loading' } | { kind: 'ready'; plugins: MarketPlugin[]; cached?: boolean } | { kind: 'failed'; detail: string }>({ kind: 'loading' });
+  const [marketReview, setMarketReview] = useState<MarketPlugin | null>(null);
+  const [marketInstalling, setMarketInstalling] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let live = true;
+    setState({ kind: 'loading' });
+    void fetchPlugins(controller.signal)
+      .then((result) => {
+        if (!live) return;
+        if (result.kind === 'ok') setState({ kind: 'ready', plugins: result.plugins });
+        else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
+        else setState({ kind: 'failed', detail: result.detail });
+      })
+      .catch((error: unknown) => {
+        if (!live || (error as Error)?.name === 'AbortError') return;
+        setState({ kind: 'failed', detail: 'network' });
+      });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [reload]);
+
+  useEffect(() => {
+    if (!marketOpen) return;
+    const controller = new AbortController();
+    let live = true;
+    setMarketState({ kind: 'loading' });
+    void fetchMarketplace(controller.signal).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') setMarketState({ kind: 'ready', plugins: result.catalog.plugins, cached: result.catalog.cached });
+      else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
+      else setMarketState({ kind: 'failed', detail: result.detail });
+    });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [marketOpen]);
+
+  const installFromMarket = async (plugin: MarketPlugin, trust: boolean) => {
+    const version = marketVersion(plugin);
+    if (!version || marketInstalling) return;
+    setMarketInstalling(true);
+    setNotice(null);
+    const result = await installMarketplacePlugin(plugin.id, version, trust);
+    setMarketInstalling(false);
+    if (result.kind === 'ok') {
+      setMarketReview(null);
+      setNotice(`已安装 ${plugin.name}。`);
+      setMarketState((current) => current.kind === 'ready'
+        ? {
+            kind: 'ready',
+            plugins: current.plugins.map((row) => row.id === plugin.id
+              ? { ...row, installed: true, installed_version: result.installed.version }
+              : row),
+          }
+        : current);
+      notifyPluginsChanged();
+      setReload((value) => value + 1);
+      return;
+    }
+    if (result.kind === 'untrusted') {
+      setMarketReview({
+        ...plugin,
+        publisher: result.publisher || plugin.publisher,
+        publisher_fingerprint: result.fingerprint || plugin.publisher_fingerprint,
+      } as MarketPlugin);
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setState({ kind: 'unauthorized' });
+      return;
+    }
+    setNotice(result.detail);
+  };
+
+  const switchPlugin = useCallback(async (plugin: PluginSummary) => {
+    if (pendingId !== null) return;
+    setPendingId(plugin.id);
+    setNotice(null);
+    const result = await togglePlugin(plugin.id, !plugin.enabled);
+    setPendingId(null);
+    if (result.kind === 'ok') {
+      setState((current) => current.kind === 'ready'
+        ? {
+            kind: 'ready',
+            plugins: current.plugins.map((row) => row.id === plugin.id
+              ? { ...row, enabled: result.enabled }
+              : row),
+          }
+        : current);
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setState({ kind: 'unauthorized' });
+      return;
+    }
+    setNotice(result.detail.startsWith('http_')
+      ? `没有切换成功（${result.detail}）。`
+      : `没有切换成功：${result.detail}`);
+  }, [pendingId]);
+
+  const chooseFile = async (file: File | null) => {
+    if (!file) return;
+    setNotice(null);
+    setReview(null);
+    const result = await inspectPlugin(file);
+    if (result.kind === 'ok') {
+      setReview({ file, inspection: result.inspection });
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setState({ kind: 'unauthorized' });
+      return;
+    }
+    setNotice(result.detail);
+  };
+
+  const confirmInstall = async () => {
+    if (!review || installing) return;
+    setInstalling(true);
+    setNotice(null);
+    const result = await installPlugin(review.file, review.inspection.fingerprint, !review.inspection.trusted);
+    setInstalling(false);
+    if (result.kind === 'ok') {
+      setState({ kind: 'ready', plugins: result.plugins });
+      setNotice(`已安装 ${review.inspection.manifest.name}。`);
+      setReview(null);
+      notifyPluginsChanged();
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setState({ kind: 'unauthorized' });
+      return;
+    }
+    setNotice(result.detail);
+  };
+
+  const confirmUninstall = async (plugin: PluginSummary) => {
+    setPendingId(plugin.id);
+    setNotice(null);
+    const result = await uninstallPlugin(plugin.id);
+    setPendingId(null);
+    setUninstallFor(null);
+    if (result.kind === 'ok') {
+      setState({ kind: 'ready', plugins: result.plugins });
+      setNotice(`已卸载 ${plugin.name}。`);
+      notifyPluginsChanged();
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setState({ kind: 'unauthorized' });
+      return;
+    }
+    setNotice(result.detail);
+  };
+
+  return (
+    <section aria-label="插件" className="space-y-6" data-testid="plugins-settings">
+      <header className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0">
+          <h2 className="text-title font-semibold text-ink">插件</h2>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".yxplugin,application/zip"
+            aria-label="选择插件包"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              event.target.value = '';
+              void chooseFile(file);
+            }}
+          />
+          <Button size="sm" variant="quiet" onClick={() => setMarketOpen((open) => !open)}>
+            {marketOpen ? '收起发现' : '发现插件'}
+          </Button>
+          <Button size="sm" variant="accent" onClick={() => fileInput.current?.click()}>
+            安装插件
+          </Button>
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={state.kind === 'loading'}
+            onClick={() => setReload((value) => value + 1)}
+          >
+            重新读取
+          </Button>
+        </div>
+      </header>
+
+      {marketOpen ? (
+        <section aria-label="插件市场" data-testid="plugin-market" className="space-y-3 rounded-card border border-line bg-surface px-4 py-3">
+          <header className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-ui font-semibold text-ink">官方插件</h3>
+            <span className="text-meta text-ink-3">
+              {marketState.kind === 'ready' && marketState.cached ? '离线缓存' : '登录账号后可见'}
+            </span>
+          </header>
+          {marketState.kind === 'loading' ? <p role="status" className="text-ui text-ink-2">正在读取插件市场…</p> : null}
+          {marketState.kind === 'failed' ? <p role="alert" className="text-ui text-red">{marketState.detail}</p> : null}
+          {marketState.kind === 'ready' && marketState.plugins.length === 0 ? (
+            <p className="text-ui text-ink-2">市场里还没有插件。</p>
+          ) : null}
+          {marketState.kind === 'ready' ? (
+            <ul className="divide-y divide-line-soft">
+              {marketState.plugins.map((plugin) => (
+                <li key={plugin.id} className="flex flex-wrap items-center gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-ui font-medium text-ink">{plugin.name}</p>
+                    <p className="mt-1 text-meta text-ink-2">{marketSummary(plugin)}</p>
+                    <p className="mt-1 text-meta text-ink-3">
+                      {plugin.publisher || '未知发布者'} · v{marketVersion(plugin) || '—'}
+                      {plugin.installed ? ` · 已安装 ${plugin.installed_version || ''}` : ''}
+                    </p>
+                  </div>
+                  {plugin.installed && plugin.installed_version === marketVersion(plugin) ? (
+                    <span className="rounded-chip bg-green-tint px-2 text-meta text-green">已安装</span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      disabled={marketInstalling}
+                      onClick={() => void installFromMarket(plugin, false)}
+                    >
+                      {plugin.installed ? `更新至 v${marketVersion(plugin)}` : '安装'}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {marketReview ? (
+            <div role="region" aria-label="安装市场插件确认" className="space-y-2 rounded-control bg-inset px-3 py-2.5">
+              <p className="text-ui text-ink">首次安装 {marketReview.name} 需要信任发布者</p>
+              <p className="break-all font-mono text-meta text-ink-2">{marketReview.publisher_fingerprint}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="xs" variant="accent" disabled={marketInstalling} onClick={() => void installFromMarket(marketReview, true)}>
+                  {marketInstalling ? '正在安装…' : '信任并安装'}
+                </Button>
+                <Button size="xs" variant="quiet" onClick={() => setMarketReview(null)}>取消</Button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {notice ? <p role="status" className="text-ui text-ink-2">{notice}</p> : null}
+
+      {review ? (
+        <section
+          role="region"
+          aria-label="安装插件确认"
+          data-testid="plugin-install-review"
+          className="space-y-3 rounded-card border border-line bg-surface px-4 py-3"
+        >
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-ui font-semibold text-ink">
+                {review.inspection.manifest.name}{' '}
+                <span className="font-normal text-ink-3">v{review.inspection.manifest.version.replace(/^[vV]/, '')}</span>
+              </h3>
+              <p className="mt-1 text-ui text-ink-2">发布者：{review.inspection.manifest.publisher || '未注明'}</p>
+            </div>
+            <span
+              className={
+                review.inspection.trusted
+                  ? 'rounded-chip bg-green-tint px-2 text-meta text-green'
+                  : 'rounded-chip bg-orange-tint px-2 text-meta text-orange'
+              }
+            >
+              {review.inspection.trusted ? '发布者已信任' : '新发布者'}
+            </span>
+          </header>
+          <dl className="grid gap-2 text-ui">
+            <div>
+              <dt className="text-meta text-ink-3">公钥指纹</dt>
+              <dd className="break-all font-mono text-meta text-ink-2" data-testid="plugin-fingerprint">
+                {review.inspection.fingerprint}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-meta text-ink-3">申请权限</dt>
+              <dd className="mt-1 flex flex-wrap gap-2">
+                {review.inspection.manifest.permissions.length === 0 ? (
+                  <span className="text-meta text-ink-3">没有申请额外权限</span>
+                ) : review.inspection.manifest.permissions.map((permission) => (
+                  <span key={permission} className="rounded-chip bg-inset px-2 text-meta text-ink-2">
+                    {permissionLabel(permission)}
+                  </span>
+                ))}
+              </dd>
+            </div>
+          </dl>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="accent" disabled={installing} onClick={() => void confirmInstall()}>
+              {installing ? '正在安装…' : review.inspection.trusted ? '安装' : '信任并安装'}
+            </Button>
+            <Button size="sm" variant="quiet" disabled={installing} onClick={() => setReview(null)}>
+              取消
+            </Button>
+          </div>
+        </section>
+      ) : null}
+
+      {state.kind === 'loading' ? (
+        <p role="status" className="text-ui text-ink-2">正在读取插件…</p>
+      ) : state.kind === 'unauthorized' ? (
+        <p role="alert" className="text-ui text-red">登录状态已失效，请重新登录后再管理插件。</p>
+      ) : state.kind === 'failed' ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-ui text-red">{failureText(state.detail)}</p>
+          <Button size="sm" variant="quiet" onClick={() => setReload((value) => value + 1)}>
+            重试
+          </Button>
+        </div>
+      ) : state.plugins.length === 0 ? (
+        <div className="space-y-2 text-ui text-ink-2" data-testid="plugins-empty">
+          <p>还没有安装插件。</p>
+          <p>点击「安装插件」选择一个 <code className="font-mono text-meta">.yxplugin</code> 包。</p>
+        </div>
+      ) : (
+        <ul className="divide-y divide-line-soft border-y border-line-soft" aria-label="已安装的插件">
+          {state.plugins.map((plugin) => {
+            const pending = pendingId === plugin.id;
+            const failed = plugin.enabled && plugin.error;
+            return (
+              <li
+                key={plugin.id}
+                data-testid="plugin-row"
+                className="space-y-2 py-3"
+              >
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-2 text-ui font-medium text-ink">
+                      <span className="break-words">{plugin.name}</span>
+                      <span
+                        className={
+                          failed
+                            ? 'rounded-chip bg-orange-tint px-1.5 text-meta font-normal text-orange'
+                            : plugin.enabled
+                              ? 'rounded-chip bg-green-tint px-1.5 text-meta font-normal text-green'
+                              : 'rounded-chip bg-inset px-1.5 text-meta font-normal text-ink-3'
+                        }
+                      >
+                        {failed ? '启用失败' : plugin.enabled ? '已启用' : '已停用'}
+                      </span>
+                    </p>
+                    <p className="mt-1 break-all font-mono text-meta text-ink-3">
+                      {plugin.id}
+                      {plugin.version ? ` · v${plugin.version.replace(/^[vV]/, '')}` : ''}
+                      {plugin.publisher ? ` · ${plugin.publisher}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={plugin.enabled ? 'secondary' : 'accent'}
+                      disabled={pending || pendingId !== null}
+                      aria-label={`${plugin.enabled ? '停用' : '启用'} ${plugin.name}`}
+                      onClick={() => void switchPlugin(plugin)}
+                    >
+                      {pending ? '正在保存…' : plugin.enabled ? '停用' : '启用'}
+                    </Button>
+                    {plugin.settingsSchema?.properties
+                      && Object.keys(plugin.settingsSchema.properties).length > 0 ? (
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        disabled={pending || pendingId !== null}
+                        aria-label={`${plugin.name} 设置`}
+                        onClick={() => setSettingsFor(settingsFor === plugin.id ? null : plugin.id)}
+                      >
+                        设置
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      disabled={pending || pendingId !== null}
+                      aria-label={`卸载 ${plugin.name}`}
+                      onClick={() => setUninstallFor(uninstallFor === plugin.id ? null : plugin.id)}
+                    >
+                      卸载
+                    </Button>
+                  </div>
+                </div>
+                {failed ? <p className="text-meta text-orange">{plugin.error}</p> : null}
+                {settingsFor === plugin.id && plugin.settingsSchema ? (
+                  <PluginSettingsForm
+                    pluginId={plugin.id}
+                    pluginName={plugin.name}
+                    schema={plugin.settingsSchema}
+                    onClose={() => setSettingsFor(null)}
+                  />
+                ) : null}
+                {uninstallFor === plugin.id ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2">
+                    <span>卸载会删除插件包与它的私有存储，确定吗？</span>
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      disabled={pending}
+                      onClick={() => void confirmUninstall(plugin)}
+                    >
+                      确认卸载
+                    </Button>
+                    <Button size="xs" variant="quiet" onClick={() => setUninstallFor(null)}>
+                      取消
+                    </Button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+    </section>
+  );
+}

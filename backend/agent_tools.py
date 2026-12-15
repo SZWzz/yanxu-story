@@ -55,6 +55,7 @@ from .agent_tool_contracts import (
     _agent_idempotency_key,
     validate_tool_arguments,
 )
+from .agent_tool_goals import create_goal as _create_goal_tool, get_goal as _get_goal_tool, update_goal as _update_goal_tool
 from .agent_tool_context import (
     _arg_list_or_turn,
     _arg_or_turn,
@@ -3147,6 +3148,9 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_get_agent_memory', _get_agent_memory),
         ('_get_agent_runtime', _get_agent_runtime),
         ('_get_current_context', _get_current_context),
+        ('_create_goal', _create_goal_tool),
+        ('_get_goal', _get_goal_tool),
+        ('_update_goal', _update_goal_tool),
         ('_get_story_card_set', _get_story_card_set),
         ('_get_story_delivery', _get_story_delivery),
         ('_get_story_entity', _get_story_entity),
@@ -3250,6 +3254,21 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
 
 
 def build_story_tool_registry() -> AgentToolRegistry:
-    """Compatibility facade for the single tool catalogue and gateway."""
+    """Compatibility facade for the single tool catalogue and gateway.
 
-    return AgentToolRegistry(build_story_tool_catalog(_story_tool_handlers()))
+    Enabled signed plugins may contribute read-only tools (manifest schema 2). Their
+    definitions go through the same gateway, so approval, auditing and result limits
+    are not reimplemented here. A broken plugin must never remove the core catalogue.
+    """
+    registry = AgentToolRegistry(build_story_tool_catalog(_story_tool_handlers()))
+    try:
+        from .plugin_host import get_plugin_manager
+
+        for definition in get_plugin_manager().agent_tool_definitions():
+            try:
+                registry.register(definition)
+            except ValueError as exc:
+                logger.warning("Plugin tool %s was not registered: %s", definition.name, exc)
+    except Exception as exc:  # noqa: BLE001 - plugin host failure must not hide core tools
+        logger.warning("Plugin tools could not be loaded: %s", exc)
+    return registry

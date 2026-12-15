@@ -70,6 +70,12 @@ _ERRORS: Final[dict[str, str]] = {
 
 _MODES: Final[frozenset[str]] = frozenset({"password", "login", "register"})
 
+#: The one line the front page says about the work. It names the task (long-form,
+#: written slowly) instead of making a storage or privacy promise: the previous
+#: "本地优先 / 作品保存在这台设备 / 不替你上传稿件" trio read as a disclaimer and
+#: repeated the same claim three times (author feedback, 2026-12-04).
+LOGIN_SLOGAN: Final[str] = "长篇，慢慢写。"
+
 
 def _error_message(error: str, locked: bool, retry_after: int) -> str:
     if locked:
@@ -183,6 +189,14 @@ def render_login_page(
         else ""
     )
 
+    # The colophon is the version and nothing else: the panel used to carry two more
+    # lines of storage claims, which read as a disclaimer rather than a front page.
+    colophon = (
+        f'\n    <p class="colophon">v{escape(str(version), quote=True)}</p>'
+        if str(version or "").strip()
+        else ""
+    )
+
     return f"""<!doctype html>
 <html lang="zh-CN"{html_class} data-theme="{data_theme}">
 <head>
@@ -212,17 +226,28 @@ def render_login_page(
     box-shadow: var(--shadow-card);
   }}
   .brand {{
-    display: flex; flex-direction: column; gap: 16px; padding: 32px; background: var(--page);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    gap: 16px; padding: 32px; background: var(--page);
   }}
-  .brand img {{ display: block; width: auto; height: 132px; object-fit: contain; }}
+  /* Title page, not a sidebar: the logo and the slogan share one centre axis.
+     Left-aligning the slogan under a centred logo put them 90px apart (the logo's
+     visible ink is only ~96px wide inside its 276px box), which read as broken.
+     176px is the size where the mark reads as the page's subject rather than a
+     stamp floating in the panel; the gap is 28px so the slogan is a second line of
+     the same lockup, not a caption. */
+  .brand .lockup {{ margin: auto 0; display: grid; justify-items: center; gap: 28px; }}
+  .brand img {{ display: block; width: auto; height: 176px; object-fit: contain; }}
   .brand img.dark-logo {{ display: none; }}
   .dark .brand img.light-logo {{ display: none; }}
   .dark .brand img.dark-logo {{ display: block; }}
-  .brand .tagline {{ margin: 0; font-size: 13px; color: var(--ink-2); }}
-  .brand .spacer {{ flex: 1; }}
-  .brand footer {{
-    display: grid; gap: 4px; padding-top: 16px; border-top: 1px solid var(--line-soft);
-    font-size: 11px; color: var(--ink-3);
+  .brand .slogan {{
+    margin: 0; font-size: 20px; font-weight: 600; line-height: 1.5;
+    color: var(--ink); text-wrap: balance;
+  }}
+  .brand .colophon {{
+    margin: 0; padding-top: 16px; border-top: 1px solid var(--line-soft);
+    align-self: stretch; font-size: 11px; color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }}
   .form-side {{ display: grid; align-content: center; padding: 40px; }}
   form {{ display: grid; gap: 8px; width: 100%; max-width: 320px; }}
@@ -252,22 +277,34 @@ def render_login_page(
   button.primary:hover {{ opacity: .92; }}
   button.primary:focus-visible {{ outline: none; box-shadow: 0 0 0 2px var(--accent); }}
   button.primary:disabled {{ opacity: .6; cursor: not-allowed; }}
-  .footnote {{ margin: 16px 0 0; text-align: center; font-size: 11px; color: var(--ink-3); }}
   @media (max-width: 900px) {{
     .card {{ grid-template-columns: 1fr; min-height: 0; }}
-    .brand {{ flex-direction: row; align-items: center; gap: 12px; padding: 16px 24px; }}
+    .brand {{ flex-direction: row; align-items: center; gap: 12px; padding: 16px 24px;
+              text-align: left; }}
+    /* The lockup becomes the brand row itself: logo and slogan side by side. */
+    .brand .lockup {{ margin: 0; display: flex; align-items: center; gap: 12px; }}
     .brand img {{ height: 44px; }}
-    .brand .tagline, .brand footer, .brand .spacer {{ display: none; }}
-    .form-side {{ padding: 24px; }}
+    /* The slogan stays in the brand row here: without it the band is a full-width
+       strip holding one small logo. It drops out only on the 56px phone row. */
+    .brand .slogan {{ margin: 0; font-size: 15px; font-weight: 500; color: var(--ink-2); }}
+    .brand .colophon {{ display: none; }}
+    /* Stacked layout: the form is the only thing left, so centre it instead of
+       leaving a 320px column pinned to the left of a full-width white field. */
+    .form-side {{ padding: 24px; justify-items: center; }}
   }}
   @media (max-width: 640px) {{
     body {{ padding: 0; }}
-    .card {{ width: 100%; min-height: 100vh; border-radius: 0; }}
+    /* Explicit rows: with only `min-height: 100vh` the two auto tracks split the
+       leftover space, so the 56px brand row stretched to ~265px and left a white
+       band under the logo. `auto 1fr` keeps the brand row at its content height. */
+    .card {{ width: 100%; min-height: 100vh; border-radius: 0; grid-template-rows: auto 1fr; }}
     .brand {{ height: 56px; padding: 0 24px; }}
     .brand img {{ height: 40px; }}
-    .form-side {{ align-content: start; padding: 24px; }}
+    .brand .slogan {{ display: none; }}
+    /* Phone: the form fills the width again; centring a 320px column here would
+       leave uneven gutters on a 390px screen. */
+    .form-side {{ align-content: start; padding: 24px; justify-items: stretch; }}
     input, button.primary {{ height: 36px; }}
-    .footnote {{ display: none; }}
   }}
   @media (prefers-reduced-motion: reduce) {{
     * {{ transition: none !important; animation: none !important; }}
@@ -277,14 +314,11 @@ def render_login_page(
 <body>
 <main class="card">
   <section class="brand" aria-label="{name}">
-    <img class="light-logo" src="/static/logo.svg" alt="{name}">
-    <img class="dark-logo" src="/static/logo-dark.svg" alt="{name}">
-    <p class="tagline">把故事写下去。</p>
-    <span class="spacer"></span>
-    <footer>
-      <span>v{escape(str(version or ""), quote=True)} · 本地优先</span>
-      <span>作品保存在这台设备</span>
-    </footer>
+    <div class="lockup">
+      <img class="light-logo" src="/static/logo.svg" alt="{name}">
+      <img class="dark-logo" src="/static/logo-dark.svg" alt="{name}">
+      <p class="slogan">{escape(LOGIN_SLOGAN)}</p>
+    </div>{colophon}
   </section>
   <section class="form-side">
     <form method="post" action="{action}">
@@ -297,7 +331,6 @@ def render_login_page(
     </form>
   </section>
 </main>
-<p class="footnote">本地优先 · 不替你上传稿件</p>
 </body>
 </html>
 """

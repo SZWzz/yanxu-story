@@ -245,14 +245,14 @@ describe('delivery panel', () => {
     expect(onOpenTask).toHaveBeenCalledTimes(1);
   });
 
-  it('explains where a delivery file will appear when preflight is blocked', async () => {
+  it('says no delivery file exists yet when preflight is blocked', async () => {
     vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
       status: 'blocked',
       issues: [{ code: 'no_chapters' }],
     }) as never);
     render(<DeliveryPanel projectId="alpha" />);
 
-    expect(await screen.findByText('处理上方问题后即可生成交付文件，生成的文件会显示在这里。')).toBeTruthy();
+    expect(await screen.findByText('还没有生成过交付文件。')).toBeTruthy();
   });
 });
 

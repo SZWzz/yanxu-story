@@ -1,0 +1,53 @@
+{
+  "schema": 2,
+  "id": "note_stats",
+  "name": "Note Statistics",
+  "version": "1.0.0",
+  "entry": "plugin.main:Plugin",
+  "publisher": "Yanxu Story (example)",
+  "description": "统计字数、句数、阅读时间、链接与任务；示例签名包。",
+  "permissions": [
+    "log",
+    "agent:tools",
+    "story:read"
+  ],
+  "python": ">=3.11",
+  "contributes": {
+    "tools": [
+      {
+        "name": "count_words",
+        "title": "统计字数",
+        "description": "统计一段文本的字数、句数、字符数与预计阅读时间。",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "要统计的文本"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "access": "read",
+        "risk": "low",
+        "timeout_seconds": 5
+      },
+      {
+        "name": "story_overview",
+        "title": "故事概览",
+        "description": "返回当前项目的实体与章节数量（只读）。",
+        "input_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "access": "read",
+        "risk": "low",
+        "timeout_seconds": 5
+      }
+    ]
+  }
+}

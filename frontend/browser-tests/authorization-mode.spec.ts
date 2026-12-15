@@ -37,7 +37,7 @@ test.beforeAll(async () => {
   const planFile = join(tmpdir(), `auto-tool-plan-${process.pid}.json`);
   writeFileSync(
     planFile,
-    JSON.stringify([[{ id: 'call_mem_auto', function: { name: 'propose_agent_memory', arguments: { kind: 'preference', content: CONTENT } } }]]),
+    JSON.stringify([[{ id: 'call_mem_auto', function: { name: 'propose_agent_memory', arguments: { kind: 'workflow', content: CONTENT, layer: 'project' } } }]]),
     'utf-8',
   );
   backend = await startIsolatedBackend(BACKEND_PORT);
@@ -72,9 +72,9 @@ test.afterAll(async () => {
 
 async function candidateCount(): Promise<number> {
   const face = (await (await backend.api.get(`/api/agent/memory?project_id=${scoped}&limit=50`)).json()) as {
-    candidates?: { id: string }[];
+    layers?: { project?: { entries?: { id: string }[] } };
   };
-  return (face.candidates ?? []).length;
+  return (face.layers?.project?.entries ?? []).length;
 }
 
 test('界面切到「自动执行」：PATCH 被收下、服务端记住这一档，下一笔低风险写就不再弹卡', async ({ page }) => {

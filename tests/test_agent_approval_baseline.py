@@ -50,7 +50,9 @@ def test_legacy_approved_preview_without_baseline_remains_resumable(tmp_path):
     story = StoryStateStore(tmp_path / "vault", project_id="alpha")
     context = _context(story, notes, "approval-legacy-memory")
     registry = build_story_tool_registry()
-    args = {"kind": "preference", "content": "作者喜欢短句"}
+    # 2026-12-10：情节层要求可判引用；这条用例测的是审批基线，不是记忆语义，
+    # 所以走项目层（写进 vault，不需要记录引用）。
+    args = {"kind": "workflow", "content": "这本书每章三千字", "layer": "project"}
     approved = _approved(registry, context, "propose_agent_memory", args, "call-legacy-memory")
     binding = dict(approved.approved_interactions["call-legacy-memory"])
     legacy_preview = dict(binding["preview"])

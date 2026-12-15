@@ -258,7 +258,7 @@ export function RelationTypeManager({
                   ))}
                 </ul>
               ) : <p className="rounded-control border border-dashed border-line px-3 py-5 text-center text-ui text-ink-3">还没有自定义关系类型。</p>}
-              <p className="text-meta leading-5 text-ink-3">内置关系类型保持可用，不能在这里改名或删除。已被关系使用的自定义类型不能删除；需要停止新建关系时请停用。</p>
+              <p className="text-meta leading-5 text-ink-3">内置类型不能改名或删除。已被关系使用的自定义类型不能删除，可停用。</p>
 
               {editing !== undefined ? (
                 <section aria-label={editing ? `编辑 ${editing.label}` : '新增关系类型'} className="space-y-3 rounded-card border border-line bg-canvas p-4">

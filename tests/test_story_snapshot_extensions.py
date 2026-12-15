@@ -33,7 +33,10 @@ def test_story_checkpoints_include_chapter_canon_and_revision_state(tmp_path):
     snapshot = store.get_commit(base["id"])["snapshot"]
 
     assert snapshot["chapters"][0]["id"] == chapter["id"]
-    assert snapshot["chapter_revisions"][0]["chapter_id"] == chapter["id"]
+    # 2026-12-11：提交是正典检查点，正文修订链与章节的正文指针都不进快照。
+    assert "chapter_revisions" not in snapshot
+    assert "current_revision_id" not in snapshot["chapters"][0]
+    assert "content_hash" not in snapshot["chapters"][0]
     assert snapshot["facts"][0]["id"] == fact["id"]
     assert snapshot["threads"][0]["id"] == thread["id"]
 

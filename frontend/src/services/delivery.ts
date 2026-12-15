@@ -165,8 +165,14 @@ function chapterReferenceOf(value: unknown): DeliveryChapterReference | null {
   };
 }
 
-export async function previewDelivery(projectId: string, format = 'markdown'): Promise<PreviewResult> {
-  const result = await send('GET', `${BASE}/preview?${projectParam(projectId, `format=${encodeURIComponent(format)}`)}`);
+export async function previewDelivery(
+  projectId: string,
+  format = 'markdown',
+  chapterIds?: string[],
+): Promise<PreviewResult> {
+  const result = chapterIds?.length
+    ? await send('POST', `${BASE}/preview?${projectParam(projectId)}`, { format, chapter_ids: chapterIds })
+    : await send('GET', `${BASE}/preview?${projectParam(projectId, `format=${encodeURIComponent(format)}`)}`);
   if (isTransport(result)) return result;
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };
   const body = (result.payload ?? {}) as Record<string, unknown>;
@@ -205,8 +211,15 @@ export async function listDeliveries(projectId: string): Promise<ListResult> {
  * preflight and answers 400 `delivery preflight blocked` otherwise, and that answer is
  * surfaced as a refusal rather than being swallowed by a client-side guess.
  */
-export async function createDelivery(projectId: string, format = 'markdown'): Promise<CreateResult> {
-  const result = await send('POST', `${BASE}?${projectParam(projectId)}`, { format });
+export async function createDelivery(
+  projectId: string,
+  format = 'markdown',
+  chapterIds?: string[],
+): Promise<CreateResult> {
+  const result = await send('POST', `${BASE}?${projectParam(projectId)}`, {
+    format,
+    ...(chapterIds?.length ? { chapter_ids: chapterIds } : {}),
+  });
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };

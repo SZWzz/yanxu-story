@@ -2,10 +2,15 @@ import { create } from 'zustand';
 
 import {
   activateLongTerm,
+  addLayerEntry,
   fetchMemoryFace,
   forgetLongTerm,
   proposeLongTerm,
+  removeLayerEntry,
   replaceShortTerm,
+  updateLayerEntry,
+  type LayerName,
+  type MemoryLayer,
   type MemoryRow,
 } from '../services/memory';
 
@@ -27,6 +32,7 @@ interface MemoryState {
   active: MemoryRow[];
   candidates: MemoryRow[];
   shortTerm: { content?: string; revision?: number } | null;
+  layers: { author: MemoryLayer | null; project: MemoryLayer | null };
   loading: boolean;
   detail: string;
   notice: string | null;
@@ -36,6 +42,9 @@ interface MemoryState {
   activate: (memoryId: string) => Promise<MemoryOutcome>;
   forget: (memoryId: string) => Promise<MemoryOutcome>;
   writeShortTerm: (content: string) => Promise<MemoryOutcome>;
+  addLayer: (layer: LayerName, text: string) => Promise<MemoryOutcome>;
+  updateLayer: (layer: LayerName, entryId: string, text: string) => Promise<MemoryOutcome>;
+  removeLayer: (layer: LayerName, entryId: string) => Promise<MemoryOutcome>;
   forgetProject: (projectId: string) => void;
   reset: () => void;
 }
@@ -44,9 +53,21 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
   const mine = (projectId: string, generation: number) =>
     get().projectId === projectId && get().generation === generation;
 
-  const outcomeOf = (result: { kind: string; code?: string; message?: string }): MemoryOutcome => {
+  const outcomeOf = (result: {
+    kind: string;
+    code?: string;
+    message?: string;
+    detail?: unknown;
+  }): MemoryOutcome => {
     if (result.kind === 'ok') return 'ok';
     if (result.kind === 'refused') {
+      if (result.code === 'over_capacity') {
+        const capacity = (result.detail ?? {}) as Record<string, unknown>;
+        const used = Number(capacity.used_chars ?? 0);
+        const max = Number(capacity.max_chars ?? 0);
+        set({ notice: `这一层已经写满（${used}/${max} 字符）。先合并或删掉一条再写。` });
+        return 'refused';
+      }
       set({
         notice:
           result.code === 'revision_conflict' || result.code === 'precondition_failed'
@@ -69,6 +90,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
     active: [],
     candidates: [],
     shortTerm: null,
+    layers: { author: null, project: null },
     loading: false,
     detail: '',
     notice: null,
@@ -89,6 +111,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
         active: result.face.active,
         candidates: result.face.candidates,
         shortTerm: result.face.shortTerm,
+        layers: result.face.layers ?? { author: null, project: null },
       });
     },
 
@@ -160,6 +183,43 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       return 'ok';
     },
 
+    addLayer: async (layer, text) => {
+      const { projectId, layers } = get();
+      if (!projectId) return 'failed';
+      const generation = get().generation;
+      const result = await addLayerEntry(projectId, layer, text, layers[layer]?.revision ?? null);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set((state) => ({ layers: { ...state.layers, [layer]: result.layer }, notice: null }));
+      return 'ok';
+    },
+
+    updateLayer: async (layer, entryId, text) => {
+      const { projectId, layers } = get();
+      if (!projectId) return 'failed';
+      const current = layers[layer];
+      if (!current) return 'failed';
+      const generation = get().generation;
+      const result = await updateLayerEntry(projectId, layer, entryId, text, current.revision);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set((state) => ({ layers: { ...state.layers, [layer]: result.layer }, notice: null }));
+      return 'ok';
+    },
+
+    removeLayer: async (layer, entryId) => {
+      const { projectId, layers } = get();
+      if (!projectId) return 'failed';
+      const current = layers[layer];
+      if (!current) return 'failed';
+      const generation = get().generation;
+      const result = await removeLayerEntry(projectId, layer, entryId, current.revision);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set((state) => ({ layers: { ...state.layers, [layer]: result.layer }, notice: null }));
+      return 'ok';
+    },
+
     forgetProject: (projectId) => {
       if (get().projectId !== projectId) return;
       get().reset();
@@ -173,6 +233,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
         active: [],
         candidates: [],
         shortTerm: null,
+        layers: { author: null, project: null },
         loading: false,
         detail: '',
         notice: null,

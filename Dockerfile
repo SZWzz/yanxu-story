@@ -63,9 +63,12 @@ WORKDIR /app
 # path from an author's machine, never a rebuild from the in-tree copy (plan §6).
 COPY requirements.txt .
 COPY vendor/harness ./vendor/harness
+COPY vendor/plugin-sdk ./vendor/plugin-sdk
 COPY scripts/harness_artifact_pins.py scripts/build_harness_wheel.py ./scripts/
+COPY scripts/plugin_sdk_artifact_pins.py scripts/build_plugin_sdk_wheel.py ./scripts/
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 RUN python scripts/build_harness_wheel.py --dest /wheelhouse
+RUN python scripts/build_plugin_sdk_wheel.py --dest /wheelhouse
 RUN pip install --no-cache-dir --prefix=/install --find-links /wheelhouse -r requirements.txt
 # 外部工具（MCP，YMC07）是**可选**能力：默认镜像与之前完全一样，不含 MCP SDK，
 # 未启用 MCP 时启动、写作与本地工具都不需要它。需要外部工具的部署显式打开：

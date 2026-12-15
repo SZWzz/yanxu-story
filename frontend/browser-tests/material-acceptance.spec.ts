@@ -1,8 +1,8 @@
-import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test, type Page } from '@playwright/test';
 import { openStoryPanel, returnToMaterialLibrary } from './story-navigation';
+import { evidenceDir } from './evidence';
 
 /**
  * AM08：A–C 阶段的作者路径验收（真后端 + 真构建产物 + 临时 vault）。
@@ -12,7 +12,7 @@ import { openStoryPanel, returnToMaterialLibrary } from './story-navigation';
  * 截图落在 `docs/implementation/author-materials-ac-screenshots/`。
  */
 
-const SHOT_DIR = join(process.cwd(), '..', 'docs', 'implementation', 'author-materials-ac-screenshots');
+const SHOT_DIR = evidenceDir('author-materials-ac-screenshots');
 
 let project = '';
 let stamp = '';
@@ -21,7 +21,6 @@ let shotIndex = 0;
 test.use({ viewport: { width: 1280, height: 900 } });
 
 test.beforeAll(() => {
-  mkdirSync(SHOT_DIR, { recursive: true });
 });
 
 test.beforeEach(async ({ request }, testInfo) => {

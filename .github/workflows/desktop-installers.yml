@@ -53,6 +53,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse
           python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
           python -m pip install -r desktop/requirements-sidecar.txt
 
@@ -120,6 +121,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse
           python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
           python -m pip install -r desktop/requirements-sidecar.txt
 
@@ -178,6 +180,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+          python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse
           python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
           python -m pip install -r desktop/requirements-sidecar.txt
       - name: Build browser and frozen sidecar

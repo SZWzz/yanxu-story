@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sqlite3
+import zlib
 import tempfile
 import threading
 import uuid
@@ -441,6 +442,16 @@ class StoryStateStore:
 
         return get_word_count_target(self)
 
+    def get_chapter_word_target(self, chapter_id: str) -> dict[str, int | None] | None:
+        from .word_count import get_chapter_word_target
+
+        return get_chapter_word_target(self, chapter_id)
+
+    def set_chapter_word_target(self, chapter_id: str, *, words: int | None) -> dict[str, int | None] | None:
+        from .word_count import set_chapter_word_target
+
+        return set_chapter_word_target(self, chapter_id, words=words)
+
     def set_word_count_target(self, *, words: int | None, characters: int | None) -> None:
         """设/清全书字数目标。两个都传 `None` 就是清空。"""
         from .word_count import set_word_count_target
@@ -685,6 +696,7 @@ class StoryStateStore:
                     author TEXT NOT NULL DEFAULT 'author',
                     parent_id TEXT,
                     snapshot_json TEXT NOT NULL,
+                    snapshot_encoding TEXT NOT NULL DEFAULT 'json',
                     created_at TEXT NOT NULL
                 );
 
@@ -960,6 +972,18 @@ class StoryStateStore:
                     ON proposals(project_id, status, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_story_commits_project_created
                     ON story_commits(project_id, created_at, id);
+
+                /* 2026-12-11：提交不可变，标记只是指向它。项目内名字唯一。 */
+                CREATE TABLE IF NOT EXISTS story_commit_tags (
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    commit_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, name)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_story_commit_tags_commit
+                    ON story_commit_tags(project_id, commit_id);
                 CREATE INDEX IF NOT EXISTS idx_story_catalogs_project_parent
                     ON story_catalogs(project_id, parent_id, position, id);
                 CREATE INDEX IF NOT EXISTS idx_story_catalog_members_project_catalog
@@ -982,6 +1006,18 @@ class StoryStateStore:
                     ON story_disclosures(project_id, record_type, record_id, position_id, id);
                 """
             )
+            # 2026-12-11：记忆表搬到 agent.sqlite3 之后，story.sqlite3 里还留着旧的三张表。
+            # 没有代码读它们；留着只会让"记忆到底在哪"变成要查两次的问题。
+            for stale_table in (
+                "agent_memory_items",
+                "agent_memory_chunks",
+                "agent_memory_events",
+            ):
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (stale_table,),
+                ).fetchone():
+                    connection.execute(f"DROP TABLE IF EXISTS {stale_table}")
             connection.execute(
                 """
                 INSERT INTO schema_meta (key, value)
@@ -1002,6 +1038,11 @@ class StoryStateStore:
             # keep their old proposals while the review pipeline can record the
             # before/after, affected resources and idempotency facts required
             # by an apply Saga.
+            commit_columns = {row[1] for row in connection.execute("PRAGMA table_info(story_commits)")}
+            if "snapshot_encoding" not in commit_columns:
+                connection.execute(
+                    "ALTER TABLE story_commits ADD COLUMN snapshot_encoding TEXT NOT NULL DEFAULT 'json'"
+                )
             proposal_columns = {row[1] for row in connection.execute("PRAGMA table_info(proposals)")}
             proposal_additions = {
                 "payload_hash": "TEXT NOT NULL DEFAULT ''",
@@ -1624,6 +1665,11 @@ class StoryStateStore:
 
     def list_chapter_revisions(self, chapter_id: str) -> list[dict[str, Any]]:
         return story_chapter_repository.list_chapter_revisions(self, chapter_id=chapter_id)
+
+    def get_chapter_revision(self, chapter_id: str, revision_id: str) -> dict[str, Any]:
+        return story_chapter_repository.get_chapter_revision(
+            self, chapter_id=chapter_id, revision_id=revision_id
+        )
 
     def chapter_activity(
         self,
@@ -3364,8 +3410,8 @@ class StoryStateStore:
     def locate_record(self, record_type: str, record_id: str) -> str | None:
         return story_diagnostics_repository.locate_record(self, record_type=record_type, record_id=record_id)
 
-    def list_diagnostics(self) -> list[dict[str, Any]]:
-        return story_diagnostics_repository.list_diagnostics(self)
+    def list_diagnostics(self, *, notes_root: str | Path | None = None) -> list[dict[str, Any]]:
+        return story_diagnostics_repository.list_diagnostics(self, notes_root=notes_root)
 
     def create_proposal(self, *, kind: str, payload: Mapping[str, Any], source_revision: str | None=None, before: Mapping[str, Any] | None=None, after: Mapping[str, Any] | None=None, affected: Mapping[str, Any] | None=None, conflicts: Iterable[Mapping[str, Any]] | None=None, risks: Iterable[Mapping[str, Any]] | None=None, source_fingerprint: str='', idempotency_key: str='', commit_message: str='', actor: str='author', operation_id: str | None=None) -> dict[str, Any]:
         return story_commit_repository.create_proposal(self, kind=kind, payload=payload, source_revision=source_revision, before=before, after=after, affected=affected, conflicts=conflicts, risks=risks, source_fingerprint=source_fingerprint, idempotency_key=idempotency_key, commit_message=commit_message, actor=actor, operation_id=operation_id)
@@ -3404,9 +3450,18 @@ class StoryStateStore:
     def _commit(row: sqlite3.Row, *, include_snapshot: bool = False) -> dict[str, Any]:
         item = dict(row)
         snapshot_json = item.pop("snapshot_json", None)
+        encoding = str(item.pop("snapshot_encoding", "json") or "json")
         if include_snapshot and snapshot_json is not None:
+            raw: Any = snapshot_json
+            if encoding == "zlib+json":
+                try:
+                    raw = zlib.decompress(
+                        raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode("utf-8")
+                    )
+                except (zlib.error, TypeError) as exc:
+                    raise StoryStateError("commit snapshot is corrupt") from exc
             try:
-                snapshot = json.loads(snapshot_json)
+                snapshot = json.loads(raw)
             except (json.JSONDecodeError, TypeError, RecursionError) as exc:
                 raise StoryStateError("commit snapshot is corrupt") from exc
             if not isinstance(snapshot, dict):
@@ -3435,16 +3490,22 @@ class StoryStateStore:
         from .story_narrative import NarrativeStore
 
         narrative = NarrativeStore(self).snapshot()
+        # 2026-12-11：提交是**正典检查点**，不是全文快照。
+        # - `proposals` 是审阅队列，有自己的生命周期，不是正典；
+        # - `chapter_revisions` 是正文的修订链，属于正文，不属于正典；
+        # - 章节只存元数据：`current_revision_id` / `content_hash` 是正文的指针，
+        #   存进快照就会在恢复时与盘上的文件脱节。
         snapshot = {
             "project": self.get_project(),
             "entities": self.list_entities(status=None),
             "relationships": self.list_relationships(),
-            "proposals": self.list_proposals(),
-            "chapters": chapters,
-            "chapter_revisions": [
-                revision
+            "chapters": [
+                {
+                    key: value
+                    for key, value in chapter.items()
+                    if key not in {"current_revision_id", "content_hash"}
+                }
                 for chapter in chapters
-                for revision in self.list_chapter_revisions(chapter["id"])
             ],
             "facts": self.list_facts(),
             "threads": self.list_threads(),
@@ -3484,6 +3545,18 @@ class StoryStateStore:
 
     def list_commits(self, *, limit: int=50) -> list[dict[str, Any]]:
         return story_commit_repository.list_commits(self, limit=limit)
+
+    def list_commits_page(self, *, limit: int=50, cursor: str | None=None) -> dict[str, Any]:
+        return story_commit_repository.list_commits_page(self, limit=limit, cursor=cursor)
+
+    def create_commit_tag(self, commit_id: str, *, name: str) -> dict[str, Any]:
+        return story_commit_repository.create_commit_tag(self, commit_id=commit_id, name=name)
+
+    def delete_commit_tag(self, name: str) -> dict[str, Any]:
+        return story_commit_repository.delete_commit_tag(self, name=name)
+
+    def list_commit_tags(self) -> list[dict[str, Any]]:
+        return story_commit_repository.list_commit_tags(self)
 
     def restore_commit(self, commit_id: str, *, message: str | None=None) -> dict[str, Any]:
         return story_commit_repository.restore_commit(self, commit_id=commit_id, message=message)

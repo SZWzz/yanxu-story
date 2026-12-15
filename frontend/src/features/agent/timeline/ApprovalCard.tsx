@@ -57,6 +57,8 @@ export function approvalPreviewText(value: unknown): string | null {
   const lines: string[] = [];
   if (typeof preview.summary === 'string' && preview.summary.trim()) lines.push(preview.summary.trim());
   if (typeof preview.target === 'string' && preview.target.trim()) lines.push(`目标：${preview.target.trim()}`);
+  // 为什么现在提这个：技能沉淀的审批卡上只有一份 diff，作者看不出它是不是一时兴起。
+  if (typeof preview.reason === 'string' && preview.reason.trim()) lines.push(`为什么：${preview.reason.trim()}`);
 
   const before = preview.before && typeof preview.before === 'object' && !Array.isArray(preview.before)
     ? preview.before as Record<string, unknown>

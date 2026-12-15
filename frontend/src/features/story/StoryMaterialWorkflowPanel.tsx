@@ -496,14 +496,14 @@ export function StoryMaterialWorkflowPanel({
       <header className="space-y-1">
         <h2 className="text-title font-semibold text-ink">资料维护工作流</h2>
         <p className="max-w-[var(--reading-max)] text-meta leading-relaxed text-ink-2">
-          按冻结的范围分批检查，保存断点和未解决项。工作流只记录覆盖进度，资料仍通过现有作者审阅与 Story Commit 写入。
+          按冻结范围分批检查并保存断点；写入仍走作者审阅与 Story Commit。
         </p>
       </header>
 
       <div className="grid gap-3 rounded-card border border-line bg-surface p-4 shadow-card lg:grid-cols-2">
         <div className="space-y-2">
           <h3 className="text-ui font-medium text-ink">全量盘点与补全</h3>
-          <p className="text-meta text-ink-2">冻结当前资料档案、时点、章节、已采用蓝图、待审提案和登记文稿清单，再按小批交给 Agent 核对。</p>
+          <p className="text-meta text-ink-2">冻结当前档案、时点、章节、蓝图与提案，再分批交给 Agent 核对。</p>
           <Button
             size="sm"
             variant="secondary"
@@ -837,7 +837,7 @@ export function StoryMaterialWorkflowPanel({
           </>
         ) : (
           <div className="rounded-card border border-dashed border-line p-6 text-center text-meta text-ink-3">
-            启动一个资料维护流程后，这里会保存批次进度、检查范围和作者备注。
+            启动维护流程后，这里显示批次进度。
           </div>
         )}
       </div>

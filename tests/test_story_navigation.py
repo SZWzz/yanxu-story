@@ -96,15 +96,16 @@ def test_story_graph_rules_build_a_pure_dto_from_store_rows():
 
     assert graph == {
         "nodes": [
-            {"id": "ent_a", "type": "entity", "kind": "character", "label": "阿青", "status": "active"},
+            {"id": "ent_a", "type": "entity", "kind": "character", "label": "阿青", "status": "active", "aliases": [], "summary": ""},
             {"id": "ch_1", "type": "chapter", "label": "第一章", "status": "drafting"},
             {"id": "thread_1", "type": "thread", "label": "盐帮的债", "status": "open"},
         ],
         "edges": [
-            {"id": "rel_1", "source": "ent_a", "target": "ent_b", "type": "rival", "status": "active"},
-            {"id": "fact_edge", "source": "ent_a", "target": "ent_b", "type": "fact", "label": "knows", "status": "active"},
-            {"id": "thread_1:ent_a", "source": "thread_1", "target": "ent_a", "type": "thread", "status": "open"},
-            {"id": "thread_1:ch_1", "source": "thread_1", "target": "ch_1", "type": "thread", "status": "open"},
+            # 2026-12-12：每条边带 `family`，画布按它区分 关系/事实/故事线/章节。
+            {"id": "rel_1", "source": "ent_a", "target": "ent_b", "family": "relationship", "type": "rival", "status": "active"},
+            {"id": "fact_edge", "source": "ent_a", "target": "ent_b", "family": "fact", "type": "fact", "label": "knows", "status": "active"},
+            {"id": "thread_1:ent_a", "source": "thread_1", "target": "ent_a", "family": "thread", "type": "thread", "status": "open"},
+            {"id": "thread_1:ch_1", "source": "thread_1", "target": "ch_1", "family": "thread", "type": "thread", "status": "open"},
         ],
     }
 

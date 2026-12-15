@@ -181,7 +181,7 @@ def test_global_embedding_settings_are_available_and_keep_api_keys_redacted(monk
         "scope": "global",
         "provider": "builtin-local",
         "base_url": "",
-        "model": "storyide-local-hash-384",
+        "model": "storyide-local-hash-384-v2",
         "timeout_seconds": 30.0,
         "has_api_key": False,
         "status": "ready",
@@ -196,7 +196,7 @@ def test_global_embedding_settings_are_available_and_keep_api_keys_redacted(monk
     )
     assert local.status_code == 200
     assert local.json()["provider"] == "builtin-local"
-    assert local.json()["model"] == "storyide-local-hash-384"
+    assert local.json()["model"] == "storyide-local-hash-384-v2"
     assert local.json()["status"] == "ready"
 
     from backend.story_rag import builtin_local_embeddings

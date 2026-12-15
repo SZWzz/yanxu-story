@@ -1,49 +1,40 @@
-"""
-Simple plugin system for StoryIDE
-Plugins can hook into events like note save, delete, etc.
+"""Plugin host: signed packages, subprocess runtime, permissions and hot reload.
 
-Each hook declares its calling convention once, in HOOK_SPECS. A hook either
-observes (returns nothing useful) or owns a *subject* — the one argument a
-plugin may replace by returning a new value. Plugins that return None leave the
-subject as-is, so observing and transforming plugins can coexist on one hook.
-
-Plugins may also expose:
-  - setup(ctx)      receive a PluginContext (notes_dir, config, logger)
-  - get_routes()    return an APIRouter mounted at /api/plugins/<plugin_id>
+2026-12-14 replaced the old "import any ``plugins/*.py`` inside the app process" model.
+A plugin is now a verified ``.yxplugin`` package extracted under
+``<plugins_dir>/packages/<id>/`` and executed by :class:`PluginProcess` in its own
+(sandboxed where the platform allows) process. This module owns discovery, state,
+permission filtering and hook dispatch; it never imports plugin code.
 """
 
+from __future__ import annotations
+
+import hashlib
 import json
 import logging
-import importlib.util
-from dataclasses import dataclass
+import os
+import shutil
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, List, Dict, Optional
+from typing import Any
 
-from fastapi import APIRouter
+from .plugin_packages import PluginManifest, parse_manifest
+from .plugin_sandbox.runtime import PluginProcess, PluginProcessError
+from .plugin_trust import PluginTrustStore
 
 logger = logging.getLogger("uvicorn.error")
 
 
 @dataclass(frozen=True)
 class HookSpec:
-    """
-    Calling convention for one hook.
+    """Calling convention for one hook: the one argument a plugin may replace."""
 
-    subject: name of the argument a plugin may replace by returning a new
-             value. None marks the hook as observe-only — returns are ignored
-             and dispatch() yields None.
-    subject_type: what a replacement must be. A plugin returning anything else
-             is rejected and logged, so a malformed return can't reach the
-             response and turn into a 500 further down.
-    """
-    subject: Optional[str] = None
-    subject_type: Optional[type] = None
+    subject: str | None = None
+    subject_type: type | None = None
 
 
-# The complete set of hooks the app dispatches. Anything not listed here is not
-# a hook: load_plugins() warns about `on_*` methods that match no entry, which
-# catches typos that would otherwise just never fire.
-HOOK_SPECS: Dict[str, HookSpec] = {
+HOOK_SPECS: dict[str, HookSpec] = {
     "on_app_startup": HookSpec(),
     "on_app_shutdown": HookSpec(),
     "on_note_create": HookSpec(subject="initial_content", subject_type=str),
@@ -53,387 +44,568 @@ HOOK_SPECS: Dict[str, HookSpec] = {
     "on_search": HookSpec(subject="results", subject_type=list),
 }
 
+# Hooks that carry note text or search results: a plugin needs notes:read to see them.
+CONTENT_HOOKS = frozenset({"on_note_create", "on_note_save", "on_note_load", "on_search"})
+# Hooks whose return value writes content back: notes:write is required to accept it.
+WRITE_HOOKS = frozenset({"on_note_create", "on_note_save"})
+
+
+class PluginRouteError(RuntimeError):
+    def __init__(self, code: str, status: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+from .plugin_tool_errors import PluginToolError
+
 
 @dataclass
-class PluginContext:
-    """Host facilities handed to a plugin's setup(). Without this a plugin has
-    to re-derive things like the vault location from config.yaml itself, which
-    silently drifts whenever the app's own resolution changes."""
-    notes_dir: Path
-    plugins_dir: Path
-    config: Dict[str, Any]
-    logger: logging.Logger
+class InstalledPlugin:
+    manifest: PluginManifest
+    package_dir: Path
+    data_dir: Path
+    site_packages: tuple[Path, ...]
+    fingerprint: str
+    enabled: bool = True
+    process: PluginProcess | None = None
+    error: str | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.process is not None and self.process.running
 
 
-class Plugin:
-    """Base plugin class"""
+def _site_packages_for(venv_dir: Path) -> tuple[Path, ...]:
+    candidates = [
+        *venv_dir.glob("lib/python*/site-packages"),
+        *venv_dir.glob("Lib/site-packages"),
+    ]
+    return tuple(path.resolve() for path in candidates if path.is_dir())
 
-    def __init__(self):
-        self.name = "Base Plugin"
-        self.version = "1.0.0"
-        self.enabled = False
 
-    def setup(self, ctx: PluginContext):
-        """
-        Called once at load time, before any hook fires.
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
-        Args:
-            ctx: Vault path, resolved config and a per-plugin logger
-        """
-        pass
 
-    def get_routes(self) -> APIRouter | None:
-        """
-        Return an APIRouter to be mounted at /api/plugins/<plugin_id>, or None.
-
-        Routes are mounted at startup regardless of enabled state, so check
-        self.enabled inside the handler if the endpoint should go quiet when
-        the plugin is toggled off.
-        """
-        return None
-
-    def on_note_save(self, note_path: str, content: str) -> str | None:
-        """
-        Called when a note is being saved.
-        Can optionally transform content before writing to disk (e.g., encrypt).
-
-        Args:
-            note_path: Path to the note being saved
-            content: Content to be saved
-
-        Returns:
-            Transformed content, or None to keep original
-        """
-        return None
-
-    def on_note_delete(self, note_path: str):
-        """Called when a note is deleted"""
-        pass
-
-    def on_search(self, query: str, results: List[Dict]) -> List[Dict] | None:
-        """
-        Called after a search is performed.
-        Can optionally replace the result set before it is paginated.
-
-        Args:
-            query: The search string as typed
-            results: Results from the core search
-
-        Returns:
-            A replacement result list, or None to keep the originals
-        """
-        return None
-
-    def on_note_create(self, note_path: str, initial_content: str) -> str:
-        """
-        Called when a new note is created (before first save).
-        Can modify and return the initial content.
-
-        Args:
-            note_path: Path to the new note
-            initial_content: The initial content for the note
-
-        Returns:
-            Modified content (or return initial_content unchanged)
-        """
-        return initial_content
-
-    def on_note_load(self, note_path: str, content: str) -> str | None:
-        """
-        Called when a note is loaded from disk.
-        Can optionally transform content before displaying (e.g., decrypt).
-
-        Args:
-            note_path: Path to the loaded note
-            content: Content loaded from disk
-
-        Returns:
-            Transformed content, or None to keep original
-        """
-        return None
-
-    def on_app_startup(self):
-        """
-        Called when the application starts up.
-        Useful for initialization, sync, health checks, etc.
-        """
-        pass
-
-    def on_app_shutdown(self):
-        """Release resources acquired by this plugin during app startup."""
-        pass
+def _missing_host_api() -> Any:
+    raise PluginToolError("host_api_unavailable", "插件宿主 API 不可用")
 
 
 class PluginManager:
-    """Manages loading and execution of plugins"""
+    """Discovery, state and dispatch for signed plugin packages."""
 
-    def __init__(self, plugins_dir: str, notes_dir: str | None = None, config: Dict | None = None):
-        self.plugins_dir = Path(plugins_dir)
+    def __init__(
+        self,
+        plugins_dir: str | Path,
+        notes_dir: str | Path | None = None,
+        config: dict | None = None,
+        *,
+        trust_store: PluginTrustStore | None = None,
+        process_factory: Any = PluginProcess,
+        story_api: Any = None,
+    ):
+        self.plugins_dir = Path(plugins_dir).expanduser().resolve()
         self.notes_dir = Path(notes_dir) if notes_dir else None
         self.app_config = config or {}
-        self.plugins: Dict[str, Plugin] = {}
+        self.packages_dir = self.plugins_dir / "packages"
+        self.data_dir = self.plugins_dir / "data"
         self.config_file = self.plugins_dir / "plugin_config.json"
-        self.load_plugins()
-        self._apply_saved_state()
-        # Save config to create/update the file with current states
-        if self.plugins:  # Only save if there are plugins loaded
-            self._save_config()
+        self.trust_store = trust_store or PluginTrustStore()
+        self._process_factory = process_factory
+        self.story_api = story_api
+        self._default_project_id = str(
+            (self.app_config.get("story") or {}).get("project_id") or "default"
+        )
+        self._plugins: dict[str, InstalledPlugin] = {}
+        self._lock = threading.RLock()
+        self._warned_legacy: set[str] = set()
+        self.packages_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.scan()
 
-    def load_plugins(self):
-        """Load all plugins from the plugins directory"""
-        if not self.plugins_dir.exists():
-            self.plugins_dir.mkdir(parents=True, exist_ok=True)
-            self._create_example_plugin()
-            return
+    # ── discovery & state ────────────────────────────────────────────────
 
-        # Sorted because hooks chain: dispatch order decides which plugin's
-        # transform wins. glob() order is filesystem-dependent, so without this
-        # the same plugins could behave differently on NTFS and ext4.
-        for plugin_file in sorted(self.plugins_dir.glob("*.py")):
-            if plugin_file.stem.startswith("_"):
-                continue
-
-            try:
-                spec = importlib.util.spec_from_file_location(
-                    plugin_file.stem, plugin_file
+    def scan(self) -> None:
+        """Load installed package metadata. Never imports plugin code."""
+        with self._lock:
+            self._plugins = {}
+            state = self._load_state()
+            for entry in sorted(self.packages_dir.iterdir()) if self.packages_dir.exists() else []:
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                plugin = self._load_installed(entry)
+                if plugin is None:
+                    continue
+                # A tampered/broken package stays disabled until reinstalled; saved
+                # state must not re-enable code the host just refused.
+                plugin.enabled = False if plugin.error else bool(
+                    state.get(plugin.manifest.id, True)
                 )
-                if spec and spec.loader:
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
+                self._plugins[plugin.manifest.id] = plugin
+            self._warn_legacy_files()
 
-                    # Look for Plugin class in module
-                    if hasattr(module, 'Plugin'):
-                        plugin = module.Plugin()
-                        # Registered only after both succeed, so a plugin is
-                        # never half-loaded (present but never given context).
-                        self._warn_on_unknown_hooks(plugin_file.stem, plugin)
-                        self._setup_plugin(plugin_file.stem, plugin)
-                        self.plugins[plugin_file.stem] = plugin
-            except Exception as e:
-                logger.error("Failed to load plugin %s: %s", plugin_file.stem, e)
-
-    def _warn_on_unknown_hooks(self, plugin_id: str, plugin: Plugin):
-        """Flag `on_*` methods that match no hook — almost always a typo, and
-        otherwise silent because dispatch only ever looks up known names."""
+    def _load_installed(self, package_dir: Path) -> InstalledPlugin | None:
+        metadata_path = package_dir / ".installed.json"
+        manifest_path = package_dir / "manifest.json"
+        if not metadata_path.is_file() or not manifest_path.is_file():
+            logger.warning("Plugin package %s has no manifest/.installed.json; ignored", package_dir.name)
+            return None
         try:
-            attrs = [a for a in dir(plugin) if a.startswith("on_") and a not in HOOK_SPECS]
-        except Exception:
-            return
-        for attr in attrs:
-            if callable(getattr(plugin, attr, None)):
-                logger.warning(
-                    "Plugin '%s' defines '%s', which is not a known hook and will never run",
-                    plugin_id, attr,
-                )
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            manifest = parse_manifest(manifest_path.read_bytes())
+        except Exception as exc:
+            logger.error("Plugin package %s is unreadable: %s", package_dir.name, exc)
+            return None
+        if manifest.id != package_dir.name:
+            logger.error(
+                "Plugin package %s declares id %s; ignored", package_dir.name, manifest.id
+            )
+            return None
+        files = metadata.get("files")
+        if not isinstance(files, dict):
+            return self._broken(manifest, package_dir, "installed metadata is missing file hashes")
+        for relative, digest in files.items():
+            target = package_dir / str(relative)
+            try:
+                if not target.is_file() or _digest(target) != digest:
+                    return self._broken(
+                        manifest, package_dir, f"文件在安装后被改动：{relative}"
+                    )
+            except OSError as exc:
+                return self._broken(manifest, package_dir, f"读不到 {relative}：{exc}")
+        return InstalledPlugin(
+            manifest=manifest,
+            package_dir=package_dir,
+            data_dir=self.data_dir / manifest.id,
+            site_packages=_site_packages_for(self.data_dir / manifest.id / "venv"),
+            fingerprint=str(metadata.get("fingerprint") or ""),
+        )
 
-    def _setup_plugin(self, plugin_id: str, plugin: Plugin):
-        """Hand the plugin its context, if it wants one."""
-        setup = getattr(plugin, "setup", None)
-        if not callable(setup):
-            return
+    def _broken(self, manifest: PluginManifest, package_dir: Path, error: str) -> InstalledPlugin:
+        logger.error("Plugin %s refused: %s", manifest.id, error)
+        return InstalledPlugin(
+            manifest=manifest,
+            package_dir=package_dir,
+            data_dir=self.data_dir / manifest.id,
+            site_packages=(),
+            fingerprint="",
+            enabled=False,
+            error=error,
+        )
+
+    def _warn_legacy_files(self) -> None:
+        legacy = sorted(
+            path.name for path in self.plugins_dir.glob("*.py") if not path.name.startswith("_")
+        )
+        new = [name for name in legacy if name not in self._warned_legacy]
+        if new:
+            self._warned_legacy.update(new)
+            logger.warning(
+                "Ignoring legacy plugins/*.py (%s). Plugins must now be signed .yxplugin packages.",
+                ", ".join(new),
+            )
+
+    def _load_state(self) -> dict[str, bool]:
+        if not self.config_file.exists():
+            return {}
         try:
-            setup(PluginContext(
-                notes_dir=self.notes_dir or Path("."),
-                plugins_dir=self.plugins_dir,
-                config=self.app_config,
-                # Child of uvicorn.error so plugin output lands in the server
-                # log but is attributable to the plugin that produced it.
-                logger=logging.getLogger(f"uvicorn.error.plugins.{plugin_id}"),
-            ))
-        except Exception as e:
-            logger.error("Plugin %s failed during setup: %s", plugin_id, e)
+            raw = json.loads(self.config_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            logger.error("Failed to load plugin state: %s", exc)
+            return {}
+        return {str(key): bool(value) for key, value in raw.items()} if isinstance(raw, dict) else {}
 
-    def build_router(self) -> APIRouter:
-        """Collect plugin-owned routes into one router for the app to mount.
+    def _save_state(self) -> None:
+        state = {plugin_id: plugin.enabled for plugin_id, plugin in self._plugins.items()}
+        try:
+            self.config_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.config_file.with_suffix(".json.tmp")
+            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(self.config_file)
+        except OSError as exc:
+            logger.error("Failed to save plugin state: %s", exc)
 
-        Each plugin's routes land under /api/plugins/<plugin_id>/, which is what
-        lets a plugin expose an endpoint without core code knowing it exists.
-        """
-        router = APIRouter()
+    # ── lifecycle ─────────────────────────────────────────────────────────
 
-        for plugin_id, plugin in self.plugins.items():
-            get_routes = getattr(plugin, "get_routes", None)
-            if not callable(get_routes):
+    def _ensure_process(
+        self,
+        plugin: InstalledPlugin,
+        *,
+        notes_dir: str | Path | None = None,
+        project_id: str | None = None,
+    ) -> PluginProcess:
+        wanted_notes = None
+        if notes_dir is not None and "notes:read" in plugin.manifest.permissions:
+            wanted_notes = Path(notes_dir).expanduser().resolve()
+        wanted_project = project_id or self._default_project_id
+        with self._lock:
+            if plugin.process is not None and plugin.process.running:
+                if (
+                    plugin.process.notes_read_dir == wanted_notes
+                    and plugin.process.project_id == wanted_project
+                ):
+                    return plugin.process
+                # A different project's search needs a different read-only mount.
+                plugin.process.stop()
+                plugin.process = None
+            process = self._process_factory(
+                plugin_id=plugin.manifest.id,
+                package_dir=plugin.package_dir,
+                storage_dir=plugin.data_dir / "storage",
+                entry=plugin.manifest.entry,
+                permissions=plugin.manifest.permissions,
+                site_packages=plugin.site_packages,
+                notes_read_dir=wanted_notes,
+                project_id=wanted_project,
+                host_handler=lambda name, arguments, _plugin=plugin, _project=wanted_project: (
+                    self.story_api.call(
+                        plugin_id=_plugin.manifest.id,
+                        permissions=_plugin.manifest.permissions,
+                        project_id=_project,
+                        name=name,
+                        arguments=arguments,
+                    ) if self.story_api is not None else _missing_host_api()
+                ),
+            )
+            try:
+                process.start()
+            except PluginProcessError as exc:
+                plugin.error = str(exc)
+                plugin.process = None
+                raise
+            plugin.process = process
+            plugin.error = None
+            logger.info(
+                "Plugin '%s': started (sandboxed%s)",
+                plugin.manifest.id,
+                ", notes read-only" if wanted_notes else "",
+            )
+            return process
+
+    def start_all(self) -> None:
+        for plugin in list(self._plugins.values()):
+            if not plugin.enabled or plugin.error:
                 continue
             try:
-                sub_router = get_routes()
-            except Exception as e:
-                logger.error("Plugin %s failed to provide routes: %s", plugin_id, e)
-                continue
-            if sub_router is None:
-                continue
-            if not isinstance(sub_router, APIRouter):
-                logger.error(
-                    "Plugin %s returned %s from get_routes(), expected APIRouter",
-                    plugin_id, type(sub_router).__name__,
-                )
-                continue
+                self._ensure_process(plugin)
+            except PluginProcessError as exc:
+                plugin.error = str(exc)
+                logger.warning("Plugin %s did not start: %s", plugin.manifest.id, exc)
 
-            router.include_router(sub_router, prefix=f"/plugins/{plugin_id}", tags=["Plugins"])
-            logger.info("Plugin '%s': mounted routes at /api/plugins/%s", plugin_id, plugin_id)
+    def stop_all(self) -> None:
+        with self._lock:
+            for plugin in self._plugins.values():
+                if plugin.process is not None:
+                    plugin.process.stop()
+                    plugin.process = None
 
-        return router
+    def reload(self) -> None:
+        """Re-scan packages after install/uninstall/upgrade; processes are stopped first."""
+        self.stop_all()
+        self.scan()
 
-    def _create_example_plugin(self):
-        """Create an example plugin to show developers how to build plugins"""
-        example_plugin = '''"""
-Example Plugin for StoryIDE
-This plugin demonstrates how to create custom plugins.
-"""
-
-class Plugin:
-    def __init__(self):
-        self.name = "Example Plugin"
-        self.version = "1.0.0"
-        self.enabled = True
-
-    def setup(self, ctx):
-        """Runs once at startup. ctx carries notes_dir, config and a logger."""
-        self.notes_dir = ctx.notes_dir
-        self.log = ctx.logger
-
-    def on_note_save(self, note_path: str, content: str):
-        """This runs every time a note is saved"""
-        print(f"✓ Plugin: Note saved - {note_path}")
-
-        # Example: Automatically add tags to notes
-        # if '#todo' in content:
-        #     print("  → Found TODO tag!")
-
-    def on_note_delete(self, note_path: str):
-        """This runs when a note is deleted"""
-        print(f"✗ Plugin: Note deleted - {note_path}")
-
-    def on_search(self, query: str, results: list):
-        """This runs after a search is performed.
-
-        Return a list to replace the results, or None to leave them alone.
-        """
-        print(f"🔍 Plugin: Search performed for '{query}' ({len(results)} results)")
-        return None
-'''
-        example_path = self.plugins_dir / "example_plugin.py"
-        with open(example_path, 'w', encoding='utf-8') as f:
-            f.write(example_plugin)
-
-    def list_plugins(self) -> List[Dict]:
-        """Get a list of all loaded plugins"""
-        return [
-            {
-                "id": plugin_id,
-                "name": plugin.name,
-                "version": plugin.version,
-                "enabled": plugin.enabled
-            }
-            for plugin_id, plugin in self.plugins.items()
-        ]
-
-    def _load_config(self) -> Dict[str, bool]:
-        """Load plugin configuration from JSON file"""
-        if self.config_file.exists():
-            try:
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error("Failed to load plugin config: %s", e)
-        return {}
-
-    def _save_config(self):
-        """Save current plugin states to JSON file"""
+    def enable_plugin(self, plugin_id: str) -> dict[str, Any]:
+        plugin = self._require(plugin_id)
+        plugin.enabled = True
+        self._save_state()
         try:
-            config = {
-                plugin_id: plugin.enabled
-                for plugin_id, plugin in self.plugins.items()
-            }
-            with open(self.config_file, 'w', encoding='utf-8') as f:
-                json.dump(config, f, indent=2)
-        except Exception as e:
-            logger.error("Failed to save plugin config: %s", e)
+            self._ensure_process(plugin)
+        except PluginProcessError as exc:
+            plugin.error = str(exc)
+            logger.warning("Plugin %s enabled but did not start: %s", plugin_id, exc)
+        return self.describe(plugin)
 
-    def _apply_saved_state(self):
-        """Apply saved plugin states after loading plugins"""
-        saved_config = self._load_config()
-        for plugin_id, enabled in saved_config.items():
-            if plugin_id in self.plugins:
-                self.plugins[plugin_id].enabled = enabled
-                logger.info("Plugin '%s': %s (from config)", plugin_id, 'enabled' if enabled else 'disabled')
+    def disable_plugin(self, plugin_id: str) -> dict[str, Any]:
+        plugin = self._require(plugin_id)
+        plugin.enabled = False
+        if plugin.process is not None:
+            plugin.process.stop()
+            plugin.process = None
+        self._save_state()
+        return self.describe(plugin)
 
-    def enable_plugin(self, plugin_id: str):
-        """Enable a plugin and persist the state"""
-        if plugin_id in self.plugins:
-            self.plugins[plugin_id].enabled = True
-            self._save_config()
+    def uninstall(self, plugin_id: str) -> None:
+        plugin = self._require(plugin_id)
+        if plugin.process is not None:
+            plugin.process.stop()
+        shutil.rmtree(plugin.package_dir, ignore_errors=True)
+        shutil.rmtree(plugin.data_dir, ignore_errors=True)
+        with self._lock:
+            self._plugins.pop(plugin_id, None)
+        self._save_state()
 
-    def disable_plugin(self, plugin_id: str):
-        """Disable a plugin and persist the state"""
-        if plugin_id in self.plugins:
-            self.plugins[plugin_id].enabled = False
-            self._save_config()
+    # ── dispatch ──────────────────────────────────────────────────────────
 
-    def dispatch(self, hook_name: str, **kwargs):
-        """
-        Run a hook on all enabled plugins, in load order.
-
-        For hooks with a subject (see HOOK_SPECS), each plugin receives the
-        value left by the previous one and may return a replacement; returning
-        None keeps the current value. The final value is returned to the caller.
-
-        For observe-only hooks, returns are ignored and None comes back.
-
-        A plugin that raises is logged and skipped: the subject keeps the last
-        good value, so one broken plugin cannot take down the request.
-
-        Args:
-            hook_name: Name of the hook to run, must be a key of HOOK_SPECS
-            **kwargs: Arguments to pass to the hook
-
-        Returns:
-            The final subject value, or None for observe-only hooks
-        """
+    def dispatch(self, hook_name: str, **kwargs: Any) -> Any:
         spec = HOOK_SPECS.get(hook_name)
         if spec is None:
             logger.error("Unknown hook '%s' - not dispatched", hook_name)
             return None
-
         subject = spec.subject
         value = kwargs.get(subject) if subject else None
+        # Not a plugin argument: a read-only notes mount for plugins that scan the vault
+        # (the @tasks search hook). Removed before the hook call.
+        notes_dir = kwargs.pop("notes_dir", None)
+        project_id = kwargs.pop("project_id", None)
 
-        for plugin_id, plugin in self.plugins.items():
-            if not plugin.enabled:
+        for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
+            if not plugin.enabled or plugin.error:
                 continue
-            method = getattr(plugin, hook_name, None)
-            if not callable(method):
+            permissions = set(plugin.manifest.permissions)
+            if hook_name in CONTENT_HOOKS and "notes:read" not in permissions:
                 continue
-
             try:
-                if subject:
-                    returned = method(**{**kwargs, subject: value})
-                    if returned is None:
-                        continue
-                    if spec.subject_type and not isinstance(returned, spec.subject_type):
-                        logger.error(
-                            "Plugin %s returned %s from %s, expected %s - ignoring",
-                            plugin.name, type(returned).__name__, hook_name,
-                            spec.subject_type.__name__,
-                        )
-                        continue
-                    value = returned
-                else:
-                    method(**kwargs)
-            except Exception as e:
-                logger.error("Plugin %s error in %s: %s", plugin.name, hook_name, e)
-
+                process = self._ensure_process(
+                    plugin,
+                    notes_dir=notes_dir if hook_name == "on_search" else None,
+                    project_id=project_id,
+                )
+                result = process.hook(hook_name, **kwargs)
+            except PluginProcessError as exc:
+                plugin.error = str(exc)
+                logger.warning("Plugin %s failed in %s: %s", plugin.manifest.id, hook_name, exc)
+                continue
+            if not isinstance(result, dict) or not result.get("handled"):
+                continue
+            if not subject:
+                continue
+            returned = result.get("result")
+            if returned is None:
+                continue
+            if spec.subject_type and not isinstance(returned, spec.subject_type):
+                logger.error(
+                    "Plugin %s returned %s from %s, expected %s - ignoring",
+                    plugin.manifest.id, type(returned).__name__, hook_name,
+                    spec.subject_type.__name__,
+                )
+                continue
+            if hook_name in WRITE_HOOKS and "notes:write" not in permissions:
+                continue
+            value = returned
         return value
 
-    def run_hook(self, hook_name: str, **kwargs):
-        """Deprecated: use dispatch(). Kept so out-of-tree callers keep working.
+    # ── HTTP proxy ────────────────────────────────────────────────────────
 
-        Preserves the old signature exactly, including only returning a value
-        when 'content' was passed.
+    def route(
+        self,
+        plugin_id: str,
+        *,
+        method: str,
+        path: str,
+        query: str,
+        headers: dict[str, str],
+        body: bytes,
+        notes_dir: str | Path | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise PluginRouteError("plugin_not_found", 404, f"插件 {plugin_id} 不存在")
+        if not plugin.enabled:
+            raise PluginRouteError("plugin_disabled", 404, f"插件 {plugin_id} 已停用")
+        if plugin.error:
+            raise PluginRouteError("plugin_error", 502, plugin.error)
+        try:
+            process = self._ensure_process(plugin, notes_dir=notes_dir, project_id=project_id)
+            return process.route(
+                method=method, path=path, query=query, headers=headers, body=body
+            )
+        except PluginProcessError as exc:
+            plugin.error = str(exc)
+            raise PluginRouteError(exc.code, 502, str(exc)) from exc
+
+    # ── Settings ──────────────────────────────────────────────────────────
+
+    def get_settings(self, plugin_id: str) -> dict[str, Any]:
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
+        schema = plugin.manifest.settings_schema or {}
+        values: dict[str, Any] = {
+            name: spec["default"]
+            for name, spec in (schema.get("properties") or {}).items()
+            if isinstance(spec, dict) and "default" in spec
+        }
+        path = plugin.data_dir / "settings.json"
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stored = {}
+        if isinstance(stored, dict):
+            values.update(stored)
+        return values
+
+    def save_settings(self, plugin_id: str, values: dict[str, Any]) -> dict[str, Any]:
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
+        schema = plugin.manifest.settings_schema
+        if schema is None:
+            raise PluginToolError("settings_unavailable", f"插件 {plugin_id} 没有声明设置")
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import ValidationError
+
+        try:
+            Draft202012Validator(schema).validate(values)
+        except ValidationError as exc:
+            raise PluginToolError("invalid_settings", f"设置不合法：{exc.message}") from exc
+        plugin.data_dir.mkdir(parents=True, exist_ok=True)
+        target = plugin.data_dir / "settings.json"
+        temporary = target.with_suffix(".json.tmp")
+        temporary.write_text(
+            json.dumps(values, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+        return self.get_settings(plugin_id)
+
+    # ── Agent tools ───────────────────────────────────────────────────────
+
+    def call_tool(
+        self,
+        plugin_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        project_id: str | None = None,
+        notes_dir: str | Path | None = None,
+    ) -> Any:
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
+        if not plugin.enabled:
+            raise PluginToolError("plugin_disabled", f"插件 {plugin_id} 已停用")
+        if plugin.error:
+            raise PluginToolError("plugin_error", plugin.error)
+        spec = next((tool for tool in plugin.manifest.tools if tool.name == tool_name), None)
+        if spec is None:
+            raise PluginToolError("unknown_tool", f"插件 {plugin_id} 没有工具 {tool_name}")
+        try:
+            process = self._ensure_process(plugin, project_id=project_id, notes_dir=notes_dir)
+            result = process.call_tool(tool_name, arguments, timeout=spec.timeout_seconds)
+        except PluginProcessError as exc:
+            plugin.error = str(exc)
+            raise PluginToolError(exc.code, str(exc)) from exc
+        serialized = json.dumps(result, ensure_ascii=False)
+        if len(serialized) > 20_000:
+            raise PluginToolError(
+                "result_too_large", f"插件工具 {tool_name} 的结果超过 20,000 字符"
+            )
+        return result
+
+    def agent_tool_definitions(self) -> list[Any]:
+        """Wrap enabled plugin tools as the server-owned ToolDefinition contract.
+
+        The signatures/approval/audit remain the existing gateway; this method only
+        supplies the catalog entry and an RPC handler. Phase 1 exposes read-only tools.
         """
-        result = self.dispatch(hook_name, **kwargs)
-        return result if 'content' in kwargs else None
+        if os.environ.get("STORYIDE_PLUGIN_TOOLS", "").strip() == "0":
+            return []
+        from jsonschema import Draft202012Validator
 
-    def run_hook_with_return(self, hook_name: str, **kwargs):
-        """Deprecated: use dispatch()."""
-        return self.dispatch(hook_name, **kwargs)
+        from .agent_tool_contracts import RawArgumentContract, ToolDefinition
+        from .agent_tool_outcomes import ToolRejected
+
+        definitions: list[Any] = []
+        for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
+            if not plugin.enabled or plugin.error:
+                continue
+            if "agent:tools" not in plugin.manifest.permissions:
+                continue
+            for spec in plugin.manifest.tools:
+                name = f"plugin_{plugin.manifest.id}_{spec.name}"
+                schema = spec.input_schema
+                version = hashlib.sha256(
+                    json.dumps(
+                        {"plugin": plugin.manifest.id, "version": plugin.manifest.version, "schema": schema},
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    ).encode("utf-8")
+                ).hexdigest()[:16]
+
+                def validate(arguments: Any, declared: dict = schema) -> dict:
+                    payload = dict(arguments or {})
+                    errors = sorted(
+                        Draft202012Validator(declared).iter_errors(payload),
+                        key=lambda item: list(item.path),
+                    )
+                    if errors:
+                        raise ValueError(errors[0].message)
+                    return payload
+
+                async def handler(context: Any, arguments: Any, *, _plugin_id: str = plugin.manifest.id,
+                                  _tool_name: str = spec.name) -> Any:
+                    import asyncio
+
+                    try:
+                        return await asyncio.to_thread(
+                            self.call_tool,
+                            _plugin_id,
+                            _tool_name,
+                            dict(arguments or {}),
+                            project_id=getattr(context, "project_id", None),
+                            notes_dir=getattr(context, "notes_root", None),
+                        )
+                    except PluginToolError as exc:
+                        raise ToolRejected(f"plugin_tool_failed: {exc}") from exc
+
+                definitions.append(ToolDefinition(
+                    name=name,
+                    description=f"[{plugin.manifest.name}] {spec.description}",
+                    category="plugin",
+                    access="read",
+                    handler=handler,
+                    raw_arguments=RawArgumentContract(
+                        schema=lambda declared=schema: json.loads(json.dumps(declared)),
+                        validate=validate,
+                        version=version,
+                    ),
+                    max_result_chars=20_000,
+                    risk_level="low",
+                    requires_approval=False,
+                    side_effects=(),
+                    binding_metadata={
+                        "plugin_id": plugin.manifest.id,
+                        "plugin_tool": spec.name,
+                        "plugin_version": plugin.manifest.version,
+                        "publisher": plugin.manifest.publisher,
+                        "fingerprint": plugin.fingerprint,
+                    },
+                ))
+        return definitions
+
+    # ── views ─────────────────────────────────────────────────────────────
+
+    def describe(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        return {
+            "id": plugin.manifest.id,
+            "name": plugin.manifest.name,
+            "version": plugin.manifest.version,
+            "enabled": plugin.enabled,
+            "status": "running" if plugin.running else ("error" if plugin.error else "stopped"),
+            "error": plugin.error,
+            "permissions": list(plugin.manifest.permissions),
+            "pages": [page.as_dict() for page in plugin.manifest.pages],
+            "settings_schema": plugin.manifest.settings_schema,
+            "publisher": plugin.manifest.publisher,
+            "fingerprint": plugin.fingerprint,
+        }
+
+    def list_plugins(self) -> list[dict[str, Any]]:
+        return [
+            self.describe(plugin)
+            for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id)
+        ]
+
+    def get(self, plugin_id: str) -> InstalledPlugin | None:
+        return self._plugins.get(plugin_id)
+
+    def _require(self, plugin_id: str) -> InstalledPlugin:
+        plugin = self._plugins.get(plugin_id)
+        if plugin is None:
+            raise KeyError(plugin_id)
+        return plugin
+
+    def __len__(self) -> int:
+        return len(self._plugins)

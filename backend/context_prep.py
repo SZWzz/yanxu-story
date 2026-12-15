@@ -239,12 +239,40 @@ def _proximity_from_priority(priority: int) -> int:
     return 3
 
 
+def _immediate_previous_chapter_id(
+    store: StoryStateStore, chapter: Mapping[str, Any] | None
+) -> str | None:
+    """The chapter immediately before the one being written, in manuscript order.
+
+    "接着写" has nothing to continue from if the previous chapter is not in the pack.
+    Measured 2026-12-08 on the real vault: 47 entities + 46 relationships + 12 facts +
+    7 threads + 6 events consumed the whole 50k budget, so all 9 earlier chapters were
+    `omitted: budget` and the model saw only the current contract and the entity table.
+
+    Manuscript order (`chapter_sequence`), not `updated_at`: reordering chapters must
+    not change which chapter counts as "the one before this".
+    """
+
+    if chapter is None:
+        return None
+    try:
+        sequence = store.chapter_sequence()
+    except Exception:  # noqa: BLE001 - a missing order must not fail the whole pack
+        return None
+    current_id = str(chapter.get("id") or "")
+    for index, item in enumerate(sequence):
+        if str(item.get("id") or "") == current_id:
+            return str(sequence[index - 1].get("id") or "") if index > 0 else None
+    return None
+
+
 def _from_discovered(
     row: Mapping[str, Any],
     *,
     terms: list[str],
     chapter: Mapping[str, Any] | None,
     note_index: Mapping[str, str] | None = None,
+    previous_chapter_id: str | None = None,
 ) -> dict[str, Any]:
     source_id = str(row.get("source_id") or "")
     type_ = str(row.get("type") or "")
@@ -261,6 +289,15 @@ def _from_discovered(
         # 同一份稿子 `read_chapter` 挡住了、进包却照样在（DEV-20260926-027 实测）。
         chapter_id = note_index.get(identifier.strip().replace("\\", "/"))
         record = ("chapter", chapter_id) if chapter_id else None
+    # 紧邻的上一章是"接着写"的唯一落点。它**留在 evidence 桶**（它确实是证据，不是约束），
+    # 但标 required：否则实体表会把它挤掉（2026-12-08 实测：真实 vault 的 9 章前文全部
+    # `omitted: budget`，模型只看到当前章契约与实体表）。required 只影响"放不下时先报缺口
+    # 再借全局空位"，不改桶额度，所以 evidence 的分配比例不受影响。
+    is_previous_chapter = bool(
+        previous_chapter_id
+        and type_ == "chapter_text"
+        and identifier.split("#", 1)[0] == previous_chapter_id
+    )
     if priority < 0:
         bucket = "constraints"  # 作者点名的进约束桶：它要的是"别挤掉"，不是"多一条证据"
     elif type_ in MEMORY_TYPES:
@@ -281,7 +318,7 @@ def _from_discovered(
         reason=str(row.get("reason") or ""),
         proximity=_proximity_from_priority(priority),
         relevance=_term_hits(text, terms) + (2 if priority < 0 else 0),
-        required=priority < 0 or bucket == "constraints",
+        required=priority < 0 or bucket == "constraints" or is_previous_chapter,
         requested_as="fixed" if priority < 0 else None,
         path=str(row.get("path") or ""),
         locator=str(row.get("locator") or ""),
@@ -1493,7 +1530,17 @@ def prepare_task_context(
         if any(str(row.get("source_id") or "").startswith("note:") for row in discovered)
         else None
     )
-    rows += [_from_discovered(row, terms=terms, chapter=chapter, note_index=note_index) for row in discovered]
+    previous_chapter_id = _immediate_previous_chapter_id(store, chapter)
+    rows += [
+        _from_discovered(
+            row,
+            terms=terms,
+            chapter=chapter,
+            note_index=note_index,
+            previous_chapter_id=previous_chapter_id,
+        )
+        for row in discovered
+    ]
 
     # Document chunks share one normalized identity so the current-scene window,
     # full-note channel, and ranged snippets cannot spend budget on the same bytes.

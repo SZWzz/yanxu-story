@@ -1,0 +1,228 @@
+/**
+ * 版本管理页的读侧：章节修订与蓝图版本。
+ *
+ * 正典检查点走 `services/history.ts`（提交、差异、恢复、标记都在那里）；
+ * 这里只补两件它没有的：一章的修订链、以及单条修订的正文。
+ */
+
+export type Failure = { kind: 'failed'; detail: string };
+export type Unauthorized = { kind: 'unauthorized' };
+export type Refused = { kind: 'refused'; message: string; code: string };
+export type NotFound = { kind: 'not-found' };
+
+export interface ChapterRevisionRow {
+  id: string;
+  chapter_id: string;
+  content_hash: string;
+  content_length: number;
+  author: string;
+  created_at: string;
+}
+
+export interface ChapterRevisionDetail extends ChapterRevisionRow {
+  content: string;
+}
+
+export type RevisionsResult =
+  | { kind: 'ok'; revisions: ChapterRevisionRow[] }
+  | Unauthorized
+  | Failure;
+
+export type RevisionResult =
+  | { kind: 'ok'; revision: ChapterRevisionDetail }
+  | NotFound
+  | Unauthorized
+  | Failure;
+
+const BASE = '/api/story/chapters';
+
+async function send(method: string, url: string): Promise<
+  { response: Response; payload: unknown } | Failure | Unauthorized
+> {
+  let response: Response;
+  try {
+    response = await fetch(url, { method, credentials: 'same-origin' });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload: unknown = await response.json().catch(() => null);
+  return { response, payload };
+}
+
+function revisionOf(value: unknown): ChapterRevisionRow | null {
+  const body = value as Record<string, unknown> | null;
+  if (!body || typeof body.id !== 'string' || typeof body.chapter_id !== 'string') return null;
+  return {
+    id: body.id,
+    chapter_id: body.chapter_id,
+    content_hash: typeof body.content_hash === 'string' ? body.content_hash : '',
+    content_length: typeof body.content_length === 'number' ? body.content_length : 0,
+    author: typeof body.author === 'string' ? body.author : '',
+    created_at: typeof body.created_at === 'string' ? body.created_at : '',
+  };
+}
+
+export async function fetchChapterRevisions(
+  projectId: string,
+  chapterId: string,
+): Promise<RevisionsResult> {
+  const sent = await send(
+    'GET',
+    `${BASE}/${encodeURIComponent(chapterId)}/revisions?project_id=${encodeURIComponent(projectId)}`,
+  );
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
+  const body = sent.payload as { revisions?: unknown } | null;
+  if (!Array.isArray(body?.revisions)) return { kind: 'failed', detail: 'malformed revision list' };
+  const rows = body.revisions.map(revisionOf);
+  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed revision row' };
+  return { kind: 'ok', revisions: rows as ChapterRevisionRow[] };
+}
+
+export async function fetchChapterRevision(
+  projectId: string,
+  chapterId: string,
+  revisionId: string,
+): Promise<RevisionResult> {
+  const sent = await send(
+    'GET',
+    `${BASE}/${encodeURIComponent(chapterId)}/revisions/${encodeURIComponent(revisionId)}`
+      + `?project_id=${encodeURIComponent(projectId)}`,
+  );
+  if ('kind' in sent) return sent;
+  if (sent.response.status === 404) return { kind: 'not-found' };
+  if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
+  const body = (sent.payload as { revision?: unknown } | null)?.revision;
+  const row = revisionOf(body);
+  if (!row) return { kind: 'failed', detail: 'malformed revision' };
+  const content = (body as Record<string, unknown>).content;
+  return {
+    kind: 'ok',
+    revision: { ...row, content: typeof content === 'string' ? content : '' },
+  };
+}
+
+/* ── 待确认提案（版本管理页的收件箱） ─────────────────────────────────── */
+
+export interface PendingProposal {
+  id: string;
+  scope_key: string;
+  scope_kind: 'book' | 'chapter';
+  scope_label: string;
+  chapter_id: string | null;
+  revision: number;
+  origin: string;
+  status: string;
+  content_hash: string;
+  base_content_hash: string;
+  base_adopted_revision_id: string | null;
+  source: { kind?: string; id?: string; hash?: string; session_id?: string | null } | null;
+  freshness: { state: string; reason?: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CanonProposal {
+  id: string;
+  kind: string;
+  status: string;
+  source_revision: string;
+  created_at: string;
+  updated_at: string;
+  payload: Record<string, unknown>;
+}
+
+export type PendingProposalsResult =
+  | { kind: 'ok'; proposals: PendingProposal[] }
+  | Unauthorized
+  | Failure;
+
+export type CanonProposalsResult =
+  | { kind: 'ok'; proposals: CanonProposal[] }
+  | Unauthorized
+  | Failure;
+
+function proposalOf(value: unknown): PendingProposal | null {
+  const body = value as Record<string, unknown> | null;
+  if (!body || typeof body.id !== 'string' || typeof body.scope_key !== 'string') return null;
+  const source = body.source as Record<string, unknown> | null;
+  const freshness = body.freshness as Record<string, unknown> | null;
+  return {
+    id: body.id,
+    scope_key: body.scope_key,
+    scope_kind: body.scope_kind === 'chapter' ? 'chapter' : 'book',
+    scope_label: typeof body.scope_label === 'string' ? body.scope_label : body.scope_key,
+    chapter_id: typeof body.chapter_id === 'string' ? body.chapter_id : null,
+    revision: typeof body.revision === 'number' ? body.revision : 0,
+    origin: typeof body.origin === 'string' ? body.origin : '',
+    status: typeof body.status === 'string' ? body.status : '',
+    content_hash: typeof body.content_hash === 'string' ? body.content_hash : '',
+    base_content_hash: typeof body.base_content_hash === 'string' ? body.base_content_hash : '',
+    base_adopted_revision_id:
+      typeof body.base_adopted_revision_id === 'string' ? body.base_adopted_revision_id : null,
+    source: source
+      ? {
+          kind: typeof source.kind === 'string' ? source.kind : undefined,
+          id: typeof source.id === 'string' ? source.id : undefined,
+          hash: typeof source.hash === 'string' ? source.hash : undefined,
+          session_id: typeof source.session_id === 'string' ? source.session_id : null,
+        }
+      : null,
+    freshness: {
+      state: typeof freshness?.state === 'string' ? freshness.state : 'unverifiable',
+      reason: typeof freshness?.reason === 'string' ? freshness.reason : undefined,
+    },
+    created_at: typeof body.created_at === 'string' ? body.created_at : '',
+    updated_at: typeof body.updated_at === 'string' ? body.updated_at : '',
+  };
+}
+
+/** 跨 scope 的待处理蓝图提案。 */
+export async function fetchPendingProposals(projectId: string): Promise<PendingProposalsResult> {
+  const sent = await send(
+    'GET',
+    `/api/story/blueprints/proposals?project_id=${encodeURIComponent(projectId)}&limit=50`,
+  );
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
+  const body = sent.payload as { items?: unknown } | null;
+  if (!Array.isArray(body?.items)) return { kind: 'failed', detail: 'malformed proposal list' };
+  const rows = body.items.map(proposalOf);
+  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed proposal row' };
+  return { kind: 'ok', proposals: rows as PendingProposal[] };
+}
+
+/** 待处理的正典提案。它们没有自己的界面，收件箱是唯一能看到它们的地方。 */
+export async function fetchPendingCanonProposals(
+  projectId: string,
+): Promise<CanonProposalsResult> {
+  const sent = await send(
+    'GET',
+    `/api/story/proposals?status=pending&project_id=${encodeURIComponent(projectId)}`,
+  );
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
+  const body = sent.payload as { proposals?: unknown } | null;
+  if (!Array.isArray(body?.proposals)) return { kind: 'failed', detail: 'malformed proposal list' };
+  const rows = body.proposals
+    .map((item) => {
+      const row = item as Record<string, unknown> | null;
+      if (!row || typeof row.id !== 'string' || typeof row.kind !== 'string') return null;
+      return {
+        id: row.id,
+        kind: row.kind,
+        status: typeof row.status === 'string' ? row.status : '',
+        source_revision: typeof row.source_revision === 'string' ? row.source_revision : '',
+        created_at: typeof row.created_at === 'string' ? row.created_at : '',
+        updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
+        payload:
+          row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+            ? (row.payload as Record<string, unknown>)
+            : {},
+      };
+    })
+    .filter((row): row is CanonProposal => row !== null);
+  return { kind: 'ok', proposals: rows };
+}

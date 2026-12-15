@@ -341,8 +341,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     <section aria-label="外部工具（MCP）" className="w-full text-ui">
       <h2 className="text-title font-semibold">外部工具（MCP）</h2>
       <p className="mt-1 text-ui text-ink-2">
-        让 Agent 使用你连接的外部 MCP 服务。服务地址与凭据保存在这台设备上；每个项目单独决定授权哪些服务，不会自动连接。
-        保存配置不会连接或执行任何工具，「发现工具」是单独的显式动作。
+        连接外部 MCP 服务。配置保存在本机；每个项目单独授权，不会自动连接。
       </p>
 
       {dependencyMissing ? (
@@ -363,13 +362,13 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button onClick={startCreate}>添加服务</Button>
-        <span className="text-meta text-ink-3">服务定义保存在用户配置目录，不随项目备份携带凭据。</span>
+        <span className="text-meta text-ink-3">不随项目备份携带凭据。</span>
       </div>
 
       {loading ? <p className="mt-2 text-meta text-ink-3">正在读取…</p> : null}
       {!loading && servers.length === 0 ? (
         <p className="mt-2 text-meta text-ink-3" data-testid="mcp-empty">
-          还没有配置外部服务。添加后需要显式「发现工具」，再把具体工具绑定到当前项目。
+          还没有配置外部服务。添加后需显式「发现工具」，再绑定到当前项目。
         </p>
       ) : null}
 
@@ -434,7 +433,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
             label="服务 ID"
             value={editing.draft.server_id}
             onChange={(value) => patchDraft({ server_id: value })}
-            description="小写字母/数字/点/短横线/下划线，最长 64。创建后不可修改。"
+            description="小写字母/数字/._-，最长 64；创建后不可改。"
             readOnly={editing.mode === 'edit'}
             required
           />
@@ -489,7 +488,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 value={(editing.draft.secret_env ?? []).join('\n')}
                 onChange={(value) => patchDraft({ secret_env: lines(value) })}
                 rows={2}
-                description="只写名字；值在下面的「秘密值」里填写，保存后不再显示。"
+                description="只写名字；值在下方「秘密值」填写。"
               />
               <ProjectSwitch
                 label="继承宿主默认环境"
@@ -532,7 +531,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
             value={secretText}
             onChange={setSecretText}
             rows={2}
-            description="留空表示不改动；已保存的值不会显示回浏览器。"
+            description="留空表示不改动；已保存的值不回显。"
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={saving}>
@@ -596,7 +595,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                   {choice.selected && choice.effects === 'write' ? (
                     <div className="mt-2 flex flex-col gap-1 rounded-control border border-line p-2">
                       <span className="text-meta text-ink-3">
-                        核对配方（可选）：结果未知时，服务端只调用这个**只读**工具取证，绝不重跑写。
+                        核对配方（可选）：结果未知时只调用这个只读工具取证，不重跑写。
                       </span>
                       <ProjectSelect
                         label="核对用的只读工具"

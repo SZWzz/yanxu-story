@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { measureContrast } from './contrast';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 const latestApi = 'https://api.github.com/repos/SZWzz/yanxu-story/releases/latest';
 
@@ -12,7 +13,7 @@ async function openAbout(page: Page) {
   await expect(page.getByTestId('about-panel')).toBeVisible();
 }
 
-test('关于位于外观下方，版本来自后端，更新只在点击后查询', async ({ page, request }, testInfo) => {
+test('插件位于外观与关于之间，版本来自后端，更新只在点击后查询', async ({ page, request }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const config = await (await request.get('/api/config')).json();
   let checks = 0;
@@ -23,7 +24,7 @@ test('关于位于外观下方，版本来自后端，更新只在点击后查�
   await openAbout(page);
   const nav = page.getByRole('navigation', { name: '设置分组' });
   const labels = await nav.getByRole('button').allTextContents();
-  expect(labels.slice(-2).map((label) => label.slice(0, 2))).toEqual(['外观', '关于']);
+  expect(labels.slice(-3).map((label) => label.slice(0, 2))).toEqual(['外观', '插件', '关于']);
   const about = page.getByTestId('about-panel');
   await expect(about.getByTestId('about-version')).toHaveText(`v${String(config.version).replace(/^[vV]/, '')}`);
   expect(config.harnessVersion).toBeTruthy();
@@ -94,4 +95,17 @@ test.beforeAll(async ({ request }) => {
   const implicit = catalog.unclaimed_projects.some((project: { id: string }) => project.id === id);
   const response = await request.post(implicit ? `/api/story/projects/${encodeURIComponent(id)}/claim` : '/api/story/projects', { data: { project_id: id, name: '界面设置回归作品' } });
   expect(response.ok()).toBe(true);
+});
+
+test('设置里有插件组：空目录说明怎么安装', async ({ page, request }) => {
+  await ensureExistingStoryWorkspace(request);
+  await page.goto('/');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '插件', exact: true }).click();
+
+  const panel = page.getByTestId('plugins-settings');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('button', { name: '安装插件' })).toBeVisible();
+  await expect(panel.getByText('还没有安装插件。')).toBeVisible();
+  await expect(panel.getByText('.yxplugin').first()).toBeVisible();
 });

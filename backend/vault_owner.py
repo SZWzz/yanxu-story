@@ -22,6 +22,7 @@ Rules kept here:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -121,7 +122,33 @@ def bind_owner_in_vault(
             source=str(source or SOURCE_PROVISIONING),
         )
         _write(connection, owner)
+    _claim_local_memory(vault_root, user_id)
     return owner
+
+
+def _claim_local_memory(vault_root: Any, user_id: str) -> None:
+    """首次绑定账号时，把未登录期间写的偏好搬进账号档案。
+
+    账号档案非空时不搬 —— 那说明这个账号已经在别处写过偏好，本地那份是旧的。
+    本地文件保留：登出之后作者还能看到它。
+    """
+
+    from .agent_memory_layers import account_memory_store, local_account_memory_path
+
+    try:
+        account = account_memory_store(vault_root)
+        if account.read()["entries"]:
+            return
+        local_path = local_account_memory_path(vault_root)
+        if not local_path.is_file():
+            return
+        payload = json.loads(local_path.read_text(encoding="utf-8"))
+        entries = payload.get("entries") if isinstance(payload, dict) else None
+        if not isinstance(entries, list) or not entries:
+            return
+        account.replace(entries, expected_revision=0)
+    except Exception:  # noqa: BLE001 - 迁移失败不该挡住登录
+        return
 
 
 def rebind_owner_in_vault(

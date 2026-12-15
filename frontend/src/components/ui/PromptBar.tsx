@@ -41,6 +41,15 @@ export interface ContextUsage {
   state?: 'dispatched' | 'projected' | 'unknown';
 }
 
+/**
+ * 模型那一格固定宽度。
+ *
+ * 它右边靠右对齐（`ml-auto` + `justify-end`），宽度一变整格就往左/右跳：实测从
+ * 「模型配置读取中…」（101px）切到「未配置模型」（65px）会横移 36px；配上真实模型名
+ * 时位移两百多像素。固定宽度 + 截断之后，文案怎么变都不动。
+ */
+const MODEL_CELL_WIDTH = 'w-[clamp(7.5rem,20vw,12rem)]';
+
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * 8;
 const PROMPT_HEIGHT_FALLBACK_PX = 160;
 
@@ -473,17 +482,17 @@ export function PromptBar({
               aria-hidden={modelPickerPopoverOpen || undefined}
               tabIndex={modelPickerPopoverOpen ? -1 : undefined}
               aria-label={`选择模型，当前模型 ${modelSummary.label}`}
-              className={modelPickerPopoverOpen ? 'invisible pointer-events-none' : undefined}
+              className={cn(MODEL_CELL_WIDTH, 'justify-between', modelPickerPopoverOpen && 'invisible pointer-events-none')}
             >
               <span
                 data-testid="model-summary"
                 role="status"
                 aria-labelledby="composer-model-label"
-                className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
+                className={cn('min-w-0 flex-1 truncate text-left', SUMMARY_TONE[modelSummary.tone])}
               >
                 {modelSummary.label}
               </span>
-              <NavArrowDown className="size-2.5" aria-hidden />
+              <NavArrowDown className="size-2.5 shrink-0" aria-hidden />
             </Button>
             {modelPickerPopoverOpen ? (
               <Suspense fallback={<span role="status" className="sr-only">正在打开模型选择器…</span>}>
@@ -502,16 +511,17 @@ export function PromptBar({
             size="xs"
             onClick={onOpenSettings}
             aria-label="打开模型设置"
+            className={cn(MODEL_CELL_WIDTH, 'justify-between')}
           >
             <span
               data-testid="model-summary"
               role="status"
               aria-labelledby="composer-model-label"
-              className={cn('max-w-[min(44vw,30rem)] truncate', SUMMARY_TONE[modelSummary.tone])}
+              className={cn('min-w-0 flex-1 truncate text-left', SUMMARY_TONE[modelSummary.tone])}
             >
               {modelSummary.label}
             </span>
-            <NavArrowDown className="size-2.5" aria-hidden />
+            <NavArrowDown className="size-2.5 shrink-0" aria-hidden />
           </Button>
         )}
 

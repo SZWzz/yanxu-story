@@ -2515,6 +2515,29 @@ class NarrativeStore:
         # "送给模型的前文顺序"不是同一个顺序。
         return self.store.chapter_sequence()
 
+    def _delivery_chapters(self, chapter_ids: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        """全部章节，或作者点名的那几章（保持稿件顺序）。
+
+        投稿/给编辑常常只要一卷或一章。选章导出必须**拒绝**不属于本项目的 id，
+        而不是静默导出别的 —— 那会让作者以为交出去的是自己选的那几章。
+        """
+
+        ordered = self._ordered_delivery_chapters()
+        if chapter_ids is None:
+            return ordered
+        wanted = [str(item).strip() for item in chapter_ids if str(item).strip()]
+        if not wanted:
+            return ordered
+        by_id = {str(row["id"]): row for row in ordered}
+        missing = [chapter_id for chapter_id in wanted if chapter_id not in by_id]
+        if missing:
+            raise NarrativeError(
+                "delivery chapter is not in this project: " + ", ".join(sorted(missing)),
+                code="chapter_not_found",
+            )
+        keep = set(wanted)
+        return [row for row in ordered if str(row["id"]) in keep]
+
     def _delivery_workflow_issues(self) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []
         blocking_rows: list[Any] = []
@@ -2580,11 +2603,13 @@ class NarrativeStore:
                 )
         return issues
 
-    def preview_delivery(self, *, format: str = "markdown") -> dict[str, Any]:
+    def preview_delivery(
+        self, *, format: str = "markdown", chapter_ids: Iterable[str] | None = None
+    ) -> dict[str, Any]:
         format = str(format or "").strip().lower()
         if format not in DELIVERY_FORMATS:
             raise NarrativeError(f"unsupported delivery format: {format}")
-        chapters = self._ordered_delivery_chapters()
+        chapters = self._delivery_chapters(chapter_ids)
         issues: list[dict[str, Any]] = self._delivery_workflow_issues()
         pending_proposals = self.store.list_proposals(status="pending")
         warnings = (
@@ -2645,6 +2670,7 @@ class NarrativeStore:
             )
             items: list[str] = []
             spine: list[str] = []
+            nav_entries: list[str] = []
             for index, (chapter_title, content) in enumerate(chapters, start=1):
                 name = f"chapter-{index}.xhtml"
                 body = "".join(
@@ -2663,6 +2689,24 @@ class NarrativeStore:
                     f'<item id="chapter{index}" href="{name}" media-type="application/xhtml+xml"/>'
                 )
                 spine.append(f'<itemref idref="chapter{index}"/>')
+                nav_entries.append(
+                    f'<li><a href="{name}">{html_escape(chapter_title)}</a></li>'
+                )
+            # EPUB 3 要求有导航文档，并在 OPF 里声明 `properties="nav"`。缺了它，
+            # 部分阅读器不给目录，有的直接报错（2026-12-08 实测：此前完全没有 nav.xhtml）。
+            archive.writestr(
+                "OEBPS/nav.xhtml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml" '
+                'xmlns:epub="http://www.idpf.org/2007/ops" lang="zh-CN">'
+                f"<head><title>{html_escape(title)}</title></head>"
+                '<body><nav epub:type="toc" id="toc">'
+                f"<h1>{html_escape(title)}</h1><ol>{''.join(nav_entries)}</ol>"
+                "</nav></body></html>",
+            )
+            items.append(
+                '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            )
             archive.writestr(
                 "OEBPS/content.opf",
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -2682,16 +2726,41 @@ class NarrativeStore:
 
         命名空间写错会让 Word 报「文件损坏」，所以四个部件都按 ECMA-376 的最小形状写。
         """
-        def paragraph(text: str, *, bold: bool = False, size: int = 24) -> str:
+        def paragraph(
+            text: str,
+            *,
+            bold: bool = False,
+            size: int = 24,
+            style: str = "",
+            page_break_before: bool = False,
+        ) -> str:
             run_props = f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr>' if bold else f'<w:rPr><w:sz w:val="{size}"/></w:rPr>'
+            ppr = ""
+            if style or page_break_before:
+                ppr = "<w:pPr>"
+                if style:
+                    ppr += f'<w:pStyle w:val="{style}"/>'
+                if page_break_before:
+                    ppr += "<w:pageBreakBefore/>"
+                ppr += "</w:pPr>"
             return (
-                "<w:p><w:r>" + run_props
+                "<w:p>" + ppr + "<w:r>" + run_props
                 + f'<w:t xml:space="preserve">{html_escape(text)}</w:t></w:r></w:p>'
             )
 
-        body: list[str] = [paragraph(title, bold=True, size=36)]
-        for chapter_title, content in chapters:
-            body.append(paragraph(chapter_title, bold=True, size=28))
+        # 书名用 Title 样式；每章标题用 Heading1 并另起一页 —— 否则十章连成一片连续文字，
+        # Word 的导航窗格和自动目录也认不出章节（2026-12-08 实测：此前 pageBreakBefore 出现 0 次）。
+        body: list[str] = [paragraph(title, bold=True, size=36, style="Title")]
+        for index, (chapter_title, content) in enumerate(chapters):
+            body.append(
+                paragraph(
+                    chapter_title,
+                    bold=True,
+                    size=28,
+                    style="Heading1",
+                    page_break_before=index > 0,
+                )
+            )
             for line in content.split("\n"):
                 if line.strip():
                     body.append(paragraph(line))
@@ -2700,12 +2769,30 @@ class NarrativeStore:
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
             f'<w:body>{"".join(body)}</w:body></w:document>'
         )
+        # 章节标题用 Heading1、书名用 Title：没有 styles.xml 时 Word 会把它们当普通段落，
+        # 导航窗格与自动目录都认不出来（2026-12-08 实测：此前完全没有 styles.xml）。
+        styles = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+            '<w:name w:val="Normal"/></w:style>'
+            '<w:style w:type="paragraph" w:styleId="Title">'
+            '<w:name w:val="Title"/><w:basedOn w:val="Normal"/>'
+            '<w:pPr><w:spacing w:before="240" w:after="240"/></w:pPr>'
+            '<w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>'
+            '<w:style w:type="paragraph" w:styleId="Heading1">'
+            '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+            '<w:pPr><w:outlineLvl w:val="0"/><w:spacing w:before="240" w:after="120"/></w:pPr>'
+            '<w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>'
+            "</w:styles>"
+        )
         content_types = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
             '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
             "</Types>"
         )
         rels = (
@@ -2714,11 +2801,19 @@ class NarrativeStore:
             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
             "</Relationships>"
         )
+        document_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            "</Relationships>"
+        )
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("[Content_Types].xml", content_types)
             archive.writestr("_rels/.rels", rels)
             archive.writestr("word/document.xml", document)
+            archive.writestr("word/styles.xml", styles)
+            archive.writestr("word/_rels/document.xml.rels", document_rels)
         return buffer.getvalue()
 
     def _render_delivery(
@@ -2768,12 +2863,13 @@ class NarrativeStore:
         format: str = "markdown",
         title: str | None = None,
         source_story_commit_id: str | None = None,
+        chapter_ids: Iterable[str] | None = None,
     ) -> dict[str, Any]:
-        preview = self.preview_delivery(format=format)
+        preview = self.preview_delivery(format=format, chapter_ids=chapter_ids)
         if preview["status"] != "ready":
             raise NarrativeError("delivery preflight blocked")
         chapters = list(preview["chapters"])
-        current_chapters = self._ordered_delivery_chapters()
+        current_chapters = self._delivery_chapters(chapter_ids)
         snapshot_shape = lambda rows: [
             (
                 str(row["id"]),

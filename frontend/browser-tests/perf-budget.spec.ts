@@ -71,6 +71,9 @@ test.beforeAll(async () => {
         NOTES_DIR: vault,
         PLUGINS_DIR: join(vault, 'plugins'),
         AUTHENTICATION_ENABLED: 'false',
+        // Do not inherit the repository `config.yaml`'s `identity.url`: with it set the
+        // engine demands an account session and every request here answers 401.
+        STORYIDE_IDENTITY_URL: '',
         PYDANTIC_AI_NO_BANNER: '1',
         STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'credentials', 'providers.json'),
         OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json'),

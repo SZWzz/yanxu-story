@@ -22,6 +22,9 @@ from ...agent_contracts import (
     AgentContextCompressionConfirmRequest,
     AgentContextCompressionCreateRequest,
     AgentInteractionRequest,
+    AgentLayeredMemoryDeleteRequest,
+    AgentLayeredMemoryRequest,
+    AgentLayeredMemoryUpdateRequest,
     AgentLongTermMemoryRequest,
     AgentMemoryRevisionRequest,
     AgentMessageRequest,
@@ -47,6 +50,13 @@ from ...agent_diagnostics import AgentDiagnosticsService
 from ...agent_runtime.harness_runtime import HarnessRuntimeMismatch
 from ...agent_host import get_story_agent_service
 from ...agent_memory import AgentMemoryConflict, AgentMemoryStore
+from ...agent_memory_layers import (
+    LayeredMemoryConflict,
+    LayeredMemoryError,
+    LayeredMemoryOverCapacity,
+    account_memory_store,
+    project_memory_store,
+)
 from ...agent_task_service import AgentTaskService
 from ...agent_service import AgentContextPreviewConflict
 from ...agent_skills import MAX_SKILL_ARCHIVE_BYTES, skill_archive_upload_path
@@ -311,6 +321,19 @@ def _agent_http_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=410, detail="agent interaction expired")
     if isinstance(error, AgentMemoryConflict):
         return HTTPException(status_code=409, detail=str(error) or "agent memory state conflict")
+    if isinstance(error, LayeredMemoryOverCapacity):
+        # 写满就拒绝，并把手上的条目与占用率一起还回去 —— 面板要能直接显示"先合并"。
+        return HTTPException(status_code=409, detail=error.detail)
+    if isinstance(error, LayeredMemoryConflict):
+        return HTTPException(
+            status_code=409,
+            detail={"code": "revision_conflict", "message": str(error)},
+        )
+    if isinstance(error, LayeredMemoryError):
+        return HTTPException(
+            status_code=400,
+            detail={"code": "memory_rejected", "message": str(error)},
+        )
     if isinstance(error, AgentContextPreviewConflict):
         return HTTPException(
             status_code=409,
@@ -369,6 +392,29 @@ def _public_agent_memory_payload(value: Mapping[str, Any], memory: AgentMemorySt
         except (OSError, ValueError):
             result[key] = ""
     return result
+
+
+def _layered_memory_payload(store: Any) -> dict[str, Any]:
+    """A browser-safe view of one always-on layer (never an absolute host path)."""
+
+    usage = store.usage()
+    return {
+        "layer": usage["label"],
+        "revision": usage["revision"],
+        "used_chars": usage["used_chars"],
+        "max_chars": usage["max_chars"],
+        "entries": usage["entries"],
+        "audit": store.audit(),
+    }
+
+
+def _layered_store_for(project_id: str, layer: str):
+    store = get_story_store(project_id)
+    if layer == "author":
+        return account_memory_store(store.vault_root)
+    if layer == "project":
+        return project_memory_store(store)
+    raise ValueError(f"unsupported memory layer: {layer}")
 
 
 @api_router.post("/agent/tasks", tags=["Agent"])
@@ -714,7 +760,8 @@ async def get_agent_memory(
 ):
     try:
         resolved_project_id = _agent_project_id(project_id)
-        memory = AgentMemoryStore(get_story_store(resolved_project_id))
+        story_store = get_story_store(resolved_project_id)
+        memory = AgentMemoryStore(story_store)
         bounded_limit = max(1, min(int(limit), 50))
         return {
             "project_id": resolved_project_id,
@@ -728,6 +775,91 @@ async def get_agent_memory(
                 _public_agent_memory_payload(item, memory)
                 for item in memory.list_long_term(status="candidate", limit=bounded_limit)
             ],
+            # 账户层与项目层：有界、每轮在场、不经过检索。面板要能分别编辑它们。
+            "layers": {
+                "author": _layered_memory_payload(
+                    account_memory_store(story_store.vault_root)
+                ),
+                "project": _layered_memory_payload(project_memory_store(story_store)),
+            },
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/memory/layers/{layer}", status_code=201, tags=["Agent"])
+async def add_agent_layered_memory(
+    layer: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    """Append one entry to the account or project layer.
+
+    These layers are always-on and author-editable, so a write takes effect on the next
+    turn.  Over capacity is a 409 with the current list, never a silent truncation.
+    """
+
+    request_model = _agent_request_model(AgentLayeredMemoryRequest, data)
+    try:
+        store = _layered_store_for(_agent_project_id(project_id), layer)
+        written = store.add(
+            request_model.text,
+            expected_revision=request_model.expected_revision,
+        )
+        return {
+            "project_id": _agent_project_id(project_id),
+            "layer": layer,
+            "memory": _layered_memory_payload(store),
+            "revision": int(written["revision"]),
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.patch("/agent/memory/layers/{layer}/{entry_id}", tags=["Agent"])
+async def update_agent_layered_memory(
+    layer: str,
+    entry_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentLayeredMemoryUpdateRequest, data)
+    try:
+        store = _layered_store_for(_agent_project_id(project_id), layer)
+        written = store.update(
+            entry_id,
+            request_model.text,
+            expected_revision=request_model.expected_revision,
+        )
+        return {
+            "project_id": _agent_project_id(project_id),
+            "layer": layer,
+            "memory": _layered_memory_payload(store),
+            "revision": int(written["revision"]),
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.delete("/agent/memory/layers/{layer}/{entry_id}", tags=["Agent"])
+async def remove_agent_layered_memory(
+    layer: str,
+    entry_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentLayeredMemoryDeleteRequest, data)
+    try:
+        store = _layered_store_for(_agent_project_id(project_id), layer)
+        written = store.remove(
+            entry_id,
+            expected_revision=request_model.expected_revision,
+        )
+        return {
+            "project_id": _agent_project_id(project_id),
+            "layer": layer,
+            "memory": _layered_memory_payload(store),
+            "revision": int(written["revision"]),
         }
     except Exception as exc:
         raise _agent_http_error(exc) from exc
@@ -1855,3 +1987,146 @@ async def reconcile_agent_operation(
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/goal", tags=["Agent"])
+async def get_agent_goal(session_id: str, project_id: str | None = None):
+    from ...agent_goals import goal_service_for_runtime, snapshot_payload
+
+    try:
+        from ...agent_goals import goal_evidence_for_runtime
+
+        resolved = _agent_project_id(project_id)
+        snapshot = await goal_service_for_runtime().read_goal(resolved, session_id)
+        payload = snapshot_payload(snapshot)
+        if payload is not None:
+            payload["evidence"] = goal_evidence_for_runtime().list(
+                resolved, session_id, payload["goal"]["id"]
+            )
+        return {"goal": payload}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/goal", tags=["Agent"])
+async def create_agent_goal(session_id: str, data: dict, project_id: str | None = None):
+    from yanxu_harness.goals import GoalRefused
+
+    from ...agent_goals import goal_payload, goal_service_for_runtime
+
+    objective = str(data.get("objective") or "").strip()
+    if not objective:
+        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "objective is required"})
+    max_rounds = data.get("max_rounds")
+    try:
+        record = await goal_service_for_runtime().create_goal(
+            namespace=_agent_project_id(project_id),
+            session_id=session_id,
+            objective=objective,
+            principal="author",
+            request_id=f"http:create:{session_id}:{uuid.uuid4().hex}",
+            max_rounds=max_rounds,
+            origin="host",
+        )
+        return {"goal": goal_payload(record)}
+    except GoalRefused as exc:
+        status = 409 if exc.reason_code == "goal_conflict" else 400
+        raise HTTPException(status_code=status, detail={"code": exc.reason_code, "message": str(exc)}) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/goal/action", tags=["Agent"])
+async def update_agent_goal(session_id: str, data: dict, project_id: str | None = None):
+    from yanxu_harness.goals import GoalRefused
+
+    from ...agent_goals import goal_payload, goal_service_for_runtime
+
+    action = str(data.get("action") or "").strip()
+    if action not in {"edit", "pause", "resume", "complete", "blocked", "cancel"}:
+        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "unknown action"})
+    from ...agent_goals import goal_evidence_for_runtime
+
+    resolved = _agent_project_id(project_id)
+    service = goal_service_for_runtime()
+    live = await service.read_live_goal(resolved, session_id)
+    if live is None:
+        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "no live goal"})
+    evidence = goal_evidence_for_runtime()
+    if action == "complete" and not data.get("confirm") and not evidence.list(resolved, session_id, live.goal_id):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "goal_evidence_required",
+                "message": "完成目标前需要至少一条证据，或在目标面板由作者确认。",
+            },
+        )
+    if action == "complete" and data.get("confirm"):
+        evidence.add(
+            resolved, session_id, live.goal_id,
+            kind="author_confirmation", summary=str(data.get("summary") or "作者确认完成"),
+        )
+    try:
+        record = await service.update_goal(
+            resolved,
+            session_id,
+            action=action,
+            expected_version=int(data.get("expected_version") or live.control_version),
+            principal="author",
+            request_id=f"http:{action}:{session_id}:{uuid.uuid4().hex}",
+            objective=data.get("objective"),
+            summary=data.get("summary"),
+            blocked_reason=data.get("blocked_reason"),
+            origin="host",
+        )
+        return {"goal": goal_payload(record)}
+    except GoalRefused as exc:
+        status = 409 if exc.reason_code in {"version_conflict", "goal_terminal", "goal_conflict"} else 400
+        raise HTTPException(status_code=status, detail={"code": exc.reason_code, "message": str(exc)}) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/goal/drive", tags=["Agent"])
+async def drive_agent_goal(session_id: str, data: dict, project_id: str | None = None):
+    """Explicitly advance the active goal by a bounded number of rounds."""
+    from yanxu_harness.goals import GoalDriver, GoalRefused
+
+    from ...agent_goal_launcher import AgentServiceRoundLauncher
+    from ...agent_goals import goal_payload, goal_service_for_runtime
+
+    resolved = _agent_project_id(project_id)
+    service = goal_service_for_runtime()
+    launcher = AgentServiceRoundLauncher(get_story_agent_service(), resolved, session_id)
+    driver = GoalDriver(service, launcher)
+    try:
+        report = await driver.drive(
+            namespace=resolved,
+            session_id=session_id,
+            principal="author",
+            max_rounds=max(1, min(int(data.get("max_rounds") or 1), 8)),
+        )
+    except GoalRefused as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.reason_code, "message": str(exc)}) from exc
+    return {
+        "stop": report.stop.value,
+        "detail": report.detail,
+        "rounds_started": report.rounds_started,
+        "goal": goal_payload(report.goal) if report.goal is not None else None,
+    }
+
+
+@api_router.post("/agent/sessions/{session_id}/goal/evidence", tags=["Agent"])
+async def add_agent_goal_evidence(session_id: str, data: dict, project_id: str | None = None):
+    from ...agent_goals import goal_evidence_for_runtime, goal_service_for_runtime
+
+    resolved = _agent_project_id(project_id)
+    live = await goal_service_for_runtime().read_live_goal(resolved, session_id)
+    if live is None:
+        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "no live goal"})
+    try:
+        row = goal_evidence_for_runtime().add(
+            resolved, session_id, live.goal_id,
+            kind=str(data.get("kind") or "note"),
+            summary=str(data.get("summary") or ""),
+            command=str(data.get("command") or ""),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_evidence", "message": str(exc)}) from exc
+    return {"evidence": row}

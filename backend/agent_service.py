@@ -247,6 +247,65 @@ def _author_preference_memory_prompt(sources: Sequence[Mapping[str, Any]]) -> st
         if estimate_context_tokens(candidate) <= MAX_ROUTED_AUTHOR_PREFERENCE_TOKENS:
             selected.append(block)
     return "\n\n".join(selected)
+
+
+def _layered_memory_chars(memory_snapshot: Mapping[str, Any] | None) -> int:
+    """两层注入的字符数。
+
+    它们住在系统提示里，不占上下文包的预算 —— 但要从里面扣出来，否则总量会顶破窗口。
+    """
+
+    if not isinstance(memory_snapshot, Mapping):
+        return 0
+    layered = memory_snapshot.get("layered")
+    if not isinstance(layered, Mapping):
+        return 0
+    return sum(len(str(value)) for value in layered.values())
+
+
+def _memory_cites_chapter(source: Mapping[str, Any], chapter_id: str) -> bool:
+    """这条记忆引用了指定的那一章吗？只认 `source_refs` 里的精确 id。"""
+
+    for reference in source.get("source_refs") or []:
+        if not isinstance(reference, Mapping):
+            continue
+        kind = str(reference.get("record_type") or reference.get("type") or "").strip()
+        identifier = str(reference.get("record_id") or reference.get("id") or "").strip()
+        if kind == "chapter" and identifier == chapter_id:
+            return True
+    return False
+
+
+def _layered_memory_blocks(
+    story_store: StoryStateStore,
+    turn_scope: Mapping[str, Any],
+) -> dict[str, str]:
+    """The account and project layers, rendered for this turn's scope.
+
+    The account layer goes into every scope: it only carries voice and preference, and a
+    POV chapter still has to be written in the author's voice.  The project layer is
+    author/project only — it can say "第三章那个反转先别写", which is a spoiler, so the
+    scope is the hard guarantee rather than a content rule.
+
+    Memory is an enhancement around the core story Agent: a broken file must never block
+    a turn, so both reads degrade to an empty block.
+    """
+
+    from .agent_memory_layers import account_memory_store, project_memory_store
+
+    blocks: dict[str, str] = {}
+    try:
+        blocks["author_profile"] = account_memory_store(story_store.vault_root).render()
+    except Exception:  # noqa: BLE001 - never block a turn on a memory file
+        blocks["author_profile"] = ""
+    if str(turn_scope.get("scope") or "") in {"author", "project"}:
+        try:
+            blocks["project_notes"] = project_memory_store(story_store).render()
+        except Exception:  # noqa: BLE001
+            blocks["project_notes"] = ""
+    return blocks
+
+
 MAX_SELECTED_SKILL_CHARS = 24_000
 MAX_EVENT_PAYLOAD_CHARS = 12_000
 MAX_ASSISTANT_OUTPUT_CHARS = 80_000
@@ -1658,11 +1717,20 @@ class AgentService:
     ) -> dict[str, Any]:
         memory_store = AgentMemoryStore(story_store)
         scope_fingerprint = str(context.get("policy_fingerprint") or "")
+        # 情节层不按 prompt 的字面重合筛：一条"第三章那个反转先别写"在作者说
+        # "把这段改紧一点"时同样该生效。取全部 active，按"引用了当前章节"优先、
+        # 其余按时间倒序，再交给 token 上限去截。
         candidates = memory_store.context_sources(
-            query,
-            limit=8,
+            "",
+            limit=50,
             include_working_memory=False,
         )
+        chapter_id = str(context.get("chapter_id") or "").strip()
+        if chapter_id:
+            candidates = sorted(
+                candidates,
+                key=lambda source: 0 if _memory_cites_chapter(source, chapter_id) else 1,
+            )
         pre_omitted: list[dict[str, Any]] = []
         eligible_candidates: list[Mapping[str, Any]] = candidates
         turn_scope = resolve_turn_scope(story_store, context)
@@ -1728,6 +1796,7 @@ class AgentService:
             scope_fingerprint=scope_fingerprint,
             candidate_sources=eligible_candidates,
             pre_omitted=pre_omitted,
+            layered_blocks=_layered_memory_blocks(story_store, turn_scope),
         )
 
     @staticmethod
@@ -1821,6 +1890,7 @@ class AgentService:
                 context,
                 query=query,
             )
+        char_budget = max(2_000, char_budget - _layered_memory_chars(memory_snapshot))
         with story_store.connection_scope():
             bundle = build_context(
                 notes_root,
@@ -5441,8 +5511,12 @@ class AgentService:
                 turn_context,
                 query=prompt,
             )
-            char_budget = context_input_char_budget(
-                context_window, max_output_tokens=max_output_tokens
+            char_budget = max(
+                2_000,
+                context_input_char_budget(
+                    context_window, max_output_tokens=max_output_tokens
+                )
+                - _layered_memory_chars(memory_snapshot),
             )
             token_budget = context_retrieval_token_budget(
                 context_window, max_output_tokens=max_output_tokens
@@ -7370,6 +7444,7 @@ class AgentService:
                     turn_context,
                     query=str(turn.get("prompt") or ""),
                 )
+            char_budget = max(2_000, char_budget - _layered_memory_chars(frozen_memory))
             prepared_context_bundle = self._ordinary_context_bundle(
                 turn_context,
                 frozen_memory,
@@ -7573,10 +7648,16 @@ class AgentService:
             ]
             memory_prompt = "\n\n".join(memory_blocks)
             preference_memory_prompt = _author_preference_memory_prompt(memory_sources)
+            frozen_layered = frozen_memory_snapshot.get("layered")
+            frozen_layered = frozen_layered if isinstance(frozen_layered, Mapping) else {}
             memory_snapshot = {
                 "agent_id": agent_memory.agent_id,
                 "agent_memory_revision": int(frozen_memory_snapshot.get("memory_revision") or 0),
                 "agent_memory_status": "available",
+                # 账户层与项目层：有界、每轮在场、不经过检索。它们和 `agent_memory_prompt`
+                # 是两条不同的通道 —— 前者是"作者是谁、这本书怎么工作"，后者是"作者确认过的情节笔记"。
+                "agent_author_profile": str(frozen_layered.get("author_profile") or ""),
+                "agent_project_notes": str(frozen_layered.get("project_notes") or ""),
                 # In routed mode the full, legacy memory block is not model-visible.
                 # CoreHarness adds only this prefiltered preference block when the
                 # selected workflow explicitly carries the author_preference subject.

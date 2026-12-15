@@ -40,7 +40,7 @@ export function MaterialAssociations({
   return (
     <section aria-label="关联资料" className="space-y-1">
       {relationships.length === 0 ? (
-        <p className="text-meta text-ink-3">还没有登记关联；关联按稳定 ID 维护，不按名字猜。</p>
+        <p className="text-meta text-ink-3">还没有登记关联。</p>
       ) : (
         <ul className="space-y-1">
           {relationships.map((row) => (

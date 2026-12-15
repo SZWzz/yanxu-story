@@ -127,6 +127,8 @@ test('图谱打开资料的深链在资料面异步挂载后仍选中指定条�
   await workspaceNav.getByRole('button', { name: '图谱', exact: true }).click();
   const graph = page.getByRole('region', { name: '图谱工作面' });
   await expect(graph.getByRole('button', { name: entityName, exact: true })).toBeVisible({ timeout: 10_000 });
+  // 共享 vault 里节点多、画布铺得开：不先适配，节点可能落在可视区之外（画布 overflow:hidden）。
+  await graph.getByRole('button', { name: '适配画布' }).click();
   await graph.getByRole('button', { name: entityName, exact: true }).click();
   await graph.getByRole('button', { name: '打开资料', exact: true }).click();
 

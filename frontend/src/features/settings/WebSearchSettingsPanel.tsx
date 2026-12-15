@@ -90,7 +90,7 @@ export function WebSearchSettingsPanel() {
     >
       <h2 className="text-title font-semibold">网页搜索</h2>
       <p className="mt-1 max-w-2xl text-ui text-ink-2">
-        配置 Agent 使用的搜索服务。密钥会加密保存在本机，不会回传；服务器环境变量优先于这里的选择。
+        密钥加密保存在本机；服务器环境变量优先。
       </p>
 
       {notice ? (
@@ -127,9 +127,9 @@ export function WebSearchSettingsPanel() {
             description={selectedKeyStatus?.environment ? (
               <span className="text-orange">此服务的密钥由服务器环境变量提供，环境变量优先。</span>
             ) : selectedKeyStatus?.saved ? (
-              '密钥已加密保存在本机；不会显示或发送回浏览器。'
+              '已加密保存在本机，不会回显。'
             ) : (
-              '密钥保存在本机的凭据库中。'
+              '保存在本机的凭据库中。'
             )}
             onChange={setApiKey}
           />
@@ -150,7 +150,7 @@ export function WebSearchSettingsPanel() {
         ) : (
           <p className="self-end pb-1 text-meta text-ink-3">
             {provider === 'auto'
-              ? '按 Tavily、Exa、Brave Search、SearXNG 的顺序选择已配置服务；都未配置时使用 DuckDuckGo。'
+              ? '按 Tavily、Exa、Brave、SearXNG 顺序取第一个已配置的。'
               : 'DuckDuckGo 无需 API 密钥。'}
           </p>
         )}

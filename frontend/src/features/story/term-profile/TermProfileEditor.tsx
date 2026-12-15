@@ -175,7 +175,7 @@ export function TermProfileEditor({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 id="term-profile-title" className="text-ui font-medium text-ink">术语档案</h3>
-          <p className="mt-1 max-w-prose text-meta text-ink-3">管理术语别名、所属领域和用法；词条释义保留在资料简介，首次出现位置通过故事时点查看。</p>
+          <p className="mt-1 max-w-prose text-meta text-ink-3">管理别名、领域与用法；释义写在资料简介里。</p>
         </div>
         <Button
           size="sm"

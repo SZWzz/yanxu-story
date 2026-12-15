@@ -134,3 +134,97 @@ def test_an_unknown_format_is_still_refused(tmp_path):
     narrative = NarrativeStore(store, notes_root=tmp_path)
     with pytest.raises(Exception):
         narrative.preview_delivery(format="pdf")
+
+
+def test_epub_carries_a_navigation_document(tmp_path):
+    """EPUB 3 要求有 `nav.xhtml`，并在 OPF 里声明 `properties="nav"`。
+
+    2026-12-08 实测：`_render_epub` 只写 mimetype / container.xml / content.opf /
+    chapter-N.xhtml，**没有 nav.xhtml**（`grep -c "nav.xhtml"` = 0）。缺了它，
+    部分阅读器不给目录，有的直接报错。
+    """
+    artifact = make_delivery(tmp_path, "epub")
+    with zipfile.ZipFile(artifact["artifact_path"]) as archive:
+        names = archive.namelist()
+        assert "OEBPS/nav.xhtml" in names, f"EPUB 缺导航文档；实际条目：{names}"
+        nav = archive.read("OEBPS/nav.xhtml").decode("utf-8")
+        opf = archive.read("OEBPS/content.opf").decode("utf-8")
+
+    # 导航文档要真的列出两章，并且是 EPUB 3 的 nav 形状
+    assert 'epub:type="toc"' in nav
+    assert "第一章" in nav and "第二章" in nav
+    # OPF 必须把 nav 声明成 properties="nav"，否则阅读器不认
+    assert 'properties="nav"' in opf
+
+
+def test_docx_starts_each_chapter_on_a_new_page(tmp_path):
+    """每章另起一页，否则十章连成一片连续文字。
+
+    2026-12-08 实测：`_render_docx` 只写 `w:p` / `w:r` / `w:t` / `w:b` / `w:sz`，
+    `pageBreakBefore` 出现 0 次。
+    """
+    artifact = make_delivery(tmp_path, "docx")
+    with zipfile.ZipFile(artifact["artifact_path"]) as archive:
+        document = archive.read("word/document.xml").decode("utf-8")
+
+    # 两章 → 至少一次分页（第一章在文档开头，不需要分页）
+    assert document.count("<w:pageBreakBefore/>") >= 1, (
+        "DOCX 没有章节分页；十章会连成一片连续文字"
+    )
+
+
+def test_docx_uses_heading_styles_for_chapter_titles(tmp_path):
+    """章节标题要用 Heading 样式，否则 Word 的导航窗格和目录都认不出来。"""
+    artifact = make_delivery(tmp_path, "docx")
+    with zipfile.ZipFile(artifact["artifact_path"]) as archive:
+        names = archive.namelist()
+        document = archive.read("word/document.xml").decode("utf-8")
+        assert "word/styles.xml" in names, f"DOCX 缺 styles.xml；实际条目：{names}"
+        styles = archive.read("word/styles.xml").decode("utf-8")
+
+    assert 'w:styleId="Heading1"' in styles
+    assert 'w:pStyle w:val="Heading1"' in document
+
+
+def test_delivery_can_export_a_subset_of_chapters(tmp_path):
+    """投稿/给编辑常常只要一卷或一章，不该被迫导整本。
+
+    2026-12-08 实测：`create_delivery` 走 `_ordered_delivery_chapters()`，返回全部章节，
+    没有 `chapter_ids` 参数 —— 想先导第一卷给人看，做不到。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    first = adapter.create(note_path="第一章.md", title="第一章", content="雾从河面升起。", status="completed")
+    adapter.create(note_path="第二章.md", title="第二章", content="天亮之前，雾散了。", status="completed")
+    adapter.create(note_path="第三章.md", title="第三章", content="船靠了岸。", status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+
+    artifact = narrative.create_delivery(
+        format="markdown", title="第一卷", chapter_ids=[first["id"]]
+    )
+    with open(artifact["artifact_path"], encoding="utf-8") as handle:
+        text = handle.read()
+
+    assert "雾从河面升起" in text
+    assert "雾散了" not in text, "选章导出把没选的章节也带上了"
+    assert "船靠了岸" not in text
+    assert len(artifact["manifest"]["chapters"]) == 1
+
+
+def test_delivery_refuses_an_unknown_chapter_id(tmp_path):
+    """选了一个不属于本项目的章：拒绝，不静默导出别的。"""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="第一章.md", title="第一章", content="雾从河面升起。", status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="markdown", chapter_ids=["chapter_not_here"])
+
+
+def test_delivery_without_chapter_ids_still_exports_everything(tmp_path):
+    """不传 `chapter_ids` 时行为不变：整本导出。"""
+    artifact = make_delivery(tmp_path, "markdown")
+    with open(artifact["artifact_path"], encoding="utf-8") as handle:
+        text = handle.read()
+    assert "雾从河面升起" in text and "雾散了" in text

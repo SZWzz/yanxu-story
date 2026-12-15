@@ -26,6 +26,13 @@ export interface CommitRow {
   created_at: string;
 }
 
+export interface DiffItem {
+  id: string;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 /** One collection in the server's diff. The list is fixed by `DIFF_COLLECTIONS` below. */
 export interface CommitCollection {
   name: string;
@@ -33,6 +40,12 @@ export interface CommitCollection {
   removed: number;
   changed: number;
   sample: string[];
+  /** 具体条目：面板要能展开到字段级，而不是只给一个计数。 */
+  items?: {
+    added: DiffItem[];
+    removed: DiffItem[];
+    changed: DiffItem[];
+  };
 }
 
 export interface CommitDiff {
@@ -57,9 +70,8 @@ const BASE = '/api/story/commits';
 export const DIFF_COLLECTIONS = [
   'entities',
   'relationships',
-  'proposals',
+  'blueprint_heads',
   'chapters',
-  'chapter_revisions',
   'facts',
   'threads',
   'audits',
@@ -157,10 +169,17 @@ export async function fetchCommits(projectId: string, limit = 50): Promise<Commi
   return { kind: 'ok', commits: rows as CommitRow[] };
 }
 
-export async function fetchCommitDiff(projectId: string, commitId: string): Promise<DiffResult> {
+export async function fetchCommitDiff(
+  projectId: string,
+  commitId: string,
+  targetCommitId?: string,
+): Promise<DiffResult> {
+  const target = targetCommitId
+    ? `&target_commit_id=${encodeURIComponent(targetCommitId)}`
+    : '';
   const sent = await send(
     'GET',
-    `${BASE}/${encodeURIComponent(commitId)}/diff?project_id=${encodeURIComponent(projectId)}`,
+    `${BASE}/${encodeURIComponent(commitId)}/diff?project_id=${encodeURIComponent(projectId)}${target}`,
   );
   if ('kind' in sent) return sent;
   if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
@@ -175,12 +194,34 @@ export async function fetchCommitDiff(projectId: string, commitId: string): Prom
     }
     const ids = (list: unknown[]) =>
       list.map((item) => String((item as Record<string, unknown>)?.id ?? '')).filter(Boolean);
+    const record = (value: unknown): Record<string, unknown> =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : {};
+    const itemsOf = (list: unknown[]): DiffItem[] =>
+      list.map((item) => {
+        const row = record(item);
+        return { id: String(row.id ?? ''), ...row } as DiffItem;
+      }).filter((item) => item.id);
+    const changedItems: DiffItem[] = entry.changed.map((item) => {
+      const row = record(item);
+      return {
+        id: String(row.id ?? ''),
+        before: record(row.before),
+        after: record(row.after),
+      };
+    }).filter((item) => item.id);
     collections.push({
       name,
       added: entry.added.length,
       removed: entry.removed.length,
       changed: entry.changed.length,
       sample: [...ids(entry.added), ...ids(entry.removed), ...ids(entry.changed)].slice(0, 3),
+      items: {
+        added: itemsOf(entry.added),
+        removed: itemsOf(entry.removed),
+        changed: changedItems,
+      },
     });
   }
   return {
@@ -234,4 +275,87 @@ export async function restoreCommit(projectId: string, commitId: string): Promis
     return { kind: 'failed', detail: '恢复的答复对不上要恢复的那一条，按没成功处理' };
   }
   return { kind: 'ok', commit, checkpoint: rowOf(body?.checkpoint) };
+}
+
+export interface CommitPage {
+  commits: CommitRow[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  tags: { name: string; commit_id: string; created_at: string }[];
+}
+
+export type CommitPageResult = { kind: 'ok'; page: CommitPage } | Unauthorized | Failure;
+
+/** One page of commits with the project's tags. The timeline walks this with `nextCursor`. */
+export async function fetchCommitPage(
+  projectId: string,
+  options: { limit?: number; cursor?: string | null } = {},
+): Promise<CommitPageResult> {
+  const limit = options.limit ?? 50;
+  const cursor = options.cursor ? `&cursor=${encodeURIComponent(options.cursor)}` : '';
+  const sent = await send('GET', withProject(projectId, `&limit=${limit}${cursor}`));
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return { kind: 'failed', detail: refusalMessage(sent.payload, sent.response.status) };
+  const body = sent.payload as Record<string, unknown> | null;
+  if (!Array.isArray(body?.commits)) return { kind: 'failed', detail: 'malformed commit list' };
+  const rows = body.commits.map(rowOf);
+  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed commit row' };
+  const tags = Array.isArray(body?.tags)
+    ? (body.tags as unknown[])
+        .map((item) => {
+          const row = item as Record<string, unknown> | null;
+          if (!row || typeof row.name !== 'string' || typeof row.commit_id !== 'string') return null;
+          return {
+            name: row.name,
+            commit_id: row.commit_id,
+            created_at: typeof row.created_at === 'string' ? row.created_at : '',
+          };
+        })
+        .filter((item): item is { name: string; commit_id: string; created_at: string } => item !== null)
+    : [];
+  return {
+    kind: 'ok',
+    page: {
+      commits: rows as CommitRow[],
+      nextCursor: typeof body?.next_cursor === 'string' ? body.next_cursor : null,
+      hasMore: body?.has_more === true,
+      tags,
+    },
+  };
+}
+
+export type TagResult =
+  | { kind: 'ok'; tag: { name: string; commit_id: string } }
+  | Refused
+  | NotFound
+  | Unauthorized
+  | Failure;
+
+export async function createCommitTag(
+  projectId: string,
+  commitId: string,
+  name: string,
+): Promise<TagResult> {
+  const sent = await send(
+    'POST',
+    `${BASE}/${encodeURIComponent(commitId)}/tags?project_id=${encodeURIComponent(projectId)}`,
+    { name },
+  );
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
+  const tag = (sent.payload as { tag?: unknown } | null)?.tag as Record<string, unknown> | undefined;
+  if (!tag || typeof tag.name !== 'string' || typeof tag.commit_id !== 'string') {
+    return { kind: 'failed', detail: 'malformed tag' };
+  }
+  return { kind: 'ok', tag: { name: tag.name, commit_id: tag.commit_id } };
+}
+
+export async function deleteCommitTag(projectId: string, name: string): Promise<TagResult> {
+  const sent = await send(
+    'DELETE',
+    `/api/story/commit-tags/${encodeURIComponent(name)}?project_id=${encodeURIComponent(projectId)}`,
+  );
+  if ('kind' in sent) return sent;
+  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
+  return { kind: 'ok', tag: { name, commit_id: '' } };
 }

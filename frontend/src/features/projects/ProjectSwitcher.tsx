@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertDialog, Description, Form, Label, ListBox, Modal } from '@heroui/react';
+import { Xmark } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -108,11 +109,19 @@ export function ProjectSwitcher({
           data-testid="project-switcher"
           className="flex max-h-[min(560px,86dvh)] w-full max-w-[560px] flex-col overflow-hidden rounded-window bg-surface p-4 text-ui text-ink shadow-overlay"
         >
-          <Modal.Header className="flex shrink-0 items-center gap-2">
-            <Modal.Heading className="text-title font-semibold">项目</Modal.Heading>
-            <p className="text-ui text-ink-3">每个项目有自己的文稿、故事资料和对话</p>
-            <Button className="ml-auto" size="sm" variant="ghost" onClick={onClose}>
-              关闭
+          <Modal.Header className="flex shrink-0 flex-row items-start gap-3 text-left">
+            <div className="min-w-0 flex-1">
+              <Modal.Heading className="text-title font-semibold">项目</Modal.Heading>
+              <p className="mt-1 text-ui text-ink-3">每个项目有自己的文稿、故事资料和对话</p>
+            </div>
+            <Button
+              size="sm"
+              variant="quiet"
+              aria-label="关闭"
+              onClick={onClose}
+              className="-mr-1 shrink-0"
+            >
+              <Xmark width={14} height={14} aria-hidden="true" />
             </Button>
           </Modal.Header>
 
@@ -136,7 +145,7 @@ export function ProjectSwitcher({
                   <div className="rounded-control border border-line bg-inset p-3">
                     <p className="text-ui font-medium">还没有项目</p>
                     <p className="mt-1 text-ui text-ink-2">
-                      你现在写的对话和文稿都属于下面这个还没命名的项目。给它起个名字，或者新建一个。
+                      这个项目还没命名。给它起个名字，或新建一个。
                     </p>
                   </div>
                 ) : (
@@ -177,26 +186,6 @@ export function ProjectSwitcher({
                   </ListBox>
                 )}
 
-                {selectedProject ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      disabled={selectedProject.id === currentProjectId}
-                      onClick={() => onSwitched(selectedProject.id)}
-                    >
-                      切换项目
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      onClick={() => setDeleting(selectedProject)}
-                      aria-label={`删除项目 ${selectedProject.name}`}
-                    >
-                      删除
-                    </Button>
-                  </div>
-                ) : null}
-
                 {unclaimed.length > 0 ? (
                   <div className="rounded-control border border-line bg-inset p-3" data-testid="unclaimed-projects">
                     <p className="text-ui font-medium text-ink-2">可恢复的项目</p>
@@ -212,12 +201,6 @@ export function ProjectSwitcher({
                   </div>
                 ) : null}
 
-                <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={() => setPanel('new')}>
-                    新建项目
-                  </Button>
-                  {onOpenSetup ? <Button size="sm" variant="quiet" onClick={onOpenSetup}>初始化设置</Button> : null}
-                </div>
               </div>
             ) : null}
 
@@ -247,6 +230,44 @@ export function ProjectSwitcher({
               />
             ) : null}
           </Modal.Body>
+
+          {panel === 'list' && !deleting ? (
+            <div
+              className="mt-3 flex shrink-0 items-center gap-2 border-t border-line pt-3"
+              data-testid="project-switcher-actions"
+            >
+              <Button size="sm" onClick={() => setPanel('new')}>
+                新建项目
+              </Button>
+              {onOpenSetup ? (
+                <Button size="sm" variant="quiet" onClick={onOpenSetup}>
+                  初始化设置
+                </Button>
+              ) : null}
+              <span className="flex-1" />
+              {selectedProject ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    className="text-red"
+                    onClick={() => setDeleting(selectedProject)}
+                    aria-label={`删除项目 ${selectedProject.name}`}
+                  >
+                    删除
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={selectedProject.id === currentProjectId}
+                    onClick={() => onSwitched(selectedProject.id)}
+                  >
+                    切换项目
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>
@@ -359,7 +380,6 @@ function NewProjectPanel({
         <p className="text-meta text-ink-3" data-testid="new-project-workspace">
           会创建在当前工作区：
           <code className="break-all font-mono">{catalog.workspaceRoot}</code>
-          （每个项目按自己的 ID 隔离，不在这里另选目录。）
         </p>
       ) : null}
       <ProjectTextField

@@ -1,0 +1,485 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { fetchCommitDiff, fetchCommitPage } from '../../services/history';
+import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintDraft } from '../blueprint/services';
+import { useBlueprintStore } from '../blueprint/state';
+import { fetchPendingProposals } from '../../services/version';
+import { VersionWorkspace } from './VersionWorkspace';
+
+vi.mock('../../services/history', () => ({
+  fetchCommitPage: vi.fn(),
+  fetchCommitDiff: vi.fn(),
+  restoreCommit: vi.fn(),
+  createCommitTag: vi.fn(),
+  deleteCommitTag: vi.fn(),
+}));
+
+vi.mock('../../services/story', () => ({
+  fetchChapters: vi.fn(async () => ({ kind: 'ok', chapters: [] })),
+  fetchEntities: vi.fn(async () => ({
+    kind: 'ok',
+    entities: [
+      { id: 'ent_31b2f41419984561915436e15298a18d', name: '顾宁' },
+      { id: 'ent_6e5fed27d0c34a6ab78488ff78f71d66', name: '玉佩' },
+    ],
+    options: [],
+  })),
+}));
+
+vi.mock('../../services/version', () => ({
+  fetchChapterRevisions: vi.fn(async () => ({ kind: 'ok', revisions: [] })),
+  fetchChapterRevision: vi.fn(async () => ({ kind: 'not-found' })),
+  fetchPendingProposals: vi.fn(async () => ({ kind: 'ok', proposals: [] })),
+  fetchPendingCanonProposals: vi.fn(async () => ({ kind: 'ok', proposals: [] })),
+}));
+
+vi.mock('../../services/documents', () => ({
+  fetchDocumentTree: vi.fn(async () => ({ kind: 'ok', notes: {}, documents: [] })),
+  readDocument: vi.fn(async () => ({ kind: 'failed', detail: 'not used' })),
+  saveDocument: vi.fn(async () => ({ kind: 'failed', detail: 'not used' })),
+}));
+
+vi.mock('../blueprint/services', () => ({
+  fetchBlueprintChapters: vi.fn(async () => ({ kind: 'ok', value: { items: [], next_cursor: null, has_more: false } })),
+  fetchBlueprintCurrent: vi.fn(async () => ({ kind: 'not-found' })),
+  fetchBlueprintHistory: vi.fn(async () => ({ kind: 'ok', value: { items: [], next_cursor: null, has_more: false } })),
+  fetchBlueprintRevision: vi.fn(async () => ({ kind: 'not-found' })),
+  restoreBlueprintRevision: vi.fn(async () => ({ kind: 'unknown', detail: 'not used' })),
+  fetchBlueprintDraft: vi.fn(async () => ({ kind: 'ok', value: { content: {} } })),
+  adoptBlueprintDraft: vi.fn(async () => ({ kind: 'ok', value: {} })),
+  rejectBlueprintProposal: vi.fn(async () => ({ kind: 'ok', value: {} })),
+}));
+
+const commit = {
+  id: 'commit_aaaaaaaaaaaa',
+  project_id: 'alpha',
+  message: '玉佩线进度同步至第十章',
+  author: '作者',
+  parent_id: null,
+  created_at: '2026-12-11T09:12:00+00:00',
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(fetchCommitPage).mockResolvedValue({
+    kind: 'ok',
+    page: { commits: [commit], nextCursor: null, hasMore: false, tags: [] },
+  } as never);
+  vi.mocked(fetchCommitDiff).mockResolvedValue({
+    kind: 'ok',
+    diff: {
+      baseCommitId: commit.id,
+      targetCommitId: null,
+      projectChanged: false,
+      collections: [
+        {
+          name: 'entities',
+          added: 1,
+          removed: 0,
+          changed: 0,
+          sample: ['entity_1'],
+          items: { added: [{ id: 'entity_1', name: '小满' }], removed: [], changed: [] },
+        },
+      ],
+    },
+  } as never);
+});
+
+describe('version workspace', () => {
+  it('shows the three tabs and the commit timeline', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    expect(screen.getByTestId('version-tab-canon')).toBeTruthy();
+    expect(screen.getByTestId('version-tab-prose')).toBeTruthy();
+    expect(screen.getByTestId('version-tab-blueprint')).toBeTruthy();
+
+    await waitFor(() => expect(screen.getByTestId('version-commit-row')).toBeTruthy());
+    expect(screen.getAllByText('玉佩线进度同步至第十章').length).toBeGreaterThan(0);
+  });
+
+  it('renders the diff items, not just counts', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-entities')).toBeTruthy());
+    expect(screen.getByText('小满')).toBeTruthy();
+    expect(screen.getByText('1 新增 · 0 删除 · 0 修改')).toBeTruthy();
+  });
+});
+
+describe('blueprint tab', () => {
+  it('asks the directory for at most 50 scopes', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    fireEvent.click(screen.getByTestId('version-tab-blueprint'));
+
+    await waitFor(() => expect(fetchBlueprintChapters).toHaveBeenCalled());
+    const [, options] = vi.mocked(fetchBlueprintChapters).mock.calls[0];
+    // 服务端把 limit 卡在 1..50；传 100 会被 422 拒掉，面板只会显示一句"读取失败"。
+    expect(options?.limit).toBeLessThanOrEqual(50);
+  });
+});
+
+describe('proposals tab', () => {
+  it('lists pending proposals across scopes', async () => {
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [
+        {
+          id: 'draft_book',
+          scope_key: 'book',
+          scope_kind: 'book',
+          scope_label: '全书蓝图',
+          chapter_id: null,
+          revision: 1,
+          origin: 'ai',
+          status: 'proposed',
+          content_hash: 'h1',
+          base_content_hash: 'h0',
+          base_adopted_revision_id: null,
+          source: { kind: 'agent_tool_call', id: 'call_1' },
+          freshness: { state: 'fresh' },
+          created_at: '2026-12-11T06:35:41+00:00',
+          updated_at: '2026-12-11T06:35:41+00:00',
+        },
+        {
+          id: 'draft_chapter',
+          scope_key: 'chapter:c1',
+          scope_kind: 'chapter',
+          scope_label: '第一章',
+          chapter_id: 'c1',
+          revision: 1,
+          origin: 'ai',
+          status: 'proposed',
+          content_hash: 'h2',
+          base_content_hash: 'h0',
+          base_adopted_revision_id: null,
+          source: { kind: 'agent_tool_call', id: 'call_2' },
+          freshness: { state: 'fresh' },
+          created_at: '2026-12-11T06:39:20+00:00',
+          updated_at: '2026-12-11T06:39:20+00:00',
+        },
+      ],
+    } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('version-tab-proposals'));
+
+    await waitFor(() => expect(screen.getAllByTestId('version-proposal-row')).toHaveLength(2));
+    expect(screen.getAllByText('全书蓝图').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('第一章').length).toBeGreaterThan(0);
+  });
+});
+
+describe('copy proposal to edit', () => {
+  it('hands the proposal content to the blueprint workspace instead of seeding it here', async () => {
+    const onOpenBlueprint = vi.fn();
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        scope: { kind: 'book' },
+        content: { kind: 'book', premise: '当前前提' },
+        adopted_revision_id: null,
+        content_hash: 'h0',
+        alignment: 'empty',
+        chapter_revision_id: null,
+        chapter_updated_at: null,
+        target_ref: { chapter_id: null, current_content_hash: 'h0', adopted_revision_id: null, book_revision_id: null, book_hash: '' },
+        draft_source: null,
+        diagnostics: [],
+      },
+    } as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+      kind: 'ok',
+      value: { content: { kind: 'book', premise: '提案前提' } },
+    } as never);
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [
+        {
+          id: 'draft_book',
+          scope_key: 'book',
+          scope_kind: 'book',
+          scope_label: '全书蓝图',
+          chapter_id: null,
+          revision: 1,
+          origin: 'ai',
+          status: 'proposed',
+          content_hash: 'h1',
+          base_content_hash: 'h0',
+          base_adopted_revision_id: null,
+          source: null,
+          freshness: { state: 'fresh' },
+          created_at: '2026-12-11T06:35:41+00:00',
+          updated_at: '2026-12-11T06:35:41+00:00',
+        },
+      ],
+    } as never);
+
+    render(
+      <VersionWorkspace projectId="alpha" onClose={() => {}} onOpenBlueprint={onOpenBlueprint} />,
+    );
+    fireEvent.click(screen.getByTestId('version-tab-proposals'));
+    await waitFor(() => expect(screen.getByTestId('version-proposal-row')).toBeTruthy());
+    fireEvent.click(screen.getByTestId('version-proposal-row'));
+    await waitFor(() => expect(screen.getByRole('button', { name: '以此提案编辑' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '以此提案编辑' }));
+
+    expect(onOpenBlueprint).toHaveBeenCalledWith('book');
+    const request = useBlueprintStore.getState().copyRequest;
+    expect(request?.scopeKey).toBe('book');
+    expect((request?.content as { premise?: string }).premise).toBe('提案前提');
+  });
+});
+
+describe('canon diff labels', () => {
+  it('names the blueprint scope instead of printing a revision id', async () => {
+    vi.mocked(fetchCommitDiff).mockResolvedValue({
+      kind: 'ok',
+      diff: {
+        baseCommitId: 'commit_aaaaaaaaaaaa',
+        targetCommitId: null,
+        projectChanged: false,
+        collections: [
+          {
+            name: 'blueprint_heads',
+            added: 1,
+            removed: 0,
+            changed: 0,
+            sample: ['blueprint_rev_33b72d44be0641b08bc351b049ff5aa5'],
+            items: {
+              added: [
+                {
+                  id: 'blueprint_rev_33b72d44be0641b08bc351b049ff5aa5',
+                  scope_key: 'book',
+                  chapter_id: null,
+                  current_revision_id: 'blueprint_rev_33b72d44be0641b08bc351b049ff5aa5',
+                },
+              ],
+              removed: [],
+              changed: [],
+            },
+          },
+        ],
+      },
+    } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-blueprint_heads')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-blueprint_heads');
+    expect(block.textContent).toContain('全书蓝图');
+    expect(block.textContent).not.toContain('blueprint_rev_33b72d44be0641b08bc351b049ff5aa5');
+  });
+});
+
+describe('canon diff words', () => {
+  beforeEach(() => {
+    vi.mocked(fetchCommitDiff).mockResolvedValue({
+      kind: 'ok',
+      diff: {
+        baseCommitId: 'commit_aaaaaaaaaaaa',
+        targetCommitId: null,
+        projectChanged: false,
+        collections: [
+          {
+            name: 'facts',
+            added: 1,
+            removed: 0,
+            changed: 0,
+            sample: ['fact_1'],
+            items: {
+              added: [
+                {
+                  id: 'fact_59a8ca10d8064167b66f648b73b0df45',
+                  subject_entity_id: 'ent_31b2f41419984561915436e15298a18d',
+                  predicate: '持有',
+                  object_entity_id: 'ent_6e5fed27d0c34a6ab78488ff78f71d66',
+                  status: 'active',
+                },
+              ],
+              removed: [],
+              changed: [],
+            },
+          },
+          {
+            name: 'job_events',
+            added: 1,
+            removed: 0,
+            changed: 0,
+            sample: ['event_1'],
+            items: {
+              added: [
+                {
+                  id: 'job_4b0c4e201e954421ac8b87e7cf73f984_evt_1',
+                  job_id: 'job_4b0c4e201e954421ac8b87e7cf73f984',
+                  event_type: 'queued',
+                  seq: 1,
+                },
+              ],
+              removed: [],
+              changed: [],
+            },
+          },
+        ],
+      },
+    } as never);
+  });
+
+  it('names the entity and predicate instead of the fact id', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-facts')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-facts');
+    expect(block.textContent).toContain('顾宁');
+    expect(block.textContent).toContain('持有');
+    expect(block.textContent).toContain('玉佩');
+    expect(block.textContent).not.toContain('ent_31b2f41419984561915436e15298a18d');
+  });
+
+  it('names the job event by its type, not by an id', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-job_events')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-job_events');
+    expect(block.textContent).toContain('排队');
+    expect(block.textContent).not.toContain('job_4b0c4e201e954421ac8b87e7cf73f984');
+  });
+});
+
+describe('canon diff stays readable', () => {
+  const chapterId = 'chapter_c13e4d1ca29742dfab26a589c4a9cfe9';
+  const contractBefore = {
+    goals: [
+      { id: 'g1', text: '让「无名」变成一道规矩门槛。' },
+      { id: 'g4', text: '白疤线再靠近一格。' },
+    ],
+    blueprint: {
+      schema_version: 1,
+      purpose: '接第五章末那句「有人在给他算日子」，先把矿坑这口的账改一遍。',
+      direction: '第三人称限知，视角锁死顾宁。',
+      outline: [{ id: 'o1', text: '重造役籍。' }],
+      adopted_revision_id: 'blueprint_rev_e0c50cb9117c4162b486f8e7afd7adfe',
+    },
+    thread_plans: [{ note: '玉佩线本章不推进线索。', thread_id: 'thread_a3178ca7bcb24a10901c84fd64ab275e' }],
+  };
+  const contractAfter = {
+    ...contractBefore,
+    goals: [
+      { id: 'g1', text: '让「无名」变成一道规矩门槛。' },
+      { id: 'g4', text: '白疙线再靠近一格。' },
+    ],
+    blueprint: {
+      ...contractBefore.blueprint,
+      adopted_revision_id: 'blueprint_rev_33b72d44be0641b08bc351b049ff5aa5',
+      thread_plans: [{ note: '【挂线修正】改挂白疙线。', thread_id: 'thread_7c312b8abfba410e824b6cd95472ddf1' }],
+    },
+  };
+
+  beforeEach(() => {
+    vi.mocked(fetchCommitDiff).mockResolvedValue({
+      kind: 'ok',
+      diff: {
+        baseCommitId: 'commit_aaaaaaaaaaaa',
+        targetCommitId: null,
+        projectChanged: false,
+        collections: [
+          {
+            name: 'chapters',
+            added: 0,
+            removed: 0,
+            changed: 1,
+            sample: [chapterId],
+            items: {
+              added: [],
+              removed: [],
+              changed: [
+                {
+                  id: chapterId,
+                  before: {
+                    id: chapterId,
+                    title: '第六章 册上无名',
+                    updated_at: '2026-12-11T04:46:05.669704+00:00',
+                    contract: contractBefore,
+                  },
+                  after: {
+                    id: chapterId,
+                    title: '第六章 册上无名',
+                    updated_at: '2026-12-11T09:12:52.416178+00:00',
+                    contract: contractAfter,
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    } as never);
+  });
+
+  it('never dumps a structured field as raw json', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-chapters')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-chapters');
+    expect(block.textContent).not.toContain('"goals"');
+    expect(block.textContent).not.toContain('schema_version');
+  });
+
+  it('formats timestamps instead of printing iso strings', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-chapters')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-chapters');
+    expect(block.textContent).toContain('2026-12-11');
+    expect(block.textContent).not.toContain('T04:46:05.669704');
+  });
+});
+
+describe('canon diff deep changes', () => {
+  it('says which goal was rewritten instead of printing the whole contract', async () => {
+    const chapterId = 'chapter_c13e4d1ca29742dfab26a589c4a9cfe9';
+    const beforeContract = {
+      goals: [{ id: 'g4', text: '白疤线再靠近一格。' }],
+      blueprint: { adopted_revision_id: 'blueprint_rev_e0c50cb9117c4162b486f8e7afd7adfe' },
+    };
+    const afterContract = {
+      goals: [{ id: 'g4', text: '白疱线再靠近一格。' }],
+      blueprint: { adopted_revision_id: 'blueprint_rev_33b72d44be0641b08bc351b049ff5aa5' },
+    };
+    vi.mocked(fetchCommitDiff).mockResolvedValue({
+      kind: 'ok',
+      diff: {
+        baseCommitId: 'commit_aaaaaaaaaaaa',
+        targetCommitId: null,
+        projectChanged: false,
+        collections: [
+          {
+            name: 'chapters',
+            added: 0,
+            removed: 0,
+            changed: 1,
+            sample: [chapterId],
+            items: {
+              added: [],
+              removed: [],
+              changed: [
+                { id: chapterId, before: { id: chapterId, contract: beforeContract }, after: { id: chapterId, contract: afterContract } },
+              ],
+            },
+          },
+        ],
+      },
+    } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    await waitFor(() => expect(screen.getByTestId('version-collection-chapters')).toBeTruthy());
+    const block = screen.getByTestId('version-collection-chapters');
+    expect(block.textContent).toContain('白疤线再靠近一格');
+    expect(block.textContent).toContain('白疱线再靠近一格');
+    expect(block.textContent).toContain('采用版本');
+    expect(block.textContent).not.toContain('{"goals"');
+  });
+});

@@ -91,6 +91,11 @@ def main():
         sys.executable, "-m", "uvicorn",
         "backend.main:app",
         "--reload",
+        # Plugin installs/uninstalls create and delete thousands of .py files under
+        # plugins/ (venvs), and note saves touch data/. Neither is application code;
+        # reloading on them restarts the live workspace for no reason.
+        "--reload-exclude", "plugins",
+        "--reload-exclude", "data",
         "--host", host,
         "--port", port,
         "--timeout-graceful-shutdown", "2"

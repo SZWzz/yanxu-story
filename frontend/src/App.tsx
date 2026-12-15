@@ -121,6 +121,17 @@ export function App() {
 
   const accountLoading = Boolean(identityConfigured && identityProbe === null);
 
+  /**
+   * 首页问候里用的作者名。只取"真的是一个人"的那一种：账号模式的显示名。
+   * 密码工作区的 displayName 是「本地工作区」，把它拼进问候会变成
+   * 「本地工作区，今天想把故事推进到哪一步？」——那是设备名，不是人。
+   */
+  const authorName = useMemo(() => {
+    if (account?.mode !== 'identity') return '';
+    const name = account.displayName.trim();
+    return name && name !== '账号' ? name : '';
+  }, [account]);
+
   const recheckIdentity = useCallback(() => {
     if (state.kind !== 'ready' || !state.config.identity?.configured) return;
     setIdentityProbe(null);
@@ -411,6 +422,7 @@ export function App() {
       config={state.config}
       account={account}
       accountLoading={accountLoading}
+      authorName={authorName}
       onAccountLogout={() => void logoutAccount()}
       onAccountRelogin={leaveForSignIn}
       onAccountSwitch={() => void logoutAccount()}

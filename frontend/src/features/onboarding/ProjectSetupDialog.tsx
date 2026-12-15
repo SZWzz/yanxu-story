@@ -128,7 +128,7 @@ export function ProjectSetupDialog({ setup, projectId, workspaceRoot, onProjects
             {step === 'workspace' ? <section aria-labelledby={titleId} className="space-y-4">
               <div className="space-y-2"><h2 id={titleId} className="text-title font-semibold">确认存储位置</h2><p className="text-ui leading-relaxed text-ink-2">作品、文稿和资料都会保存在这个工作区内。</p></div>
               <div className="flex min-w-0 items-start gap-3 rounded-control bg-field p-3"><Folder aria-hidden className="mt-1 size-5 shrink-0 text-ink-2" /><code className="min-w-0 break-all font-mono text-ui leading-relaxed">{workspaceRoot || '存储位置暂时无法确认'}</code></div>
-              {bridge ? <><Button size="sm" variant="quiet" className="min-h-11 sm:min-h-8" onClick={() => void switchWorkspace()} disabled={busy || switchingWorkspace}>{busy ? '正在选择…' : '更改位置…'}</Button><p className="text-ui leading-relaxed text-ink-2">可以选择已有工作区。更改位置会打开另一个工作区，原有文件仍保留在原位置。</p></> : <p className="text-ui leading-relaxed text-ink-2">这是浏览器连接的本地服务目录。更改位置需在服务启动配置中设置；桌面版可以直接选择文件夹。</p>}
+              {bridge ? <><Button size="sm" variant="quiet" className="min-h-11 sm:min-h-8" onClick={() => void switchWorkspace()} disabled={busy || switchingWorkspace}>{busy ? '正在选择…' : '更改位置…'}</Button><p className="text-ui leading-relaxed text-ink-2">更换工作区后，原有文件仍留在原位置。</p></> : <p className="text-ui leading-relaxed text-ink-2">浏览器版的位置由启动配置决定；桌面版可直接选择文件夹。</p>}
               {switchingWorkspace ? <p role="status" className="text-ui text-ink-2">正在打开所选工作区，请等待本地服务重新就绪…</p> : null}
             </section> : null}
             {step === 'project' ? <section className="space-y-4">

@@ -670,6 +670,9 @@ export interface StoryGraphNode {
   label: string;
   status: string;
   level: number;
+  /** 资料节点的别名与简介：图谱搜索要能搜到「示例人物」「灯座夹层」这类词。 */
+  aliases?: string[];
+  summary?: string;
   scope?: Record<string, unknown>;
 }
 export interface StoryGraphEdge {
@@ -3072,4 +3075,43 @@ export async function fetchEntityAppearances(
     return { kind: 'failed', detail: '出场响应结构无效' };
   }
   return { kind: 'ok', appearances: { chapters: body.chapters, total: body.total ?? body.chapters.length } };
+}
+
+/* ── 本章字数目标（2026-12-13） ───────────────────────────────────────── */
+
+export type ChapterWordTargetResult =
+  | { kind: 'ok'; words: number | null }
+  | Unauthorized
+  | Failure;
+
+export async function fetchChapterWordTarget(
+  projectId: string,
+  chapterId: string,
+): Promise<ChapterWordTargetResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/chapters/${encodeURIComponent(chapterId)}/word-target?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const body = result.payload as { target?: { words?: unknown } | null } | null;
+  const words = body?.target?.words;
+  return { kind: 'ok', words: typeof words === 'number' ? words : null };
+}
+
+export async function saveChapterWordTarget(
+  projectId: string,
+  chapterId: string,
+  words: number | null,
+): Promise<ChapterWordTargetResult> {
+  const result = await send(
+    'PUT',
+    `${ENDPOINT}/chapters/${encodeURIComponent(chapterId)}/word-target?${query(projectId, {})}`,
+    { words },
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const body = result.payload as { target?: { words?: unknown } | null } | null;
+  const stored = body?.target?.words;
+  return { kind: 'ok', words: typeof stored === 'number' ? stored : null };
 }

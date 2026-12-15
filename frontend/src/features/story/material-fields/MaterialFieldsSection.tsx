@@ -408,7 +408,7 @@ export function MaterialFieldsSection({
 
       {!open ? (
         <p className="mt-1 text-meta text-ink-3">
-          扩展属性按需展开：这一块只用作者自己定义的字段，默认仅作者查阅。
+          只用作者自己定义的字段。
         </p>
       ) : null}
 

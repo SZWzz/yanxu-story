@@ -51,12 +51,8 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   expect(await field.evaluate((node) => ({ radius: getComputedStyle(node).borderRadius, px: getComputedStyle(node).paddingLeft, py: getComputedStyle(node).paddingTop, gap: getComputedStyle(node).gap })))
     .toEqual({ radius: '10px', px: '16px', py: '14px', gap: '6px' });
   await expect(page.getByRole('button', { name: '保存工作副本' })).not.toBeVisible();
-  const strip = page.getByTestId('blueprint-version-strip');
-  const versionsTrigger = strip.getByRole('button', { name: '版本与提案' });
-  await expect(versionsTrigger).toContainText('0 条待处理提案');
-  await expect(versionsTrigger).toHaveAttribute('aria-expanded', 'false');
-  const stripRect = (await strip.boundingBox())!;
-  expect(Math.abs(stripRect.y + stripRect.height - cardRect.y - cardRect.height)).toBeLessThan(2);
+  // 2026-12-11：提案与版本历史搬去版本管理页，内容面最后一格是「让 AI 拟定提案」。
+  await expect(workspace.getByRole('region', { name: '蓝图 AI 动作' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('blueprint-desktop-light.png') });
   const search = directory.getByRole('searchbox', { name: '搜索章节' });
   await search.fill(title);

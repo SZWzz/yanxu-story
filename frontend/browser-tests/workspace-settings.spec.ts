@@ -28,7 +28,7 @@ test('工作区分组显示后端报告的位置，并不冒充桌面版', async
   await expect(page.getByTestId('workspace-root')).toHaveText(config.workspaceRoot);
   await expect(page.getByTestId('workspace-browser-note')).toBeVisible();
   await expect(page.getByTestId('workspace-switch')).toHaveCount(0);
-  await expect(page.getByText(/旧位置的数据不会移动、复制或删除/)).toBeVisible();
+  await expect(page.getByText(/更换位置不会移动旧数据/)).toBeVisible();
 });
 
 test('窄窗口里工作区分组可达且不横向溢出', async ({ page, request }) => {
