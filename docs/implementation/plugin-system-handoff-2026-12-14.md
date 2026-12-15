@@ -110,3 +110,20 @@ scripts/verify_plugin_sandbox_linux.sh
 - macOS：插件可用，系统沙箱已验收。
 - Linux：插件可用；root 容器已验收，非 root 桌面待验收。
 - Windows：**不支持插件**，明确拒绝启动；不声称“三平台沙箱已完成”。
+
+## 2026-12-15：`provider:read` 与 `provider.credential`
+
+- `yanxu-plugin-sdk` 0.2.0 新增 `provider:read`；应用 `vendor/plugin-sdk/`、pin 摘要、
+  `requirements.txt`、`pyproject.toml` 同步到 0.2.0。
+- `backend/plugin_story_api.py#PluginStoryApi` 新增宿主调用 `provider.credential`：需要
+  `provider:read`，只接受 `command-code`（别名归一化），返回作者的明文 Key；结果只经插件
+  子进程 stdio RPC，不进 HTTP 响应/日志。
+- `backend/plugin_packages.py` 权限表加入 `provider:read`；设置 → 插件安装审阅显示
+  「读取模型供应商密钥」；`docs/PLUGINS.md` 补充权限表与方法说明。
+- 测试：`tests/test_plugin_story_api.py` 新增权限门、provider 白名单、未配置、真实沙箱桥
+  往返与 manifest 权限用例；`tests/test_plugin_packages.py` 新增权限用例；
+  前端 `PluginsSettingsPanel.test.tsx` 新增标签用例。
+- 验证：插件相关 Python 套件 82 passed / 1 skipped；`ruff` 通过；`npm typecheck` 通过；
+  真实本机运行中插件的 `/credentials` 返回 `configured=True, source=host`。
+- 已知与本改动无关的既有红灯：`tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`
+  因 `vendor/harness/yanxu_harness-0.6.0a1-py3-none-any.whl` 未跟踪而失败（改动前即存在）。
