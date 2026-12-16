@@ -114,3 +114,27 @@ describe('plugin settings', () => {
     });
   });
 });
+
+describe('plugin slot contributions', () => {
+  it('keeps declared slots and drops malformed rows', async () => {
+    respond(200, {
+      plugins: [{
+        id: 'quota', name: 'Quota', version: '0.3.0', enabled: true,
+        slots: [
+          { id: 'dock', slot: 'composer.dock', title: '额度', layout: { kind: 'readout', route: '/dock' } },
+          { id: 'options', slot: 'settings.section', title: '额度选项', layout: { kind: 'settings' } },
+          { id: 'broken', slot: 7 },
+        ],
+      }],
+    });
+
+    const result = await fetchPlugins();
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.plugins[0].slots).toEqual([
+      { id: 'dock', slot: 'composer.dock', title: '额度', layout: { kind: 'readout', route: '/dock' } },
+      { id: 'options', slot: 'settings.section', title: '额度选项', layout: { kind: 'settings' } },
+    ]);
+  });
+});

@@ -105,6 +105,32 @@ describe('version workspace', () => {
     expect(screen.getByText('小满')).toBeTruthy();
     expect(screen.getByText('1 新增 · 0 删除 · 0 修改')).toBeTruthy();
   });
+
+  it('shows the sentence the author wrote, not the agent-operation id', async () => {
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok',
+      page: {
+        commits: [{
+          ...commit,
+          message:
+            '第5条收尾：坑口不再掏出玉佩，改为隔着衣襟按实 '
+            + '[agent-operation:agent_session_8396be71694f46cfbb819a6fa6590ec9:agent_turn_6ceb6e365f96447a89e7fe3343dc1b45]',
+        }],
+        nextCursor: null,
+        hasMore: false,
+        tags: [],
+      },
+    } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    const row = await screen.findByTestId('version-commit-row');
+    expect(row.textContent).toContain('第5条收尾');
+    expect(row.textContent).not.toContain('agent-operation');
+    // 提交短号不再挂在每条下面：那一行只回答"谁、什么时候"。
+    expect(row.textContent).not.toContain('aaaaaaaa');
+    expect(screen.queryByText(/agent-operation/)).toBeNull();
+  });
 });
 
 describe('blueprint tab', () => {

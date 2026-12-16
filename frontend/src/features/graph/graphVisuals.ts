@@ -67,37 +67,43 @@ export function edgeLabel(
   return relationLabels[type] ?? edge.label ?? type ?? EDGE_FAMILY_LABELS.relationship;
 }
 
-/** 资料类别 → 点的颜色。分五桶：人物 / 地点 / 组织势力 / 物件术语 / 世界观。 */
-export function entityKindDotClass(kind: string | undefined): string {
+/**
+ * 资料类别 → 标记的**颜色 + 形状**（2026-12-14）。
+ *
+ * 以前只有颜色：色觉障碍的作者在画布上分不出人物/地点/组织。形状是第二通道，
+ * 图例与工具栏的类别筛选也复用同一个标记。五桶：圆(人物) / 方(地点) / 菱形(组织) /
+ * 环(物件术语) / 横条(世界观)。
+ */
+export function entityKindGlyphClass(kind: string | undefined): string {
   switch (kind) {
     case 'character':
-      return 'bg-accent';
+      return 'size-1.5 rounded-full bg-accent';
     case 'place':
     case 'location':
-      return 'bg-green';
+      return 'size-1.5 rounded-none bg-green';
     case 'organization':
     case 'faction':
-      return 'bg-orange';
+      return 'size-1.5 rotate-45 rounded-none bg-orange';
     case 'object':
     case 'item':
     case 'term':
-      return 'bg-ink-3';
+      return 'size-1.5 rounded-full border border-ink-3 bg-transparent';
     case 'world':
     case 'worldview':
     case 'world_rule':
-      return 'bg-ink';
+      return 'h-1 w-2.5 rounded-full bg-ink';
     default:
-      return 'bg-ink-2';
+      return 'size-1.5 rounded-full bg-ink-2';
   }
 }
 
 /** 资料类别 → 图例里的中文。和 `storyEntityKindLabel` 同一套词，只是桶更粗。 */
-export const ENTITY_KIND_LEGEND: { label: string; dotClass: string }[] = [
-  { label: '人物', dotClass: 'bg-accent' },
-  { label: '地点', dotClass: 'bg-green' },
-  { label: '组织 / 势力', dotClass: 'bg-orange' },
-  { label: '物件 / 术语', dotClass: 'bg-ink-3' },
-  { label: '世界观 / 规则', dotClass: 'bg-ink' },
+export const ENTITY_KIND_LEGEND: { label: string; kind: string }[] = [
+  { label: '人物', kind: 'character' },
+  { label: '地点', kind: 'place' },
+  { label: '组织 / 势力', kind: 'organization' },
+  { label: '物件 / 术语', kind: 'object' },
+  { label: '世界观 / 规则', kind: 'world' },
 ];
 
 /** 章节与故事线不用点色分，用整颗胶囊底色分：它们是结构，不是资料。 */

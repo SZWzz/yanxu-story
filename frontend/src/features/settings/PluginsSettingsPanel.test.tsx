@@ -272,6 +272,22 @@ describe('plugins settings panel', () => {
     expect(await within(form).findByText('已保存')).toBeTruthy();
   });
 
+  it('keeps settings on the plugin page instead of duplicating the row entry', async () => {
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({
+      kind: 'ok',
+      plugins: [{
+        ...PLUGINS[0],
+        pages: [{
+          id: 'overview', title: '概览', nav: 'settings',
+          layout: { kind: 'iframe', entry: 'pages/overview/index.html' },
+        }],
+      }],
+    });
+    render(<PluginsSettingsPanel />);
+    const row = (await screen.findAllByTestId('plugin-row'))[0];
+    expect(within(row).queryByRole('button', { name: 'Note Statistics 设置' })).toBeNull();
+  });
+
 
   it('browses the signed market and installs after confirming the publisher', async () => {
     render(<PluginsSettingsPanel />);

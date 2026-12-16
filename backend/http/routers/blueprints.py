@@ -112,6 +112,14 @@ class RestoreBody(_Body):
     operation_id: str
 
 
+class ProposalFromSourceBody(_Body):
+    target_ref: dict[str, Any]
+    source_kind: str
+    source_id: str
+    source_hash: str
+    operation_id: str
+
+
 @api_router.get("/current")
 async def blueprint_current(scope_key: str = Query(...), project_id: str | None = None):
     try:
@@ -154,6 +162,25 @@ api_router.add_api_route(
 )
 
 
+@api_router.get("/outline")
+async def blueprint_outline(
+    limit: int = Query(20, ge=1, le=50),
+    cursor: str | None = None,
+    project_id: str | None = None,
+):
+    """Read-only book outline aggregated from the existing chapter blueprints."""
+
+    try:
+        return get_blueprint_service(project_id).outline(limit=limit, cursor=cursor)
+    except (
+        BlueprintValidationError,
+        BlueprintCursorStale,
+        BlueprintConflict,
+        StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
 @api_router.get("/drafts")
 async def blueprint_drafts(
     scope_key: str = Query(...),
@@ -186,6 +213,31 @@ async def blueprint_pending_proposals(
         BlueprintCursorStale,
         BlueprintConflict,
         StoryStateError,
+    ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/proposals/from-source")
+async def blueprint_proposal_from_source(
+    body: ProposalFromSourceBody,
+    project_id: str | None = None,
+):
+    """Convert a selected server-side result into a pending blueprint proposal."""
+
+    try:
+        return get_blueprint_service(project_id).proposal_from_source(
+            target_ref=body.target_ref,
+            source_kind=body.source_kind,
+            source_id=body.source_id,
+            source_hash=body.source_hash,
+            operation_id=body.operation_id,
+        )
+    except (
+        BlueprintValidationError,
+        BlueprintConflict,
+        BlueprintNotFound,
+        StoryStateError,
+        StoryRevisionError,
     ) as exc:
         raise blueprint_http_error(exc) from exc
 

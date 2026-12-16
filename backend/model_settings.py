@@ -84,6 +84,23 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "command-code": {"base_url": "https://api.commandcode.ai/provider/v1", "model": "deepseek/deepseek-v4-flash"},
     "minimax": {"base_url": "https://api.minimax.io/v1", "model": "MiniMax-M2.7"},
     "grok": {"base_url": "https://api.x.ai/v1", "model": "grok-4.6"},
+    "qwen": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus"},
+    "qwen-coding": {"base_url": "https://coding.dashscope.aliyuncs.com/v1", "model": "qwen3.7-plus"},
+    "qwen-token": {
+        "base_url": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        "model": "qwen4-max",
+    },
+    "kimi": {"base_url": "https://api.moonshot.cn/v1", "model": "kimi-k2.6"},
+    "kimi-coding": {"base_url": "https://api.kimi.com/coding/v1", "model": "k3.1-pro"},
+    "doubao": {"base_url": "https://ark.cn-beijing.volces.com/api/v3", "model": "doubao-seed-2-1-pro-260915"},
+    "doubao-coding": {
+        "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "model": "doubao-seed-2.1-pro",
+    },
+    "glm-coding": {
+        "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+        "model": "glm-5.4",
+    },
 }
 
 
@@ -95,6 +112,40 @@ PROVIDER_MODEL_OPTIONS: dict[str, tuple[str, ...]] = {
     "command-code": ("deepseek/deepseek-v4-flash",),
     "minimax": ("MiniMax-M2.7", "MiniMax-M2.5"),
     "grok": ("grok-4.6", "grok-4.1-fast"),
+    "qwen": ("qwen-plus", "qwen4-max", "qwen3.8-max", "qwen3-coder-flash", "qwen-flash"),
+    "qwen-coding": ("qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus", "glm-5", "MiniMax-M2.5", "kimi-k2.5"),
+    "qwen-token": (
+        "qwen4-max",
+        "qwen3.8-max",
+        "qwen3.7-plus",
+        "qwen3.6-plus",
+        "qwen3.6-flash",
+        "deepseek-v4-pro",
+        "glm-5",
+        "MiniMax-M2.5",
+        "kimi-k2.6",
+        "kimi-k3.1-pro",
+    ),
+    "kimi": ("kimi-k2.6", "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code"),
+    "kimi-coding": ("k3.1-pro", "kimi-for-coding", "k3.1-pro-highspeed", "kimi-for-coding-highspeed", "k3", "k3-256k"),
+    "doubao": (
+        "doubao-seed-2-1-pro-260915",
+        "doubao-seed-2-1-lite-260915",
+        "doubao-seed-2-2-turbo-261215",
+        "doubao-seed-2-0-pro-260215",
+    ),
+    "doubao-coding": (
+        "doubao-seed-2.1-pro",
+        "doubao-seed-2.1-lite",
+        "doubao-seed-2.0-mini",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "glm-5.4",
+        "kimi-k3.1-pro",
+        "kimi-k3",
+    ),
+    "glm-coding": ("glm-5.4", "glm-5.3", "glm-5.3-flash"),
 }
 
 
@@ -112,7 +163,19 @@ PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "command-code": "CommandCode",
     "minimax": "MiniMax",
     "grok": "Grok",
+    "qwen": "通义千问",
+    "qwen-coding": "通义千问 Coding Plan",
+    "qwen-token": "通义千问 Token Plan",
+    "kimi": "Kimi",
+    "kimi-coding": "Kimi For Coding",
+    "doubao": "豆包",
+    "doubao-coding": "火山方舟 Coding Plan",
+    "glm-coding": "GLM Coding Plan",
 }
+
+# Internal-only providers: kept for tests and the unconfigured/offline state,
+# but never offered as a choice in the Settings provider dropdown.
+HIDDEN_PROVIDER_OPTIONS = frozenset({"offline", "fake"})
 
 
 def register_provider(name: str, *, base_url: str, model: str,
@@ -153,6 +216,14 @@ MODELS_DEV_PROVIDER_IDS: dict[str, str] = {
     "opencode-go": "opencode-go",
     "minimax": "minimax",
     "grok": "xai",
+    "qwen": "alibaba-cn",
+    "qwen-coding": "alibaba-coding-plan-cn",
+    "qwen-token": "alibaba-token-plan-cn",
+    "kimi": "moonshotai-cn",
+    "kimi-coding": "kimi-code-plan-cn",
+    "doubao": "volcengine",
+    "doubao-coding": "volcengine-coding-plan",
+    "glm-coding": "zhipuai-coding-plan",
 }
 
 
@@ -545,6 +616,8 @@ def list_provider_options() -> list[dict[str, str]]:
         provider_names = sorted(PROVIDERS)
         options = []
         for name in provider_names:
+            if name in HIDDEN_PROVIDER_OPTIONS:
+                continue
             profile = get_provider_profile(name)
             defaults = PROVIDER_DEFAULTS[name]
             options.append({

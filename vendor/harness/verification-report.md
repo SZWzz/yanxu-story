@@ -1,19 +1,19 @@
 # Local verification report
 
 Produced by `scripts/verify_release.py` for the `yanxu-harness` distribution,
-version 0.5.0a1. This is a **local** verification: no artifact has been
+version 0.6.0a1. This is a **local** verification: no artifact has been
 uploaded anywhere.
 
 ## Environment and provenance
 
 | Item | Value |
 | --- | --- |
-| Python | 3.12.15 |
+| Python | 3.12.16 |
 | implementation | CPython |
-| platform | Linux-7.0.0-1017-azure-x86_64-with-glibc2.39 |
+| platform | Linux-7.0.0-1018-aws-x86_64-with-glibc2.43 |
 | built from | `/home/runner/work/yanxu-harness/yanxu-harness` |
-| version | `0.5.0a1` |
-| commit | `c6f8dca24b435c3ee7bab5802c3b1a02b7b0f712` |
+| version | `0.6.0a1` |
+| commit | `62ecf79500856156fb0dc6c119679e33ff14f48f` |
 | working tree | clean at build time |
 
 The commit is what `git rev-parse HEAD` reported in the directory the artifacts
@@ -24,8 +24,8 @@ cannot be tied to a revision.
 
 | Kind | File | Bytes | sha256 |
 | --- | --- | --- | --- |
-| wheel | `yanxu_harness-0.5.0a1-py3-none-any.whl` | 749530 | `7628bdf6d6133855289d616f1b07ed4e2257a0b80d24248b5536fe5a2efad5ee` |
-| sdist | `yanxu_harness-0.5.0a1.tar.gz` | 1810527 | `6ccf0a924de1a918045691f0323c2677a224fc12aace35a9bdbc3fd2451826cb` |
+| wheel | `yanxu_harness-0.6.0a1-py3-none-any.whl` | 778802 | `2e62d146c5c0e5033b169a86da2be5a3c3f01604cd06a0ed470ad21bbb978a25` |
+| sdist | `yanxu_harness-0.6.0a1.tar.gz` | 1870836 | `d04904c0ca8a1dc6afdfe76404cd7a18cd3a221040cf0b8f0bb9bfc2d76e6617` |
 
 The digests are also in `SHA256SUMS`.
 
@@ -45,8 +45,8 @@ The digests are also in `SHA256SUMS`.
 
 ## Contents
 
-* wheel: 143 entries
-* sdist: 407 entries
+* wheel: 151 entries
+* sdist: 426 entries
 
 ## Coverage of this run
 

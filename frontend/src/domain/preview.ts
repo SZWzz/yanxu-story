@@ -298,11 +298,53 @@ function rewriteImages(root: DocumentFragment, context: PreviewContext) {
   }
 }
 
-export function renderPreview(source: string, context: PreviewContext): string {
-  const parsed = marked.parse(expandWikiLinks(source), { async: false }) as string;
+export interface PreviewOptions {
+  /**
+   * 文档预览把开头 YAML frontmatter 画成"文档属性"块（2026-12-13 评审 P1）。
+   *
+   * 以前它被当成正文段落，`tags: [...] story_role: …` 和规则条目混在一起。对话回答
+   * 不传这一项：答案不是文档，开头三横线不该被吞掉。
+   */
+  frontmatter?: boolean;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/"/gu, '&quot;');
+}
+
+function frontmatterBlock(source: string): string | null {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(source);
+  if (!match) return null;
+  const rows = match[1]
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const separator = line.indexOf(':');
+      const key = separator === -1 ? line : line.slice(0, separator).trim();
+      const value = separator === -1 ? '' : line.slice(separator + 1).trim();
+      return `<p><span class="preview-frontmatter-key">${escapeHtml(key)}</span><span class="preview-frontmatter-value">${escapeHtml(value)}</span></p>`;
+    });
+  if (rows.length === 0) return null;
+  return `<div class="preview-frontmatter" aria-label="文档属性">${rows.join('')}</div>`;
+}
+
+function bodyWithoutFrontmatter(source: string): string {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(source);
+  return match ? source.slice(match[0].length) : source;
+}
+
+export function renderPreview(source: string, context: PreviewContext, options: PreviewOptions = {}): string {
+  const frontmatter = options.frontmatter ? frontmatterBlock(source) : null;
+  const body = options.frontmatter ? bodyWithoutFrontmatter(source) : source;
+  const parsed = marked.parse(expandWikiLinks(body), { async: false }) as string;
   // A <template> parses the markup without executing or fetching anything.
   const holder = document.createElement('template');
-  holder.innerHTML = parsed;
+  holder.innerHTML = (frontmatter ?? '') + parsed;
   rewriteImages(holder.content, context);
   rewriteAnchors(holder.content, context);
   return DOMPurify.sanitize(holder.innerHTML, {

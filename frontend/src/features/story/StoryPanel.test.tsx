@@ -302,6 +302,36 @@ describe('story panel', () => {
     expect(createEntity).not.toHaveBeenCalled();
   });
 
+  it('资料空态列出最近三条，点一条才打开（不自动选中）', async () => {
+    const listed = [
+      entity(),
+      entity({ id: 'ent_2', name: '沈二' }),
+      entity({ id: 'ent_3', name: '顾宁' }),
+      entity({ id: 'ent_4', name: '陆三' }),
+    ];
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: listed, options: [] });
+    useMaterialRecents.setState({ byProject: { alpha: [
+      { id: 'ent_4', project_id: 'alpha', name: '陆三', kind: 'character' },
+      { id: 'ent_3', project_id: 'alpha', name: '顾宁', kind: 'character' },
+      { id: 'ent_2', project_id: 'alpha', name: '沈二', kind: 'character' },
+      { id: 'ent_1', project_id: 'alpha', name: '林九', kind: 'character' },
+    ] } });
+    vi.mocked(fetchEntity).mockResolvedValue({ kind: 'ok', entity: entity({ id: 'ent_4', name: '陆三' }) });
+    await mount();
+
+    const empty = await screen.findByRole('region', { name: '资料阅读提示' });
+    const buttons = within(empty).getAllByRole('button', { name: /从最近查看打开/ });
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0].textContent).toContain('陆三');
+    // 空态只是入口：没有自动选中，也没读详情。
+    expect(screen.queryByTestId('story-entity-detail')).toBeNull();
+    expect(fetchEntity).not.toHaveBeenCalled();
+
+    fireEvent.click(buttons[0]);
+    expect(await screen.findByTestId('story-entity-detail')).toBeTruthy();
+    expect(screen.getByTestId('story-entity-detail').textContent).toContain('陆三');
+  });
+
   it('资料搜索没有结果时提供清除筛选，不误称没有资料', async () => {
     await mount();
     act(() => { useStoryStore.getState().setFilters({ q: '未命中关键词' }); });
@@ -2406,9 +2436,10 @@ describe('资料库列表面（AM02）', () => {
     const rows = within(tree).getAllByTestId('story-entity-row');
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.getAttribute('data-material-kind'))).toEqual(['place', 'location']);
-    expect(within(rows[0]).getByTestId('material-row-meta').textContent).toContain('地点');
-    // 简介为空的那一行不摆一行空白简介。
-    expect(within(rows[1]).getByTestId('material-row-meta').textContent).toBe('地点');
+    // 分组头已经写着「地点」：行里不再重复类型名，只留简介（2026-12-14）。
+    expect(within(rows[0]).getByTestId('material-row-meta').textContent).toBe('港口北侧的灯塔');
+    // 简介为空、类型也与分组相同时，整行 meta 都不占位。
+    expect(within(rows[1]).queryByTestId('material-row-meta')).toBeNull();
   });
 
   it('同名的组织与地点各按自己的 ID 打开，各自挂上对应的档案', async () => {

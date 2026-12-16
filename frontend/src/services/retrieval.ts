@@ -147,11 +147,30 @@ export interface ProviderOption {
   model: string;
 }
 
+export interface ProjectCounts {
+  chapters: number;
+  documents: number;
+  conversations: number;
+  entities: number;
+  relationships: number;
+  facts: number;
+  threads: number;
+}
+
+export interface ProjectBlueprintOverview {
+  bookAdopted: boolean;
+  chaptersAdopted: number;
+}
+
 export interface StoryProject {
   id: string;
   name: string;
   description: string;
   isImplicit: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  counts?: ProjectCounts;
+  blueprint?: ProjectBlueprintOverview;
 }
 
 const BASE = '/api/story';
@@ -664,11 +683,32 @@ export async function fetchProviderOptions(
 function projectOf(payload: unknown): StoryProject | null {
   const body = payload as Record<string, unknown> | null;
   if (!body || typeof body.id !== 'string') return null;
+  const counts = body.counts && typeof body.counts === 'object'
+    ? body.counts as Record<string, unknown>
+    : null;
+  const blueprint = body.blueprint && typeof body.blueprint === 'object'
+    ? body.blueprint as Record<string, unknown>
+    : null;
   return {
     id: body.id,
     name: stringOr(body.name),
     description: stringOr(body.description),
     isImplicit: body.is_implicit === true || body.is_implicit === 1,
+    createdAt: stringOr(body.created_at) || undefined,
+    updatedAt: stringOr(body.updated_at) || undefined,
+    counts: counts ? {
+      chapters: numberOr(counts.chapters, 0),
+      documents: numberOr(counts.documents, 0),
+      conversations: numberOr(counts.conversations, 0),
+      entities: numberOr(counts.entities, 0),
+      relationships: numberOr(counts.relationships, 0),
+      facts: numberOr(counts.facts, 0),
+      threads: numberOr(counts.threads, 0),
+    } : undefined,
+    blueprint: blueprint ? {
+      bookAdopted: blueprint.book_adopted === true,
+      chaptersAdopted: numberOr(blueprint.chapters_adopted, 0),
+    } : undefined,
   };
 }
 

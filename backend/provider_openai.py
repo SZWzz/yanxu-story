@@ -137,7 +137,7 @@ def reasoning_effort_options(
                 if value in _COMMAND_CODE_REASONING_EFFORTS and value not in declared:
                     declared.append(value)
         supported = ("none", *(declared or _COMMAND_CODE_REASONING_EFFORTS))
-    elif provider_name in {"openai", "openai-compatible", "deepseek", "glm", "minimax", "grok"}:
+    elif provider_name in {"openai", "openai-compatible", "deepseek", "glm", "glm-coding", "minimax", "grok"}:
         supported = ("none", "low", "medium", "high")
     else:
         supported = ("none",)

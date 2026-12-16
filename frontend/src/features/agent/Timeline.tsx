@@ -241,7 +241,7 @@ export function Timeline({
       >
         {turns.length === 0 && !pendingMessage ? (
           <li className="text-ui text-ink-3">
-            这个任务还没有回合。在下面输入你的要求。
+            这个任务还没有开始。在下面写下你想要的。
           </li>
         ) : (
           <>
@@ -834,9 +834,11 @@ const THOUGHT_AUTO_OPEN_DELAY_MS = 800;
 const THOUGHT_PARAGRAPH_STAGGER_LIMIT = 3;
 
 function thinkingDuration(durationMs: number | null): string {
-  if (durationMs === null) return '思考完成';
+  // 以前完成态叫「思考完成」，每个回合留一行已经结束的状态；作者读到的是
+  // 一串没有信息量的"完成"。现在它是一个可展开的过程标题 + 耗时（2026-12-13 评审 P3）。
+  if (durationMs === null) return '思考中…';
   const seconds = Math.max(0, Math.round(durationMs / 1_000));
-  return `思考完成耗时 ${seconds} 秒`;
+  return `思考过程 · ${seconds} 秒`;
 }
 
 function thinkingLabel(

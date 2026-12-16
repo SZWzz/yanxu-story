@@ -1001,7 +1001,7 @@ class ReadBlueprintArgs(StrictToolArgs):
     scope_key: str | None = Field(
         default=None,
         max_length=220,
-        description="'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域（未绑定章节则为全书）",
+        description="'book' 只用于全书层面规划；'chapter:<id>' 用于章节蓝图；省略时用本任务绑定的作用域（未绑定章节则为全书）",
     )
 
 
@@ -1009,7 +1009,7 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     scope_key: str | None = Field(
         default=None,
         max_length=220,
-        description="'book' 或 'chapter:<id>'；省略时用本任务绑定的作用域",
+        description="'book' 只用于全书层面规划；章节蓝图必须用 'chapter:<id>'，章节不存在时先用 manage_chapter 创建；省略时用本任务绑定的作用域",
     )
     content: dict[str, Any] = Field(
         description="完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝",

@@ -15,6 +15,8 @@ export interface ProjectNumberFieldProps {
   onChange?: (value: number | undefined) => void;
   onBlur?: FocusEventHandler<HTMLInputElement>;
   description?: ReactNode;
+  /** 单位或固定尾注（如 `px`）；数字本身对作者没有意义时不能只给一个裸数。 */
+  suffix?: ReactNode;
   error?: ReactNode;
   invalid?: boolean;
   minValue?: number;
@@ -38,6 +40,7 @@ export function ProjectNumberField({
   onChange,
   onBlur,
   description,
+  suffix,
   error,
   invalid: invalidProp = false,
   minValue,
@@ -82,6 +85,7 @@ export function ProjectNumberField({
           onBlur={onBlur}
           className="h-full w-full min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 text-ui text-ink shadow-none outline-none focus-visible:outline-none focus-visible:ring-0"
         />
+        {suffix ? <span className="shrink-0 text-meta text-ink-3">{suffix}</span> : null}
       </NumberField.Group>
       {description ? <Description className={PROJECT_FIELD_DESCRIPTION_CLASS}>{description}</Description> : null}
       {error ? <FieldError className="text-ui leading-5 text-red">{error}</FieldError> : null}

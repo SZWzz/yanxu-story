@@ -173,6 +173,37 @@ it('新生成交付与历史列表使用同一份标题快照', async () => {
   expect(await createDelivery('alpha')).toMatchObject({ kind: 'ok', artifact: { title: '定稿名', chapterTitles: ['旧标题'] } });
 });
 
+it('把交付的 freshness 带出来，并按章号重排选择顺序', async () => {
+  // 2026-12-13 评审 P1：服务器知道这份交付已过期，界面以前把它丢了；
+  // 章节顺序以前跟着作者点击顺序走（实测 1 → 3 → 2），目录不该这样排。
+  respond(200, {
+    deliveries: [{
+      ...ROW,
+      freshness: { state: 'stale', reason: 'chapter_set_changed' },
+      manifest: {
+        project_id: 'alpha',
+        title: '示例作品',
+        chapter_order: ['第一卷/第一章.md', '第一卷/第三章.md', '第一卷/第二章.md'],
+        chapters: ['c1', 'c3', 'c2'],
+        chapter_metadata: {
+          c1: { title: '第一章 三年之辱' },
+          c3: { title: '第三章 归处无名' },
+          c2: { title: '第二章 灯下无光' },
+        },
+      },
+    }],
+  });
+
+  expect(await listDeliveries('alpha')).toMatchObject({
+    kind: 'ok',
+    artifacts: [{
+      chapterTitles: ['第一章 三年之辱', '第二章 灯下无光', '第三章 归处无名'],
+      chapterOrderAdjusted: true,
+      freshness: { state: 'stale', reason: 'chapter_set_changed' },
+    }],
+  });
+});
+
 // P0-1（2026-11-24 第二轮审计）：字数统计在真实应用上 100% 失败。
 // 前端打的是 `/api/story/deliveries/word-count`，后端注册的是 `/api/story/word-count`。
 // 以前没有任何测试覆盖这两个 URL，所以它一直没被发现。

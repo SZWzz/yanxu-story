@@ -28,7 +28,7 @@ export function MarkdownPreview({
   onBlocked,
 }: MarkdownPreviewProps) {
   const html = useMemo(
-    () => renderPreview(source, { currentPath, projectId }),
+    () => renderPreview(source, { currentPath, projectId }, { frontmatter: true }),
     [source, currentPath, projectId],
   );
 

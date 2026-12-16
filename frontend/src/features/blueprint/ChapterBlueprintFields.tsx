@@ -110,9 +110,9 @@ export function ChapterBlueprintFields({
         </ul>
       </section>
 
-      <section aria-label="情节节拍" className="rounded-control border border-line p-2">
+      <section aria-label="本章大纲" className="rounded-control border border-line p-2">
         <div className="flex items-center gap-2">
-          <h4 className="text-ui font-semibold text-ink-2">提纲 / 情节节拍</h4>
+          <h4 className="text-ui font-semibold text-ink-2">本章大纲</h4>
           <Button
             className="ml-auto"
             size="xs"
@@ -123,7 +123,7 @@ export function ChapterBlueprintFields({
               outline: [...content.outline, { id: newId('beat'), text: '' }],
             })}
           >
-            添加节拍
+            添加条目
           </Button>
         </div>
         {content.outline.length === 0 ? <p className="mt-1 text-ui text-ink-3">未填写</p> : null}
@@ -132,7 +132,7 @@ export function ChapterBlueprintFields({
             <li key={beat.id} className="flex items-center gap-1">
               <span className="shrink-0 text-ui text-ink-3">{index + 1}.</span>
               <ProjectTextField
-                label={`节拍 ${index + 1}`}
+                label={`大纲条目 ${index + 1}`}
                 labelClassName="sr-only"
                 className="min-w-0 flex-1"
                 inputClassName="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
@@ -152,7 +152,7 @@ export function ChapterBlueprintFields({
                 disabled={disabled}
                 onClick={() => onChange({ ...content, outline: content.outline.filter((item) => item.id !== beat.id) })}
               >
-                删除节拍 {index + 1}
+                删除条目 {index + 1}
               </Button>
             </li>
           ))}

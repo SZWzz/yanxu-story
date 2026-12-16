@@ -107,6 +107,27 @@ export interface BlueprintChapterPage {
   has_more: boolean;
 }
 
+/** 全书大纲：按章节聚合的只读投影，数据来自现有章节蓝图。 */
+export interface BlueprintOutlineChapter {
+  chapter_id: string;
+  title: string;
+  note_path: string;
+  status: string;
+  scope_key: string;
+  alignment: BlueprintAlignment;
+  adopted_revision_id: string | null;
+  content_hash: string;
+  purpose: string;
+  outline: BlueprintBeat[];
+  diagnostics: BlueprintDiagnostic[];
+}
+
+export interface BlueprintOutlinePage {
+  items: BlueprintOutlineChapter[];
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
 /** 与其它服务一致的读取结果形状：作者能读到的状态彼此分开，不合并成「失败」。 */
 export type BlueprintResult<T> =
   | { kind: 'ok'; value: T }
@@ -200,6 +221,13 @@ export interface BlueprintAdoptionReceipt {
   content_hash: string;
   adopted_from_draft_id?: string;
   restored_from_revision_id?: string;
+}
+
+export interface BlueprintProposalFromSourceReceipt {
+  project_id: string;
+  operation_id: string;
+  scope_key: string;
+  proposal: BlueprintDraftSummary;
 }
 
 // --- 章成果投影（B08，与 backend/story_chapter_workflow.py 的 DTO 一一对应） ---------

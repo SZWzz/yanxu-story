@@ -55,6 +55,19 @@ def install_package(
     return package
 
 
+def _rewrite_installed(package: Path, manifest: dict) -> None:
+    """Recompute the install manifest after a test edits manifest.json."""
+    files = {
+        path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in package.rglob("*")
+        if path.is_file() and path.name != ".installed.json"
+    }
+    (package / ".installed.json").write_text(json.dumps({
+        "schema": 1, "manifest": manifest, "fingerprint": "sha256:test",
+        "public_key": "key", "archive_sha256": "archive", "files": files,
+    }), encoding="utf-8")
+
+
 class FakeProcess:
     """Records hook/route calls; behaviour is looked up per plugin id."""
 
@@ -65,6 +78,7 @@ class FakeProcess:
         self.plugin_id = kwargs["plugin_id"]
         self.notes_read_dir = kwargs.get("notes_read_dir")
         self.project_id = kwargs.get("project_id")
+        self.config = kwargs.get("config") or {}
         self.running = False
         self.calls: list[tuple[str, dict]] = []
         self.route_calls: list[dict] = []
@@ -322,3 +336,55 @@ def test_tool_calls_mount_the_project_notes_for_manuscript_tools(tmp_path):
     manager.call_tool("demo_plugin", "echo", {"text": "hi"}, notes_dir=notes)
 
     assert manager.get("demo_plugin").process.notes_read_dir == notes.resolve()
+
+
+def test_plugin_settings_are_handed_to_the_worker_as_config(tmp_path):
+    plugins = tmp_path / "plugins"
+    package = install_package(plugins, "demo_plugin", permissions=["notes:read"])
+    manifest = _manifest("demo_plugin")
+    manifest["schema"] = 2
+    manifest["permissions"] = ["notes:read", "ui:pages"]
+    manifest["contributes"] = {"settings": {"schema": {
+        "type": "object",
+        "properties": {"dock_enabled": {"type": "boolean", "default": True}},
+        "additionalProperties": False,
+    }}}
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _rewrite_installed(package, manifest)
+    manager = manager_for(plugins)
+
+    manager.route("demo_plugin", method="GET", path="/dock", query="", headers={}, body=b"")
+    assert manager.get("demo_plugin").process.kwargs["config"] == {"dock_enabled": True}
+
+    manager.save_settings("demo_plugin", {"dock_enabled": False})
+    manager.route("demo_plugin", method="GET", path="/dock", query="", headers={}, body=b"")
+    process = manager.get("demo_plugin").process
+    assert process.kwargs["config"] == {"dock_enabled": False}
+    assert process is not None
+
+
+def test_describe_exposes_contributed_slots(tmp_path):
+    plugins = tmp_path / "plugins"
+    package = install_package(plugins, "demo_plugin", permissions=["ui:pages", "notes:read"])
+    manifest = _manifest("demo_plugin", ["ui:pages", "notes:read"])
+    manifest["schema"] = 2
+    manifest["contributes"] = {
+        "settings": {"schema": {
+            "type": "object",
+            "properties": {"dock_enabled": {"type": "boolean", "default": True}},
+            "additionalProperties": False,
+        }},
+        "slots": [
+            {"id": "dock", "slot": "composer.dock", "title": "额度",
+             "layout": {"kind": "readout", "route": "/dock"}, "permissions": []},
+            {"id": "options", "slot": "settings.section", "title": "额度选项",
+             "layout": {"kind": "settings"}, "permissions": []},
+        ],
+    }
+    (package / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _rewrite_installed(package, manifest)
+
+    [row] = manager_for(plugins).list_plugins()
+
+    assert [slot["slot"] for slot in row["slots"]] == ["composer.dock", "settings.section"]
+    assert row["slots"][0]["layout"] == {"kind": "readout", "route": "/dock"}

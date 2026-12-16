@@ -36,12 +36,25 @@ export function localDateTime(iso: string): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return iso;
   const date = new Date(then);
+  const pad = (part: number) => String(part).padStart(2, '0');
+  /**
+   * 24 小时制（2026-12-13 评审 P3）。
+   *
+   * 这里原来交给 `Intl` 跟机器地区走：英文机器上的中文界面会显示 `10/08, 08:37 PM`，
+   * 而交付页是 `2026/10/13 15:13`、版本页是 `2026-12-12 16:36`。同一屏三种时间。
+   * 现在统一成 `YYYY/MM/DD HH:mm`（当年省略年份），和界面语言一致。
+   */
   const sameYear = date.getFullYear() === new Date().getFullYear();
-  return new Intl.DateTimeFormat(undefined, {
-    ...(sameYear ? {} : { year: 'numeric' }),
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  const year = sameYear ? '' : `${date.getFullYear()}/`;
+  return `${year}${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 只给日期：空标题的会话用它区分"哪一次"（2026-12-13 评审 P2）。 */
+export function localDate(iso: string): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return '';
+  const date = new Date(then);
+  const pad = (part: number) => String(part).padStart(2, '0');
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return `${sameYear ? '' : `${date.getFullYear()}/`}${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
 }

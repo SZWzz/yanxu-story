@@ -15,6 +15,7 @@ import { readWorkspaceLocation, sessionStillPresent, type WorkspaceLocationHint 
 import type { WorkspaceSection } from './domain/workspace';
 import type { SidebarTask } from './components/ui/SidebarNav';
 import { updatedLabel } from './lib/time';
+import { sessionTaskTitle } from './lib/taskTitle';
 
 type ConfigState =
   | { kind: 'loading' }
@@ -224,7 +225,7 @@ export function App() {
     () =>
       sessions.map((session) => ({
         id: session.id,
-        title: session.title || '未命名任务',
+        title: sessionTaskTitle(session),
         updatedAtLabel: updatedLabel(session.updated_at),
         // 服务端那一格说它在等什么才算待办：`ask` 只是一种授权模式，一个空闲的 ask 任务
         // 与一个空闲的 full 任务在这一格上必须一模一样（F05 / G1）。
@@ -364,7 +365,11 @@ export function App() {
     return (
       <CenterNotice
         title="无法连接后端"
-        body={`本地服务没有响应（${state.detail}）。确认 backend.main:app 已启动后重试。`}
+        body={state.detail === 'ui_not_built'
+          ? '界面产物还没构建：先在 frontend 下运行 npm run build，再重新连接。'
+          : '本地服务没有响应。确认 backend.main:app 已启动后重试。'}
+        // 技术原因单独一行，不塞进中文句子；排查时仍看得到（malformed payload 等）。
+        detail={state.detail}
         action={
           <button
             type="button"
@@ -390,11 +395,11 @@ export function App() {
     : state.config.name;
 
   return (
-    <>
+    <div className="flex h-dvh flex-col">
     {identityNotice ? (
       <div
         role="status"
-        className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-3 bg-ink px-4 py-2 text-ui text-canvas"
+        className="flex shrink-0 flex-wrap items-center justify-center gap-3 bg-ink px-4 py-2 text-ui text-canvas"
       >
         {identityNotice === 'offline' ? (
           <span>账号服务暂时不可达，作品仍保存在本机；恢复后会自动重连。</span>
@@ -406,6 +411,7 @@ export function App() {
         )}
       </div>
     ) : null}
+    <div className="min-h-0 flex-1">
     <ErrorBoundary
       area="工作区"
       title="工作区遇到了一个错误"
@@ -462,23 +468,29 @@ export function App() {
       onDeleteTask={handleDeleteTask}
     />
     </ErrorBoundary>
-    </>
+    </div>
+    </div>
   );
 }
 
 function CenterNotice({
   title,
   body,
+  detail,
   action,
 }: {
   title: string;
   body: string;
+  detail?: string;
   action?: React.ReactNode;
 }) {
   return (
     <main className="grid min-h-dvh place-content-center gap-2 bg-canvas p-8 text-ink">
       <h1 className="text-display font-semibold">{title}</h1>
       <p className="max-w-[46ch] text-ui text-ink-2">{body}</p>
+      {detail ? (
+        <p className="max-w-[46ch] break-words font-mono text-meta text-ink-3 [overflow-wrap:anywhere]">{detail}</p>
+      ) : null}
       {action}
     </main>
   );

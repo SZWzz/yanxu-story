@@ -25,6 +25,7 @@ from backend.agent_contracts import (  # noqa: E402
     AgentContextCompressionConfirmRequest,
     AgentContextCompressionCreateRequest,
     AgentMessageRequest,
+    public_attempt,
 )
 from backend.agent_service import AgentService  # noqa: E402
 from backend.agent_store import AgentConflict, AgentStore  # noqa: E402
@@ -36,6 +37,23 @@ from core_script import core_script  # noqa: E402
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def test_public_attempt_keeps_cache_read_tokens_for_the_composer_metrics():
+    projected = public_attempt({
+        "id": "attempt-1",
+        "usage": {
+            "requests": 1,
+            "input_tokens": 1000,
+            "cache_read_tokens": 960,
+            "output_tokens": 20,
+            "total_tokens": 1020,
+            "duration_ms": 500,
+        },
+    })
+
+    assert projected is not None
+    assert projected["usage"]["cache_read_tokens"] == 960
 
 
 def test_agent_http_rejects_provider_model_and_reasoning_authority_fields(monkeypatch, tmp_path):

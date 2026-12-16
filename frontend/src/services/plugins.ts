@@ -13,6 +13,14 @@ export interface PluginPageSummary {
   layout: Record<string, unknown>;
 }
 
+/** A plugin contribution into a host page the app already owns. */
+export interface PluginSlotSummary {
+  id: string;
+  slot: 'composer.dock' | 'settings.section' | string;
+  title: string;
+  layout: Record<string, unknown>;
+}
+
 export interface PluginSettingsProperty {
   type?: string;
   title?: string;
@@ -39,6 +47,7 @@ export interface PluginSummary {
   publisher?: string;
   fingerprint?: string;
   pages?: PluginPageSummary[];
+  slots?: PluginSlotSummary[];
   settingsSchema?: PluginSettingsSchema | null;
 }
 
@@ -65,6 +74,25 @@ function parsePages(value: unknown): PluginPageSummary[] {
       nav: typeof page.nav === 'string' ? page.nav : 'workspace',
       layout: page.layout && typeof page.layout === 'object'
         ? page.layout as Record<string, unknown>
+        : {},
+    }];
+  });
+}
+
+function parseSlots(value: unknown): PluginSlotSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const slot = item as Record<string, unknown>;
+    if (typeof slot.id !== 'string' || typeof slot.slot !== 'string' || typeof slot.title !== 'string') {
+      return [];
+    }
+    return [{
+      id: slot.id,
+      slot: slot.slot,
+      title: slot.title,
+      layout: slot.layout && typeof slot.layout === 'object'
+        ? slot.layout as Record<string, unknown>
         : {},
     }];
   });
@@ -99,6 +127,7 @@ function pluginOf(value: unknown): PluginSummary | null {
     publisher: typeof body.publisher === 'string' ? body.publisher : '',
     fingerprint: typeof body.fingerprint === 'string' ? body.fingerprint : '',
     ...(parsePages(body.pages).length ? { pages: parsePages(body.pages) } : {}),
+    ...(parseSlots(body.slots).length ? { slots: parseSlots(body.slots) } : {}),
     ...(parseSettingsSchema(body.settings_schema) ? {
       settingsSchema: parseSettingsSchema(body.settings_schema),
     } : {}),

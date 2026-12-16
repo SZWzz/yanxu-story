@@ -32,6 +32,7 @@ import type { MaterialDisplayEntry } from './materialDisplay';
 export const MaterialListRow = memo(function MaterialListRow({
   entity,
   typeLabel,
+  groupLabel,
   selected = false,
   treeKey,
   groupId,
@@ -53,6 +54,8 @@ export const MaterialListRow = memo(function MaterialListRow({
   entity: StoryEntityRow;
   /** 这一类的作者可读名；缺省时调用方应先用 `storyEntityKindLabel` 兜底。 */
   typeLabel: string;
+  /** 这一行所在分组的中文名；与 `typeLabel` 相同时不再重复（2026-12-14）。 */
+  groupLabel?: string;
   selected?: boolean;
   /** 树里这一行的 key（沿用 `entity:<id>` 约定）。 */
   treeKey: string;
@@ -93,6 +96,9 @@ export const MaterialListRow = memo(function MaterialListRow({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuLabel = `${entity.name}（${typeLabel}）的更多操作`;
+  // 分组头已经写着「人物」，行里再写一遍是噪声；作者自定义类型（如「种族」）与分组
+  // 不同时才保留，设计 §18 要求那一格仍然可辨。
+  const showTypeLabel = !groupLabel || groupLabel !== typeLabel;
   const TypeIcon = materialTypeIcon(typeIcon);
   const typeColorClass = materialTypeColorClass(typeColorToken);
 
@@ -168,6 +174,7 @@ export const MaterialListRow = memo(function MaterialListRow({
         onClick={() => onOpen(entity.id)}
       >
         <span className="block w-full truncate text-ui font-medium">{entity.name}</span>
+        {(showTypeLabel || entity.summary || highlighted) ? (
         <span className="flex w-full min-w-0 items-center gap-1 text-ui text-ink-2" data-testid="material-row-meta">
           {highlighted ? (
             <span
@@ -178,10 +185,12 @@ export const MaterialListRow = memo(function MaterialListRow({
             </span>
           ) : null}
           <span className="truncate">
-            {typeLabel}
-            {entity.summary ? ` · ${entity.summary}` : ''}
+            {showTypeLabel ? typeLabel : null}
+            {showTypeLabel && entity.summary ? ' · ' : ''}
+            {entity.summary ?? ''}
           </span>
         </span>
+        ) : null}
         {tags.length ? (
           <span className="mt-1 block truncate text-meta text-ink-3" data-testid="material-row-tags">
             {tags.slice(0, 3).join(' · ')}

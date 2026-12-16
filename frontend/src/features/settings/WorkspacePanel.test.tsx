@@ -2,10 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspacePanel } from './WorkspacePanel';
-import { fetchAppConfig, type AppConfig } from '../../services/config';
+import { fetchAppConfig, fetchHealth, type AppConfig } from '../../services/config';
+import { fetchProjectCatalog } from '../../services/projects';
 import type { DesktopBridge, DesktopStatus } from '../../services/desktop';
 
-vi.mock('../../services/config', () => ({ fetchAppConfig: vi.fn() }));
+vi.mock('../../services/config', () => ({ fetchAppConfig: vi.fn(), fetchHealth: vi.fn() }));
+vi.mock('../../services/projects', () => ({ fetchProjectCatalog: vi.fn() }));
 
 const config: AppConfig = {
   name: 'Yanxu Story',
@@ -57,6 +59,20 @@ function fakeBridge(status: DesktopStatus) {
 
 beforeEach(() => {
   vi.mocked(fetchAppConfig).mockReset().mockResolvedValue({ kind: 'ok', config });
+  vi.mocked(fetchHealth).mockReset().mockResolvedValue({
+    kind: 'ok',
+    health: {
+      status: 'healthy',
+      version: '0.6.3a2',
+      harness: { ok: true, installed: '0.6.0a1' },
+      code: { stale: false },
+      backup: { age_seconds: 3600, stale: false },
+    },
+  });
+  vi.mocked(fetchProjectCatalog).mockReset().mockResolvedValue({
+    kind: 'ok',
+    catalog: { projects: [], unclaimed: [] },
+  });
 });
 
 afterEach(() => {
@@ -64,6 +80,44 @@ afterEach(() => {
 });
 
 describe('WorkspacePanel', () => {
+  it('shows workspace overview counts and service health', async () => {
+    vi.mocked(fetchProjectCatalog).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        projects: [
+          { id: 'alpha', name: 'Alpha', description: '', isImplicit: false, conversations: 2, documents: 3 },
+          { id: 'beta', name: 'Beta', description: '', isImplicit: false, conversations: 1, documents: 4 },
+        ],
+        unclaimed: [{ id: 'default', hasStoryData: true, conversations: 1, documents: 2 }],
+      },
+    });
+    render(<WorkspacePanel />);
+
+    expect((await screen.findByTestId('workspace-project-count')).textContent).toContain('2');
+    expect(screen.getByTestId('workspace-document-count').textContent).toContain('9');
+    expect(screen.getByTestId('workspace-conversation-count').textContent).toContain('4');
+    expect((await screen.findByTestId('workspace-health-status')).textContent).toContain('正常');
+    expect(screen.getByText('0.6.3a2')).toBeTruthy();
+    expect(screen.getByText('0.6.0a1')).toBeTruthy();
+  });
+
+  it('shows degraded service and stale backup as warnings', async () => {
+    vi.mocked(fetchHealth).mockResolvedValue({
+      kind: 'ok',
+      health: {
+        status: 'degraded',
+        version: '0.6.3a2',
+        code: { stale: true },
+        backup: { age_seconds: 90000, stale: true },
+      },
+    });
+    render(<WorkspacePanel />);
+
+    expect((await screen.findByTestId('workspace-health-status')).textContent).toContain('降级');
+    expect(screen.getByText(/需要备份/)).toBeTruthy();
+    expect(screen.getByText(/进程代码落后于磁盘/)).toBeTruthy();
+  });
+
   it('shows the absolute location the backend reports, in the browser too', async () => {
     render(<WorkspacePanel />);
 

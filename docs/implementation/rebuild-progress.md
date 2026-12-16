@@ -1,5 +1,105 @@
 # Yanxu（砚叙故事台）重建实施进度
 
+## 2026-12-16 模型设置：新增国内服务商与订阅套餐
+
+- 新增 API 服务商：通义千问（`qwen`）、Kimi（`kimi`）、豆包（`doubao`）。
+- 新增订阅套餐：通义千问 Coding Plan（`qwen-coding`）、通义千问 Token Plan
+  （`qwen-token`）、Kimi For Coding（`kimi-coding`）、火山方舟 Coding Plan
+  （`doubao-coding`）、GLM Coding Plan（`glm-coding`）。
+- 每个 provider 配置 base_url、默认模型、模型清单、显示名与 models.dev 元数据映射；
+  能力矩阵新增对应行（`glm-coding` 走 `wire_field`，其余保守 `none`）；全部为
+  OpenAI-compatible 端点、API Key 认证。
+- 测试：`test_ai_providers.py` 新增国内 provider 默认值与 `/models` 端点用例；
+  `SettingsPanel.test.tsx` 新增国内服务商展示用例；focused provider suite 230 passed；
+  typecheck/build 通过。
+- 因新增 provider 行号漂移，同步更新 `tests/test_docs_anchor_check.py` 的逗号续写用例；
+  全量后端套件仍有 12 个既有失败（goal/tool/harness/agent-task 区域），与本改动无关。
+- 说明：MiniMax Token Plan 是 Anthropic-compatible 端点；当前能力矩阵假设所有配置
+  provider 走 OpenAI Chat Completions，暂未加入，需单独扩展能力矩阵后再加。
+
+## 2026-12-16 模型设置：服务商列表隐藏「离线」「模拟测试」
+
+- 后端 `list_provider_options` 跳过 `offline` / `fake`（内部仍保留，供未配置状态与测试使用）；
+  前端 `SettingsPanel` 同样过滤服务+T 当前值回退，避免它们重新出现在服务商下拉里。
+- 测试：`test_ai_providers.py::test_provider_options_include_safe_profile_defaults_without_credentials`
+  增加断言；`SettingsPanel.test.tsx` 新增「不提供离线/模拟测试选项」用例；设置相关前端 100 passed；
+  typecheck/build 通过。
+
+## 2026-12-16 设置 → 工作区：补工作区概览与服务状态
+
+作者反馈「工作区这个是不是也很简陋」。原来只有存储位置、桌面状态和切换按钮：
+
+- 前端 `WorkspacePanel` 新增「工作区概览」：项目数、未命名项目数、文稿总数、对话总数
+  （来自 `/api/story/projects` 目录的服务端计数）；新增「服务状态」：健康状态、版本、
+  Harness 版本、代码是否落后、备份年龄/是否需要备份（来自 `/health`）；新增「刷新工作区信息」
+  按钮，统一重读位置、目录与健康状态。
+- `services/config.ts` 新增 `fetchHealth`；`WorkspacePanel.test.tsx` 新增概览与降级/备份
+  告警用例，共 7 passed；typecheck/build 通过；设计守卫仅剩既有 `GoalBar.tsx` 两项。
+
+## 2026-12-16 设置 → 项目：补项目概览与全书字数目标
+
+作者反馈「设置里的项目内容太少太简单」。原来只有项目名字、简介、id 和保存：
+
+- 后端 `project_overview`（`GET/PUT /api/story/project`）返回项目创建/更新时间、
+  章节/文稿/对话/人物实体/关系/事实/故事线计数，以及全书蓝图与章节蓝图采用状态；
+  不暴露 onboarding 内部字段。
+- 前端「项目」分组新增：项目状态与创建/更新时间；项目概览统计卡片；全书字数
+  （当前字数/字符数、目标进度）；目标字数/目标字符数输入与保存/清除（复用
+  `GET/PUT /api/story/word-count` 与 `/target`）。
+- 2026-12-16 反馈：删除「目标字符数」输入，只保留「目标字数」；保存时
+  `characters` 传 `null`，清除目标仍清空整份目标。
+- 测试：`tests/test_story_api.py::test_project_overview_reports_counts_and_blueprint_state`
+  通过；`SettingsPage.test.tsx` 33 passed；typecheck/build 通过；设计守卫仅剩既有
+  `GoalBar.tsx` 的 10px 与 gap-2.5 两项。
+- 修复：`project_overview` 在 `project_id=None` 时仍按旧行为创建默认项目，避免
+  `GET /api/story/project` 404。
+
+## 2026-12-15 输入框底部指标：流式速度实时更新
+
+作者反馈：`63 tok/s · 缓存命中 71%` 只在流式结束后才变化。
+
+- 原因：`ComposerMetrics` 之前只读最近一回合的 attempt usage；后端 `run_usage` 在
+  `AgentEnd` 才发出，流式期间没有 usage，所以只能显示上一回合的值，结束后才更新。
+- 修复：流式期间用当前 running 回合的 `assistantText` 按与后端一致的保守估算
+  （宽字符 1 token、其他 0.25）除以 attempt 已运行时间，每 500ms 刷新一次实时
+  `tok/s`；回合结束后仍以服务端上报的 `output_tokens / duration_ms` 为准。
+- 缓存命中率仍只在请求结束后更新：provider 的 `cached_tokens` 只在最终 usage 帧里
+  上报，流式期间没有该数据；运行中保留上一回合值并加悬停说明。
+- 测试：`ComposerMetrics.test.tsx` 6 passed；typecheck/build 通过。
+
+## 2026-12-15 章节蓝图不得写入全书蓝图
+
+作者反馈：agent 把第 11–20 章的章节蓝图写进了全书蓝图的 `structure`，没有分章节。
+
+- 原因：第 11–20 章当时还没有章节记录，`stage_blueprint_proposal` 无法用
+  `chapter:<id>` 暂存章节蓝图；agent 退而把逐章细纲写进 `book` 作用域的 `structure`。
+- 修复：`agent_harness` 的蓝图作用域协议、`read_blueprint` / `stage_blueprint_proposal`
+  工具描述、`story-long-write` 技能文档都明确：`book` 只写全书层面规划；章节蓝图必须用
+  `chapter:<id>`；章节不存在时由 agent 用 `manage_chapter` 创建缺失章节（按工具正常的
+  预览/确认流程；当前批次没有该工具时先申请 `chapter.edit`），再逐章暂存章节蓝图提案，
+  不得用全书蓝图代替。`stage_blueprint_proposal` 对 `book` 作用域中 `structure` 含
+  「细纲：/章纲：」的提案直接拒绝（`blueprint_scope_mismatch`）。
+- 测试：`tests/test_agent_blueprint_tools.py` 14 passed。
+- 现有项目里已写入全书蓝图 `structure` 的第 11–20 章细纲尚未迁移；需要作者确认创建
+  第 11–20 章后再逐章转成章节蓝图提案。
+
+## 2026-12-15 全书大纲视图与章节大纲入口
+
+按作者确认的方案，不新增独立大纲实体，复用现有章节蓝图的 `outline` 与 AI 提纲成果：
+
+- 后端 `BlueprintService.outline` + `GET /api/story/blueprints/outline`：按章节聚合
+  `purpose` 与 `outline` 节拍，带 `alignment`（已采用/未采用/需比较/尚未规划），只读、
+  分页、不写库；`chapters` 的游标分页抽成共享 `_chapter_page`。
+- 后端 `POST /api/story/blueprints/proposals/from-source`：把作者选定的 AI 提纲成果
+  （`outline_result`）转成待审蓝图提案，不直接采用；复用既有 `proposal_from_source`。
+- 前端蓝图工作区左侧新增「全书大纲」入口（移动端选择器同步），`BookOutlineView`
+  只展示已采用章节的本章目的与大纲节拍；未采用章节显示状态并可跳到本章蓝图。
+- 章节蓝图里的「提纲 / 情节节拍」改名为「本章大纲」；`ChapterWorkflowPanel` 对成功的
+  AI 提纲成果提供「转为本章大纲提案」按钮，成功后提示到「版本管理 → 提案」采用。
+- 验证：蓝图后端 88 passed；前端蓝图 107 passed；全量前端 2190 passed / 2 failed
+  （均为既有 `GoalBar.tsx` 的 10px 与 gap-2.5 设计守卫，与本改动无关）；typecheck/build
+  通过；真实浏览器验证全书大纲聚合、章节跳转与「本章大纲」标签。
+
 ## 2026-12-13 文稿界面 P0+P1：为"手写"补的工具
 
 作者评审后点了 P0 全做、P1 的写作节奏两项。这一轮的判据都落在编辑器与文稿面自身，

@@ -1236,7 +1236,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             description=(
                 "Create, update, or archive a chapter's metadata and optional Markdown through the author-approved "
                 "chapter lifecycle path. The operation records a concrete before/after preview and one Story Commit; "
-                "archiving is reversible and permanent deletion is intentionally unavailable to the Agent."
+                "archiving is reversible and permanent deletion is intentionally unavailable to the Agent. Use it "
+                "to create missing chapters before staging chapter blueprints."
             ),
             args_model=StageChapterChangeArgs,
             category="story.chapters",
@@ -1795,7 +1796,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             description=(
                 "Read the current blueprint (full book, or the chapter this task is bound to) and return the "
                 "server-owned target fingerprints needed before staging a proposal. Read-only: it never adopts "
-                "a version and never writes prose."
+                "a version and never writes prose. Book scope is book-level planning only; chapter blueprints "
+                "use scope_key 'chapter:<id>'."
             ),
             args_model=ReadBlueprintArgs,
             category="blueprint.read",
@@ -1810,7 +1812,10 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
                 "Stage a blueprint proposal for the author to review. It is saved as a *proposed* draft only: it "
                 "does not become the adopted blueprint, does not change chapter goals or status, and does not "
                 "touch the manuscript. Pass back the target fingerprints returned by read_blueprint; if the "
-                "blueprint changed meanwhile the proposal is refused and must be re-read."
+                "blueprint changed meanwhile the proposal is refused and must be re-read. Use scope_key "
+                "'chapter:<id>' for chapter blueprints; never put per-chapter outlines into the book blueprint's "
+                "structure. If the target chapter does not exist, create it with manage_chapter (normal "
+                "preview/approval applies) before staging the chapter blueprint."
             ),
             args_model=StageBlueprintProposalArgs,
             category="blueprint.propose",

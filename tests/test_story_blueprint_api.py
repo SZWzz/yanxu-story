@@ -139,6 +139,105 @@ def test_unknown_request_fields_are_refused_instead_of_ignored(client, tmp_path)
     assert response.status_code == 422
 
 
+def test_outline_endpoint_returns_chapter_purpose_and_beats(client, tmp_path):
+    _project(client)
+    _store, chapter = _chapter(tmp_path)
+    scope_key = f"chapter:{chapter['id']}"
+    before = _current(client, scope_key)
+    body = {
+        "scope_key": scope_key,
+        "content": {
+            "kind": "chapter",
+            "title": "第一章",
+            "purpose": "看见灯塔",
+            "goals": [],
+            "direction": "",
+            "outline": [
+                {"id": "beat-1", "text": "雾里先听见钟声"},
+                {"id": "beat-2", "text": "灯火才亮"},
+            ],
+        },
+        "base_content_hash": before["content_hash"],
+        "base_adopted_revision_id": before["adopted_revision_id"],
+        "operation_id": "op_outline_save",
+    }
+    saved = client.post("/api/story/blueprints/drafts", params={"project_id": "alpha"}, json=body)
+    assert saved.status_code == 200, saved.text
+    draft = saved.json()
+    adopted = client.post(
+        "/api/story/blueprints/adopt",
+        params={"project_id": "alpha"},
+        json={
+            "draft_id": draft["draft_id"],
+            "expected_draft_revision": draft["revision"],
+            "expected_current_hash": before["content_hash"],
+            "expected_adopted_revision_id": before["adopted_revision_id"],
+            "operation_id": "op_outline_adopt",
+        },
+    )
+    assert adopted.status_code == 200, adopted.text
+
+    response = client.get("/api/story/blueprints/outline", params={"project_id": "alpha"})
+
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert items[0]["chapter_id"] == chapter["id"]
+    assert items[0]["alignment"] == "adopted"
+    assert items[0]["purpose"] == "看见灯塔"
+    assert [beat["text"] for beat in items[0]["outline"]] == ["雾里先听见钟声", "灯火才亮"]
+
+
+def test_proposal_from_source_endpoint_stages_an_outline_run_without_adopting(client, tmp_path):
+    import json
+
+    from backend.story_workflow_sources import workflow_result_hash
+
+    _project(client)
+    store, chapter = _chapter(tmp_path)
+    scope_key = f"chapter:{chapter['id']}"
+    before = _current(client, scope_key)
+    result = {"outline": "第一拍\n第二拍"}
+    with store._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO narrative_runs
+            (id, project_id, chapter_id, kind, idempotency_key, input_json, result_json, error_json,
+             input_fingerprint, context_fingerprint, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, '{}', ?, NULL, 'fp', 'ctx', ?, ?, ?)
+            """,
+            (
+                "run_outline_1",
+                store.project_id,
+                chapter["id"],
+                "outline",
+                "key-run_outline_1",
+                json.dumps(result, ensure_ascii=False),
+                "succeeded",
+                "2026-10-04T00:00:01Z",
+                "2026-10-04T00:00:01Z",
+            ),
+        )
+
+    response = client.post(
+        "/api/story/blueprints/proposals/from-source",
+        params={"project_id": "alpha"},
+        json={
+            "target_ref": before["target_ref"],
+            "source_kind": "outline_result",
+            "source_id": "run_outline_1",
+            "source_hash": workflow_result_hash(result),
+            "operation_id": "op_from_outline",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["status"] == "proposed"
+    draft = store.blueprint_service().draft(proposal["id"])
+    assert [beat["text"] for beat in draft["content"]["outline"]] == ["第一拍", "第二拍"]
+    assert _current(client, scope_key)["content_hash"] == before["content_hash"]
+
+
 def test_bad_scope_is_400_and_a_missing_chapter_is_404(client, tmp_path):
     _project(client)
 
@@ -267,6 +366,7 @@ def test_blueprint_router_owns_the_contract_routes_with_narrower_budgets():
     for expected in (
         ("/story/blueprints/current", ("GET",)),
         ("/story/blueprints/chapters", ("GET",)),
+        ("/story/blueprints/outline", ("GET",)),
         ("/story/blueprints/drafts", ("GET",)),
         ("/story/blueprints/drafts", ("POST",)),
         ("/story/blueprints/drafts/{draft_id}", ("GET",)),
@@ -276,6 +376,7 @@ def test_blueprint_router_owns_the_contract_routes_with_narrower_budgets():
         ("/story/blueprints/history", ("GET",)),
         ("/story/blueprints/history/{revision_id}", ("GET",)),
         ("/story/blueprints/restore", ("POST",)),
+        ("/story/blueprints/proposals/from-source", ("POST",)),
         ("/story/blueprints/operations/{operation_id}", ("GET",)),
     ):
         assert expected in routes, expected

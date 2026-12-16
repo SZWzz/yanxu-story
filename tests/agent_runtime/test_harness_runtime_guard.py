@@ -41,7 +41,7 @@ def _fresh_cache():
 def test_the_pinned_distribution_passes_and_reports_what_it_checked() -> None:
     facts = guard.verify_harness_runtime()
     assert facts["distribution"] == guard.HARNESS_DISTRIBUTION == "yanxu-harness"
-    assert facts["installed_version"] == guard.HARNESS_REQUIRED_VERSION == "0.5.0a1"
+    assert facts["installed_version"] == guard.HARNESS_REQUIRED_VERSION == "0.6.0a1"
     assert facts["modules_checked"] == len(guard.HARNESS_IMPORT_MODULES) > 0
     assert facts["symbols_checked"] == len(guard.HARNESS_REQUIRED_SYMBOLS) > 0
     # 成功也要能被读出来（安装证明要打印它，不是"没报错就算过"）。

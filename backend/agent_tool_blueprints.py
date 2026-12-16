@@ -16,6 +16,7 @@ auto/full 授权不能替作者选择蓝图。这一条由工具目录保证（`
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
@@ -23,6 +24,8 @@ from .agent_tool_outcomes import ToolArgsInvalid, ToolRejected
 from .story_canonical import canonical_hash
 from .story_blueprint_rules import BlueprintValidationError, parse_scope_key
 from .story_blueprint_service import BlueprintConflict, BlueprintNotFound
+
+_CHAPTER_OUTLINE_MARKER = re.compile(r"(?:细纲|章纲)\s*[：:]")
 
 
 def _service(context: AgentToolContext):
@@ -94,6 +97,14 @@ def stage_blueprint_proposal(context: AgentToolContext, args: Any) -> Mapping[st
     content = getattr(args, "content", None)
     if not isinstance(content, Mapping):
         raise ToolArgsInvalid("blueprint_content_invalid: content 必须是对象。")
+    if scope_key == "book":
+        structure = content.get("structure")
+        if isinstance(structure, str) and _CHAPTER_OUTLINE_MARKER.search(structure):
+            raise ToolArgsInvalid(
+                "blueprint_scope_mismatch: 全书蓝图只写全书层面规划；逐章细纲/章纲必须写到对应章节的蓝图"
+                "（scope_key: chapter:<id>）。请先用 list_story_chapters 确认章节；章节不存在时请作者先创建，"
+                "不要把章节蓝图塞进全书蓝图的 structure。"
+            )
     # 来源由**服务端**产生：模型不能自带 source，也不能自带 operation id。
     source = {
         "kind": "agent_tool_call",

@@ -52,6 +52,7 @@ HARNESS_KEYS = {
         "requests",
         "tool_calls",
         "input_tokens",
+        "cache_read_tokens",
         "output_tokens",
         "total_tokens",
         "cost",
@@ -231,6 +232,19 @@ def test_usage_totals_sum_across_requests_and_a_partial_field_becomes_unknown():
     complete.note_request(Usage(input=100, output=20, total_tokens=120, cost="0.01"))
     complete.note_request(Usage(input=50, output=10, total_tokens=60, cost="0.02"))
     assert complete.usage_payload()["cost"] == "0.03"
+
+
+def test_cache_read_tokens_are_reported_and_unknown_when_any_request_omits_them():
+    projector = EventProjector()
+    projector.note_request(Usage(input=100, output=20, cache_read=80, total_tokens=120))
+
+    assert projector.usage_payload()["cache_read_tokens"] == 80
+
+    partial = EventProjector()
+    partial.note_request(Usage(input=100, output=20, cache_read=80, total_tokens=120))
+    partial.note_request(Usage(input=50, output=10, total_tokens=60))
+
+    assert partial.usage_payload()["cache_read_tokens"] is None
 
 
 def test_terminal_states_are_not_flattened_into_success():

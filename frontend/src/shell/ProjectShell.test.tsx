@@ -970,6 +970,70 @@ describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正
     expect(useLayoutStore.getState().dockMaximized).toBe(false);
   });
 
+  it('设置与版本管理互斥：从版本点设置，版本页让出中栏', async () => {
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '版本管理' }));
+    expect(await screen.findByTestId('version-pane')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '版本管理' }).getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+
+    expect(screen.queryByTestId('version-pane')).toBeNull();
+    expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(false);
+    expect(screen.getByRole('button', { name: '版本管理' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: '设置' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('设置与版本管理互斥：从设置点版本，设置只是收起、表单实例还在', async () => {
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+
+    fireEvent.click(screen.getByRole('button', { name: '版本管理' }));
+    expect(await screen.findByTestId('version-pane')).toBeTruthy();
+
+    const settingsPane = screen.getByTestId('settings-pane');
+    expect(settingsPane.hasAttribute('hidden')).toBe(true);
+    expect(screen.getByRole('button', { name: '设置' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: '版本管理' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('打开版本管理先收起文稿栏：历史拿整块中栏，草稿不丢', async () => {
+    act(() => {
+      useLayoutStore.getState().setViewport(1512, 950);
+      useLayoutStore.getState().openDock();
+    });
+    expect(useLayoutStore.getState().dockOpen).toBe(true);
+    renderShell({ tasks: aTask });
+
+    fireEvent.click(screen.getByRole('button', { name: '版本管理' }));
+    await screen.findByTestId('version-pane');
+
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+    expect(useLayoutStore.getState().mode).toBe('task-only');
+  });
+
+  it('设置与文稿并排只在放得下时保留：1280 让文稿栏退场，1600 保留', async () => {
+    act(() => {
+      useLayoutStore.getState().setViewport(1280, 900);
+      useLayoutStore.getState().openDock();
+    });
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '返回工作区' }));
+    act(() => {
+      useLayoutStore.getState().setViewport(1600, 950);
+      useLayoutStore.getState().openDock();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await screen.findByTestId('settings-page');
+    expect(useLayoutStore.getState().dockOpen).toBe(true);
+  });
+
   it('任务更多菜单支持方向键和 Escape，关闭后焦点回到入口', async () => {
     renderShell({ tasks: aTask, selectedTaskId: 's1' });
     const trigger = screen.getByRole('button', { name: '更多' });

@@ -478,7 +478,7 @@ def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_event
     assert first is not None
     first_usage = {
         "requests": 1, "tool_calls": 2, "input_tokens": 11, "max_input_tokens": None, "output_tokens": 4,
-        "total_tokens": 15, "cost": None, "price_version": None, "duration_ms": 23,
+        "cache_read_tokens": None, "total_tokens": 15, "cost": None, "price_version": None, "duration_ms": 23,
     }
     store.finalize_terminal(
         attempt_id=first["id"], status="failed", error_code="provider_failed",
@@ -493,7 +493,7 @@ def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_event
     assert second is not None
     second_usage = {
         "requests": 1, "tool_calls": 0, "input_tokens": 7, "max_input_tokens": None, "output_tokens": 3,
-        "total_tokens": 10, "cost": None, "price_version": None, "duration_ms": 19,
+        "cache_read_tokens": None, "total_tokens": 10, "cost": None, "price_version": None, "duration_ms": 19,
     }
     store.finalize_success(
         attempt_id=second["id"], assistant_text="完成", result_history=[], usage=second_usage,
@@ -509,7 +509,7 @@ def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_event
     assert [attempt["usage"] for attempt in attempts] == [first_usage, second_usage]
     assert store.aggregate_usage_for_turn(turn["id"]) == {
         "state": "partial", "attempts": 2, "reported_attempts": 2,
-        "requests": 2, "tool_calls": 2, "input_tokens": 18, "output_tokens": 7,
+        "requests": 2, "tool_calls": 2, "input_tokens": 18, "cache_read_tokens": None, "output_tokens": 7,
         "total_tokens": 25, "cost": None, "price_version": None,
     }
 

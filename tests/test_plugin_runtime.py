@@ -267,3 +267,23 @@ def test_a_host_refusal_is_a_structured_plugin_error(unsandboxed, tmp_path):
         assert "permission_denied" in str(caught.value)
     finally:
         process.stop()
+
+
+def test_plugin_settings_arrive_as_ctx_config_in_the_worker(unsandboxed, tmp_path):
+    package = _package(
+        tmp_path,
+        "    def setup(self, ctx):\n"
+        "        self.dock = bool(ctx.config.get('dock_enabled'))\n",
+        routes="        @router.get('/dock')\n"
+               "        def dock():\n"
+        "            return {'enabled': self.dock}\n",
+    )
+    process = _process(tmp_path, package=package, permissions=("log", "ui:pages"), config={"dock_enabled": True})
+    try:
+        process.start()
+        response = process.route(method="GET", path="/dock", query="", headers={}, body=b"")
+        import base64
+        assert response["status"] == 200
+        assert base64.b64decode(response["body"]) == b'{"enabled":true}'
+    finally:
+        process.stop()

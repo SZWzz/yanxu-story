@@ -222,7 +222,9 @@ class BlueprintService:
 
     # --- chapters ----------------------------------------------------------------
 
-    def chapters(self, *, limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict[str, Any]:
+    def _chapter_page(
+        self, *, limit: int, cursor: str | None
+    ) -> tuple[list[dict[str, Any]], bool, str | None]:
         # DocumentStore imports StoryStateStore; resolve this read helper only once
         # the store is initialized, keeping the standalone backend import acyclic.
         from .document_store import trashed_document_paths
@@ -252,31 +254,54 @@ class BlueprintService:
             else:
                 start = len(anchors)
 
-        page = anchors[start : start + _clamp(limit)]
+        size = _clamp(limit)
+        page = anchors[start : start + size]
+        page_rows = rows[start : start + size]
+        has_more = start + len(page) < len(anchors)
+        next_cursor = None
+        if has_more and page:
+            next_cursor = encode_cursor({
+                "p": self.store.project_id,
+                "s": "chapters",
+                "fp": fingerprint,
+                "after": page[-1]["note_path"],
+            })
+        return page_rows, has_more, next_cursor
+
+    def _chapter_alignment(
+        self,
+        row: Mapping[str, Any],
+        content: Mapping[str, Any],
+        revisions: Mapping[str, Mapping[str, Any]],
+    ) -> str:
+        adopted = chapter_adopted_revision_id(row)
+        if adopted:
+            revision = revisions.get(adopted)
+            return (
+                ALIGNMENT_ADOPTED
+                if revision is not None and str(revision.get("content_hash") or "") == blueprint_content_hash(content)
+                else ALIGNMENT_EXTERNAL_CHANGE
+            )
+        if content["goals"] or content["purpose"] or content["direction"]:
+            return ALIGNMENT_LEGACY
+        return ALIGNMENT_EMPTY
+
+    def chapters(self, *, limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict[str, Any]:
+        page_rows, has_more, next_cursor = self._chapter_page(limit=limit, cursor=cursor)
         adopted_ids = [
             adopted
             for adopted in (
-                chapter_adopted_revision_id(row) for row in rows[start : start + _clamp(limit)]
+                chapter_adopted_revision_id(row) for row in page_rows
             )
             if adopted
         ]
         revisions = repo.get_revisions(self.store, adopted_ids)
         items: list[dict[str, Any]] = []
-        for row in rows[start : start + _clamp(limit)]:
+        for row in page_rows:
             content, diagnostics = chapter_blueprint_projection(row)
             content_hash = blueprint_content_hash(content)
             adopted = chapter_adopted_revision_id(row)
-            if adopted:
-                revision = revisions.get(adopted)
-                alignment = (
-                    ALIGNMENT_ADOPTED
-                    if revision is not None and str(revision.get("content_hash") or "") == content_hash
-                    else ALIGNMENT_EXTERNAL_CHANGE
-                )
-            elif content["goals"] or content["purpose"] or content["direction"]:
-                alignment = ALIGNMENT_LEGACY
-            else:
-                alignment = ALIGNMENT_EMPTY
+            alignment = self._chapter_alignment(row, content, revisions)
             items.append({
                 "chapter_id": str(row.get("id") or ""),
                 "title": row.get("title") or "",
@@ -290,14 +315,43 @@ class BlueprintService:
                 "content_hash": content_hash,
                 "diagnostics": diagnostics,
             })
-        has_more = start + len(page) < len(anchors)
-        next_cursor = None
-        if has_more and page:
-            next_cursor = encode_cursor({
-                "p": self.store.project_id,
-                "s": "chapters",
-                "fp": fingerprint,
-                "after": page[-1]["note_path"],
+        return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
+
+    def outline(self, *, limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict[str, Any]:
+        """Book-level outline: each chapter's purpose and outline beats.
+
+        This is a read-only projection over the existing chapter blueprints; it
+        never creates a second outline store. ``alignment`` tells the caller
+        whether the chapter blueprint is adopted, legacy, or out of sync.
+        """
+
+        page_rows, has_more, next_cursor = self._chapter_page(limit=limit, cursor=cursor)
+        adopted_ids = [
+            adopted
+            for adopted in (
+                chapter_adopted_revision_id(row) for row in page_rows
+            )
+            if adopted
+        ]
+        revisions = repo.get_revisions(self.store, adopted_ids)
+        items: list[dict[str, Any]] = []
+        for row in page_rows:
+            content, diagnostics = chapter_blueprint_projection(row)
+            content_hash = blueprint_content_hash(content)
+            adopted = chapter_adopted_revision_id(row)
+            alignment = self._chapter_alignment(row, content, revisions)
+            items.append({
+                "chapter_id": str(row.get("id") or ""),
+                "title": row.get("title") or "",
+                "note_path": row.get("note_path") or "",
+                "status": row.get("status") or "",
+                "scope_key": f"chapter:{row.get('id')}",
+                "alignment": alignment,
+                "adopted_revision_id": adopted,
+                "content_hash": content_hash,
+                "purpose": content.get("purpose") or "",
+                "outline": [dict(beat) for beat in content.get("outline") or []],
+                "diagnostics": diagnostics,
             })
         return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
 

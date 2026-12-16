@@ -29,6 +29,8 @@ metadata:
 
 使用 `get_current_context` 确认当前章节与服务器准备的上下文；章节不明确时通过 `list_story_chapters` 定位。正文以 `read_chapter` 为准，规划以 `read_blueprint` 返回的当前采用版本为准；历史讨论、候选提案不能替代当前版本。
 
+全书蓝图只写全书层面规划；章节蓝图必须写到对应 `chapter:<id>`。章节不存在时用 `manage_chapter` 创建缺失章节（按工具正常的预览/确认流程；当前批次没有该工具时先用 `request_tool_capabilities` 申请 `chapter.edit`），不要把逐章细纲写进全书蓝图的 `structure` 或 `chapter_notes`。
+
 只检索“不知道就会写错”的人物状态、相关事实、关系和伏笔：用 `search_story` / `search_story_context` 定位，再用已声明的详情工具核对。列表或摘要被截断时不能声称检查了全书。严格遵守当前项目、视角、故事时点及资料可见性；不可见内容标为未知，不切换作者视角、扫描其他项目或读取数据库绕过限制。
 
 工具未声明时按宿主能力目录使用 `request_tool_capabilities`，下一批再调用；不可用就明确说明影响。能力申请不授予写入批准。本技能不要求 shell、外部脚本或多 Agent；单 Agent 即可执行。

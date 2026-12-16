@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Label, SearchField } from '@heroui/react';
-import { Page, Plus, Search } from 'iconoir-react';
+import { List, Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { useAgentStore } from '../../state/agent';
 import { BlueprintAgentActions } from './BlueprintAgentActions';
+import { BookOutlineView } from './BookOutlineView';
 import { BlueprintEditor } from './BlueprintEditor';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
@@ -96,10 +97,12 @@ export function BlueprintWorkspace({
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
 
   const titleInput = useRef<HTMLInputElement>(null);
   const visibleChapters = chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const scopeOptions = [
+    { id: 'outline', label: '全书大纲' },
     { id: 'book', label: '全书蓝图' },
     ...chapters.map((chapter) => ({ id: chapter.scope_key, label: chapter.title })),
   ];
@@ -230,10 +233,16 @@ export function BlueprintWorkspace({
           labelClassName="sr-only"
           className="min-w-0 flex-1"
           triggerClassName="h-9 min-w-0 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          value={scopeKey}
+          value={outlineOpen ? 'outline' : scopeKey}
           options={scopeOptions}
           onChange={(nextScope) => {
             if (!nextScope) return;
+            if (nextScope === 'outline') {
+              setOutlineOpen(true);
+              setDirectoryOpen(false);
+              return;
+            }
+            setOutlineOpen(false);
             void loadCurrent(projectId, nextScope);
             setDirectoryOpen(false);
           }}
@@ -257,7 +266,8 @@ export function BlueprintWorkspace({
             <SearchField.ClearButton aria-label="清空章节搜索" className="shrink-0 rounded-control p-1 text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           </SearchField.Group>
         </SearchField>
-        <button type="button" aria-label="全书蓝图" aria-current={isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-11 shrink-0 items-center gap-2 rounded-control border-l-2 px-2 text-left text-ui hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isBookScope(scopeKey) ? 'border-accent bg-surface font-medium text-ink' : 'border-transparent text-ink-2'}`} onClick={() => { void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
+        <button type="button" aria-label="全书大纲" aria-current={outlineOpen ? 'page' : undefined} className={`flex h-11 shrink-0 items-center gap-2 rounded-control border-l-2 px-2 text-left text-ui hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen ? 'border-accent bg-surface font-medium text-ink' : 'border-transparent text-ink-2'}`} onClick={() => setOutlineOpen(true)}><List aria-hidden className="size-4" /><span>全书大纲</span><span className="ml-auto font-mono text-meta text-ink-3">{chapters.length} 章</span></button>
+        <button type="button" aria-label="全书蓝图" aria-current={!outlineOpen && isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-11 shrink-0 items-center gap-2 rounded-control border-l-2 px-2 text-left text-ui hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${!outlineOpen && isBookScope(scopeKey) ? 'border-accent bg-surface font-medium text-ink' : 'border-transparent text-ink-2'}`} onClick={() => { setOutlineOpen(false); void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
         <div className="flex shrink-0 items-center gap-1.5">
           <ProjectTextField
             label="新建章节标题"
@@ -281,8 +291,8 @@ export function BlueprintWorkspace({
         {chaptersStatus === 'empty' ? <p className="text-ui text-ink-3">项目中还没有章节；全书蓝图仍可编辑与采用。</p> : null}
         <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-t border-line-soft pt-2">
           {visibleChapters.map((chapter) => (
-            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center border-l-2 pr-1 ${scopeKey === chapter.scope_key ? 'border-accent bg-surface text-ink' : 'border-transparent text-ink-2 hover:bg-hover'}`}>
-              <button type="button" aria-label={chapter.title} aria-current={scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { void loadCurrent(projectId, chapter.scope_key); }}>
+            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center border-l-2 pr-1 ${!outlineOpen && scopeKey === chapter.scope_key ? 'border-accent bg-surface text-ink' : 'border-transparent text-ink-2 hover:bg-hover'}`}>
+              <button type="button" aria-label={chapter.title} aria-current={!outlineOpen && scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { setOutlineOpen(false); void loadCurrent(projectId, chapter.scope_key); }}>
                 <span aria-label={ALIGNMENT_WORDS[chapter.alignment]} className={`size-1.5 shrink-0 rounded-full ${chapter.alignment === 'adopted' ? 'bg-green' : chapter.alignment === 'external-change' ? 'bg-orange' : chapter.alignment === 'legacy' ? 'bg-accent' : 'bg-line-strong'}`} />
                 <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
                 {chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? <span className={`shrink-0 rounded-chip px-1.5 py-0.5 text-meta ${chapter.alignment === 'external-change' ? 'bg-orange-tint text-orange' : 'bg-field text-ink-2'}`}>{chapter.alignment === 'external-change' ? '需比较' : '未采用'}</span> : null}
@@ -297,6 +307,16 @@ export function BlueprintWorkspace({
       </section>
       <div className="min-h-0 min-w-0 rounded-card bg-surface @3xl:h-full @3xl:overflow-y-auto" data-testid="blueprint-content-card">
         <div className="flex min-h-full min-w-0 flex-col gap-5 px-4 pt-4 @3xl:px-6 @3xl:pt-6">
+      {outlineOpen ? (
+        <BookOutlineView
+          projectId={projectId}
+          onOpenChapter={(nextScope) => {
+            setOutlineOpen(false);
+            void loadCurrent(projectId, nextScope);
+          }}
+        />
+      ) : (
+        <>
       {currentStatus === 'loading' ? (
         <p role="status" className="text-ui text-ink-3">正在读取蓝图…</p>
       ) : null}
@@ -371,7 +391,11 @@ export function BlueprintWorkspace({
             />
           ) : null}
           {chapterId ? (
-            <ChapterWorkflowPanel projectId={projectId} chapterId={chapterId} />
+            <ChapterWorkflowPanel
+              projectId={projectId}
+              chapterId={chapterId}
+              targetRef={current.target_ref}
+            />
           ) : null}
           {chapterId ? (
             // B07：审稿可读主体是**共享 body**，蓝图面与旧对话入口同一份取数/状态/CAS。
@@ -379,6 +403,8 @@ export function BlueprintWorkspace({
           ) : null}
         </>
       ) : null}
+        </>
+      )}
         </div>
       </div>
       </div>

@@ -206,6 +206,14 @@ CAPABILITY_MATRIX: tuple[ProviderCapability, ...] = (
                        notes="reasoning 字段与 thinking 开关由 ai.py 的映射决定；部分模型拒 response_format"),
     ProviderCapability("command-code", reasoning_source="wire_field",
                        notes="CommandCode Chat Completions 使用 reasoning_effort 顶层字段"),
+    ProviderCapability("qwen", reasoning_source="none", notes="通义千问 OpenAI 兼容端点；推理字段待实测"),
+    ProviderCapability("qwen-coding", reasoning_source="none", notes="通义千问 Coding Plan；推理字段待实测"),
+    ProviderCapability("qwen-token", reasoning_source="none", notes="通义千问 Token Plan；推理字段待实测"),
+    ProviderCapability("kimi", reasoning_source="none", notes="Kimi OpenAI 兼容端点；推理字段待实测"),
+    ProviderCapability("kimi-coding", reasoning_source="none", notes="Kimi For Coding；推理字段待实测"),
+    ProviderCapability("doubao", reasoning_source="none", notes="火山方舟 OpenAI 兼容端点；推理字段待实测"),
+    ProviderCapability("doubao-coding", reasoning_source="none", notes="火山方舟 Coding Plan；推理字段待实测"),
+    ProviderCapability("glm-coding", reasoning_source="wire_field", notes="GLM Coding Plan 使用 reasoning_effort 顶层字段"),
 )
 _UNKNOWN = ProviderCapability("unknown", reasoning_source="none", notes="品牌不在矩阵里，按最保守形状发送")
 

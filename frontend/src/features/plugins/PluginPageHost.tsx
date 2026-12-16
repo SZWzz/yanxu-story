@@ -134,7 +134,7 @@ export function PluginPageHost({ section, projectId }: Props) {
     return (
       <section aria-label="插件页面" className="p-6 text-ui text-ink-2">
         <p>这个插件页面已不存在。</p>
-        <p className="mt-1 text-meta text-ink-3">插件可能被停用或卸载；侧栏里不会再有它的入口。</p>
+        <p className="mt-1 text-meta text-ink-3">插件可能被停用或卸载；入口已移除。</p>
       </section>
     );
   }
@@ -151,10 +151,9 @@ export function PluginPageHost({ section, projectId }: Props) {
     const source = `/api/plugins/${encodeURIComponent(target?.pluginId ?? '')}/${entry}?project_id=${encodeURIComponent(projectId)}`;
     return (
       <section aria-label={`${pluginName} · ${page.title}`} className="flex h-full min-h-0 flex-col">
-        <header className="shrink-0 border-b border-line-soft px-6 py-3">
-          <h1 className="text-title font-semibold text-ink">{page.title}</h1>
-          <p className="mt-1 text-meta text-ink-3">{pluginName}</p>
-        </header>
+        {/* An iframe page ships its own document and header, so the host adds
+            no title bar of its own; the section/iframe labels keep the page
+            identifiable to assistive tech. */}
         <iframe
           ref={iframeRef}
           title={`${pluginName} · ${page.title}`}

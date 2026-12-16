@@ -10,6 +10,7 @@ from backend.ai import (
     ModelRequest,
     PROVIDER_DEFAULTS,
     PROVIDER_MODEL_OPTIONS,
+    MODELS_DEV_PROVIDER_IDS,
     PROVIDERS,
     get_model_settings,
     list_provider_models,
@@ -75,6 +76,78 @@ def test_command_code_is_a_first_class_provider_and_accepts_legacy_alias(tmp_pat
     assert provider_for(store).name == "command-code"
 
 
+def test_domestic_providers_and_subscription_plans_have_safe_defaults(tmp_path):
+    expected = {
+        "qwen": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "通义千问"),
+        "qwen-coding": ("https://coding.dashscope.aliyuncs.com/v1", "qwen3.7-plus", "通义千问 Coding Plan"),
+        "qwen-token": (
+            "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+            "qwen4-max",
+            "通义千问 Token Plan",
+        ),
+        "kimi": ("https://api.moonshot.cn/v1", "kimi-k2.6", "Kimi"),
+        "kimi-coding": ("https://api.kimi.com/coding/v1", "k3.1-pro", "Kimi For Coding"),
+        "doubao": ("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-1-pro-260915", "豆包"),
+        "doubao-coding": (
+            "https://ark.cn-beijing.volces.com/api/coding/v3",
+            "doubao-seed-2.1-pro",
+            "火山方舟 Coding Plan",
+        ),
+        "glm-coding": ("https://open.bigmodel.cn/api/coding/paas/v4", "glm-5.4", "GLM Coding Plan"),
+    }
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    options = {row["id"]: row for row in list_provider_options()}
+
+    for provider, (base_url, model, label) in expected.items():
+        assert provider in PROVIDERS
+        assert PROVIDER_DEFAULTS[provider] == {"base_url": base_url, "model": model}
+        assert model in PROVIDER_MODEL_OPTIONS[provider]
+        assert options[provider]["label"] == label
+        settings = update_model_settings(store, provider=provider, api_key="secret")
+        assert settings["provider"] == provider
+        assert settings["base_url"] == base_url
+        assert settings["model"] == model
+        assert provider_for(store).name == provider
+
+    assert MODELS_DEV_PROVIDER_IDS["qwen"] == "alibaba-cn"
+    assert MODELS_DEV_PROVIDER_IDS["qwen-coding"] == "alibaba-coding-plan-cn"
+    assert MODELS_DEV_PROVIDER_IDS["qwen-token"] == "alibaba-token-plan-cn"
+    assert MODELS_DEV_PROVIDER_IDS["kimi"] == "moonshotai-cn"
+    assert MODELS_DEV_PROVIDER_IDS["kimi-coding"] == "kimi-code-plan-cn"
+    assert MODELS_DEV_PROVIDER_IDS["doubao"] == "volcengine"
+    assert MODELS_DEV_PROVIDER_IDS["doubao-coding"] == "volcengine-coding-plan"
+    assert MODELS_DEV_PROVIDER_IDS["glm-coding"] == "zhipuai-coding-plan"
+
+
+def test_domestic_providers_use_their_own_openai_compatible_models_endpoint(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    cases = {
+        "qwen": ("https://dashscope.aliyuncs.com/compatible-mode/v1/models", "qwen-plus"),
+        "qwen-coding": ("https://coding.dashscope.aliyuncs.com/v1/models", "qwen3.7-plus"),
+        "kimi-coding": ("https://api.kimi.com/coding/v1/models", "k3.1-pro"),
+        "doubao-coding": ("https://ark.cn-beijing.volces.com/api/coding/v3/models", "doubao-seed-2.1-pro"),
+        "glm-coding": ("https://open.bigmodel.cn/api/coding/paas/v4/models", "glm-5.4"),
+    }
+
+    for provider, (expected_url, model) in cases.items():
+        with patch(
+            "backend.ai.urllib_request.urlopen",
+            return_value=_Response(
+                {"data": [{"id": model, "context_length": 131072, "max_output_tokens": 8192}]}
+            ),
+        ) as urlopen:
+            result = list_provider_models(
+                store,
+                provider=provider,
+                model=model,
+                api_key="draft-secret",
+            )
+
+        assert result["status"] == "succeeded"
+        assert result["models"] == [model]
+        assert urlopen.call_args_list[0].args[0].full_url == expected_url
+
+
 def test_provider_options_include_safe_profile_defaults_without_credentials(monkeypatch):
     def profile(provider):
         if provider == "deepseek":
@@ -95,6 +168,8 @@ def test_provider_options_include_safe_profile_defaults_without_credentials(monk
         "model": "deepseek-v4-pro",
     }
     assert "api_key" not in options["deepseek"]
+    assert "offline" not in options
+    assert "fake" not in options
 
 
 def test_command_code_uses_openai_compatible_chat_and_models_endpoints(tmp_path):

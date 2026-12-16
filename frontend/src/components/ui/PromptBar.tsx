@@ -32,6 +32,8 @@ export interface ComposerContext {
 
 export interface ModelSummary {
   label: string;
+  /** 完整模型 id（`provider/model`）；窄栏只显示 `label`，悬停与读屏用这一格。 */
+  fullLabel?: string;
   tone: 'ok' | 'warn' | 'error' | 'neutral';
 }
 
@@ -98,6 +100,8 @@ export interface PromptBarProps {
   leading?: ReactNode;
   /** 显示在上传文档动作旁的常驻控制项（例如授权模式）。 */
   controls?: ReactNode;
+  /** 输入框底部的插件插槽内容（例如额度读数）；没有插件贡献时不渲染。 */
+  footer?: ReactNode;
   /** 服务端配置中的当前模型名；模型目录通过服务端已保存的连接配置读取。 */
   modelSummary: ModelSummary;
   /** 当前模型上下文估算；刚完成压缩且尚无新请求用量时显示空环。 */
@@ -142,6 +146,7 @@ export function PromptBar({
   canSubmitWithoutText = false,
   leading,
   controls,
+  footer,
   modelSummary,
   contextUsage = null,
   onOpenSettings,
@@ -154,7 +159,7 @@ export function PromptBar({
   submitting = false,
   retryPending = false,
   error = null,
-  placeholder = '说明这一章你想要什么',
+  placeholder = '说明这一次想推进什么',
   focusToken = 0,
 }: PromptBarProps) {
   const canSend = !disabled && !submitting && !onStop && (
@@ -312,6 +317,7 @@ export function PromptBar({
   }
 
   return (
+    <>
     <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2.5 shadow-card" data-testid="composer">
       {contexts.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label="本次请求的上下文">
@@ -414,7 +420,7 @@ export function PromptBar({
         <div className="flex min-w-0 items-center gap-2">
             {leading}
             {onAttach && (
-              <Button variant="quiet" size="xs" onClick={onAttach} disabled={attachDisabled} aria-label="添加附件">
+              <Button variant="quiet" size="xs" className="size-7 rounded-full p-0" onClick={onAttach} disabled={attachDisabled} aria-label="添加附件">
               <Plus className="size-4" aria-hidden />
             </Button>
           )}
@@ -481,7 +487,8 @@ export function PromptBar({
               aria-expanded={modelPickerOpen}
               aria-hidden={modelPickerPopoverOpen || undefined}
               tabIndex={modelPickerPopoverOpen ? -1 : undefined}
-              aria-label={`选择模型，当前模型 ${modelSummary.label}`}
+              aria-label={`选择模型，当前模型 ${modelSummary.fullLabel ?? modelSummary.label}`}
+              title={modelSummary.fullLabel ?? modelSummary.label}
               className={cn(MODEL_CELL_WIDTH, 'justify-between', modelPickerPopoverOpen && 'invisible pointer-events-none')}
             >
               <span
@@ -492,7 +499,7 @@ export function PromptBar({
               >
                 {modelSummary.label}
               </span>
-              <NavArrowDown className="size-2.5 shrink-0" aria-hidden />
+              <NavArrowDown className="size-4 shrink-0" aria-hidden />
             </Button>
             {modelPickerPopoverOpen ? (
               <Suspense fallback={<span role="status" className="sr-only">正在打开模型选择器…</span>}>
@@ -521,14 +528,14 @@ export function PromptBar({
             >
               {modelSummary.label}
             </span>
-            <NavArrowDown className="size-2.5 shrink-0" aria-hidden />
+            <NavArrowDown className="size-4 shrink-0" aria-hidden />
           </Button>
         )}
 
           <Button
           variant={onStop ? 'danger' : 'accent'}
             size="sm"
-            className="rounded-full"
+            className="h-7 rounded-full"
           onClick={onStop ?? submit}
           disabled={onStop ? stopping : !canSend}
           aria-label={onStop
@@ -548,5 +555,7 @@ export function PromptBar({
         </div>
       </div>
     </div>
+    {footer ? <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-1 empty:hidden" data-testid="composer-footer">{footer}</div> : null}
+    </>
   );
 }

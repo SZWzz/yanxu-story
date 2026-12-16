@@ -457,7 +457,12 @@ describe('文档内大纲', () => {
     const original = useDocumentsStore.getState().requestEditorSelection;
     useDocumentsStore.setState({ requestEditorSelection: jump });
     renderDock();
-    const toggle = await screen.findByRole('button', { name: '文档大纲' });
+    const toolbar = await screen.findByRole('group', { name: '文稿布局' });
+    // 工具栏与「文稿更多选项」里各有一颗同名开关；这里量的是工具栏那颗（不在 details 里）。
+    const toggle = within(toolbar)
+      .getAllByRole('button', { name: '文档大纲' })
+      .find((element) => element.closest('details') === null);
+    if (!toggle) throw new Error('toolbar outline toggle not found');
     fireEvent.click(toggle);
 
     const outline = await screen.findByTestId('document-outline');
@@ -481,7 +486,12 @@ describe('文档内大纲', () => {
     });
     renderDock();
 
-    const toggle = await screen.findByRole('button', { name: '文档大纲' });
+    const toolbar = await screen.findByRole('group', { name: '文稿布局' });
+    // 工具栏与「文稿更多选项」里各有一颗同名开关；这里量的是工具栏那颗（不在 details 里）。
+    const toggle = within(toolbar)
+      .getAllByRole('button', { name: '文档大纲' })
+      .find((element) => element.closest('details') === null);
+    if (!toggle) throw new Error('toolbar outline toggle not found');
     expect(toggle.hasAttribute('disabled') || toggle.getAttribute('aria-disabled') === 'true').toBe(true);
   });
 });

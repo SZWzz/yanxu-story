@@ -711,7 +711,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "blueprint_propose", "提出蓝图提案", "提出章节目标和冲突等可审阅蓝图变更。",
         ("为第二章提出一个目标和冲突", "规划本章目标", "提出章节蓝图候选"),
         ("看看这一章的蓝图", "把蓝图直接同步进正文"), "propose", ("story.blueprint.propose",),
-        optional_capabilities=("story.blueprint", "chapter.read", "story.context", "materials.read"),
+        optional_capabilities=("story.blueprint", "chapter.read", "chapter.edit", "story.context", "materials.read"),
         memory_subjects=("chapter", "plot"), source_pipeline=("blueprint_read", "blueprint_proposal"),
         context_priority=29, effect_tags=("reviewable_candidate",),
     ),

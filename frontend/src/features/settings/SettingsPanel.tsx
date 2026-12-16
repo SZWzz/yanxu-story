@@ -311,9 +311,15 @@ export function SettingsPanel({
     };
   }, [projectId, draft.provider, draft.baseUrl, draft.apiKey]);
 
-  const providerOptions = draft.provider && !providerCatalog.providers.some((option) => option.id === draft.provider)
-    ? [{ id: draft.provider, label: `${draft.provider}（当前）`, baseUrl: '', model: '' }, ...providerCatalog.providers]
-    : providerCatalog.providers;
+  const visibleProviders = providerCatalog.providers.filter(
+    (option) => option.id !== 'offline' && option.id !== 'fake',
+  );
+  const providerOptions = draft.provider
+    && draft.provider !== 'offline'
+    && draft.provider !== 'fake'
+    && !visibleProviders.some((option) => option.id === draft.provider)
+    ? [{ id: draft.provider, label: `${draft.provider}（当前）`, baseUrl: '', model: '' }, ...visibleProviders]
+    : visibleProviders;
   const reasoningEffortOptions = reasoningEffortOptionsForModel(
     draft.provider,
     draft.model,
@@ -466,12 +472,12 @@ export function SettingsPanel({
             <SettingsSelect
               ariaLabel="服务商"
               label="服务商"
-              value={draft.provider}
+              value={providerOptions.some((option) => option.id === draft.provider) ? draft.provider : ''}
               options={providerOptions.map((option) => ({ id: option.id, label: option.label }))}
               placeholder={providerCatalog.kind === 'loading' ? '正在读取…' : '选择服务商'}
               disabled={providerCatalog.kind !== 'ready' || saving}
               onChange={(provider) => {
-                const selected = providerCatalog.providers.find((option) => option.id === provider);
+                const selected = visibleProviders.find((option) => option.id === provider);
                 setDraft((current) => ({
                   ...current,
                   provider,

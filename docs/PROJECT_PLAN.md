@@ -199,7 +199,7 @@ frontend/
 | `backend/main.py` | FastAPI 路由、认证、静态文件、分享和主题入口 | 保留为 transport shell；拆出 app factory、项目上下文和路由模块，禁止继续扩大单文件 |
 | `backend/utils.py` | Markdown 读写、路径安全、附件、文件夹、导出辅助 | 收拢为 `NoteService` 与 `FileRepository`，保留原子写入和路径校验 |
 | `backend/note_index.py` | 标签、链接、反向链接、基础搜索和图谱数据 | 收拢为项目级 `IndexService`；索引只能是派生物，不能成为正典来源 |
-| `backend/plugins.py` | 插件发现、Hook 和插件路由 | 插件上下文绑定 `project_id`，插件不能取得其他项目路径或密钥 |
+| `backend/plugins.py` | 插件包发现、Hook 分发和 HTTP 代理 | 插件在独立子进程中运行；正文经宿主 RPC 传递，权限清单决定读/写/网络（见 `docs/PLUGINS.md`） |
 | `backend/share.py` / `export.py` / `themes.py` | 分享、导出、主题 | 继续作为 现有底座 能力，增加 StoryIDE 数据脱敏边界 |
 | `frontend/index.html` + `frontend/app.js` | Markdown 编辑、预览、搜索、标签、反向链接、媒体、主题、国际化 | 不再复制第二个编辑器；逐步抽出工作区、文档、保存和检索模块 |
 | `frontend/vendor` 与 PWA 资源 | 无 CDN 的浏览器运行和缓存机制 | 继续复用，StoryIDE 新资源进入同一构建和版本缓存链 |

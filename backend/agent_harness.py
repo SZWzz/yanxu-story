@@ -631,6 +631,20 @@ def instructions_for(
             "Do not infer approval from the original request, an assistant suggestion, or a question. "
             "Drafts, directions, blueprints, and chapter candidates remain staged for separate author action."
         )
+    if not artifact_workflow and tool_is_relevant("read_blueprint", "stage_blueprint_proposal"):
+        base_instructions += (
+            "\nBlueprint scope protocol: the book blueprint (scope_key 'book') is for book-level planning only "
+            "(premise, themes, synopsis, overall structure, style requirements, author notes, references, thread "
+            "plans, chapter notes). Chapter-level blueprints (purpose, goals, direction, outline beats, "
+            "conflict/emotion, author notes) must be staged with scope_key 'chapter:<id>'. Never put per-chapter "
+            "outlines or chapter blueprints into the book blueprint's structure or chapter_notes. Before staging a "
+            "chapter blueprint, confirm the chapter exists with list_story_chapters; if it does not exist, create "
+            "the missing chapter with manage_chapter (its normal preview/approval flow applies; in auto mode the "
+            "author confirms the preview), then stage the chapter blueprint proposal. If manage_chapter is not in "
+            "the current tool batch, request the chapter.edit capability with request_tool_capabilities and call it "
+            "in the next batch. If the author asks to complete chapter blueprints for chapters that do not exist, "
+            "do not substitute the book blueprint; create the chapters through manage_chapter first."
+        )
     # The author picked a workflow for this turn. Artifact workflows have different
     # review/apply semantics; proposal-only canon work deliberately creates no artifact.
     workflow_guidance = {

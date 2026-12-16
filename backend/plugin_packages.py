@@ -49,6 +49,10 @@ MAX_PACKAGE_BYTES = 20 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 80 * 1024 * 1024
 MAX_ENTRIES = 2_000
 MAX_FILE_BYTES = 20 * 1024 * 1024
+#: Host pages that accept plugin contributions. A slot is content injected into an
+#: existing host surface; it never becomes a new workspace page. Keeping the list
+#: closed stops a plugin from aiming at a slot the host does not implement.
+HOST_SLOTS = frozenset({"composer.dock", "settings.section"})
 
 ALLOWED_PERMISSIONS = frozenset(
     {
@@ -122,6 +126,26 @@ class PluginToolSpec:
 
 
 @dataclass(frozen=True)
+class PluginSlotSpec:
+    """One contribution into an existing host surface (composer dock, settings)."""
+
+    id: str
+    slot: str
+    title: str
+    layout: dict[str, Any]
+    permissions: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "slot": self.slot,
+            "title": self.title,
+            "layout": self.layout,
+            "permissions": list(self.permissions),
+        }
+
+
+@dataclass(frozen=True)
 class PluginManifest:
     schema: int
     id: str
@@ -135,6 +159,7 @@ class PluginManifest:
     homepage: str
     tools: tuple[PluginToolSpec, ...] = ()
     pages: tuple[PluginPageSpec, ...] = ()
+    slots: tuple[PluginSlotSpec, ...] = ()
     settings_schema: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -151,6 +176,7 @@ class PluginManifest:
             "homepage": self.homepage,
             "tools": [tool.as_dict() for tool in self.tools],
             "pages": [page.as_dict() for page in self.pages],
+            "slots": [slot.as_dict() for slot in self.slots],
             "settings_schema": self.settings_schema,
         }
 
@@ -243,6 +269,12 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
     pages, settings_schema = _parse_pages_and_settings(
         data.get("contributes"), schema=schema, permissions=permissions
     )
+    slots = _parse_slots(
+        data.get("contributes"),
+        schema=schema,
+        permissions=permissions,
+        settings_schema=settings_schema,
+    )
 
     manifest = PluginManifest(
         schema=schema,
@@ -257,6 +289,7 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
         homepage=text("homepage", required=False),
         tools=tools,
         pages=pages,
+        slots=slots,
         settings_schema=settings_schema,
     )
     return manifest, data
@@ -357,8 +390,8 @@ def _parse_pages_and_settings(
         if not isinstance(title, str) or not title.strip():
             raise PluginPackageError("invalid_manifest", f"页面 {page_id} 缺少 title")
         nav = item.get("nav", "workspace")
-        if nav != "workspace":
-            raise PluginPackageError("invalid_manifest", f"页面 {page_id}：第一版只支持 nav=workspace")
+        if nav not in {"workspace", "settings"}:
+            raise PluginPackageError("invalid_manifest", f"页面 {page_id}：nav 只能是 workspace 或 settings")
         layout = item.get("layout")
         if not isinstance(layout, dict) or layout.get("kind") not in {"markdown", "list", "dashboard", "iframe"}:
             raise PluginPackageError(
@@ -378,7 +411,7 @@ def _parse_pages_and_settings(
         pages.append(PluginPageSpec(
             id=page_id,
             title=title.strip(),
-            nav="workspace",
+            nav=nav,
             layout=layout,
             permissions=tuple(page_permissions),
         ))
@@ -398,6 +431,104 @@ def _parse_pages_and_settings(
         except SchemaError as exc:
             raise PluginPackageError("invalid_manifest", f"设置 schema 不合法：{exc.message}") from exc
     return tuple(pages), settings_schema
+
+
+def _parse_slots(
+    contributes: Any,
+    *,
+    schema: int,
+    permissions: tuple[str, ...],
+    settings_schema: dict[str, Any] | None,
+) -> tuple[PluginSlotSpec, ...]:
+    """Validate ``contributes.slots``: content for a page the host already owns.
+
+    A slot never renders plugin HTML: ``readout`` describes a compact status line the
+    host fetches from ``layout.route`` (a plugin-relative HTTP path) and renders its
+    ``text`` field; ``settings`` points at the plugin's JSON-Schema settings form.
+    """
+    if contributes is None:
+        return ()
+    if schema != 2:
+        raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
+    if not isinstance(contributes, dict):
+        raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
+    raw_slots = contributes.get("slots", [])
+    if not isinstance(raw_slots, list):
+        raise PluginPackageError("invalid_manifest", "contributes.slots 必须是数组")
+    if raw_slots and "ui:pages" not in permissions:
+        raise PluginPackageError("invalid_manifest", "声明插槽必须同时申请 ui:pages 权限")
+
+    slots: list[PluginSlotSpec] = []
+    seen: set[str] = set()
+    for item in raw_slots:
+        if not isinstance(item, dict):
+            raise PluginPackageError("invalid_manifest", "contributes.slots 里有非对象条目")
+        slot_id = item.get("id")
+        if not isinstance(slot_id, str) or not re.match(r"^[a-z][a-z0-9_]{1,40}$", slot_id):
+            raise PluginPackageError("invalid_manifest", "插槽 id 只能是小写字母、数字与下划线（2–41 字符）")
+        if slot_id in seen:
+            raise PluginPackageError("invalid_manifest", f"插槽 id 重复：{slot_id}")
+        seen.add(slot_id)
+        target = item.get("slot")
+        if not isinstance(target, str) or target not in HOST_SLOTS:
+            raise PluginPackageError(
+                "invalid_manifest",
+                f"插槽 {slot_id}：未知的宿主插槽（支持：{', '.join(sorted(HOST_SLOTS))}）",
+            )
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise PluginPackageError("invalid_manifest", f"插槽 {slot_id} 缺少 title")
+        layout = item.get("layout")
+        if not isinstance(layout, dict):
+            raise PluginPackageError("invalid_manifest", f"插槽 {slot_id} 的 layout 必须是对象")
+        kind = layout.get("kind")
+        if kind == "readout":
+            route = layout.get("route")
+            if (
+                not isinstance(route, str)
+                or not route.startswith("/")
+                or route.startswith("//")
+                or ".." in route.split("/")
+                or "://" in route
+                or "?" in route
+                or "#" in route
+                or any(char.isspace() for char in route)
+            ):
+                raise PluginPackageError(
+                    "invalid_manifest", f"插槽 {slot_id} 的 layout.route 必须是插件内的相对路径"
+                )
+            layout = {"kind": "readout", "route": route}
+        elif kind == "settings":
+            if settings_schema is None:
+                raise PluginPackageError(
+                    "invalid_manifest", f"插槽 {slot_id}：settings 布局要求插件同时声明 contributes.settings"
+                )
+            layout = {"kind": "settings"}
+        else:
+            raise PluginPackageError(
+                "invalid_manifest", f"插槽 {slot_id} 的 layout.kind 必须是 readout/settings"
+            )
+        if target == "settings.section" and kind != "settings":
+            raise PluginPackageError(
+                "invalid_manifest", f"插槽 {slot_id}：settings.section 只接受 settings 布局"
+            )
+        if target == "composer.dock" and kind != "readout":
+            raise PluginPackageError(
+                "invalid_manifest", f"插槽 {slot_id}：composer.dock 只接受 readout 布局"
+            )
+        slot_permissions = item.get("permissions", [])
+        if not isinstance(slot_permissions, list) or not all(
+            isinstance(value, str) and value in ALLOWED_PERMISSIONS for value in slot_permissions
+        ):
+            raise PluginPackageError("invalid_manifest", f"插槽 {slot_id} 的 permissions 不合法")
+        slots.append(PluginSlotSpec(
+            id=slot_id,
+            slot=target,
+            title=title.strip(),
+            layout=layout,
+            permissions=tuple(slot_permissions),
+        ))
+    return tuple(slots)
 
 
 def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:

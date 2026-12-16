@@ -235,7 +235,7 @@ describe('Timeline', () => {
   it('says there is no turn yet instead of an empty answer', () => {
     seed([]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    expect(screen.getByText(/这个任务还没有回合/)).toBeTruthy();
+    expect(screen.getByText(/这个任务还没有开始/)).toBeTruthy();
   });
 
   it('loads the chapter review projection into the existing task timeline', async () => {
@@ -801,7 +801,7 @@ describe('Timeline 与成果卡片', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const log = screen.getByTestId('execution-log');
-    expect(log.textContent).toContain('思考完成耗时 14 秒');
+    expect(log.textContent).toContain('思考过程 · 14 秒');
     expect(log.querySelector('button[aria-expanded]')).toBeNull();
     expect(log.querySelector('[aria-label="模型思考过程"]')).toBeNull();
   });
@@ -855,7 +855,7 @@ describe('Timeline 与成果卡片', () => {
       });
     });
     expect(disclosure.getAttribute('aria-expanded')).toBe('false');
-    expect([...log.querySelectorAll('span')].find((span) => span.textContent === '思考完成耗时 4 秒')?.getAttribute('style'))
+    expect([...log.querySelectorAll('span')].find((span) => span.textContent === '思考过程 · 4 秒')?.getAttribute('style'))
       .toContain('fade-in');
   });
 
@@ -887,7 +887,7 @@ describe('Timeline 与成果卡片', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const thought = screen.getByTestId('execution-log');
-    expect(thought.textContent).toContain('思考完成耗时 7 秒');
+    expect(thought.textContent).toContain('思考过程 · 7 秒');
     expect(thought.textContent).not.toContain('Ran 1 tool');
     const chips = screen.getByTestId('tool-call-chips');
     expect(chips.textContent).toContain('工具调用 · 1');

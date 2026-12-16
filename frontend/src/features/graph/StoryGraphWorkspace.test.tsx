@@ -642,6 +642,15 @@ describe('图谱视觉词汇', () => {
     expect(legend.textContent).toContain('故事线');
     expect(legend.textContent).toContain('身份未披露');
   });
+
+  it('图例可以收起，把高度还给画布', async () => {
+    renderWorkspace();
+    const legend = await screen.findByTestId('graph-legend');
+    fireEvent.click(within(legend).getByRole('button', { name: '收起图例' }));
+
+    expect(within(legend).queryByText('身份未披露')).toBeNull();
+    expect(within(legend).getByRole('button', { name: '展开图例' }).getAttribute('aria-expanded')).toBe('false');
+  });
 });
 
 describe('图谱的缺口与上限', () => {

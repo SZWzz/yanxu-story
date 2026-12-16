@@ -1254,6 +1254,24 @@ describe('composer 模型摘要（F03 / U03）', () => {
     expect(screen.queryByRole('combobox', { name: '模型' })).toBeNull();
   });
 
+  it('带 provider 前缀的模型只显示短名，完整 id 留在 tooltip 与读屏标签里', () => {
+    useSettingsStore.setState({ status: 'ready', settings: settings({ provider: 'deepseek', model: 'deepseek/deepseek-v4.1-flash', status: 'configured', hasApiKey: true }) });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(summary().textContent).toBe('deepseek-v4.1-flash');
+    const trigger = summary().closest('button');
+    expect(trigger?.getAttribute('title')).toBe('deepseek/deepseek-v4.1-flash');
+    expect(trigger?.getAttribute('aria-label')).toContain('deepseek/deepseek-v4.1-flash');
+  });
+
+  it('授权与参考不再只有图标：两颗控件都带可见文字', () => {
+    useSettingsStore.setState({ status: 'ready', settings: settings({ provider: 'openai', model: 'glm-5.3-flash', status: 'configured', hasApiKey: true }) });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByTestId('authorization-mode-trigger').textContent).toContain('授权');
+    expect(screen.getByTestId('reference-panel-toggle').textContent).toContain('参考');
+  });
+
   it('摘要只读：不许从浏览器提交 provider 权威字段', () => {
     // RTK §7：provider/baseUrl/model/密钥只能来自服务端配置快照。
     useSettingsStore.setState({ status: 'ready', settings: settings({ provider: 'openai', model: 'm', status: 'configured', hasApiKey: true }) });

@@ -25,7 +25,7 @@ export default function ModelPickerPopover({
             className="h-full min-h-7 w-full min-w-0 gap-2 rounded-full px-2 py-0 text-ui text-ink"
             aria-haspopup="dialog"
             aria-expanded="true"
-            aria-label={`选择模型，当前模型 ${modelSummary.label}`}
+            aria-label={`选择模型，当前模型 ${modelSummary.fullLabel ?? modelSummary.label}`}
           >
             <span
               data-testid="model-summary"

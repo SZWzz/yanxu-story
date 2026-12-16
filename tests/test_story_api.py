@@ -1133,6 +1133,46 @@ def test_story_api_can_create_and_open_a_project(monkeypatch, tmp_path):
     assert client.get("/api/story/entities?project_id=alpha").json()["entities"][0]["name"] == "Luna"
 
 
+def test_project_overview_reports_counts_and_blueprint_state(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    assert client.post(
+        "/api/story/projects", json={"project_id": "alpha", "name": "Alpha"}
+    ).status_code == 200
+    chapter = client.post(
+        "/api/story/chapters?project_id=alpha",
+        json={"title": "第一章", "note_path": "1.md", "operation_id": "op_ch1", "status": "planned", "content": ""},
+    )
+    assert chapter.status_code == 200, chapter.text
+    luna = client.post(
+        "/api/story/entities?project_id=alpha", json={"kind": "character", "name": "Luna"}
+    ).json()
+    archive = client.post(
+        "/api/story/entities?project_id=alpha", json={"kind": "organization", "name": "Archive"}
+    ).json()
+    assert client.post(
+        "/api/story/relationships?project_id=alpha",
+        json={"source_entity_id": luna["id"], "target_entity_id": archive["id"], "relation_type": "hostile_to"},
+    ).status_code == 200
+    assert client.post(
+        "/api/story/facts?project_id=alpha",
+        json={"subject_entity_id": luna["id"], "predicate": "holds", "object_value": "map"},
+    ).status_code == 200
+    assert client.post(
+        "/api/story/threads?project_id=alpha", json={"title": "线索"}
+    ).status_code == 200
+
+    overview = client.get("/api/story/project?project_id=alpha").json()
+
+    assert overview["counts"]["chapters"] == 1
+    assert overview["counts"]["entities"] == 2
+    assert overview["counts"]["relationships"] == 1
+    assert overview["counts"]["facts"] == 1
+    assert overview["counts"]["threads"] == 1
+    assert overview["blueprint"]["book_adopted"] is False
+    assert overview["created_at"] and overview["updated_at"]
+
+
 def test_story_api_exposes_reviewable_narrative_director_and_delivery(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)

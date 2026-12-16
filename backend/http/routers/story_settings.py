@@ -24,6 +24,7 @@ from ...project_context import (
     story_store_for_runtime,
 )
 from ...provider_credentials import ProviderCredentialError
+from ...project_service import project_overview
 from ...story_knowledge import ensure_story_entry, read_story_rule_documents
 from ...story_state import StoryStateError
 from ...web_search_settings import (
@@ -95,7 +96,7 @@ async def list_story_rule_documents(project_id: str | None = None):
 @api_router.get("/story/project", tags=["Story"])
 async def get_story_project(project_id: str | None = None):
     try:
-        return get_story_store(project_id).get_project(create_if_missing=project_id is None)
+        return project_overview(current_runtime(), project_id)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -103,10 +104,11 @@ async def get_story_project(project_id: str | None = None):
 @api_router.put("/story/project", tags=["Story"])
 async def update_story_project(data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).update_project(
+        get_story_store(project_id).update_project(
             name=data.get("name"),
             description=data.get("description"),
         )
+        return project_overview(current_runtime(), project_id)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

@@ -9,8 +9,13 @@ vi.mock('../../services/story', async () => {
   const actual = await vi.importActual<typeof import('../../services/story')>('../../services/story');
   return { ...actual, retryAndRunNarrativeRun: vi.fn() };
 });
+vi.mock('./services', async () => {
+  const actual = await vi.importActual<typeof import('./services')>('./services');
+  return { ...actual, proposalFromSource: vi.fn() };
+});
 
 import { retryAndRunNarrativeRun } from '../../services/story';
+import { proposalFromSource } from './services';
 import { fetchChapterWorkflow } from './workflowService';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import type { ChapterWorkflowItem, ChapterWorkflowPage, WorkflowLocator } from './types';
@@ -180,5 +185,48 @@ describe('ChapterWorkflowPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: '打开' }));
 
     expect(onOpenLocator).toHaveBeenCalledWith({ kind: 'draft_candidate', candidate_id: 'cand_1', run_id: 'run_1' });
+  });
+
+  it('converts a succeeded outline result into a pending chapter outline proposal', async () => {
+    vi.mocked(fetchChapterWorkflow).mockResolvedValue({
+      kind: 'ok',
+      page: page({
+        items: [item({ source_hash: 'hash_1', source_id: 'run_1', source_kind: 'outline_result' })],
+        latest_attempt: null,
+      }),
+    });
+    vi.mocked(proposalFromSource).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        operation_id: 'op_1',
+        scope_key: 'chapter:ch_1',
+        proposal: { id: 'draft_1' },
+      },
+    } as never);
+    render(
+      <ChapterWorkflowPanel
+        projectId="alpha"
+        chapterId="ch_1"
+        targetRef={{
+          scope_key: 'chapter:ch_1',
+          current_content_hash: 'h',
+          adopted_revision_id: null,
+          book_revision_id: null,
+          book_hash: null,
+        }}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '转为本章大纲提案' }));
+
+    await waitFor(() => expect(proposalFromSource).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      target_ref: expect.objectContaining({ scope_key: 'chapter:ch_1' }),
+      source_kind: 'outline_result',
+      source_id: 'run_1',
+      source_hash: 'hash_1',
+      operation_id: expect.any(String),
+    })));
+    expect(await screen.findByText(/已生成待审提案/)).toBeTruthy();
   });
 });

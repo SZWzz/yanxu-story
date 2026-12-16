@@ -56,10 +56,29 @@ export interface DeliveryArtifact {
   /** Frozen names from this delivery's manifest, never from the current project. */
   title?: string | null;
   chapterTitles?: string[] | null;
+  /**
+   * 文件里的章序与"按章号排"的目录不一致（2026-12-14）。
+   *
+   * 旧交付按作者点击顺序写入（实测 1→3→2）；界面需要说明"上方目录不是文件里的顺序"，
+   * 否则会让人以为下载到的稿子已经排好。
+   */
+  chapterOrderAdjusted?: boolean;
   createdAt: string;
+  /**
+   * 服务器对"这份交付还是不是当前稿"的判断（2026-12-13 评审 P1）。
+   *
+   * 以前这个字段在 `artifactOf` 里被丢掉，界面于是把一份 `stale` 的历史交付
+   * 画得和刚生成的一样。`null` 表示服务器没给，不猜。
+   */
+  freshness?: DeliveryFreshness | null;
   /** 作者看得懂的两格（Figma 205）：文件名与字节数；路径本身不出接口。 */
   fileName: string;
   byteSize: number | null;
+}
+
+export interface DeliveryFreshness {
+  state: string;
+  reason: string | null;
 }
 
 export type PreviewResult = { kind: 'ok'; preview: DeliveryPreview } | Refused | Unauthorized | Failure;
@@ -117,6 +136,60 @@ function recordOf(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+const CHINESE_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+
+/** `第十二章` → 12；`第 3 章` → 3。读不出来时返回 null，交给稳定排序。 */
+function chapterNumberIn(title: string): number | null {
+  const match = /第\s*([0-9零一二两三四五六七八九十百]+)\s*章/u.exec(title);
+  if (!match) return null;
+  const raw = match[1];
+  if (/^\d+$/u.test(raw)) return Number(raw);
+  let total = 0;
+  let current = 0;
+  for (const char of raw) {
+    if (char === '百') {
+      total += (current || 1) * 100;
+      current = 0;
+    } else if (char === '十') {
+      total += (current || 1) * 10;
+      current = 0;
+    } else {
+      const digit = CHINESE_DIGITS[char];
+      if (digit === undefined) return null;
+      current = current * 10 + digit;
+    }
+  }
+  return total + current;
+}
+
+/**
+ * 交付里的章节顺序（2026-12-13 评审 P1）。
+ *
+ * `chapter_order` 记的是作者勾选章节的先后，不是叙事顺序；实测一份交付里
+ * 第一、第三、第二章按点击顺序排。目录顺序是稿子的一部分，这里按章号排，
+ * 章号读不出来时退回中文数字感知的字符串比较。
+ */
+export function compareChapterTitle(left: string, right: string): number {
+  const leftNumber = chapterNumberIn(left);
+  const rightNumber = chapterNumberIn(right);
+  if (leftNumber !== null && rightNumber !== null && leftNumber !== rightNumber) {
+    return leftNumber - rightNumber;
+  }
+  return left.localeCompare(right, 'zh-Hans-CN', { numeric: true });
+}
+
 function artifactOf(value: unknown): DeliveryArtifact | null {
   const body = value as Record<string, unknown> | null;
   if (!body) return null;
@@ -134,6 +207,15 @@ function artifactOf(value: unknown): DeliveryArtifact | null {
       const chapter = Object.hasOwn(metadata, id) ? recordOf(metadata[id]) : null;
       return typeof chapter?.title === 'string' ? chapter.title.trim() : '';
     }) : null;
+  const orderedTitles = chapterTitles?.every(Boolean)
+    ? [...chapterTitles].sort(compareChapterTitle)
+    : null;
+  const chapterOrderAdjusted = Boolean(
+    chapterTitles?.every(Boolean) &&
+      orderedTitles &&
+      chapterTitles.some((title, index) => title !== orderedTitles[index]),
+  );
+  const freshnessBody = recordOf(body.freshness);
   return {
     id,
     artifactId: typeof body.artifact_id === 'string' ? body.artifact_id : id,
@@ -146,8 +228,16 @@ function artifactOf(value: unknown): DeliveryArtifact | null {
     hasFile: typeof body.has_file === 'boolean' ? body.has_file : true,
     chapterCount: Array.isArray(manifest.chapter_order) ? manifest.chapter_order.length : 0,
     title: trusted && typeof manifest.title === 'string' ? manifest.title.trim() || null : null,
-    chapterTitles: chapterTitles?.every(Boolean) ? chapterTitles : null,
+    chapterTitles: orderedTitles,
+    chapterOrderAdjusted,
     createdAt: typeof body.created_at === 'string' ? body.created_at : '',
+    freshness:
+      freshnessBody && typeof freshnessBody.state === 'string' && freshnessBody.state
+        ? {
+            state: freshnessBody.state,
+            reason: typeof freshnessBody.reason === 'string' ? freshnessBody.reason : null,
+          }
+        : null,
     fileName: typeof body.file_name === 'string' ? body.file_name : '',
     byteSize: typeof body.byte_size === 'number' ? body.byte_size : null,
   };
@@ -241,7 +331,11 @@ export type DownloadResult = { kind: 'ok' } | { kind: 'missing' } | Failure | Un
  * 以前这里是裸 `<a download>`：浏览器对 4xx 只会静默放弃 —— 没有下载、没有弹窗、
  * 没有文案，作者看到的是"点了没反应"。现在先问服务器，再自己造 blob。
  */
-export async function downloadDelivery(projectId: string, artifact: DeliveryArtifact): Promise<DownloadResult> {
+export async function downloadDelivery(
+  projectId: string,
+  artifact: DeliveryArtifact,
+  suggestedName?: string,
+): Promise<DownloadResult> {
   let response: Response;
   try {
     response = await fetch(deliveryDownloadHref(projectId, artifact.id), { credentials: 'same-origin' });
@@ -257,7 +351,9 @@ export async function downloadDelivery(projectId: string, artifact: DeliveryArti
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = artifact.fileName || `${artifact.id}.${artifact.format}`;
+  // 下载名是给作者看的（2026-12-13 评审 P1）：磁盘上的 blob 叫什么由这里决定，
+  // 不必沿用内部的 `delivery_<uuid>.md`。
+  anchor.download = suggestedName || artifact.fileName || `${artifact.id}.${artifact.format}`;
   anchor.click();
   // 同步 revoke 会在部分引擎里取消下载；交给 GC。
   window.setTimeout(() => URL.revokeObjectURL(url), 0);

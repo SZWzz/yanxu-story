@@ -48,11 +48,13 @@ describe('delivery panel', () => {
     render(<DeliveryPanel projectId="alpha" projectName="灯塔来信" />);
     const row = await screen.findByTestId('delivery-artifact-row');
     expect(within(row).getByText('灯塔来信 · 2 章')).toBeTruthy();
-    expect(row.textContent).toContain('2026/11/09');
+    expect(row.textContent).toContain('11/09');
     expect(within(row).queryByText('delivery_abc.md')).toBeNull();
     expect(row.textContent).toContain('章节范围未记录');
     fireEvent.click(within(row).getByText('交付详情'));
-    expect(await within(row).findByText('delivery_abc.md')).toBeTruthy();
+    // 详情给作者看的是下载时会落盘的名字，不是内部 uuid（2026-12-13 评审 P1）。
+    expect(await within(row).findByText('灯塔来信-2章-20261109.md')).toBeTruthy();
+    expect(row.textContent).not.toContain('delivery_abc.md');
     expect(within(row).getByRole('link', { name: /下载 灯塔来信/ }).getAttribute('href')).toContain('delivery_abc/download?project_id=alpha');
   });
   it('历史记录缺少文件名、章数或时间时明确说明缺失，不借用当前预检', async () => {
@@ -100,7 +102,31 @@ describe('delivery panel', () => {
 
     const notice = await screen.findByTestId('delivery-notice');
     expect(notice.textContent).toContain('文件已经不在磁盘上');
-    expect(downloadDelivery).toHaveBeenCalledWith('alpha', expect.objectContaining({ id: 'delivery_abc' }));
+    expect(downloadDelivery).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ id: 'delivery_abc' }),
+      expect.stringContaining('.md'),
+    );
+  });
+
+  it('marks a stale delivery and asks before handing over the old file', async () => {
+    const { downloadDelivery, listDeliveries } = await import('../../services/delivery');
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
+      id: 'delivery_old', artifactId: 'delivery_old', projectId: 'alpha', format: 'markdown',
+      status: 'generated', hasFile: true, chapterCount: 2, createdAt: '2026-11-09T08:30:00Z',
+      fileName: 'delivery_old.md', byteSize: 2048,
+      freshness: { state: 'stale', reason: 'chapter_set_changed' },
+    }] });
+    render(<DeliveryPanel projectId="alpha" projectName="灯塔来信" />);
+    const row = await screen.findByTestId('delivery-artifact-row');
+
+    expect(within(row).getByTestId('delivery-stale').textContent).toBe('已过期');
+    fireEvent.click(within(row).getByRole('link', { name: /下载/ }));
+    expect(downloadDelivery).not.toHaveBeenCalled();
+    expect(within(row).getByRole('alert').textContent).toContain('章节范围有变动');
+
+    fireEvent.click(within(row).getByRole('button', { name: '仍要下载' }));
+    await waitFor(() => expect(downloadDelivery).toHaveBeenCalledTimes(1));
   });
 
   it('offers a retry after a failed preflight without generating a file', async () => {    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
@@ -256,11 +282,12 @@ describe('delivery panel', () => {
   });
 });
 
-it('相同章数的交付按历史章节标题辨认，机器文件名收进可展开详情', async () => {
+it('相同章数的交付按历史章节标题辨认，详情给下载文件名而不是机器文件名', async () => {
   const { listDeliveries } = await import('../../services/delivery');
   vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
     id: 'range-old', artifactId: 'range-old', projectId: 'alpha', format: 'markdown', status: 'generated', hasFile: true,
     title: '定稿时的名字', chapterCount: 2, chapterTitles: ['第一章 旧信', '第三章 潮声'],
+    chapterOrderAdjusted: true,
     createdAt: '2026-11-15T10:00:00Z', fileName: 'delivery_range-old.md', byteSize: 2048,
   }] });
   render(<DeliveryPanel projectId="alpha" projectName="后来改的新名字" />);
@@ -271,7 +298,10 @@ it('相同章数的交付按历史章节标题辨认，机器文件名收进可�
   const details = row.querySelector('details')!;
   expect(details.hasAttribute('open')).toBe(false);
   fireEvent.click(within(row).getByText('交付详情'));
-  expect(await within(row).findByText('delivery_range-old.md')).toBeTruthy();
+  expect(await within(row).findByText('定稿时的名字-第一章至第三章-20261115.md')).toBeTruthy();
+  expect(row.textContent).not.toContain('delivery_range-old.md');
+  // 旧交付文件内部章序可能不是目录顺序，详情要说明，别让作者以为下载到的是排好的稿。
+  expect(within(row).getByText(/文件内章序与上方目录不同/)).toBeTruthy();
   expect(within(row).getByRole('list', { name: '本次交付包含的章节' }).textContent).toContain('第三章 潮声');
   expect(within(row).getByRole('list', { name: '本次交付包含的章节' }).getAttribute('tabindex')).toBe('0');
 });

@@ -268,7 +268,10 @@ describe('AM15 类型筛选与自定义类型分组', () => {
     expect(screen.getByRole('treeitem', { name: '顾宁' })).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: '雾海族' })).toBeTruthy();
     const raceGroup = all.container.querySelector('[data-material-group="mtype_race"]');
-    expect(raceGroup?.textContent).toContain('种族');
+    // 分组头写着作者的「种族」；行里不再重复（2026-12-14）。
+    const raceHeader = all.container.querySelector('[data-material-group-header="mtype_race"]');
+    expect(raceHeader?.textContent).toContain('种族');
+    expect(raceGroup?.textContent).not.toContain('种族');
     expect(raceGroup?.textContent).toContain('雾海族');
 
     all.unmount();

@@ -154,6 +154,66 @@ describe('settings panel', () => {
     expect(screen.getByRole('option', { name: 'OpenAI' })).toBeTruthy();
   });
 
+  it('does not offer offline or fake as provider choices', async () => {
+    vi.mocked(fetchProviderOptions).mockResolvedValue({
+      kind: 'ok',
+      providers: [
+        { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
+        { id: 'offline', label: '离线', baseUrl: '', model: '' },
+        { id: 'fake', label: '模拟测试', baseUrl: '', model: '' },
+      ],
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    await screen.findByRole('button', { name: /服务商/ });
+
+    const labels = await optionLabels('服务商');
+
+    expect(labels).toContain('OpenAI');
+    expect(labels).not.toContain('离线');
+    expect(labels).not.toContain('模拟测试');
+  });
+
+  it('shows domestic providers and subscription plans from the server catalog', async () => {
+    vi.mocked(fetchProviderOptions).mockResolvedValue({
+      kind: 'ok',
+      providers: [
+        {
+          id: 'qwen',
+          label: '通义千问',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          model: 'qwen-plus',
+        },
+        {
+          id: 'qwen-coding',
+          label: '通义千问 Coding Plan',
+          baseUrl: 'https://coding.dashscope.aliyuncs.com/v1',
+          model: 'qwen3.7-plus',
+        },
+        {
+          id: 'kimi-coding',
+          label: 'Kimi For Coding',
+          baseUrl: 'https://api.kimi.com/coding/v1',
+          model: 'k3.1-pro',
+        },
+        {
+          id: 'doubao-coding',
+          label: '火山方舟 Coding Plan',
+          baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+          model: 'doubao-seed-2.1-pro',
+        },
+      ],
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    await screen.findByRole('button', { name: /服务商/ });
+
+    const labels = await optionLabels('服务商');
+
+    expect(labels).toContain('通义千问');
+    expect(labels).toContain('通义千问 Coding Plan');
+    expect(labels).toContain('Kimi For Coding');
+    expect(labels).toContain('火山方舟 Coding Plan');
+  });
+
   it('loads provider options from the server and refreshes models after switching provider', async () => {
     vi.mocked(fetchProviderModels)
       .mockResolvedValueOnce({

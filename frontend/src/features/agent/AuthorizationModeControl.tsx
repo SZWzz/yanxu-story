@@ -2,6 +2,7 @@ import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import { OpenSelectHandGesture, ShieldCheck, WarningCircle } from 'iconoir-react';
 
 import type { AuthorizationMode } from '../../services/agent';
+import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 
 const LazyAuthorizationModePopover = lazy(() => import('./AuthorizationModePopover'));
 
@@ -50,7 +51,7 @@ export function AuthorizationModeControl({
   }, [open]);
 
   return (
-    <span className="relative inline-flex size-8 shrink-0">
+    <span className="relative inline-flex shrink-0">
       <button
         ref={trigger}
         type="button"
@@ -62,10 +63,12 @@ export function AuthorizationModeControl({
         aria-hidden={open || undefined}
         tabIndex={open ? -1 : undefined}
         disabled={disabled}
-        className="grid h-[27px] w-8 shrink-0 self-center place-items-center rounded-full text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        className={COMPOSER_TOOL_CONTROL}
         onClick={() => setOpen(true)}
       >
-        <TriggerIcon aria-hidden className={`size-[17px] ${iconTone(selected.id)}`} />
+        <TriggerIcon aria-hidden className={`${COMPOSER_TOOL_ICON} ${iconTone(selected.id)}`} />
+        {/* 盾牌单独出现时，新作者读不出这是"授权模式"而不是"安全/锁"（2026-12-14）。 */}
+        <span>授权</span>
       </button>
       {open ? (
         <Suspense fallback={<span role="status" className="sr-only">正在打开授权方式…</span>}>

@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 vi.mock('./services', () => ({
   fetchBlueprintCurrent: vi.fn(),
   fetchBlueprintChapters: vi.fn(),
+  fetchBlueprintOutline: vi.fn(),
   fetchBlueprintHistory: vi.fn(async () => ({ kind: 'ok', value: { project_id: 'alpha', scope_key: 'book', items: [], next_cursor: null, has_more: false } })),
   fetchBlueprintDrafts: vi.fn(async () => ({ kind: 'ok', value: { project_id: 'alpha', scope_key: 'book', items: [], next_cursor: null, has_more: false } })),
   fetchBlueprintDraft: vi.fn(),
@@ -13,6 +14,7 @@ vi.mock('./services', () => ({
   restoreBlueprintRevision: vi.fn(),
   fetchBlueprintRevision: vi.fn(),
   fetchBlueprintOperation: vi.fn(),
+  proposalFromSource: vi.fn(),
 }));
 
 vi.mock('../../services/documents', async () => ({
@@ -30,7 +32,7 @@ vi.mock('../../services/story', async () => ({
   fetchDraftCandidate: vi.fn(),
 }));
 
-import { fetchBlueprintChapters, fetchBlueprintCurrent } from './services';
+import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintOutline } from './services';
 import {
   createStoryChapter,
   fetchEntity,
@@ -114,6 +116,43 @@ beforeEach(() => {
 });
 
 describe('BlueprintWorkspace', () => {
+  it('opens the book outline view and jumps from a chapter outline to its blueprint', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false },
+    });
+    vi.mocked(fetchBlueprintOutline).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        items: [{
+          chapter_id: 'ch_1',
+          title: '第一章',
+          note_path: '章节/1.md',
+          status: 'draft',
+          scope_key: 'chapter:ch_1',
+          alignment: 'adopted',
+          adopted_revision_id: 'rev_1',
+          content_hash: 'h',
+          purpose: '看见灯塔',
+          outline: [{ id: 'beat-1', text: '雾里先听见钟声' }],
+          diagnostics: [],
+        }],
+        next_cursor: null,
+        has_more: false,
+      },
+    });
+    renderWorkspace();
+
+    fireEvent.click(await screen.findByRole('button', { name: '全书大纲' }));
+
+    expect(await screen.findByTestId('book-outline-view')).toBeTruthy();
+    expect(await screen.findByText(/看见灯塔/)).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId('book-outline-view')).getByRole('button', { name: '第一章' }));
+    await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalledWith(
+      'alpha', 'chapter:ch_1', expect.anything(),
+    ));
+    expect(screen.queryByTestId('book-outline-view')).toBeNull();
+  });
+
   it('章节行三点菜单可打开正文，删除先确认且取消不发写入', async () => {
     vi.mocked(fetchBlueprintChapters).mockResolvedValue({ kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false } });
     const onOpen = vi.fn();

@@ -251,6 +251,7 @@ export function MaterialLibrary({
                       // 绑定了作者类型的条目就用作者的类型名（设计 §18：分组与搜索显示「种族」）。
                       typeLabel={authorTypes.get(row.id)?.label
                         ?? storyEntityKindLabel(row.kind, labels.get(row.kind))}
+                      groupLabel={group.label}
                       selected={selectedEntityId === row.id}
                       treeKey={`entity:${row.id}`}
                       groupId={group.id}

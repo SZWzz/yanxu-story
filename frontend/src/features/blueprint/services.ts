@@ -14,6 +14,8 @@ import type {
   BlueprintDraftPage,
   BlueprintDraftWriteReceipt,
   BlueprintHistoryPage,
+  BlueprintOutlinePage,
+  BlueprintProposalFromSourceReceipt,
   BlueprintResult,
   BlueprintRevisionDetail,
   BlueprintWriteResult,
@@ -101,6 +103,22 @@ export async function fetchBlueprintChapters(
   if (result.response.status === 409) return { kind: 'stale' };
   if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
   return { kind: 'ok', value: result.payload as BlueprintChapterPage };
+}
+
+/** 全书大纲：按章节聚合的只读投影（复用章节蓝图，不另建大纲表）。 */
+export async function fetchBlueprintOutline(
+  projectId: string,
+  options: { limit?: number; cursor?: string | null } = {},
+  signal?: AbortSignal,
+): Promise<BlueprintResult<BlueprintOutlinePage>> {
+  const url = endpoint('/outline', projectId, { limit: options.limit, cursor: options.cursor ?? undefined });
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (result.response.status === 409) return { kind: 'stale' };
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as BlueprintOutlinePage };
 }
 
 // --- 写侧（B07） -------------------------------------------------------------------
@@ -219,6 +237,25 @@ export async function adoptBlueprintDraft(
   },
 ): Promise<BlueprintWriteResult<BlueprintAdoptionReceipt>> {
   return sendWrite<BlueprintAdoptionReceipt>('POST', '/adopt', projectId, request);
+}
+
+/** 把作者选定的一份服务端成果转成待审蓝图提案；不会直接采用。 */
+export async function proposalFromSource(
+  projectId: string,
+  request: {
+    target_ref: Record<string, unknown>;
+    source_kind: string;
+    source_id: string;
+    source_hash: string;
+    operation_id: string;
+  },
+): Promise<BlueprintWriteResult<BlueprintProposalFromSourceReceipt>> {
+  return sendWrite<BlueprintProposalFromSourceReceipt>(
+    'POST',
+    '/proposals/from-source',
+    projectId,
+    request,
+  );
 }
 
 export async function rejectBlueprintProposal(

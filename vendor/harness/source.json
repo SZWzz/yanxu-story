@@ -1,26 +1,26 @@
 {
-  "version": "0.5.0a1",
-  "source_commit": "c6f8dca24b435c3ee7bab5802c3b1a02b7b0f712",
+  "version": "0.6.0a1",
+  "source_commit": "62ecf79500856156fb0dc6c119679e33ff14f48f",
   "clean_at_build": true,
-  "python": "3.12.15",
+  "python": "3.12.16",
   "source_repository": "https://github.com/SZWzz/yanxu-harness",
-  "tag": "v0.5.0a1",
-  "tag_object": "ed0d1a491093615c2e3b42d5fa8b193c09326655",
-  "release": "https://github.com/SZWzz/yanxu-harness/releases/tag/v0.5.0a1",
+  "tag": "v0.6.0a1",
+  "tag_object": "e92f2d5be512e1a3705294c1c4aab5238a6af1db",
+  "release": "https://github.com/SZWzz/yanxu-harness/releases/tag/v0.6.0a1",
   "index": "https://pypi.org/simple/",
-  "client_date": "2026-10-30",
+  "client_date": "2026-12-14",
   "artifacts": {
-    "yanxu_harness-0.5.0a1-py3-none-any.whl": {
-      "bytes": 749530,
-      "sha256": "7628bdf6d6133855289d616f1b07ed4e2257a0b80d24248b5536fe5a2efad5ee",
-      "url": "https://files.pythonhosted.org/packages/6b/46/be47e2581214275ab0e70e383d7bf8296b1b6f442f9adb2175bc527970ed/yanxu_harness-0.5.0a1-py3-none-any.whl",
-      "upload_time_utc": "2026-10-30T02:39:48"
+    "yanxu_harness-0.6.0a1-py3-none-any.whl": {
+      "bytes": 778802,
+      "sha256": "2e62d146c5c0e5033b169a86da2be5a3c3f01604cd06a0ed470ad21bbb978a25",
+      "url": "https://files.pythonhosted.org/packages/1e/03/ef1d475ae8fb064a44134856f9a5cc908408bdfd63e5149b2fbb2ca74101/yanxu_harness-0.6.0a1-py3-none-any.whl",
+      "upload_time_utc": "2026-12-14T15:49:30"
     },
-    "yanxu_harness-0.5.0a1.tar.gz": {
-      "bytes": 1810527,
-      "sha256": "6ccf0a924de1a918045691f0323c2677a224fc12aace35a9bdbc3fd2451826cb",
-      "url": "https://files.pythonhosted.org/packages/3d/26/d2852e76cdbc6354cbe33c6f2d98cd7836b2d2f555aeefd60691fae039a2/yanxu_harness-0.5.0a1.tar.gz",
-      "upload_time_utc": "2026-10-30T02:39:50"
+    "yanxu_harness-0.6.0a1.tar.gz": {
+      "bytes": 1870836,
+      "sha256": "d04904c0ca8a1dc6afdfe76404cd7a18cd3a221040cf0b8f0bb9bfc2d76e6617",
+      "url": "https://files.pythonhosted.org/packages/69/a8/d446d8381ecd15e7876dd5070e2c51f2a003c429828a3954ccff823b551a/yanxu_harness-0.6.0a1.tar.gz",
+      "upload_time_utc": "2026-12-14T15:49:31"
     }
   }
 }

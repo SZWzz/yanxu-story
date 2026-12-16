@@ -10,6 +10,7 @@ import {
 import { Book } from 'iconoir-react';
 
 import type { AgentContextSuggestion } from '../../services/agent';
+import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import './composer-popovers.css';
 
 type KnowledgeMode = 'author' | 'character' | 'inherit';
@@ -72,9 +73,9 @@ export default function KnowledgeScopePopover({
             data-testid="knowledge-scope-popover-trigger"
             aria-label={`本次知识范围：${fullLabel}`}
             aria-haspopup="dialog"
-            className="inline-flex h-8 min-w-0 max-w-36 shrink-0 items-center gap-1 rounded-full px-1 text-meta text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className={`${COMPOSER_TOOL_CONTROL} min-w-0 max-w-36`}
           >
-            <Book aria-hidden className="size-4 shrink-0 text-ink-2" />
+            <Book aria-hidden className={COMPOSER_TOOL_ICON} />
             <span className="truncate">{fullLabel}</span>
           </HeroButton>
         </Popover.Trigger>

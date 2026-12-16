@@ -37,6 +37,8 @@ function Field({ label, value, children, full }: { label: string; value?: string
   }, [value, children, full, expanded]);
   const collapsible = !full && (overflowing || expanded);
   return (
+    // Figma 契约（`blueprint-layout.spec.ts` 钉住 10px 圆角、16/14 内边距、6px 间距）：
+    // 这一格是字段卡，不是文档段落。评审里"嵌套卡"的观感留给下一次版式重做。
     <div className="flex min-w-0 flex-col gap-1.5 rounded-card bg-field px-4 py-3.5">
       <dt className="text-ui font-medium text-ink">{label}</dt>
       <dd ref={body} id={id} className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-body ${value || children ? 'text-ink' : 'text-ink-3'} ${!full && !expanded ? 'line-clamp-4' : ''}`}>
@@ -77,7 +79,10 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
             }}
           >{name}</Button>)}
         </div>
-        <SegmentedControl ariaLabel="蓝图阅读显示" options={['overview', 'full'] as const} labels={{ overview: '概览', full: '全文' }} value={mode} onChange={setMode} className="h-12 sm:h-8" />
+        <span className="flex items-center gap-2">
+          <span className="text-meta text-ink-3">显示</span>
+          <SegmentedControl ariaLabel="蓝图阅读显示" options={['overview', 'full'] as const} labels={{ overview: '概览', full: '全文' }} value={mode} onChange={setMode} className="h-12 sm:h-8" />
+        </span>
       </nav>
       {content.kind === 'book' ? <>
         <BlueprintFieldGroup {...groupProps(0)} name="立意" hint="这本书要说什么">
@@ -100,7 +105,7 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
       <BlueprintFieldGroup {...groupProps(1)} name="怎么写" hint="从哪开始、怎么走">
         <dl className="grid gap-3">
           <Field label="走向说明" value={content.direction} full={full} />
-          {content.outline.length ? <Field label="提纲 / 情节节拍" full={full}><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
+          {content.outline.length ? <Field label="本章大纲" full={full}><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
         </dl>
       </BlueprintFieldGroup>
       <BlueprintFieldGroup {...groupProps(2)} name="备注" hint="给自己看的"><dl><Field label="作者备注" value={content.author_notes} full={full} /></dl></BlueprintFieldGroup>

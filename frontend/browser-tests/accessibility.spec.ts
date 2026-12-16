@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { expectAccessibleContrast, measureContrast } from './contrast';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T20 §10.1：视觉与可访问性必须在真浏览器里量出来，不能靠"看起来没问题"。
@@ -14,6 +15,8 @@ import { expectAccessibleContrast, measureContrast } from './contrast';
 let project = '';
 
 test.beforeEach(async ({ request }) => {
+  // 临时 vault 里项目未认领时，初始化弹窗会挡住所有点击；本规格单独跑也必须能起。
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -30,6 +30,7 @@ import {
   type StoryProject,
 } from '../../services/retrieval';
 import { fetchModelSettings, type ModelSettings } from '../../services/settings';
+import { fetchWordCount, saveWordCountTarget } from '../../services/delivery';
 import { useSettingsStore } from '../../state/settings';
 import { useLayoutStore } from '../../state/layout';
 import { useThemeStore } from '../../state/theme';
@@ -63,6 +64,10 @@ vi.mock('../../services/settings', () => ({
   fetchModelSettings: vi.fn(),
   saveModelSettings: vi.fn(),
   testConnection: vi.fn(),
+}));
+vi.mock('../../services/delivery', () => ({
+  fetchWordCount: vi.fn(),
+  saveWordCountTarget: vi.fn(),
 }));
 
 const modelSettings: ModelSettings = {
@@ -180,6 +185,11 @@ beforeEach(() => {
   vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: agentic });
   vi.mocked(saveSemanticRoutingSettings).mockResolvedValue({ kind: 'ok', settings: semanticRouting });
   vi.mocked(saveStoryProject).mockResolvedValue({ kind: 'ok', settings: project });
+  vi.mocked(fetchWordCount).mockResolvedValue({
+    kind: 'ok',
+    report: { chapters: [], total: { words: 0, characters: 0 }, target: null },
+  });
+  vi.mocked(saveWordCountTarget).mockResolvedValue({ kind: 'ok', target: null });
   vi.mocked(fetchIndexStatus).mockResolvedValue({
     kind: 'ok',
     status: {
@@ -226,6 +236,185 @@ async function openGroup(label: string) {
   }
 }
 
+
+describe('plugin pages registered in the settings sidebar', () => {
+  it('adds a settings-nav plugin page as its own settings group and renders it as a full page', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [{
+          id: 'quota', name: 'Command Code Quota', version: '0.3.0', enabled: true,
+          pages: [{
+            id: 'overview', title: 'Command Code 额度', nav: 'settings',
+            layout: { kind: 'iframe', entry: 'pages/overview/index.html' },
+          }],
+        }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    mount();
+
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    const entry = await within(nav).findByRole('button', { name: 'Command Code 额度' });
+    expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label')))
+      .toEqual(['Command Code 额度', '关于']);
+
+    fireEvent.click(entry);
+
+    const frame = await screen.findByTitle('Command Code Quota · Command Code 额度') as HTMLIFrameElement;
+    expect(frame.getAttribute('src')).toBe('/api/plugins/quota/pages/overview/index.html?project_id=alpha');
+
+    fireEvent.click(within(nav).getByRole('button', { name: '插件' }));
+    expect(screen.queryByTestId('settings-plugin-pages')).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it('gives a settings iframe page a definite height so it does not collapse to the 150px default', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [{
+          id: 'quota', name: 'Command Code Quota', version: '0.3.0', enabled: true,
+          pages: [{
+            id: 'overview', title: 'Command Code 额度', nav: 'settings',
+            layout: { kind: 'iframe', entry: 'pages/overview/index.html' },
+          }],
+        }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    mount();
+
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(await within(nav).findByRole('button', { name: 'Command Code 额度' }));
+    const frame = await screen.findByTitle('Command Code Quota · Command Code 额度') as HTMLIFrameElement;
+
+    // The iframe is flex-1 inside PluginPageHost's h-full section. Without a
+    // definite height on its wrapper, percentage heights resolve to auto and
+    // the frame collapses to its 150px default, clipping the plugin document.
+    const host = frame.closest('section');
+    expect(host?.className).toContain('h-full');
+    const frameWrap = frame.closest('[data-settings-plugin-frame]');
+    expect(frameWrap?.className).toContain('h-[min(78vh,820px)]');
+    const card = frame.closest('[data-settings-plugin-page]');
+    expect(card?.className).not.toContain('h-full');
+    vi.unstubAllGlobals();
+  });
+
+  it('drops the settings entry when its plugin is disabled and falls back to a builtin group', async () => {
+    let pages = [{
+      id: 'overview', title: 'Command Code 额度', nav: 'settings',
+      layout: { kind: 'iframe', entry: 'pages/overview/index.html' },
+    }];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [{
+          id: 'quota', name: 'Command Code Quota', version: '0.3.0', enabled: true, pages,
+        }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    mount();
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(await within(nav).findByRole('button', { name: 'Command Code 额度' }));
+    await screen.findByTitle('Command Code Quota · Command Code 额度');
+
+    pages = [];
+    await act(async () => {
+      window.dispatchEvent(new Event('storyide:plugins-changed'));
+    });
+
+    await waitFor(() => expect(within(nav).queryByRole('button', { name: 'Command Code 额度' })).toBeNull());
+    expect(await screen.findByTestId('settings-panel')).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('plugin contributions to existing settings pages', () => {
+  it('moves a plugin settings slot below its own settings page and renders booleans as switches', async () => {
+    const saved: unknown[] = [];
+    const schema = {
+      type: 'object',
+      properties: {
+        dock_enabled: { type: 'boolean', title: '在输入框下方显示额度', default: true },
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [{
+          id: 'quota', name: 'Command Code Quota', version: '0.3.0', enabled: true,
+          pages: [{
+            id: 'overview', title: 'Command Code 额度', nav: 'settings',
+            layout: { kind: 'iframe', entry: 'pages/overview/index.html' },
+          }],
+          slots: [{ id: 'options', slot: 'settings.section', title: 'Command Code 额度选项', layout: { kind: 'settings' } }],
+          settings_schema: schema,
+        }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === '/api/plugins/quota/settings') {
+        if (init?.method === 'PUT') {
+          saved.push(JSON.parse(String(init.body)));
+          return new Response(JSON.stringify({ values: { dock_enabled: false }, schema }), {
+            status: 200, headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ values: { dock_enabled: true }, schema }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    mount();
+
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(await within(nav).findByRole('button', { name: 'Command Code 额度' }));
+    const frame = await screen.findByTitle('Command Code Quota · Command Code 额度');
+    const toggle = await screen.findByRole('switch', { name: '在输入框下方显示额度' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(frame.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(saved).toEqual([{ dock_enabled: false }]));
+
+    fireEvent.click(within(nav).getByRole('button', { name: '插件' }));
+    const pluginsPanel = await screen.findByTestId('plugins-settings');
+    const pluginsGroup = pluginsPanel.parentElement?.parentElement as HTMLElement;
+    expect(within(pluginsGroup).queryByText('Command Code 额度选项')).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders a settings.section slot inside the plugins group beside the plugin list', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/plugins') {
+        return new Response(JSON.stringify({ plugins: [{
+          id: 'quota', name: 'Command Code Quota', version: '0.3.0', enabled: true,
+          slots: [{ id: 'options', slot: 'settings.section', title: 'Command Code 额度选项', layout: { kind: 'settings' } }],
+          settings_schema: {
+            type: 'object',
+            properties: { dock_enabled: { type: 'boolean', title: '在输入框下方显示额度', default: true } },
+          },
+        }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === '/api/plugins/quota/settings') {
+        return new Response(JSON.stringify({
+          values: { dock_enabled: true },
+          schema: { type: 'object', properties: { dock_enabled: { type: 'boolean', title: '在输入框下方显示额度' } } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    mount();
+    await openGroup('插件');
+
+    expect(await screen.findByText('Command Code 额度选项')).toBeTruthy();
+    expect(await screen.findByLabelText('在输入框下方显示额度')).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('settings page', () => {
   it('辅助模型字段也使用清晰中文，不暴露协议字段作标签', async () => {
     mount();
@@ -245,13 +434,13 @@ describe('settings page', () => {
     expect(screen.getByText('检索调优与诊断').closest('details')?.open).toBe(false);
   });
 
-  it('has six groups with About after Appearance and lands on the connection group', async () => {
+  it('has seven groups with Plugins before About and lands on the connection group', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    for (const label of ['模型与连接', '知识检索', 'Agent 行为', '项目', '外观', '关于']) {
+    for (const label of ['模型与连接', '知识检索', 'Agent 行为', '项目', '外观', '插件', '关于']) {
       expect(within(nav).getByRole('button', { name: label })).toBeTruthy();
     }
-    expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual(['外观', '关于']);
+    expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual(['插件', '关于']);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
   });
 
@@ -681,6 +870,49 @@ describe('settings page', () => {
     fireEvent.click(save);
     await waitFor(() => expect(saveStoryProject).toHaveBeenCalledWith('alpha', {
       name: '雨夜的三封信', description: '一封信。',
+    }));
+  });
+
+  it('shows project overview counts and saves the book word target', async () => {
+    vi.mocked(fetchStoryProject).mockResolvedValue({
+      kind: 'ok',
+      project: {
+        ...project,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-15T00:00:00Z',
+        counts: {
+          chapters: 3, documents: 4, conversations: 2, entities: 5,
+          relationships: 6, facts: 7, threads: 8,
+        },
+        blueprint: { bookAdopted: true, chaptersAdopted: 2 },
+      },
+    });
+    vi.mocked(fetchWordCount).mockResolvedValue({
+      kind: 'ok',
+      report: {
+        chapters: [],
+        total: { words: 1234, characters: 1300 },
+        target: { words: 5000, characters: null },
+      },
+    });
+    vi.mocked(saveWordCountTarget).mockResolvedValue({
+      kind: 'ok',
+      target: { words: 6000, characters: null },
+    });
+    mount();
+    await openGroup('项目');
+
+    expect(await screen.findByText('项目概览')).toBeTruthy();
+    expect(await screen.findByText('章节')).toBeTruthy();
+    expect(screen.getByText('全书蓝图：已采用 · 章节蓝图：2 章已采用')).toBeTruthy();
+    expect(await screen.findByText(/当前 1,234 字/)).toBeTruthy();
+    expect(screen.queryByLabelText('目标字符数')).toBeNull();
+    const target = await screen.findByLabelText('目标字数');
+    fireEvent.change(target, { target: { value: '6000' } });
+    fireEvent.blur(target);
+    fireEvent.click(screen.getByRole('button', { name: '保存目标' }));
+    await waitFor(() => expect(saveWordCountTarget).toHaveBeenCalledWith('alpha', {
+      words: 6000, characters: null,
     }));
   });
 

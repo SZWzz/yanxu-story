@@ -177,8 +177,14 @@ def count_words(self, args):
 ```
 
 页面数据由插件自己的路由提供（例如 `GET /page/open_tasks`），宿主按 `layout.kind`
-渲染 `items` / `cards` / `markdown`；页面入口会出现在侧栏「项目内容」下。设置通过
-`GET/PUT /api/plugins/<id>/settings` 读取/保存，存在插件私有目录，服务端按 schema 校验。
+渲染 `items` / `cards` / `markdown`。`nav` 决定入口放哪：
+
+| `nav` | 入口位置 | 说明 |
+|---|---|---|
+| `workspace`（默认） | 侧栏「项目内容」 | 作为独立工作面打开 |
+| `settings` | 设置侧栏的独立分组（在「插件」与「关于」之间） | 点开是设置内的独立整页；不进工作区侧栏 |
+
+设置通过 `GET/PUT /api/plugins/<id>/settings` 读取/保存，存在插件私有目录，服务端按 schema 校验。
 
 第一版只支持 `markdown`、`list`、`dashboard` 三种声明式布局；任意 HTML/JS 页面在后续
 iframe 阶段提供。
@@ -197,6 +203,48 @@ def quota_overview(self, args):
 `configured` 为 `false`、`api_key` 为空串。当前只接受 `command-code`（别名
 `commandcode` / `command_code` / `command code` 会归一化）；其它 provider 返回
 `invalid_arguments`。没有 `provider:read` 权限时返回 `permission_denied`。
+
+## 向已有页面注入内容：`contributes.slots`
+
+页面（`contributes.pages`）是一个插件页面入口（`nav: "workspace"` 进工作区侧栏，`nav: "settings"`
+在设置侧栏注册为独立分组）；插槽（`contributes.slots`）是把插件内容放进宿主**已有**的页面。当前开放两个宿主插槽，且同时需要 `ui:pages` 权限：
+
+| 插槽 | 位置 | 布局 | 说明 |
+|---|---|---|---|
+| `composer.dock` | Agent 输入框正下方（`PromptBar` 底部） | `readout` | 一行只读读数；宿主请求 `layout.route?project_id=…`，读取 JSON 的 `text`、`tone`（`ok`/`warn`/`error`）、可选 `icon`（`bolt` 空心闪电）与 `enabled`；按纯文本渲染，插件有 iframe 页面时可点击打开弹窗 |
+| `settings.section` | 插件自己的设置页（`nav: "settings"`）内容下方；没有设置页的插件仍在 设置 → 插件 分组顶部 | `settings` | 复用插件的 JSON Schema 设置表单（要求插件同时声明 `contributes.settings`）；布尔项渲染为开关 |
+
+```json
+{
+  "id": "quota_dock",
+  "slot": "composer.dock",
+  "title": "额度",
+  "layout": {"kind": "readout", "route": "/dock"},
+  "permissions": []
+}
+```
+
+- 路由只接受插件内的相对路径（`/…`，不能是 `//`、`..` 或完整 URL）；
+- 读数由宿主按纯文本渲染，不执行插件 HTML；读取失败显示「暂时不可用」，不会撑坏输入区；
+  `enabled: false` 时读数隐藏（输入框底部整行收起）；
+- 读数响应形状：`{"text": "5h 4% · 周 40% · 月 70%", "tone": "ok", "icon": "bolt", "enabled": true,
+  "parts": [{"label": "5h", "percent": 4, "tone": "ok"}, …]}`；`text` 为空视为不可用；
+  `icon: "bolt"` 由宿主渲染为空心闪电；`parts` 存在时宿主按段渲染（标签弱化、百分比按
+  `tone` 着色：`ok` 中性、`warn` 暖色、`error` 红色）；
+- 插件有 iframe 页面时，读数是一个按钮，点击在输入框上方打开弹窗（弹窗内是插件页面 iframe，
+  可关闭、点外部或按 Esc 收起）；
+- 输入框底部还会由宿主显示最近一回合的 token 速度（输出 token / 耗时）与缓存命中率
+  （缓存读取 token / 输入 token）；这两项来自 agent usage，不经过插件，厂商未上报时留空；
+- 插件声明了设置时，宿主会把保存的 JSON 作为 `ctx.config` 传给 worker（改动设置会重启该插件
+  进程，下一次路由/工具/钩子使用新值）；
+- 插件有 `nav: "settings"` 页面时，它的 `settings.section` 插槽渲染在该页面内容下方，设置不再
+  重复出现在「插件」分组；布尔设置显示为开关，在插件页上切换即保存；
+- 停用/卸载插件、或保存插件设置后，宿主会刷新插槽内容（`storyide:plugins-changed` 事件）；
+- 宿主插槽名是封闭白名单，签名工具与包校验都会拒绝未知插槽、非相对路由与布局不匹配。
+
+一个插槽只接受对应布局：`composer.dock` → `readout`，`settings.section` → `settings`。
+每个插槽都有自己的 id（同插件内不可重复），前端以 `data-plugin-slot` / `data-plugin-slot-item`
+标记，便于样式与端到端断言。
 
 ## 结构化故事 API（阶段 4）
 

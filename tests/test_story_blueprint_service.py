@@ -81,6 +81,63 @@ def test_directory_trash_check_does_not_initialize_document_registry(tmp_path):
     assert "documents" not in before["counts"]
 
 
+def test_outline_aggregates_chapter_purpose_and_beats_without_mutating(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    (tmp_path / "1.md").write_text("第一章正文", encoding="utf-8")
+    (tmp_path / "2.md").write_text("第二章正文", encoding="utf-8")
+    first = store.create_chapter(note_path="1.md", title="第一章")
+    second = store.create_chapter(note_path="2.md", title="第二章")
+    service = store.blueprint_service()
+    scope_key = f"chapter:{first['id']}"
+    current = service.current(scope_key)
+    draft = service.save_draft(
+        scope_key=scope_key,
+        content={
+            "kind": "chapter",
+            "title": "第一章",
+            "purpose": "让主角第一次看见灯塔",
+            "goals": [],
+            "direction": "",
+            "outline": [
+                {"id": "beat-1", "text": "雾里先听见钟声"},
+                {"id": "beat-2", "text": "灯火才亮"},
+            ],
+            "conflict_and_emotion": "",
+            "author_notes": "",
+            "references": [],
+            "thread_plans": [],
+        },
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=None,
+        operation_id="op_outline_save",
+    )
+    service.adopt(
+        draft_id=draft["draft_id"],
+        expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="op_outline_adopt",
+    )
+
+    before = db_snapshot(store)
+    page = service.outline()
+
+    assert [item["chapter_id"] for item in page["items"]] == [first["id"], second["id"]]
+    adopted = page["items"][0]
+    assert adopted["alignment"] == "adopted"
+    assert adopted["purpose"] == "让主角第一次看见灯塔"
+    assert [beat["text"] for beat in adopted["outline"]] == ["雾里先听见钟声", "灯火才亮"]
+    assert page["items"][1]["alignment"] == "empty"
+    assert page["items"][1]["outline"] == []
+    assert db_snapshot(store) == before
+
+    first_page = service.outline(limit=1)
+    assert first_page["has_more"] is True
+    second_page = service.outline(limit=1, cursor=first_page["next_cursor"])
+    assert [item["chapter_id"] for item in second_page["items"]] == [second["id"]]
+
+
 def test_book_read_is_virtual_and_never_mutates(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     service = store.blueprint_service()

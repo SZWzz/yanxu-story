@@ -522,7 +522,8 @@ def public_attempt(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if isinstance(usage, Mapping):
         usage_allowed = (
             "requests", "tool_calls", "input_tokens", "max_input_tokens",
-            "output_tokens", "total_tokens", "cost", "price_version", "duration_ms",
+            "cache_read_tokens", "output_tokens", "total_tokens", "cost", "price_version",
+            "duration_ms",
         )
         safe_usage = {key: usage[key] for key in usage_allowed if key in usage}
         # A bare number is not an estimate. Cost is reportable only when its exact

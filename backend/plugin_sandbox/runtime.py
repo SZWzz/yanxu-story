@@ -39,6 +39,7 @@ class PluginProcess:
     notes_read_dir: Path | None = None
     project_id: str | None = None
     host_handler: Any = None
+    config: dict[str, Any] = field(default_factory=dict)
     hook_timeout: float = DEFAULT_HOOK_TIMEOUT
     route_timeout: float = DEFAULT_ROUTE_TIMEOUT
     tool_timeout: float = DEFAULT_TOOL_TIMEOUT
@@ -101,6 +102,7 @@ class PluginProcess:
             "entry": self.entry,
             "notes_dir": str(self.notes_read_dir) if self.notes_read_dir else "",
             "project_id": self.project_id or "",
+            "config": self.config,
         }, timeout=DEFAULT_INIT_TIMEOUT)
 
     @property

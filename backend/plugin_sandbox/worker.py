@@ -86,10 +86,13 @@ class Runtime:
         permissions = params.get("permissions") or []
         storage_dir = str(params.get("storage_dir") or "")
         notes_dir = str(params.get("notes_dir") or "")
+        config = params.get("config") or {}
         if not package_dir or not entry:
             raise WorkerError("invalid_initialize", "package_dir and entry are required")
         if not isinstance(permissions, list) or not all(isinstance(item, str) for item in permissions):
             raise WorkerError("invalid_initialize", "permissions must be a string list")
+        if not isinstance(config, dict):
+            raise WorkerError("invalid_initialize", "config must be an object")
 
         self.package_dir = package_dir
         self.storage_dir = storage_dir
@@ -110,7 +113,7 @@ class Runtime:
             "host": HostBridge(self.stdin, self.stdout),
             "notes_dir": notes_dir,
             "plugins_dir": package_dir,
-            "config": {},
+            "config": dict(config),
             "logger": _StderrLogger("plugin"),
         })()
         self.plugin.host = context.host

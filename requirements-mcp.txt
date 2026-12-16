@@ -2,4 +2,4 @@
 #
 # 顺序：先用 `scripts/build_harness_wheel.py` 把仓库里那一份 wheel 放进 wheelhouse，
 # 再装同一固定发行物的 `[mcp]` extra。不要从索引换装另一份 yanxu-harness。
-yanxu-harness[mcp]==0.5.0a1
+yanxu-harness[mcp]==0.6.0a1

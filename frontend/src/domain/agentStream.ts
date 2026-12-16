@@ -44,6 +44,8 @@ export interface AgentAttemptUsage {
   requests: number | null;
   tool_calls: number | null;
   input_tokens: number | null;
+  /** Provider-reported cached prompt tokens (subset of input_tokens). */
+  cache_read_tokens?: number | null;
   /** Largest single provider request in this attempt, for context-window usage. */
   max_input_tokens?: number | null;
   output_tokens: number | null;

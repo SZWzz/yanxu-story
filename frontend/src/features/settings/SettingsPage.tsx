@@ -11,6 +11,12 @@ import { ProjectNumberField } from '../../components/forms/ProjectNumberField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { SettingsPanel } from './SettingsPanel';
 import { AboutPanel } from './AboutPanel';
+import { PluginsSettingsPanel } from './PluginsSettingsPanel';
+import { PluginSlotHost, type PluginSlotContribution } from '../plugins/PluginSlotHost';
+import { PluginSettingsForm } from './PluginSettingsForm';
+import { PluginPageHost } from '../plugins/PluginPageHost';
+import { fetchPlugins, type PluginPageSummary } from '../../services/plugins';
+import { pluginSection, type WorkspaceSection } from '../../domain/workspace';
 import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { WorkspacePanel } from './WorkspacePanel';
 import { useLayoutStore } from '../../state/layout';
@@ -53,6 +59,7 @@ import {
   type SemanticRoutingSettings,
   type StoryProject,
 } from '../../services/retrieval';
+import { fetchWordCount, saveWordCountTarget, type WordCountReport } from '../../services/delivery';
 
 /**
  * 设置页：从弹层改成一整块工作面，七组各修一件事。
@@ -71,6 +78,7 @@ export type SettingsGroup =
   | 'project'
   | 'workspace'
   | 'appearance'
+  | 'plugins'
   | 'about';
 
 const GROUPS: { id: SettingsGroup; label: string }[] = [
@@ -80,8 +88,18 @@ const GROUPS: { id: SettingsGroup; label: string }[] = [
   { id: 'project', label: '项目' },
   { id: 'workspace', label: '工作区' },
   { id: 'appearance', label: '外观' },
+  { id: 'plugins', label: '插件' },
   { id: 'about', label: '关于' },
 ];
+
+interface PluginSettingsPage {
+  section: WorkspaceSection;
+  title: string;
+  pluginId: string;
+}
+
+/** One entry in the settings sidebar: a built-in group or an enabled plugin page. */
+type SettingsEntry = SettingsGroup | WorkspaceSection;
 
 type Load<T> =
   | { kind: 'loading' }
@@ -1402,6 +1420,12 @@ const loadProject = (projectId: string) =>
     result.kind === 'ok' ? { kind: 'ok' as const, settings: result.project } : result,
   );
 
+function formatProjectTime(value: string | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN') : value;
+}
+
 function ProjectGroup({
   projectId,
   onDirtyChange,
@@ -1417,26 +1441,66 @@ function ProjectGroup({
   );
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [wordCount, setWordCount] = useState<WordCountReport | null>(null);
+  const [wordCountStatus, setWordCountStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [wordCountError, setWordCountError] = useState('');
+  const [targetWords, setTargetWords] = useState<number | null>(null);
+  const [targetSaving, setTargetSaving] = useState(false);
+  const [targetNotice, setTargetNotice] = useState<string | null>(null);
+  const [targetError, setTargetError] = useState<string | null>(null);
   useEffect(() => {
     if (state.kind === 'ready') {
       setName(state.value.name);
       setDescription(state.value.description);
     }
   }, [state]);
-  // 脏判定要在 early return 之前算完（hooks 不能被条件语句夹住）。
-  const dirty = state.kind === 'ready' && (name !== state.value.name || description !== state.value.description);
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+    let live = true;
+    setWordCountStatus('loading');
+    setWordCountError('');
+    void fetchWordCount(projectId).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setWordCount(result.report);
+        setTargetWords(result.report.target?.words ?? null);
+        setWordCountStatus('ready');
+        return;
+      }
+      setWordCountStatus('failed');
+      setWordCountError(result.kind === 'unauthorized'
+        ? '需要登录才能读取字数。'
+        : `字数读取失败：${result.detail}`);
+    });
+    return () => { live = false; };
+  }, [projectId]);
+  // 脏判定要在 early return 之前算完（hooks 不能被条件语句夹住）。
+  const profileDirty = state.kind === 'ready' && (name !== state.value.name || description !== state.value.description);
+  const targetDirty = wordCountStatus === 'ready' && (
+    targetWords !== (wordCount?.target?.words ?? null)
+  );
+  useEffect(() => {
+    onDirtyChange?.(profileDirty || targetDirty);
+  }, [profileDirty, targetDirty, onDirtyChange]);
   useEffect(() => {
     if (discardToken === undefined || state.kind !== 'ready') return;
     setName(state.value.name);
     setDescription(state.value.description);
+    setTargetWords(wordCount?.target?.words ?? null);
+    setTargetNotice(null);
+    setTargetError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
   if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取项目中…</p>;
   if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">项目读不到：{state.message}</p>;
   const value = state.value;
+  const counts = value.counts;
+  const blueprint = value.blueprint;
+  const totalWords = wordCount?.total.words ?? null;
+  const totalCharacters = wordCount?.total.characters ?? null;
+  const targetWordsValue = wordCount?.target?.words ?? null;
+  const progress = targetWordsValue && targetWordsValue > 0 && totalWords !== null
+    ? Math.round((totalWords / targetWordsValue) * 100)
+    : null;
   const save = () => {
     setSaving(true);
     void saveStoryProject(projectId, { name, description }).then((outcome) => {
@@ -1444,32 +1508,161 @@ function ProjectGroup({
       settleSave(outcome, setState, setNotice, '已保存。');
     });
   };
+  const saveTarget = async () => {
+    setTargetSaving(true);
+    setTargetNotice(null);
+    setTargetError(null);
+    const result = await saveWordCountTarget(projectId, {
+      words: targetWords,
+      characters: null,
+    });
+    setTargetSaving(false);
+    if (result.kind === 'ok') {
+      setWordCount((current) => current ? { ...current, target: result.target } : current);
+      setTargetWords(result.target?.words ?? null);
+      setTargetNotice('字数目标已保存。');
+      return;
+    }
+    setTargetError(result.kind === 'unauthorized'
+      ? '需要登录才能保存字数目标。'
+      : `保存失败：${result.detail}`);
+  };
+  const clearTarget = async () => {
+    setTargetSaving(true);
+    setTargetNotice(null);
+    setTargetError(null);
+    const result = await saveWordCountTarget(projectId, null);
+    setTargetSaving(false);
+    if (result.kind === 'ok') {
+      setWordCount((current) => current ? { ...current, target: null } : current);
+      setTargetWords(null);
+      setTargetNotice('已清除字数目标。');
+      return;
+    }
+    setTargetError(result.kind === 'unauthorized'
+      ? '需要登录才能清除字数目标。'
+      : `清除失败：${result.detail}`);
+  };
   return (
     <GroupFrame
       title="项目"
       notice={notice}
     >
-      <ProjectTextField
-        label="项目名字"
-        name="project-name"
-        value={name}
-        onChange={setName}
-      />
-      <ProjectTextField
-        label="项目简介"
-        name="project-description"
-        value={description}
-        onChange={setDescription}
-      />
-      <div className="flex gap-2 text-ui">
-        <span className="w-28 shrink-0 text-ink-3">项目 id</span>
-        <span>{value.id}{value.isImplicit ? '（还没命名）' : ''}</span>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button size="sm" disabled={!dirty || saving || name.trim() === ''} onClick={save}>
-          {saving ? '正在保存…' : '保存'}
-        </Button>
-      </div>
+      <section aria-label="项目基本信息" className="space-y-3">
+        <ProjectTextField
+          label="项目名字"
+          name="project-name"
+          value={name}
+          onChange={setName}
+        />
+        <ProjectTextField
+          label="项目简介"
+          name="project-description"
+          value={description}
+          onChange={setDescription}
+        />
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="flex gap-2 text-ui">
+            <span className="w-28 shrink-0 text-ink-3">项目 id</span>
+            <span className="break-all">{value.id}{value.isImplicit ? '（还没命名）' : ''}</span>
+          </div>
+          <div className="flex gap-2 text-ui">
+            <span className="w-28 shrink-0 text-ink-3">项目状态</span>
+            <span>{value.isImplicit ? '未命名' : '已命名'}</span>
+          </div>
+          {value.createdAt ? (
+            <div className="flex gap-2 text-ui">
+              <span className="w-28 shrink-0 text-ink-3">创建时间</span>
+              <span>{formatProjectTime(value.createdAt)}</span>
+            </div>
+          ) : null}
+          {value.updatedAt ? (
+            <div className="flex gap-2 text-ui">
+              <span className="w-28 shrink-0 text-ink-3">更新时间</span>
+              <span>{formatProjectTime(value.updatedAt)}</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" disabled={!profileDirty || saving || name.trim() === ''} onClick={save}>
+            {saving ? '正在保存…' : '保存'}
+          </Button>
+        </div>
+      </section>
+
+      <section aria-label="项目概览" className="space-y-3 border-t border-line pt-4">
+        <h3 className="text-ui font-semibold text-ink">项目概览</h3>
+        {counts ? (
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {([
+              ['章节', counts.chapters],
+              ['文稿', counts.documents],
+              ['对话', counts.conversations],
+              ['人物 / 实体', counts.entities],
+              ['关系', counts.relationships],
+              ['事实', counts.facts],
+              ['故事线', counts.threads],
+            ] as const).map(([label, count]) => (
+              <div key={label} className="rounded-control bg-field px-3 py-2">
+                <dt className="text-meta text-ink-3">{label}</dt>
+                <dd className="text-title font-semibold text-ink tabular-nums">{count}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="text-ui text-ink-3">项目统计暂不可用。</p>
+        )}
+        {blueprint ? (
+          <p className="text-ui text-ink-2">
+            全书蓝图：{blueprint.bookAdopted ? '已采用' : '未采用'} · 章节蓝图：{blueprint.chaptersAdopted} 章已采用
+          </p>
+        ) : null}
+      </section>
+
+      <section aria-label="全书字数目标" className="space-y-3 border-t border-line pt-4">
+        <h3 className="text-ui font-semibold text-ink">全书字数</h3>
+        {wordCountStatus === 'loading' ? (
+          <p role="status" className="text-ui text-ink-3">正在读取全书字数…</p>
+        ) : null}
+        {wordCountStatus === 'failed' ? (
+          <p role="alert" className="text-ui text-orange">{wordCountError}</p>
+        ) : null}
+        {wordCountStatus === 'ready' && wordCount ? (
+          <>
+            <p className="text-ui text-ink-2">
+              当前 {totalWords?.toLocaleString('zh-CN') ?? '—'} 字
+              {totalCharacters !== null ? `（${totalCharacters.toLocaleString('zh-CN')} 字符）` : ''}
+              {targetWordsValue
+                ? ` / 目标 ${targetWordsValue.toLocaleString('zh-CN')} 字${progress !== null ? `（${progress}%）` : ''}`
+                : ' · 未设目标'}
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <ProjectNumberField
+                label="目标字数"
+                value={targetWords}
+                minValue={0}
+                suffix="字"
+                onChange={(next) => setTargetWords(next === undefined ? null : next)}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" disabled={!targetDirty || targetSaving} onClick={() => void saveTarget()}>
+                {targetSaving ? '正在保存…' : '保存目标'}
+              </Button>
+              <Button
+                size="sm"
+                variant="quiet"
+                disabled={targetSaving || targetWordsValue === null}
+                onClick={() => void clearTarget()}
+              >
+                清除目标
+              </Button>
+            </div>
+            {targetNotice ? <p role="status" className="text-ui text-green">{targetNotice}</p> : null}
+            {targetError ? <p role="alert" className="text-ui text-red">{targetError}</p> : null}
+          </>
+        ) : null}
+      </section>
     </GroupFrame>
   );
 }
@@ -1506,6 +1699,8 @@ function AppearanceGroup() {
       />
       <ProjectNumberField
         label="文稿栏宽度"
+        suffix="px"
+        description="260–900 px；也可以直接拖动文稿分隔条。"
         minValue={260}
         maxValue={900}
         value={dockWidthPx}
@@ -1546,12 +1741,55 @@ export function SettingsPage({
   discardToken?: number;
   ref?: Ref<HTMLElement>;
 }) {
-  const [group, setGroup] = useState<SettingsGroup>('connection');
-  const [visitedGroups, setVisitedGroups] = useState<SettingsGroup[]>(['connection']);
-  const selectGroup = (next: SettingsGroup) => {
+  const [group, setGroup] = useState<SettingsEntry>('connection');
+  const [visitedGroups, setVisitedGroups] = useState<SettingsEntry[]>(['connection']);
+  const selectGroup = (next: SettingsEntry) => {
     setVisitedGroups((groups) => groups.includes(next) ? groups : [...groups, next]);
     setGroup(next);
   };
+  // Plugin pages with `nav: "settings"` are first-class entries in the settings
+  // sidebar, next to the built-in groups and before 关于. The sidebar itself never
+  // shows them; the settings group and the page both come from the enabled plugin.
+  const [pluginPages, setPluginPages] = useState<PluginSettingsPage[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => {
+      void fetchPlugins().then((result) => {
+        if (!live) return;
+        if (result.kind !== 'ok') {
+          setPluginPages([]);
+          return;
+        }
+        setPluginPages(result.plugins.flatMap((plugin) => (plugin.enabled
+          ? (plugin.pages ?? [])
+            .filter((page: PluginPageSummary) => page.nav === 'settings')
+            .map((page) => ({
+              section: pluginSection(plugin.id, page.id),
+              title: page.title,
+              pluginId: plugin.id,
+            }))
+          : [])));
+      }).catch(() => {
+        if (live) setPluginPages([]);
+      });
+    };
+    load();
+    window.addEventListener('storyide:plugins-changed', load);
+    return () => {
+      live = false;
+      window.removeEventListener('storyide:plugins-changed', load);
+    };
+  }, []);
+  useEffect(() => {
+    if (group.startsWith('plugin:') && !pluginPages.some((page) => page.section === group)) {
+      selectGroup('connection');
+    }
+  }, [group, pluginPages]);
+  const sidebarEntries: { id: SettingsEntry; label: string }[] = [
+    ...GROUPS.filter((row) => row.id !== 'about'),
+    ...pluginPages.map((page) => ({ id: page.section, label: page.title })),
+    ...GROUPS.filter((row) => row.id === 'about'),
+  ];
   const [advancedRetrievalOpen, setAdvancedRetrievalOpen] = useState(false);
   const [advancedRetrievalMounted, setAdvancedRetrievalMounted] = useState(false);
   const advancedRetrievalDescriptionId = useId();
@@ -1568,7 +1806,39 @@ export function SettingsPage({
     onDirtyChange?.(anyDirty);
   }, [anyDirty, onDirtyChange]);
 
-  const groupContent = (selectedGroup: SettingsGroup) => selectedGroup === 'connection' ? (
+  const renderPluginSettings = (autoSave: boolean, showHeader = true) => ({ plugin, slot }: PluginSlotContribution) => (
+    plugin.settingsSchema ? (
+      <section aria-label={`${plugin.name} · ${slot.title}`} className="rounded-card border border-line bg-surface px-4 py-3">
+        {showHeader ? (
+          <header className="mb-2">
+            <h3 className="text-ui font-semibold text-ink">{slot.title}</h3>
+            <p className="mt-1 text-meta text-ink-3">{plugin.name}</p>
+          </header>
+        ) : null}
+        <PluginSettingsForm
+          pluginId={plugin.id}
+          pluginName={plugin.name}
+          schema={plugin.settingsSchema}
+          autoSave={autoSave}
+        />
+      </section>
+    ) : null
+  );
+
+  const groupContent = (selectedGroup: SettingsEntry) => selectedGroup.startsWith('plugin:') ? (
+    <div className="flex flex-col">
+      <div data-settings-plugin-frame className="h-[min(78vh,820px)] min-h-[420px]">
+        <PluginPageHost section={selectedGroup as WorkspaceSection} projectId={projectId} />
+      </div>
+      <PluginSlotHost
+        slot="settings.section"
+        pluginId={selectedGroup.split(':')[1] ?? ''}
+        projectId={projectId}
+        className="mt-4 shrink-0 border-t border-line-soft pt-4"
+        renderSettings={renderPluginSettings(true, false)}
+      />
+    </div>
+  ) : selectedGroup === 'connection' ? (
     <SettingsPanel projectId={projectId} onClose={onClose} embedded />
   ) : selectedGroup === 'knowledge' ? (
     <CapabilityGate feature="retrieval.local_rag">
@@ -1640,6 +1910,17 @@ export function SettingsPage({
     />
   ) : selectedGroup === 'workspace' ? (
     <WorkspacePanel />
+  ) : selectedGroup === 'plugins' ? (
+    <>
+      <PluginSlotHost
+        slot="settings.section"
+        projectId={projectId}
+        excludePluginIds={pluginPages.map((page) => page.pluginId)}
+        className="mb-6 space-y-3"
+        renderSettings={renderPluginSettings(false)}
+      />
+      <PluginsSettingsPanel />
+    </>
   ) : selectedGroup === 'about' ? (
     <AboutPanel />
   ) : (
@@ -1667,15 +1948,15 @@ export function SettingsPage({
         <ProjectSelect
           label="设置分组"
           value={group}
-          options={GROUPS.map((row) => ({ id: row.id, label: row.label }))}
+          options={sidebarEntries.map((row) => ({ id: row.id, label: row.label }))}
           className="@3xl:hidden shrink-0 rounded-control bg-surface p-2"
           triggerClassName="h-9"
           onChange={(next) => {
-            if (next !== null) selectGroup(next as SettingsGroup);
+            if (next !== null) selectGroup(next as SettingsEntry);
           }}
         />
         <nav aria-label="设置分组" className="hidden shrink-0 space-y-1 overflow-y-auto @3xl:block @3xl:w-[220px]">
-          {GROUPS.map((row) => (
+          {sidebarEntries.map((row) => (
             <button
               key={row.id}
               type="button"
@@ -1694,9 +1975,17 @@ export function SettingsPage({
           ))}
         </nav>
         <div className="min-h-0 min-w-0 flex-1 overflow-auto">
-          {visitedGroups.map((id) => (
-            <div key={`${projectId}:${id}`} hidden={id !== group} inert={!visible || id !== group}>
-              <div className="w-full max-w-[892px] rounded-card bg-surface p-4 shadow-card md:p-6">
+          {visitedGroups.filter((id) => !id.startsWith('plugin:')
+            || pluginPages.some((page) => page.section === id)).map((id) => (
+            <div
+              key={`${projectId}:${id}`}
+              hidden={id !== group}
+              inert={!visible || id !== group}
+            >
+              <div
+                data-settings-plugin-page={id.startsWith('plugin:') ? '' : undefined}
+                className="w-full max-w-[892px] rounded-card bg-surface p-4 shadow-card md:p-6"
+              >
                 {groupContent(id)}
               </div>
             </div>

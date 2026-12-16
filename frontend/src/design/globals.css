@@ -67,6 +67,9 @@
   --shadow-raised: 0 0 0 1px var(--line), 0 6px 16px oklch(0 0 0 / 0.08);
   --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.12);
   --shadow-inset-field: inset 0 1px 2px oklch(0 0 0 / 0.12);
+  /* 抽屉/浮层的压暗层。之前用 `bg-canvas/70`：canvas 本身是近白，压在白色正文上
+     几乎看不出"后面那层被挡住了"（2026-12-13 评审 P3）。 */
+  --scrim: oklch(0 0 0 / 0.3);
 
   /* ADAPTATION: beautiful-ui's SidebarNav CSS references these three but never
    * defines them anywhere in the repo, so its collapse transition resolves to
@@ -144,6 +147,7 @@
   --shadow-raised: 0 0 0 1px oklch(1 0 0 / 0.13), 0 2px 10px oklch(0 0 0 / 0.22);
   --shadow-overlay: 0 0 0 1px oklch(1 0 0 / 0.15), 0 8px 28px oklch(0 0 0 / 0.34);
   --shadow-inset-field: inset 0 1px 2px oklch(0 0 0 / 0.4);
+  --scrim: oklch(0 0 0 / 0.45);
 }
 
 /* HeroUI and native/ported controls consume the same semantic palette.
@@ -215,6 +219,7 @@
    * 于是“卡内行分隔用更淡的线”这件事在代码里无法表达 —— 2026-10-06 用到 `border-line-soft`
    * 被颜色守卫当场拦住（一个用了但色板里没有的类名正是它存在的理由）。补上映射。 */
   --color-line-soft: var(--line-soft);
+  --color-scrim: var(--scrim);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent-ink: var(--accent-ink);
@@ -518,12 +523,10 @@
 .agent-activity-shimmer {
   display: inline-block;
   color: var(--ink-2);
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: agent-activity-shimmer 1.4s linear infinite;
+  /* 2026-12-13 评审：原来用 background-clip:text + 渐变做"正在思考"。
+   * 渐变字是绝对禁令，而且它只表达"亮着"这一件事 —— 透明度脉冲更便宜也更好读，
+   * 高对比模式下不会把文字变透明。 */
+  animation: agent-activity-shimmer 1.6s ease-in-out infinite;
 }
 
 @keyframes approval-card-enter {
@@ -557,8 +560,12 @@
 }
 
 @keyframes agent-activity-shimmer {
-  to {
-    background-position: -200% 0;
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -581,8 +588,7 @@
 
   .agent-activity-shimmer {
     color: var(--ink-2);
-    background: none;
-    -webkit-text-fill-color: currentColor;
+    opacity: 1;
     animation: none;
   }
 
@@ -608,6 +614,33 @@
 }
 .markdown-preview > :last-child {
   margin-bottom: 0;
+}
+/* 文档的 YAML frontmatter 是属性，不是第一段正文（2026-12-13 评审 P1）。
+ * 以前 `tags: [...] story_role: …` 会以正文大小混在规则条目里。 */
+.markdown-preview .preview-frontmatter {
+  margin: 0 0 1.2em;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-inset);
+  color: var(--color-ink-2);
+}
+.markdown-preview .preview-frontmatter p {
+  display: flex;
+  gap: 10px;
+  margin: 2px 0;
+  font-size: var(--text-ui);
+  line-height: 1.6;
+}
+.markdown-preview .preview-frontmatter-key {
+  min-width: 9em;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+.markdown-preview .preview-frontmatter-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* 预览面是散文：正文档 15 / 1.75（设计规范 §2.1）。 */
 .markdown-preview {

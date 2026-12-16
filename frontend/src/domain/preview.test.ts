@@ -71,6 +71,25 @@ describe('renderPreview', () => {
     expect(html).toContain('<li>甲</li>');
   });
 
+  it('renders document frontmatter as a metadata block instead of body prose', () => {
+    const source = '---\ntags: ["世界设定"]\nstory_role: 世界\nformat_version: 1\n---\n\n# 世界设定\n\n正文。\n';
+    const html = renderPreview(source, { currentPath: '世界.md', projectId: 'p1' }, { frontmatter: true });
+
+    expect(html).toContain('class="preview-frontmatter"');
+    expect(html).toContain('preview-frontmatter-key');
+    expect(html).toContain('story_role');
+    // 属性块之外，正文照常渲染，frontmatter 不再作为段落出现。
+    expect(html).toContain('<h1');
+    expect(html).not.toContain('<p>---</p>');
+    expect(html).not.toContain('format_version: 1');
+  });
+
+  it('leaves frontmatter alone for chat answers', () => {
+    const html = renderPreview('---\nnot: metadata\n---\n\n回答。', { currentPath: '', projectId: 'p1' });
+    expect(html).not.toContain('preview-frontmatter');
+    expect(html).toContain('回答。');
+  });
+
   it('drops script elements and event handler attributes', () => {
     const html = renderPreview(
       '<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>\n\n<div onclick="alert(3)">文字</div>\n',

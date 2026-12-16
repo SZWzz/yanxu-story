@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Book, BookStack, GitCommit, Label, Page } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { localDateTime } from '../../lib/time';
+import { humanCommitMessage } from './commitLabels';
 import {
   describeChange,
   describeItem,
@@ -49,6 +51,17 @@ import type {
   BlueprintRevisionSummary,
 } from '../blueprint/types';
 import { useBlueprintStore } from '../blueprint/state';
+
+/**
+ * 版本页的双栏骨架（2026-12-13 评审 P0）。
+ *
+ * 340px 固定左列在文稿栏并排时只剩 166px 详情（1512）与 68px（1280），标题被挤成
+ * 竖排。容器查询在 768px 以下改成上下两段：列表固定 240px、详情占满剩余，两者
+ * 各自滚动；`@container` 由根节点声明。
+ */
+const SPLIT_LAYOUT =
+  'grid h-full min-h-0 grid-cols-1 grid-rows-[240px_minmax(0,1fr)] @3xl:grid-cols-[340px_1fr] @3xl:grid-rows-1';
+const SPLIT_LIST = 'flex min-h-0 flex-col border-b border-line @3xl:border-b-0 @3xl:border-r';
 
 /**
  * 版本管理（2026-12-11）。
@@ -142,10 +155,13 @@ export function VersionWorkspace({
   const [tab, setTab] = useState<Tab>(initialTab);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-page" data-testid="version-workspace">
-      <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
-        <h1 className="text-title font-semibold text-ink">版本管理</h1>
-        <div className="ml-2 flex items-center gap-1 rounded-control bg-inset p-0.5" role="tablist">
+    <div className="@container flex h-full min-h-0 flex-col bg-page" data-testid="version-workspace">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2.5">
+        <h1 className="shrink-0 whitespace-nowrap text-title font-semibold text-ink">版本管理</h1>
+        <div
+          className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
+          role="tablist"
+        >
           {TABS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -169,8 +185,7 @@ export function VersionWorkspace({
             );
           })}
         </div>
-        <span className="flex-1" />
-        <Button size="sm" variant="quiet" onClick={onClose}>
+        <Button size="sm" variant="quiet" className="ml-auto" onClick={onClose}>
           关闭
         </Button>
       </header>
@@ -301,7 +316,7 @@ function CanonTab({ projectId }: { projectId: string }) {
         setNotice(result.kind === 'failed' ? result.detail : '恢复没有完成');
         return;
       }
-      setNotice(`已回退正典，并留下一条「${result.commit.message}」`);
+      setNotice(`已回退正典，并留下一条「${humanCommitMessage(result.commit.message)}」`);
       await load();
     },
     [projectId, load],
@@ -347,8 +362,8 @@ function CanonTab({ projectId }: { projectId: string }) {
   const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[340px_1fr]" data-testid="version-canon">
-      <div className="flex min-h-0 flex-col border-r border-line">
+    <div className={SPLIT_LAYOUT} data-testid="version-canon">
+      <div className={SPLIT_LIST}>
         <div className="shrink-0 border-b border-line-soft px-3 py-2">
           <input
             type="search"
@@ -358,7 +373,9 @@ function CanonTab({ projectId }: { projectId: string }) {
             onChange={(event) => {
               const needle = event.target.value.trim().toLowerCase();
               if (!needle) return;
-              const hit = commits.find((row) => row.message.toLowerCase().includes(needle));
+              const hit = commits.find((row) =>
+                humanCommitMessage(row.message).toLowerCase().includes(needle),
+              );
               if (hit) setSelected(hit.id);
             }}
           />
@@ -371,6 +388,8 @@ function CanonTab({ projectId }: { projectId: string }) {
             const showDay = !previous || dayOf(previous.created_at) !== dayOf(row.created_at);
             const isHead = index === 0;
             const active = row.id === selected;
+            // 机器后缀只留给排查；作者读的是动作句（2026-12-13 评审 P1）。
+            const label = humanCommitMessage(row.message);
             return (
               <div key={row.id}>
                 {showDay ? (
@@ -385,6 +404,7 @@ function CanonTab({ projectId }: { projectId: string }) {
                   type="button"
                   data-testid="version-commit-row"
                   aria-selected={active}
+                  title={label}
                   onClick={() => setSelected(row.id)}
                   className={
                     active
@@ -406,7 +426,7 @@ function CanonTab({ projectId }: { projectId: string }) {
                   </span>
                   <span className="min-w-0">
                     <span className="flex items-center gap-1 text-ui text-ink">
-                      <span className="truncate">{row.message}</span>
+                      <span className="truncate">{label}</span>
                       {isHead ? (
                         <span className="shrink-0 rounded-chip bg-accent-tint px-1 text-meta text-accent-ink">
                           HEAD
@@ -422,8 +442,7 @@ function CanonTab({ projectId }: { projectId: string }) {
                       ))}
                     </span>
                     <span className="flex items-center gap-1 text-meta text-ink-3">
-                      {timeOf(row.created_at)} · {row.author} ·{' '}
-                      <span className="font-mono text-meta">{row.id.slice(-8)}</span>
+                      {timeOf(row.created_at)} · {row.author}
                     </span>
                   </span>
                 </button>
@@ -440,7 +459,7 @@ function CanonTab({ projectId }: { projectId: string }) {
         </div>
       </div>
 
-      <div className="min-h-0 overflow-auto px-5 py-4" data-testid="version-diff">
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4" data-testid="version-diff">
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
@@ -450,10 +469,14 @@ function CanonTab({ projectId }: { projectId: string }) {
           <>
             <div className="flex items-start gap-3 border-b border-line-soft pb-3">
               <div className="min-w-0">
-                <h2 className="text-body font-semibold text-ink">{selectedCommit.message}</h2>
+                <h2
+                  className="break-words text-body font-semibold text-ink [overflow-wrap:anywhere]"
+                  title={selectedCommit.message}
+                >
+                  {humanCommitMessage(selectedCommit.message)}
+                </h2>
                 <p className="text-meta text-ink-3">
-                  {selectedCommit.created_at.slice(0, 16).replace('T', ' ')} · {selectedCommit.author} ·{' '}
-                  <span className="font-mono">{selectedCommit.id.slice(-8)}</span>
+                  {localDateTime(selectedCommit.created_at)} · {selectedCommit.author}
                 </p>
               </div>
               <span className="flex-1" />
@@ -497,7 +520,7 @@ function CanonTab({ projectId }: { projectId: string }) {
                   .slice(0, 50)
                   .map((row) => (
                     <option key={row.id} value={row.id}>
-                      {row.message.slice(0, 24)} · {row.id.slice(-8)}
+                      {humanCommitMessage(row.message).slice(0, 24)}
                     </option>
                   ))}
               </select>
@@ -739,8 +762,8 @@ function ProseTab({ projectId }: { projectId: string }) {
   }, [chapter, preview, projectId]);
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[340px_1fr]" data-testid="version-prose">
-      <div className="flex min-h-0 flex-col border-r border-line">
+    <div className={SPLIT_LAYOUT} data-testid="version-prose">
+      <div className={SPLIT_LIST}>
         <div className="min-h-0 flex-1 overflow-auto py-1">
           {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
           {chapters.map((row, index) => (
@@ -765,7 +788,7 @@ function ProseTab({ projectId }: { projectId: string }) {
           ))}
         </div>
       </div>
-      <div className="min-h-0 overflow-auto px-5 py-4">
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
@@ -795,7 +818,7 @@ function ProseTab({ projectId }: { projectId: string }) {
                   >
                     <span>
                       <span className="block font-mono text-meta text-ink-3">
-                        {row.created_at.slice(0, 16).replace('T', ' ')}
+                        {localDateTime(row.created_at)}
                       </span>
                       <span className="block text-meta text-ink-2">
                         {row.author} · {row.content_length} 字
@@ -947,8 +970,8 @@ function BlueprintTab({ projectId }: { projectId: string }) {
   };
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[340px_1fr]" data-testid="version-blueprint">
-      <div className="flex min-h-0 flex-col border-r border-line">
+    <div className={SPLIT_LAYOUT} data-testid="version-blueprint">
+      <div className={SPLIT_LIST}>
         <div className="min-h-0 flex-1 overflow-auto py-1">
           {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
           <button
@@ -986,7 +1009,7 @@ function BlueprintTab({ projectId }: { projectId: string }) {
           ))}
         </div>
       </div>
-      <div className="min-h-0 overflow-auto px-5 py-4">
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
@@ -1010,7 +1033,7 @@ function BlueprintTab({ projectId }: { projectId: string }) {
               >
                 <span>
                   <span className="block font-mono text-meta text-ink-3">
-                    {(row.adopted_at || row.created_at).slice(0, 16).replace('T', ' ')}
+                    {localDateTime(row.adopted_at || row.created_at)}
                   </span>
                   <span className="block text-meta text-ink-2">
                     {String(row.source?.kind ?? '手工调整')}
@@ -1192,8 +1215,8 @@ function ProposalsTab({
   const total = proposals.length + canon.length;
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-[340px_1fr]" data-testid="version-proposals">
-      <div className="flex min-h-0 flex-col border-r border-line">
+    <div className={SPLIT_LAYOUT} data-testid="version-proposals">
+      <div className={SPLIT_LIST}>
         <div className="shrink-0 border-b border-line-soft px-3 py-2 text-meta text-ink-3">
           {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条正典`}
         </div>
@@ -1227,7 +1250,7 @@ function ProposalsTab({
                 </span>
               </span>
               <span className="text-meta text-ink-3">
-                {row.origin === 'ai' ? 'Agent 提案' : '手工副本'} · {row.updated_at.slice(0, 16).replace('T', ' ')}
+                {row.origin === 'ai' ? 'Agent 提案' : '手工副本'} · {localDateTime(row.updated_at)}
               </span>
             </button>
           ))}
@@ -1242,7 +1265,7 @@ function ProposalsTab({
                 <span className="truncate text-ui text-ink">{row.kind}</span>
               </span>
               <span className="text-meta text-ink-3">
-                正典提案 · {row.created_at.slice(0, 10)} · 在对话里确认
+                正典提案 · {localDateTime(row.created_at)} · 在对话里确认
               </span>
             </div>
           ))}
@@ -1251,7 +1274,7 @@ function ProposalsTab({
           ) : null}
         </div>
       </div>
-      <div className="min-h-0 overflow-auto px-5 py-4">
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
@@ -1262,7 +1285,7 @@ function ProposalsTab({
             <h2 className="text-body font-semibold text-ink">{selectedProposal.scope_label}</h2>
             <p className="text-meta text-ink-3">
               {selectedProposal.origin === 'ai' ? 'Agent 提案' : '手工副本'} ·{' '}
-              {selectedProposal.updated_at.slice(0, 16).replace('T', ' ')} ·{' '}
+              {localDateTime(selectedProposal.updated_at)} ·{' '}
               {selectedProposal.freshness.state === 'fresh' ? '基于当前蓝图' : '基于旧版蓝图'}
             </p>
             {detail ? (

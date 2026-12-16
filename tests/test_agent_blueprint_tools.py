@@ -313,6 +313,29 @@ def test_a_project_level_session_can_still_read_and_stage_the_book_blueprint(tmp
     assert service.current("book")["alignment"] == "empty"
 
 
+def test_a_book_blueprint_proposal_cannot_carry_chapter_outlines(tmp_path):
+    store, service, _chapter, _file = _env(tmp_path)
+    context = _context(store, chapter_id=None)
+    read = _invoke("read_blueprint", context, {})
+
+    with pytest.raises(ToolArgsInvalid) as invalid:
+        _invoke(
+            "stage_blueprint_proposal",
+            context,
+            {
+                "content": {
+                    "kind": "book",
+                    "premise": "全书前提",
+                    "structure": "第11章《赊账》\n细纲：①新牌头一趟差事。",
+                },
+                "expected_current_hash": read["content_hash"],
+            },
+        )
+
+    assert "blueprint_scope_mismatch" in str(invalid.value)
+    assert service.drafts("book", limit=10)["items"] == []
+
+
 def test_a_proposal_for_a_foreign_or_missing_chapter_is_not_found(tmp_path):
     store, service, _chapter, _file = _env(tmp_path)
     beta = StoryStateStore(tmp_path, project_id="beta")

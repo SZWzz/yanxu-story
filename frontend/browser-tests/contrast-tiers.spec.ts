@@ -20,6 +20,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { measureContrast } from './contrast';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 async function setTheme(page: Page, theme: 'light' | 'dark') {
   // localStorage 要先有源可写：在 about:blank 上直接 evaluate 会撞 SecurityError。
@@ -30,6 +31,8 @@ async function setTheme(page: Page, theme: 'light' | 'dark') {
 
 test('F07 对比度分档：两个主题，每一档都量我自己那一格', async ({ page, request }) => {
   test.setTimeout(180_000);
+  // 单独跑这条时项目还没被别的规格认领，初始化弹窗会挡住 `/` 上的第一格。
+  await ensureExistingStoryWorkspace(request);
   const project = (await (await request.get('/api/config')).json()).story.projectId;
   await page.setViewportSize({ width: 1440, height: 900 });
 

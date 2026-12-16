@@ -1,4 +1,4 @@
-"""H50-01：把唯一发行物换成正式 `0.5.0a1`，并且四处声明仍指同一份字节。
+"""H60-01：把唯一发行物换成正式 `0.6.0a1`，并且四处声明仍指同一份字节。
 
 这一格管的是**换包本身**，不管新能力有没有接上：
 
@@ -6,7 +6,7 @@
   （版本、文件名、wheel/sdist 摘要、来源提交）；
 * 依赖声明（`requirements.txt`、`pyproject.toml` 基础与 `[mcp]` extra、`requirements-mcp.txt`、
   `requirements-mcp.lock`）同版同 digest，基础安装不因换包多装 SDK；
-* 运行时守卫的版本常量跟上，并且守卫核对的模块/符号在装好的 0.5.0a1 里都在；
+* 运行时守卫的版本常量跟上，并且守卫核对的模块/符号在装好的 0.6.0a1 里都在；
 * 发行目录里只剩这一份 wheel（旧的 0.3.0a1 制品不许留在原地冒充历史）。
 
 断言写死正式发行事实（而不是"pin 与别处相等"）：两边一起改成错的也能自证绿，
@@ -28,17 +28,17 @@ REPO = Path(__file__).resolve().parents[1]
 VENDOR = REPO / "vendor" / "harness"
 PINS_PATH = REPO / "scripts" / "harness_artifact_pins.py"
 
-#: 正式发行事实（PyPI 元数据 2026-10-30，来源提交 `c6f8dca`，见方案 §1）。
-VERSION = "0.5.0a1"
-WHEEL = "yanxu_harness-0.5.0a1-py3-none-any.whl"
-WHEEL_SHA256 = "7628bdf6d6133855289d616f1b07ed4e2257a0b80d24248b5536fe5a2efad5ee"
-WHEEL_BYTES = 749530
-SDIST_SHA256 = "6ccf0a924de1a918045691f0323c2677a224fc12aace35a9bdbc3fd2451826cb"
-SOURCE_COMMIT = "c6f8dca24b435c3ee7bab5802c3b1a02b7b0f712"
+#: 正式发行事实（PyPI 元数据 2026-12-14，来源提交 `c6f8dca`，见方案 §1）。
+VERSION = "0.6.0a1"
+WHEEL = "yanxu_harness-0.6.0a1-py3-none-any.whl"
+WHEEL_SHA256 = "2e62d146c5c0e5033b169a86da2be5a3c3f01604cd06a0ed470ad21bbb978a25"
+WHEEL_BYTES = 778802
+SDIST_SHA256 = "d04904c0ca8a1dc6afdfe76404cd7a18cd3a221040cf0b8f0bb9bfc2d76e6617"
+SOURCE_COMMIT = "62ecf79500856156fb0dc6c119679e33ff14f48f"
 
 
 def _load_pins():
-    spec = importlib.util.spec_from_file_location("harness_artifact_pins_h50", PINS_PATH)
+    spec = importlib.util.spec_from_file_location("harness_artifact_pins_h60", PINS_PATH)
     assert spec and spec.loader, f"无法载入 {PINS_PATH}"
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -123,7 +123,7 @@ def test_the_wheel_keeps_the_base_install_sdk_free() -> None:
 def test_the_running_harness_is_the_new_release_from_site_packages() -> None:
     pins = _load_pins()
 
-    assert metadata.version("yanxu-harness") == VERSION, "项目 venv 里装的还不是 0.5.0a1"
+    assert metadata.version("yanxu-harness") == VERSION, "项目 venv 里装的还不是 0.6.0a1"
     import yanxu_harness
 
     assert yanxu_harness.__version__ == VERSION
@@ -143,7 +143,7 @@ def test_the_runtime_guard_covers_the_new_release() -> None:
         importlib.import_module(module_name)
     for module_name, attribute in guard.HARNESS_REQUIRED_SYMBOLS:
         module = importlib.import_module(module_name)
-        assert hasattr(module, attribute), f"{module_name}:{attribute} 在 0.5.0a1 里不见了"
+        assert hasattr(module, attribute), f"{module_name}:{attribute} 在 0.6.0a1 里不见了"
 
     guard.verify_harness_runtime.cache_clear()
     facts = guard.verify_harness_runtime()
@@ -167,6 +167,7 @@ def test_no_declaration_still_points_at_the_old_release() -> None:
     for path in declarations:
         text = path.read_text(encoding="utf-8")
         assert "==0.3.0a1" not in text, f"{path.relative_to(REPO)} 仍声明旧版本"
+        assert "==0.5.0a1" not in text, f"{path.relative_to(REPO)} 仍声明上一版发行物"
 
     constants = [
         REPO / "scripts" / "harness_artifact_pins.py",
@@ -177,6 +178,9 @@ def test_no_declaration_still_points_at_the_old_release() -> None:
         assert not re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.3\.0a1"', text), (
             f"{path.relative_to(REPO)} 的版本常量还指向旧发行物"
         )
-        assert re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.5\.0a1"', text), (
-            f"{path.relative_to(REPO)} 没有把版本常量抬到 0.5.0a1"
+        assert not re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.5\.0a1"', text), (
+            f"{path.relative_to(REPO)} 的版本常量仍停在上一版发行物"
+        )
+        assert re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.6\.0a1"', text), (
+            f"{path.relative_to(REPO)} 没有把版本常量抬到 0.6.0a1"
         )

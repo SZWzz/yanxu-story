@@ -1,7 +1,7 @@
 # 插件扩展平台实施计划（Agent 工具 / 页面 / 结构化故事写入）
 
 日期：2026-12-14
-状态：**全部四项完成并验收**（Agent 工具；声明式页面/设置；iframe 页面；故事只读 + proposal-only）。版本 0.6.3a2。
+状态：**全部四项完成并验收**（Agent 工具；声明式页面/设置；iframe 页面；故事只读 + proposal-only）；2026-12-15 增补「已有页面插槽」。版本 0.6.3a2。
 前置：[ADR：签名包与沙箱子进程](../architecture/adr-plugin-packages-and-sandbox.md) ·
 [插件交接](../implementation/plugin-system-handoff-2026-12-14.md)
 
@@ -262,3 +262,46 @@ release paths                   20 passed
    `get_theme`/`get_context` bridge；由测试夹具验证（两个自带插件不用页面）。
 4. **故事读写**：`tests/test_plugin_story_api.py`（只读 + pending proposal + 正典不变），
    host-call RPC 在 hook/tool 内可用。
+
+
+## 13. 增补：已有页面插槽（2026-12-15）
+
+作者反馈：目前插件只能新增导航栏入口与页面，不能修改已有页面的功能。本轮开放两个封闭的
+宿主插槽，并把插件设置真正送到子进程：
+
+- manifest v2 `contributes.slots[]`：`composer.dock`（`layout.kind=readout`，一行读数）与
+  `settings.section`（`layout.kind=settings`，复用设置表单）；需要 `ui:pages`；插槽名是白名单，
+  `route` 只能写插件内相对路径；`composer.dock` 只收 readout，`settings.section` 只收 settings。
+- `backend/plugins.py` 把保存的插件设置作为 `config` 传给 worker（`initialize` 参数），
+  `ctx.config` 不再是空对象；保存设置会重启该插件进程以应用新值；`/api/plugins` 返回 `slots`。
+- 前端 `PluginSlotHost`：按签名清单读取并渲染读数（纯文本，不执行插件 HTML），失败显示
+  「暂时不可用」；`PromptBar.footer` → Composer 底部（`composer.dock`）；设置→插件顶部
+  （`settings.section`）；停用/卸载/保存设置通过 `storyide:plugins-changed` 即时刷新。
+- `commandcode_quota` 0.3.0：`GET /dock` 一行余额/窗口读数 + `dock_enabled` 设置 + 两个插槽；
+  工作区完整页面保留。
+- 测试：`test_plugin_packages.py` 插槽校验（9 条）、`test_plugin_system.py`（config 下发、
+  describe 返回 slots）、`test_plugin_runtime.py`（worker 收到 config）、
+  `PluginSlotHost.test.tsx`、`SettingsPage.test.tsx`、`PromptBar.test.tsx`、插件仓库
+  `test_routes.py::…dock…`、`test_manifest.py::…slot…`。
+
+### 13.1 页面入口可放设置（2026-12-15 反馈）
+
+- `contributes.pages[].nav` 从只允许 `workspace` 扩为 `workspace|settings`；`SettingsPage`
+  把已启用的 `nav=settings` 页面注册为设置侧栏的**独立分组**（位于「插件」与「关于」之间），
+  点开后用 `PluginPageHost` 整页渲染；工作区侧栏仍只显示 `workspace` 页面；页面消失/插件停用
+  时分组移除并回退到「模型与连接」。
+- `commandcode_quota` 0.3.0 的完整页面改为 `nav=settings`（设置侧栏的「Command Code 额度」），
+  composer dock 读数与插件设置保持不变；`docs/PLUGINS.md`、插件 README/CHANGELOG 已同步。
+- 2026-12-15 修正：设置内 iframe 页的高度链断开导致内容只显示 150px（「本月剩余」被截）。
+  内层卡片补 `flex h-full min-h-0 flex-col` 后由 iframe 占满分组高度并内部滚动；
+  `SettingsPage.test.tsx` 增加高度链断言。
+- 2026-12-15 再修正：iframe 页面不再叠加宿主标题栏，页头由插件文档自己提供，
+  `PluginPageHost.test.tsx` 固定该行为。
+- 2026-12-15 设置位置调整：有设置页的插件把 `settings.section` 插槽渲染在自己的页面内容
+  下方，布尔项改为开关并即时保存；「插件」分组不再重复显示。
+- 2026-12-15 输入框读数对齐上游 DSH 插件：百分比格式、空心闪电图标、点击打开额度弹窗；
+  `commandcode_quota` 0.3.1。
+- 2026-12-15 读数美化：结构化 `parts` 分段着色；关闭 dock 设置后彻底隐藏（不再显示不可用）。
+- 2026-12-15 输入框底部加入 token 速度与缓存命中率（宿主从 agent usage 计算，未上报留空）。
+- 2026-12-15 修正 `public_attempt` usage 白名单漏传 `cache_read_tokens` 导致缓存命中不显示。
+- 2026-12-15 输入框底部读数移出输入框卡片，渲染在卡片下方。

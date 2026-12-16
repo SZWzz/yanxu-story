@@ -55,6 +55,45 @@ export type ConfigResult =
   | { kind: 'ui_not_built' }
   | { kind: 'unreachable'; detail: string };
 
+export interface HealthReport {
+  status: string;
+  version?: string;
+  harness?: { ok?: boolean; installed?: string | null; detail?: string };
+  code?: { stale?: boolean; detail?: string };
+  backup?: {
+    age_seconds?: number | null;
+    stale?: boolean | null;
+    max_age_seconds?: number;
+    detail?: string;
+  };
+}
+
+export type HealthResult =
+  | { kind: 'ok'; health: HealthReport }
+  | { kind: 'unauthorized' }
+  | { kind: 'failed'; detail: string };
+
+/** Read `/health`; a degraded service is still a successful read, not a failure. */
+export async function fetchHealth(signal?: AbortSignal): Promise<HealthResult> {
+  let response: Response;
+  try {
+    response = await fetch('/health', {
+      credentials: 'same-origin',
+      headers: { accept: 'application/json' },
+      signal,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (!response.ok || !body || typeof body.status !== 'string') {
+    return { kind: 'failed', detail: `http_${response.status}` };
+  }
+  return { kind: 'ok', health: body as unknown as HealthReport };
+}
+
 /**
  * Never resolves to a fabricated config: every failure branch is a distinct
  * outcome the UI has to render, because a spinner that quietly turns into a

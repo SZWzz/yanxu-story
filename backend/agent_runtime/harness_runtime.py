@@ -28,7 +28,7 @@ from typing import Any
 HARNESS_DISTRIBUTION = "yanxu-harness"
 
 #: 已验收并锁定的版本。改这里必须同时改 `scripts/harness_artifact_pins.py`（用例会红）。
-HARNESS_REQUIRED_VERSION = "0.5.0a1"
+HARNESS_REQUIRED_VERSION = "0.6.0a1"
 
 #: 宿主 import 过的 Harness 模块（`tests/agent_runtime/test_harness_runtime_guard.py` 会拿
 #: `backend/**` 里的 `from yanxu_harness…` 与这张表逐项对齐，新增依赖不许悄悄绕过这道门）。
@@ -102,7 +102,7 @@ HARNESS_REQUIRED_SYMBOLS: tuple[tuple[str, str], ...] = (
 
 #: 怎么修。写在一处，报错与文档共用同一句话。
 HARNESS_REPAIR_HINT = (
-    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.5.0a1`，制品与摘要见 "
+    "装被验收过的那一个发行物（依赖声明 `yanxu-harness==0.6.0a1`，制品与摘要见 "
     "`vendor/harness/`，pin 见 `scripts/harness_artifact_pins.py`）；"
     "不要用另一个版本的 wheel 跑这个构建"
 )

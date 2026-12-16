@@ -1,13 +1,44 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
-import { fetchAppConfig } from '../../services/config';
+import { fetchAppConfig, fetchHealth, type HealthReport } from '../../services/config';
+import { fetchProjectCatalog, type ProjectCatalog } from '../../services/projects';
 import { desktopBridge, desktopPhaseLabel, type DesktopStatus } from '../../services/desktop';
 
 type Load =
   | { kind: 'loading' }
   | { kind: 'ready'; root: string }
   | { kind: 'failed'; detail: string };
+
+type CatalogLoad =
+  | { kind: 'loading' }
+  | { kind: 'ready'; catalog: ProjectCatalog }
+  | { kind: 'failed'; detail: string };
+
+type HealthLoad =
+  | { kind: 'loading' }
+  | { kind: 'ready'; health: HealthReport }
+  | { kind: 'failed'; detail: string };
+
+function healthStatusLabel(status: string): string {
+  if (status === 'healthy') return '正常';
+  if (status === 'degraded') return '降级';
+  return status || '未知';
+}
+
+function healthStatusClass(status: string): string {
+  if (status === 'healthy') return 'text-green';
+  if (status === 'degraded') return 'text-orange';
+  return 'text-ink-3';
+}
+
+function backupAgeLabel(ageSeconds: number | null | undefined): string {
+  if (typeof ageSeconds !== 'number' || !Number.isFinite(ageSeconds)) return '未知';
+  if (ageSeconds < 60) return '刚刚';
+  if (ageSeconds < 3600) return `${Math.round(ageSeconds / 60)} 分钟前`;
+  if (ageSeconds < 86400) return `${Math.round(ageSeconds / 3600)} 小时前`;
+  return `${Math.round(ageSeconds / 86400)} 天前`;
+}
 
 /**
  * 「工作区」设置：显示后端真正写入的那一个绝对目录，并（只在桌面版里）提供切换入口。
@@ -21,9 +52,12 @@ type Load =
 export function WorkspacePanel() {
   const bridge = desktopBridge();
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
+  const [catalog, setCatalog] = useState<CatalogLoad>({ kind: 'loading' });
+  const [health, setHealth] = useState<HealthLoad>({ kind: 'loading' });
   const [status, setStatus] = useState<DesktopStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   const refresh = useCallback((signal?: AbortSignal) => {
     setLoad({ kind: 'loading' });
@@ -43,7 +77,45 @@ export function WorkspacePanel() {
     const controller = new AbortController();
     void refresh(controller.signal);
     return () => controller.abort();
-  }, [refresh]);
+  }, [refresh, reloadToken]);
+
+  useEffect(() => {
+    let live = true;
+    setCatalog({ kind: 'loading' });
+    void fetchProjectCatalog().then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setCatalog({ kind: 'ready', catalog: result.catalog });
+        return;
+      }
+      setCatalog({
+        kind: 'failed',
+        detail: result.kind === 'unauthorized' ? '需要登录才能读取项目列表。' : '项目列表暂时无法读取。',
+      });
+    }).catch(() => {
+      if (live) setCatalog({ kind: 'failed', detail: '项目列表暂时无法读取。' });
+    });
+    return () => { live = false; };
+  }, [reloadToken]);
+
+  useEffect(() => {
+    let live = true;
+    setHealth({ kind: 'loading' });
+    void fetchHealth().then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setHealth({ kind: 'ready', health: result.health });
+        return;
+      }
+      setHealth({
+        kind: 'failed',
+        detail: result.kind === 'unauthorized' ? '需要登录才能读取服务状态。' : '服务状态暂时读不到。',
+      });
+    }).catch(() => {
+      if (live) setHealth({ kind: 'failed', detail: '服务状态暂时读不到。' });
+    });
+    return () => { live = false; };
+  }, [reloadToken]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -58,7 +130,7 @@ export function WorkspacePanel() {
       live = false;
       unsubscribe();
     };
-  }, [bridge]);
+  }, [bridge, reloadToken]);
 
   const switchWorkspace = async () => {
     if (!bridge || busy) return;
@@ -82,13 +154,37 @@ export function WorkspacePanel() {
     if (result.kind === 'failed') setNotice('无法打开这个文件夹。');
   };
 
+  const totals = catalog.kind === 'ready'
+    ? (() => {
+      const all = [...catalog.catalog.projects, ...catalog.catalog.unclaimed];
+      return {
+        projects: catalog.catalog.projects.length,
+        unclaimed: catalog.catalog.unclaimed.length,
+        documents: all.reduce((sum, row) => sum + row.documents, 0),
+        conversations: all.reduce((sum, row) => sum + row.conversations, 0),
+      };
+    })()
+    : null;
+
   return (
     <section aria-label="工作区" className="space-y-6" data-testid="workspace-panel">
-      <header>
-        <h2 className="text-title font-semibold text-ink">存储位置</h2>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-title font-semibold text-ink">工作区</h2>
+          <p className="mt-1 text-ui text-ink-2">当前工作区的位置、项目概览与服务状态。</p>
+        </div>
+        <Button
+          size="sm"
+          variant="quiet"
+          onClick={() => setReloadToken((value) => value + 1)}
+          data-testid="workspace-refresh"
+        >
+          刷新工作区信息
+        </Button>
       </header>
 
-      <div className="space-y-1">
+      <section aria-label="存储位置" className="space-y-2">
+        <h3 className="text-ui font-semibold text-ink">存储位置</h3>
         <span className="block text-meta text-ink-3">当前工作区</span>
         {load.kind === 'loading' ? (
           <p role="status" className="text-ui text-ink-2" data-testid="workspace-root-loading">正在读取工作区位置…</p>
@@ -104,48 +200,127 @@ export function WorkspacePanel() {
             {load.root}
           </code>
         ) : null}
-      </div>
+      </section>
 
-      {bridge ? (
-        <div className="space-y-2">
-          <span className="block text-meta text-ink-3">桌面版状态</span>
-          <p role="status" className="text-ui text-ink-2" data-testid="workspace-desktop-status">
-            {status ? desktopPhaseLabel(status.phase) : '正在读取桌面状态…'}
-            {status?.hadExistingVault ? ' · 已打开现有工作区' : ''}
-          </p>
-          {status?.error ? (
-            <p role="alert" className="text-ui text-red" data-testid="workspace-desktop-error">
-              {status.error.message}
-              {status.error.detail ? `（${status.error.detail}）` : ''}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      <section aria-label="工作区概览" className="space-y-3 border-t border-line pt-4" data-testid="workspace-overview">
+        <h3 className="text-ui font-semibold text-ink">工作区概览</h3>
+        {catalog.kind === 'loading' ? (
+          <p role="status" className="text-ui text-ink-3">正在读取项目概览…</p>
+        ) : null}
+        {catalog.kind === 'failed' ? (
+          <p role="alert" className="text-ui text-orange">{catalog.detail}</p>
+        ) : null}
+        {catalog.kind === 'ready' && totals ? (
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-control bg-field px-3 py-2">
+              <dt className="text-meta text-ink-3">项目</dt>
+              <dd className="text-title font-semibold text-ink tabular-nums" data-testid="workspace-project-count">{totals.projects}</dd>
+            </div>
+            {totals.unclaimed > 0 ? (
+              <div className="rounded-control bg-field px-3 py-2">
+                <dt className="text-meta text-ink-3">未命名项目</dt>
+                <dd className="text-title font-semibold text-ink tabular-nums">{totals.unclaimed}</dd>
+              </div>
+            ) : null}
+            <div className="rounded-control bg-field px-3 py-2">
+              <dt className="text-meta text-ink-3">文稿</dt>
+              <dd className="text-title font-semibold text-ink tabular-nums" data-testid="workspace-document-count">{totals.documents}</dd>
+            </div>
+            <div className="rounded-control bg-field px-3 py-2">
+              <dt className="text-meta text-ink-3">对话</dt>
+              <dd className="text-title font-semibold text-ink tabular-nums" data-testid="workspace-conversation-count">{totals.conversations}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </section>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+      <section aria-label="服务状态" className="space-y-3 border-t border-line pt-4" data-testid="workspace-health">
+        <h3 className="text-ui font-semibold text-ink">服务状态</h3>
+        {health.kind === 'loading' ? (
+          <p role="status" className="text-ui text-ink-3">正在读取服务状态…</p>
+        ) : null}
+        {health.kind === 'failed' ? (
+          <p role="alert" className="text-ui text-orange">{health.detail}</p>
+        ) : null}
+        {health.kind === 'ready' ? (
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <div className="flex gap-2 text-ui">
+              <dt className="w-28 shrink-0 text-ink-3">服务</dt>
+              <dd className={`font-medium ${healthStatusClass(health.health.status)}`} data-testid="workspace-health-status">
+                {healthStatusLabel(health.health.status)}
+              </dd>
+            </div>
+            {health.health.version ? (
+              <div className="flex gap-2 text-ui">
+                <dt className="w-28 shrink-0 text-ink-3">版本</dt>
+                <dd className="text-ink-2">{health.health.version}</dd>
+              </div>
+            ) : null}
+            {health.health.harness?.installed ? (
+              <div className="flex gap-2 text-ui">
+                <dt className="w-28 shrink-0 text-ink-3">Harness</dt>
+                <dd className="text-ink-2">{health.health.harness.installed}</dd>
+              </div>
+            ) : null}
+            {health.health.code?.stale ? (
+              <div className="flex gap-2 text-ui">
+                <dt className="w-28 shrink-0 text-ink-3">代码</dt>
+                <dd className="text-orange">进程代码落后于磁盘，需要重启</dd>
+              </div>
+            ) : null}
+            {health.health.backup ? (
+              <div className="flex gap-2 text-ui">
+                <dt className="w-28 shrink-0 text-ink-3">备份</dt>
+                <dd className={health.health.backup.stale ? 'text-orange' : 'text-ink-2'}>
+                  {backupAgeLabel(health.health.backup.age_seconds)}
+                  {health.health.backup.stale ? ' · 需要备份' : ''}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
+      </section>
+
+      <section aria-label="工作区操作" className="space-y-3 border-t border-line pt-4">
+        <h3 className="text-ui font-semibold text-ink">工作区操作</h3>
         {bridge ? (
-          <>
-            <Button size="sm" variant="quiet" onClick={() => void switchWorkspace()} disabled={busy} data-testid="workspace-switch">
-              {busy ? '正在切换…' : '更改位置…'}
-            </Button>
-            <Button size="sm" variant="quiet" onClick={() => void reveal()}>
-              在文件管理器中打开
-            </Button>
-          </>
-        ) : (
-          <p className="text-ui text-ink-2" data-testid="workspace-browser-note">
-            浏览器版由启动命令决定位置（<code>NOTES_DIR</code>）；桌面版可在此更改。
-          </p>
-        )}
-      </div>
-
-      {notice ? (
-        <p role="status" className="text-ui text-ink-2" data-testid="workspace-notice">{notice}</p>
-      ) : null}
-
-      <p className="text-meta text-ink-3">
-        更换位置不会移动旧数据；新项目建在当前工作区。
-      </p>
+          <div className="space-y-2">
+            <span className="block text-meta text-ink-3">桌面版状态</span>
+            <p role="status" className="text-ui text-ink-2" data-testid="workspace-desktop-status">
+              {status ? desktopPhaseLabel(status.phase) : '正在读取桌面状态…'}
+              {status?.hadExistingVault ? ' · 已打开现有工作区' : ''}
+            </p>
+            {status?.error ? (
+              <p role="alert" className="text-ui text-red" data-testid="workspace-desktop-error">
+                {status.error.message}
+                {status.error.detail ? `（${status.error.detail}）` : ''}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {bridge ? (
+            <>
+              <Button size="sm" variant="quiet" onClick={() => void switchWorkspace()} disabled={busy} data-testid="workspace-switch">
+                {busy ? '正在切换…' : '更改位置…'}
+              </Button>
+              <Button size="sm" variant="quiet" onClick={() => void reveal()}>
+                在文件管理器中打开
+              </Button>
+            </>
+          ) : (
+            <p className="text-ui text-ink-2" data-testid="workspace-browser-note">
+              浏览器版由启动命令决定位置（<code>NOTES_DIR</code>）；桌面版可在此更改。
+            </p>
+          )}
+        </div>
+        {notice ? (
+          <p role="status" className="text-ui text-ink-2" data-testid="workspace-notice">{notice}</p>
+        ) : null}
+        <p className="text-meta text-ink-3">
+          更换位置不会移动旧数据；新项目建在当前工作区。
+        </p>
+      </section>
     </section>
   );
 }

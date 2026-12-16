@@ -60,6 +60,62 @@ def _project_tallies(
     return {"conversations": conversations, "documents": documents}
 
 
+def _table_count(connection: Any, table: str, project_id: str) -> int:
+    if not _table_exists(connection, table):
+        return 0
+    return int(
+        connection.execute(
+            f"SELECT COUNT(*) AS total FROM {table} WHERE project_id = ?", (project_id,)
+        ).fetchone()["total"]
+    )
+
+
+def _blueprint_overview(connection: Any, project_id: str) -> dict[str, Any]:
+    if not _table_exists(connection, "story_blueprint_heads"):
+        return {"book_adopted": False, "chapters_adopted": 0}
+    book = connection.execute(
+        "SELECT current_revision_id FROM story_blueprint_heads "
+        "WHERE project_id = ? AND scope_key = 'book'",
+        (project_id,),
+    ).fetchone()
+    chapters = connection.execute(
+        "SELECT COUNT(*) AS total FROM story_blueprint_heads "
+        "WHERE project_id = ? AND scope_key LIKE 'chapter:%' AND current_revision_id IS NOT NULL",
+        (project_id,),
+    ).fetchone()
+    return {
+        "book_adopted": bool(book and book["current_revision_id"]),
+        "chapters_adopted": int(chapters["total"]),
+    }
+
+
+def project_overview(runtime: Any, project_id: str | None = None) -> dict[str, Any]:
+    """Project metadata plus read-only counts for the Settings → 项目 page."""
+
+    store = story_store_for_runtime(runtime, project_id)
+    project = store.get_project(create_if_missing=project_id is None)
+    agent_connection_scope = (
+        store._open_agent_connection()  # noqa: SLF001 - session counts have a separate owner
+        if store.agent_db_path.is_file()
+        else nullcontext(None)
+    )
+    with store._connect() as connection, agent_connection_scope as agent_connection:
+        counts = _project_tallies(connection, store.project_id, agent_connection)
+        for table in ("chapters", "entities", "relationships", "facts", "threads"):
+            counts[table] = _table_count(connection, table, store.project_id)
+        blueprint = _blueprint_overview(connection, store.project_id)
+    return {
+        "id": project["id"],
+        "name": project["name"],
+        "description": project["description"],
+        "is_implicit": bool(project.get("is_implicit")),
+        "created_at": project.get("created_at"),
+        "updated_at": project.get("updated_at"),
+        "counts": counts,
+        "blueprint": blueprint,
+    }
+
+
 def list_projects(runtime: Any) -> dict[str, Any]:
     catalog = story_store_for_runtime(runtime)
     projects = catalog.list_projects(ensure_default=False)

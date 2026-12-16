@@ -70,6 +70,15 @@ describe('MaterialListRow', () => {
     expect(screen.queryByTestId('material-row-aliases')).toBeNull();
   });
 
+  it('分组名与类型名相同时不重复，类型名不同时仍然保留', () => {
+    renderRow({}, { groupLabel: '人物' });
+    expect(screen.getByTestId('material-row-meta').textContent).toBe('灯塔守望者');
+
+    cleanup();
+    renderRow({}, { groupLabel: '人物', typeLabel: '种族' });
+    expect(screen.getByTestId('material-row-meta').textContent).toBe('种族 · 灯塔守望者');
+  });
+
   it('同名的组织与地点是两行，各开各的 ID，且各自的中文类型名可辨', () => {
     const onOpen = vi.fn();
     const organization = entity({ id: 'ent_org', kind: 'organization', name: '青云宗' });

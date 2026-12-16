@@ -239,14 +239,17 @@ class PluginManager:
         if notes_dir is not None and "notes:read" in plugin.manifest.permissions:
             wanted_notes = Path(notes_dir).expanduser().resolve()
         wanted_project = project_id or self._default_project_id
+        wanted_config = self.get_settings_for(plugin)
         with self._lock:
             if plugin.process is not None and plugin.process.running:
                 if (
                     plugin.process.notes_read_dir == wanted_notes
                     and plugin.process.project_id == wanted_project
+                    and getattr(plugin.process, "config", {}) == wanted_config
                 ):
                     return plugin.process
-                # A different project's search needs a different read-only mount.
+                # A different project's search needs a different read-only mount; a
+                # changed setting only reaches worker ``ctx.config`` at initialize.
                 plugin.process.stop()
                 plugin.process = None
             process = self._process_factory(
@@ -258,6 +261,7 @@ class PluginManager:
                 site_packages=plugin.site_packages,
                 notes_read_dir=wanted_notes,
                 project_id=wanted_project,
+                config=wanted_config,
                 host_handler=lambda name, arguments, _plugin=plugin, _project=wanted_project: (
                     self.story_api.call(
                         plugin_id=_plugin.manifest.id,
@@ -421,6 +425,10 @@ class PluginManager:
         plugin = self._plugins.get(plugin_id)
         if plugin is None:
             raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
+        return self.get_settings_for(plugin)
+
+    def get_settings_for(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        """Effective settings for an installed plugin (defaults + stored values)."""
         schema = plugin.manifest.settings_schema or {}
         values: dict[str, Any] = {
             name: spec["default"]
@@ -458,6 +466,12 @@ class PluginManager:
         )
         os.chmod(temporary, 0o600)
         os.replace(temporary, target)
+        # The worker reads settings through ``ctx.config`` only at initialize: stop a
+        # live process so the next route/tool/hook starts with the saved values.
+        with self._lock:
+            if plugin.process is not None:
+                plugin.process.stop()
+                plugin.process = None
         return self.get_settings(plugin_id)
 
     # ── Agent tools ───────────────────────────────────────────────────────
@@ -587,6 +601,7 @@ class PluginManager:
             "error": plugin.error,
             "permissions": list(plugin.manifest.permissions),
             "pages": [page.as_dict() for page in plugin.manifest.pages],
+            "slots": [slot.as_dict() for slot in plugin.manifest.slots],
             "settings_schema": plugin.manifest.settings_schema,
             "publisher": plugin.manifest.publisher,
             "fingerprint": plugin.fingerprint,

@@ -22,7 +22,7 @@ from backend.http.routers.agent import _agent_http_error
 
 def test_a_harness_mismatch_is_503_not_500():
     error = HarnessRuntimeMismatch(
-        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.5.0a1。"
+        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.6.0a1。"
         "请重装：python scripts/build_harness_wheel.py"
     )
     result = _agent_http_error(error)
@@ -33,7 +33,7 @@ def test_a_harness_mismatch_is_503_not_500():
 def test_the_diagnostic_message_survives_to_the_client():
     """诊断消息必须原样传出去 —— 它写了装了什么、要求什么、怎么修。"""
     message = (
-        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.5.0a1；"
+        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.6.0a1；"
         "缺模块：yanxu_harness.plans。请重装：python scripts/build_harness_wheel.py"
     )
     result = _agent_http_error(HarnessRuntimeMismatch(message))
@@ -44,7 +44,7 @@ def test_the_diagnostic_message_survives_to_the_client():
     assert detail["message"] == message
     # 三件关键事实都要在
     assert "0.4.0" in detail["message"]
-    assert "0.5.0a1" in detail["message"]
+    assert "0.6.0a1" in detail["message"]
     assert "build_harness_wheel" in detail["message"]
 
 
@@ -66,12 +66,12 @@ def test_a_harness_mismatch_keeps_its_diagnosis_in_the_turn_failure():
     from backend.agent_service import AgentService
 
     message = (
-        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.5.0a1。"
+        "yanxu-harness 发行物与这个构建的契约不一致 —— 装的是 0.4.0，这个构建写对的是 0.6.0a1。"
         "请重装：python scripts/build_harness_wheel.py"
     )
     code, detail = AgentService._classify_failure(HarnessRuntimeMismatch(message))
 
     assert code == "harness_runtime_mismatch"
     assert "0.4.0" in detail
-    assert "0.5.0a1" in detail
+    assert "0.6.0a1" in detail
     assert "build_harness_wheel" in detail

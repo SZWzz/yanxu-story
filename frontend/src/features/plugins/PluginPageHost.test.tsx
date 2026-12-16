@@ -93,6 +93,11 @@ describe('sandboxed iframe pages', () => {
     expect(frame.getAttribute('src')).toBe(
       '/api/plugins/demo/pages/overview/index.html?project_id=default',
     );
+    // The plugin document owns its own header: a host-rendered title +
+    // publisher line above the frame duplicates it (Settings → 额度 showed the
+    // same heading twice before the frame content).
+    expect(screen.queryByRole('heading', { name: '插件概览' })).toBeNull();
+    expect(screen.queryByText('Demo Plugin')).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
 

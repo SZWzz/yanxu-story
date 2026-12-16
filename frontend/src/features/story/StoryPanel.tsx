@@ -44,6 +44,7 @@ import { MaterialLibrary, materialGroups } from './material-library/MaterialLibr
 import { MaterialSearchField } from './material-library/MaterialSearchField';
 import { MaterialTypeNavigation } from './material-library/MaterialTypeNavigation';
 import { MaterialQuickAccess } from './material-library/MaterialQuickAccess';
+import { RecentMaterialShortcuts } from './material-library/RecentMaterialShortcuts';
 import { EMPTY_RECENT_MATERIALS, useMaterialRecents } from './material-library/materialRecents';
 import { materialDisplayEntries } from './material-library/materialDisplay';
 import { materialProjectionRows } from './material-library/materialProjection';
@@ -70,7 +71,6 @@ import {
   storyRelationTypeLabel,
   storyThreadStatusLabel,
 } from './storyLabels';
-
 /**
  * Author-facing story materials. Low-level fact rows and workflow records remain
  * reachable under Advanced so the primary navigation stays focused on the story.
@@ -95,7 +95,6 @@ export const ADVANCED_FACES: ReadonlyArray<{ id: StoryFace; label: string; hint:
   { id: 'memory', label: '记忆', hint: '已采用与候选分开；候选要你采用才会被读到' },
   { id: 'history', label: '历史', hint: '主设定的版本：差异由服务端算，恢复不动正文' },
 ];
-
 /** 名字后面那份菜单的顺序：先常用三面，再高级三面（设计里没有标签条，这是它唯一的入口）。 */
 export const FACE_MENU: ReadonlyArray<{ group: string | null; faces: ReadonlyArray<{ id: StoryFace; label: string }> }> = [
   { group: null, faces: PRIMARY_FACES },
@@ -1512,9 +1511,12 @@ export function StoryPanel({
               <WorkspaceEmptyState
                 label="资料阅读提示"
                 title="选择一条资料"
+                description="左侧按人物、地点、势力等分组；顶部的「最近查看」「本章资料」可以先从最近动过的那条开始。"
                 icon={<BookStack className="size-8 text-accent-ink" aria-hidden />}
                 className="hidden rounded-card bg-surface @min-[48rem]/materials:flex"
-              />
+              >
+                <RecentMaterialShortcuts recent={recentMaterials} onOpen={openEntityGuarded} />
+              </WorkspaceEmptyState>
             )}
           </div>
           )}

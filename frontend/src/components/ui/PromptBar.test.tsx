@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PromptBar, type PromptBarProps } from './PromptBar';
 
 function renderBar(overrides: Partial<PromptBarProps> = {}) {
@@ -19,6 +19,18 @@ function renderBar(overrides: Partial<PromptBarProps> = {}) {
 }
 
 describe('PromptBar', () => {
+
+  it('renders a plugin footer below the composer card only when supplied', () => {
+    renderBar();
+    expect(screen.queryByTestId('composer-footer')).toBeNull();
+
+    cleanup();
+    renderBar({ footer: <span>余 $12.00 · 5h $8.00</span> });
+    const footer = screen.getByTestId('composer-footer');
+    expect(footer.textContent).toContain('余 $12.00');
+    expect(screen.getByTestId('composer').contains(footer)).toBe(false);
+  });
+
   it('不再常驻输入字数：字数是可推导的，窄栏里它占的位置比它值钱', () => {
     // 设计规范规则 11。作者 2026-10-06 审设计稿时点掉的那一格。
     renderBar({ value: '把结尾改得更克制' });

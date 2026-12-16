@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Filter } from 'iconoir-react';
 
 import { PromptBar } from '../../components/ui/PromptBar';
+import { ComposerFooter } from './ComposerFooter';
 import { Button } from '../../components/ui/Button';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
 import { modelSummaryOf } from './modelSummary';
@@ -37,21 +38,14 @@ import {
   type AgentContextPreview,
   type AgentWorkflow,
 } from '../../services/agent';
-import {
-  fetchStoryPositions,
-  type StoryPositionRow,
-} from '../../services/story';
+import { fetchStoryPositions, type StoryPositionRow } from '../../services/story';
 import { fetchBlueprintChapters } from '../blueprint/services';
 import type { BlueprintChapterSummary } from '../blueprint/types';
 import type { ComposerAutocompleteItem } from '../../components/ui/ComposerAutocomplete';
 import { storyRelationTypeLabel } from '../story/storyLabels';
 import { AGENT_WORKFLOW_PRESETS } from './workflowPresets';
 import { projectContextUsage } from '../../domain/contextUsage';
-import {
-  DOCUMENT_IMPORT_MAX_ITEMS,
-  DOCUMENT_IMPORT_MAX_ITEM_BYTES,
-  type ImportItemResult,
-} from '../../services/documents';
+import { DOCUMENT_IMPORT_MAX_ITEMS, DOCUMENT_IMPORT_MAX_ITEM_BYTES, type ImportItemResult } from '../../services/documents';
 
 const LazyModelPickerDialog = lazy(() => import('./ModelPickerDialog').then(({ ModelPickerDialog }) => ({
   default: ModelPickerDialog,
@@ -2447,7 +2441,7 @@ export function Composer({
         retryPending={retryPending}
         focusToken={prefillToken}
         error={blocked === null && detail !== '' ? detail : null}
-        autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
+        footer={<ComposerFooter projectId={projectId} sessionId={sessionId} projection={contextProjection} />} autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
         autocompleteError={paletteTrigger === '@' ? contextSuggestionsError : undefined}
       />
       {compressionDialogOpen ? (

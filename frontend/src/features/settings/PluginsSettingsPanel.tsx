@@ -152,6 +152,8 @@ export function PluginsSettingsPanel() {
               : row),
           }
         : current);
+      // Slots and pages disappear/appear immediately when a plugin is switched.
+      notifyPluginsChanged();
       return;
     }
     if (result.kind === 'unauthorized') {
@@ -389,6 +391,9 @@ export function PluginsSettingsPanel() {
           {state.plugins.map((plugin) => {
             const pending = pendingId === plugin.id;
             const failed = plugin.enabled && plugin.error;
+            // A plugin with its own settings page keeps its settings there,
+            // below the page content, instead of duplicating them here.
+            const hasSettingsPage = plugin.pages?.some((page) => page.nav === 'settings') ?? false;
             return (
               <li
                 key={plugin.id}
@@ -427,7 +432,7 @@ export function PluginsSettingsPanel() {
                     >
                       {pending ? '正在保存…' : plugin.enabled ? '停用' : '启用'}
                     </Button>
-                    {plugin.settingsSchema?.properties
+                    {!hasSettingsPage && plugin.settingsSchema?.properties
                       && Object.keys(plugin.settingsSchema.properties).length > 0 ? (
                       <Button
                         size="sm"
@@ -451,7 +456,7 @@ export function PluginsSettingsPanel() {
                   </div>
                 </div>
                 {failed ? <p className="text-meta text-orange">{plugin.error}</p> : null}
-                {settingsFor === plugin.id && plugin.settingsSchema ? (
+                {!hasSettingsPage && settingsFor === plugin.id && plugin.settingsSchema ? (
                   <PluginSettingsForm
                     pluginId={plugin.id}
                     pluginName={plugin.name}

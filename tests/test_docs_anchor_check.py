@@ -407,7 +407,7 @@ def test_a_comma_continuation_is_measured_as_its_own_cell(tmp_path):
     both = _scan(tmp_path, f"`update_model_settings` 在 `backend/model_settings.py:{UPDATE_MODEL_LINE},{RESOLVE_AGENT_LINE}` 与 `resolve_agent_endpoint` 同一模块\n")
     assert len(both) == 2, f"逗号后面那一格没被认成引用：{both}"
     assert [status for status, *_rest in both] == ["OK", "OK"], both
-    wrong = _scan(tmp_path, f"`update_model_settings` 在 `backend/model_settings.py:{UPDATE_MODEL_LINE},1200` 与 `resolve_agent_endpoint` 同一模块\n")
+    wrong = _scan(tmp_path, f"`update_model_settings` 在 `backend/model_settings.py:{UPDATE_MODEL_LINE},1` 与 `resolve_agent_endpoint` 同一模块\n")
     assert len(wrong) == 2, wrong
     assert wrong[0][0] == "OK", wrong[0]
     assert wrong[1][0] == "行号已漂移", f"第二格写错了必须单独红，实得 {wrong[1]}"

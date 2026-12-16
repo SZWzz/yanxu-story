@@ -1,5 +1,9 @@
 """
-Note Statistics Plugin for StoryIDE
+Note Statistics Plugin for StoryIDE (legacy in-process example)
+
+NOTE (2026-12-14): the app no longer loads `.py` files from `plugins/`. This file is
+kept as a reference for the old API; the supported distribution format is a signed
+`.yxplugin` package installed from Settings → Plugins.
 
 Computes per-note metrics (words, sentences, reading time, links, tasks, …)
 served from /api/plugins/note_stats/calculate for API and MCP consumers. The

@@ -17,6 +17,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { Label, SearchField, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { NavArrowDown } from 'iconoir-react';
 import './story-graph.css';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
@@ -46,7 +47,7 @@ import {
   edgeFamilyLabel,
   edgeLabel,
   edgeVisual,
-  entityKindDotClass,
+  entityKindGlyphClass,
   normalizeFamily,
   structuralNodeClass,
 } from './graphVisuals';
@@ -211,8 +212,10 @@ function StoryGraphCanvasNode({ data, selected }: NodeProps<FlowGraphNode>) {
         <span
           aria-hidden
           className={cn(
-            'size-1.5 shrink-0 rounded-full',
-            selected ? 'bg-accent' : data.withheld ? 'border border-dashed border-line-strong' : entityKindDotClass(data.rawKind),
+            'shrink-0',
+            data.withheld
+              ? 'size-1.5 rounded-full border border-dashed border-line-strong'
+              : entityKindGlyphClass(data.rawKind),
           )}
         />
         <span className="min-w-0 truncate">{data.label}</span>
@@ -244,12 +247,30 @@ function graphMotionDuration(duration: number): number {
  * 保持一行、11px：它是"读图的注脚"，不是第二个工具栏。
  */
 function GraphLegend() {
+  // 图例默认展开（第一次读图需要它），但作者可以收起把 24px 还给画布。
+  // 以前它固定占三行：说明文字比图本身还吵（2026-12-13 评审 P2）。
+  const [open, setOpen] = useState(true);
   return (
     <div
       data-testid="graph-legend"
       aria-label="图谱图例"
-      className="flex min-h-6 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-meta text-ink-3"
+      className="flex min-h-6 shrink-0 flex-col gap-1 text-meta text-ink-3"
     >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={open ? '收起图例' : '展开图例'}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-fit items-center gap-1 rounded-chip px-1 text-meta text-ink-3 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        图例
+        <NavArrowDown
+          aria-hidden
+          className={cn('size-3 transition-transform', open && 'rotate-180')}
+        />
+      </button>
+      {open ? (
+      <div className="-mx-1 flex min-h-6 items-center gap-x-4 overflow-x-auto px-1 whitespace-nowrap [scrollbar-width:none]">
       <span className="flex items-center gap-1">
         <svg aria-hidden width="18" height="6" viewBox="0 0 18 6">
           <line x1="0" y1="3" x2="18" y2="3" stroke="var(--story-graph-edge)" strokeWidth="1.6" />
@@ -274,10 +295,10 @@ function GraphLegend() {
         </svg>
         身份未披露
       </span>
-      <span className="flex items-center gap-x-3 gap-y-1">
+      <span className="flex shrink-0 items-center gap-x-3">
         {ENTITY_KIND_LEGEND.map((entry) => (
           <span key={entry.label} className="flex items-center gap-1">
-            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', entry.dotClass)} />
+            <span aria-hidden className={cn('shrink-0', entityKindGlyphClass(entry.kind))} />
             {entry.label}
           </span>
         ))}
@@ -290,6 +311,8 @@ function GraphLegend() {
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent-ink" />
         故事线（青底）
       </span>
+      </div>
+      ) : null}
     </div>
   );
 }
@@ -1096,7 +1119,7 @@ export function StoryGraphWorkspace({
                   size="sm"
                   className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
                 >
-                  <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', entityKindDotClass(entry.kind))} />
+                  <span aria-hidden className={cn('shrink-0', entityKindGlyphClass(entry.kind))} />
                   {entry.label} <span className="font-mono text-meta">{entry.count}</span>
                 </ToggleButton>
               ))}

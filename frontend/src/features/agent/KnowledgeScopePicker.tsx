@@ -3,6 +3,7 @@ import { Book } from 'iconoir-react';
 
 import { fetchAgentContextSuggestions } from '../../services/agent';
 import type { AgentContextSuggestion } from '../../services/agent';
+import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 
 type KnowledgeMode = 'author' | 'character' | 'inherit';
 type KnowledgeScopeChoice = 'author' | AgentContextSuggestion;
@@ -88,7 +89,7 @@ export function KnowledgeScopePicker({
   }
 
   return (
-    <span className="relative inline-flex size-8 shrink-0">
+    <span className="relative inline-flex shrink-0">
       <button
         ref={triggerRef}
         type="button"
@@ -100,9 +101,9 @@ export function KnowledgeScopePicker({
         tabIndex={open ? -1 : undefined}
         data-testid="pov-status"
         onClick={() => setOpen(true)}
-        className="inline-flex h-8 min-w-0 max-w-36 shrink-0 items-center gap-1 rounded-full px-1 text-meta text-ink-3 transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className={`${COMPOSER_TOOL_CONTROL} min-w-0 max-w-36`}
       >
-        <Book aria-hidden className="size-4 shrink-0 text-ink-2" />
+        <Book aria-hidden className={COMPOSER_TOOL_ICON} />
         <span className="truncate">{compactLabel}</span>
         <span className="sr-only">本次知识范围：{fullLabel}</span>
       </button>

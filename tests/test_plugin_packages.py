@@ -369,6 +369,18 @@ def test_pages_reject_malformed_declarations(overrides, code):
     assert caught.value.code == code
 
 
+def test_pages_can_target_the_settings_surface_instead_of_the_workspace():
+    manifest = _manifest({
+        "schema": 2,
+        "permissions": ["ui:pages"],
+        "contributes": {"pages": [_page(nav="settings")]},
+    })
+
+    verified = verify_package(_signed_zip(manifest=manifest))
+
+    assert verified.manifest.pages[0].nav == "settings"
+
+
 def test_pages_require_ui_pages_permission():
     manifest = _manifest({
         "schema": 2,
@@ -437,3 +449,92 @@ def test_provider_read_permission_is_accepted_by_the_host_and_its_sdk():
     verified = verify_package(_signed_zip(manifest=manifest))
 
     assert verified.manifest.permissions == ("network", "log", "provider:read")
+
+
+def _slot(**overrides):
+    slot = {
+        "id": "quota_dock",
+        "slot": "composer.dock",
+        "title": "额度",
+        "layout": {"kind": "readout", "route": "/dock"},
+        "permissions": [],
+    }
+    slot.update(overrides)
+    return slot
+
+
+def test_manifest_v2_carries_ui_slots_for_existing_host_pages():
+    manifest = _manifest({
+        "schema": 2,
+        "permissions": ["ui:pages"],
+        "contributes": {
+            "settings": {
+                "schema": {
+                    "type": "object",
+                    "properties": {"dock_enabled": {"type": "boolean", "default": True}},
+                    "additionalProperties": False,
+                }
+            },
+            "slots": [
+                _slot(),
+                _slot(
+                    id="quota_options",
+                    slot="settings.section",
+                    title="Command Code 额度",
+                    layout={"kind": "settings"},
+                ),
+            ],
+        },
+    })
+    verified = verify_package(_signed_zip(manifest=manifest))
+
+    by_slot = {row.slot: row for row in verified.manifest.slots}
+    assert set(by_slot) == {"composer.dock", "settings.section"}
+    assert by_slot["composer.dock"].layout == {"kind": "readout", "route": "/dock"}
+    assert by_slot["settings.section"].layout == {"kind": "settings"}
+    assert verified.manifest.as_dict()["slots"][0]["id"] == "quota_dock"
+
+
+@pytest.mark.parametrize("overrides, code", [
+    ({"id": "Bad id"}, "invalid_manifest"),
+    ({"slot": "window.chrome"}, "invalid_manifest"),
+    ({"layout": {"kind": "react"}}, "invalid_manifest"),
+    ({"layout": {"kind": "readout", "route": "https://evil.example"}}, "invalid_manifest"),
+    ({"layout": {"kind": "readout", "route": "../escape"}}, "invalid_manifest"),
+    ({"layout": {"kind": "readout", "route": "/dock?x=1"}}, "invalid_manifest"),
+    ({"permissions": ["unknown"]}, "invalid_manifest"),
+])
+def test_slots_reject_malformed_declarations(overrides, code):
+    manifest = _manifest({
+        "schema": 2,
+        "permissions": ["ui:pages"],
+        "contributes": {"slots": [_slot(**overrides)]},
+    })
+    with pytest.raises(PluginPackageError) as caught:
+        verify_package(_signed_zip(manifest=manifest))
+    assert caught.value.code == code
+
+
+def test_slots_require_ui_pages_permission():
+    manifest = _manifest({
+        "schema": 2,
+        "permissions": ["log"],
+        "contributes": {"slots": [_slot()]},
+    })
+    with pytest.raises(PluginPackageError) as caught:
+        verify_package(_signed_zip(manifest=manifest))
+    assert "ui:pages" in str(caught.value)
+
+
+def test_a_settings_section_slot_requires_the_plugin_to_declare_settings():
+    manifest = _manifest({
+        "schema": 2,
+        "permissions": ["ui:pages"],
+        "contributes": {"slots": [_slot(
+            id="quota_options", slot="settings.section",
+            title="额度选项", layout={"kind": "settings"},
+        )]},
+    })
+    with pytest.raises(PluginPackageError) as caught:
+        verify_package(_signed_zip(manifest=manifest))
+    assert caught.value.code == "invalid_manifest"

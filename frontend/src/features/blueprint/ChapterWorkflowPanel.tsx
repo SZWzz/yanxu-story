@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { retryAndRunNarrativeRun } from '../../services/story';
+import { proposalFromSource } from './services';
 import { fetchChapterWorkflow, isFailedAttempt, locatorLabel } from './workflowService';
-import type { ChapterWorkflowItem, WorkflowLocator } from './types';
+import type { AuthorBlueprintTarget, ChapterWorkflowItem, WorkflowLocator } from './types';
 
 /**
  * 本章成果面板（B08）。
@@ -44,10 +45,13 @@ function StatusLine({ item }: { item: ChapterWorkflowItem }) {
 export function ChapterWorkflowPanel({
   projectId,
   chapterId,
+  targetRef,
   onOpenLocator,
 }: {
   projectId: string;
   chapterId: string;
+  /** 当前章节蓝图的冻结目标；有它才允许把 AI 提纲成果转成本章大纲提案。 */
+  targetRef?: AuthorBlueprintTarget | null;
   /** 由调用方接真实 owner（候选/审稿/会话成果）；不传就只显示，不画假按钮。 */
   onOpenLocator?: (locator: WorkflowLocator) => void;
 }) {
@@ -57,6 +61,9 @@ export function ChapterWorkflowPanel({
   const [status, setStatus] = useState<'loading' | 'ready' | 'empty' | 'failed' | 'unauthorized' | 'not-found'>('loading');
   const [message, setMessage] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [convertingKey, setConvertingKey] = useState<string | null>(null);
+  const [convertMessage, setConvertMessage] = useState<string | null>(null);
+  const [convertError, setConvertError] = useState<string | null>(null);
   const retryInFlight = useRef(false);
 
   const load = async (nextCursor: string | null) => {
@@ -122,6 +129,44 @@ export function ChapterWorkflowPanel({
     setRetrying(false);
   };
 
+  const convertOutline = async (item: ChapterWorkflowItem) => {
+    if (!targetRef || !item.source_id || !item.source_hash || convertingKey) return;
+    setConvertingKey(item.key);
+    setConvertMessage(null);
+    setConvertError(null);
+    const operationId = globalThis.crypto?.randomUUID?.()
+      ?? `outline_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    const result = await proposalFromSource(projectId, {
+      target_ref: { ...targetRef },
+      source_kind: 'outline_result',
+      source_id: item.source_id,
+      source_hash: item.source_hash,
+      operation_id: operationId,
+    });
+    setConvertingKey(null);
+    if (result.kind === 'ok') {
+      setConvertMessage('已生成待审提案；请到「版本管理 → 提案」中采用为本章大纲。');
+      return;
+    }
+    if (result.kind === 'conflict') {
+      setConvertError(`目标蓝图已变化：${result.message} 请刷新本章蓝图后再试。`);
+      return;
+    }
+    if (result.kind === 'unknown') {
+      setConvertError('结果未知；请到「版本管理 → 提案」核对是否已生成，不要重复提交。');
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setConvertError('需要登录才能生成提案。');
+      return;
+    }
+    if (result.kind === 'not-found') {
+      setConvertError('本章或这份成果已不存在。');
+      return;
+    }
+    setConvertError(`无法转换：${result.message}`);
+  };
+
   useEffect(() => {
     void load(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -183,6 +228,17 @@ export function ChapterWorkflowPanel({
               <span className="shrink-0 text-ink-2">{item.status}</span>
               <StatusLine item={item} />
               <span className="text-ink-3">{item.updated_at}</span>
+              {item.kind === 'outline' && item.status === 'succeeded'
+                && item.source_kind === 'outline_result' && item.source_id && item.source_hash && targetRef ? (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    disabled={convertingKey === item.key}
+                    onClick={() => void convertOutline(item)}
+                  >
+                    {convertingKey === item.key ? '正在生成…' : '转为本章大纲提案'}
+                  </Button>
+                ) : null}
               {onOpenLocator ? (
                 <Button size="xs" variant="quiet" onClick={() => onOpenLocator(item.locator)}>
                   打开
@@ -196,6 +252,8 @@ export function ChapterWorkflowPanel({
       {cursor ? (
         <Button className="mt-2" size="sm" variant="quiet" onClick={() => { void load(cursor); }}>加载更多成果</Button>
       ) : null}
+      {convertMessage ? <p role="status" className="mt-1 text-ui text-green">{convertMessage}</p> : null}
+      {convertError ? <p role="alert" className="mt-1 text-ui text-red">{convertError}</p> : null}
       {message && status === 'ready' ? <p role="status" className="mt-1 text-ui text-orange">{message}</p> : null}
       <p className="mt-1 text-meta text-ink-3">
         采用或写入正文仍要你在编辑器里确认。

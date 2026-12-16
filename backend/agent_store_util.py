@@ -49,7 +49,7 @@ def _attempt_usage_json(usage: Mapping[str, Any] | None) -> str | None:
         field: nonnegative_integer(field)
         for field in (
             "requests", "tool_calls", "input_tokens", "max_input_tokens",
-            "output_tokens", "total_tokens", "duration_ms"
+            "cache_read_tokens", "output_tokens", "total_tokens", "duration_ms"
         )
     }
     snapshot.update({"cost": cost, "price_version": price_version if cost is not None else None})

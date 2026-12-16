@@ -415,10 +415,11 @@ def test_lifespan_preserves_note_index_warmup_before_agent_recovery(
     release_index = asyncio.Event()
 
     class PluginHost:
-        def build_router(self):
-            from fastapi import APIRouter
+        def start_all(self):
+            pass
 
-            return APIRouter()
+        def stop_all(self):
+            pass
 
         def dispatch(self, hook_name):
             calls.append(hook_name)

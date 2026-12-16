@@ -30,7 +30,7 @@ def test_readiness_reports_a_harness_mismatch_as_503(monkeypatch):
     monkeypatch.setattr(
         system,
         "_harness_runtime_problem",
-        lambda: "装的是 0.4.0，这个构建写对的是 0.5.0a1。请重装：python scripts/build_harness_wheel.py",
+        lambda: "装的是 0.4.0，这个构建写对的是 0.6.0a1。请重装：python scripts/build_harness_wheel.py",
     )
     app = FastAPI()
     app.include_router(system.health_router)
@@ -44,7 +44,7 @@ def test_readiness_reports_a_harness_mismatch_as_503(monkeypatch):
     body = response.json()
     assert body["ready"] is False
     assert body["harness"]["ok"] is False
-    assert "0.5.0a1" in body["harness"]["detail"]
+    assert "0.6.0a1" in body["harness"]["detail"]
 
 
 def test_readiness_is_ok_when_the_harness_matches(monkeypatch):
@@ -78,11 +78,11 @@ def test_the_health_summary_says_degraded_not_healthy(monkeypatch):
 
 def test_the_problem_helper_returns_none_when_the_guard_passes(monkeypatch):
     """`_harness_runtime_problem()` 成功时返回 None，失败时返回诊断字符串。"""
-    monkeypatch.setattr(system, "verify_harness_runtime", lambda: {"installed_version": "0.5.0a1"})
+    monkeypatch.setattr(system, "verify_harness_runtime", lambda: {"installed_version": "0.6.0a1"})
     assert system._harness_runtime_problem() is None
 
     def refuse():
-        raise HarnessRuntimeMismatch("装的是 0.4.0，要求 0.5.0a1")
+        raise HarnessRuntimeMismatch("装的是 0.4.0，要求 0.6.0a1")
 
     monkeypatch.setattr(system, "verify_harness_runtime", refuse)
     problem = system._harness_runtime_problem()
@@ -122,7 +122,7 @@ def test_startup_verifies_the_harness_once_without_crashing(monkeypatch):
 
     def refuse(_runtime):
         calls.append(1)
-        raise HarnessRuntimeMismatch("装的是 0.4.0，要求 0.5.0a1")
+        raise HarnessRuntimeMismatch("装的是 0.4.0，要求 0.6.0a1")
 
     hooks = lifecycle.LifecycleHooks(
         prepare_directories=lambda _r: None,
