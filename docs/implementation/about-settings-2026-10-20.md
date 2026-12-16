@@ -5,7 +5,7 @@
 作者要求在「外观」下方增加「关于」，展示版本、GitHub 链接与更新检查。
 
 - `frontend/src/features/settings/SettingsPage.tsx#SettingsPage`：增加第六个分组「关于」，顺序紧跟外观；桌面导航和窄屏下拉共用目录。
-- `frontend/src/features/settings/AboutPanel.tsx#AboutPanel`：展示 Yanxu、从既有 `/api/config` 读取的运行版本、MIT 协议、项目仓库、反馈入口与 Releases 链接。版本读取失败有明确状态和重试，没有硬编码成功版本。
+- `frontend/src/features/settings/AboutPanel.tsx#AboutPanel`：展示 Yanxu、从既有 `/api/config` 读取的运行版本、许可说明（当前为 AGPL-3.0-or-later）、项目仓库、反馈入口与 Releases 链接。版本读取失败有明确状态和重试，没有硬编码成功版本。
 - `frontend/src/services/appUpdates.ts#checkForAppUpdates`：只有点击「检查更新」才查询固定 GitHub 最新正式 release 接口。匿名请求，不携带凭据、项目信息或页面 referrer；12 秒超时；离开页面中止请求。结果分别处理发现新版、相同版本、本地版本领先、无法比较、404、限流、网络失败和无效发布数据。
 - `frontend/src/services/appUpdates.ts#compareAppVersions`：按 SemVer 优先级比较，支持 v 前缀、预发布数字标识符及 build metadata；不使用字符串或小数比较。发布链接固定在本仓库下生成，不信任响应里的任意 URL。
 - 更新查询只读取发布信息，提供发布说明入口，没有下载或安装操作。无后端、数据库、Provider 设置或作者项目内容变更。

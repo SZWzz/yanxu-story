@@ -1,5 +1,9 @@
 # 第三方许可清单（索引）
 
+> 本目录只列**第三方组件**的许可。Yanxu Story 自身的许可为根目录 [`LICENSE`](../../LICENSE)
+> 的 GNU Affero General Public License v3 或更高版本（AGPL-3.0-or-later），它同样随源码、
+> Docker 镜像与桌面安装包分发。
+
 `docs/licenses/` 是**随包分发**的第三方 notices 目录：开发树、Docker 镜像与 PyInstaller
 sidecar 读的是同一份（`backend/http/routers/licenses.py` 的 `/api/licenses` 只列本目录
 **顶层**普通文件，`historical/` 子目录不在其中）。

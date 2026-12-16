@@ -1,0 +1,85 @@
+"""开源仓库文档守卫：README、社区文件与相对链接不能悄悄失效。"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+COMMUNITY_DOCS = (
+    "README.md",
+    "README.en.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    "CHANGELOG.md",
+    "NOTICE",
+    "docs/README.md",
+)
+
+ISSUE_TEMPLATES = (
+    ".github/ISSUE_TEMPLATE/bug_report.yml",
+    ".github/ISSUE_TEMPLATE/feature_request.yml",
+    ".github/ISSUE_TEMPLATE/config.yml",
+)
+
+
+def _relative_links(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)]+)\)", text)
+    links += re.findall(r'href="([^"]+)"', text)
+    return [
+        link
+        for link in links
+        if not link.startswith(("http://", "https://", "#", "mailto:"))
+    ]
+
+
+def test_community_docs_exist_and_relative_links_resolve():
+    for relative in COMMUNITY_DOCS:
+        path = ROOT / relative
+        assert path.is_file(), relative
+        for link in _relative_links(path):
+            target = link.split("#", 1)[0]
+            if not target:
+                continue
+            assert (path.parent / target).exists(), f"{relative}: {link}"
+
+
+def test_readme_language_switch_and_current_version():
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    chinese = (ROOT / "README.md").read_text(encoding="utf-8")
+    english = (ROOT / "README.en.md").read_text(encoding="utf-8")
+
+    assert "README.en.md" in chinese
+    assert "README.md" in english
+    assert version in chinese
+    assert version in english
+
+
+def test_readme_does_not_reintroduce_retired_brand_or_version():
+    for relative in ("README.md", "README.en.md"):
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        for retired in ("NoteDiscovery", "notediscovery.com", "UNLICENSED"):
+            assert retired not in text, f"{relative}: {retired}"
+        assert "The current rebuild is `0.6.0a1`" not in text, relative
+        assert "当前仓库版本为 `0.6.0a1`" not in text, relative
+
+
+def test_readme_mentions_yanxu_harness():
+    for relative in ("README.md", "README.en.md"):
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        assert "https://github.com/SZWzz/yanxu-harness" in text, relative
+        assert "packages/agent-harness" in text, relative
+
+
+def test_issue_templates_are_valid_yaml():
+    for relative in ISSUE_TEMPLATES:
+        path = ROOT / relative
+        assert path.is_file(), relative
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(data, dict), relative

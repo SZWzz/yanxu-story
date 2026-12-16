@@ -144,7 +144,6 @@
 - Modify `docs/FUTURE_WORK.md`：为该新用户目标增加 TODO-016 并准确记录状态。
 - Modify `docs/DEVELOPMENT.md`：每个完成阶段只增一条 `DEV-YYYYMMDD-NNN`，记录命令、结果、阻塞和未验证内容。
 - Modify `docs/superpowers/plans/README.md`：链接本设计和活动计划，所有旧计划事实保持原状。
-- Modify `.planning/2026-10-03-author-story-materials/{task_plan,findings,progress}.md`：持续记录阶段、发现和确切验证结果。
 
 - [x] 对照设计说明逐条检查所有字段和职责边界；路由、Store facade、详情页仅接线，领域实现留在专责模块。
 - [x] 跑 Windows `.venv\\Scripts\\python.exe` 的 StoryState 与新增聚焦后端测试、前端 61 项聚焦测试、typecheck/build；完整 `tests/test_story_api.py` 未运行，直接路由测试覆盖新增 transport。

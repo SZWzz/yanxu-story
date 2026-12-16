@@ -261,7 +261,7 @@ export function PluginsSettingsPanel() {
           <header className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-ui font-semibold text-ink">官方插件</h3>
             <span className="text-meta text-ink-3">
-              {marketState.kind === 'ready' && marketState.cached ? '离线缓存' : '登录账号后可见'}
+              {marketState.kind === 'ready' ? (marketState.cached ? '离线缓存' : '官方目录') : '未配置市场时可手动安装 .yxplugin'}
             </span>
           </header>
           {marketState.kind === 'loading' ? <p role="status" className="text-ui text-ink-2">正在读取插件市场…</p> : null}

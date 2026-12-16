@@ -1,4 +1,90 @@
+## 2026-12-16 README 增加自研 Agent Harness 亮点
+
+- 中文主 README 与英文版新增「自研 Agent Harness / Our own Agent Harness」章节：说明 `yanxu-harness` 是独立 MIT 项目，列出持久执行、工具审批、操作证据恢复、受管上下文、技能/计划/任务、MCP/扩展包、基础包零第三方运行时依赖等能力；说明本仓库通过 `vendor/harness/` 固定发行物接入，宿主负责身份、权限、业务数据与 Story Commit 边界。
+- 增加 Agent Harness 徽章、顶部导航、能力矩阵行、文档导航行、相关项目与许可证说明；`docs/README.md` 与 `CHANGELOG.md` 同步。
+- 验证：`tests/test_readme_docs.py` 增加 Harness 链接守卫；文档/许可/品牌/发布路径守卫 **101 passed**；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 退出码 0。
+
+## 2026-12-16 开源前清理：旧计划产物、工具缓存与过期构建输出
+
+- 删除旧计划执行/工具产物：`.planning/`（9 个 tracked 文件，2026-10-02/03 的 task_plan/progress/findings）、`.superpowers/`、`.impeccable/`、`.codegraph/`、`.playwright-mcp/`、`.pi/`、`vault/`、`test-results/`、`storyide.egg-info/`、`.playwright-data/`、`.playwright-runtime-data/`、`.pytest_cache/`、`.ruff_cache/`、`__pycache__/`、`.DS_Store`、`frontend/test-results/`。
+- 删除过期构建输出：`desktop/out/`（旧安装包/旧 sidecar，含旧 `.py` 插件）、`desktop/build/`、`desktop/resources/`；`packages/agent-harness/build/`、`.pytest_cache/`、`src/yanxu_harness.egg-info/`。
+- 保留：`data/` 真实 vault；`plugins/data/`、`plugins/packages/`、`plugins/plugin_config.json`（当前运行中的插件运行时）；`frontend/dist/`（当前服务使用的构建）；`frontend/node_modules/`、`desktop/node_modules/`、`.venv/`；`docs/implementation/evidence/`（tracked 证据）；`docs/implementation/fixtures/`、`docs/implementation/canary/`、`f01-baseline/`、`f02-sidebar-after/`、`f04-unknown-proof/`（`.gitignore` 明确不删的原始采集）；`docs/superpowers/plans/` 历史计划。
+- 计划索引状态校准：本地优先改造改为完成；买断方案标记为历史（已被 AGPL 取代）；Electron 桌面版改为三端四目标内测包已完成；MCP 客户端宿主接入标记为已实施；资料库 AM00–AM23 标记为已完成；多作者方案 A 已实施、方案 B 待裁定；方案 A 实施条目改为已实施。scorecard 顶部加历史注记。同步更新 `docs/DEVELOPMENT.md` 与相关计划中指向已删除 `.planning` 文件的引用。
+- 验证：`tests/test_license_posture.py`、`tests/test_release_paths.py`、`tests/test_032_branding.py`、`tests/test_021_branding.py`、`tests/test_docs_anchor_check.py`、`tests/test_readme_docs.py` 合计 **100 passed**；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 退出码 0；`git status` 仅包含本轮预期改动与 `.planning` 删除。
+- 未做：未删除 tracked 证据/历史计划；未触碰真实 vault；未停止运行中的服务；未重打桌面安装包。审计发现 `docs/implementation/evidence/` 有 444 个 tracked 文件未被当前文档按文件名引用；它们属于历史证据，本轮保留，若需精简可另行清理。
+
+## 2026-12-16 开源前文档准备：中文主 README、英文版与社区文件
+
+- 重写根 `README.md` 为中文主文档（默认中文），新增 `README.en.md` 英文版；结构对齐
+  开源项目首页：顶部标识与语言切换、徽章、当前状态、能力矩阵、作者掌控、工作方式、
+  快速开始、功能预览、数据与隐私、文档导航、开发与测试、参与项目、许可与已知限制。
+- 新增社区与仓库文件：`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`NOTICE`、
+  `CHANGELOG.md`、`docs/README.md`、`.github/ISSUE_TEMPLATE/{bug_report,feature_request,config}.yml`、
+  `.github/pull_request_template.md`。未新增 CLA、商业授权、安全邮箱或虚构下载链接。
+- 新增 `docs/images/readme/` 六张截图副本（首页、文稿、资料、图谱、蓝图、交付），来源为
+  `docs/implementation/evidence/` 的既有界面验证记录；README 使用相对路径引用。
+- 新增 `tests/test_readme_docs.py`：守卫社区文档存在、相对链接可解析、双语 README 语言切换与
+  当前版本号、旧品牌/旧版本不回流、Issue 模板 YAML 可解析。
+- 事实校准：当前版本 `0.6.3a2`；默认本地免登录、市场未配置可手动安装 `.yxplugin`；
+  桌面为未签名内测构建、无公开下载；许可为 `AGPL-3.0-or-later`；`packages/agent-harness`
+  仍为 MIT；未接入 telemetry/analytics 上报。
+- 验证：`tests/test_license_posture.py`、`tests/test_release_paths.py`、
+  `tests/test_032_branding.py`、`tests/test_021_branding.py`、`tests/test_docs_anchor_check.py`、
+  `tests/test_readme_docs.py` 合计 **100 passed**；`scripts/docs_anchor_check.py` 退出码 0
+  （3074 条、OK 2218、无从判断 796）；`git diff --check` 退出码 0；新增 Markdown 相对链接与
+  三份 Issue 模板 YAML 已用脚本校验。
+- 未做：未提交 Git、未推送、未创建 GitHub Release、未改真实 vault、未调用真实 Provider；
+  桌面 sidecar 未重打包。用户原话“再写一份中文的”按参考项目的双语惯例处理为英文
+  `README.en.md`；若实际需要两份中文，可再调整。
+
+## 2026-12-16 开源前本地化改造：默认本地免登录与本地模型预设
+
+- 根 `config.yaml`：`identity.url`、`marketplace.url` 与 `marketplace.catalog_public_key`
+  清空，保留 `authentication.enabled=false`、`licensing.enforce=false`；移除私有部署域名和
+  旧 NAS 入口注释。README 账号服务一节改为可选部署，并补充本地优先默认与本地生成模型说明。
+- 市场未配置：`plugin_market.base_url` 明确提示手动安装 `.yxplugin` 包；`_request` 先解析市场
+  入口再取账号 token，未配置市场返回 `not_configured` 而不是 `unauthorized`；插件设置页把
+  「登录账号后可见」改为「未配置市场时可手动安装 .yxplugin」。测试覆盖。
+- 本地生成模型预设：`local-openai`（显示名「本地模型（OpenAI 兼容）」，默认
+  `http://127.0.0.1:11434/v1` / `qwen2.5:14b`），允许空 API Key；`provider_for` 发出
+  `/chat/completions` 且不带 Authorization；Agent endpoint 解析放行空 Key；设置页提示该预设
+  仍要求先启动本机服务。测试 `tests/test_local_model_provider.py` 与 SettingsPanel 单测。
+- 新增 `tests/test_local_first_defaults.py`：验证根配置不依赖私人账号/市场；用根配置创建 app，
+  `/api/config` 200、`identity.configured=false`、`/login` 重定向到 `/`、市场返回
+  `not_configured` 且提示手动安装。
+- 测试：后端本地/市场/provider/auth 定向 **189 passed**；含 vaultguard 的扩展校验 **244 passed**
+  且真实 vault clean；前端 settings/licensing **44 passed**；`npm --prefix frontend run typecheck`
+  通过；`ruff check backend` 与 `git diff --check` 通过；`docs_anchor_check.py` 退出码 0
+  （3074 条、OK 2218、无从判断 796，本轮未新增不可判断锚点）。
+- 本轮范围明确不含：高级能力插件化迁移（已按作者指示撤回）、CLA/第三方 notices、桌面 sidecar
+  重打包；AGPL-3.0-or-later 许可切换随后于同日按作者指示另行完成（见下方记录）。
+
 # Yanxu（砚叙故事台）重建实施进度
+
+## 2026-12-16 许可切换为 AGPL-3.0-or-later
+
+- 作者指示切换许可文本。根 `LICENSE` 替换为 GNU Affero General Public License v3
+  （FSF 官方文本，SHA-256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`）。
+- 元数据：`pyproject.toml` 使用 PEP 639 `license = "AGPL-3.0-or-later"` 与
+  `license-files = ["LICENSE"]`，构建下限升到 `setuptools>=77.0.3`；由于 setuptools 不允许
+  license expression 与 License classifier 并存，移除 `License :: ...` classifier。
+  `frontend/package.json`、`desktop/package.json` 与两份 `package-lock.json` 同步为
+  `AGPL-3.0-or-later`。
+- 分发：`Dockerfile` 复制根 `LICENSE`（并保留 `docs/licenses`）；PyInstaller sidecar spec
+  打包 `LICENSE` 与 `docs/licenses`。桌面打包 contract 测试加断言。
+- 界面：设置 → 关于新增「本软件许可」节，说明 AGPL-3.0-or-later、项目源码链接与 AGPL 第 13 条
+  网络交互源码义务；README 的 License 节同步说明。第三方 notices（`docs/licenses/`、
+  `vendor/harness/THIRD_PARTY_NOTICES.md`）未删除，`packages/agent-harness` 仍按其自身 MIT。
+- 守卫：`tests/test_license_posture.py` 改为钉住 AGPL 文本 SHA-256、PEP 639 元数据、
+  两份 package+lock 的 SPDX 值，并继续要求第三方 notices 存在；保留 3.10 无 tomllib 的最小读法。
+- 验证：`tests/test_license_posture.py` **5 passed**；`tests/test_release_paths.py`、
+  `tests/test_licenses_endpoint.py`、`tests/test_032_branding.py`、本地/市场/provider/auth
+  聚焦与 vaultguard **54 passed / clean**；`setuptools.build_meta.build_wheel` 产出 wheel，
+  `METADATA` 含 `License-Expression: AGPL-3.0-or-later`、`License-File: LICENSE`，wheel 内
+  `dist-info/licenses/LICENSE` 为 AGPL 文本（随后清理了临时 build 产物）。
+- 未做：AGPL 第 13 条的在线源码提供站点/发布部署、CLA、桌面安装包重打包与真机验证；
+  既有版本按原许可继续有效。
+- 旧许可记录清理（2026-12-16）：删除计划索引中已过时的许可条目，改写买断方案 §10 与历史 AboutPanel/进度记录为当前 AGPL 现状；测试守卫改为只校验 AGPL 文本与元数据；删除 scorecard 中已过时的许可审查待办。
 
 ## 2026-12-16 模型设置：新增国内服务商与订阅套餐
 
@@ -6393,7 +6479,7 @@ AC30 写明设置面板的配方编辑能力边界（`at_least` + 同名映射�
 
 ### 2026-10-20 设置：外观下方新增关于页
 
-增加「关于」分组，展示运行版本、MIT、当前仓库/反馈/发布链接及手动检查更新。版本来自现有 `/api/config`，检查使用固定 GitHub 正式发布接口，处理超时、限流、网络、未知版本、404 等真实状态；不自动联网检查、不下载或安装。RED **1 failed** → 聚焦 **57 passed**，设置/服务回归 **79 passed**；typecheck/build、浏览器 **2 passed**（深浅色、窄屏、真实运行版本、更新各状态）与 `git diff --check` 通过。匿名实查 GitHub latest 返回 404，页面明确报告无法找到公开版本。详见 [关于页实施记录](about-settings-2026-10-20.md)。
+增加「关于」分组，展示运行版本、许可说明（当前为 AGPL-3.0-or-later）、当前仓库/反馈/发布链接及手动检查更新。版本来自现有 `/api/config`，检查使用固定 GitHub 正式发布接口，处理超时、限流、网络、未知版本、404 等真实状态；不自动联网检查、不下载或安装。RED **1 failed** → 聚焦 **57 passed**，设置/服务回归 **79 passed**；typecheck/build、浏览器 **2 passed**（深浅色、窄屏、真实运行版本、更新各状态）与 `git diff --check` 通过。匿名实查 GitHub latest 返回 404，页面明确报告无法找到公开版本。详见 [关于页实施记录](about-settings-2026-10-20.md)。
 
 ### 2026-10-20 Agent：关系维护按需新增类型
 

@@ -32,8 +32,9 @@ datas = [
     (str(REPO_ROOT / "skills"), "skills"),
     (str(REPO_ROOT / "config.yaml"), "."),
     (str(REPO_ROOT / "VERSION"), "."),
-    # P1：第三方组件许可全文必须随安装包分发；`/api/licenses` 从
+    # 项目许可与第三方组件许可全文必须随安装包分发；`/api/licenses` 从
     # `resource_root()/docs/licenses` 读，冻结包里就是 `_internal/docs/licenses`。
+    (str(REPO_ROOT / "LICENSE"), "."),
     (str(REPO_ROOT / "docs" / "licenses"), "docs/licenses"),
 ]
 datas += collect_data_files("yanxu_harness")

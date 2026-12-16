@@ -140,13 +140,20 @@ test('all native jobs exercise the packaged first-run renderer', () => {
   assert.match(workflow, /xvfb-run -a node desktop\/scripts\/smoke-first-run/);
 });
 
-test('the sidecar ships the third-party license texts', () => {
-  // 许可是分发义务：docs/licenses 必须随安装包走，不能只留在源码树。
+test('the sidecar ships the third-party license texts and the project license', () => {
+  // 许可是分发义务：docs/licenses 与项目自身的 AGPL 文本都必须随安装包走，不能只留在源码树。
   const spec = fs.readFileSync(path.join(DESKTOP_ROOT, 'sidecar', 'yanxu-sidecar.spec'), 'utf8');
   assert.match(
     spec,
     /docs["']?\s*\/\s*["']?licenses['"]?/,
     'sidecar spec no longer bundles docs/licenses',
   );
+  assert.match(spec, /REPO_ROOT\s*\/\s*["']LICENSE["']/, 'sidecar spec no longer bundles the project LICENSE');
   assert.match(spec, /third-party|licenses/i);
+});
+
+test('the image ships the project AGPL license and third-party notices', () => {
+  const dockerfile = fs.readFileSync(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+  assert.match(dockerfile, /^COPY LICENSE \.$/m);
+  assert.match(dockerfile, /^COPY docs\/licenses \.\/docs\/licenses$/m);
 });

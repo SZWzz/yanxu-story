@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞私密报告
+    url: https://github.com/SZWzz/yanxu-story/security/advisories/new
+    about: 请勿在公开 Issue 中披露未修复漏洞；报告时不要附带真实 vault 或密钥。
+  - name: 贡献指南
+    url: https://github.com/SZWzz/yanxu-story/blob/main/CONTRIBUTING.md
+    about: 开发环境、测试命令、PR 流程与许可说明。
+  - name: 安全政策
+    url: https://github.com/SZWzz/yanxu-story/blob/main/SECURITY.md
+    about: 漏洞范围、报告方式与安全边界。

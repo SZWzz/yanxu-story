@@ -84,6 +84,16 @@ export function AboutPanel() {
 
       <LicensePanel />
 
+      <section aria-labelledby="about-license-title" className="space-y-2 border-t border-line pt-5">
+        <h3 id="about-license-title" className="text-ui font-semibold text-ink">本软件许可</h3>
+        <p className="text-ui text-ink-2">
+          Yanxu Story 以 GNU Affero General Public License v3 或更高版本（AGPL-3.0-or-later）发布；
+          完整许可文本见
+          <a className={linkClass} href={`${PROJECT_GITHUB_URL}/blob/main/LICENSE`} target="_blank" rel="noopener noreferrer">项目仓库</a>。
+          如果你修改了本程序并让用户经网络与之交互，AGPL 第 13 条要求向他们提供对应源码。
+        </p>
+      </section>
+
       <ThirdPartyNotices />
 
       <section aria-labelledby="about-updates-title" className="space-y-3 border-t border-line pt-5">

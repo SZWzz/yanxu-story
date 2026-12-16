@@ -59,16 +59,19 @@ def base_url(runtime: Any) -> str:
         return configured + "/v1/marketplace"
     identity = identity_base_url(runtime)
     if not identity:
-        raise MarketplaceError("not_configured", "插件市场未配置，请先登录账号服务。", 400)
+        raise MarketplaceError("not_configured", "插件市场未配置；本地版可手动安装 .yxplugin 插件包。", 400)
     return identity + "/v1/marketplace"
 
 
 def _request(runtime: Any, path: str) -> bytes:
+    # Resolve the market origin first: with no configured market the honest answer is
+    # `not_configured` (manual .yxplugin install), not "signed out" from an account
+    # service that this local workspace never configured.
+    base = base_url(runtime)
     try:
         token = access_token(runtime)
     except IdentityError as exc:
         raise MarketplaceError(exc.code, str(exc), 401) from exc
-    base = base_url(runtime)
     if path.startswith("/v1/"):
         # The catalog's download_path is already absolute below the market origin.
         url = base.split("/v1/marketplace", 1)[0] + path

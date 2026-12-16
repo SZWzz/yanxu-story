@@ -274,6 +274,17 @@ def test_dockerfile_only_copies_files_a_clean_checkout_has():
         + "\n  ".join(offenders[:20]))
 
 
+def test_dockerfile_ships_the_project_license_and_third_party_notices():
+    """AGPL + third-party notices: the image must carry both, not only the checkout."""
+
+    copies = {
+        line.strip() for line in DOCKERFILE.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("COPY") and "--from=" not in line
+    }
+    assert "COPY LICENSE ." in copies
+    assert "COPY docs/licenses ./docs/licenses" in copies
+
+
 def test_ci_and_docker_steps_name_no_dead_legacy_file():
     """RUN/COPY/npm 步骤里不许再出现被删掉的旧构建入口（注释里提到历史不算）。"""
 

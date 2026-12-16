@@ -310,3 +310,17 @@ describe('plugins settings panel', () => {
     await waitFor(() => expect(installMarketplacePlugin).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/已安装 Market Demo/)).toBeTruthy();
   });
+
+  it('explains that an unconfigured local market is replaced by manual .yxplugin install', async () => {
+    vi.mocked(fetchMarketplace).mockResolvedValue({
+      kind: 'failed',
+      detail: '插件市场未配置；本地版可手动安装 .yxplugin 插件包。',
+    });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+
+    fireEvent.click(screen.getByRole('button', { name: '发现插件' }));
+
+    expect(await screen.findByText(/手动安装 \.yxplugin/)).toBeTruthy();
+    expect(screen.queryByText('登录账号后可见')).toBeNull();
+  });

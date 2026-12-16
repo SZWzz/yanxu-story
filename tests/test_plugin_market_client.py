@@ -255,3 +255,15 @@ def test_a_failed_update_restores_the_previous_install(tmp_path, monkeypatch):
 
     assert caught.value.code == "install_failed"
     assert marker.is_file()
+
+
+def test_unconfigured_market_points_at_local_manual_install(monkeypatch, tmp_path):
+    class Runtime:
+        config = {"storage": {"plugins_dir": str(tmp_path / "plugins")}, "identity": {"url": ""}}
+
+    monkeypatch.delenv("STORYIDE_MARKET_URL", raising=False)
+    with pytest.raises(plugin_market.MarketplaceError) as caught:
+        plugin_market.base_url(Runtime())
+    assert caught.value.code == "not_configured"
+    assert "手动安装" in str(caught.value)
+    assert "账号服务" not in str(caught.value)

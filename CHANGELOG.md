@@ -1,0 +1,43 @@
+# 更新记录
+
+本文件记录用户可见的变化。当前仓库处于开发阶段，版本号来自根目录 `VERSION`；日期是开发记录日期，不代表正式发布日期。正式发布前，条目可能继续调整。
+
+## 0.6.3a2（开发中，未发布）
+
+### 新增
+
+- 新增本地生成模型预设「本地模型（OpenAI 兼容）」（`local-openai`），默认 `http://127.0.0.1:11434/v1` / `qwen2.5:14b`，允许空 API Key；设置页提示需先启动本机 OpenAI 兼容服务。
+- 新增本地优先默认配置：`identity.url`、`marketplace.url` 与 `marketplace.catalog_public_key` 为空，保留 `authentication.enabled: false`、`licensing.enforce: false`；新 checkout 无需账号服务即可进入本地写作。
+- 新增签名 `.yxplugin` 插件平台：独立子进程沙箱、权限清单、发布者指纹信任、设置页安装/升级/卸载与插件私有存储；默认插件市场未配置，可手动安装。
+- 新增项目级技能目录与内置写作技能 `humanized-chinese-prose`；技能可被项目级同名技能覆盖。
+- 新增开源仓库文档：中文主 README、英文 `README.en.md`、贡献指南、安全政策、行为准则、NOTICE、更新记录、文档导航与 GitHub Issue/PR 模板。
+- 新增 README 截图资源 `docs/images/readme/`，来自仓库内界面验证记录。
+
+### 变更
+
+- 许可切换为 `AGPL-3.0-or-later`：根 `LICENSE` 使用 FSF AGPL v3 全文；`pyproject.toml` 使用 PEP 639 元数据；前端/桌面 `package.json` 与 lock 同步；Docker 镜像与桌面 sidecar 携带根许可与第三方 notices；设置 → 关于页增加本软件许可与源码链接。
+- 默认配置改为本地优先：移除私有部署域名与旧 NAS 入口注释；账号服务、插件市场、认证与远程检索均为显式部署选项。
+- 插件市场未配置时，设置页改为提示手动安装 `.yxplugin`，不再显示“登录账号后可见”。
+- README 重写为中文主文档，并补充英文版；旧版本号、旧品牌与旧许可描述已清理。
+- README 增加「自研 Agent Harness」亮点、相关项目与文档入口，链接到独立的 MIT 项目 [Yanxu Harness](https://github.com/SZWzz/yanxu-harness)。
+
+### 修复
+
+- 插件市场未配置时返回 `not_configured`，而不是 `unauthorized`；请求先解析市场入口，再取账号 token。
+- 本地模型预设允许空 API Key，Agent endpoint 解析与 `/chat/completions` 请求不再要求 Authorization。
+- 认证部署的 Cookie `Secure`、登录限流/冷却、CSRF、会话撤销与 vault 实例锁已加固；详细 `/health` 与 OpenAPI 在认证开启时收敛。
+- 启动时自动补备份与备份年龄可见；升级/恢复 CLI 生成新 vault 与预升级 SQLite 快照，不替换源 vault。
+
+### 安全
+
+- 默认只绑定 `127.0.0.1`；对外暴露需显式启用认证、设置 `AUTHENTICATION_SECRET_KEY` 与密码/API Key，并替换默认 CORS 允许列表。
+- Provider 密钥与身份 refresh token 保存在 vault 之外的用户配置目录；项目数据库、项目备份、Story Commit 与导出不包含这些密钥。
+- 插件只接受签名包，首次安装显示发布者与公钥指纹；未知权限拒绝安装。
+- 仓库当前没有接入 telemetry、analytics、Sentry、PostHog 或 Mixpanel 等上报。
+
+### 已知限制
+
+- 桌面安装包是未签名内测构建，尚无公开下载；macOS/Windows 会提示未验证开发者。
+- 本地运行时按单 Uvicorn worker 设计；队列上限为全局 200、每项目 50、每 Agent 会话 32，执行 payload 上限 512 KiB。
+- Agent 生成质量取决于所配置的模型与服务；真实 Provider 调用需要作者授权，不在默认测试范围内。
+- 当前版本为开发中版本，接口、数据形状与界面仍可能变化；升级前请备份 vault。

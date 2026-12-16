@@ -116,8 +116,9 @@ COPY backend ./backend
 COPY mcp_server ./mcp_server
 COPY config.yaml .
 COPY VERSION .
-# 第三方许可与声明：镜像分发必须随附（LLVM/llama.cpp 等不因本产品闭源而消失）。
-# 产品自身的专有许可随安装包与源码分发，不复制进镜像。
+# License texts and notices must travel with the image:
+# the project's AGPL license and all third-party notices.
+COPY LICENSE .
 COPY docs/licenses ./docs/licenses
 COPY run.py .
 COPY pyproject.toml .

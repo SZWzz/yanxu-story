@@ -59,7 +59,7 @@
 - [x] Run relevant backend regression suites, frontend focused tests, typecheck and production build. The focused suites pass; the broad StoryPanel suite has unrelated existing failures, and the broader backend surface suite stalled in this Windows environment.
 - [x] Verify confirmation, service outcomes, and list refresh through isolated component and panel tests. Do not mutate persistent author data served at `127.0.0.1:8765`.
 - [x] Run `git diff --check`; record environment blockers without claiming a pass.
-- [x] Update `.planning/2026-10-03-story-entity-deletion/` and add a concise DEV record; do not rewrite historical progress files.
+- [x] Add a concise DEV record; do not rewrite historical progress files.
 
 ## Review Checkpoints
 

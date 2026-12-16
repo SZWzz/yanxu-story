@@ -77,6 +77,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "offline": {"base_url": "", "model": ""},
     "fake": {"base_url": "", "model": ""},
     "openai-compatible": {"base_url": "", "model": ""},
+    "local-openai": {"base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:14b"},
     "openai": {"base_url": "https://api.openai.com/v1", "model": "gpt-5-mini"},
     "deepseek": {"base_url": "https://api.deepseek.com", "model": "deepseek-v4-flash"},
     "glm": {"base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-5.2"},
@@ -105,6 +106,7 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
 
 
 PROVIDER_MODEL_OPTIONS: dict[str, tuple[str, ...]] = {
+    "local-openai": ("qwen2.5:14b",),
     "openai": ("gpt-5-mini", "gpt-5"),
     "deepseek": ("deepseek-v4-flash", "deepseek-v4-pro"),
     "glm": ("glm-5.2", "glm-4.7"),
@@ -156,6 +158,7 @@ PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "offline": "离线",
     "fake": "模拟测试",
     "openai-compatible": "OpenAI Compatible",
+    "local-openai": "本地模型（OpenAI 兼容）",
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "glm": "GLM",
@@ -1224,7 +1227,7 @@ def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None
         model = str(defaults.get("model") or "").strip()
     base_url = str(values.get("base_url") or defaults.get("base_url") or "").strip()
     api_key = resolve_provider_api_key(store, provider)
-    if not base_url or not model or not api_key:
+    if not base_url or not model or (not api_key and provider != "local-openai"):
         raise ProviderUnavailable("Agent 模型服务未配置完整")
     return {
         "provider": provider,

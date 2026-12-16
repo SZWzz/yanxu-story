@@ -7587,7 +7587,7 @@ RED / GREEN：新后端目录测试先因 response 缺少 per-model map 得到 `
 
 依据 / 决策 ID：按用户要求全面核对当前前端与 Figma 页面 `StoryIDE · 界面重建`；延续已确认的写作台式方向、隐藏常规连接成功状态、保留图谱无选中时隐藏详情栏的行为。
 
-改动范围与原因：新增 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md)、[实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md) 和 `.planning/2026-10-02-figma-visual-parity/` 阶段记录；在计划索引加入入口。差异包括 Theme v2 与旧版帧背景混用、对话间距/标题/描边、768px 折叠轨道位置，以及图谱、故事资料、交付、设置和文稿预览的逐帧表面/布局。Figma 内部对 492px/500px 宽度说明的冲突保留待核，不全局改写旧色板。
+改动范围与原因：新增 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md)、[实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md)；在计划索引加入入口。差异包括 Theme v2 与旧版帧背景混用、对话间距/标题/描边、768px 折叠轨道位置，以及图谱、故事资料、交付、设置和文稿预览的逐帧表面/布局。Figma 内部对 492px/500px 宽度说明的冲突保留待核，不全局改写旧色板。
 
 RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生产代码修改。
 
@@ -8222,7 +8222,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：用户指出资料更多菜单缺少删除，并确认“全部都删”；按模块职责清晰的既有要求将引用清理由独立 repository 承担。
 改动范围与原因：统一详情“更多”菜单为所有 entity 类型提供确认删除；专用 `entity-deletion/` feature 负责交互、revision/CAS 请求、拒绝/未知结果处理和核对恢复，详情面板只挂载，StoryPanel 在成功后刷新筛选列表并恢复焦点。新增 `story_entity_reference_repository.py` 按 `project_id` 清理目标实体、其关系/事实的 cognition、disclosure、visibility grant、asset 挂载引用；删除人物时清除把它作为披露受众的引用。既有 Markdown 删除协调器继续负责资料块，实体 repository 负责单事务的旁表清理；世界规则归属保留独立模型。删除资料及附属关系/事实和故事线成员，但保留章节正文和媒体文件；仍绑定规则的世界在任何依赖删除或 Markdown 写入前拒绝删除。
-验证命令 / 环境 / 结果 / 证据：后端聚焦删除、回滚、归属、实体仓储和 CAS 回归（见 `.planning/2026-10-03-story-entity-deletion/progress.md` 中完整命令）→ **21 passed**。`npm --prefix frontend test -- story.test.ts EntityDeletionAction.test.tsx` → **97 passed**；`npm --prefix frontend test -- StoryPanel.test.tsx -t 'returns to the refreshed project entity list after confirming deletion'` → **1 passed**。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0；build 保留既有大 JS chunk 体积提示。`git diff --check` → 无空白错误，仅有工作树 LF/CRLF 提示。
+验证命令 / 环境 / 结果 / 证据：后端聚焦删除、回滚、归属、实体仓储和 CAS 回归 → **21 passed**。`npm --prefix frontend test -- story.test.ts EntityDeletionAction.test.tsx` → **97 passed**；`npm --prefix frontend test -- StoryPanel.test.tsx -t 'returns to the refreshed project entity list after confirming deletion'` → **1 passed**。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0；build 保留既有大 JS chunk 体积提示。`git diff --check` → 无空白错误，仅有工作树 LF/CRLF 提示。
 未做 / 风险 / 阻塞：全量 `StoryPanel.test.tsx` → 7 failed、8 unhandled errors；单独复现的首个旧断言要求内部枚举 `friend`，而现实现显示本地化“朋友”，与删除接线无关。较大的 `tests/test_story_surfaces.py` 集合运行 90 秒后仍停留在 11 个进度点、无 pytest 汇总或诊断，已中断；本轮精确聚焦后端集合通过。未在持久化的 `127.0.0.1:8765` 作者数据上执行删除，使用组件和面板回归覆盖交互及刷新。
 退出条件逐项结论：全部 entity 类型共用菜单可发起删除；删除副作用按项目隔离且受 revision CAS 保护；旁表引用、披露受众、关系/事实和故事线依赖被清理；媒体与章节正文保留；world 规则绑定保护、确认/取消、未知结果核对和删除后焦点恢复均由聚焦实现/回归覆盖。完整 StoryPanel 与宽后端 suite 不通过/未完成的部分如上单独记录，不宣称全量通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他既有改动。

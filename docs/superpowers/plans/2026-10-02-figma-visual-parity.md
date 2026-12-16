@@ -93,9 +93,6 @@
 - Modify: `docs/implementation/figma-visual-audit-2026-10-02.md`
 - Modify: `docs/DEVELOPMENT.md`
 - Modify: `docs/superpowers/plans/README.md`
-- Modify: `.planning/2026-10-02-figma-visual-parity/task_plan.md`
-- Modify: `.planning/2026-10-02-figma-visual-parity/findings.md`
-- Modify: `.planning/2026-10-02-figma-visual-parity/progress.md`
 
 - [x] Review the named Figma frame set at 1440×900, 1032×768, 768×1024, 390×844, and 3000×800; preserve per-frame differences rather than forcing one global layout.
 - [x] Reconcile every confirmed item in the audit as fixed, intentionally retained, or still blocked by a Figma source conflict.

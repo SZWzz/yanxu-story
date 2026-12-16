@@ -28,10 +28,10 @@ DEFAULT_TIMEOUT_SECONDS = 3.0
 #: needs; a self-signed NAS certificate is trusted by naming its file here instead.
 CA_BUNDLE_ENV = "STORYIDE_IDENTITY_CA"
 
-#: What the engine calls itself at the account service. Cloudflare fronts the public
-#: entry (`https://yanxu.983226.xyz:8443`) and its browser-signature filter answers the
-#: stdlib default `Python-urllib/x.y` with 1010 "Access denied"; an explicit product
-#: token is both the fix and ordinary API etiquette.
+#: What the engine calls itself at the account service. Some deployment front doors
+#: (for example Cloudflare's browser-signature filter) answer the stdlib default
+#: `Python-urllib/x.y` with 1010 "Access denied"; an explicit product token is both
+#: the fix and ordinary API etiquette.
 USER_AGENT = "yanxu-story-engine"
 
 IdentityStatus = str  # "ok" | "offline" | "unauthorized" | "not_configured"

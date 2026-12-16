@@ -1,19 +1,19 @@
-"""许可姿势：产品是专有的，第三方 notice 不许被顺手删掉。
+"""License posture guards for an AGPL-3.0-or-later repository.
 
-2026-12-02 作者裁定：本仓库不公开，许可从 MIT 改为专有。这条守卫钉的是
-「别人（包括以后的 agent）不要把 MIT 改回去」，不是钉某个具体商用条款 ——
-条款怎么改都行，但不能重新变成开源、也不能把第三方声明删掉。
+The repository is licensed under AGPL-3.0-or-later (2026-12-16). These checks
+pin that the root, Python metadata, JavaScript manifests and third-party notices
+stay aligned — changing the root LICENSE alone without the manifests, or
+dropping notices, must fail.
 
-**为什么读 pyproject 不用顶层 `import tomllib`**：`pyproject.toml` 的
-`requires-python` 下界是 3.10，而 `tomllib` 3.11 才进标准库；CI 有 3.10 job。
-`tests/test_agent_core_boundaries.py#test_no_unguarded_tomllib_import_left_in_the_repo`
-就是为这件事立的，2026-12-02 新加的这份许可守卫撞上了它。这里沿用仓库既有的
-「动态取模块 + 最小解析」写法：3.11+ 用 `tomllib`，3.10 用手写读法读本文件
-真正用到的两个字段，并另有一条判据在 3.11+ 上对账两侧结果。
+**Why not a top-level ``import tomllib``**: ``pyproject.toml`` still declares
+``requires-python = ">=3.10"`` and CI has a 3.10 job, where ``tomllib`` does not
+exist. The reader below keeps the existing dynamic-import + minimal fallback so
+the guard stays armed on Python 3.10.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -21,10 +21,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+AGPL_TEXT_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
 
 
 def _toml_loader():
-    """按仓库既有口径取一个 TOML 读取器：先 tomllib，再 tomli，都没有就 None。"""
+    """Take a TOML reader using the repository convention: tomllib, then tomli."""
 
     for name in ("tomllib", "tomli"):
         try:
@@ -35,23 +36,25 @@ def _toml_loader():
 
 
 def _project_minimal() -> dict:
-    """3.10 上没有 TOML 读取器时的最小读法：只认本文件用到的两个字段。
+    """Read only the fields this guard needs when no TOML library exists.
 
-    形状变了就**直接失败**，不静默返回空 —— 那会让"许可还是专有的"这条判据
-    在 3.10 上失去牙。
+    A changed shape fails loudly instead of returning an empty value: a silent
+    fallback would disarm the license guard on Python 3.10.
     """
 
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     _, separator, project_text = text.partition("[project]")
     if not separator:
-        raise AssertionError("pyproject.toml 没有 [project] 段")
-    license_match = re.search(
-        r'(?m)^\s*license\s*=\s*\{[^}]*text\s*=\s*"([^"]+)"', project_text
-    )
+        raise AssertionError("pyproject.toml has no [project] section")
+    license_match = re.search(r'(?m)^\s*license\s*=\s*"([^"]+)"', project_text)
+    if license_match is None:
+        license_match = re.search(
+            r'(?m)^\s*license\s*=\s*\{[^}]*text\s*=\s*"([^"]+)"', project_text
+        )
     classifiers_match = re.search(r'(?ms)^\s*classifiers\s*=\s*\[(.*?)\]', project_text)
     if license_match is None or classifiers_match is None:
         raise AssertionError(
-            "pyproject.toml 的 license/classifiers 形状变了：3.10 最小解析要跟着改"
+            "pyproject.toml license/classifiers shape changed: update the 3.10 minimal reader"
         )
     return {
         "license": {"text": license_match.group(1)},
@@ -67,39 +70,53 @@ def _project() -> dict:
         return loader.load(handle)["project"]
 
 
-def test_the_minimal_reader_agrees_with_tomllib_field_by_field() -> None:
-    """3.10 的兜底读法不许与真解析器漂移（没有 tomllib 的机器上这一格无从对账）。"""
+def _declared_license(project: dict) -> str:
+    value = project["license"]
+    if isinstance(value, str):
+        return value
+    return str(value.get("text") or value.get("expression") or "")
 
+
+def test_the_minimal_reader_agrees_with_tomllib_field_by_field() -> None:
     loader = _toml_loader()
     if loader is None:
-        pytest.skip("这台机器既没有 tomllib 也没有 tomli：最小读法无从对账")
+        pytest.skip("no tomllib or tomli: the minimal reader cannot be reconciled here")
     with (ROOT / "pyproject.toml").open("rb") as handle:
         project = loader.load(handle)["project"]
     assert _project_minimal() == {
-        "license": {"text": project["license"]["text"]},
+        "license": {"text": _declared_license(project)},
         "classifiers": project["classifiers"],
     }
 
 
-def test_project_license_is_proprietary_and_not_osi_approved() -> None:
+def test_project_license_is_agpl_3_or_later() -> None:
     project = _project()
-    declared = str(project["license"]["text"]).lower()
-    assert "proprietary" in declared or "专有" in declared, declared
+    declared = _declared_license(project)
+    assert declared.lower() in {"agpl-3.0-or-later", "agpl-3.0-only"} or "AGPL" in declared, declared
+    # PEP 639: with a license expression, setuptools rejects license classifiers.
+    # The SPDX expression is therefore the single source of truth.
     classifiers = project["classifiers"]
-    assert not any("MIT" in item for item in classifiers), classifiers
-    assert not any("OSI Approved" in item for item in classifiers), classifiers
+    assert not any(item.startswith("License ::") for item in classifiers), classifiers
+    assert project.get("license-files") == ["LICENSE"]
 
 
-def test_root_license_grants_nothing_by_default() -> None:
-    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
-    assert "保留所有权利" in text or "All rights reserved" in text
-    assert "专有" in text or "proprietary" in text.lower()
+def test_root_license_is_the_canonical_agpl_v3_text() -> None:
+    raw = (ROOT / "LICENSE").read_bytes()
+    text = raw.decode("utf-8")
+    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in text
+    assert "Version 3, 19 November 2007" in text
+    assert "TERMS AND CONDITIONS" in text
+    assert "13. Remote Network Interaction; Use with the GNU General Public License." in text
+    assert hashlib.sha256(raw).hexdigest() == AGPL_TEXT_SHA256
 
 
-def test_javascript_packages_are_unlicensed_for_reuse() -> None:
+def test_javascript_packages_declare_agpl_3_or_later() -> None:
     for relative in ("frontend/package.json", "desktop/package.json"):
         package = json.loads((ROOT / relative).read_text(encoding="utf-8"))
-        assert package["license"] == "UNLICENSED", relative
+        assert package["license"] in {"AGPL-3.0-or-later", "AGPL-3.0-only"}, relative
+    for relative in ("frontend/package-lock.json", "desktop/package-lock.json"):
+        lock = json.loads((ROOT / relative).read_text(encoding="utf-8"))
+        assert lock["packages"][""]["license"] in {"AGPL-3.0-or-later", "AGPL-3.0-only"}, relative
 
 
 def test_third_party_notices_survive_the_license_change() -> None:

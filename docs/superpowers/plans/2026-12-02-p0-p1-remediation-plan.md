@@ -427,7 +427,7 @@ ruff check backend               →  All checks passed
 | --- | --- | --- |
 | P0-0 棘轮 | 新增 `tests/known_failures.txt`（26 行起）、`tests/conftest.py` 的 `pytest_collection_modifyitems`、`tests/test_known_failures_manifest.py`；`STORYIDE_IGNORE_KNOWN_RED` 开关 | 26 条 xfailed / exit 0；`STORYIDE_IGNORE_KNOWN_RED=1` 仍 26 failed；原型另测过 setup 级错误也被 xfail 接住、变绿即 XPASS 硬红 |
 | P0-1 死路径 | `scripts/p01_vendor_reference.py` 的 `REPO` 改为 `Path(__file__).resolve().parents[1]` | `--verify` exit 0：11 文件、合计 167,141 字节 |
-| P0-2 3.10 | `tests/test_license_posture.py` 改动态 loader + 最小解析，并加"与 `tomllib` 逐字段一致"的对账判据 | `test_no_unguarded_tomllib_import_left_in_the_repo` 绿；4 条许可守卫全绿 |
+| P0-2 3.10 | `tests/test_license_posture.py` 改动态 loader + 最小解析，并加"与 `tomllib` 逐字段一致"的对账判据 | `test_no_unguarded_tomllib_import_left_in_the_repo` 绿；许可守卫全绿（当前为 `tests/test_license_posture.py` 的 AGPL 守卫） |
 | P0-3 文档锚点 | 23+2 处 `backend/agent_core/cancellation.py` 锚点改点分模块、1 处改名符号、2 份记录头部加说明 | `docs_anchor_check.py` exit 0：**3,055 格 / OK 2,200 / 无从判断 795 / 上游未 vendored 53 / 多处同名 7**；`test_the_whole_corpus_is_clean_even_without_the_upstream_tree` 绿 |
 | P0-4 守卫登记 | `story_state_changes` 进 `_RESTORE_ORDER["entity"]` + 快照查询；`stage_story_changeset` 进 `STAGING_EXEMPTIONS`；`TIMELINE_KEYS` 加 `entity_state`；commit golden 重抓 | 新增 `test_pasting_back_restores_the_records_field_change_history`（先红后绿）；矩阵/审计/投影/协议 4 个文件绿 |
 | P0-5 契约漂移 | 12 条：UA 2、错误文案 2、事件序列 3、异步 4、模型目录 1；`wait_for_submission` 新 helper | 逐条绿；事件断言改成"计划先于真正要做的事"，不再钉逐字快照 |
@@ -514,8 +514,7 @@ ruff check backend               →  All checks passed
   记忆与跨项目知识**今天没有 UI 入口**（只有工具/后端面），记录在此，不假装有开关。
 - **文案纪律**：三态严格区分「免费档 / 已授权 / 授权文件无法验证」；读取失败单独一条，不冒充"没有授权"；
   **"过期"这个词不出现在界面里**。授权文件位置与"不进 vault/备份/导出"写在面板里。
-- **顺带修**：`AboutPanel` 还写着「开源协议 MIT」——许可已改专有，这处陈旧文案会直接误导作者；已改成
-  「专有（第三方组件依原许可，全文见安装包 notices）」。
+- **顺带修**：`AboutPanel` 的许可文案已随 2026-12-16 的 `AGPL-3.0-or-later` 切换更新为「本软件许可」、项目源码链接与第三方 notices（见 `docs/implementation/rebuild-progress.md`）。
 - **判据**：新增前端 13 条（store 6 / LicensePanel 4 / CapabilityNotice 3）；`LicensePanel` 的四态与
   "绝不说过期"都有断言。`npm --prefix frontend test` **196 文件 / 2055 用例全过**；`typecheck`、`build`、
   `lint`（0 error / 34 warning）通过。

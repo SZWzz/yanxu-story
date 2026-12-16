@@ -30,6 +30,8 @@ it('shows the runtime version and project links without checking for updates on 
   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' }).getAttribute('href')).toBe(PROJECT_GITHUB_URL);
   expect(screen.getByRole('link', { name: '查看所有版本' }).getAttribute('href')).toBe(PROJECT_RELEASES_URL);
+  expect(screen.getByRole('heading', { name: '本软件许可' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: '项目仓库' }).getAttribute('href')).toBe(`${PROJECT_GITHUB_URL}/blob/main/LICENSE`);
   expect(checkForAppUpdates).not.toHaveBeenCalled();
 });
 

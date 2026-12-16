@@ -1,0 +1,20 @@
+Yanxu Story (砚叙故事台)
+Copyright (C) 2026 Yanxu Story contributors
+
+This repository is free software licensed under the GNU Affero General Public
+License, version 3 or (at your option) any later version (AGPL-3.0-or-later).
+The full license text is in the LICENSE file at the repository root.
+
+If you modify the software and let users interact with it over a network,
+section 13 of the AGPL requires you to offer them the corresponding source
+code. The project source is published at:
+
+    https://github.com/SZWzz/yanxu-story
+
+This NOTICE does not modify the terms of the AGPL. Third-party components
+remain under their own licenses and are distributed with their own notices:
+
+- docs/licenses/ contains the third-party notices shipped with the package.
+- vendor/harness/THIRD_PARTY_NOTICES.md contains notices for the bundled
+  Agent Harness distribution.
+- packages/agent-harness is a separate project licensed under the MIT License.

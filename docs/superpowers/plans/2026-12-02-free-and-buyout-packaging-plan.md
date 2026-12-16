@@ -1,5 +1,7 @@
 # 免费版与买断版：功能切分与授权落地
 
+> 当前状态（2026-12-16）：本仓库许可为 `AGPL-3.0-or-later`（根 `LICENSE`）；本文是 2026-12-02 的免费/买断商业化方案，保留历史设计。
+
 - 日期：2026-12-02
 - 状态：**待作者裁定**；本轮只编制方案，不改生产代码
 - 上游结论：本会话“Pro 不覆盖推理额度”的裁定 + [用户模式与独立服务端路线](2026-09-07-user-mode-server-platform-long-term-roadmap.md)
@@ -72,7 +74,7 @@
 - 公钥编译进程序（`backend/licensing.py` 常量），私钥只存在签发机。
 - **无到期时间**：买断就是永久，不做“过期降级”，省掉时钟回拨与离线宽限的全部复杂度。
 - **不联网、不指纹、不回连**：校验纯本地；换机/重装就是把文件拷过去。
-- 设备数（建议 3 台）只写在购买条款里，代码不强制——MIT 下强制没有意义。
+- 设备数（建议 3 台）只写在购买条款里，代码不强制。
 
 ### 4.2 状态
 
@@ -136,7 +138,7 @@ T01 可独立合入且默认全免费，不改变任何现有行为——这是�
 | --- | --- |
 | 二进制仍可被逆向/打补丁 | 接受。不做 DRM；付费买的是正版更新、内容、支持与省事 |
 | 第三方组件许可（MIT/Apache-2.0 等） | 安装包必须随附 `docs/licenses/` 全文与声明，不得移除 |
-| 历史版本若曾以 MIT 分发，该版本仍受 MIT | 2026-12-02 起的新版本改为专有；旧快照不可撤回 |
+| 历史版本若曾以 MIT 分发，该版本仍受 MIT | 各版本按其分发时的许可继续有效；当前版本为 AGPL-3.0-or-later |
 | license 文件被转发 | 接受。`holder` 写名字形成约束；不联网校验 |
 | 免费档太强，买断卖不动 | 免费档不放计划/子代理/批处理/RAG/MCP；这几项正是长篇作者的刚需 |
 | 免费档太弱，口碑崩 | 第 3 节判据 1 作为发版门禁：用免费档跑一本 30 万字的完整流程 |
@@ -148,36 +150,9 @@ T01 可独立合入且默认全免费，不改变任何现有行为——这是�
 2. 本地 RAG 与 MCP 是留在买断，还是下放免费（下放会明显削弱买断价值，我建议保留）。
 3. 是否把“单章审阅”留在免费（我建议留：它是转化钩子）。
 
-## 10. 许可与分发（2026-12-02 落定）
+## 10. 许可与分发（2026-12-16 现状）
 
-作者裁定：**本仓库不公开，许可从 MIT 改为专有**。
+本仓库以 **GNU Affero General Public License v3 或更高版本**（`AGPL-3.0-or-later`）发布，全文见根 `LICENSE`；通过本程序修改并让用户经网络交互时，须按 AGPL 第 13 条向用户提供对应源码。
 
-已改：
-
-| 位置 | 改动 |
-| --- | --- |
-| `LICENSE`（新增） | 专有声明：未授予默认权利、禁止破解与二次分发、第三方组件各自依原许可、无担保 |
-| [pyproject.toml](../../../pyproject.toml) | `license = {text = "Proprietary"}`；classifier 改 `License :: Other/Proprietary License` |
-| `desktop/package.json`、`frontend/package.json` | `"license": "UNLICENSED"` |
-| [README.md](../../../README.md) | 新增 License 一节：专有、旧副本仍按 MIT、第三方见 `docs/licenses/` |
-| `Dockerfile` | llama.cpp 的 MIT 文本改落 `LICENSES/llama.cpp/`，不再顶替镜像根 `LICENSE`；镜像随附 `docs/licenses/` |
-| [tests/test_license_posture.py](../../../tests/test_license_posture.py) | 4 条守卫：不许改回 MIT、`LICENSE` 声明、两个 package 为 `UNLICENSED`、第三方 notice 仍在 |
-
-未改，且**不能改**：
-
-- `docs/licenses/` 下的第三方许可全文（beautiful-ui、pi、llama.cpp、oh-story 技能派生等）：
-  这些组件仍按 MIT/Apache-2.0 授权，安装包必须随附声明，否则是侵权不是「收紧」。
-- `packages/agent-harness` 与其 wheel：独立项目，仍为 MIT；作为依赖打进产品时同样要带 notice。
-
-边界与遗留：
-
-1. **既往版本不可撤回**：MIT 一旦对外分发过某一版，那一版永远是 MIT（本地 `v0.1.0` 标签若曾推送过公网，
-   即属此列）。私有仓库未公开则不受影响。
-2. `LICENSE` **用英文**（仓库与集成方、SPDX 工具链、第三方审计都按英文读；中文版不是 `LICENSE` 的替代品）。
-   中文留给面向终端作者的**用户协议/购买条款**，建议与英文版并存并约定以英文为准；作为格式条款还需在界面上显著提示。
-   `LICENSE` 是可执行的产品声明，不是法律意见；设备数、退款、试用期属购买条款，不进 `LICENSE`。
-   正式开卖前建议律师过一遍，尤其「禁止反向工程」条款在部分司法辖区不可执行。
-3. 贡献者：当前 git 历史全部为同一作者，无需 CLA；一旦接受外部 PR，需先补 CLA/版权转让。
-4. 待办：安装包与 sidecar 必须内置 `docs/licenses/`（Electron 打包与 PyInstaller spec 各加一处），
-   建议并入 T06 的判据。
-
+- `docs/licenses/` 下的第三方组件许可全文（beautiful-ui、pi、llama.cpp、oh-story 技能派生等）必须随安装包分发，第三方组件仍按各自的 MIT/Apache-2.0 等许可授权。
+- `packages/agent-harness` 与其 wheel 是独立项目，仍为 MIT；作为依赖打进产品时同样要带 notice。

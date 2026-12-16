@@ -1,7 +1,7 @@
 {
   "name": "yanxu-story-frontend",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "AGPL-3.0-or-later",
   "version": "0.6.3-a2",
   "type": "module",
   "engines": {

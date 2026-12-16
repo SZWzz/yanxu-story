@@ -154,6 +154,27 @@ describe('settings panel', () => {
     expect(screen.getByRole('option', { name: 'OpenAI' })).toBeTruthy();
   });
 
+  it('explains the local model preset without requiring an API key', async () => {
+    vi.mocked(fetchProviderOptions).mockResolvedValue({
+      kind: 'ok',
+      providers: [
+        { id: 'local-openai', label: '本地模型（OpenAI 兼容）', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+      ],
+    });
+    vi.mocked(fetchModelSettings).mockResolvedValue({
+      kind: 'ok',
+      settings: { ...settings, provider: 'local-openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:14b' },
+    });
+    vi.mocked(fetchProviderModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: { status: 'succeeded', provider: 'local-openai', models: ['qwen2.5:14b'], source: 'builtin', metadataSource: 'unknown' },
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    await screen.findByRole('button', { name: /服务商/ });
+    expect(screen.getByTestId('local-model-note').textContent).toContain('本地模型通常不需要 API 密钥');
+    expect(screen.getByLabelText(/API 密钥/)).toBeTruthy();
+  });
+
   it('does not offer offline or fake as provider choices', async () => {
     vi.mocked(fetchProviderOptions).mockResolvedValue({
       kind: 'ok',

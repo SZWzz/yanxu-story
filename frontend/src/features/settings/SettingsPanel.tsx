@@ -529,6 +529,12 @@ export function SettingsPanel({
               </span>
             ) : null}
           </div>
+          {draft.provider === 'local-openai' ? (
+            <p className="sm:col-span-2 text-meta text-ink-3" data-testid="local-model-note">
+              本地模型通常不需要 API 密钥；默认连接本机 127.0.0.1:11434（Ollama 的 OpenAI 兼容端点），
+              也可改成 LM Studio 或 llama.cpp 的地址。该服务需要你先在另一进程启动。
+            </p>
+          ) : null}
           <ProjectTextField
             className="sm:col-span-2"
             label={`API 密钥（${settings?.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
