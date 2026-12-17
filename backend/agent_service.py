@@ -1104,6 +1104,72 @@ class AgentService:
             "has_more": len(items) >= 50,
         }
 
+    def _settings_skill_runtime(self, project_id: str):
+        from .agent_skills import SkillRuntime
+
+        tool_context = self._skill_tool_context(project_id, None, {})
+        return SkillRuntime(
+            tool_context.workspace_root,
+            deployable_tools=tool_context.deployable_tool_names,
+        )
+
+    def list_skills_for_settings(self, project_id: str) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        catalog = runtime.list_skills()
+        return {"project_id": project_id, **catalog}
+
+    def view_skill_for_settings(
+        self,
+        project_id: str,
+        name: str,
+        path: str | None = None,
+    ) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        result = runtime.view_skill(name, path)
+        return {"project_id": project_id, **result}
+
+    def preview_manage_skill_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        result = runtime.preview_manage(
+            action=str(payload.get("action") or ""),
+            name=str(payload.get("name") or ""),
+            content=str(payload.get("content") or ""),
+            relative_path=str(payload.get("relative_path") or ""),
+            file_content=str(payload.get("file_content") or ""),
+            expected_hash=(
+                str(payload.get("expected_hash"))
+                if payload.get("expected_hash") is not None
+                else None
+            ),
+            reason=str(payload.get("reason") or ""),
+        )
+        return {"project_id": project_id, **result}
+
+    def apply_manage_skill_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        result = runtime.apply_manage(
+            action=str(payload.get("action") or ""),
+            name=str(payload.get("name") or ""),
+            content=str(payload.get("content") or ""),
+            relative_path=str(payload.get("relative_path") or ""),
+            file_content=str(payload.get("file_content") or ""),
+            expected_hash=(
+                str(payload.get("expected_hash"))
+                if payload.get("expected_hash") is not None
+                else None
+            ),
+            reason=str(payload.get("reason") or ""),
+        )
+        return {"project_id": project_id, **result}
+
     @staticmethod
     def _compression_history_fingerprint(history: Sequence[Mapping[str, Any]]) -> str:
         payload = json.dumps(

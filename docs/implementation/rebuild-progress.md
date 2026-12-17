@@ -1,3 +1,11 @@
+## 2026-12-17 设置 → Agent 技能管理页
+
+- 后端：`StoryAgentService` 新增 `list_skills_for_settings` / `view_skill_for_settings` / `preview_manage_skill_for_settings` / `apply_manage_skill_for_settings`；`backend/http/routers/agent.py` 新增 `GET /api/agent/skills`、`POST /api/agent/skills/{name}/view`、`POST /api/agent/skills/manage/preview`、`POST /api/agent/skills/manage/apply`。写入仍走 `SkillRuntime` 的 canonical `.storyide/skills/` 路径与预览 / 确认流程。
+- 前端：新增 `frontend/src/services/skills.ts` 与 `frontend/src/features/settings/SkillsSettingsPanel.tsx`；`SettingsPage` 新增「Agent 技能」分组；支持列表、查看、新建、编辑、删除、预览 diff、确认应用、内置只读、skipped 原因与长期未修改标记。
+- 测试：`tests/test_agent_skills.py` 新增 3 条设置页服务 / 路由测试；`tests/test_http_agent_router.py` 路由数 69→78（此前 HEAD 已有 74，测试已过期）；`frontend/src/features/settings/SkillsSettingsPanel.test.tsx` 4 条；`frontend/src/services/skills.test.ts` 3 条；`SettingsPage.test.tsx` 新增分组与打开测试。
+- 验证：后端技能 / 路由测试 33 + 10 passed；前端 typecheck 通过；`SettingsPage` 34 + `SkillsSettingsPanel` 4 + `skills` service 3 passed；完整前端套件 2207 passed / 2 个既有 `scale-guard` 失败（`GoalBar.tsx` 的 `gap-2.5` 与 10px，与本轮无关）。
+- 文档：README / README.en.md 增加「Agent 技能」说明；`docs/guide/agent.md`、`docs/guide/plugins.md`、`docs/agent-skills.md` 同步；`tests/test_readme_docs.py` 增加 Agent 技能设置入口守卫。
+
 ## 2026-12-17 README 链接校准：用户指南与开发文档分层
 
 - 新增 `docs/guide/` 用户文档层：索引、安装与启动、工作区与项目、文稿与章节、故事资料、蓝图、交付、Agent 与授权、检索与本地模型、插件与技能、桌面端、备份升级、常见问题、故障排查；英文概览保留 `README.en.md`。

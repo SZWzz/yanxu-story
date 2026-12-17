@@ -30,6 +30,7 @@ import {
   type StoryProject,
 } from '../../services/retrieval';
 import { fetchModelSettings, type ModelSettings } from '../../services/settings';
+import { fetchSettingsSkills } from '../../services/skills';
 import { fetchWordCount, saveWordCountTarget } from '../../services/delivery';
 import { useSettingsStore } from '../../state/settings';
 import { useLayoutStore } from '../../state/layout';
@@ -68,6 +69,12 @@ vi.mock('../../services/settings', () => ({
 vi.mock('../../services/delivery', () => ({
   fetchWordCount: vi.fn(),
   saveWordCountTarget: vi.fn(),
+}));
+vi.mock('../../services/skills', () => ({
+  fetchSettingsSkills: vi.fn(),
+  viewSettingsSkill: vi.fn(),
+  previewSettingsSkillManage: vi.fn(),
+  applySettingsSkillManage: vi.fn(),
 }));
 
 const modelSettings: ModelSettings = {
@@ -154,6 +161,17 @@ it('保留切换分组后的模型和路由草稿，不把密钥写入存储', a
 beforeEach(() => {
   vi.clearAllMocks();
   useSettingsStore.getState().reset();
+  vi.mocked(fetchSettingsSkills).mockResolvedValue({
+    kind: 'ok',
+    catalog: {
+      project_id: 'alpha',
+      skills: [],
+      skipped: [],
+      count: 0,
+      audit: { stale: [], stale_after_days: 90, count: 0 },
+      fingerprint: 'a'.repeat(64),
+    },
+  });
   vi.mocked(fetchModelSettings).mockResolvedValue({ kind: 'ok', settings: modelSettings });
   vi.mocked(fetchProviderModels).mockResolvedValue({
     kind: 'ok',
@@ -434,14 +452,22 @@ describe('settings page', () => {
     expect(screen.getByText('检索调优与诊断').closest('details')?.open).toBe(false);
   });
 
-  it('has seven groups with Plugins before About and lands on the connection group', async () => {
+  it('has eight groups with Plugins before About and lands on the connection group', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    for (const label of ['模型与连接', '知识检索', 'Agent 行为', '项目', '外观', '插件', '关于']) {
+    for (const label of ['模型与连接', '知识检索', 'Agent 行为', 'Agent 技能', '项目', '外观', '插件', '关于']) {
       expect(within(nav).getByRole('button', { name: label })).toBeTruthy();
     }
     expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual(['插件', '关于']);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
+  });
+
+  it('opens the Agent skills settings group', async () => {
+    mount();
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'Agent 技能' }));
+    expect(await screen.findByTestId('skills-settings-panel')).toBeTruthy();
+    expect(await screen.findByText(/还没有可用技能/)).toBeTruthy();
   });
 
   it('uses an accessible HeroUI trigger for compact settings navigation', async () => {

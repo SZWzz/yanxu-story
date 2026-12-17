@@ -143,6 +143,17 @@ def test_readme_highlights_plugin_extensions():
             assert token in section, f"{relative}: {token}"
 
 
+def test_readme_mentions_agent_skills_settings():
+    cases = (
+        ("README.md", "设置 → Agent 技能"),
+        ("README.en.md", "Settings → Agent skills"),
+    )
+    for relative, token in cases:
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        assert token in text, relative
+        assert "SKILL.md" in text, relative
+
+
 def test_issue_templates_are_valid_yaml():
     for relative in ISSUE_TEMPLATES:
         path = ROOT / relative

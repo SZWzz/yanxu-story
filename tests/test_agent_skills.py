@@ -733,3 +733,126 @@ def test_the_skill_preview_carries_the_reason(tmp_path):
     )
 
     assert preview["reason"] == "这个流程这一会话已经走过两次。"
+
+
+def test_settings_skill_catalog_and_view_include_project_and_builtin(tmp_path):
+    _write_skill(tmp_path, "story-review", body="# Review\n\nKeep the author's voice.\n")
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    service.create_session("alpha")
+
+    catalog = service.list_skills_for_settings("alpha")
+    names = {item["name"] for item in catalog["skills"]}
+    assert catalog["project_id"] == "alpha"
+    assert "story-review" in names
+    assert "humanized-chinese-prose" in names
+    assert catalog["count"] == len(catalog["skills"])
+    assert any(item["source"] == "project" for item in catalog["skills"])
+
+    view = service.view_skill_for_settings("alpha", "story-review")
+    assert view["project_id"] == "alpha"
+    assert view["source"] == "project"
+    assert "Keep the author's voice." in view["content"]
+    assert view["fingerprint"]
+
+
+def test_settings_skill_manage_preview_and_apply(tmp_path):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    service.create_session("alpha")
+    content = "---\nname: new-skill\ndescription: 新技能\n---\n\n正文\n"
+
+    preview = service.preview_manage_skill_for_settings(
+        "alpha", {"action": "create", "name": "new-skill", "content": content}
+    )
+    assert preview["action"] == "create"
+    assert preview["target"] == ".storyide/skills/new-skill/SKILL.md"
+    assert "new-skill" in preview["diff"]
+
+    applied = service.apply_manage_skill_for_settings(
+        "alpha", {"action": "create", "name": "new-skill", "content": content}
+    )
+    assert applied["status"] == "applied"
+    skill_file = tmp_path / ".storyide" / "skills" / "new-skill" / "SKILL.md"
+    assert skill_file.read_text(encoding="utf-8") == content
+
+    view = service.view_skill_for_settings("alpha", "new-skill")
+    updated = content.replace("正文", "更新正文")
+    update_preview = service.preview_manage_skill_for_settings(
+        "alpha",
+        {
+            "action": "update",
+            "name": "new-skill",
+            "content": updated,
+            "expected_hash": view["fingerprint"],
+        },
+    )
+    assert update_preview["action"] == "update"
+    update_applied = service.apply_manage_skill_for_settings(
+        "alpha",
+        {
+            "action": "update",
+            "name": "new-skill",
+            "content": updated,
+            "expected_hash": view["fingerprint"],
+        },
+    )
+    assert update_applied["status"] == "applied"
+    assert skill_file.read_text(encoding="utf-8") == updated
+
+    view2 = service.view_skill_for_settings("alpha", "new-skill")
+    delete_preview = service.preview_manage_skill_for_settings(
+        "alpha",
+        {"action": "delete", "name": "new-skill", "expected_hash": view2["fingerprint"]},
+    )
+    assert delete_preview["action"] == "delete"
+    delete_applied = service.apply_manage_skill_for_settings(
+        "alpha",
+        {"action": "delete", "name": "new-skill", "expected_hash": view2["fingerprint"]},
+    )
+    assert delete_applied["status"] == "deleted"
+    assert not skill_file.exists()
+
+
+def test_http_settings_skill_routes(monkeypatch, tmp_path):
+    _write_skill(tmp_path, "story-review", body="# Review\n\nKeep the author's voice.\n")
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
+    service.create_session("alpha")
+    content = "---\nname: new-skill\ndescription: 新技能\n---\n\n正文\n"
+
+    with TestClient(main.app) as client:
+        catalog = client.get("/api/agent/skills?project_id=alpha")
+        view = client.post("/api/agent/skills/story-review/view?project_id=alpha", json={})
+        preview = client.post(
+            "/api/agent/skills/manage/preview?project_id=alpha",
+            json={"action": "create", "name": "new-skill", "content": content},
+        )
+        applied = client.post(
+            "/api/agent/skills/manage/apply?project_id=alpha",
+            json={"action": "create", "name": "new-skill", "content": content},
+        )
+
+    assert catalog.status_code == 200, catalog.text
+    assert "story-review" in {item["name"] for item in catalog.json()["skills"]}
+    assert view.status_code == 200, view.text
+    assert "Keep the author's voice." in view.json()["content"]
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["action"] == "create"
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["status"] == "applied"

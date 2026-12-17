@@ -62,7 +62,7 @@
 | 自研 Agent 运行时 | 独立 MIT 项目 Yanxu Harness：持久执行、工具审批、操作证据恢复、上下文预算、技能、MCP、目标与扩展包；本仓库固定发行物接入 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | 控制 Agent 写入边界 | 请求批准 / 帮我批准 / 完全访问权限；高风险操作单独确认；正典变更生成 Story Commit，生成文本先留在对话或候选中 | [作者始终掌控](#作者始终掌控) |
 | 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/retrieval.md) |
-| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单；可扩展 Agent 工具、页面、设置、输入框读数、结构化故事读取 / 提案与 Provider 凭据读取；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
+| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单；可扩展 Agent 工具、页面、设置、输入框读数、结构化故事读取 / 提案与 Provider 凭据读取；**设置 → Agent 技能** 可查看 / 新建 / 编辑 / 删除项目级技能；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
 | 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/desktop.md) |
 | 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/backup-upgrade.md) |
 
@@ -162,6 +162,10 @@ Agent 运行时不是藏在 `backend/` 里的黑盒，而是独立的 MIT 项目
 - 参考实现与签名包在 `plugins/contrib/`；插件文档见 [docs/PLUGINS.md](docs/PLUGINS.md)，使用指南见 [插件与技能](docs/guide/plugins.md)。
 
 > 只安装你信任的发布者。插件运行在子进程里，但仍是一个真实的程序。
+
+### Agent 技能
+
+**设置 → Agent 技能** 可查看项目 / 内置技能、阅读 `SKILL.md`，并通过预览 → 确认创建、修改或删除项目级技能。内置技能只读；项目级同名技能可以覆盖内置技能。技能文本不能授予工具权限，也不能绕过当前授权模式。
 
 ## 快速开始
 

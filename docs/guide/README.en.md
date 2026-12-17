@@ -60,6 +60,7 @@ Detailed module guides are currently in Chinese: [docs/guide/README.md](README.m
 - The first install shows the publisher and public-key fingerprint; unknown permissions are refused; the plugin market is not configured by default, and packages can be installed manually.
 - Plugin permissions include `notes:read`, `notes:write`, `network`, `storage`, `log`, `agent:tools`, `ui:pages`, `story:read`, `story:propose` and `provider:read`; without `notes:read` a plugin cannot receive prose, and without `notes:write` it cannot change prose.
 - Skills use the Agent Skills directory format; project-level directories `.storyide/skills/`, `.agents/skills/`, `.claude/skills/` and `skills/` are scanned in order, and the first match shadows later copies.
+- Settings → Agent skills lists project and built-in Skills, shows `SKILL.md`, and previews/applies create/update/delete for project Skills; built-in Skills are read-only.
 - The built-in writing skill is `humanized-chinese-prose`; a project-level skill with the same name can override it.
 
 ## Desktop

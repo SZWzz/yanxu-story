@@ -8,6 +8,10 @@ preserved when present.
 
 For the user-facing overview, see [Plugins and skills](guide/plugins.md) and [Plugins](PLUGINS.md).
 
+## Managing Skills in Settings
+
+**Settings → Agent skills** lists project and built-in Skills, shows `SKILL.md`, and previews/applies create, update and delete for project Skills. Built-in Skills are read-only; a project Skill with the same name overrides them. Writes still go through the canonical `.storyide/skills/` path and require explicit confirmation.
+
 ## Skill locations
 
 The runtime scans these project-local locations in order:

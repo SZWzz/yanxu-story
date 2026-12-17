@@ -14,7 +14,8 @@ def test_agent_routes_live_in_a_main_independent_router():
     routes = api_router.routes
     # 64 条是本轮之前的路由数；SA04 新增两条（单孩子取消、长结论分片读回），故 66。
     # 2026-12-10 记忆三层新增三条（账户层/项目层的增、改、删），故 69。
-    assert len(routes) == 69
+    # 2026-12-17 技能设置页新增四条（列表 / 查看 / 预览 / 应用），故 78。
+    assert len(routes) == 78
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths

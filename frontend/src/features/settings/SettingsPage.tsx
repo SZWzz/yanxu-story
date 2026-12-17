@@ -12,6 +12,7 @@ import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { SettingsPanel } from './SettingsPanel';
 import { AboutPanel } from './AboutPanel';
 import { PluginsSettingsPanel } from './PluginsSettingsPanel';
+import { SkillsSettingsPanel } from './SkillsSettingsPanel';
 import { PluginSlotHost, type PluginSlotContribution } from '../plugins/PluginSlotHost';
 import { PluginSettingsForm } from './PluginSettingsForm';
 import { PluginPageHost } from '../plugins/PluginPageHost';
@@ -75,6 +76,7 @@ export type SettingsGroup =
   | 'connection'
   | 'knowledge'
   | 'agent'
+  | 'skills'
   | 'project'
   | 'workspace'
   | 'appearance'
@@ -85,6 +87,7 @@ const GROUPS: { id: SettingsGroup; label: string }[] = [
   { id: 'connection', label: '模型与连接' },
   { id: 'knowledge', label: '知识检索' },
   { id: 'agent', label: 'Agent 行为' },
+  { id: 'skills', label: 'Agent 技能' },
   { id: 'project', label: '项目' },
   { id: 'workspace', label: '工作区' },
   { id: 'appearance', label: '外观' },
@@ -1902,6 +1905,8 @@ export function SettingsPage({
       discardToken={discardToken}
       onOpenConnection={() => selectGroup('connection')}
     />
+  ) : selectedGroup === 'skills' ? (
+    <SkillsSettingsPanel projectId={projectId} />
   ) : selectedGroup === 'project' ? (
     <ProjectGroup
       projectId={projectId}

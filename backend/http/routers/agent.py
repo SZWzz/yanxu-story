@@ -1505,6 +1505,61 @@ async def list_agent_skills(session_id: str, data: dict, project_id: str | None 
         raise _agent_http_error(exc) from exc
 
 
+@api_router.get("/agent/skills", tags=["Agent"])
+async def list_settings_agent_skills(project_id: str | None = None):
+    try:
+        return get_story_agent_service().list_skills_for_settings(
+            _agent_project_id(project_id)
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/{name}/view", tags=["Agent"])
+async def view_settings_agent_skill(
+    name: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        path = data.get("path") if isinstance(data, dict) else None
+        return get_story_agent_service().view_skill_for_settings(
+            _agent_project_id(project_id),
+            name,
+            str(path) if path else None,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/manage/preview", tags=["Agent"])
+async def preview_settings_agent_skill_manage(
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_agent_service().preview_manage_skill_for_settings(
+            _agent_project_id(project_id),
+            data,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/manage/apply", tags=["Agent"])
+async def apply_settings_agent_skill_manage(
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_agent_service().apply_manage_skill_for_settings(
+            _agent_project_id(project_id),
+            data,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/skill-archives", tags=["Agent"])
 async def upload_agent_skill_archive(
     session_id: str,

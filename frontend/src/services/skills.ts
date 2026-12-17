@@ -1,0 +1,235 @@
+/**
+ * Typed client for project Skill management in Settings.
+ *
+ * The settings page is author-facing: it lists project and built-in Skills,
+ * views SKILL.md, and previews/applies create/update/delete through the same
+ * SkillRuntime contract the Agent tool uses. It never grants tool authority.
+ */
+
+export type SkillSource = 'project' | 'builtin' | string;
+
+export interface SkillDescriptor {
+  name: string;
+  description: string;
+  path: string;
+  source: SkillSource;
+  license?: string | null;
+  compatibility?: string | null;
+  version?: string | null;
+  metadata?: Record<string, unknown>;
+  allowed_tools?: string[];
+  platforms?: string[];
+  requires_tools?: string[];
+  category?: string;
+  category_description?: string;
+  when_to_use?: string[];
+  avoid_when?: string[];
+  fingerprint: string;
+}
+
+export interface SkillSkipped {
+  name: string;
+  path: string;
+  source: SkillSource;
+  reason: string;
+  error?: string;
+}
+
+export interface SkillAudit {
+  stale: { name: string; source: SkillSource; age_days: number }[];
+  stale_after_days: number;
+  count: number;
+}
+
+export interface SkillCatalog {
+  project_id: string;
+  skills: SkillDescriptor[];
+  skipped: SkillSkipped[];
+  count: number;
+  audit: SkillAudit;
+  fingerprint: string;
+}
+
+export interface SkillView {
+  project_id: string;
+  name: string;
+  description: string;
+  path: string;
+  skill_path: string;
+  source: SkillSource;
+  fingerprint: string;
+  content: string;
+  kind: string;
+  metadata?: SkillDescriptor;
+  missing_required_tools?: string[] | null;
+  required_tool_availability?: string;
+}
+
+export interface SkillManagePayload {
+  action: 'create' | 'update' | 'delete';
+  name: string;
+  content?: string;
+  expected_hash?: string | null;
+  reason?: string;
+}
+
+export interface SkillManagePreview {
+  project_id: string;
+  operation: string;
+  summary: string;
+  target: string;
+  skill_name: string;
+  action: string;
+  risk: string;
+  before_hash: string | null;
+  after_hash: string | null;
+  diff: string;
+  reason: string;
+  reversible: boolean;
+}
+
+export interface SkillManageResult extends SkillManagePreview {
+  status: string;
+  trash_path?: string;
+}
+
+export type SkillResult<T> =
+  | ({ kind: 'ok' } & T)
+  | { kind: 'unauthorized' }
+  | { kind: 'failed'; detail: string };
+
+function query(projectId: string): string {
+  return `project_id=${encodeURIComponent(projectId)}`;
+}
+
+function detailOf(body: unknown): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail === 'object') {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === 'string') return message;
+  }
+  return '请求失败';
+}
+
+async function request<T>(
+  method: string,
+  url: string,
+  body?: unknown,
+): Promise<{ kind: 'ok'; value: T } | { kind: 'unauthorized' } | { kind: 'failed'; detail: string }> {
+  try {
+    const response = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) return { kind: 'failed', detail: detailOf(payload) };
+    return { kind: 'ok', value: payload as T };
+  } catch {
+    return { kind: 'failed', detail: 'network' };
+  }
+}
+
+function isDescriptor(value: unknown): value is SkillDescriptor {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.name === 'string' &&
+    typeof row.description === 'string' &&
+    typeof row.path === 'string' &&
+    typeof row.source === 'string' &&
+    typeof row.fingerprint === 'string' &&
+    /^[0-9a-f]{64}$/.test(row.fingerprint)
+  );
+}
+
+export async function fetchSettingsSkills(projectId: string): Promise<SkillResult<{ catalog: SkillCatalog }>> {
+  const result = await request<SkillCatalog>('GET', `/api/agent/skills?${query(projectId)}`);
+  if (result.kind !== 'ok') return result;
+  const payload = result.value;
+  if (
+    !payload ||
+    payload.project_id !== projectId ||
+    !Array.isArray(payload.skills) ||
+    !Array.isArray(payload.skipped) ||
+    typeof payload.count !== 'number' ||
+    typeof payload.fingerprint !== 'string' ||
+    !payload.skills.every(isDescriptor)
+  ) {
+    return { kind: 'failed', detail: 'Skill 目录响应结构无效' };
+  }
+  return { kind: 'ok', catalog: payload };
+}
+
+export async function viewSettingsSkill(
+  projectId: string,
+  name: string,
+  path?: string,
+): Promise<SkillResult<{ skill: SkillView }>> {
+  const result = await request<SkillView>(
+    'POST',
+    `/api/agent/skills/${encodeURIComponent(name)}/view?${query(projectId)}`,
+    path ? { path } : {},
+  );
+  if (result.kind !== 'ok') return result;
+  const payload = result.value;
+  if (
+    !payload ||
+    payload.project_id !== projectId ||
+    payload.name !== name ||
+    typeof payload.content !== 'string' ||
+    typeof payload.fingerprint !== 'string' ||
+    typeof payload.source !== 'string'
+  ) {
+    return { kind: 'failed', detail: 'Skill 内容响应结构无效' };
+  }
+  return { kind: 'ok', skill: payload };
+}
+
+export async function previewSettingsSkillManage(
+  projectId: string,
+  payload: SkillManagePayload,
+): Promise<SkillResult<{ preview: SkillManagePreview }>> {
+  const result = await request<SkillManagePreview>(
+    'POST',
+    `/api/agent/skills/manage/preview?${query(projectId)}`,
+    payload,
+  );
+  if (result.kind !== 'ok') return result;
+  const preview = result.value;
+  if (
+    !preview ||
+    preview.project_id !== projectId ||
+    typeof preview.diff !== 'string' ||
+    typeof preview.target !== 'string' ||
+    typeof preview.action !== 'string'
+  ) {
+    return { kind: 'failed', detail: 'Skill 变更预览响应结构无效' };
+  }
+  return { kind: 'ok', preview };
+}
+
+export async function applySettingsSkillManage(
+  projectId: string,
+  payload: SkillManagePayload,
+): Promise<SkillResult<{ result: SkillManageResult }>> {
+  const result = await request<SkillManageResult>(
+    'POST',
+    `/api/agent/skills/manage/apply?${query(projectId)}`,
+    payload,
+  );
+  if (result.kind !== 'ok') return result;
+  const applied = result.value;
+  if (
+    !applied ||
+    applied.project_id !== projectId ||
+    typeof applied.status !== 'string' ||
+    typeof applied.target !== 'string'
+  ) {
+    return { kind: 'failed', detail: 'Skill 变更结果响应结构无效' };
+  }
+  return { kind: 'ok', result: applied };
+}

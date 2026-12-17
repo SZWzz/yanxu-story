@@ -10,6 +10,7 @@
 - 新增本地优先默认配置：`identity.url`、`marketplace.url` 与 `marketplace.catalog_public_key` 为空，保留 `authentication.enabled: false`、`licensing.enforce: false`；新 checkout 无需账号服务即可进入本地写作。
 - 新增签名 `.yxplugin` 插件平台：独立子进程沙箱、权限清单、发布者指纹信任、设置页安装/升级/卸载与插件私有存储；默认插件市场未配置，可手动安装。
 - 新增项目级技能目录与内置写作技能 `humanized-chinese-prose`；技能可被项目级同名技能覆盖。
+- 新增 **设置 → Agent 技能** 管理页：查看项目 / 内置技能、阅读 `SKILL.md`，并通过预览 → 确认创建、修改或删除项目级技能；内置技能只读，项目级同名技能可覆盖。
 - 新增开源仓库文档：中文主 README、英文 `README.en.md`、贡献指南、安全政策、行为准则、NOTICE、更新记录、文档导航与 GitHub Issue/PR 模板。
 - 新增 README 截图资源 `docs/images/readme/`，来自仓库内界面验证记录。
 

@@ -1,3 +1,5 @@
+2026-12-17 设置 → Agent 技能管理页（**完成**）：新增 `GET /api/agent/skills`、`POST /api/agent/skills/{name}/view`、`POST /api/agent/skills/manage/preview`、`POST /api/agent/skills/manage/apply`；新增 `SkillsSettingsPanel` 与 `services/skills.ts`，`SettingsPage` 增加「Agent 技能」分组；支持列表、查看、新建、编辑、删除、预览 diff、确认应用、内置只读与 skipped 原因；后端技能 / 路由测试 33 + 10 passed，前端相关测试 34 + 4 + 3 passed；完整前端套件 2207 passed / 2 个既有 `scale-guard` 失败（`GoalBar.tsx`，与本轮无关）。
+
 2026-12-17 README 链接校准（**完成**）：新增 `docs/guide/` 用户文档层（索引、安装、工作区、文稿、资料、蓝图、交付、Agent、检索、插件、桌面、备份升级、FAQ、故障排查）；README 的「了解更多」改为详细用户文档页面，开发 / 验收文档集中到「开发与实现」；README 增加「插件与扩展能力」章节；同步完善 `docs/PLUGINS.md`、`docs/agent-skills.md`、`docs/brand-guidelines.md`、`CONTRIBUTING.md`、`SECURITY.md`；`docs/README.md` 增加使用指南入口；验证 104 passed、docs anchor exit 0、`git diff --check` exit 0。
 
 2026-12-16 README 增加自研 Agent Harness 亮点（**完成**）：中文主 README 与英文版新增 Harness 章节、徽章、能力矩阵、文档导航、相关项目与许可证说明，链接独立 MIT 项目 `https://github.com/SZWzz/yanxu-harness`；`docs/README.md` 与 `CHANGELOG.md` 同步；验证 101 passed、docs anchor exit 0、`git diff --check` exit 0。

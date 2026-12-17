@@ -25,6 +25,7 @@
 ## 入口在哪里
 
 - **设置 → 插件**：安装插件、查看已安装插件、启用 / 停用、卸载、插件设置。
+- **设置 → Agent 技能**：查看项目 / 内置技能、阅读 SKILL.md，并通过预览 → 确认创建、修改或删除项目级技能。
 - 插件页面：部分插件会在设置侧栏或工作区注册页面。
 - 技能目录：项目级 `.storyide/skills/`、`.agents/skills/`、`.claude/skills/`、`skills/`。
 - 内置写作技能：`humanized-chinese-prose`。
