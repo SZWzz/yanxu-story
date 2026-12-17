@@ -3,6 +3,8 @@
 - 前端：`SkillsSettingsPanel` 改为全宽两列卡片网格；卡片主体可点击进入详情，去掉单独的「查看」按钮；项目技能卡片右上角增加「卸载」，点击后在卡片内展开确认条（与插件卸载一致），确认后调用现有 `manage/preview` + `manage/apply` 的 `delete` 动作，移入 `.storyide/trash/skills/` 回收站。
 - 详情视图：返回技能列表、标题与来源 / 分类徽标、描述、编辑 / 卸载操作；左侧 `SKILL.md` 只读预览，右侧技能信息与路由提示；内置技能只读，不显示编辑 / 卸载。返回列表时恢复焦点到原卡片；Esc 可返回。
 - 测试：`frontend/src/features/settings/SkillsSettingsPanel.test.tsx` 新增卡片进入详情、返回、卡片卸载、取消卸载、详情卸载、卸载失败等用例；`tests/test_readme_docs.py` 的 Agent 技能守卫补充卸载文案。
+- 文案：移除顶部说明、安装 / 卸载 / 空态 / 脚注中的冗余解释；安装分类或提示变更后必须重新预览才能确认安装（`installPreviewStale`）。
+- 验证：前端相关测试 50 passed；完整前端套件 2216 passed / 2 个既有 `scale-guard` 失败（`GoalBar.tsx`，与本轮无关）；文档 / 许可 / 品牌 / 发布路径守卫 105 passed；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 退出码 0。
 - 文档：README / README.en.md、`docs/guide/agent.md`、`docs/guide/plugins.md`、`docs/agent-skills.md`、`docs/guide/README.en.md`、`CHANGELOG.md` 同步；设计提案标记为已确认。
 
 ## 2026-12-17 设置 → Agent 技能：安装 ZIP 技能包

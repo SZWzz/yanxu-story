@@ -112,6 +112,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [installArchive, setInstallArchive] = useState<SkillArchiveUpload | null>(null);
   const [installPreview, setInstallPreview] = useState<InstallPreviewState | null>(null);
+  const [installPreviewStale, setInstallPreviewStale] = useState(false);
   const [installCategory, setInstallCategory] = useState('unclassified');
   const [installWhenToUse, setInstallWhenToUse] = useState('');
   const [installAvoidWhen, setInstallAvoidWhen] = useState('');
@@ -203,7 +204,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     if (!editor || busy) return;
     const name = editor.name.trim();
     if (!name) {
-      setError('请填写技能名称（小写 kebab-case，例如 chapter-review）。');
+      setError('请填写技能名称（小写 kebab-case）。');
       return;
     }
     const payload: SkillManagePayload = editor.mode === 'create'
@@ -326,7 +327,10 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setError(null);
     const result = await previewInstallSettingsSkill(projectId, payload);
     setBusy(false);
-    if (result.kind === 'ok') setInstallPreview({ payload, preview: result.preview });
+    if (result.kind === 'ok') {
+      setInstallPreview({ payload, preview: result.preview });
+      setInstallPreviewStale(false);
+    }
     else if (result.kind === 'unauthorized') setError('需要登录。');
     else setError(result.detail);
   };
@@ -334,7 +338,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const chooseArchive = async (file: File | null) => {
     if (!file || uploadingArchive || busy) return;
     if (!file.name.toLowerCase().endsWith('.zip')) {
-      setError('请选择 ZIP 格式的 Skill 压缩包（内含 SKILL.md）。');
+      setError('请选择 ZIP 格式的技能压缩包。');
       return;
     }
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
@@ -348,6 +352,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setUninstallTarget(null);
     setUninstallError(null);
     setInstallPreview(null);
+    setInstallPreviewStale(false);
     setInstallArchive(null);
     setUploadingArchive(true);
     const result = await uploadSettingsSkillArchive(projectId, file);
@@ -393,6 +398,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     }
     const installed = result.result;
     setInstallPreview(null);
+    setInstallPreviewStale(false);
     setInstallArchive(null);
     await loadCatalog();
     await selectSkill(installed.skill_name);
@@ -402,6 +408,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const cancelInstall = () => {
     setInstallArchive(null);
     setInstallPreview(null);
+    setInstallPreviewStale(false);
     setError(null);
   };
 
@@ -440,7 +447,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         ariaLabel="技能名称"
         value={editor.name}
         onChange={(value) => setEditor({ ...editor, name: value })}
-        description="小写 kebab-case；目录名必须与 name 一致。"
+        description="小写 kebab-case"
         disabled={editor.mode === 'edit'}
         placeholder="chapter-review"
       />
@@ -511,7 +518,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         <Button size="xs" variant="quiet" disabled={busy} onClick={cancelInstall}>取消</Button>
       </header>
       <p className="text-ui text-ink-2">
-        将安装到 <code className="break-all font-mono text-meta">{installPreview.preview.target}</code>；安装后可在左侧查看并继续编辑。技能文本不能授予工具权限。
+        将安装到 <code className="break-all font-mono text-meta">{installPreview.preview.target}</code>。
       </p>
       <div className="grid gap-3 @3xl:grid-cols-2">
         <div className="space-y-2">
@@ -522,7 +529,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             ariaLabel="技能分类"
             value={installCategory}
             options={SKILL_CATEGORY_OPTIONS}
-            onChange={(value) => { setInstallCategory(value ?? 'unclassified'); }}
+            onChange={(value) => { setInstallCategory(value ?? 'unclassified'); setInstallPreviewStale(true); }}
             placeholder="选择分类"
           />
         </div>
@@ -533,7 +540,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             aria-label="什么时候使用"
             className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={installWhenToUse}
-            onChange={(event) => setInstallWhenToUse(event.target.value)}
+            onChange={(event) => { setInstallWhenToUse(event.target.value); setInstallPreviewStale(true); }}
           />
         </div>
         <div className="space-y-2">
@@ -543,19 +550,19 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             aria-label="什么时候不用"
             className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={installAvoidWhen}
-            onChange={(event) => setInstallAvoidWhen(event.target.value)}
+            onChange={(event) => { setInstallAvoidWhen(event.target.value); setInstallPreviewStale(true); }}
           />
         </div>
       </div>
       {installPreview.preview.diff ? (
         <pre aria-label="安装预览" className="max-h-[320px] overflow-auto whitespace-pre-wrap rounded-control border border-line bg-field p-3 font-mono text-meta text-ink-2">{installPreview.preview.diff}</pre>
       ) : null}
-      <p className="text-meta text-ink-3">分类或用/不用提示改变后，先点「更新预览」再安装。压缩包内文件会完整复制到项目技能目录；同名技能已存在时会被拒绝。</p>
+      {installPreviewStale ? <p role="status" className="text-meta text-orange">分类或提示已修改，请更新预览后再安装。</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void repreviewInstall()}>
           {busy ? '正在生成预览…' : '更新预览'}
         </Button>
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void applyInstall()}>
+        <Button size="sm" variant="primary" disabled={busy || installPreviewStale} onClick={() => void applyInstall()}>
           {busy ? '正在安装…' : '确认安装'}
         </Button>
       </div>
@@ -567,9 +574,6 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       <header className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-title font-semibold text-ink">Agent 技能</h2>
-          <p className="mt-1 text-ui text-ink-2">
-            管理项目级 Agent Skills。技能是给 Agent 的写作方法与流程，不是权限；写入前会先显示 diff，确认后才保存。
-          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <input
@@ -613,7 +617,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
           </div>
           {catalog.skills.length === 0 ? (
             <p className="rounded-card border border-line bg-surface px-3 py-4 text-ui text-ink-2">
-              还没有可用技能。点击「新建技能」创建项目级技能，或在项目目录放入 <code className="font-mono">.storyide/skills/&lt;name&gt;/SKILL.md</code>。
+              还没有可用技能。点击「新建技能」创建。
             </p>
           ) : (
             <ul className="grid gap-3 @3xl:grid-cols-2" aria-label="技能列表">
@@ -657,7 +661,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
                     ) : null}
                     {uninstallTarget?.name === skill.name ? (
                       <div className="mx-3 mb-3 space-y-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2" role="group" aria-label={`确认卸载技能 ${skill.name}`}>
-                        <p className="m-0">卸载后移入回收站，Agent 将不能再使用它。确定吗？</p>
+                        <p className="m-0">卸载后移入回收站，确定吗？</p>
                         {uninstallError ? <p role="alert" className="m-0 text-red">{uninstallError}</p> : null}
                         <div className="flex flex-wrap items-center gap-2">
                           <Button size="xs" variant="danger" disabled={busy} onClick={() => void confirmUninstall()}>
@@ -686,9 +690,6 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
               </ul>
             </details>
           ) : null}
-          <p className="text-meta text-ink-3">
-            内置技能只读；项目级同名技能可以覆盖内置技能。支持文件（<code className="font-mono">references/</code> 等）仍按项目目录维护。
-          </p>
         </div>
       ) : null}
     </>
@@ -745,12 +746,12 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             </header>
 
             {viewState.skill.source !== 'project' ? (
-              <p className="rounded-control bg-inset px-3 py-2 text-ui text-ink-2">内置技能只读，不能编辑或卸载；可在项目级创建同名技能覆盖。</p>
+              <p className="rounded-control bg-inset px-3 py-2 text-ui text-ink-2">内置技能只读。</p>
             ) : null}
 
             {uninstallTarget?.name === viewState.skill.name ? (
               <div className="space-y-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2" role="group" aria-label={`确认卸载技能 ${viewState.skill.name}`}>
-                <p className="m-0">卸载后移入回收站，Agent 将不能再使用它。确定吗？</p>
+                <p className="m-0">卸载后移入回收站，确定吗？</p>
                 {uninstallError ? <p role="alert" className="m-0 text-red">{uninstallError}</p> : null}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="xs" variant="danger" disabled={busy} onClick={() => void confirmUninstall()}>

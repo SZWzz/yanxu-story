@@ -354,7 +354,24 @@ describe('SkillsSettingsPanel install', () => {
 
     const file = new File(['not a zip'], 'notes.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
-    expect((await screen.findByRole('alert')).textContent).toContain('请选择 ZIP 格式的 Skill 压缩包');
+    expect((await screen.findByRole('alert')).textContent).toContain('请选择 ZIP 格式的技能压缩包');
     expect(uploadSettingsSkillArchive).not.toHaveBeenCalled();
+  });
+
+  it('requires a fresh preview after changing install classification', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+    expect(await screen.findByText('安装技能：demo-skill')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('什么时候使用'), { target: { value: '检查正文' } });
+    expect(await screen.findByText('分类或提示已修改，请更新预览后再安装。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '更新预览' }));
+    await waitFor(() => expect(previewInstallSettingsSkill).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(false));
   });
 });

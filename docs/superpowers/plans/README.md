@@ -1,4 +1,4 @@
-2026-12-17 设置 → Agent 技能：卡片卸载与详情页（**完成**）：列表改为全宽两列卡片网格；点击卡片进入详情（`SKILL.md`、技能信息、路由提示）；项目技能卡片支持内联确认卸载并移入回收站；内置技能只读；前端相关测试 49 passed，typecheck 通过。
+2026-12-17 设置 → Agent 技能：卡片卸载与详情页（**完成**）：列表改为全宽两列卡片网格；点击卡片进入详情（`SKILL.md`、技能信息、路由提示）；项目技能卡片支持内联确认卸载并移入回收站；内置技能只读；精简页面冗余文案；前端相关测试 50 passed，typecheck 通过。
 
 2026-12-17 设置 → Agent 技能：安装 ZIP 技能包（**完成**）：新增 `POST /api/agent/skills/install/archive`、`POST /api/agent/skills/install/preview`、`POST /api/agent/skills/install/apply`；`SkillsSettingsPanel` 顶栏新增「安装技能」，上传 `.zip` 后展示安装预览、分类与 use/avoid 提示；后端技能 / 路由测试 40 passed，前端 typecheck 通过。
 
