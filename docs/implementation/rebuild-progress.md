@@ -3,6 +3,7 @@
 - 新增 `docs/guide/` 用户文档层：索引、安装与启动、工作区与项目、文稿与章节、故事资料、蓝图、交付、Agent 与授权、检索与本地模型、插件与技能、桌面端、备份升级、常见问题、故障排查；英文概览保留 `README.en.md`。
 - README 的「能做什么」表「了解更多」全部改为详细用户文档页面；开发 / 验收文档集中到「文档导航 → 开发与实现」；`docs/README.md` 增加使用指南入口。
 - 参考 `AI-Novel-Writing-Assistant` 的 `docs/public` 模块文档深度（适合什么时候打开 / 入口 / 推荐路径 / 关键操作 / 边界 / 常见问题 / 相关文档）与 `docs/wiki` / `docs/plans` 内部分层，本仓库用 `docs/guide/` 作为用户文档层，`docs/implementation/`、`docs/architecture/`、`docs/superpowers/` 保留开发与历史记录。
+- 同步完善其他用户文档：`docs/PLUGINS.md` 增加插件市场与相关文档；`docs/agent-skills.md` 更新为 Yanxu Story 品牌并链接用户指南；`docs/brand-guidelines.md` 更新当前 lockup / inkstone mark / logo usage；`CONTRIBUTING.md` 与 `SECURITY.md` 增加用户文档 / 开发文档分层说明。
 - 验证：`tests/test_readme_docs.py` 新增能力表链接守卫与用户文档链接守卫；文档 / 许可 / 品牌 / 发布路径守卫 **103 passed**；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 退出码 0。
 
 ## 2026-12-16 README 增加自研 Agent Harness 亮点

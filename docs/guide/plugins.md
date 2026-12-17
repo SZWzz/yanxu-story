@@ -42,7 +42,7 @@
 | `ui:pages` | 可以声明页面与设置 |
 | `story:read` | 通过宿主 API 读取结构化故事数据（只读） |
 | `story:propose` | 通过宿主 API 提交待审阅的故事变更提案（不能 commit） |
-| `provider:read` | 通过宿主 API `provider.credential` 读取白名单内模型供应商（目前仅 `commandcode`）的 API Key |
+| `provider:read` | 通过宿主 API `provider.credential` 读取白名单内模型供应商（目前仅 `command-code`）的 API Key |
 
 - 未知权限会被拒绝安装。
 - 没有 `notes:read` 的插件收不到正文；没有 `notes:write` 的插件改不动正文。

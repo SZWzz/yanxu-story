@@ -1,4 +1,4 @@
-2026-12-17 README 链接校准（**完成**）：新增 `docs/guide/` 用户文档层（索引、安装、工作区、文稿、资料、蓝图、交付、Agent、检索、插件、桌面、备份升级、FAQ、故障排查）；README 的「了解更多」改为详细用户文档页面，开发 / 验收文档集中到「开发与实现」；`docs/README.md` 增加使用指南入口；验证 103 passed、docs anchor exit 0、`git diff --check` exit 0。
+2026-12-17 README 链接校准（**完成**）：新增 `docs/guide/` 用户文档层（索引、安装、工作区、文稿、资料、蓝图、交付、Agent、检索、插件、桌面、备份升级、FAQ、故障排查）；README 的「了解更多」改为详细用户文档页面，开发 / 验收文档集中到「开发与实现」；同步完善 `docs/PLUGINS.md`、`docs/agent-skills.md`、`docs/brand-guidelines.md`、`CONTRIBUTING.md`、`SECURITY.md`；`docs/README.md` 增加使用指南入口；验证 103 passed、docs anchor exit 0、`git diff --check` exit 0。
 
 2026-12-16 README 增加自研 Agent Harness 亮点（**完成**）：中文主 README 与英文版新增 Harness 章节、徽章、能力矩阵、文档导航、相关项目与许可证说明，链接独立 MIT 项目 `https://github.com/SZWzz/yanxu-harness`；`docs/README.md` 与 `CHANGELOG.md` 同步；验证 101 passed、docs anchor exit 0、`git diff --check` exit 0。
 

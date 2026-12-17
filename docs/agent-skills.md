@@ -1,10 +1,12 @@
-# StoryIDE Agent Skills
+# Yanxu Story Agent Skills
 
-StoryIDE supports the vendor-neutral Agent Skills directory format. A Skill is
+Yanxu Story supports the vendor-neutral Agent Skills directory format. A Skill is
 a directory containing a `SKILL.md` with YAML frontmatter and Markdown
 instructions. The required fields are `name` and `description`; `license`,
 `compatibility`, `metadata`, and the experimental `allowed-tools` field are
 preserved when present.
+
+For the user-facing overview, see [Plugins and skills](guide/plugins.md) and [Plugins](PLUGINS.md).
 
 ## Skill locations
 
@@ -21,7 +23,7 @@ always bounded to the server-resolved project workspace.
 
 ## Built-in writing Skill
 
-StoryIDE ships `humanized-chinese-prose` in the application-level `skills/`
+Yanxu Story ships `humanized-chinese-prose` in the application-level `skills/`
 directory. Every project can discover it through the normal catalog, while a
 project-local Skill with the same name can override it for a specific author or
 genre. The Harness routes Chinese chapter prose generation and revision to this
@@ -43,9 +45,9 @@ need to load it.
 name: chapter-review
 description: Review a chapter for continuity and propose author-reviewable fixes.
 license: MIT
-compatibility: Requires a StoryIDE project workspace.
+compatibility: Requires a Yanxu Story project workspace.
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
 allowed-tools: read_file search_story_context stage_story_change
 ---
 
@@ -71,7 +73,7 @@ are loaded with a relative path only when needed.
   compatibility extensions. Unsupported or unavailable Skills are reported in
   the catalog's `skipped` list.
 - `allowed-tools` is compatibility metadata. It does not grant permissions or
-  bypass StoryIDE Tool Registry approval.
+  bypass Yanxu Story Tool Registry approval.
 - `manage_skill` writes only the canonical `.storyide/skills/` location and
   requires author approval with a preview, diff, and before/after hash.
 - Scripts are stored as Skill resources but are not automatically executed by

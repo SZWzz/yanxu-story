@@ -99,6 +99,8 @@ git diff --check
 ## 文档贡献
 
 - 中文是默认文档语言；对外主 README 为 [README.md](README.md)，英文版为 [README.en.md](README.en.md)，两者事实保持一致。
+- 用户文档在 [docs/guide/](docs/guide/README.md)；开发、验收、ADR 与历史记录在 `docs/implementation/`、`docs/architecture/`、`docs/superpowers/`。README 的「了解更多」只指向用户文档，不要把验收记录搬回用户入口。
+- 用户文档按“适合什么时候打开 / 入口在哪里 / 推荐使用路径 / 关键操作 / 边界与注意事项 / 常见问题 / 相关文档”组织；新增或改变用户可见功能时，同步对应页面。
 - 文档中的代码引用优先使用 `path#symbol` 或 `path::symbol`，避免写死行号；确需行号时先运行 `scripts/docs_anchor_check.py`。
 - 新增文档请从 [docs/README.md](docs/README.md) 可达；不要留下孤立文档。
 - 不要编造发布日期、下载链接、版本历史、安全邮箱或未验证的测试结果。

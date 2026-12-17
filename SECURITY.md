@@ -66,6 +66,8 @@
 
 - [贡献指南](CONTRIBUTING.md)
 - [行为准则](CODE_OF_CONDUCT.md)
+- [使用指南](docs/guide/README.md)
+- [插件与技能](docs/guide/plugins.md)
 - [开发档案](docs/DEVELOPMENT.md)
 - [认证与部署说明](README.md#数据与隐私)
 - [插件安全模型](docs/architecture/adr-plugin-packages-and-sandbox.md)

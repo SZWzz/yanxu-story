@@ -18,6 +18,10 @@ Yanxu Story 的插件是**签名的 `.yxplugin` 包**，在独立子进程中运
 
 > 只安装你信任的发布者。插件运行在子进程里，但仍是一个真实的程序。
 
+## 插件市场
+
+默认配置下插件市场未配置；设置 → 插件 会提示手动安装 `.yxplugin`。需要市场时，由部署方配置账号服务 / 市场入口；市场安装与手动安装使用同一套验签、信任与权限流程。市场未配置时不会显示“登录账号后可见”。
+
 ## 权限
 
 | 权限 | 含义 |
@@ -317,3 +321,10 @@ def overview(self, args):
 - `GET /api/plugins` 返回 `status`（running/stopped/error）、权限、发布者与指纹。
 - 服务端日志里插件输出带 `uvicorn.error.plugins.<id>` 前缀。
 - 信任库在用户配置目录（`plugin-trust.json`），不在作品的 vault 里。
+
+## 相关文档
+
+- [使用指南：插件与技能](guide/plugins.md)
+- [Agent 技能](agent-skills.md)
+- [插件分发 ADR](architecture/adr-plugin-packages-and-sandbox.md)
+- [插件系统交接](implementation/plugin-system-handoff-2026-12-14.md)
