@@ -21,6 +21,24 @@ COMMUNITY_DOCS = (
     "docs/README.md",
 )
 
+GUIDE_DOCS = (
+    "docs/guide/README.md",
+    "docs/guide/README.en.md",
+    "docs/guide/installation.md",
+    "docs/guide/workspace.md",
+    "docs/guide/manuscripts.md",
+    "docs/guide/story-materials.md",
+    "docs/guide/blueprints.md",
+    "docs/guide/delivery.md",
+    "docs/guide/agent.md",
+    "docs/guide/retrieval.md",
+    "docs/guide/plugins.md",
+    "docs/guide/desktop.md",
+    "docs/guide/backup-upgrade.md",
+    "docs/guide/faq.md",
+    "docs/guide/troubleshooting.md",
+)
+
 ISSUE_TEMPLATES = (
     ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml",
@@ -41,6 +59,17 @@ def _relative_links(path: Path) -> list[str]:
 
 def test_community_docs_exist_and_relative_links_resolve():
     for relative in COMMUNITY_DOCS:
+        path = ROOT / relative
+        assert path.is_file(), relative
+        for link in _relative_links(path):
+            target = link.split("#", 1)[0]
+            if not target:
+                continue
+            assert (path.parent / target).exists(), f"{relative}: {link}"
+
+
+def test_guide_docs_exist_and_relative_links_resolve():
+    for relative in GUIDE_DOCS:
         path = ROOT / relative
         assert path.is_file(), relative
         for link in _relative_links(path):
@@ -79,13 +108,25 @@ def test_readme_mentions_yanxu_harness():
 
 def test_readme_capability_table_links_to_user_guide():
     cases = (
-        ("README.md", "## 能做什么", "## 作者始终掌控", "docs/guide/README.md"),
-        ("README.en.md", "## What it can do", "## The author stays in control", "docs/guide/README.en.md"),
+        ("README.md", "## 能做什么", "## 作者始终掌控"),
+        ("README.en.md", "## What it can do", "## The author stays in control"),
     )
-    for relative, start_heading, end_heading, guide in cases:
+    expected = (
+        "docs/guide/manuscripts.md",
+        "docs/guide/story-materials.md",
+        "docs/guide/blueprints.md",
+        "docs/guide/delivery.md",
+        "docs/guide/agent.md",
+        "docs/guide/retrieval.md",
+        "docs/guide/plugins.md",
+        "docs/guide/desktop.md",
+        "docs/guide/backup-upgrade.md",
+    )
+    for relative, start_heading, end_heading in cases:
         text = (ROOT / relative).read_text(encoding="utf-8")
         section = text.split(start_heading, 1)[1].split(end_heading, 1)[0]
-        assert guide in section, relative
+        for page in expected:
+            assert page in section, f"{relative}: {page}"
         assert "docs/implementation/" not in section, relative
 
 

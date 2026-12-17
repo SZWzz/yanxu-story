@@ -6,8 +6,11 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [使用指南](guide/README.md) | 按功能说明文稿、资料、蓝图、交付、Agent、检索、插件、桌面与备份升级 |
-| [English user guide](guide/README.en.md) | English version of the user guide |
+| [使用指南](guide/README.md) | 功能文档索引：文稿、资料、蓝图、交付、Agent、检索、插件、桌面与备份升级 |
+| [安装与启动](guide/installation.md) | 环境要求、源码运行、Docker、本地模型、检索加速与桌面内测构建 |
+| [常见问题](guide/faq.md) | 第一次使用、模型、数据、Agent、检索、插件与桌面版的常见疑问 |
+| [故障排查](guide/troubleshooting.md) | 模型连接、本地模型、检索、插件、保存冲突、升级与桌面启动问题 |
+| [English user guide](guide/README.en.md) | English overview of the user guide |
 
 ## 产品与方向
 

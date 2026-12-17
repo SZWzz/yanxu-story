@@ -52,17 +52,17 @@
 
 | 你想完成的事 | 工作台怎样帮助你 | 了解更多 |
 | --- | --- | --- |
-| 写正文、改章节 | Markdown 编辑、预览、保存、自动保存、章节与修订；章节任务与审阅报告把目标、人物、引用和草稿状态放在同一处 | [使用指南：文稿与章节](docs/guide/README.md#文稿与章节) |
-| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [使用指南：故事资料](docs/guide/README.md#故事资料) |
-| 规划全书与章节 | 全书/章节蓝图、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [使用指南：蓝图](docs/guide/README.md#蓝图) |
-| 交付成稿 | Markdown、HTML、EPUB、DOCX；交付前预检、交付历史与问题定位 | [使用指南：交付](docs/guide/README.md#交付) |
-| 和 Agent 一起创作 | 会话、流式事件、取消/重试/恢复、上下文预览、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与本地检索 | [使用指南：Agent 与授权](docs/guide/README.md#agent-与授权) |
+| 写正文、改章节 | Markdown 编辑、预览、保存、自动保存、章节与修订；章节任务与审阅报告把目标、人物、引用和草稿状态放在同一处 | [使用指南：文稿与章节](docs/guide/manuscripts.md) |
+| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [使用指南：故事资料](docs/guide/story-materials.md) |
+| 规划全书与章节 | 全书/章节蓝图、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [使用指南：蓝图](docs/guide/blueprints.md) |
+| 交付成稿 | Markdown、HTML、EPUB、DOCX；交付前预检、交付历史与问题定位 | [使用指南：交付](docs/guide/delivery.md) |
+| 和 Agent 一起创作 | 会话、流式事件、取消/重试/恢复、上下文预览、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与本地检索 | [使用指南：Agent 与授权](docs/guide/agent.md) |
 | 自研 Agent 运行时 | 独立 MIT 项目 Yanxu Harness：持久执行、工具审批、操作证据恢复、上下文预算、技能、MCP、目标与扩展包；本仓库固定发行物接入 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | 控制 Agent 写入边界 | 请求批准 / 帮我批准 / 完全访问权限；高风险操作单独确认；正典变更生成 Story Commit，生成文本先留在对话或候选中 | [作者始终掌控](#作者始终掌控) |
-| 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/README.md#检索与本地模型) |
-| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单、页面/工具/设置扩展；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/README.md#插件与技能) |
-| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/README.md#桌面端) |
-| 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/README.md#备份升级与恢复) |
+| 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/retrieval.md) |
+| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单、页面/工具/设置扩展；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
+| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/desktop.md) |
+| 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/backup-upgrade.md) |
 
 ## 作者始终掌控
 
@@ -244,7 +244,9 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySe
 | 你想了解什么 | 从这里开始 |
 | --- | --- |
 | 功能怎么用、界面在哪里 | [使用指南](docs/guide/README.md) |
-| 插件与技能 | [使用指南：插件与技能](docs/guide/README.md#插件与技能) |
+| 安装与启动 | [安装与启动](docs/guide/installation.md) |
+| 常见问题 | [常见问题](docs/guide/faq.md) |
+| 故障排查 | [故障排查](docs/guide/troubleshooting.md) |
 | 许可与第三方组件 | [LICENSE](LICENSE) · [第三方许可索引](docs/licenses/README.md) · [Harness 第三方 notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
 
 ### 开发与实现

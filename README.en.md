@@ -52,17 +52,17 @@ Recent progress:
 
 | What you want to do | How the workspace helps | Learn more |
 | --- | --- | --- |
-| Write and revise chapters | Markdown editing, preview, save, autosave, chapters and revisions; chapter tasks and review reports keep goals, people, references and draft state together | [User guide: Manuscripts and chapters](docs/guide/README.en.md#manuscripts-and-chapters) |
-| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [User guide: Story materials](docs/guide/README.en.md#story-materials) |
-| Plan the book and chapters | Book/chapter blueprints, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [User guide: Blueprints](docs/guide/README.en.md#blueprints) |
-| Deliver a finished manuscript | Markdown, HTML, EPUB and DOCX; preflight checks, delivery history and issue navigation | [User guide: Delivery](docs/guide/README.en.md#delivery) |
-| Create with an Agent | Sessions, streaming events, cancel/retry/resume, context preview, tool calls, plans, subtasks, long tasks, memory, goals, skills, MCP and local retrieval | [User guide: Agent and authorization](docs/guide/README.en.md#agent-and-authorization) |
+| Write and revise chapters | Markdown editing, preview, save, autosave, chapters and revisions; chapter tasks and review reports keep goals, people, references and draft state together | [User guide: Manuscripts and chapters](docs/guide/manuscripts.md) |
+| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [User guide: Story materials](docs/guide/story-materials.md) |
+| Plan the book and chapters | Book/chapter blueprints, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [User guide: Blueprints](docs/guide/blueprints.md) |
+| Deliver a finished manuscript | Markdown, HTML, EPUB and DOCX; preflight checks, delivery history and issue navigation | [User guide: Delivery](docs/guide/delivery.md) |
+| Create with an Agent | Sessions, streaming events, cancel/retry/resume, context preview, tool calls, plans, subtasks, long tasks, memory, goals, skills, MCP and local retrieval | [User guide: Agent and authorization](docs/guide/agent.md) |
 | Our own Agent runtime | Independent MIT project Yanxu Harness: durable execution, tool approvals, recovery backed by operation evidence, context budgets, skills, MCP, goals and extension packs; pinned distribution in this repo | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | Control the Agent's write boundary | Request approval / Approve for me / Full access; high-risk operations keep a separate confirmation; canon changes create Story Commits, and generated text stays in the conversation or candidates | [The author stays in control](#the-author-stays-in-control) |
-| Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/README.en.md#retrieval-and-local-models) |
-| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest, page/tool/settings extensions; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/README.en.md#plugins-and-skills) |
-| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/README.en.md#desktop) |
-| Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/README.en.md#backup-upgrade-and-restore) |
+| Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/retrieval.md) |
+| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest, page/tool/settings extensions; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
+| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/desktop.md) |
+| Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/backup-upgrade.md) |
 
 ## The author stays in control
 
@@ -241,10 +241,14 @@ The full documentation index is [docs/README.md](docs/README.md).
 
 ### User guide
 
+Detailed module guides are currently in Chinese; the English overview is [docs/guide/README.en.md](docs/guide/README.en.md).
+
 | What you want to know | Start here |
 | --- | --- |
-| How features work and where to find them | [User guide](docs/guide/README.en.md) |
-| Plugins and skills | [User guide: Plugins and skills](docs/guide/README.en.md#plugins-and-skills) |
+| How features work and where to find them | [User guide (Chinese)](docs/guide/README.md) · [English overview](docs/guide/README.en.md) |
+| Installation and startup | [Installation and startup (Chinese)](docs/guide/installation.md) |
+| FAQ | [FAQ (Chinese)](docs/guide/faq.md) |
+| Troubleshooting | [Troubleshooting (Chinese)](docs/guide/troubleshooting.md) |
 | License and third-party components | [LICENSE](LICENSE) · [Third-party license index](docs/licenses/README.md) · [Harness third-party notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
 
 ### Development and implementation

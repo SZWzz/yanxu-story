@@ -20,7 +20,7 @@
 - 插件市场未配置时，设置页改为提示手动安装 `.yxplugin`，不再显示“登录账号后可见”。
 - README 重写为中文主文档，并补充英文版；旧版本号、旧品牌与旧许可描述已清理。
 - README 增加「自研 Agent Harness」亮点、相关项目与文档入口，链接到独立的 MIT 项目 [Yanxu Harness](https://github.com/SZWzz/yanxu-harness)。
-- README 的「了解更多」改为用户指南，开发文档集中到「开发与实现」；新增 `docs/guide/README.md` 与 `docs/guide/README.en.md`。
+- README 的「了解更多」改为详细用户文档页面，开发文档集中到「开发与实现」；新增 `docs/guide/` 用户文档层（安装、工作区、文稿、资料、蓝图、交付、Agent、检索、插件、桌面、备份升级、FAQ、故障排查）与英文概览。
 
 ### 修复
 

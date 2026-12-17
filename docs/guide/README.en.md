@@ -2,6 +2,8 @@
 
 This guide is for authors using Yanxu Story. It explains what each area does, where to find it, and the boundaries. For development and implementation details, see [Documentation](../README.md) and the [development record](../DEVELOPMENT.md).
 
+Detailed module guides are currently in Chinese: [docs/guide/README.md](README.md). This page is an English overview.
+
 ## Workspace and projects
 
 - On first launch, choose a workspace root (desktop) or use the default `./data` (source / Docker).
