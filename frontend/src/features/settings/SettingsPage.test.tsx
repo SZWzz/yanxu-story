@@ -75,6 +75,9 @@ vi.mock('../../services/skills', () => ({
   viewSettingsSkill: vi.fn(),
   previewSettingsSkillManage: vi.fn(),
   applySettingsSkillManage: vi.fn(),
+  uploadSettingsSkillArchive: vi.fn(),
+  previewInstallSettingsSkill: vi.fn(),
+  applyInstallSettingsSkill: vi.fn(),
 }));
 
 const modelSettings: ModelSettings = {

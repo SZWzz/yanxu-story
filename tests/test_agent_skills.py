@@ -856,3 +856,111 @@ def test_http_settings_skill_routes(monkeypatch, tmp_path):
     assert preview.json()["action"] == "create"
     assert applied.status_code == 200, applied.text
     assert applied.json()["status"] == "applied"
+
+
+def _skill_zip_bytes() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "SKILL.md",
+            "---\nname: archive-skill\ndescription: Installed from a settings ZIP.\n---\n\n# Procedure\n\nDo the thing.\n",
+        )
+    return buffer.getvalue()
+
+
+def test_settings_skill_archive_upload_preview_and_install(tmp_path):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    service.create_session("alpha")
+    archive_bytes = _skill_zip_bytes()
+    upload = service.upload_skill_archive_for_settings(
+        "alpha", filename="archive-skill.zip", archive_bytes=archive_bytes
+    )
+    assert upload["project_id"] == "alpha"
+    assert upload["filename"] == "archive-skill.zip"
+    assert upload["size_bytes"] == len(archive_bytes)
+    assert len(upload["archive_id"]) == 32
+    assert len(upload["sha256"]) == 64
+
+    preview = service.preview_install_skill_for_settings(
+        "alpha",
+        {
+            "archive_id": upload["archive_id"],
+            "sha256": upload["sha256"],
+            "category": "story-review",
+            "when_to_use": ["核对时间线"],
+        },
+    )
+    assert preview["operation"] == "install_attached_skill_archive"
+    assert preview["target"] == ".storyide/skills/archive-skill"
+    assert preview["skill_name"] == "archive-skill"
+    assert preview["classification"]["category"] == "story-review"
+    assert preview["classification"]["when_to_use"] == ["核对时间线"]
+    assert preview["file_count"] == 1
+
+    installed = service.install_skill_for_settings(
+        "alpha",
+        {
+            "archive_id": upload["archive_id"],
+            "sha256": upload["sha256"],
+            "category": "story-review",
+            "when_to_use": ["核对时间线"],
+        },
+    )
+    assert installed["status"] == "installed"
+    skill_file = tmp_path / ".storyide" / "skills" / "archive-skill" / "SKILL.md"
+    assert skill_file.is_file()
+    assert "Do the thing." in skill_file.read_text(encoding="utf-8")
+    catalog = service.list_skills_for_settings("alpha")
+    entry = next(item for item in catalog["skills"] if item["name"] == "archive-skill")
+    assert entry["source"] == "project"
+    assert entry["category"] == "story-review"
+    assert entry["when_to_use"] == ["核对时间线"]
+
+
+def test_http_settings_skill_install_routes(monkeypatch, tmp_path):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        workspace_root_provider=lambda _project_id: tmp_path,
+    )
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
+    service.create_session("alpha")
+    archive_bytes = _skill_zip_bytes()
+
+    with TestClient(main.app) as client:
+        upload = client.post(
+            "/api/agent/skills/install/archive?project_id=alpha",
+            files={"file": ("archive-skill.zip", archive_bytes, "application/zip")},
+        )
+        assert upload.status_code == 200, upload.text
+        uploaded = upload.json()
+        preview = client.post(
+            "/api/agent/skills/install/preview?project_id=alpha",
+            json={
+                "archive_id": uploaded["archive_id"],
+                "sha256": uploaded["sha256"],
+                "category": "unclassified",
+            },
+        )
+        assert preview.status_code == 200, preview.text
+        applied = client.post(
+            "/api/agent/skills/install/apply?project_id=alpha",
+            json={
+                "archive_id": uploaded["archive_id"],
+                "sha256": uploaded["sha256"],
+                "category": "unclassified",
+            },
+        )
+        assert applied.status_code == 200, applied.text
+
+    assert preview.json()["skill_name"] == "archive-skill"
+    assert applied.json()["status"] == "installed"
+    assert (tmp_path / ".storyide" / "skills" / "archive-skill" / "SKILL.md").is_file()

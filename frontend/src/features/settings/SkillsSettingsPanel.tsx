@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import {
+  applyInstallSettingsSkill,
   applySettingsSkillManage,
   fetchSettingsSkills,
+  previewInstallSettingsSkill,
   previewSettingsSkillManage,
+  uploadSettingsSkillArchive,
   viewSettingsSkill,
+  type SkillArchiveUpload,
   type SkillCatalog,
+  type SkillInstallPayload,
+  type SkillInstallPreview,
   type SkillManagePayload,
   type SkillManagePreview,
   type SkillView,
@@ -33,6 +40,29 @@ type PreviewState = {
   payload: SkillManagePayload;
   preview: SkillManagePreview;
 };
+
+type InstallPreviewState = {
+  payload: SkillInstallPayload;
+  preview: SkillInstallPreview;
+};
+
+const SKILL_CATEGORY_OPTIONS: { id: string; label: string }[] = [
+  { id: 'unclassified', label: '未归类（稍后再分）' },
+  { id: 'story-planning', label: '故事规划' },
+  { id: 'story-writing', label: '正文写作' },
+  { id: 'story-review', label: '审阅与校对' },
+  { id: 'research', label: '资料与研究' },
+  { id: 'workspace', label: '工作区操作' },
+  { id: 'general', label: '通用' },
+];
+
+function splitCues(value: string): string[] {
+  return value
+    .split(/[\n,，、]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 6);
+}
 
 const NEW_SKILL_TEMPLATE = `---
 name: my-skill
@@ -69,9 +99,16 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const [viewState, setViewState] = useState<ViewState>({ kind: 'idle' });
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [installArchive, setInstallArchive] = useState<SkillArchiveUpload | null>(null);
+  const [installPreview, setInstallPreview] = useState<InstallPreviewState | null>(null);
+  const [installCategory, setInstallCategory] = useState('unclassified');
+  const [installWhenToUse, setInstallWhenToUse] = useState('');
+  const [installAvoidWhen, setInstallAvoidWhen] = useState('');
+  const [uploadingArchive, setUploadingArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const installInput = useRef<HTMLInputElement>(null);
 
   const loadCatalog = useCallback(async () => {
     setCatalogState({ kind: 'loading' });
@@ -180,19 +217,108 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     const applied = result.result;
     setPreview(null);
     setEditor(null);
-    setNotice(applied.action === 'delete' ? `已删除技能 ${applied.skill_name}。` : `已保存技能 ${applied.skill_name}。`);
     await loadCatalog();
     if (applied.action === 'delete') {
       setSelectedName(null);
       setViewState({ kind: 'idle' });
+      setNotice(`已删除技能 ${applied.skill_name}。`);
     } else {
       await selectSkill(applied.skill_name);
+      setNotice(`已保存技能 ${applied.skill_name}。`);
     }
   };
 
   const refresh = async () => {
     setReload((value) => value + 1);
     if (selectedName) await selectSkill(selectedName);
+  };
+
+  const buildInstallPayload = (archive: SkillArchiveUpload): SkillInstallPayload => ({
+    archive_id: archive.archive_id,
+    sha256: archive.sha256,
+    category: installCategory,
+    when_to_use: splitCues(installWhenToUse),
+    avoid_when: splitCues(installAvoidWhen),
+  });
+
+  const runInstallPreview = async (_archive: SkillArchiveUpload, payload: SkillInstallPayload) => {
+    setBusy(true);
+    setError(null);
+    const result = await previewInstallSettingsSkill(projectId, payload);
+    setBusy(false);
+    if (result.kind === 'ok') setInstallPreview({ payload, preview: result.preview });
+    else if (result.kind === 'unauthorized') setError('需要登录。');
+    else setError(result.detail);
+  };
+
+  const chooseArchive = async (file: File | null) => {
+    if (!file || uploadingArchive || busy) return;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      setError('请选择 ZIP 格式的 Skill 压缩包（内含 SKILL.md）。');
+      return;
+    }
+    if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
+      setError(file.size <= 0 ? 'Skill 压缩包是空的。' : 'Skill 压缩包不能超过 10 MB。');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setInstallPreview(null);
+    setInstallArchive(null);
+    setUploadingArchive(true);
+    const result = await uploadSettingsSkillArchive(projectId, file);
+    setUploadingArchive(false);
+    if (result.kind !== 'ok') {
+      if (result.kind === 'unauthorized') setError('需要登录后才能安装技能。');
+      else setError(result.detail === 'network' ? '上传结果未确认，请重新选择压缩包。' : `Skill 压缩包上传失败：${result.detail}`);
+      return;
+    }
+    setInstallArchive(result.attachment);
+    setInstallCategory('unclassified');
+    setInstallWhenToUse('');
+    setInstallAvoidWhen('');
+    await runInstallPreview(result.attachment, {
+      archive_id: result.attachment.archive_id,
+      sha256: result.attachment.sha256,
+      category: 'unclassified',
+      when_to_use: [],
+      avoid_when: [],
+    });
+  };
+
+  const repreviewInstall = async () => {
+    if (!installArchive || busy) return;
+    setInstallPreview(null);
+    await runInstallPreview(installArchive, buildInstallPayload(installArchive));
+  };
+
+  const applyInstall = async () => {
+    if (!installPreview || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    const result = await applyInstallSettingsSkill(projectId, installPreview.payload);
+    setBusy(false);
+    if (result.kind === 'unauthorized') {
+      setError('需要登录。');
+      return;
+    }
+    if (result.kind === 'failed') {
+      setError(result.detail);
+      return;
+    }
+    const installed = result.result;
+    setInstallPreview(null);
+    setInstallArchive(null);
+    await loadCatalog();
+    await selectSkill(installed.skill_name);
+    setNotice(`已安装技能 ${installed.skill_name}。`);
+  };
+
+  const cancelInstall = () => {
+    setInstallArchive(null);
+    setInstallPreview(null);
+    setError(null);
   };
 
   const catalog = catalogState.kind === 'ready' ? catalogState.catalog : null;
@@ -208,13 +334,107 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <input
+            ref={installInput}
+            type="file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            aria-label="选择技能压缩包"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0] ?? null;
+              event.target.value = '';
+              void chooseArchive(file);
+            }}
+          />
           <Button size="sm" variant="quiet" onClick={() => void refresh()}>刷新</Button>
+          <Button size="sm" variant="accent" disabled={uploadingArchive || busy} onClick={() => installInput.current?.click()}>
+            {uploadingArchive ? '正在上传…' : '安装技能'}
+          </Button>
           <Button size="sm" variant="primary" onClick={startCreate}>新建技能</Button>
         </div>
       </header>
 
       {notice ? <p role="status" className="rounded-card border border-line bg-surface px-3 py-2 text-ui text-ink-2">{notice}</p> : null}
       {error ? <p role="alert" className="rounded-card border border-red/30 bg-surface px-3 py-2 text-ui text-red">{error}</p> : null}
+
+      {installArchive && !installPreview ? (
+        <section aria-label="安装技能" data-testid="skill-install-review" className="space-y-3 rounded-card border border-line bg-surface p-4">
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-ui font-semibold text-ink">安装技能压缩包</h3>
+              <p className="mt-1 break-all text-ui text-ink-2">{installArchive.filename} · {installArchive.size_bytes} bytes</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="xs" variant="quiet" disabled={busy} onClick={cancelInstall}>取消</Button>
+              <Button size="xs" variant="quiet" disabled={busy} onClick={() => void repreviewInstall()}>重新生成预览</Button>
+            </div>
+          </header>
+          {error ? null : <p role="status" className="text-ui text-ink-3">正在读取压缩包并生成安装预览…</p>}
+        </section>
+      ) : null}
+
+      {installArchive && installPreview ? (
+        <section aria-label="安装技能" data-testid="skill-install-review" className="space-y-3 rounded-card border border-line bg-surface p-4">
+          <header className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-ui font-semibold text-ink">安装技能：{installPreview.preview.skill_name}</h3>
+              <p className="mt-1 break-all text-ui text-ink-2">{installPreview.preview.description || installArchive.filename}</p>
+              <p className="mt-1 break-all font-mono text-meta text-ink-3">来源：{installArchive.filename} · {installPreview.preview.file_count} 个文件</p>
+            </div>
+            <Button size="xs" variant="quiet" disabled={busy} onClick={cancelInstall}>取消</Button>
+          </header>
+
+          <p className="text-ui text-ink-2">
+            将安装到 <code className="break-all font-mono text-meta">{installPreview.preview.target}</code>；安装后可在左侧查看并继续编辑。技能文本不能授予工具权限。
+          </p>
+          <div className="grid gap-3 @3xl:grid-cols-2">
+            <div className="space-y-2">
+              <label htmlFor="skill-install-category" className="block text-meta font-medium text-ink-2">技能分类</label>
+              <ProjectSelect
+                id="skill-install-category"
+                label="技能分类"
+                ariaLabel="技能分类"
+                value={installCategory}
+                options={SKILL_CATEGORY_OPTIONS}
+                onChange={(value) => { setInstallCategory(value ?? 'unclassified'); }}
+                placeholder="选择分类"
+              />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="skill-install-when" className="block text-meta font-medium text-ink-2">什么时候使用（逗号 / 换行分隔，可选）</label>
+              <textarea
+                id="skill-install-when"
+                aria-label="什么时候使用"
+                className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                value={installWhenToUse}
+                onChange={(event) => setInstallWhenToUse(event.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="skill-install-avoid" className="block text-meta font-medium text-ink-2">什么时候不用（可选）</label>
+              <textarea
+                id="skill-install-avoid"
+                aria-label="什么时候不用"
+                className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                value={installAvoidWhen}
+                onChange={(event) => setInstallAvoidWhen(event.target.value)}
+              />
+            </div>
+          </div>
+          {installPreview.preview.diff ? (
+            <pre aria-label="安装预览" className="max-h-[320px] overflow-auto whitespace-pre-wrap rounded-control border border-line bg-field p-3 font-mono text-meta text-ink-2">{installPreview.preview.diff}</pre>
+          ) : null}
+          <p className="text-meta text-ink-3">分类或用/不用提示改变后，先点「更新预览」再安装。压缩包内文件会完整复制到项目技能目录；同名技能已存在时会被拒绝。</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void repreviewInstall()}>
+              {busy ? '正在生成预览…' : '更新预览'}
+            </Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void applyInstall()}>
+              {busy ? '正在安装…' : '确认安装'}
+            </Button>
+          </div>
+        </section>
+      ) : null}
 
       {catalogState.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取技能目录…</p> : null}
       {catalogState.kind === 'unauthorized' ? <p role="alert" className="text-ui text-red">需要登录后才能管理技能。</p> : null}

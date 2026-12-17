@@ -152,6 +152,7 @@ def test_readme_mentions_agent_skills_settings():
         text = (ROOT / relative).read_text(encoding="utf-8")
         assert token in text, relative
         assert "SKILL.md" in text, relative
+        assert "ZIP" in text, relative
 
 
 def test_issue_templates_are_valid_yaml():

@@ -93,6 +93,51 @@ export interface SkillManageResult extends SkillManagePreview {
   trash_path?: string;
 }
 
+export interface SkillArchiveUpload {
+  project_id: string;
+  archive_id: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+}
+
+export interface SkillInstallPreview {
+  project_id: string;
+  operation: string;
+  summary: string;
+  target: string;
+  skill_name: string;
+  description: string;
+  classification: {
+    category: string;
+    category_description: string;
+    when_to_use: string[];
+    avoid_when: string[];
+  };
+  archive_id: string;
+  archive_hash: string;
+  file_count: number;
+  files: { path: string; size_bytes: number; sha256: string }[];
+  risk: string;
+  before_hash: string | null;
+  after_hash: string | null;
+  diff: string;
+  reversible: boolean;
+}
+
+export interface SkillInstallResult extends SkillInstallPreview {
+  status: string;
+}
+
+export interface SkillInstallPayload {
+  archive_id: string;
+  sha256: string;
+  category?: string;
+  category_description?: string;
+  when_to_use?: string[];
+  avoid_when?: string[];
+}
+
 export type SkillResult<T> =
   | ({ kind: 'ok' } & T)
   | { kind: 'unauthorized' }
@@ -230,6 +275,87 @@ export async function applySettingsSkillManage(
     typeof applied.target !== 'string'
   ) {
     return { kind: 'failed', detail: 'Skill 变更结果响应结构无效' };
+  }
+  return { kind: 'ok', result: applied };
+}
+
+export async function uploadSettingsSkillArchive(
+  projectId: string,
+  file: File,
+): Promise<SkillResult<{ attachment: SkillArchiveUpload }>> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(`/api/agent/skills/install/archive?${query(projectId)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+  } catch {
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload = (await response.json().catch(() => null)) as SkillArchiveUpload | null;
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload) };
+  if (
+    !payload ||
+    payload.project_id !== projectId ||
+    typeof payload.archive_id !== 'string' || !/^[0-9a-f]{32}$/.test(payload.archive_id) ||
+    typeof payload.filename !== 'string' || payload.filename !== file.name ||
+    typeof payload.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(payload.sha256) ||
+    typeof payload.size_bytes !== 'number' || payload.size_bytes !== file.size
+  ) {
+    return { kind: 'failed', detail: 'Skill 压缩包上传响应无效' };
+  }
+  return { kind: 'ok', attachment: payload };
+}
+
+export async function previewInstallSettingsSkill(
+  projectId: string,
+  payload: SkillInstallPayload,
+): Promise<SkillResult<{ preview: SkillInstallPreview }>> {
+  const result = await request<SkillInstallPreview>(
+    'POST',
+    `/api/agent/skills/install/preview?${query(projectId)}`,
+    payload,
+  );
+  if (result.kind !== 'ok') return result;
+  const preview = result.value;
+  if (
+    !preview ||
+    preview.project_id !== projectId ||
+    typeof preview.skill_name !== 'string' ||
+    typeof preview.target !== 'string' ||
+    typeof preview.diff !== 'string' ||
+    typeof preview.archive_id !== 'string' ||
+    typeof preview.archive_hash !== 'string' ||
+    !Array.isArray(preview.files)
+  ) {
+    return { kind: 'failed', detail: 'Skill 安装预览响应结构无效' };
+  }
+  return { kind: 'ok', preview };
+}
+
+export async function applyInstallSettingsSkill(
+  projectId: string,
+  payload: SkillInstallPayload,
+): Promise<SkillResult<{ result: SkillInstallResult }>> {
+  const result = await request<SkillInstallResult>(
+    'POST',
+    `/api/agent/skills/install/apply?${query(projectId)}`,
+    payload,
+  );
+  if (result.kind !== 'ok') return result;
+  const applied = result.value;
+  if (
+    !applied ||
+    applied.project_id !== projectId ||
+    typeof applied.status !== 'string' ||
+    typeof applied.target !== 'string' ||
+    typeof applied.skill_name !== 'string'
+  ) {
+    return { kind: 'failed', detail: 'Skill 安装结果响应结构无效' };
   }
   return { kind: 'ok', result: applied };
 }

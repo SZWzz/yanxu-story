@@ -62,7 +62,7 @@ Recent progress:
 | Our own Agent runtime | Independent MIT project Yanxu Harness: durable execution, tool approvals, recovery backed by operation evidence, context budgets, skills, MCP, goals and extension packs; pinned distribution in this repo | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | Control the Agent's write boundary | Request approval / Approve for me / Full access; high-risk operations keep a separate confirmation; canon changes create Story Commits, and generated text stays in the conversation or candidates | [The author stays in control](#the-author-stays-in-control) |
 | Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/retrieval.md) |
-| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest; extend Agent tools, pages, settings, composer readouts, structured story reads / proposals and provider credential access; **Settings → Agent skills** manages project-level skills; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
+| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest; extend Agent tools, pages, settings, composer readouts, structured story reads / proposals and provider credential access; **Settings → Agent skills** installs ZIP skill packages and manages project-level skills; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
 | Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/desktop.md) |
 | Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/backup-upgrade.md) |
 
@@ -165,7 +165,7 @@ Plugins are not just settings tweaks: they open the workspace to external extens
 
 ### Agent skills
 
-**Settings → Agent skills** lists project and built-in Skills, shows `SKILL.md`, and previews/applies create, update and delete for project Skills. Built-in Skills are read-only; a project Skill with the same name overrides them. Skill text cannot grant tool authority or bypass the active authorization mode.
+**Settings → Agent skills** installs ZIP skill packages, lists project and built-in Skills, shows `SKILL.md`, and previews/applies create, update and delete for project Skills. Installation uploads a `.zip` with `SKILL.md` at its root or in one top-level folder; after confirming the category and use/avoid cues it copies the package to `.storyide/skills/<name>/`, and refuses an existing name. Built-in Skills are read-only; a project Skill with the same name overrides them. Skill text cannot grant tool authority or bypass the active authorization mode.
 
 ## Quick start
 

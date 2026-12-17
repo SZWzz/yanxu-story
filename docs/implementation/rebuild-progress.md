@@ -1,3 +1,10 @@
+## 2026-12-17 设置 → Agent 技能：安装 ZIP 技能包
+
+- 后端：`StoryAgentService` 新增 `upload_skill_archive_for_settings` / `preview_install_skill_for_settings` / `install_skill_for_settings`；`backend/http/routers/agent.py` 新增 `POST /api/agent/skills/install/archive`、`POST /api/agent/skills/install/preview`、`POST /api/agent/skills/install/apply`。上传存到项目私有 `skill-uploads/settings/`；安装沿用 `SkillRuntime.preview_install_uploaded_archive` / `install_uploaded_archive`（大小 / 文件数 / 解压上限、路径与符号链接校验、同名拒绝、原子 rename）。
+- 前端：`services/skills.ts` 新增上传 / 预览 / 安装接口；`SkillsSettingsPanel` 顶栏新增 **安装技能**，选 `.zip` 后展示安装预览、分类选择、use/avoid 提示，确认后刷新目录并打开安装的技能。
+- 测试：`tests/test_agent_skills.py` 新增 2 条设置页安装服务 / 路由测试；`tests/test_http_agent_router.py` 路由数 78→81；`frontend/src/services/skills.test.ts` 新增 2 条；`frontend/src/features/settings/SkillsSettingsPanel.test.tsx` 新增 2 条。
+- 文档：README / README.en.md、`docs/guide/agent.md`、`docs/guide/plugins.md`、`docs/agent-skills.md`、`docs/guide/README.en.md`、`CHANGELOG.md` 同步；`tests/test_readme_docs.py` 的 Agent 技能守卫要求 README 提到 ZIP。
+
 ## 2026-12-17 设置 → Agent 技能管理页
 
 - 后端：`StoryAgentService` 新增 `list_skills_for_settings` / `view_skill_for_settings` / `preview_manage_skill_for_settings` / `apply_manage_skill_for_settings`；`backend/http/routers/agent.py` 新增 `GET /api/agent/skills`、`POST /api/agent/skills/{name}/view`、`POST /api/agent/skills/manage/preview`、`POST /api/agent/skills/manage/apply`。写入仍走 `SkillRuntime` 的 canonical `.storyide/skills/` 路径与预览 / 确认流程。

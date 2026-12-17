@@ -1170,6 +1170,100 @@ class AgentService:
         )
         return {"project_id": project_id, **result}
 
+    def upload_skill_archive_for_settings(
+        self,
+        project_id: str,
+        *,
+        filename: str,
+        archive_bytes: bytes,
+    ) -> dict[str, Any]:
+        """Store one bounded Skill ZIP in the project's private settings upload area.
+
+        The settings page has no conversation. It uses the same bounded parser,
+        private ``skill-uploads`` store and preview/apply install flow as the
+        attached-archive path, under a dedicated per-project session key.
+        """
+
+        import hashlib
+
+        from .agent_skills import MAX_SKILL_ARCHIVE_BYTES, skill_archive_upload_path
+
+        name = str(filename or "")
+        if (
+            len(name) < 5
+            or len(name) > 240
+            or not name.lower().endswith(".zip")
+            or "/" in name
+            or "\\" in name
+            or any(ord(character) < 32 or ord(character) == 127 for character in name)
+        ):
+            raise ValueError("请选择 ZIP 格式的 Skill 压缩包")
+        if not archive_bytes:
+            raise ValueError("Skill 压缩包是空的")
+        if len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES:
+            raise ValueError("Skill 压缩包不能超过 10 MB")
+        runtime = self._settings_skill_runtime(project_id)
+        archive_id = uuid.uuid4().hex
+        archive_path = skill_archive_upload_path(
+            runtime.workspace_root, "settings", archive_id
+        )
+        archive_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        archive_path = skill_archive_upload_path(
+            runtime.workspace_root, "settings", archive_id
+        )
+        with archive_path.open("xb") as handle:
+            handle.write(archive_bytes)
+            handle.flush()
+        return {
+            "project_id": project_id,
+            "archive_id": archive_id,
+            "filename": name,
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "size_bytes": len(archive_bytes),
+        }
+
+    def preview_install_skill_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        result = runtime.preview_install_uploaded_archive(
+            archive_id=str(payload.get("archive_id") or ""),
+            session_id="settings",
+            expected_hash=(
+                str(payload.get("sha256"))
+                if payload.get("sha256") is not None
+                else None
+            ),
+            category=str(payload.get("category") or "unclassified"),
+            category_description=str(payload.get("category_description") or ""),
+            when_to_use=payload.get("when_to_use") or (),
+            avoid_when=payload.get("avoid_when") or (),
+        )
+        return {"project_id": project_id, **result}
+
+    def install_skill_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime = self._settings_skill_runtime(project_id)
+        result = runtime.install_uploaded_archive(
+            archive_id=str(payload.get("archive_id") or ""),
+            session_id="settings",
+            expected_hash=(
+                str(payload.get("sha256"))
+                if payload.get("sha256") is not None
+                else None
+            ),
+            category=str(payload.get("category") or "unclassified"),
+            category_description=str(payload.get("category_description") or ""),
+            when_to_use=payload.get("when_to_use") or (),
+            avoid_when=payload.get("avoid_when") or (),
+        )
+        return {"project_id": project_id, **result}
+
     @staticmethod
     def _compression_history_fingerprint(history: Sequence[Mapping[str, Any]]) -> str:
         payload = json.dumps(

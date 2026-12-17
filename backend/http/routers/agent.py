@@ -1560,6 +1560,61 @@ async def apply_settings_agent_skill_manage(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/skills/install/archive", tags=["Agent"])
+async def upload_settings_agent_skill_archive(
+    file: UploadFile = File(...),
+    project_id: str | None = None,
+):
+    """Upload one bounded Skill ZIP for installation from Settings.
+
+    Settings has no conversation, so this uses the same private per-project
+    upload store under a dedicated ``settings`` session key. No path in the
+    project vault is executed; the archive is bounded by the shared parser.
+    """
+
+    try:
+        archive_bytes = await file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
+        return get_story_agent_service().upload_skill_archive_for_settings(
+            _agent_project_id(project_id),
+            filename=str(file.filename or ""),
+            archive_bytes=archive_bytes,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+    finally:
+        await file.close()
+
+
+@api_router.post("/agent/skills/install/preview", tags=["Agent"])
+async def preview_settings_agent_skill_install(
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_agent_service().preview_install_skill_for_settings(
+            _agent_project_id(project_id),
+            data,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/install/apply", tags=["Agent"])
+async def apply_settings_agent_skill_install(
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_agent_service().install_skill_for_settings(
+            _agent_project_id(project_id),
+            data,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/skill-archives", tags=["Agent"])
 async def upload_agent_skill_archive(
     session_id: str,

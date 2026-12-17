@@ -2,9 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  applyInstallSettingsSkill,
   applySettingsSkillManage,
   fetchSettingsSkills,
+  previewInstallSettingsSkill,
   previewSettingsSkillManage,
+  uploadSettingsSkillArchive,
   viewSettingsSkill,
 } from '../../services/skills';
 import { SkillsSettingsPanel } from './SkillsSettingsPanel';
@@ -14,6 +17,9 @@ vi.mock('../../services/skills', () => ({
   viewSettingsSkill: vi.fn(),
   previewSettingsSkillManage: vi.fn(),
   applySettingsSkillManage: vi.fn(),
+  uploadSettingsSkillArchive: vi.fn(),
+  previewInstallSettingsSkill: vi.fn(),
+  applyInstallSettingsSkill: vi.fn(),
 }));
 
 const FINGERPRINT = 'a'.repeat(64);
@@ -132,6 +138,69 @@ beforeEach(() => {
       status: payload.action === 'delete' ? 'deleted' : 'applied',
     },
   }));
+  vi.mocked(uploadSettingsSkillArchive).mockResolvedValue({
+    kind: 'ok',
+    attachment: {
+      project_id: 'alpha',
+      archive_id: 'e'.repeat(32),
+      filename: 'demo-skill.zip',
+      sha256: 'f'.repeat(64),
+      size_bytes: 42,
+    },
+  });
+  vi.mocked(previewInstallSettingsSkill).mockResolvedValue({
+    kind: 'ok',
+    preview: {
+      project_id: 'alpha',
+      operation: 'install_attached_skill_archive',
+      summary: '安装 Skill demo-skill（unclassified，1 个文件）',
+      target: '.storyide/skills/demo-skill',
+      skill_name: 'demo-skill',
+      description: 'Installed from a settings ZIP.',
+      classification: {
+        category: 'unclassified',
+        category_description: '尚未归类；没有足够的路由信息',
+        when_to_use: [],
+        avoid_when: [],
+      },
+      archive_id: 'e'.repeat(32),
+      archive_hash: 'f'.repeat(64),
+      file_count: 1,
+      files: [{ path: 'SKILL.md', size_bytes: 42, sha256: 'f'.repeat(64) }],
+      risk: 'high',
+      before_hash: null,
+      after_hash: 'f'.repeat(64),
+      diff: '+SKILL.md',
+      reversible: true,
+    },
+  });
+  vi.mocked(applyInstallSettingsSkill).mockResolvedValue({
+    kind: 'ok',
+    result: {
+      project_id: 'alpha',
+      operation: 'install_attached_skill_archive',
+      summary: '安装 Skill demo-skill（unclassified，1 个文件）',
+      target: '.storyide/skills/demo-skill',
+      skill_name: 'demo-skill',
+      description: 'Installed from a settings ZIP.',
+      classification: {
+        category: 'unclassified',
+        category_description: '尚未归类；没有足够的路由信息',
+        when_to_use: [],
+        avoid_when: [],
+      },
+      archive_id: 'e'.repeat(32),
+      archive_hash: 'f'.repeat(64),
+      file_count: 1,
+      files: [{ path: 'SKILL.md', size_bytes: 42, sha256: 'f'.repeat(64) }],
+      risk: 'high',
+      before_hash: null,
+      after_hash: 'f'.repeat(64),
+      diff: '+SKILL.md',
+      reversible: true,
+      status: 'installed',
+    },
+  });
 });
 
 describe('SkillsSettingsPanel', () => {
@@ -188,5 +257,44 @@ describe('SkillsSettingsPanel', () => {
     vi.mocked(fetchSettingsSkills).mockResolvedValue({ kind: 'failed', detail: '目录不可读' });
     render(<SkillsSettingsPanel projectId="alpha" />);
     expect((await screen.findByRole('alert')).textContent).toContain('目录不可读');
+  });
+});
+
+describe('SkillsSettingsPanel install', () => {
+  it('uploads a ZIP, previews it and confirms installation', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+
+    await waitFor(() => expect(uploadSettingsSkillArchive).toHaveBeenCalledWith('alpha', file));
+    expect(await screen.findByText('安装技能：demo-skill')).toBeTruthy();
+    expect((screen.getByLabelText('安装预览')).textContent).toContain('SKILL.md');
+    expect(previewInstallSettingsSkill).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({
+        archive_id: 'e'.repeat(32),
+        sha256: 'f'.repeat(64),
+        category: 'unclassified',
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
+    await waitFor(() => expect(applyInstallSettingsSkill).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ archive_id: 'e'.repeat(32), sha256: 'f'.repeat(64) }),
+    ));
+    expect(await screen.findByText('已安装技能 demo-skill。')).toBeTruthy();
+  });
+
+  it('rejects non-ZIP files before uploading', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    const file = new File(['not a zip'], 'notes.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+    expect((await screen.findByRole('alert')).textContent).toContain('请选择 ZIP 格式的 Skill 压缩包');
+    expect(uploadSettingsSkillArchive).not.toHaveBeenCalled();
   });
 });
