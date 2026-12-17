@@ -153,6 +153,7 @@ def test_readme_mentions_agent_skills_settings():
         assert token in text, relative
         assert "SKILL.md" in text, relative
         assert "ZIP" in text, relative
+        assert "卸载" in text or "uninstall" in text, relative
 
 
 def test_issue_templates_are_valid_yaml():

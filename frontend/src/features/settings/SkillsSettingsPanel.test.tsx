@@ -210,10 +210,27 @@ describe('SkillsSettingsPanel', () => {
     expect(await screen.findByRole('button', { name: '查看技能 story-review' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '查看技能 humanized-chinese-prose' })).toBeTruthy();
 
+    expect(screen.getByRole('list', { name: '技能列表' }).className).toContain('@3xl:grid-cols-2');
+    expect(screen.queryByRole('button', { name: '卸载技能 humanized-chinese-prose' })).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: '查看技能 humanized-chinese-prose' }));
     expect(await screen.findByText(/内置技能只读/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '卸载技能 humanized-chinese-prose' })).toBeNull();
+  });
+
+  it('opens a skill detail view from the card and returns to the list', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看技能 story-review' }));
+
+    expect(await screen.findByRole('heading', { name: 'story-review' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'SKILL.md' })).toBeTruthy();
+    expect(screen.getByLabelText('技能内容').textContent).toContain('Keep the author voice');
+    expect(screen.getByRole('button', { name: '返回技能列表' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '查看技能 story-review' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回技能列表' }));
+    expect(await screen.findByRole('button', { name: '查看技能 story-review' })).toBeTruthy();
   });
 
   it('previews and applies a new project skill', async () => {
@@ -238,19 +255,62 @@ describe('SkillsSettingsPanel', () => {
     await waitFor(() => expect(fetchSettingsSkills).toHaveBeenCalledTimes(2));
   });
 
-  it('previews and deletes a project skill', async () => {
+  it('uninstalls a project skill from its card after inline confirmation', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '卸载技能 story-review' }));
+
+    expect(await screen.findByRole('group', { name: '确认卸载技能 story-review' })).toBeTruthy();
+    expect(screen.getByText(/卸载后移入回收站/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
+
+    await waitFor(() => expect(previewSettingsSkillManage).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ action: 'delete', name: 'story-review' }),
+    ));
+    await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ action: 'delete', name: 'story-review' }),
+    ));
+    expect(await screen.findByText('已卸载技能 story-review。')).toBeTruthy();
+  });
+
+  it('cancels an inline uninstall without calling preview or apply', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '卸载技能 story-review' }));
+    expect(await screen.findByRole('group', { name: '确认卸载技能 story-review' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('group', { name: '确认卸载技能 story-review' })).toBeNull();
+    expect(previewSettingsSkillManage).not.toHaveBeenCalled();
+    expect(applySettingsSkillManage).not.toHaveBeenCalled();
+  });
+
+  it('uninstalls a project skill from the detail view and returns to the list', async () => {
     render(<SkillsSettingsPanel projectId="alpha" />);
     fireEvent.click(await screen.findByRole('button', { name: '查看技能 story-review' }));
-    expect(await screen.findByText(/Keep the author voice/)).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'story-review' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
-    expect(await screen.findByText('delete Skill story-review')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '卸载技能 story-review' }));
+    expect(await screen.findByRole('group', { name: '确认卸载技能 story-review' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
 
     await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith(
       'alpha',
       expect.objectContaining({ action: 'delete', name: 'story-review' }),
     ));
+    expect(await screen.findByRole('button', { name: '查看技能 story-review' })).toBeTruthy();
+    expect(await screen.findByText('已卸载技能 story-review。')).toBeTruthy();
+  });
+
+  it('shows an uninstall failure inside the confirmation strip', async () => {
+    vi.mocked(previewSettingsSkillManage).mockResolvedValue({ kind: 'failed', detail: 'skill changed since preview (hash mismatch)' });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '卸载技能 story-review' }));
+    expect(await screen.findByRole('group', { name: '确认卸载技能 story-review' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('skill changed since preview');
+    expect(applySettingsSkillManage).not.toHaveBeenCalled();
   });
 
   it('shows a catalog failure without pretending the list is empty', async () => {

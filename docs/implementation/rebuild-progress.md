@@ -1,3 +1,10 @@
+## 2026-12-17 设置 → Agent 技能：卡片卸载与详情页
+
+- 前端：`SkillsSettingsPanel` 改为全宽两列卡片网格；卡片主体可点击进入详情，去掉单独的「查看」按钮；项目技能卡片右上角增加「卸载」，点击后在卡片内展开确认条（与插件卸载一致），确认后调用现有 `manage/preview` + `manage/apply` 的 `delete` 动作，移入 `.storyide/trash/skills/` 回收站。
+- 详情视图：返回技能列表、标题与来源 / 分类徽标、描述、编辑 / 卸载操作；左侧 `SKILL.md` 只读预览，右侧技能信息与路由提示；内置技能只读，不显示编辑 / 卸载。返回列表时恢复焦点到原卡片；Esc 可返回。
+- 测试：`frontend/src/features/settings/SkillsSettingsPanel.test.tsx` 新增卡片进入详情、返回、卡片卸载、取消卸载、详情卸载、卸载失败等用例；`tests/test_readme_docs.py` 的 Agent 技能守卫补充卸载文案。
+- 文档：README / README.en.md、`docs/guide/agent.md`、`docs/guide/plugins.md`、`docs/agent-skills.md`、`docs/guide/README.en.md`、`CHANGELOG.md` 同步；设计提案标记为已确认。
+
 ## 2026-12-17 设置 → Agent 技能：安装 ZIP 技能包
 
 - 后端：`StoryAgentService` 新增 `upload_skill_archive_for_settings` / `preview_install_skill_for_settings` / `install_skill_for_settings`；`backend/http/routers/agent.py` 新增 `POST /api/agent/skills/install/archive`、`POST /api/agent/skills/install/preview`、`POST /api/agent/skills/install/apply`。上传存到项目私有 `skill-uploads/settings/`；安装沿用 `SkillRuntime.preview_install_uploaded_archive` / `install_uploaded_archive`（大小 / 文件数 / 解压上限、路径与符号链接校验、同名拒绝、原子 rename）。

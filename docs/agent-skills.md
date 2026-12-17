@@ -10,7 +10,7 @@ For the user-facing overview, see [Plugins and skills](guide/plugins.md) and [Pl
 
 ## Managing Skills in Settings
 
-**Settings → Agent skills** installs ZIP skill packages, lists project and built-in Skills, shows `SKILL.md`, and previews/applies create, update and delete for project Skills. Installation uploads a `.zip` with `SKILL.md` at its root or in one top-level folder; after confirming the category and use/avoid cues it copies the package to `.storyide/skills/<name>/`, and refuses an existing name. Built-in Skills are read-only; a project Skill with the same name overrides them. Writes still go through the canonical `.storyide/skills/` path and require explicit confirmation.
+**Settings → Agent skills** installs ZIP skill packages, lists project and built-in Skills in a full-width two-column card grid, and opens a detail view with `SKILL.md`, skill information and routing cues when a card is clicked. Project cards can be uninstalled after an inline confirmation; uninstall moves the skill to the recoverable `.storyide/trash/skills/` trash. Installation uploads a `.zip` with `SKILL.md` at its root or in one top-level folder; after confirming the category and use/avoid cues it copies the package to `.storyide/skills/<name>/`, and refuses an existing name. Built-in Skills are read-only; a project Skill with the same name overrides them. Writes still go through the canonical `.storyide/skills/` path and require explicit confirmation.
 
 ## Skill locations
 
