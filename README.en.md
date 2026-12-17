@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
+  <a href="docs/guide/plugins.md"><img src="https://img.shields.io/badge/Plugins-.yxplugin-0EA5E9?style=flat-square" alt="Plugins" /></a>
   <img src="https://img.shields.io/badge/SQLite-local-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
   <img src="https://img.shields.io/badge/Local--first-no%20telemetry-17556b?style=flat-square" alt="Local-first" />
 </p>
@@ -23,6 +24,7 @@
   <a href="#quick-start"><strong>🚀 Quick start</strong></a> ·
   <a href="#feature-preview">Feature preview</a> ·
   <a href="#our-own-agent-harness">Harness</a> ·
+  <a href="#plugin-and-extension-capabilities">Plugins</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#contributing">Contributing</a> ·
   <a href="https://github.com/SZWzz/yanxu-story">GitHub</a>
@@ -60,7 +62,7 @@ Recent progress:
 | Our own Agent runtime | Independent MIT project Yanxu Harness: durable execution, tool approvals, recovery backed by operation evidence, context budgets, skills, MCP, goals and extension packs; pinned distribution in this repo | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | Control the Agent's write boundary | Request approval / Approve for me / Full access; high-risk operations keep a separate confirmation; canon changes create Story Commits, and generated text stays in the conversation or candidates | [The author stays in control](#the-author-stays-in-control) |
 | Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/retrieval.md) |
-| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest, page/tool/settings extensions; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
+| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest; extend Agent tools, pages, settings, composer readouts, structured story reads / proposals and provider credential access; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
 | Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/desktop.md) |
 | Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/backup-upgrade.md) |
 
@@ -133,6 +135,33 @@ The Agent runtime is not a black box hidden in `backend/`; it is the independent
 This repository pins the distribution through `vendor/harness/` (`pyproject.toml` pins `yanxu-harness==0.6.0a1`), and `packages/agent-harness/` keeps the source and MIT license. The host (Yanxu Story) owns identity, permissions, business data, approvals and Story Commit boundaries; the Harness owns the loop, messages, streams, queues, cancellation and recovery. See [Agent and authorization](docs/guide/README.en.md#agent-and-authorization) for usage and the [Agent Core contract](docs/architecture/agent-core-contract.md) for the development boundary.
 
 > To use it standalone or embed it in your own Python application: <https://github.com/SZWzz/yanxu-harness>
+
+## Plugin and extension capabilities
+
+Plugins are not just settings tweaks: they open the workspace to external extensions. Signed `.yxplugin` packages run in an isolated child-process sandbox, are authorized by their manifest, and can extend Agent tools, pages, settings, composer readouts, structured story reads / proposals and provider credential access.
+
+### What can be extended
+
+| Extension point | What it can do | Permission / boundary |
+| --- | --- | --- |
+| Agent tools | Register read-only tools for the Agent; they go through the existing tool gateway, approvals, audit, result limits and timeouts | `agent:tools`; first version accepts only `access: read` / `risk: low` |
+| Pages | Declarative pages (`markdown` / `list` / `dashboard`) or sandbox iframe pages | `ui:pages`; iframe has no `allow-same-origin`, so it cannot read the host DOM / cookie / storage |
+| Settings | JSON Schema settings form stored in the plugin's private directory; changing settings restarts the plugin process | `ui:pages`; host validates against the schema |
+| Host slots | `composer.dock` readout under the composer; `settings.section` block in Settings | `ui:pages`; closed allowlist, relative routes only |
+| Structured story | Read characters, chapters, relationships, etc.; submit pending proposals, never commit | `story:read` / `story:propose`; proposals go through Story ChangeSet and only become canon after author adoption |
+| Provider credentials | Read the API key of a whitelisted provider (currently `command-code`) | `provider:read`; clearly marked at install time; the key is returned only over stdio RPC, never in HTTP / logs |
+| Note hooks / routes | Note lifecycle hooks, plugin routes `/api/plugins/<id>/…`, private storage, network, logs | `notes:read` / `notes:write` / `network` / `storage` / `log` |
+
+### Security and boundaries
+
+- Only signed `.yxplugin` packages are accepted; the first install shows the publisher and public-key fingerprint, and a changed fingerprint is refused.
+- Unknown permissions are refused; without `notes:read` a plugin cannot receive prose, and without `notes:write` it cannot change prose.
+- Plugins cannot directly modify SQLite / canon or bypass Story Commit; writes go through the staged / commit boundary.
+- Plugins run in an isolated child-process sandbox; macOS uses `sandbox-exec`, Linux uses `bwrap`; Windows AppContainer support is not complete, so plugins currently refuse to run on Windows.
+- The plugin market is not configured by default; **Settings → Plugins** installs `.yxplugin` manually. Market and manual installs share the same signature, trust and permission flow.
+- Reference implementations and signed packages live in `plugins/contrib/`; see [Plugins](docs/PLUGINS.md) and the [Plugins and skills](docs/guide/plugins.md) guide.
+
+> Only install publishers you trust. A plugin runs in a child process, but it is still a real program.
 
 ## Quick start
 

@@ -130,6 +130,19 @@ def test_readme_capability_table_links_to_user_guide():
         assert "docs/implementation/" not in section, relative
 
 
+def test_readme_highlights_plugin_extensions():
+    cases = (
+        ("README.md", "## 插件与扩展能力"),
+        ("README.en.md", "## Plugin and extension capabilities"),
+    )
+    for relative, heading in cases:
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        assert heading in text, relative
+        section = text.split(heading, 1)[1].split("\n## ", 1)[0]
+        for token in ("agent:tools", "ui:pages", "story:propose", "provider:read", "notes:read", "notes:write"):
+            assert token in section, f"{relative}: {token}"
+
+
 def test_issue_templates_are_valid_yaml():
     for relative in ISSUE_TEMPLATES:
         path = ROOT / relative

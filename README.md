@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
+  <a href="docs/guide/plugins.md"><img src="https://img.shields.io/badge/Plugins-.yxplugin-0EA5E9?style=flat-square" alt="Plugins" /></a>
   <img src="https://img.shields.io/badge/SQLite-local-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
   <img src="https://img.shields.io/badge/Local--first-no%20telemetry-17556b?style=flat-square" alt="Local-first" />
 </p>
@@ -23,6 +24,7 @@
   <a href="#快速开始"><strong>🚀 快速开始</strong></a> ·
   <a href="#功能预览">功能预览</a> ·
   <a href="#自研-agent-harness">自研 Harness</a> ·
+  <a href="#插件与扩展能力">插件扩展</a> ·
   <a href="#文档导航">文档导航</a> ·
   <a href="#参与项目">参与项目</a> ·
   <a href="https://github.com/SZWzz/yanxu-story">GitHub</a>
@@ -60,7 +62,7 @@
 | 自研 Agent 运行时 | 独立 MIT 项目 Yanxu Harness：持久执行、工具审批、操作证据恢复、上下文预算、技能、MCP、目标与扩展包；本仓库固定发行物接入 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | 控制 Agent 写入边界 | 请求批准 / 帮我批准 / 完全访问权限；高风险操作单独确认；正典变更生成 Story Commit，生成文本先留在对话或候选中 | [作者始终掌控](#作者始终掌控) |
 | 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/retrieval.md) |
-| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单、页面/工具/设置扩展；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
+| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单；可扩展 Agent 工具、页面、设置、输入框读数、结构化故事读取 / 提案与 Provider 凭据读取；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
 | 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/desktop.md) |
 | 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/backup-upgrade.md) |
 
@@ -133,6 +135,33 @@ Agent 运行时不是藏在 `backend/` 里的黑盒，而是独立的 MIT 项目
 本仓库通过 `vendor/harness/` 固定发行物接入（`pyproject.toml` 钉 `yanxu-harness==0.6.0a1`），`packages/agent-harness/` 保留源码与 MIT 许可。宿主（砚叙故事台）负责身份、权限、业务数据、审批与 Story Commit 边界；Harness 负责循环、消息、流、队列、取消与恢复。使用说明见 [Agent 与授权](docs/guide/README.md#agent-与授权)；开发边界见 [Agent Core 行为合同](docs/architecture/agent-core-contract.md)。
 
 > 想单独使用或嵌入自己的 Python 应用：<https://github.com/SZWzz/yanxu-harness>
+
+## 插件与扩展能力
+
+插件不是“改几个设置”，而是把工作台的能力开放给外部扩展：签名 `.yxplugin` 包在独立子进程沙箱中运行，按清单授权，可以扩展 Agent 工具、页面、设置、输入框读数、结构化故事读取 / 提案与 Provider 凭据读取。
+
+### 可以扩展什么
+
+| 扩展点 | 能做什么 | 权限 / 边界 |
+| --- | --- | --- |
+| Agent 工具 | 向 Agent 注册只读工具；走现有工具网关、审批、审计、结果上限与超时 | `agent:tools`；第一版只接受 `access: read` / `risk: low` |
+| 页面 | 声明式页面（`markdown` / `list` / `dashboard`）或 sandbox iframe 页面 | `ui:pages`；iframe 无 `allow-same-origin`，不能读主应用 DOM / cookie / storage |
+| 设置 | JSON Schema 设置表单，保存在插件私有目录；设置变更会重启插件进程 | `ui:pages`；宿主按 schema 校验 |
+| 宿主插槽 | `composer.dock` 输入框下方只读读数；`settings.section` 设置页区块 | `ui:pages`；封闭白名单，只接受相对路由 |
+| 结构化故事 | 只读读取人物、章节、关系等；提交待审阅提案，不能 commit | `story:read` / `story:propose`；提案走 Story ChangeSet，作者采用后才写入 |
+| Provider 凭据 | 读取白名单内模型供应商（目前 `command-code`）的 API Key | `provider:read`；安装时明确标注，密钥只经 stdio RPC 返回，不进 HTTP / 日志 |
+| 笔记 Hook / 路由 | 笔记生命周期 Hook、插件路由 `/api/plugins/<id>/…`、私有存储、网络、日志 | `notes:read` / `notes:write` / `network` / `storage` / `log` |
+
+### 安全与边界
+
+- 只接受签名 `.yxplugin` 包；首次安装显示发布者与公钥指纹，指纹变化拒绝安装。
+- 未知权限拒绝安装；没有 `notes:read` 收不到正文，没有 `notes:write` 改不动正文。
+- 插件不能直接改 SQLite / 正典或绕过 Story Commit；写入只能走 staged / commit 边界。
+- 插件在独立子进程沙箱中运行；macOS 使用 `sandbox-exec`，Linux 使用 `bwrap`；Windows AppContainer 适配尚未完成，当前 Windows 上插件拒绝运行。
+- 插件市场默认未配置；**设置 → 插件** 可手动安装 `.yxplugin`。市场安装与手动安装共用验签、信任与权限流程。
+- 参考实现与签名包在 `plugins/contrib/`；插件文档见 [docs/PLUGINS.md](docs/PLUGINS.md)，使用指南见 [插件与技能](docs/guide/plugins.md)。
+
+> 只安装你信任的发布者。插件运行在子进程里，但仍是一个真实的程序。
 
 ## 快速开始
 

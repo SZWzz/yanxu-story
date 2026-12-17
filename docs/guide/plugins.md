@@ -2,6 +2,18 @@
 
 插件用于扩展工作台：签名 `.yxplugin` 包在独立子进程沙箱中运行，按清单授权，可提供页面、设置、Agent 工具与结构化故事读取 / 提案。技能用于给 Agent 提供可复用的写作方法与流程。
 
+## 可以扩展什么
+
+| 扩展点 | 能做什么 | 权限 / 边界 |
+| --- | --- | --- |
+| Agent 工具 | 向 Agent 注册只读工具；走现有工具网关、审批、审计、结果上限与超时 | `agent:tools`；第一版只接受 `access: read` / `risk: low` |
+| 页面 | 声明式页面（`markdown` / `list` / `dashboard`）或 sandbox iframe 页面 | `ui:pages`；iframe 无 `allow-same-origin`，不能读主应用 DOM / cookie / storage |
+| 设置 | JSON Schema 设置表单，保存在插件私有目录；设置变更会重启插件进程 | `ui:pages`；宿主按 schema 校验 |
+| 宿主插槽 | `composer.dock` 输入框下方只读读数；`settings.section` 设置页区块 | `ui:pages`；封闭白名单，只接受相对路由 |
+| 结构化故事 | 只读读取人物、章节、关系等；提交待审阅提案，不能 commit | `story:read` / `story:propose`；提案走 Story ChangeSet，作者采用后才写入 |
+| Provider 凭据 | 读取白名单内模型供应商（目前 `command-code`）的 API Key | `provider:read`；安装时明确标注，密钥只经 stdio RPC 返回，不进 HTTP / 日志 |
+| 笔记 Hook / 路由 | 笔记生命周期 Hook、插件路由 `/api/plugins/<id>/…`、私有存储、网络、日志 | `notes:read` / `notes:write` / `network` / `storage` / `log` |
+
 ## 适合什么时候打开
 
 - 需要安装、升级、停用或卸载插件。
@@ -77,6 +89,7 @@
 
 - 只接受签名 `.yxplugin` 包；旧式 `plugins/*.py` 不再加载。
 - 插件在独立子进程沙箱中运行，但仍是一个真实程序；只安装你信任的发布者。
+- 插件在独立子进程沙箱中运行；macOS 使用 `sandbox-exec`，Linux 使用 `bwrap`；Windows AppContainer 适配尚未完成，当前 Windows 上插件拒绝运行。
 - 未知权限拒绝安装；没有 `notes:read` 收不到正文，没有 `notes:write` 改不动正文。
 - 插件市场默认未配置；手动安装不需要市场。
 - 插件不能直接改 SQLite / 正典或绕过 Story Commit；写入只能走 staged / commit 边界。
