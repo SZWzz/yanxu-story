@@ -52,17 +52,17 @@ Recent progress:
 
 | What you want to do | How the workspace helps | Learn more |
 | --- | --- | --- |
-| Write and revise chapters | Markdown editing, preview, save, autosave, chapters and revisions; chapter tasks and review reports keep goals, people, references and draft state together | [Author workflow acceptance](docs/implementation/agent-author-workflow-acceptance.md) |
-| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [Materials acceptance](docs/implementation/author-materials-acceptance.md) |
-| Plan the book and chapters | Book/chapter blueprints, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [Blueprint acceptance](docs/implementation/blueprint-acceptance.md) |
-| Deliver a finished manuscript | Markdown, HTML, EPUB and DOCX; preflight checks, delivery history and issue navigation | [Blueprint and delivery acceptance](docs/implementation/blueprint-acceptance.md) |
-| Create with an Agent | Sessions, streaming events, cancel/retry/resume, context preview, tool calls, plans, subtasks, long tasks, memory, goals, skills, MCP and local retrieval | [Agent core contract](docs/architecture/agent-core-contract.md) |
+| Write and revise chapters | Markdown editing, preview, save, autosave, chapters and revisions; chapter tasks and review reports keep goals, people, references and draft state together | [User guide: Manuscripts and chapters](docs/guide/README.en.md#manuscripts-and-chapters) |
+| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [User guide: Story materials](docs/guide/README.en.md#story-materials) |
+| Plan the book and chapters | Book/chapter blueprints, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [User guide: Blueprints](docs/guide/README.en.md#blueprints) |
+| Deliver a finished manuscript | Markdown, HTML, EPUB and DOCX; preflight checks, delivery history and issue navigation | [User guide: Delivery](docs/guide/README.en.md#delivery) |
+| Create with an Agent | Sessions, streaming events, cancel/retry/resume, context preview, tool calls, plans, subtasks, long tasks, memory, goals, skills, MCP and local retrieval | [User guide: Agent and authorization](docs/guide/README.en.md#agent-and-authorization) |
 | Our own Agent runtime | Independent MIT project Yanxu Harness: durable execution, tool approvals, recovery backed by operation evidence, context budgets, skills, MCP, goals and extension packs; pinned distribution in this repo | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | Control the Agent's write boundary | Request approval / Approve for me / Full access; high-risk operations keep a separate confirmation; canon changes create Story Commits, and generated text stays in the conversation or candidates | [The author stays in control](#the-author-stays-in-control) |
-| Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [Local retrieval models](docs/implementation/local-rag-models.md) |
-| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest, page/tool/settings extensions; a built-in writing skill and project-level skill directories | [Plugins](docs/PLUGINS.md) · [Skills](docs/agent-skills.md) |
-| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [Desktop progress](docs/implementation/electron-desktop-progress.md) |
-| Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [Upgrade proof](docs/implementation/n-upgrade-proof.md) |
+| Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/README.en.md#retrieval-and-local-models) |
+| Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest, page/tool/settings extensions; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/README.en.md#plugins-and-skills) |
+| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/README.en.md#desktop) |
+| Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/README.en.md#backup-upgrade-and-restore) |
 
 ## The author stays in control
 
@@ -130,7 +130,7 @@ The Agent runtime is not a black box hidden in `backend/`; it is the independent
 - **Optional MCP and extension packs**: stdio / Streamable HTTP MCP clients; explicitly bound tool/skill/MCP extension packs; read-only diagnostics and offline task evaluation.
 - **Zero third-party runtime dependencies in the base package**: Python 3.10+, current `0.6.0a1` alpha; optional adapters are installed on demand.
 
-This repository pins the distribution through `vendor/harness/` (`pyproject.toml` pins `yanxu-harness==0.6.0a1`), and `packages/agent-harness/` keeps the source and MIT license. The host (Yanxu Story) owns identity, permissions, business data, approvals and Story Commit boundaries; the Harness owns the loop, messages, streams, queues, cancellation and recovery. See the [Agent Core contract](docs/architecture/agent-core-contract.md) for the boundary.
+This repository pins the distribution through `vendor/harness/` (`pyproject.toml` pins `yanxu-harness==0.6.0a1`), and `packages/agent-harness/` keeps the source and MIT license. The host (Yanxu Story) owns identity, permissions, business data, approvals and Story Commit boundaries; the Harness owns the loop, messages, streams, queues, cancellation and recovery. See [Agent and authorization](docs/guide/README.en.md#agent-and-authorization) for usage and the [Agent Core contract](docs/architecture/agent-core-contract.md) for the development boundary.
 
 > To use it standalone or embed it in your own Python application: <https://github.com/SZWzz/yanxu-harness>
 
@@ -205,7 +205,7 @@ python desktop/scripts/smoke-sidecar.py
 npm --prefix desktop run make      # macOS .dmg/.zip; Windows NSIS YanxuStorySetup.exe
 ```
 
-Current artifacts are **unsigned test builds**: macOS Gatekeeper and Windows SmartScreen will warn. Public distribution still needs signing/notarization. Status, artifact hashes and unverified items are in [desktop progress](docs/implementation/electron-desktop-progress.md).
+Current artifacts are **unsigned test builds**: macOS Gatekeeper and Windows SmartScreen will warn. Public distribution still needs signing/notarization. See [Desktop](docs/guide/README.en.md#desktop) for usage; status, artifact hashes and unverified items are in [desktop progress](docs/implementation/electron-desktop-progress.md).
 
 ## Feature preview
 
@@ -239,6 +239,16 @@ The screenshots below come from the repository's UI verification records and use
 
 The full documentation index is [docs/README.md](docs/README.md).
 
+### User guide
+
+| What you want to know | Start here |
+| --- | --- |
+| How features work and where to find them | [User guide](docs/guide/README.en.md) |
+| Plugins and skills | [User guide: Plugins and skills](docs/guide/README.en.md#plugins-and-skills) |
+| License and third-party components | [LICENSE](LICENSE) · [Third-party license index](docs/licenses/README.md) · [Harness third-party notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
+
+### Development and implementation
+
 | What you want to know | Start here |
 | --- | --- |
 | Product positioning, users and design principles | [PRODUCT.md](PRODUCT.md) · [Project plan](docs/PROJECT_PLAN.md) · [Future work](docs/FUTURE_WORK.md) |
@@ -246,12 +256,10 @@ The full documentation index is [docs/README.md](docs/README.md).
 | Current implementation progress and verification | [Rebuild progress](docs/implementation/rebuild-progress.md) · [Project scorecard](docs/implementation/reviews/2026-12-02-project-scorecard.md) |
 | Agent behavior contract and architecture decisions | [Agent core contract](docs/architecture/agent-core-contract.md) · [Plugin ADR](docs/architecture/adr-plugin-packages-and-sandbox.md) · [Electron ADR](docs/architecture/adr-0.6.0-electron-desktop-shell.md) |
 | Agent runtime (Harness) | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) · [Agent core contract](docs/architecture/agent-core-contract.md) · [Harness third-party notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
-| Plugins and skills | [Plugins](docs/PLUGINS.md) · [Plugin system handoff](docs/implementation/plugin-system-handoff-2026-12-14.md) · [Agent skills](docs/agent-skills.md) |
-| Desktop | [Desktop progress](docs/implementation/electron-desktop-progress.md) · [Three-platform packaging record](docs/implementation/desktop-alpha-2026-11-04.md) |
-| Retrieval and local models | [Local advanced retrieval models](docs/implementation/local-rag-models.md) · [Vector retrieval research](docs/implementation/2026-10-04-vector-retrieval-research.md) · [sqlite-vec evaluation](docs/implementation/2026-10-04-sqlite-vec-benefit-evaluation.md) |
-| Data upgrade and recovery | [Upgrade proof](docs/implementation/n-upgrade-proof.md) · [Backup and recovery](#data-and-privacy) |
-| Materials, blueprint and author workflow | [Materials acceptance](docs/implementation/author-materials-acceptance.md) · [Blueprint acceptance](docs/implementation/blueprint-acceptance.md) · [Author workflow acceptance](docs/implementation/agent-author-workflow-acceptance.md) |
-| License and third-party components | [LICENSE](LICENSE) · [Third-party license index](docs/licenses/README.md) · [Harness third-party notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
+| Plugin and skill implementation | [Plugins](docs/PLUGINS.md) · [Plugin system handoff](docs/implementation/plugin-system-handoff-2026-12-14.md) · [Agent skills](docs/agent-skills.md) |
+| Desktop implementation and packaging | [Desktop progress](docs/implementation/electron-desktop-progress.md) · [Three-platform packaging record](docs/implementation/desktop-alpha-2026-11-04.md) |
+| Retrieval implementation and research | [Local advanced retrieval models](docs/implementation/local-rag-models.md) · [Vector retrieval research](docs/implementation/2026-10-04-vector-retrieval-research.md) · [sqlite-vec evaluation](docs/implementation/2026-10-04-sqlite-vec-benefit-evaluation.md) |
+| Materials, blueprint and author workflow acceptance | [Materials acceptance](docs/implementation/author-materials-acceptance.md) · [Blueprint acceptance](docs/implementation/blueprint-acceptance.md) · [Author workflow acceptance](docs/implementation/agent-author-workflow-acceptance.md) |
 | Brand and UI assets | [Brand guidelines](docs/brand-guidelines.md) · [About page record](docs/implementation/about-settings-2026-10-20.md) |
 
 ## Development and tests

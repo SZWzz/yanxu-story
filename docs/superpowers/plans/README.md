@@ -1,3 +1,5 @@
+2026-12-17 README 链接校准（**完成**）：新增 `docs/guide/README.md` 与 `docs/guide/README.en.md`；README 的「了解更多」改为用户指南锚点，开发 / 验收文档集中到「开发与实现」；`docs/README.md` 增加使用指南入口；验证 102 passed、docs anchor exit 0、`git diff --check` exit 0。
+
 2026-12-16 README 增加自研 Agent Harness 亮点（**完成**）：中文主 README 与英文版新增 Harness 章节、徽章、能力矩阵、文档导航、相关项目与许可证说明，链接独立 MIT 项目 `https://github.com/SZWzz/yanxu-harness`；`docs/README.md` 与 `CHANGELOG.md` 同步；验证 101 passed、docs anchor exit 0、`git diff --check` exit 0。
 
 2026-12-16 开源前清理（**完成**）：删除 `.planning/` 旧计划执行产物、工具缓存与过期构建输出；保留真实 vault、运行中插件运行时、当前 `frontend/dist/`、tracked 证据与历史计划；计划索引状态校准。验证 100 passed、docs anchor exit 0、`git diff --check` exit 0。

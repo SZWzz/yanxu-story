@@ -1,3 +1,10 @@
+## 2026-12-17 README 链接校准：用户指南与开发文档分层
+
+- 新增 `docs/guide/README.md` 与 `docs/guide/README.en.md`：面向作者的使用指南，覆盖工作区 / 项目、文稿、故事资料、蓝图、交付、Agent 与授权、检索与本地模型、插件与技能、桌面、备份升级、数据隐私、已知限制与相关文档。
+- README 的「能做什么」表「了解更多」全部改为用户指南锚点；开发 / 验收文档集中到「文档导航 → 开发与实现」；`docs/README.md` 增加使用指南入口。
+- 参考 `AI-Novel-Writing-Assistant` 的 `docs/public` 用户文档与 `docs/wiki` / `docs/plans` 内部分层，本仓库用 `docs/guide/` 作为用户文档层，`docs/implementation/`、`docs/architecture/`、`docs/superpowers/` 保留开发与历史记录。
+- 验证：`tests/test_readme_docs.py` 新增能力表链接守卫；文档 / 许可 / 品牌 / 发布路径守卫 **102 passed**；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 退出码 0。
+
 ## 2026-12-16 README 增加自研 Agent Harness 亮点
 
 - 中文主 README 与英文版新增「自研 Agent Harness / Our own Agent Harness」章节：说明 `yanxu-harness` 是独立 MIT 项目，列出持久执行、工具审批、操作证据恢复、受管上下文、技能/计划/任务、MCP/扩展包、基础包零第三方运行时依赖等能力；说明本仓库通过 `vendor/harness/` 固定发行物接入，宿主负责身份、权限、业务数据与 Story Commit 边界。

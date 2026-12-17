@@ -2,6 +2,13 @@
 
 本目录是砚叙故事台的文档入口。中文是默认文档语言；对外主 README 为 [README.md](../README.md)，英文版为 [README.en.md](../README.en.md)。
 
+## 使用指南
+
+| 文档 | 内容 |
+| --- | --- |
+| [使用指南](guide/README.md) | 按功能说明文稿、资料、蓝图、交付、Agent、检索、插件、桌面与备份升级 |
+| [English user guide](guide/README.en.md) | English version of the user guide |
+
 ## 产品与方向
 
 | 文档 | 内容 |

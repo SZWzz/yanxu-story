@@ -52,17 +52,17 @@
 
 | 你想完成的事 | 工作台怎样帮助你 | 了解更多 |
 | --- | --- | --- |
-| 写正文、改章节 | Markdown 编辑、预览、保存、自动保存、章节与修订；章节任务与审阅报告把目标、人物、引用和草稿状态放在同一处 | [作者工作流验收](docs/implementation/agent-author-workflow-acceptance.md) |
-| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [资料库验收](docs/implementation/author-materials-acceptance.md) |
-| 规划全书与章节 | 全书/章节蓝图、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [蓝图验收](docs/implementation/blueprint-acceptance.md) |
-| 交付成稿 | Markdown、HTML、EPUB、DOCX；交付前预检、交付历史与问题定位 | [蓝图与交付验收](docs/implementation/blueprint-acceptance.md) |
-| 和 Agent 一起创作 | 会话、流式事件、取消/重试/恢复、上下文预览、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与本地检索 | [Agent 行为合同](docs/architecture/agent-core-contract.md) |
+| 写正文、改章节 | Markdown 编辑、预览、保存、自动保存、章节与修订；章节任务与审阅报告把目标、人物、引用和草稿状态放在同一处 | [使用指南：文稿与章节](docs/guide/README.md#文稿与章节) |
+| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [使用指南：故事资料](docs/guide/README.md#故事资料) |
+| 规划全书与章节 | 全书/章节蓝图、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [使用指南：蓝图](docs/guide/README.md#蓝图) |
+| 交付成稿 | Markdown、HTML、EPUB、DOCX；交付前预检、交付历史与问题定位 | [使用指南：交付](docs/guide/README.md#交付) |
+| 和 Agent 一起创作 | 会话、流式事件、取消/重试/恢复、上下文预览、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与本地检索 | [使用指南：Agent 与授权](docs/guide/README.md#agent-与授权) |
 | 自研 Agent 运行时 | 独立 MIT 项目 Yanxu Harness：持久执行、工具审批、操作证据恢复、上下文预算、技能、MCP、目标与扩展包；本仓库固定发行物接入 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | 控制 Agent 写入边界 | 请求批准 / 帮我批准 / 完全访问权限；高风险操作单独确认；正典变更生成 Story Commit，生成文本先留在对话或候选中 | [作者始终掌控](#作者始终掌控) |
-| 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [本地检索模型](docs/implementation/local-rag-models.md) |
-| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单、页面/工具/设置扩展；内置写作技能与项目级技能目录 | [插件](docs/PLUGINS.md) · [技能](docs/agent-skills.md) |
-| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [桌面进度](docs/implementation/electron-desktop-progress.md) |
-| 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [升级证明](docs/implementation/n-upgrade-proof.md) |
+| 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/README.md#检索与本地模型) |
+| 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单、页面/工具/设置扩展；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/README.md#插件与技能) |
+| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/README.md#桌面端) |
+| 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/README.md#备份升级与恢复) |
 
 ## 作者始终掌控
 
@@ -130,7 +130,7 @@ Agent 运行时不是藏在 `backend/` 里的黑盒，而是独立的 MIT 项目
 - **可选 MCP 与扩展包**：stdio / Streamable HTTP MCP 客户端；显式绑定的工具/技能/MCP 扩展包；只读诊断与离线任务评测。
 - **基础包零第三方运行时依赖**：Python 3.10+，当前 `0.6.0a1` alpha；可选适配器按需安装。
 
-本仓库通过 `vendor/harness/` 固定发行物接入（`pyproject.toml` 钉 `yanxu-harness==0.6.0a1`），`packages/agent-harness/` 保留源码与 MIT 许可。宿主（砚叙故事台）负责身份、权限、业务数据、审批与 Story Commit 边界；Harness 负责循环、消息、流、队列、取消与恢复。两者边界见 [Agent Core 行为合同](docs/architecture/agent-core-contract.md)。
+本仓库通过 `vendor/harness/` 固定发行物接入（`pyproject.toml` 钉 `yanxu-harness==0.6.0a1`），`packages/agent-harness/` 保留源码与 MIT 许可。宿主（砚叙故事台）负责身份、权限、业务数据、审批与 Story Commit 边界；Harness 负责循环、消息、流、队列、取消与恢复。使用说明见 [Agent 与授权](docs/guide/README.md#agent-与授权)；开发边界见 [Agent Core 行为合同](docs/architecture/agent-core-contract.md)。
 
 > 想单独使用或嵌入自己的 Python 应用：<https://github.com/SZWzz/yanxu-harness>
 
@@ -205,7 +205,7 @@ python desktop/scripts/smoke-sidecar.py
 npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySetup.exe
 ```
 
-当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示；公开分发前需要补签名/公证。状态、产物哈希与未验证项见 [桌面进度](docs/implementation/electron-desktop-progress.md)。
+当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示；公开分发前需要补签名/公证。使用说明见 [桌面端](docs/guide/README.md#桌面端)；状态、产物哈希与未验证项见 [桌面进度](docs/implementation/electron-desktop-progress.md)。
 
 ## 功能预览
 
@@ -239,6 +239,16 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySe
 
 完整文档索引见 [docs/README.md](docs/README.md)。
 
+### 使用指南
+
+| 你想了解什么 | 从这里开始 |
+| --- | --- |
+| 功能怎么用、界面在哪里 | [使用指南](docs/guide/README.md) |
+| 插件与技能 | [使用指南：插件与技能](docs/guide/README.md#插件与技能) |
+| 许可与第三方组件 | [LICENSE](LICENSE) · [第三方许可索引](docs/licenses/README.md) · [Harness 第三方 notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
+
+### 开发与实现
+
 | 你想了解什么 | 从这里开始 |
 | --- | --- |
 | 产品定位、用户与设计原则 | [PRODUCT.md](PRODUCT.md) · [项目规划](docs/PROJECT_PLAN.md) · [后续待办](docs/FUTURE_WORK.md) |
@@ -246,12 +256,10 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySe
 | 当前实现进度与验证记录 | [重建进度](docs/implementation/rebuild-progress.md) · [项目评分](docs/implementation/reviews/2026-12-02-project-scorecard.md) |
 | Agent 行为合同与架构决策 | [Agent Core 合同](docs/architecture/agent-core-contract.md) · [插件 ADR](docs/architecture/adr-plugin-packages-and-sandbox.md) · [Electron ADR](docs/architecture/adr-0.6.0-electron-desktop-shell.md) |
 | Agent 运行时（Harness） | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) · [Agent Core 合同](docs/architecture/agent-core-contract.md) · [Harness 第三方 notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
-| 插件与技能 | [插件文档](docs/PLUGINS.md) · [插件系统交接](docs/implementation/plugin-system-handoff-2026-12-14.md) · [Agent 技能](docs/agent-skills.md) |
-| 桌面版 | [桌面进度](docs/implementation/electron-desktop-progress.md) · [三端打包记录](docs/implementation/desktop-alpha-2026-11-04.md) |
-| 检索与本地模型 | [本地高级检索模型](docs/implementation/local-rag-models.md) · [向量检索研究](docs/implementation/2026-10-04-vector-retrieval-research.md) · [sqlite-vec 评估](docs/implementation/2026-10-04-sqlite-vec-benefit-evaluation.md) |
-| 数据升级与恢复 | [升级证明](docs/implementation/n-upgrade-proof.md) · [备份与恢复](#数据与隐私) |
-| 资料、蓝图与作者工作流 | [资料库验收](docs/implementation/author-materials-acceptance.md) · [蓝图验收](docs/implementation/blueprint-acceptance.md) · [作者工作流验收](docs/implementation/agent-author-workflow-acceptance.md) |
-| 许可与第三方组件 | [LICENSE](LICENSE) · [第三方许可索引](docs/licenses/README.md) · [Harness 第三方 notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
+| 插件与技能实现 | [插件文档](docs/PLUGINS.md) · [插件系统交接](docs/implementation/plugin-system-handoff-2026-12-14.md) · [Agent 技能](docs/agent-skills.md) |
+| 桌面实现与打包 | [桌面进度](docs/implementation/electron-desktop-progress.md) · [三端打包记录](docs/implementation/desktop-alpha-2026-11-04.md) |
+| 检索实现与研究 | [本地高级检索模型](docs/implementation/local-rag-models.md) · [向量检索研究](docs/implementation/2026-10-04-vector-retrieval-research.md) · [sqlite-vec 评估](docs/implementation/2026-10-04-sqlite-vec-benefit-evaluation.md) |
+| 资料、蓝图与作者工作流验收 | [资料库验收](docs/implementation/author-materials-acceptance.md) · [蓝图验收](docs/implementation/blueprint-acceptance.md) · [作者工作流验收](docs/implementation/agent-author-workflow-acceptance.md) |
 | 品牌与界面资产 | [品牌指南](docs/brand-guidelines.md) · [关于页记录](docs/implementation/about-settings-2026-10-20.md) |
 
 ## 开发与测试

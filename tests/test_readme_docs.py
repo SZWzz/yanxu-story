@@ -77,6 +77,18 @@ def test_readme_mentions_yanxu_harness():
         assert "packages/agent-harness" in text, relative
 
 
+def test_readme_capability_table_links_to_user_guide():
+    cases = (
+        ("README.md", "## 能做什么", "## 作者始终掌控", "docs/guide/README.md"),
+        ("README.en.md", "## What it can do", "## The author stays in control", "docs/guide/README.en.md"),
+    )
+    for relative, start_heading, end_heading, guide in cases:
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        section = text.split(start_heading, 1)[1].split(end_heading, 1)[0]
+        assert guide in section, relative
+        assert "docs/implementation/" not in section, relative
+
+
 def test_issue_templates_are_valid_yaml():
     for relative in ISSUE_TEMPLATES:
         path = ROOT / relative
