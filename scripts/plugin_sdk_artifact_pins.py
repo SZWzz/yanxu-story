@@ -1,6 +1,7 @@
 """The one accepted `yanxu-plugin-sdk` wheel and its digest.
 
-The wheel is built from `<VOLUME>/coding/yanxu-plugin-sdk` (MIT, version 0.2.0)
+The wheel is published in the public SZWzz/yanxu-plugin-sdk v0.2.0 Release
+(https://github.com/SZWzz/yanxu-plugin-sdk/releases/tag/v0.2.0, MIT, version 0.2.0)
 and committed under `vendor/plugin-sdk/`. Every install path verifies this digest
 instead of resolving a possibly different package from an index.
 """
