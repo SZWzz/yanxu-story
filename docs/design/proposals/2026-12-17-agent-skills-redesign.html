@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Agent 技能 · 设计效果图</title>
+<style>
+  :root {
+    --canvas: oklch(0.943 0.004 205);
+    --page: oklch(0.976 0.003 205);
+    --surface: oklch(1 0 0);
+    --inset: oklch(0.964 0.004 205);
+    --hover: oklch(0.95 0.006 205);
+    --hover-2: oklch(0.925 0.009 205);
+    --ink: oklch(0.255 0.012 205);
+    --ink-2: oklch(0.48 0.012 205);
+    --ink-3: oklch(0.49 0.012 205);
+    --line: oklch(0.917 0.006 205);
+    --line-strong: oklch(0.865 0.009 205);
+    --line-soft: oklch(0.945 0.004 205);
+    --field: oklch(0.964 0.004 205);
+    --accent: oklch(0.48 0.06 205);
+    --accent-ink: oklch(0.42 0.055 205);
+    --accent-tint: oklch(0.95 0.018 205);
+    --accent-foreground: oklch(1 0 0);
+    --green: oklch(0.472 0.142 150.883);
+    --green-tint: oklch(0.958 0.017 159.118);
+    --orange: oklch(0.556 0.152 49.902);
+    --orange-tint: oklch(0.964 0.021 67.581);
+    --red: oklch(0.508 0.178 23.042);
+    --red-foreground: oklch(1 0 0);
+    --red-tint: oklch(0.956 0.017 17.462);
+    --shadow-card: 0 0 0 1px var(--line), 0 2px 6px oklch(0 0 0 / 0.06);
+    --shadow-raised: 0 0 0 1px var(--line), 0 6px 16px oklch(0 0 0 / 0.08);
+    --shadow-overlay: 0 0 0 1px var(--line), 0 12px 32px oklch(0 0 0 / 0.12);
+    --font-sans: 'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1440px; height: 1000px; overflow: hidden; }
+  body {
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; }
+  .ico { width: 16px; height: 16px; flex: 0 0 16px; }
+  .app { display: flex; width: 1440px; height: 1000px; padding: 8px; gap: 12px; }
+  .app-sidebar {
+    width: 240px; flex: 0 0 240px; background: var(--page); border-radius: 14px;
+    box-shadow: var(--shadow-card); padding: 14px 12px; display: flex; flex-direction: column;
+  }
+  .project-switch { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; border-radius: 8px; color: var(--ink); font-weight: 500; }
+  .project-mark { width: 20px; height: 20px; border-radius: 6px; background: var(--accent-tint); color: var(--accent-ink); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; }
+  .project-switch .chev { margin-left: auto; color: var(--ink-3); }
+  .search-row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; color: var(--ink-2); }
+  .app-nav { margin-top: 12px; display: flex; flex-direction: column; gap: 2px; }
+  .app-nav a { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--ink-2); text-decoration: none; }
+  .app-nav a .count { margin-left: auto; color: var(--ink-3); font-size: 11px; }
+  .app-nav a.active { background: var(--hover-2); color: var(--ink); font-weight: 500; }
+  .app-nav a .ico { width: 16px; height: 16px; flex: 0 0 16px; opacity: .8; }
+  .sidebar-bottom { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 2px; }
+  .sidebar-bottom a { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--ink-2); text-decoration: none; }
+  .sidebar-bottom a.active { background: var(--hover-2); color: var(--ink); font-weight: 500; }
+  .sidebar-bottom a .ico { width: 16px; height: 16px; flex: 0 0 16px; opacity: .8; }
+  .settings-page {
+    flex: 1; min-width: 0; background: var(--page); border-radius: 14px; box-shadow: var(--shadow-card);
+    padding: 20px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .settings-header { display: flex; align-items: center; justify-content: space-between; height: 32px; flex: 0 0 32px; }
+  .settings-header h1 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 600; }
+  .settings-body { display: flex; gap: 24px; flex: 1; min-height: 0; }
+  .settings-nav { width: 220px; flex: 0 0 220px; display: flex; flex-direction: column; gap: 4px; }
+  .settings-nav button {
+    height: 36px; padding: 0 10px; border: 0; border-left: 2px solid transparent; border-radius: 8px;
+    background: transparent; color: var(--ink-2); text-align: left; font-weight: 500; cursor: default;
+  }
+  .settings-nav button.active { background: var(--surface); color: var(--ink); border-left-color: var(--accent); }
+  .settings-content { flex: 1; min-width: 0; overflow: hidden; }
+  .view[hidden] { display: none; }
+  .page-head { display: flex; align-items: flex-start; gap: 12px; }
+  .page-head h2 { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 600; }
+  .page-head p { margin: 4px 0 0; max-width: 640px; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+  .head-actions { margin-left: auto; display: flex; gap: 8px; flex-shrink: 0; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 27px; padding: 0 12px;
+    border: 0; border-radius: 8px; font-size: 13px; line-height: 1; font-weight: 500; cursor: default; white-space: nowrap;
+  }
+  .btn.quiet { background: transparent; color: var(--ink); }
+  .btn.soft { background: var(--field); color: var(--ink-2); height: 32px; padding: 0 14px; }
+  .btn.accent { background: var(--accent); color: var(--accent-foreground); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  .btn.primary { background: var(--ink); color: var(--canvas); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  .btn.secondary { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(0,0,0,.06); }
+  .btn.danger { background: var(--red); color: var(--red-foreground); box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  .btn.danger-quiet { background: transparent; color: var(--ink-2); }
+  .btn.xs { height: 28px; padding: 0 10px; }
+  .btn .ico { width: 14px; height: 14px; flex: 0 0 14px; }
+  .list-toolbar { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 10px; }
+  .list-toolbar h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .list-toolbar .count { color: var(--ink-3); font-size: 11px; }
+  .skill-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .skill-card {
+    position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .skill-card:hover { border-color: var(--line-strong); background: var(--hover); }
+  .skill-card-main {
+    display: block; width: 100%; padding: 12px 76px 12px 12px; border: 0; border-radius: 10px;
+    background: transparent; color: inherit; text-align: left; cursor: pointer;
+  }
+  .skill-card.no-uninstall .skill-card-main { padding-right: 12px; }
+  .card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .skill-name { font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--ink); }
+  .badge { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-3); font-size: 11px; line-height: 1; white-space: nowrap; }
+  .badge.category { border-color: color-mix(in oklch, var(--accent) 28%, var(--line)); background: var(--accent-tint); color: var(--accent-ink); }
+  .skill-desc { margin: 6px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .card-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+  .skill-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-family: var(--font-mono); font-size: 11px; }
+  .chev { color: var(--ink-3); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+  .chev svg { width: 14px; height: 14px; }
+  .skill-card:hover .chev { color: var(--accent-ink); }
+  .uninstall-btn {
+    position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 4px;
+    height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink-3);
+    font-size: 13px; cursor: pointer;
+  }
+  .uninstall-btn:hover { background: var(--red-tint); color: var(--red); }
+  .uninstall-btn .ico { width: 14px; height: 14px; flex: 0 0 14px; }
+  .confirm-strip {
+    margin: 0 12px 12px; padding: 10px 12px; border-radius: 8px; background: var(--inset);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink-2); font-size: 13px;
+  }
+  .confirm-strip .confirm-copy { flex: 1 1 100%; }
+  .footnote { margin: 14px 0 0; color: var(--ink-3); font-size: 11px; line-height: 1.5; }
+  .footnote code { font-family: var(--font-mono); }
+  .back-link { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--ink-2); font-size: 13px; cursor: pointer; }
+  .back-link .ico { width: 14px; height: 14px; }
+  .detail-head { display: flex; align-items: flex-start; gap: 12px; margin-top: 10px; }
+  .detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .detail-title h2 { margin: 0; font-family: var(--font-mono); font-size: 20px; line-height: 1.4; font-weight: 600; }
+  .detail-desc { margin: 6px 0 0; max-width: 640px; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+  .detail-actions { margin-left: auto; display: flex; gap: 8px; flex-shrink: 0; }
+  .detail-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; margin-top: 16px; align-items: start; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .content-card { min-width: 0; overflow: hidden; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
+  .card-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .card-head .meta { color: var(--ink-3); font-size: 11px; }
+  .code-wrap { padding: 12px; background: var(--field); max-height: 690px; overflow: hidden; }
+  .code-wrap pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--ink-2); font-family: var(--font-mono); font-size: 11px; line-height: 1.65; }
+  .detail-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .info-card { padding: 12px; }
+  .info-card h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  .info-list { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; align-items: start; }
+  .info-list dt { color: var(--ink-3); font-size: 11px; line-height: 1.5; }
+  .info-list dd { margin: 0; color: var(--ink-2); font-size: 13px; line-height: 1.5; min-width: 0; }
+  .mono { font-family: var(--font-mono); font-size: 11px; }
+  .break { overflow-wrap: anywhere; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--inset); color: var(--ink-2); font-family: var(--font-mono); font-size: 11px; }
+  .muted { color: var(--ink-3); }
+  .route-block + .route-block { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+  .route-label { color: var(--ink-3); font-size: 11px; margin-bottom: 4px; }
+  .route-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+  .route-list li { position: relative; padding-left: 12px; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+  .route-list li::before { content: ''; position: absolute; left: 2px; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: .7; }
+  .readonly-note { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--inset); color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+  .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 10px; background: var(--ink); color: var(--canvas); box-shadow: var(--shadow-overlay); font-size: 13px; }
+  .toast .ico { width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="app-sidebar">
+    <div class="project-switch">
+      <span class="project-mark">黎</span>
+      <span>示例作品</span>
+      <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+    </div>
+    <div class="search-row">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>搜索与跳转</span>
+    </div>
+    <nav class="app-nav">
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V21H3z"/><path d="M9 21v-7h6v7"/></svg>首页</a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>对话<span class="count">59</span></a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7"/></svg>文稿<span class="count">41</span></a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h7v14H4zM13 5h7v14h-7z"/></svg>故事资料</a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="11" cy="18" r="2.5"/><path d="m8 7.5 7.5 0M7.5 8.5l2.5 7M16.5 10l-4 6"/></svg>图谱</a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 8h8M8 12h5M8 16h8"/></svg>蓝图</a>
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v12H4z"/><path d="M4 7l8 6 8-6"/></svg>交付</a>
+    </nav>
+    <div class="sidebar-bottom">
+      <a href="#"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.5-5.8"/><path d="M4 4v5h5"/><path d="M12 8v4l3 2"/></svg>版本管理</a>
+      <a href="#" class="active"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>设置</a>
+    </div>
+  </aside>
+
+  <main class="settings-page">
+    <header class="settings-header">
+      <h1>设置</h1>
+      <button class="btn soft">返回工作区</button>
+    </header>
+    <div class="settings-body">
+      <nav class="settings-nav">
+        <button>模型与连接</button>
+        <button>知识检索</button>
+        <button>Agent 行为</button>
+        <button class="active">Agent 技能</button>
+        <button>项目</button>
+        <button>工作区</button>
+        <button>外观</button>
+        <button>插件</button>
+        <button>Command Code 额度</button>
+        <button>关于</button>
+      </nav>
+      <section class="settings-content">
+        <div id="view-list" class="view">
+          <header class="page-head">
+            <div>
+              <h2>Agent 技能</h2>
+              <p>管理项目级 Agent Skills。技能是给 Agent 的写作方法与流程，不是权限；写入前会先显示 diff，确认后才保存。</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn quiet">刷新</button>
+              <button class="btn accent">安装技能</button>
+              <button class="btn primary">新建技能</button>
+            </div>
+          </header>
+          <div class="list-toolbar"><h3>技能目录</h3><span class="count">16 个可用</span></div>
+          <div class="skill-grid">
+            <article class="skill-card">
+              <button class="skill-card-main" aria-label="查看技能 webnovel-chapter-style 详情">
+                <div class="card-top"><span class="skill-name">webnovel-chapter-style</span><span class="badge">项目</span></div>
+                <p class="skill-desc">把中文长篇正文按网文节奏改写：章首两屏咬钩、段落压短、对话独立成段、得失落到具体数目、章末停在事件上。保留作者声音与既有事实。</p>
+                <div class="card-bottom"><span class="skill-path">.storyide/skills/webnovel-chapter-style</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+              <button class="uninstall-btn" aria-label="卸载技能 webnovel-chapter-style"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>卸载</button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 humanized-chinese-prose 详情">
+                <div class="card-top"><span class="skill-name">humanized-chinese-prose</span><span class="badge">内置</span></div>
+                <p class="skill-desc">Improve Chinese narrative prose while preserving author voice, story facts, and genre conventions; use a stronger anti-AI pass only when the author explicitly asks for it.</p>
+                <div class="card-bottom"><span class="skill-path">builtin/humanized-chinese-prose</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story 详情">
+                <div class="card-top"><span class="skill-name">story</span><span class="badge">内置</span></div>
+                <p class="skill-desc">小说工作流导航：在作者询问有哪些创作能力、如何接着做或任务跨多个写作环节时选择合适技能；明确的单项任务直接使用对应技能。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-cover 详情">
+                <div class="card-top"><span class="skill-name">story-cover</span><span class="badge">内置</span></div>
+                <p class="skill-desc">为小说制作封面美术方向、构图、标题排版与可交给绘图工具的提示词；当前 StoryIDE 无出图工具，不声称生成图片。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-cover</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-deslop 详情">
+                <div class="card-top"><span class="skill-name">story-deslop</span><span class="badge">内置</span></div>
+                <p class="skill-desc">小说正文自然化与去模板腔诊断。作者提到 AI 味、节奏过均、闲笔缺失、描写太工整或对话只递信息时使用；按需修订局部正文，不提供 AI 检测分数。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-deslop</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-review 详情">
+                <div class="card-top"><span class="skill-name">story-review</span><span class="badge">内置</span></div>
+                <p class="skill-desc">在 StoryIDE 中审查指定章节、片段或规划的人物动机、因果、设定连续性、视角信息与阅读效果，给出有原文证据的改进建议；默认只读，不自动改稿或更新故事资料。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-review</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-long-write 详情">
+                <div class="card-top"><span class="skill-name">story-long-write</span><span class="badge">内置</span></div>
+                <p class="skill-desc">在 StoryIDE 中规划长篇小说、卷纲和章纲，或按作者指定范围续写、改写章节；关注人物选择、因果推进、伏笔兑现与信息边界。只规划时不自动写正文。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-long-write</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-short-write 详情">
+                <div class="card-top"><span class="skill-name">story-short-write</span><span class="badge">内置</span></div>
+                <p class="skill-desc">在 StoryIDE 中规划短篇小说、设计反转与结尾，或按作者指定范围续写、改写短篇正文；关注有限篇幅内的因果闭环、信息差与阅读落点。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-short-write</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+          </div>
+          <p class="footnote">内置技能只读；项目级同名技能可以覆盖内置技能。支持文件（<code>references/</code> 等）仍按项目目录维护。</p>
+        </div>
+
+        <div id="view-confirm" class="view" hidden>
+          <header class="page-head">
+            <div>
+              <h2>Agent 技能</h2>
+              <p>管理项目级 Agent Skills。技能是给 Agent 的写作方法与流程，不是权限；写入前会先显示 diff，确认后才保存。</p>
+            </div>
+            <div class="head-actions">
+              <button class="btn quiet">刷新</button>
+              <button class="btn accent">安装技能</button>
+              <button class="btn primary">新建技能</button>
+            </div>
+          </header>
+          <div class="list-toolbar"><h3>技能目录</h3><span class="count">16 个可用</span></div>
+          <div class="skill-grid">
+            <article class="skill-card">
+              <button class="skill-card-main" aria-label="查看技能 webnovel-chapter-style 详情">
+                <div class="card-top"><span class="skill-name">webnovel-chapter-style</span><span class="badge">项目</span></div>
+                <p class="skill-desc">把中文长篇正文按网文节奏改写：章首两屏咬钩、段落压短、对话独立成段、得失落到具体数目、章末停在事件上。保留作者声音与既有事实。</p>
+                <div class="card-bottom"><span class="skill-path">.storyide/skills/webnovel-chapter-style</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+              <button class="uninstall-btn" aria-label="卸载技能 webnovel-chapter-style"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>卸载</button>
+              <div class="confirm-strip">
+                <span class="confirm-copy">卸载后移入回收站，Agent 将不能再使用它。确定吗？</span>
+                <button class="btn xs danger">确认卸载</button>
+                <button class="btn xs quiet">取消</button>
+              </div>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 humanized-chinese-prose 详情">
+                <div class="card-top"><span class="skill-name">humanized-chinese-prose</span><span class="badge">内置</span></div>
+                <p class="skill-desc">Improve Chinese narrative prose while preserving author voice, story facts, and genre conventions; use a stronger anti-AI pass only when the author explicitly asks for it.</p>
+                <div class="card-bottom"><span class="skill-path">builtin/humanized-chinese-prose</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story 详情">
+                <div class="card-top"><span class="skill-name">story</span><span class="badge">内置</span></div>
+                <p class="skill-desc">小说工作流导航：在作者询问有哪些创作能力、如何接着做或任务跨多个写作环节时选择合适技能；明确的单项任务直接使用对应技能。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-cover 详情">
+                <div class="card-top"><span class="skill-name">story-cover</span><span class="badge">内置</span></div>
+                <p class="skill-desc">为小说制作封面美术方向、构图、标题排版与可交给绘图工具的提示词；当前 StoryIDE 无出图工具，不声称生成图片。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-cover</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-deslop 详情">
+                <div class="card-top"><span class="skill-name">story-deslop</span><span class="badge">内置</span></div>
+                <p class="skill-desc">小说正文自然化与去模板腔诊断。作者提到 AI 味、节奏过均、闲笔缺失、描写太工整或对话只递信息时使用；按需修订局部正文，不提供 AI 检测分数。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-deslop</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+            <article class="skill-card no-uninstall">
+              <button class="skill-card-main" aria-label="查看技能 story-review 详情">
+                <div class="card-top"><span class="skill-name">story-review</span><span class="badge">内置</span></div>
+                <p class="skill-desc">在 StoryIDE 中审查指定章节、片段或规划的人物动机、因果、设定连续性、视角信息与阅读效果，给出有原文证据的改进建议；默认只读，不自动改稿或更新故事资料。</p>
+                <div class="card-bottom"><span class="skill-path">builtin/story-review</span><span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></span></div>
+              </button>
+            </article>
+          </div>
+          <p class="footnote">内置技能只读；项目级同名技能可以覆盖内置技能。支持文件（<code>references/</code> 等）仍按项目目录维护。</p>
+        </div>
+
+        <div id="view-detail" class="view" hidden>
+          <button class="back-link"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>返回技能列表</button>
+          <header class="detail-head">
+            <div>
+              <div class="detail-title"><h2>webnovel-chapter-style</h2><span class="badge">项目</span><span class="badge category">正文写作</span></div>
+              <p class="detail-desc">把中文长篇正文按网文节奏改写：章首两屏咬钩、段落压短、对话独立成段、得失落到具体数目、章末停在事件上。保留作者声音与既有事实。</p>
+            </div>
+            <div class="detail-actions">
+              <button class="btn secondary">编辑</button>
+              <button class="btn danger-quiet"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>卸载</button>
+            </div>
+          </header>
+          <div class="detail-grid">
+            <section class="card content-card">
+              <div class="card-head"><h3>SKILL.md</h3><span class="meta">只读预览</span></div>
+              <div class="code-wrap"><pre>---
+name: webnovel-chapter-style
+description: 把中文长篇正文按网文节奏改写：章首两屏咬钩、段落压短、对话独立成段、得失落到具体数目、章末停在事件上。保留作者声音与既有事实。
+license: MIT
+metadata:
+  author: 本书作者
+  version: "1.0"
+  scope: narrative-prose
+  category: story-writing
+  when_to_use:
+    - 作者要求把正文「按网文的写法改」「更像网文」时。
+    - 章节读起来太平、段落等长、追读动力不足时。
+    - 网文连载正文的初稿与改写（非短篇成稿、非规划阶段）。
+  avoid_when:
+    - 作者只要求常规初稿、续写或结构规划，未提表达质量时。
+    - 作者明确要求去 AI 味、自然化、减少模板腔时（用 story-deslop 与 humanized-chinese-prose）。
+    - 只讨论卷纲、章纲，不产出正文时。
+---
+
+# 网文章节文体
+
+这是一套**表达层**流程，不改变故事事实。它不授予任何写入权限；正文的写入始终由
+当前授权模式与 `write_chapter` 的预览决定。**本书的硬约束（红线、伏笔边界、境界锁定）
+永远以该章 contract / `author_notes` 为准，本 Skill 不覆盖、不代拟。**
+
+## 使用顺序
+
+1. 先定位：`get_current_context` / `list_story_chapters` 找到目标章。
+2. 再读版本：`read_chapter` 拿**当前**正文与 revision（写入前必须在本轮读过）。
+3. 读该章机 `author_notes`，把红线抄在手上，改稿时逐条比对。
+4. 按下面五条标尺改，只动表达，不动事实。
+5. `write_chapter` 绑定 `expected_revision_id`，一次一章、一次一提交。
+6. 提交后重新 `read_chapter` 核对落盘内容与预期一致。
+
+一章一次提交，便于作者逐章看预览。多章批量时逐章处理，把前章已确认的变化带进下一章。
+
+## 五条标尺
+
+### A. 章首两屏之内必须咬钩
+
+- 第一句挂在**人物动作或感官**上（他做、他闻、他疼），不要纯空镜先行。
+- 承接上章悬念的，把悬念提到前两段，**不要先垫账、垫景、垫回忆**。
+- 有系统／提示类元素的，可把提示前置当钩子，让缺席多章的元素先回到台面上。
+- 第一屏要能让读者知道「这章要出什么事」，而不只是知道「这人在哪」。
+
+### B. 节奏与断行
+
+- 长段拆成一屏可读的短段；一段一拍，推进靠动作与对话，不靠复述。
+- **数字、账目、条目单独成行**——数字自己成钩，不埋在句子里。
+- 不平均：紧处更短，过渡处可略长。不要每段都用短句收拳，那会变成海报文案。
+- 短句为主，但不制造无谓碎片；保留作者的有意重复与破折号。</pre></div>
+            </section>
+            <aside class="detail-side">
+              <section class="card info-card">
+                <h3>技能信息</h3>
+                <dl class="info-list">
+                  <dt>来源</dt><dd>项目</dd>
+                  <dt>分类</dt><dd>正文写作 <span class="muted mono">story-writing</span></dd>
+                  <dt>路径</dt><dd class="mono break">.storyide/skills/webnovel-chapter-style</dd>
+                  <dt>指纹</dt><dd class="mono break">073411730087e7b9…</dd>
+                  <dt>版本</dt><dd>1.0</dd>
+                  <dt>许可</dt><dd>MIT</dd>
+                  <dt>允许工具</dt><dd class="muted">未声明</dd>
+                  <dt>依赖工具</dt><dd class="muted">未声明</dd>
+                </dl>
+              </section>
+              <section class="card info-card">
+                <h3>路由提示</h3>
+                <div class="route-block">
+                  <div class="route-label">什么时候使用</div>
+                  <ul class="route-list">
+                    <li>作者要求把正文「按网文的写法改」「更像网文」时。</li>
+                    <li>章节读起来太平、段落等长、追读动力不足时。</li>
+                    <li>网文连载正文的初稿与改写（非短篇成稿、非规划阶段）。</li>
+                  </ul>
+                </div>
+                <div class="route-block">
+                  <div class="route-label">什么时候不用</div>
+                  <ul class="route-list">
+                    <li>作者只要求常规初稿、续写或结构规划，未提表达质量时。</li>
+                    <li>作者明确要求去 AI 味、自然化、减少模板腔时。</li>
+                    <li>只讨论卷纲、章纲，不产出正文时。</li>
+                  </ul>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<script>
+  const view = new URLSearchParams(location.search).get('view') || 'list';
+  document.querySelectorAll('.view').forEach((el) => { el.hidden = el.id !== 'view-' + view; });
+</script>
+</body>
+</html>
