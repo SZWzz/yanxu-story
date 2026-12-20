@@ -14,7 +14,7 @@ test.beforeAll(async () => {
     expect(r.status()).toBe(200); chapters.push(await r.json());
   }
   const entities = [];
-  for (const name of ['沈遥', '林渡']) {
+  for (const name of ['丙示例', '林渡']) {
     const r = await backend.api.post('/api/story/entities?project_id=default', { data: { kind: 'character', name, summary: '临时 UI 优化验收资料' } });
     expect(r.status()).toBe(200); entities.push(await r.json());
   }
@@ -89,7 +89,7 @@ test('390px 路由模式四项都在控件边界内，切分组保留项目草�
 
 test('图谱普通关系边可辨认，缩小容器后仍能看到选中节点', async ({ page }) => {
   await open(page); await page.getByRole('button', { name: '图谱', exact: true }).click();
-  const node = page.getByRole('region', { name: '图谱工作面' }).getByRole('button', { name: '沈遥', exact: true });
+  const node = page.getByRole('region', { name: '图谱工作面' }).getByRole('button', { name: '丙示例', exact: true });
   await expect(node).toBeVisible();
   const ratio = await page.locator('.react-flow__edge-path').first().evaluate((e) => {
     // CSS can return oklch as well as rgb. Let Chromium resolve both to sRGB pixels.
@@ -109,7 +109,7 @@ test('图谱普通关系边可辨认，缩小容器后仍能看到选中节点',
 
 test('尺寸变化后图谱选中节点仍在画布内', async ({ page }) => {
   await open(page); await page.getByRole('button', { name: '图谱', exact: true }).click();
-  const node = page.getByRole('region', { name: '图谱工作面' }).getByRole('button', { name: '沈遥', exact: true });
+  const node = page.getByRole('region', { name: '图谱工作面' }).getByRole('button', { name: '丙示例', exact: true });
   await expect(node).toBeVisible();
   await node.click(); await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(async () => node.evaluate((e) => {

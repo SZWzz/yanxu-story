@@ -9,7 +9,7 @@
 - 当前 `frontend/src` → 新构建的 `frontend/dist`，单一 `backend.main:app`。构建摘要中的 388 个文件在评审末再次比对，无字节变化。
 - Chromium，1440×1000、700px、390×844；浅色和深色；鼠标、键盘、可访问名称、控件实际边界与命中点。
 - 手工检查：首页、任务侧栏、输入区与模型不可用状态、引用/视角弹层、文稿、故事资料、图谱、全书/章节蓝图、计划候选/审阅、交付、全部七组设置、项目选择与创建表单。
-- 独立临时 vault、插件目录和凭据配置，8772 端口；测试故事是沈遥、林渡与旧港灯塔。创建/编辑/保存/导出只发生在这份临时数据中。没有修改真实作者项目，没有调用真实 Provider 或作者 MCP。
+- 独立临时 vault、插件目录和凭据配置，8772 端口；测试故事是丙示例、林渡与旧港灯塔。创建/编辑/保存/导出只发生在这份临时数据中。没有修改真实作者项目，没有调用真实 Provider 或作者 MCP。
 - 手工确认交付成功分支时，**通过临时夹具 API** 将五章设为 completed 后生成 Markdown，下载返回 200、4492 字节。这个夹具不能证明 UI 已提供章节完成入口。
 - 手工确认计划卡时，先真实点击启用并复现失败，再**通过临时夹具的创建候选 API** 完成项目 opt-in；没有批准或执行该候选。成功计划执行、审批与恢复的补充证据来自本机 stub Provider 的浏览器测试，不代表真实模型质量验收。
 
@@ -66,7 +66,7 @@
 | ID | 当前问题与实测 | 位置 / 修正与验收 |
 |---|---|---|
 | UI26-05 | 390px 交付问题行中的章节说明只剩 **31px** 宽，高 **175.5px**，中文逐字换行；两枚操作占 205px。700px 正常。 | `frontend/src/features/delivery/DeliveryPanel.tsx#DeliveryPanel` 的问题 li。窄容器把章节说明与操作分行，长标题可完整阅读。截图。 |
-| UI26-06 | 图谱从 1440 缩到 390 后，选中节点沈遥仍在 x=525，当前画布看似空白；点“适配”后回到 x=161。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx#FitGraphOnScope` 只跟踪 scope/nodeCount。尺寸变化时至少保持选中节点可见，或明确提示重新适配；不要无条件重置作者正常平移。截图。 |
+| UI26-06 | 图谱从 1440 缩到 390 后，选中节点丙示例仍在 x=525，当前画布看似空白；点“适配”后回到 x=161。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx#FitGraphOnScope` 只跟踪 scope/nodeCount。尺寸变化时至少保持选中节点可见，或明确提示重新适配；不要无条件重置作者正常平移。截图。 |
 | UI26-07 | 浅色图谱普通关系边 #d5dade、1.25px，在白色背景对比约 **1.408:1**，方向与连接难辨。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx` 生成 edge 的 style。关系图形使用独立语义令牌，普通连接/箭头争取至少 3:1；浅深色和未选中态分别测量。本项是局部图形测量，不是整站 WCAG 认证。截图。 |
 | UI26-08 | 文稿树按码点排序，临时五章实测为 **一、七、三、二、十**。章节越多越难沿故事顺序找正文。 | `frontend/src/domain/tree.ts#compareEntries`。对注册章节采用明确章节顺序，或提供自然排序/排序选择；处理中文数词、阿拉伯数字和重名，普通素材文件保留可预测规则。不能只给 localeCompare 加 numeric 就宣称支持中文章号。 |
 | UI26-09 | 390px Agent 设置的路由控件宽 274px，四项合计 293px；最后一项伸出自身边界 19px，不能内部滚动。 | `frontend/src/features/settings/SettingsPage.tsx#SemanticRoutingGroup`。折行、纵向选项或简短标签配说明；四项均应完整可读、键盘可选。根页面无横向溢出仍不能算通过。截图。 |

@@ -267,8 +267,8 @@ def test_direction_request_requires_cards_and_returns_three_distinct_options():
     assert len({item["title"] for item in output["options"]}) == 3
 
 def test_draft_request_accepts_plain_text_without_json_parsing():
-    result = FakeProvider("沈遥打开信封。\n").generate(build_draft_request(context_fixture(), outline_fixture()))
-    assert validate_draft_output(result) == "沈遥打开信封。\n"
+    result = FakeProvider("丙示例打开信封。\n").generate(build_draft_request(context_fixture(), outline_fixture()))
+    assert validate_draft_output(result) == "丙示例打开信封。\n"
 
 def test_invalid_entity_reference_is_rejected():
     with pytest.raises(InvalidModelOutput):

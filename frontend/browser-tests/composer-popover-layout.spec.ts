@@ -4,7 +4,7 @@ let backend: IsolatedBackend;
 test.beforeAll(async () => {
   backend = await startIsolatedBackend(4791);
   expect((await backend.api.post('/api/agent/sessions?project_id=default', { data: { title: '弹层文字验收' } })).status()).toBe(200);
-  for (const name of ['沈遥', '林渡']) expect((await backend.api.post('/api/story/entities?project_id=default', { data: { kind: 'character', name } })).status()).toBe(200);
+  for (const name of ['丙示例', '林渡']) expect((await backend.api.post('/api/story/entities?project_id=default', { data: { kind: 'character', name } })).status()).toBe(200);
 });
 test.afterAll(async () => { await backend?.stop(); });
 for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [390, 'dark']] as const) {
@@ -25,7 +25,7 @@ for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [39
         for (let n: Element | null = e; n; n = n.parentElement) opacity *= Number(getComputedStyle(n).opacity);
         return opacity;
       })).toBe(1);
-      if (kind === 'knowledge') await expect(dialog.getByRole('radio', { name: '以沈遥为人物视角' })).toBeVisible();
+      if (kind === 'knowledge') await expect(dialog.getByRole('radio', { name: '以丙示例为人物视角' })).toBeVisible();
       else await expect(dialog.getByTestId('reference-progress-story')).toBeVisible();
       await page.screenshot({ path: info.outputPath(`${kind}-${theme}-${width}.png`) });
       const box = (await dialog.boundingBox())!;

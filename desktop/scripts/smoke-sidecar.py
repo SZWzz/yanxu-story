@@ -92,7 +92,7 @@ def _plan_loop(base: str, workspace: Path) -> None:
             "--port",
             str(stub_port),
             "--text",
-            "雨夜旧站台，沈遥没有撑伞。",
+            "雨夜旧站台，丙示例没有撑伞。",
             "--delay",
             "0",
         ],

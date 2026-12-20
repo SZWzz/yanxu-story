@@ -36,7 +36,7 @@ from yanxu_harness.plans.types import (  # noqa: E402
     StepDefinition,
 )
 
-CHAPTER_TEXT = "雨落在旧站台，沈遥没有撑伞。"
+CHAPTER_TEXT = "雨落在旧站台，丙示例没有撑伞。"
 
 
 def _plan_definition(envelope, *, namespace, session_id, chapter_id, chapter_version, steps, plan_id):

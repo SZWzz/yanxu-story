@@ -107,7 +107,7 @@ test('服务端登记的设定在界面上能看到，并能跳到承载它的�
 });
 
 test('从界面新登记一条设定：结构化索引与承载文档都要长出来', async ({ page, request }) => {
-  const name = `沈二-${stamp}`;
+  const name = `乙示例-${stamp}`;
   await openStoryFace(page);
   await openNewEntityCard(page);
 

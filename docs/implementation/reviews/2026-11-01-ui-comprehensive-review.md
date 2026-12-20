@@ -9,7 +9,7 @@
 ## 覆盖与证据
 
 - 重新构建当前 `frontend/src`，由唯一 `backend.main:app` 提供构建后的页面。
-- 独立临时 vault、Provider/MCP 配置和端口；测试人物「沈遥」、章节「第一章 雨夜来客」以及测试会话均属于临时项目。作者真实资料库、密钥和服务未用于本轮。
+- 独立临时 vault、Provider/MCP 配置和端口；测试人物「丙示例」、章节「第一章 雨夜来客」以及测试会话均属于临时项目。作者真实资料库、密钥和服务未用于本轮。
 - 人工浏览：1440×1000、700×900、390×844；浅色、深色；首页、任务空态、slash 菜单、离线失败、文稿编辑、资料列表/详情/编辑/创建、事实面、设置、图谱、蓝图、交付、项目切换。
 - 定向浏览器测试补充：1600px、长文件名、键盘文件树、主题继承与刷新、对比度、减弱动效、等效缩放、草稿存活、记忆采用。
 - 截图位于 [本轮证据目录](../evidence/ui-review-2026-11-01/)，尺寸与测试汇总见 [observations.json](../evidence/ui-review-2026-11-01/observations.json)。截图中的重复任务和长文件名来自测试夹具。
@@ -35,7 +35,7 @@
 ### UI-01：离开资料工作面会静默丢失未保存输入
 
 - **类别 / 位置：** 交互与数据保护；`frontend/src/shell/ProjectShell.tsx#activateWorkspace`、`frontend/src/features/story/material-editing/materialEditCoordinator.ts#useMaterialEditSection`、`frontend/src/features/story/EntityDetailPanel.tsx#EntityDetailPanel`。
-- **复现：** 打开沈遥 → 编辑资料 → 修改简介但不保存 → 点击左栏图谱 → 返回故事资料 → 打开沈遥重新编辑。
+- **复现：** 打开丙示例 → 编辑资料 → 修改简介但不保存 → 点击左栏图谱 → 返回故事资料 → 打开丙示例重新编辑。
 - **实测：** 连续两次均无离开确认；简介恢复为服务端旧值。输入「UI评审未保存草稿：这段不能默默丢失。」没有保存为可恢复草稿。
 - **原因：** 主工作面切换直接卸载资料面，未进入现有离开协调器；编辑区卸载时只清理 active/dirty 登记，不能代替保存草稿。
 - **影响：** 作者写出的内容丢失；这是本轮最高优先级。
