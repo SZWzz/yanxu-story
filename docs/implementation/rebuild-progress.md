@@ -8,7 +8,7 @@
 - 证据瘦身：`docs/implementation/evidence/` 的 545 个二进制证据文件（507+ PNG、10+ ZIP、1 GZ 等）已从索引与工作树移除；保留 301 个文本证据文件（约 4.4MB），其中 `turn-timeline-2026-10-17.json` 与 `.summary.json` 仍供测试使用。
 - 索引：6 个新增源码/测试文件已 `git add`（`model-picker.css`、`modelCatalogCache.test.ts`、`useModelCatalogPrefetch.ts`、`test_skill_goal_routing.py`、`test_commandcode_session_id.py`、`test_skill_routing_metadata.py`）；`tests/test_release_paths.py` 的 Dockerfile 干净检出守卫已恢复通过。
 - 验证：`tests/test_reference_integrity.py`、`tests/test_docs_anchor_check.py`（带 `YANXU_PI_REPO`）、`tests/test_license_posture.py`、`tests/test_desktop_artifacts.py`、`tests/test_readme_docs.py`、`tests/test_commit_fixture_integrity.py`、`tests/agent_runtime/test_legacy_vault_comparator.py`、`tests/agent_runtime/test_contract_probe_guard.py`、`tests/test_delivery_paths.py` → **148 passed / 1 skipped**；`tests/test_release_paths.py` → **21 passed**；`scripts/docs_anchor_check.py` 退出码 0；`git diff --check` 与 `git diff --cached --check` 通过。
-- Git 历史：已用 `git-filter-repo` 重写全部 refs（381 个提交）：从历史移除 545 个二进制证据文件，替换历史文本中的本机路径/用户名/真实项目名，并脱敏真实提交邮箱；新 HEAD 为 `16eed6a`。测试/文档中的 124 个历史提交引用已按 `commit-map` 迁移到新哈希。本地备份：`/tmp/yanxu-story-before-history-rewrite.tar.gz` 与 `/tmp/yanxu-old-git`；`origin/main` 仍是旧历史，尚未 force push（需要作者确认后推送全部 refs，或删除旧远端分支）。
+- Git 历史：已用 `git-filter-repo` 重写全部 refs（381 个提交）：从历史移除 545 个二进制证据文件，替换历史文本中的本机路径/用户名/真实项目名，并脱敏真实提交邮箱；重写后的历史 HEAD 为 `16eed6a`，清理提交为 `2a5fe15`。测试/文档中的 124 个历史提交引用已按 `commit-map` 迁移到新哈希。已 force push 全部本地 branches/tags 到 `origin`；本地备份：`/tmp/yanxu-story-before-history-rewrite.tar.gz` 与 `/tmp/yanxu-old-git`。GitHub 的 `refs/pull/1..4/head` 仍指向旧提交（GitHub 只读隐藏 ref，git push 与 API 删除均被拒绝）；公开仓库前需删除/重建仓库或联系 GitHub 支持清理这些 PR refs。
 
 ## 2026-12-20 Agent 模型选择器：同步、首次加载与 UI 修复
 
