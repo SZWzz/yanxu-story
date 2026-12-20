@@ -152,14 +152,41 @@ CLIENT_IDENTITY_HEADERS: dict[str, str] = {
 }
 
 
+COMMAND_CODE_SESSION_HEADER = "CommandCode-Session-Id"
+
+
+def _valid_session_id(value: Any) -> str:
+    """Command Code accepts one printable ASCII value, 1–256 characters long."""
+    candidate = str(value or "").strip()
+    if not candidate or len(candidate) > 256:
+        return ""
+    if any(not 0x20 <= ord(char) <= 0x7E for char in candidate):
+        return ""
+    return candidate
+
+
+def _storyide_session_id(seed: str) -> str:
+    digest = hashlib.sha256(str(seed or "global").encode("utf-8")).hexdigest()[:32]
+    return f"storyide-{digest}"
+
+
 def agent_wire_headers(provider: str, session_id: str = "", project_id: str = "global") -> dict[str, str]:
     """Agent 请求里**按品牌**多出来的那几格请求头（身份三件由适配器统一带，这里只补约定）。
 
     `x-opencode-session` 只有 opencode-go 一家认：中继按它做会话亲和，同一会话的续跑落到
     同一后端。没有会话身份时退成项目派生的稳定值 —— 少发这一格不会报错，只会让每一帧都
     像新会话，那种缺陷在现场才看得见。
+
+    Command Code 自 2026-12-23 起要求 Provider 推理请求带 `CommandCode-Session-Id`：
+    一个会话一个值，续跑与重试复用同一个值。它只属于这个品牌，不能泛化成通用头。
     """
-    if normalize_provider_name(provider) != "opencode-go":
+    provider_name = normalize_provider_name(provider)
+    if provider_name == "command-code":
+        stable = _valid_session_id(session_id)
+        if not stable:
+            stable = _storyide_session_id(f"command-code:{project_id or 'global'}")
+        return {COMMAND_CODE_SESSION_HEADER: stable}
+    if provider_name != "opencode-go":
         return {}
     stable = str(session_id or "").strip()
     if not stable:
@@ -461,6 +488,14 @@ class OpenAICompatibleProvider:
             headers["Authorization"] = f"Bearer {self.api_key}"
         if self.header_builder:
             headers.update(self.header_builder(request))
+        if (
+            normalize_provider_name(self.name) == "command-code"
+            and COMMAND_CODE_SESSION_HEADER not in headers
+        ):
+            # A directly-constructed adapter (or a builder that does not know
+            # this brand contract) still honors the mandatory header on
+            # inference. Model catalog GETs never enter this branch.
+            headers.update(_command_code_headers(request))
 
         def build_payload(*, include_reasoning: bool, include_response_format: bool) -> dict[str, Any]:
             if self.endpoint_kind == OPENAI_RESPONSES:
@@ -756,6 +791,38 @@ def _opencode_go_headers(request: ModelRequest) -> Mapping[str, str]:
         "User-Agent": "Yanxu/0.6.0",
         "x-opencode-session": session_id,
     }
+
+
+def _command_code_headers(request: ModelRequest) -> Mapping[str, str]:
+    """Add the Command Code conversation header to inference requests only.
+
+    The catalog GET is not one of the three Provider inference routes covered by
+    the session contract.  Explicit conversation IDs travel in request metadata;
+    stateless callers fall back to the same project/chapter-scoped stable value
+    that the OpenCode relay header uses, so a direct request never drops the
+    required header.
+    """
+    if str(getattr(request, "task", "") or "") == "model-list":
+        return {}
+    metadata = getattr(request, "metadata", {})
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    candidate = ""
+    for key in (
+        "provider_session_id",
+        "commandcode_session_id",
+        "command_code_session_id",
+        "session_id",
+    ):
+        candidate = _valid_session_id(metadata.get(key))
+        if candidate:
+            break
+    if not candidate:
+        seed = (
+            f"storyide:command-code:{request.project_id or 'global'}:"
+            f"{request.chapter_id or 'workspace'}"
+        )
+        candidate = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+    return {COMMAND_CODE_SESSION_HEADER: candidate}
 
 
 def _supports_chat_completions(supported_endpoints: Any) -> bool:

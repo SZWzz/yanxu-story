@@ -31,7 +31,7 @@ Python 3.10/3.11 运行结论均不在本机证据内；本次也不产生这些
 | --- | --- | --- |
 | 路径 | `<REPO>` | `<VOLUME>/coding/yanxu_harness` |
 | 分支 | `codex/heroui-settings-trial` | `codex/release-0.2.0a1` |
-| HEAD | `3ee8f4f138a9e3133eb68ad0eac600a571367692` | `20731b1d0a5476588fc0a4662ec6d50a03b2b6db` |
+| HEAD | `543d59973f8553127ae6626df7c7269d49bd6212` | `20731b1d0a5476588fc0a4662ec6d50a03b2b6db` |
 | dirty | **515 项**（含 194 未跟踪）；采集时间 `2026-10-16T16:14:32Z` | 0（干净） |
 
 宿主未提交改动（与本次接入直接相关，27 项）：

@@ -1,6 +1,6 @@
 # 桌面启动动画：三端四目标补打包 · 2026-11-05
 
-源码固定为 `27de27809242d884592f991c09f8ae165d3d2f39`，与上轮 Mac arm64 动画版本完全一致。专用构建分支触发原生 CI，不混入作者工作树其他变动，不在作者 Apple Silicon 桌面运行 Intel App。
+源码固定为 `d145b25f613bd6735ecfb0b029d4be105fb715bb`，与上轮 Mac arm64 动画版本完全一致。专用构建分支触发原生 CI，不混入作者工作树其他变动，不在作者 Apple Silicon 桌面运行 Intel App。
 
 - `ci-run.json`：run 41984817407，四个 job 全部 success；每个都包含实际首次选择工作区、退出重开检查。所有 runner 都重新冻结本平台引擎，并 typecheck/build 浏览器资源。
 - `native-jobs.json`：连接器取得的同一批原生步骤结果。

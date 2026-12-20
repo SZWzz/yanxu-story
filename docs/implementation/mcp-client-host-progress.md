@@ -7,7 +7,7 @@
 
 用户要求检查当前 MCP 是否方向相反，编制交给 DeepSeek 的实施计划。
 本轮只做仓库/发行物/安装元数据检查、聚焦基线和规划文档；未修改运行时代码、安装依赖或配置服务。
-起点 HEAD `d36fc83`，已有 221 个 tracked 修改文件及其他未跟踪工作，保留原状；后续实施须重新盘点。
+起点 HEAD `e048c9e`，已有 221 个 tracked 修改文件及其他未跟踪工作，保留原状；后续实施须重新盘点。
 
 ## 核实结论
 
@@ -62,7 +62,7 @@ SDK 未安装是当前未启用状态，不是本轮通过的 MCP 连接测试�
 ## 既有失败基线（供 YMC08 逐 node 对照）
 
 工作树在开工时已有大量未提交修改，因此**不能**用当前树的全量结果冒充基线。基线取
-只读 worktree `/tmp/ymc-baseline`（`git worktree add -f /tmp/ymc-baseline HEAD`，HEAD `d36fc83`，未改任何人的文件），
+只读 worktree `/tmp/ymc-baseline`（`git worktree add -f /tmp/ymc-baseline HEAD`，HEAD `e048c9e`，未改任何人的文件），
 在其上跑全量套件；逐 node 失败清单见 `/tmp/baseline-pristine.log`（稍后整理到本文件）。
 已确认的既有失败（在基线树同样失败，不是本方案引入）：
 
@@ -101,7 +101,7 @@ tests/test_agent_tasks.py::test_task_batch_binding_enforces_scope_and_request_id
 | 定向回归（real-vault 守卫） | `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime tests/test_agent_core_boundaries.py tests/test_harness_artifact_lock.py tests/test_harness_adoption_migration_rehearsal.py tests/test_backend_bootstrap.py tests/test_http_agent_router.py tests/test_agent_transcript_archive.py tests/test_mcp_story_tools.py` | **1386 passed / 1 skipped**，退出 0 |
 | 定向回归（无 vaultguard 的第一次） | 同一组 + `tests/mcp_host` | **1503 passed / 1 skipped / 1 failed**（失败为本轮新用例误触 3.10 `tomllib` 守卫，改回退写法后已在上面那次全绿） |
 | 全量 Python | `.venv/bin/python -m pytest -q --deselect tests/test_agent_skills.py::test_message_submission_re_resolves_skill_fingerprint_and_visibility` | **38 failed / 5044 passed / 19 skipped** |
-| 全量基线（只读 worktree，HEAD `d36fc83`） | 同上 | **33 failed / 4601 passed / 23 skipped** |
+| 全量基线（只读 worktree，HEAD `e048c9e`） | 同上 | **33 failed / 4601 passed / 23 skipped** |
 | 树外**离线**安装 | `.venv/bin/python scripts/ymc_packaging_proof.py --out docs/implementation/evidence/ymc07-packaging-proof.json --lock requirements-mcp.lock` | `ok=true`（9/9；新增 `installed_offline_from_a_wheelhouse`）；wheelhouse 29 个分发，第二阶段 `--no-index` |
 | 制品/契约/安装 | `scripts/build_harness_wheel.py --verify`；`scripts/ha00_harness_contract_probe.py`；`scripts/ha01_harness_install_proof.py` | 全部退出 0 |
 | 前端 | `npm --prefix frontend run typecheck` / `run build` / `test` | typecheck 与 build 通过；单测 **20 failed / 1665 passed**（对照副本见 AC32） |

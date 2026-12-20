@@ -24,22 +24,22 @@ Forge 未设置 `packagerConfig.icon`，Windows maker 未设置 `setupIcon`，Br
 - 通过 AppKit `NSWorkspace.iconForFile` 读取**新打包 App 的系统图标**并导出 PNG，目视确认系统显示的是项目图案，包含 macOS 自身的图标遮罩。不是仅查看素材文件。
 - 本轮新源码同时包含上轮已授权的 Harness 版本显示，完整冻结后端重新构建，不复用缺少该字段的旧 sidecar。
 
-构建提交 `f9f57f412dc6545fec6b4b7406ca132a28d1fefd`，[原生构建](https://github.com/SZWzz/yanxu-story/actions/runs/41833370669)。作者工作区/Provider/正在运行的桌面应用未被修改或重启；测试仅使用临时数据，不调用真实模型。不在作者 Apple Silicon 桌面运行 Intel 应用，Intel 验收在原生 CI runner 进行。
+构建提交 `7ebb15040df28bd6fd750bf695555560a3d73030`，[原生构建](https://github.com/SZWzz/yanxu-story/actions/runs/41833370669)。作者工作区/Provider/正在运行的桌面应用未被修改或重启；测试仅使用临时数据，不调用真实模型。不在作者 Apple Silicon 桌面运行 Intel 应用，Intel 验收在原生 CI runner 进行。
 
-[系统图标预览](../evidence/desktop-app-icon-2026-11-04/system-app-icon.png)。最终产物与校验结果附后。
+系统图标预览。最终产物与校验结果附后。
 
 
 ## Windows 验收测量修正
 
 首轮 F9 构建的 Windows 包已生成，但 `smoke-first-run` 隐藏原生窗口后，Playwright 点击等待 visible/enabled/stable 超时。增加真实点击前 `BrowserWindow.show()`，不使用 force、不跳过断言，Mac 本机真实首次流程再次通过；新原生 run 的 Windows 首次启动与重开检查也已通过。
 
-最终验证提交为 `b2a0ac28b7943e3cbe872999d069d003b57f44d2`，[最终构建 41835045707](https://github.com/SZWzz/yanxu-story/actions/runs/41835045707)。与 F9 相比仅测试脚本改变，应用代码和图标未变化。仍保留 F9 的失败记录，不把旧超时当成已通过。
+最终验证提交为 `bf003e282e0a40928e604cfdb004d6627fd1bf63`，[最终构建 41835045707](https://github.com/SZWzz/yanxu-story/actions/runs/41835045707)。与 F9 相比仅测试脚本改变，应用代码和图标未变化。仍保留 F9 的失败记录，不把旧超时当成已通过。
 
 
 发行包还通过 `@electron/asar.extractFile` 读取真实 `app.asar/assets/icon.png`，逐字节 SHA-256 与项目 PNG 比对，防止仅配置了路径却漏打素材。Mac 包原生图标另由实际首次启动门禁按 Info.plist 引用定位并核对 ICNS 内容。
 
 
-最终四个原生 job 全部 success；7 份发行文件与原始 manifest 的 SHA-256/大小完全一致，4 个 ZIP 中实际 app.asar 的 runtime PNG 均匹配原项目标记。Mac 真实包中的 ICNS 另有原生门禁检查。产物沿用 `build/early-access-20261104/packages/` 路径，旧包保留为 `packages-before-native-icons-c85ba622`。
+最终四个原生 job 全部 success；7 份发行文件与原始 manifest 的 SHA-256/大小完全一致，4 个 ZIP 中实际 app.asar 的 runtime PNG 均匹配原项目标记。Mac 真实包中的 ICNS 另有原生门禁检查。产物沿用 `build/early-access-20261104/packages/` 路径，旧包保留为 `packages-before-native-icons-ed6db43e`。
 
 [下载说明](../../../build/early-access-20261104/packages/README.md)、[原生构建状态](../evidence/desktop-app-icon-2026-11-04/ci-run.json)、[文件校验](../evidence/desktop-app-icon-2026-11-04/download-validation.json)、[实际 runtime 图标](../evidence/desktop-app-icon-2026-11-04/runtime-icon-validation.json)。
 

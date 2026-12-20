@@ -5,7 +5,7 @@
 切片设计：[`../superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md`](../superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md)
 （实施期间它以「已删除未暂存」的状态挂了整天，收口第二轮才恢复——见 §8）
 计划：[`../superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md`](../superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md)
-分支：`rewrite/react-frontend`　起始提交：`1ad9486`
+分支：`rewrite/react-frontend`　起始提交：`4b1ed3a`
 状态：**完成**
 
 本文件是计划 2 的收口记录。后续计划开工前请至少读 **§3（门禁结果）**、
@@ -41,7 +41,7 @@
 
 ## 2. 实测数据
 
-全部由控制器在 2026-09-20 的 **`HEAD` = `944bafc`** 上**顺序**实跑（脚本
+全部由控制器在 2026-09-20 的 **`HEAD` = `a8dc4c0`** 上**顺序**实跑（脚本
 `.superpowers/sdd/verify-head-2026-09-20.sh`、原始输出同目录 `.log`；该目录不进版本库）。
 顺序而非并行：浏览器套件争 `dist-app/` 与 4173/5174 端口，并行会让数字失去意义。
 
@@ -75,8 +75,8 @@
   生成物只覆盖 `index.html` 的 Alpine 指令，`tests/test_story_ui.py` 的 301 条断言与
   `app.js` 的 306 个方法在 `behavior-contracts.md` 里。**在生成物里找不到某个行为，不等于它不存在。**
 - bundle 数字在本计划里被测过三次，只差在 0.6 kB 原始体积内，但**不全是抖动**，逐段写清：
-  `e3e3dd9` JS 361.72 kB / gzip 107.72 → 收口树 JS 361.90 / gzip 107.78（这两次之间**无代码差异**，
-  +0.18 kB 属产物哈希与压缩抖动）→ 本表 `944bafc` JS 362.33 / gzip 107.90（**+0.43 kB 原始 / +0.12 kB gzip**
+  `3b92116` JS 361.72 kB / gzip 107.72 → 收口树 JS 361.90 / gzip 107.78（这两次之间**无代码差异**，
+  +0.18 kB 属产物哈希与压缩抖动）→ 本表 `a8dc4c0` JS 362.33 / gzip 107.90（**+0.43 kB 原始 / +0.12 kB gzip**
   是 Bundle B 的生产行：`ui-store` 的锚点 + `FilePanel`/`WorkspaceMain` 两处读写，见 §4.2 第 3 条）。
   收口记录以本表（HEAD 上的实测）为准。
 
@@ -84,7 +84,7 @@
 
 ## 3. 门禁结果
 
-全部由控制器在 2026-09-20 的 **`HEAD` = `944bafc`** 上实测（`--self-test` 与 §6 的基线 attempt 3–4
+全部由控制器在 2026-09-20 的 **`HEAD` = `a8dc4c0`** 上实测（`--self-test` 与 §6 的基线 attempt 3–4
 跑在同一棵树的内容上；attempt 1–2 在 §4.4 第 17 那条修复之前，逐次注明）。命令与输出如下。
 
 | Gate | 命令 | 结果 |
@@ -163,7 +163,7 @@
    整个实施期间那条判据都是不成立的。**收口第二轮由所有者逐条裁定并处置完毕**（恢复 / 入库 / 验证后删除），
    三条脏项与判据见 §8。教训：**「不在任何 Task 内」的东西不会自己消失**，它会把一条判据悄悄变成假的。
 3. **收尾打磨轮的 Bundle B：`StatsBar` 的「新建」把下拉开在默认位置而不是按钮下方** —— 计划阶段它
-   「没有执行」，登记为未覆盖条目 7；**现已在 `62dc16f` 落地并把该条关闭**（台账里编号 7 保留不复用）。
+   「没有执行」，登记为未覆盖条目 7；**现已在 `5634801` 落地并把该条关闭**（台账里编号 7 保留不复用）。
    形态：锚点从 `FilePanel` 的局部 state 提升进 `ui-store`（`newItemAnchor` 存按钮的**矩形快照**而非 DOM
    元素，避免跨渲染失效；`FilePanel.tsx:106`/`:595` 读，`WorkspaceMain.tsx:247-249` 让首页统计条与空态
    两条路径都写），`NewItemDropdown` 的定位签名与上翻逻辑（`DROP_DOWN_ESTIMATED_HEIGHT = 330`）一字未动。
@@ -219,7 +219,7 @@
 收口记录写完之后，控制器在 HEAD 上**自己顺序重跑了一遍全部判据**（前一节的数字部分取自更早的树、
 部分来自并行任务的混合工作树）。两条只有在这一次才暴露：
 
-16. **`gate:app` 只在中文 locale 的机器上绿**（HEAD `62dc16f` 实测**退出码 1**，4 条失败）：
+16. **`gate:app` 只在中文 locale 的机器上绿**（HEAD `5634801` 实测**退出码 1**，4 条失败）：
     `homepage.test.ts` 的三处与 `hooks.test.tsx` 的一处把**中文名当排序键**，而实现是不带 `locale`
     参数的 `localeCompare`（逐字对齐 `app.js:845-847`/`:2726`）。本机 `LANG` 未设时 Node 按 en-US
     根排序规则走，CJK 顺序与中文拼音序**整体相反** → 三条目录/笔记顺序断言全反，第四条同理
@@ -245,7 +245,7 @@
     同一类缺陷在**浏览器侧不存在**，两条都查过：`playwright.config.mjs:73` 把 `locale` 钉成 `zh-CN`
     （runner 与本机同形），且 `browser-tests/*.mjs` 里 `toEqual([` 中不含 CJK 字面（`grep` 无命中）。
     四档 locale 跑的是**全量** 391 条，所以「还有没有别的 locale 依赖断言」这个问题由这次扫描一并回答：没有。
-17. **`verify-legacy-baseline` 的「本次运行没有跑满整套」在真失败时假阳性**（`62dc16f` 新加的那条判据）：
+17. **`verify-legacy-baseline` 的「本次运行没有跑满整套」在真失败时假阳性**（`5634801` 新加的那条判据）：
     `stats.expected` 只数「按预期通过」的用例，所以**任何一条真失败**都会让它变成 73，
     于是那次失败除了自己的分类之外，还会被**追加**合成一条「这一轮没跑满整套」的可疑项——
     把人工分诊指向一个并不存在的问题（6 次全量运行里有 2 次各撞到一条负载抖动，两次都被这样追加报告）。
@@ -357,7 +357,7 @@ attempt 3–4 跑在修好**之后**（同样的一次真失败只报一条）�
   已修好，只报一条，不再冒「没跑满」）。人工分诊：单独重跑 **6 次，5 通过 / 1 失败**
   （失败的是 `#story-overview-nav` 第 5 项没拿到 `is-active` 的滚动定位竞态）——
   所以这条**不是纯负载抖动，它单独跑也会抖**。该文件在本计划期间零改动
-  （`git log --oneline 1ad9486..HEAD -- frontend/browser-tests/ui-repair.spec.mjs` 空输出），
+  （`git log --oneline 4b1ed3a..HEAD -- frontend/browser-tests/ui-repair.spec.mjs` 空输出），
   处置与「不要靠拓宽签名表变绿」的理由见 §9 第 7 条。
 
 三个坏 attempt 撞到的是**三个互不相同**的用例，且都不在本计划改动的路径上。
@@ -411,7 +411,7 @@ attempt 3–4 跑在修好**之后**（同样的一次真失败只报一条）�
 计划 2 的硬约束是「不改旧版」。收口时在 HEAD 上实测：
 
 ```bash
-$ git log --oneline 1ad9486..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js frontend/story-language-service.js
+$ git log --oneline 4b1ed3a..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js frontend/story-language-service.js
 
 （空输出 —— 冻结路径在本计划期间零提交）
 ```
@@ -421,7 +421,7 @@ $ git log --oneline 1ad9486..HEAD -- frontend/app.js frontend/index.html fronten
 
 | 脏项 | 开工时的状态 | 处置 | 判据 |
 | --- | --- | --- | --- |
-| `docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md` | **已删除未暂存**（该文件在 `1ad9486` 里存在，计划全篇按 `§x.y` 引用它） | **恢复**（`git restore`），删除不入库 | 恢复后 345 行、与 `1ad9486` 的同文件一致；计划第 11 行的「上游设计」链接与 `§x.y` 指代重新有对象 |
+| `docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md` | **已删除未暂存**（该文件在 `4b1ed3a` 里存在，计划全篇按 `§x.y` 引用它） | **恢复**（`git restore`），删除不入库 | 恢复后 345 行、与 `4b1ed3a` 的同文件一致；计划第 11 行的「上游设计」链接与 `§x.y` 指代重新有对象 |
 | `docs/superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md` | 未跟踪（5733 行） | **提交进版本库** | 与计划 1 的同款文件（`…plan-1-foundation.md`，已跟踪）一致 |
 | `frontend/.bin` | 指向 `/tmp/zustest/node_modules/.bin` 的**悬空符号链接**（未跟踪） | **先验证再删**：`test -e` 判空（`/tmp/zustest/node_modules` 在、`.bin` 不在）＋全仓 `grep` 无任何配置/脚本/CI 引用 → 确认是 9-19 那次 zustand 实验的残留，`rm` 掉这一条链接（不是目录、不在 git 里） | 删除后 `git status --short` 不再出现它 |
 

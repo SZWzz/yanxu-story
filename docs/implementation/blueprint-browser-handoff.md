@@ -245,7 +245,7 @@ python scripts/p10_install_start_proof.py → [1/6] 构建 wheel 失败（无 .v
 
 ## 9. 已经做完的部分（不要重做）
 
-* B00 基线：`docs/implementation/blueprint-baseline.md`（HEAD `e7ac8e8`、全部 WIP 路径、聚焦 68/54 passed、tsc 0）。
+* B00 基线：`docs/implementation/blueprint-baseline.md`（HEAD `edc5cfe`、全部 WIP 路径、聚焦 68/54 passed、tsc 0）。
 * B01–B13 全部实施并在 DEV-041…077 有 RED→GREEN 记录；B14 非浏览器部分与 `DEV-078/079` 的收尾也在。
 * 生产接口：`/api/story/blueprints/*`（current/chapters/drafts/adopt/restore/history/operations，预算 320 KiB、
   目录 64 KiB、共享 512 KiB）、`/api/story/chapters/{id}/workflow`（64 KiB）、

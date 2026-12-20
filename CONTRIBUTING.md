@@ -38,10 +38,10 @@ npm --prefix frontend run build
 启动本地服务：
 
 ```bash
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 <http://127.0.0.1:8765/>。默认配置本地优先、免登录；不要为了本地开发去连接真实账号服务或真实插件市场。
+打开 <http://127.0.0.1:8000/>（与 `config.yaml` 的 `server.port` 一致）。默认配置本地优先、免登录；不要为了本地开发去连接真实账号服务或真实插件市场。
 
 ## 代码结构
 

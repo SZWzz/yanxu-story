@@ -12,7 +12,7 @@
 
 `npm --prefix desktop test`：82 passed。`.venv/bin/python -m pytest -q tests/test_desktop_artifacts.py`：4 passed。隔离原生 `npm --prefix desktop run make -- --arch=arm64` 成功，签名一致性和产物存在检查通过；`node desktop/scripts/smoke-first-run.js --app <新包可执行文件>` 实际首次确认、保存、重开成功。独立原生动画验证取得 77 帧、opacity 0.48—0.999999 后进入 ready；实际 ASAR 中三份 UI 和图片字节与本次源码一致。
 
-本轮只改桌面静态页和测试，冻结引擎及 Vite 资源未变化，隔离源码以 `b2a0ac28` 为父版本，复用其已验收 sidecar。未重跑无关前端/后端全量或真实 Provider；本轮只更新 Mac arm64 包，其他三目标仍为上一版本。作者正在运行的已安装 App 保持原样；main、HEAD 和作者 index 未变。
+本轮只改桌面静态页和测试，冻结引擎及 Vite 资源未变化，隔离源码以 `bf003e28` 为父版本，复用其已验收 sidecar。未重跑无关前端/后端全量或真实 Provider；本轮只更新 Mac arm64 包，其他三目标仍为上一版本。作者正在运行的已安装 App 保持原样；main、HEAD 和作者 index 未变。
 
 [完整证据](../evidence/desktop-boot-motion-2026-11-05/README.md)、[新安装包](../../../build/early-access-20261105/packages/README.md)。
 

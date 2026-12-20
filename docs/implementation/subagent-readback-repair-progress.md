@@ -16,7 +16,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 分支 / HEAD | `main` / `bcec821e51ea2471be5c8a2817574012471c8d8a` |
+| 分支 / HEAD | `main` / `a8b341aa26be10b2452f9d34144406454df12b4c` |
 | 工作树 | 331 个 dirty 条目：212 已跟踪修改 + 119 未跟踪（其中 `frontend` 157/51、`backend` 24/1、`tests` 14/24、`docs` 11/21） |
 | Harness 发行物 | `vendor/harness/yanxu_harness-0.2.0a1-py3-none-any.whl`，sha256 `e61c3019…ab61a`，500,978 字节；`.venv` 里装的是同一版 `0.2.0a1` |
 | 子策略版本 | `child-policy-v1`：`max_depth=1`、`max_children_per_parent=4`、`budget_units={model_requests: 4.0}` |

@@ -136,7 +136,7 @@ def test_command_code_responses_route_builds_responses_api_payload_and_parses_te
         ),
     ]
     with WireFixture([stream_plan(*frames)]) as fixture:
-        fn = fn_for(fixture, provider="command-code", endpoint_kind="openai-responses")
+        fn = fn_for(fixture, provider="command-code", endpoint_kind="openai-responses", session_id="responses-conversation-1")
         kinds, final = call_stream(
             fn,
             [SystemMessage(content="系统约束"), UserMessage(content="写下一章")],
@@ -145,6 +145,8 @@ def test_command_code_responses_route_builds_responses_api_payload_and_parses_te
         )
 
     sent = requests_of("/responses")[-1]
+    assert sent["headers"]["commandcode-session-id"] == "responses-conversation-1"
+    assert "x-opencode-session" not in sent["headers"]
     assert sent["body"]["input"] == [
         {"role": "system", "content": [{"type": "input_text", "text": "系统约束"}]},
         {"role": "user", "content": [{"type": "input_text", "text": "写下一章"}]},
@@ -281,7 +283,7 @@ def test_command_code_anthropic_route_builds_messages_payload_and_parses_tool_ca
         frame('event: message_stop\ndata: {"type":"message_stop"}\n\n'),
     ]
     with WireFixture([stream_plan(*frames)]) as fixture:
-        fn = fn_for(fixture, provider="command-code", endpoint_kind="anthropic-messages")
+        fn = fn_for(fixture, provider="command-code", endpoint_kind="anthropic-messages", session_id="messages-conversation-1")
         kinds, final = call_stream(
             fn,
             [
@@ -292,6 +294,8 @@ def test_command_code_anthropic_route_builds_messages_payload_and_parses_tool_ca
         )
 
     sent = requests_of("/messages")[-1]
+    assert sent["headers"]["commandcode-session-id"] == "messages-conversation-1"
+    assert "x-opencode-session" not in sent["headers"]
     assert sent["body"]["system"] == "请使用工具"
     assert sent["body"]["messages"] == [{"role": "user", "content": "写下一章"}]
     # The model advertises 64k, but the shared context policy intentionally
@@ -770,6 +774,35 @@ def test_opencode_go_disables_thinking_when_the_saved_effort_is_none() -> None:
         object(), [SystemMessage(content="x"), UserMessage(content="问")], {"reasoning": None}
     )
     assert payload.get("thinking") == {"type": "disabled"}, payload
+
+
+def test_command_code_chat_completions_reuses_session_id_and_keeps_brands_separate() -> None:
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan, plan, plan, plan]) as fixture:
+        first = fn_for(fixture, provider="command-code", session_id="conv-alpha")
+        call_stream(first, [UserMessage(content="第一轮")])
+        call_stream(first, [UserMessage(content="第二轮")])
+        other = fn_for(fixture, provider="command-code", session_id="conv-beta")
+        call_stream(other, [UserMessage(content="新对话")])
+        neighbour = fn_for(fixture, provider="openai", session_id="conv-alpha")
+        call_stream(neighbour, [UserMessage(content="别家")])
+
+    sent = requests_of("chat/completions")
+    assert [row["headers"].get("commandcode-session-id") for row in sent] == [
+        "conv-alpha", "conv-alpha", "conv-beta", None,
+    ]
+    assert all("x-opencode-session" not in row["headers"] for row in sent)
+
+
+def test_agent_wire_headers_include_only_the_declared_command_code_header() -> None:
+    from backend.ai import agent_wire_headers
+
+    assert agent_wire_headers("command-code", "agent-session-123") == {
+        "CommandCode-Session-Id": "agent-session-123"
+    }
+    assert agent_wire_headers("openai", "agent-session-123") == {}
+    derived = agent_wire_headers("command-code", "")
+    assert derived["CommandCode-Session-Id"].startswith("storyide-")
 
 
 def test_a_brand_without_a_session_contract_gets_no_session_header() -> None:

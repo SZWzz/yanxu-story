@@ -89,6 +89,7 @@ from .model_output import (  # noqa: F401
 )
 from .provider_openai import (  # noqa: F401
     CLIENT_IDENTITY_HEADERS,
+    COMMAND_CODE_SESSION_HEADER,
     FakeProvider,
     OpenAICompatibleProvider,
     _COMMAND_CODE_REASONING_EFFORTS,
@@ -97,6 +98,7 @@ from .provider_openai import (  # noqa: F401
     _OPENCODE_KIMI_EFFORTS,
     _REASONING_EFFORT_LADDER,
     _clamp_reasoning_effort,
+    _command_code_headers,
     _opencode_go_headers,
     _opencode_go_reasoning_fields,
     _supports_chat_completions,
@@ -145,6 +147,7 @@ from .model_settings import (  # noqa: F401
 
 __all__ = [
     "CLIENT_IDENTITY_HEADERS",
+    "COMMAND_CODE_SESSION_HEADER",
     "FakeProvider",
     "InvalidModelOutput",
     "MODELS_DEV_PROVIDER_IDS",

@@ -13,8 +13,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| HEAD | `bcec821e51ea2471be5c8a2817574012471c8d8a`（`main`，上游 `origin/main`） |
-| 编制时 HEAD（方案依据） | `391dcae`（分支 `codex/heroui-settings-trial`）；`main` 相对它另有 250 个文件 / 42136 行新增 |
+| HEAD | `a8b341aa26be10b2452f9d34144406454df12b4c`（`main`，上游 `origin/main`） |
+| 编制时 HEAD（方案依据） | `254d3e7`（分支 `codex/heroui-settings-trial`）；`main` 相对它另有 250 个文件 / 42136 行新增 |
 | 本轮目标文件 | `backend/agent_child_runner.py`、`backend/agent_service.py`、`backend/agent_store.py`、`backend/agent_child_policy.py`、`scripts/p01_rss_controlled.py`、新增子任务范围适配与汇总量具 |
 | 运行发行物 | `yanxu_harness==0.2.0a1`（`.venv/lib/python3.12/site-packages`，安装树 sha256 `b367e7fe32a5a56e42a364bb871fa4a2e88415419d8cdd648b80be7e43478b5f`，194 文件） |
 | 钉住的 wheel | `vendor/harness/yanxu_harness-0.2.0a1-py3-none-any.whl` = `build/harness-0.2.0a1/artifacts/…whl`，sha256 `e61c30191e1e335ca7199c4598b8b20b92a75d98e07d7b45e127d620b98ab61a`（与契约表一致） |
@@ -22,7 +22,7 @@
 | 本轮开工时的「脏」文件 | 仅文档：`docs/superpowers/plans/2026-10-18-harness-adoption-repair-deepseek-plan.md`、`docs/implementation/harness-adoption-repair-deepseek-handoff.md`、`docs/implementation/reviews/`（未跟踪） |
 | 原始性能证据 | `docs/implementation/evidence/turn-timeline-2026-10-17.json`，sha256 `c417ef45d107482f39d7c68031c4a85f6ba61c16e69192bbe6190169ecb87f72`（本轮只读，未改一个字节） |
 
-说明：这批文档此前未提交，切到 `main` 时被存进 `stash@{0}`（`f8145f3`，含未跟踪文件）。本轮从
+说明：这批文档此前未提交，切到 `main` 时被存进 `stash@{0}`（`79b02dd`，含未跟踪文件）。本轮从
 `git show 'stash@{0}^3:<path>'` 取回原文并记录 blob 摘要，未修改内容：
 
 | 文件 | stash blob |
@@ -50,7 +50,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard \
 | `…::test_rss_probe_finishes_and_writes_insufficient_after_exhausting_attempts` | 尝试耗尽后有界结束并写 `insufficient` | 只调用两次 `_run_once` 后空转，报告不存在（R4） |
 | `…::test_committed_turn_timeline_reproduces_the_published_client_p95` | 发布值必须由原始记录机械复算 | `raw_n=80, recomputed=88.42, published=84.10`（R5） |
 
-结论：六项在 `main`（`bcec821`）上同样 RED —— 缺陷不是编制分支所特有。未修改任何生产代码、
+结论：六项在 `main`（`a8b341a`）上同样 RED —— 缺陷不是编制分支所特有。未修改任何生产代码、
 未人为恢复旧行为来凑红数（编制时探针的来源树与当前树不同，逐条核对失败机制后确认一致）。
 
 ### 基线门（记具体 node 与数量）
@@ -61,7 +61,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard \
 | 宿主组合（上次出现顺序失败的原命令） | `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_backend_bootstrap.py tests/test_story_state.py tests/test_story_api.py tests/test_agent_authorization.py tests/test_agent_durability.py tests/test_agent_event_recovery.py tests/test_agent_submissions.py tests/test_agent_interaction_host.py tests/test_agent_interaction_expiry.py tests/test_agent_p08_checkpoint.py` | **256 passed, 1 failed**（35.20s）；失败 node = `tests/test_agent_authorization.py::test_authorization_mode_api_is_session_scoped` |
 | 授权 API 单跑 | 同上加 `::test_authorization_mode_api_is_session_scoped` | **1 passed**（1.11s） |
 
-与验收报告（1188 passed / 1 skipped）差 1 条：报告是在 `391dcae`+大量未提交内容的工作树上跑的，
+与验收报告（1188 passed / 1 skipped）差 1 条：报告是在 `254d3e7`+大量未提交内容的工作树上跑的，
 本轮基线按**当前树**实测记录，差值未逐条归因，按「不同树、不同清单」处理，不作为任何结论。
 
 ### HR00 退出
@@ -232,12 +232,12 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_rss_cont
 ### 真实量具复跑（本机，串行、无并发测试）
 
 ```bash
-.venv/bin/python scripts/p01_rss_controlled.py --baseline /private/tmp/baseline-3ee8f4f \
+.venv/bin/python scripts/p01_rss_controlled.py --baseline /private/tmp/baseline-543d599 \
   --candidate . --runs 3 --out docs/implementation/evidence/rss-controlled-2026-10-18.json
 ```
 两侧各 3 次有效、**0 无效**（有界结束，退出码 0）；启动后 RSS 中位：基线 108 608 KiB、候选 101 888 KiB，
 `candidate_lower`，候选中位**超 97.6 MiB 预算 1 945.6 KiB（≈1.9 MiB）**。
-**RSS 预算仍未达**；且这 6.7 MiB 的差仍是「两棵快照之间」的差（基线是干净 `3ee8f4f`，接入起点另有
+**RSS 预算仍未达**；且这 6.7 MiB 的差仍是「两棵快照之间」的差（基线是干净 `543d599`，接入起点另有
 515 项 dirty），**不归因于本次接入**（无等价旧 dirty 快照就不造因果 A/B）。
 
 ## HR05 · R5 性能证据闭环（P2）
@@ -363,7 +363,7 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard \
 
 | node | 归因（证据） |
 | --- | --- |
-| `test_docs_anchor_check.py::test_the_whole_corpus_is_clean_even_without_the_upstream_tree` | 在 `bcec821` 干净工作树里**同样失败**（同一 node）；全库锚点缺陷列表里没有本轮文件 |
+| `test_docs_anchor_check.py::test_the_whole_corpus_is_clean_even_without_the_upstream_tree` | 在 `a8b341a` 干净工作树里**同样失败**（同一 node）；全库锚点缺陷列表里没有本轮文件 |
 | `test_reference_integrity.py::test_the_cli_verify_reports_the_frozen_commit` | 同上：干净工作树里同样失败（参考样本未 vendored） |
 | `test_reference_integrity.py::test_the_default_verify_never_runs_git_or_touches_the_network` | 同上 |
 | `test_commit_fixture_integrity.py::test_the_transform_is_deterministic_from_the_originals` | 差异是 `interpreter: '<REPO>/.venv/bin/python'` vs 已存 `<REPO>/…`（仓库改名前录的清理样本）；该 node 在没有 `docs/implementation/fixtures/` 原件的树里是 **skip** |
@@ -375,14 +375,14 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard \
 ### 前端四门的基线与归因
 
 * **typecheck**：修复前 4 条 `TS2322`（`src/components/editor/MarkdownEditor.test.tsx` 的
-  `Spies` 用 `ReturnType<typeof vi.fn>` 定型）。在 `bcec821` 工作树里跑同一命令得到**同样的 4 条** ⇒
+  `Spies` 用 `ReturnType<typeof vi.fn>` 定型）。在 `a8b341a` 工作树里跑同一命令得到**同样的 4 条** ⇒
   既有失败。本轮做的是**纯类型收紧**（按各回调自己的签名定型 + 把 `at(-1)?.[1]` 改成 `at(-1)![1]`），
   不改任何断言；改完 typecheck 归零，`npm run build` 才跑得起来，浏览器门也才有当前 bundle 可测。
-* **单元**：本轮 **5 failed / 1537 passed（1542）**，失败 node 与 `bcec821` 工作树**逐名相同**
+* **单元**：本轮 **5 failed / 1537 passed（1542）**，失败 node 与 `a8b341a` 工作树**逐名相同**
   （numeric-guard / scale-guard / token-guard / settings / agent state），unhandled error 同样是 5。首轮
   多出的一条 `ProjectShell.test.tsx` 脏设置切换用例在单文件重跑两次都是 35/35 通过 ⇒ 全量并发下的既有摇摆，
   不折算通过、也不计为新回归。
-* **浏览器门**：本轮 **19 failed / 152 passed**；`bcec821` 工作树（同一批 spec、同一次构建）**20 failed /
+* **浏览器门**：本轮 **19 failed / 152 passed**；`a8b341a` 工作树（同一批 spec、同一次构建）**20 failed /
   151 passed**。逐名比对：**本轮没有任何新增失败**（"only in mine" 为空），差别是基线那条
   `graph-face.spec.ts:43:1 › 画布支持拖动摆放、缩放平移…` 在本轮通过（时序摇摆）。
 * **副作用（必须点名）**：浏览器门的 `material-acceptance.spec.ts` 会**重写**

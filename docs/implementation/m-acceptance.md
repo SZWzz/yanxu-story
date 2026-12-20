@@ -1,12 +1,12 @@
 # M01–M07 验收记录
 
-日期：2026-10-01。基线为 GitHub `origin/main` 的 `9f8cab06a40bd594d0463586503fdca8751d842f`。M01–M07 产品实现与验收审计已完成；合并前复核又补齐审稿提交回执的 JSON 预算。门禁结果分列为通过、环境阻塞及未验证，此记录不把环境受限或缺失的比较基线记成通过。
+日期：2026-10-01。基线为 GitHub `origin/main` 的 `43aff01f0b02741cb06d9c01fa24f43f739a629d`。M01–M07 产品实现与验收审计已完成；合并前复核又补齐审稿提交回执的 JSON 预算。门禁结果分列为通过、环境阻塞及未验证，此记录不把环境受限或缺失的比较基线记成通过。
 
 ## 验收结论
 
 - TODO-001–013 的功能实现已完成，逐项证据见[实施计划](../superpowers/plans/2026-09-30-todo-implementation-plan.md)和[开发档案 DEV-099–DEV-117](../DEVELOPMENT.md)。M07 关闭 OPEN-038/039。
 - 前端全量、TypeScript 类型检查、生产构建、生产 Browser 全量、Docker 配置和 core-only 演示均通过。
-- 原始实施提交 `e3aea58` 后、DEV-117 回执预算补丁前的全量 Python 结果为 **1,938 passed、12 skipped、15 failed**。15 项由 Windows 工具/权限条件导致，不以跳过方式记绿；vaultguard 报告 clean。DEV-117 补丁后的 review/workflow 定向套件 **7 passed**；全量 Python 未在该补丁后重跑。此前由实现文件未进入 Git 索引引起的发布路径失败在提交后不再复现。
+- 原始实施提交 `cdd5adb` 后、DEV-117 回执预算补丁前的全量 Python 结果为 **1,938 passed、12 skipped、15 failed**。15 项由 Windows 工具/权限条件导致，不以跳过方式记绿；vaultguard 报告 clean。DEV-117 补丁后的 review/workflow 定向套件 **7 passed**；全量 Python 未在该补丁后重跑。此前由实现文件未进入 Git 索引引起的发布路径失败在提交后不再复现。
 - 仓库外 wheel 安装、中文目录启动、M01 条件下的完整性能差分与分享/打印单独流程仍未验证。当前可确认的 Browser 性能窗口满足已声明阈值，但没有可用的 M01 同条件原始性能样本计算前后差值。
 - 真实 Provider canary 与真实作者 vault 未运行/访问。未抬产品版本。
 

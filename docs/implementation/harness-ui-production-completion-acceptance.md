@@ -8,7 +8,7 @@
 
 | 补充AC | 任务 | 验收目标 | 必须观察的边界 | 状态/证据 |
 | --- | --- | --- | --- | --- |
-| HUP-AC01 | HUP-00 | 同源基线完整且不改用户树 | HEAD/dirty/untracked、必要字节快照、安装来源/摘要、开关/表/API/真实调用者与失败 node 可重现 | 已验证（2026-11-01）— HEAD `d36fc83`，294M/3D/261??；2078 文件 sha256 清单 + 清单自身 sha256，未 `git add`；pin `0.5.0a1`/wheel digest 与 `VERSION 0.6.0a1` 分清；原反例 8/2、H50 137 passed、前端 1720/21 逐 node 登记（[证据](evidence/hup/00-baseline/README.md)） |
+| HUP-AC01 | HUP-00 | 同源基线完整且不改用户树 | HEAD/dirty/untracked、必要字节快照、安装来源/摘要、开关/表/API/真实调用者与失败 node 可重现 | 已验证（2026-11-01）— HEAD `e048c9e`，294M/3D/261??；2078 文件 sha256 清单 + 清单自身 sha256，未 `git add`；pin `0.5.0a1`/wheel digest 与 `VERSION 0.6.0a1` 分清；原反例 8/2、H50 137 passed、前端 1720/21 逐 node 登记（[证据](evidence/hup/00-baseline/README.md)） |
 | HUP-AC02 | HUP-00 | 测试与用户环境隔离 | 临时 vault/用户级 Provider/MCP/插件/auth/端口；HTTP/启动启用 vaultguard；只清理本轮进程 | 已验证（2026-11-01）— 本轮三组命令均 `-p vaultguard` 且输出 `[vaultguard] clean`；未启动作者服务、未连真实 vault/Provider/MCP |
 | HUP-AC03 | HUP-01 | 离开资料面的输入保护 | 简介/名称、档案、属性跨图谱/蓝图/首页/任务/项目/关闭详情等实际卸载路径；四种选择符合作者意图 | 已验证（2026-11-01）— 7 条真实浏览器 node：简介跨图谱（取消/保留草稿）、蓝图（保存）、图谱（放弃）、首页+文稿、人物设定档案、切项目；关闭详情沿用既有 `material-acceptance` node。命令与日志见 [01-02-summary](evidence/hup/01-02-summary.md) |
 | HUP-AC04 | HUP-01 | 草稿与失败恢复真实 | 保留后返回/刷新可读；保存失败/unknown、存储失败、连点/迟到响应不丢字、不跨项目误跳 | 已验证（2026-11-01）— 保留草稿后返回仍是未保存正文；保存被中断时留在编辑区；连点只问一次；迟到保存以 `liveProjectId` 作废导航。存储“太大/太多”分支由既有 `materialDrafts` 单测覆盖，未新增浏览器用例（限制已记） |

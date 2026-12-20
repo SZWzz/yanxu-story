@@ -65,12 +65,23 @@ export interface SkillView {
   required_tool_availability?: string;
 }
 
+export interface SkillClassification {
+  category: string;
+  category_description: string;
+  when_to_use: string[];
+  avoid_when: string[];
+}
+
 export interface SkillManagePayload {
   action: 'create' | 'update' | 'delete';
   name: string;
   content?: string;
   expected_hash?: string | null;
   reason?: string;
+  category?: string;
+  category_description?: string;
+  when_to_use?: string[];
+  avoid_when?: string[];
 }
 
 export interface SkillManagePreview {
@@ -86,6 +97,7 @@ export interface SkillManagePreview {
   diff: string;
   reason: string;
   reversible: boolean;
+  classification?: SkillClassification;
 }
 
 export interface SkillManageResult extends SkillManagePreview {
@@ -108,12 +120,7 @@ export interface SkillInstallPreview {
   target: string;
   skill_name: string;
   description: string;
-  classification: {
-    category: string;
-    category_description: string;
-    when_to_use: string[];
-    avoid_when: string[];
-  };
+  classification: SkillClassification;
   archive_id: string;
   archive_hash: string;
   file_count: number;

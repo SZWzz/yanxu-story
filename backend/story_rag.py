@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import uuid
 from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable, Mapping, Sequence
@@ -2124,6 +2125,7 @@ def _agentic_rag_expand(
     include_story_data: bool,
     retrieval_mode: str,
     rag_settings: Mapping[str, Any],
+    provider_session_id: str = "",
 ) -> dict[str, Any]:
     """Run a bounded query-planning loop and execute only deterministic reads."""
 
@@ -2164,6 +2166,7 @@ def _agentic_rag_expand(
             OpenAICompatibleProvider,
             ProviderError,
             resolve_provider_api_key,
+            _command_code_headers,
             _opencode_go_headers,
         )
 
@@ -2194,7 +2197,13 @@ def _agentic_rag_expand(
                 api_key=api_key,
                 timeout_seconds=float(values.get("timeout_seconds") or AGENTIC_RAG_DEFAULT_TIMEOUT),
                 provider_name=provider,
-                header_builder=_opencode_go_headers if provider == "opencode-go" else None,
+                header_builder=(
+                    _opencode_go_headers
+                    if provider == "opencode-go"
+                    else _command_code_headers
+                    if provider == "command-code"
+                    else None
+                ),
                 context_window=_positive_int(values.get("context_window")),
                 max_output_tokens=_positive_int(values.get("max_output_tokens")),
             )
@@ -2212,6 +2221,9 @@ def _agentic_rag_expand(
     expanded_graph = list(graph_results)
     expanded_story = list(story_results)
     max_output_tokens = min(2_048, _positive_int(values.get("max_output_tokens")) or 512)
+    # One bounded query-planning loop is one retrieval conversation. Every
+    # planner round (and any retry of the same conversation) reuses its ID.
+    planner_session_id = str(provider_session_id or "").strip() or f"story-rag-{uuid.uuid4().hex}"
     for round_index in range(AGENTIC_RAG_DEFAULT_MAX_ROUNDS):
         prompt = (
             "You are a bounded retrieval query planner for a story editor.\n"
@@ -2235,6 +2247,7 @@ def _agentic_rag_expand(
                 "agentic_rag": True,
                 "round": round_index,
                 "reasoning_effort": str(values.get("reasoning_effort") or "none"),
+                "provider_session_id": planner_session_id,
             },
         )
         try:
@@ -2339,6 +2352,7 @@ def retrieve_story_context(
     limit: int = 20,
     include_story_data: bool = True,
     exclude_paths: Iterable[Path] = (),
+    provider_session_id: str = "",
 ) -> dict[str, Any]:
     settings = _rag_values(store)
     excluded_counter: dict[str, int] = {}
@@ -2398,6 +2412,7 @@ def retrieve_story_context(
         include_story_data=include_story_data,
         retrieval_mode=mode,
         rag_settings=settings,
+        provider_session_id=provider_session_id,
     )
     notes = agentic["results"]
     # The local index can contain raw Markdown from before this read boundary

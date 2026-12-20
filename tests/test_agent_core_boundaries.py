@@ -430,7 +430,7 @@ def test_every_third_party_module_the_backend_imports_is_declared() -> None:
     P01 打包基线 §2.5 实测出来的那一条：`backend/agent_harness.py` 直接 `import httpx2`，
     而 `httpx2` 在 `pyproject.toml` 与 `requirements.txt` 里都没有，只作为厂商 SDK 的传递
     依赖存在 —— 干净环境里它存在与否取决于别人怎么装。P10 移除 PydanticAI 那天，它会失去
-    唯一提供者并在**导入期**崩，与 `1299b42` 删 frontend 后挂载点崩溃同类。守卫必须在移除
+    唯一提供者并在**导入期**崩，与 `1696b16` 删 frontend 后挂载点崩溃同类。守卫必须在移除
     之前落，之后谁再加一个没声明的 import 就会被这条挡住。
     """
     provided = {module: sorted(names) for module, names in _module_providers().items()}

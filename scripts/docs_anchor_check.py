@@ -15,7 +15,7 @@
 
 **按哪棵树量**由文档自己声明，不然三类引用会互相诬陷（判据与用例见 `tests/test_docs_anchor_check.py`）：
 * 不声明 → 工作树（讲当前代码的文档，默认）；
-* 文档头部写一行 `> 锚点基准：`fb2e21e`…` → 那些行号按**那一棵 commit 树**量（P01 的宿主审计写的
+* 文档头部写一行 `> 锚点基准：`640cfb4`…` → 那些行号按**那一棵 commit 树**量（P01 的宿主审计写的
   是 0.6.0 之前的形状，拿今天的尺子量会全部「漂移」，而文档没错）；基准不是通行证：同一格在旧树里
   也是错的行号，照样报「行号已漂移」；
 * 带目录的上游 TS 路径（`src/harness/session/types.ts:473`）→ 按 `scripts/p01_vendor_reference.py`
@@ -37,6 +37,7 @@
 from __future__ import annotations
 
 import re
+import os
 import subprocess
 import sys
 from functools import lru_cache
@@ -100,12 +101,14 @@ BASIS_LOOK_AHEAD_LINES = 60
 # 上游整包：与 `scripts/p01_vendor_reference.py` 钉的是同一个 commit，两处各写一份会被漂移发现
 # （那条文档锚点体检本身就会量到不一致）。
 UPSTREAM_COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
-UPSTREAM_CANDIDATES = [Path("<UPSTREAM>")]
+UPSTREAM_CANDIDATES = (
+    [Path(os.environ["YANXU_PI_REPO"])] if os.environ.get("YANXU_PI_REPO") else []
+)
 # 矩阵里的上游路径是**包内相对**写的（`src/harness/session/types.ts`），那个 commit 上包在
 # `packages/agent/`，后来的 HEAD 又把它挪到 `agent/` —— 两种前缀都试，包级文件再加一层。
 UPSTREAM_PREFIXES = ("packages/agent/", "agent/", "packages/", "")
 # 仓库内 vendored 的那 11 份上游文件：`scripts/p01_vendor_reference.py --verify` 逐字节核过
-# commit `c7cdb46`。上游整包只挂在作者那台机器的 `/Volumes` 上，CI 与别人的机器读不到它 ——
+# commit `c7cdb46`。上游整包只挂在作者那台机器的 `YANXU_PI_REPO` checkout 上，CI 与别人的机器读不到它 ——
 # 对**这几份文件**来说仓库内副本就是字节的唯一来源，所以落「上游不可核对」之前先问它。
 # 这一层不是放水：它只把"读哪一份字节"换了个来源，判定与档位全部走同一条流水线。
 VENDORED_UPSTREAM = REPO / "docs" / "reference" / "pi-0.86.1" / "upstream"

@@ -34,6 +34,7 @@ def test_decision_request_passes_the_client_identity_gateway(monkeypatch, provid
         assert headers["accept"] == "application/json"
         assert headers["content-type"] == "application/json"
         assert all(headers[name.lower()] == value for name, value in CLIENT_IDENTITY_HEADERS.items())
+        assert "commandcode-session-id" not in headers, "决策模型请求不属于需要会话头的 Provider 推理协议"
         assert json.loads(request.data.decode("utf-8")) == body
         response = BytesIO(b'{"answers":{}}')
         response.status = 200

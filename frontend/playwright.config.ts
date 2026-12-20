@@ -39,7 +39,7 @@ export default defineConfig({
       PLUGINS_DIR: join(vault, 'plugins'),
       AUTHENTICATION_ENABLED: 'false',
       // The gate must not inherit the repository's account-service setting. `config.yaml`
-      // carries a real `identity.url` for the author's own machine (bfdfa757); with it
+      // carries a real `identity.url` for the author's own machine (ec3913a7); with it
       // non-empty the engine demands an account session and every `/api/*` in the
       // throwaway vault answers 401 — measured 283 failed / 5 passed, with failures that
       // only said "Cannot read properties of undefined (reading 'projectId')".

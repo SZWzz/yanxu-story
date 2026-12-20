@@ -24,7 +24,7 @@
 
 ## 0. 开工与两份方案的分工
 
-先读 `AGENTS.md`、`RTK.md`、`PRODUCT.md`、`docs/DEVELOPMENT.md` 最新条目和计划索引；存在 `.codegraph` 时先用 CodeGraph。本计划编制时 HEAD 为 `f0f5890`，共享树另有大量资料类型/世界规则改动，这不是干净基线。
+先读 `AGENTS.md`、`RTK.md`、`PRODUCT.md`、`docs/DEVELOPMENT.md` 最新条目和计划索引；存在 `.codegraph` 时先用 CodeGraph。本计划编制时 HEAD 为 `1f7223e`，共享树另有大量资料类型/世界规则改动，这不是干净基线。
 
 当前 DEV-20261004-035/036 已记录资料类型档案、旧 event/thread/fact CTA 的专项完成；不要重做。全局浏览器门 19 项失败不是本计划全部接管的范围，执行时重采失败名称与原因；本范围新增失败必须修正，其他失败如实保留。
 

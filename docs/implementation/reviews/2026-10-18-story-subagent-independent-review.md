@@ -4,7 +4,7 @@
 
 结论：**首版不通过；HA05 子 Agent 仍为部分完成。** 同批多委派与普通工具、浏览器产品链均已通过本轮定向复验，沿用固定 Harness 0.2.0a1 有实测支持。但取消、失联预算与 POV 投影存在三个已复现的 P1，不能接受“SA-AC01–26 全部通过”的整体结论。
 
-范围：`main` / HEAD `bcec821` 加当前未提交的 HR/SA 实施。未提交状态不等于未实施，也不因状态为 dirty 就否定测试；结论针对当次工作树。原报告见 [SA 验收表](../story-subagent-acceptance.md)、[SA 进度](../story-subagent-progress.md)，要求见[实施计划](../../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)。
+范围：`main` / HEAD `a8b341a` 加当前未提交的 HR/SA 实施。未提交状态不等于未实施，也不因状态为 dirty 就否定测试；结论针对当次工作树。原报告见 [SA 验收表](../story-subagent-acceptance.md)、[SA 进度](../story-subagent-progress.md)，要求见[实施计划](../../superpowers/plans/2026-10-17-story-subagent-implementation-plan.md)。
 
 本轮只新增独立探针、报告和状态记录；没有修改生产代码、发行物或真实作者数据，没有执行真实 Provider/canary、提交或推送。
 

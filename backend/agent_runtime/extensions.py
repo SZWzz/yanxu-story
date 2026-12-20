@@ -41,6 +41,8 @@ EXTENSIONS: tuple[Extension, ...] = (
     Extension("workspace", "工作区与命令", ("workspace.", "runtime.read", "context.artifact")),
     Extension("memory", "会话记忆与历史", ("agent.memory", "agent.history")),
     Extension("skills", "技能", ("skills.",)),
+    # 会话目标读写独立于小说创作开关，关掉小说后仍可查看/推进当前目标。
+    Extension("goal", "会话目标", ("agent.goal",)),
     Extension("conversation", "对话控制", ("conversation.question",)),
     # 只读子任务：它是基础能力（模型在当前任务范围内委派一次只读分析），不随小说创作开关起落。
     Extension("delegation", "只读子任务", ("agent.delegation",), required=True),

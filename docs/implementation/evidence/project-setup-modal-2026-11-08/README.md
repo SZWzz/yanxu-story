@@ -14,6 +14,6 @@
 
 已人工查看的代表截图：
 
-[存储位置·浅色1440](screenshots/setup-workspace-light-1440.png) · [作品信息·浅色749](screenshots/setup-project-light-749.png) · [AI完整表单·深色390](screenshots/setup-model-configured-dark-390.png) · [首页·浅色1440](screenshots/home-without-guide-light-1440.png) · [首页·深色390](screenshots/home-without-guide-dark-390.png)。
+存储位置·浅色1440 · 作品信息·浅色749 · AI完整表单·深色390 · 首页·浅色1440 · 首页·深色390。
 
 测试日志中的临时绝对路径是本机证据，不是可分发配置。未调用真实Provider，未重打桌面包，未修改作者作品或Git index。

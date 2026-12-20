@@ -1,16 +1,16 @@
 # 2026-11-04 三端 Alpha 打包记录
 
-**首次启动修复更新：** 原 `9a1369cb` 内测包存在真实首次启动阻断：file URL 编码和首次选择路径传值问题。现已修复为 `c85ba622`，四个原生目标的真实首次 renderer 流程均通过；本机应用已更新。旧产物保留为 `packages-before-first-run-fix-9a1369cb`，当前 `packages/` 已替换为修复版，7 份产物校验通过。详见[专项记录](reviews/2026-11-04-desktop-first-run.md)。以下初轮数据保留为历史证据。
+**首次启动修复更新：** 原 `a148e813` 内测包存在真实首次启动阻断：file URL 编码和首次选择路径传值问题。现已修复为 `ed6db43e`，四个原生目标的真实首次 renderer 流程均通过；本机应用已更新。旧产物保留为 `packages-before-first-run-fix-a148e813`，当前 `packages/` 已替换为修复版，7 份产物校验通过。详见[专项记录](reviews/2026-11-04-desktop-first-run.md)。以下初轮数据保留为历史证据。
 
 作者授权：将当前项目打包为 Windows、macOS、Linux 三端早期用户测试包。本轮不发布 GitHub Release，不调用真实 Provider，不迁移作者 vault。
 
-当前构建状态：**已完成三端四目标 Alpha 内测包；7 份产物已下载并逐文件校验。**最新原生构建：[41802535189](https://github.com/SZWzz/yanxu-story/actions/runs/41802535189)，提交 `9a1369cb6adc5d67e22a6f032737219ef968a8f3`。Windows 首轮冻结成功，但烟测脚本未加 `.exe` 后缀而停止；已添加聚焦失败测试并修复，重新触发原生构建。最终产物及哈希以本文件后续记录和 packages 目录为准。
+当前构建状态：**已完成三端四目标 Alpha 内测包；7 份产物已下载并逐文件校验。**最新原生构建：[41802535189](https://github.com/SZWzz/yanxu-story/actions/runs/41802535189)，提交 `a148e81352232afd0881516401b2bc95ef7dcf2c`。Windows 首轮冻结成功，但烟测脚本未加 `.exe` 后缀而停止；已添加聚焦失败测试并修复，重新触发原生构建。最终产物及哈希以本文件后续记录和 packages 目录为准。
 
 ## 源码与隔离
 
-- 原工作区 main、HEAD 和暂存区保留；通过临时 `GIT_INDEX_FILE` 制作独立构建提交，在 `codex/alpha-build-20261104-3ae95c28` 分支运行 Actions。
-- 初始源码快照 `3ae95c2814206a7925e285cee300b5314494caf0` 包含当前生产目录及新文件；专用分支后续仅修正构建触发和 Windows 烟测。没有把原工作区全部加入暂存区。
-- `build/early-access-20261104/3ae95c28-source.tar` 为初始源码归档，sha256：`f6bb80fa0f24a71ee4d20f91d281c5b7a8cfeb13cce4307baf5de38e6b7cc1bd`。
+- 原工作区 main、HEAD 和暂存区保留；通过临时 `GIT_INDEX_FILE` 制作独立构建提交，在 `codex/alpha-build-20261104-bbdb38b0` 分支运行 Actions。
+- 初始源码快照 `bbdb38b0e34abb4b8d6e9950197815af1d69199a` 包含当前生产目录及新文件；专用分支后续仅修正构建触发和 Windows 烟测。没有把原工作区全部加入暂存区。
+- `build/early-access-20261104/bbdb38b0-source.tar` 为初始源码归档，sha256：`f6bb80fa0f24a71ee4d20f91d281c5b7a8cfeb13cce4307baf5de38e6b7cc1bd`。
 - 作者数据目录、用户插件配置、`.env`、原始 fixtures 不进入构建；配置中的凭据为空。前端离线资源随包构建。
 - 本机在独立源码目录构建；烟测使用临时 vault 和用户目录。Colima 仅作构建能力探测，已恢复为原来的停止状态。
 
@@ -49,7 +49,7 @@ GREEN（当前已完成）：
 ## 最终构建
 
 - [Actions 41802535189](https://github.com/SZWzz/yanxu-story/actions/runs/41802535189)：macOS arm64、macOS x64、Windows x64、Linux x64 四个 job 全部 success。
-- 最终源提交：`9a1369cb6adc5d67e22a6f032737219ef968a8f3`。最终源码归档 `build/early-access-20261104/9a1369cb-source.tar`，sha256 `8a4a10af214d5fa455872ee364bd4cc334d1cc60ed59befc78c96261f50fdc0f`。
+- 最终源提交：`a148e81352232afd0881516401b2bc95ef7dcf2c`。最终源码归档 `build/early-access-20261104/a148e813-source.tar`，sha256 `8a4a10af214d5fa455872ee364bd4cc334d1cc60ed59befc78c96261f50fdc0f`。
 - 下载后的最终 arm64 DMG：哈希匹配，从镜像复制到临时 Applications，移除镜像后所有符号链接可读、严格签名校验通过；启动→临时项目/文稿→退出→重启恢复通过，`problems: []`。
 - 当前 Linux 和 arm64 ZIP 的 396 份 frontend 源摘要与作者工作树一致；包内无作者数据/插件用户配置/非空 API key，二进制 OS/架构匹配。Windows、Intel Mac 也已完成同一检查；Windows 源码检出为 CRLF，396 份源摘要显式按该平台换行核对，发行文件本身始终逐字节 SHA-256 校验。
 
@@ -64,4 +64,4 @@ GREEN（当前已完成）：
 
 [完整构建状态](evidence/desktop-alpha-2026-11-04/ci-run.json)、[本轮源码差异](evidence/desktop-alpha-2026-11-04/task.patch)、[源码哈希](evidence/desktop-alpha-2026-11-04/source-changes.json)、[只读下载验收脚本](evidence/desktop-alpha-2026-11-04/verify_downloads.py)。
 
-最终独立解开 `9a1369cb-source.tar`（无 node_modules 链接），以临时索引绑定同一提交，再运行 `.venv/bin/python -m pytest -q -p vaultguard tests/test_release_paths.py tests/test_desktop_artifacts.py`：**24 passed，vaultguard clean**。没有只在原脏树上绕过 149 个缺文件的发行门禁。见[最终发行检查](evidence/desktop-alpha-2026-11-04/final-release-gates.txt)。文档本地链接 5 项有效；无符号锚点（不是“0项测试通过”）；`git diff --check` 通过。
+最终独立解开 `a148e813-source.tar`（无 node_modules 链接），以临时索引绑定同一提交，再运行 `.venv/bin/python -m pytest -q -p vaultguard tests/test_release_paths.py tests/test_desktop_artifacts.py`：**24 passed，vaultguard clean**。没有只在原脏树上绕过 149 个缺文件的发行门禁。见[最终发行检查](evidence/desktop-alpha-2026-11-04/final-release-gates.txt)。文档本地链接 5 项有效；无符号锚点（不是“0项测试通过”）；`git diff --check` 通过。

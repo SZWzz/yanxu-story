@@ -6,7 +6,7 @@
 
 作者安装的 `<APPLICATIONS>/Yanxu Story.app` 未启动 sidecar，停在 boot 页，用户设置尚未写入。隔离 userData 后启动**实际安装的应用**复现：preload bridge 存在，`yanxu:get-status` 被主进程拒绝，URL 中的 `Yanxu%20Story.app` 与自拼的含空格 file URL 不匹配。boot.js 没有处理 invoke rejection，标题保持初始加载文案。
 
-此前 `smoke-packaged-app.js` 设置 `YANXU_DESKTOP_SMOKE_WORKSPACE`，自动给出工作区并绕过首次确认。它证明了后端/项目写入/重启能力，但没有证明首次启动页面能接通 IPC。原 9a1369cb 包不应作为新用户首次启动可用的内测包继续分发。
+此前 `smoke-packaged-app.js` 设置 `YANXU_DESKTOP_SMOKE_WORKSPACE`，自动给出工作区并绕过首次确认。它证明了后端/项目写入/重启能力，但没有证明首次启动页面能接通 IPC。原 a148e813 包不应作为新用户首次启动可用的内测包继续分发。
 
 改正 URL 后，新的真实 UI 测试又发现：`confirmDefaultWorkspace` / `chooseWorkspace` 保存设置后没有把所选路径赋给 `status.workspaceRoot`，随后 `startEngine` 仍收到 null。真实包测试等不到导航；聚焦单测独立复现该传值缺口。
 
@@ -25,9 +25,9 @@
 - 最终 `npm --prefix desktop test`：77 passed；`tests/test_desktop_artifacts.py`：4 passed。
 - 本机新 Mac 包：真实首次确认→选择含中文/空格的临时路径→启动→退出→重开，通过。
 - 从新 DMG 替换本机安装应用，严格签名校验与同一真实流程再次通过；旧应用完整保存在 `build/early-access-20261104/installed-app-before-first-run-fix/Yanxu Story.app`。作者 userData、工作区和 Provider 配置未删除/重置；通过标准应用启动重新打开，等待作者选择工作区。
-- 原 9a 下载目录保留为 `build/early-access-20261104/packages-before-first-run-fix-9a1369cb/`，同名 `packages/` 只放修复后的包。
+- 原 9a 下载目录保留为 `build/early-access-20261104/packages-before-first-run-fix-a148e813/`，同名 `packages/` 只放修复后的包。
 
-修复提交：`c85ba622e3b9f76645472a7c6f43f0494a262464`。[原生构建 41807532912](https://github.com/SZWzz/yanxu-story/actions/runs/41807532912)。作者 main/HEAD/暂存区保持原状，无真实模型请求，8765 开发 Web 服务继续保持关闭。
+修复提交：`ed6db43e575defe34e2a84e02dca4beef34b093f`。[原生构建 41807532912](https://github.com/SZWzz/yanxu-story/actions/runs/41807532912)。作者 main/HEAD/暂存区保持原状，无真实模型请求，8765 开发 Web 服务继续保持关闭。
 
 
 最终原生 CI：Linux x64、Windows x64、macOS arm64/x64 四个 job 全部 success；每个目标均执行了真实 renderer 首次确认、OS 对话框响应夹具、正常 IPC 选择临时工作区和保存后重启恢复。该测试未使用自动工作区 smoke hook。见[CI 状态](../evidence/desktop-first-run-2026-11-04/ci-run.json)。

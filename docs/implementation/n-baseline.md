@@ -7,7 +7,7 @@
 | 项目 | 本轮实际值 |
 | --- | --- |
 | 日期 / 分支 | 2026-09-30 / `codex/k-context-contract-repairs` |
-| HEAD | `78ef62061f0e2b8eff7ac958f7719f54f23dadd2` |
+| HEAD | `792ffd12934536b269593f098005f744c677b9ee` |
 | 工作树 | 开工前已有 19 个 tracked path 变更，以及 K/R baseline、审查材料等 untracked 文件；未暂存、未提交、未清理。N01 新增本文件与 [n-contracts.md](n-contracts.md)。 |
 | Python / SQLite | 项目 venv Python 3.12.13；SQLite 3.54.0 |
 | 主机 | macOS 27.0.1 arm64 |

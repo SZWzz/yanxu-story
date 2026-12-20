@@ -266,6 +266,7 @@ def _context_bundle(
         reader_position_id=reader_position_id,
 
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
+        provider_session_id=ctx.session_id,
 
     )
 
@@ -366,6 +367,7 @@ async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextA
             args.query,
             limit=args.limit,
             include_story_data=args.include_story_data,
+            provider_session_id=ctx.session_id,
             # 排除发生在语料层，隐藏资料不会占掉返回窗口里的名额。
             exclude_paths=_hidden_project_text_paths(ctx),
         ),

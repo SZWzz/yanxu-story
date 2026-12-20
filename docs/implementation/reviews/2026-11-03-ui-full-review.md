@@ -27,7 +27,7 @@
 
 **验收**：项目名、简介，以及模型/检索/Agent 配置的未保存输入，经过分组切换和返回工作区后仍保留，或明确出现保存/放弃/取消；取消必须留在原表单。覆盖桌面导航与窄屏下拉两种入口，不把密钥草稿写入项目库。
 
-证据：[切换前](../evidence/ui-review-2026-11-03/ui-full-settings-dirty-before.png)、[切换后](../evidence/ui-review-2026-11-03/ui-full-settings-dirty-after.png)。
+证据：切换前、切换后。
 
 ### UI26-02 手机文稿工具栏裁掉章节操作和收起入口
 
@@ -37,7 +37,7 @@
 
 **验收**：390px、700px、窄并排容器下，保存、返回/收起可直接触达；章节次要动作可以进“更多”。逐个验证按钮边界和点击命中，不只检查页面 scrollWidth。长标题与“审阅已保存正文（不含未保存修改）”也需覆盖。
 
-证据：[手机正文](../evidence/ui-review-2026-11-03/ui-full-doc-mobile.png)。正文阅读区本轮测得 270px，旧的正文过窄问题已改善，剩余问题是工具栏。
+证据：手机正文。正文阅读区本轮测得 270px，旧的正文过窄问题已改善，剩余问题是工具栏。
 
 ### UI26-03 “启用执行计划”对已有控制 schema 的未启用项目返回 409
 
@@ -47,7 +47,7 @@
 
 **验收**：缺库、缺 schema、已有 schema/尚未 opt-in 三种入口都能显式启用；已经启用后再次调用幂等成功；部署关闭、未知 schema 继续拒绝；能力 GET 保持只读。浏览器应从作者已有普通会话进入并点击按钮，不能只用“会话创建前先 API 启用”的 fixture 代替此路径。
 
-证据：[按钮与失败状态](../evidence/ui-review-2026-11-03/ui-full-plan-enable-failed-mobile.png)、[能力与响应](../evidence/ui-review-2026-11-03/observations.json)。
+证据：按钮与失败状态、[能力与响应](../evidence/ui-review-2026-11-03/observations.json)。
 
 ### UI26-04 人工写作保存后，交付要求“已完成”却没有对应的作者操作
 
@@ -59,20 +59,20 @@
 
 **验收**：提供作者显式“确认本章完成/恢复写作”入口，绑定当前保存版本并遵循项目隔离、冲突和未知结果处理；成功后重新预检可通过。不应为了通过预检，把每次自动保存都当作章节完成，也不应要求调用模型才能结束手工写作。
 
-证据：[手工保存后的交付阻断](../evidence/ui-review-2026-11-03/ui-full-delivery-manual-block.png)。
+证据：手工保存后的交付阻断。
 
 ## 3. P2：响应布局、审阅清晰度和可读性
 
 | ID | 当前问题与实测 | 位置 / 修正与验收 |
 |---|---|---|
-| UI26-05 | 390px 交付问题行中的章节说明只剩 **31px** 宽，高 **175.5px**，中文逐字换行；两枚操作占 205px。700px 正常。 | `frontend/src/features/delivery/DeliveryPanel.tsx#DeliveryPanel` 的问题 li。窄容器把章节说明与操作分行，长标题可完整阅读。[截图](../evidence/ui-review-2026-11-03/ui-full-delivery-mobile.png)。 |
-| UI26-06 | 图谱从 1440 缩到 390 后，选中节点沈遥仍在 x=525，当前画布看似空白；点“适配”后回到 x=161。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx#FitGraphOnScope` 只跟踪 scope/nodeCount。尺寸变化时至少保持选中节点可见，或明确提示重新适配；不要无条件重置作者正常平移。[截图](../evidence/ui-review-2026-11-03/ui-full-graph-mobile-selected.png)。 |
-| UI26-07 | 浅色图谱普通关系边 #d5dade、1.25px，在白色背景对比约 **1.408:1**，方向与连接难辨。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx` 生成 edge 的 style。关系图形使用独立语义令牌，普通连接/箭头争取至少 3:1；浅深色和未选中态分别测量。本项是局部图形测量，不是整站 WCAG 认证。[截图](../evidence/ui-review-2026-11-03/ui-full-graph-wide.png)。 |
+| UI26-05 | 390px 交付问题行中的章节说明只剩 **31px** 宽，高 **175.5px**，中文逐字换行；两枚操作占 205px。700px 正常。 | `frontend/src/features/delivery/DeliveryPanel.tsx#DeliveryPanel` 的问题 li。窄容器把章节说明与操作分行，长标题可完整阅读。截图。 |
+| UI26-06 | 图谱从 1440 缩到 390 后，选中节点沈遥仍在 x=525，当前画布看似空白；点“适配”后回到 x=161。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx#FitGraphOnScope` 只跟踪 scope/nodeCount。尺寸变化时至少保持选中节点可见，或明确提示重新适配；不要无条件重置作者正常平移。截图。 |
+| UI26-07 | 浅色图谱普通关系边 #d5dade、1.25px，在白色背景对比约 **1.408:1**，方向与连接难辨。 | `frontend/src/features/graph/StoryGraphWorkspace.tsx` 生成 edge 的 style。关系图形使用独立语义令牌，普通连接/箭头争取至少 3:1；浅深色和未选中态分别测量。本项是局部图形测量，不是整站 WCAG 认证。截图。 |
 | UI26-08 | 文稿树按码点排序，临时五章实测为 **一、七、三、二、十**。章节越多越难沿故事顺序找正文。 | `frontend/src/domain/tree.ts#compareEntries`。对注册章节采用明确章节顺序，或提供自然排序/排序选择；处理中文数词、阿拉伯数字和重名，普通素材文件保留可预测规则。不能只给 localeCompare 加 numeric 就宣称支持中文章号。 |
-| UI26-09 | 390px Agent 设置的路由控件宽 274px，四项合计 293px；最后一项伸出自身边界 19px，不能内部滚动。 | `frontend/src/features/settings/SettingsPage.tsx#SemanticRoutingGroup`。折行、纵向选项或简短标签配说明；四项均应完整可读、键盘可选。根页面无横向溢出仍不能算通过。[截图](../evidence/ui-review-2026-11-03/ui-full-settings-Agent行为-mobile.png)。 |
+| UI26-09 | 390px Agent 设置的路由控件宽 274px，四项合计 293px；最后一项伸出自身边界 19px，不能内部滚动。 | `frontend/src/features/settings/SettingsPage.tsx#SemanticRoutingGroup`。折行、纵向选项或简短标签配说明；四项均应完整可读、键盘可选。根页面无横向溢出仍不能算通过。截图。 |
 | UI26-10 | 未开计划的普通会话一直展示 `config.storage.agent_plans_enabled` 配置错误和刷新；普通写作用户没有可执行修复。 | `frontend/src/features/agent/plan/PlanPanel.tsx#PlanPanel` 与能力 detail。无计划需求时收敛为能力入口/说明；部署操作与作者动作区分，不能让无效刷新充当修复。 |
-| UI26-11 | Provider 错误主行直接混排 provider_unavailable/offline 诊断，错误说明使用 truncate；手机更难读完整原因。已有“配置模型”恢复按钮应保留。 | `frontend/src/features/agent/Timeline.tsx#TurnRow`。主行用可换行的作者语言说明，技术码放可展开诊断。失败、取消、未知仍须明确区分。[截图](../evidence/ui-review-2026-11-03/ui-full-provider-error-mobile.png)。 |
-| UI26-12 | 计划待确认卡只列步骤标题、依赖与状态；具体 instruction 只在编辑表单中可见。“预算与验收”展开后也没显示该说明，作者可直接批准执行。 | `frontend/src/features/agent/plan/PlanPanel.tsx#PlanPanel`。审批前提供只读展开的步骤说明/验收内容与预计修改范围；无需进入编辑才能知道批准内容。预算中的 tokens/model_requests/cost_micros 和 accepted 等术语也应加可理解标签，原值放详情。[编辑态截图](../evidence/ui-review-2026-11-03/ui-full-plan-dialog-mobile.png)。 |
+| UI26-11 | Provider 错误主行直接混排 provider_unavailable/offline 诊断，错误说明使用 truncate；手机更难读完整原因。已有“配置模型”恢复按钮应保留。 | `frontend/src/features/agent/Timeline.tsx#TurnRow`。主行用可换行的作者语言说明，技术码放可展开诊断。失败、取消、未知仍须明确区分。截图。 |
+| UI26-12 | 计划待确认卡只列步骤标题、依赖与状态；具体 instruction 只在编辑表单中可见。“预算与验收”展开后也没显示该说明，作者可直接批准执行。 | `frontend/src/features/agent/plan/PlanPanel.tsx#PlanPanel`。审批前提供只读展开的步骤说明/验收内容与预计修改范围；无需进入编辑才能知道批准内容。预算中的 tokens/model_requests/cost_micros 和 accepted 等术语也应加可理解标签，原值放详情。编辑态截图。 |
 
 ## 4. 本轮确认改善、未重复报旧缺陷的部分
 

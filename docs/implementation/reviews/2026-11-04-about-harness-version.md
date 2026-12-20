@@ -12,4 +12,4 @@
 - `npm --prefix frontend run test:browser -- browser-tests/about-settings.spec.ts`：2 passed，6.5s。真实后端版本一致；仅点击后检查应用更新；深浅主题、390px 两列对齐且无横向溢出。窄屏截图前显式关闭设置分组选单，避免菜单遮挡版本信息。
 - 人工查看桌面浅色及窄屏深色截图，版本值为应用 `v0.6.0a1`、Harness `v0.5.0a1`。`git diff --check` 通过。
 
-[窄屏截图](../evidence/about-harness-version-2026-11-04/about-narrow.png)、[桌面截图](../evidence/about-harness-version-2026-11-04/about-light.png)、[本轮差异](../evidence/about-harness-version-2026-11-04/task.patch)、[验证结果](../evidence/about-harness-version-2026-11-04/gate-results.txt)。测试均在临时 vault；没有调用作者 Provider，没有重启 8765 或重新打包/替换桌面应用。
+窄屏截图、桌面截图、[本轮差异](../evidence/about-harness-version-2026-11-04/task.patch)、[验证结果](../evidence/about-harness-version-2026-11-04/gate-results.txt)。测试均在临时 vault；没有调用作者 Provider，没有重启 8765 或重新打包/替换桌面应用。

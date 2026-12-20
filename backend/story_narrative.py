@@ -1011,6 +1011,7 @@ class NarrativeStore:
                 "review request exceeds the 512 KiB limit; narrow the context or goals",
                 code="review_request_too_large",
             )
+        run_id = f"narrative_{uuid.uuid4().hex}"
         job_input = {
             "prompt": prompt,
             "output_mode": "text" if output_protocol["format"] == "markdown_text" else "json",
@@ -1020,11 +1021,11 @@ class NarrativeStore:
                 "input_fingerprint": input_fp,
                 "output_protocol_version": output_protocol["version"],
                 "provider_settings_snapshot": provider_settings_snapshot,
+                "provider_session_id": run_id,
             },
         }
         if max_tokens is not None:
             job_input["max_tokens"] = max_tokens
-        run_id = f"narrative_{uuid.uuid4().hex}"
         now = _now()
         with self.store._connect() as connection:
             connection.execute(
@@ -1338,6 +1339,8 @@ class NarrativeStore:
             }
         )
         stable_idempotency = f"chapter-review-revision:{idempotency_key}"
+        # Each newly confirmed revision is its own non-chat generation run.
+        proposed_run_id = f"narrative_{uuid.uuid4().hex}"
         run_id: str | None = None
         now = _now()
 
@@ -1576,9 +1579,10 @@ class NarrativeStore:
                         "input_fingerprint": input_fingerprint,
                         "output_protocol_version": input_data["output_protocol"]["version"],
                         "provider_settings_snapshot": provider_settings_snapshot,
+                        "provider_session_id": proposed_run_id,
                     },
                 }
-                run_id = f"narrative_{uuid.uuid4().hex}"
+                run_id = proposed_run_id
                 connection.execute(
                     """
                     INSERT INTO narrative_runs

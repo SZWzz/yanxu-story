@@ -1,6 +1,6 @@
 import { reasoningOptionLabel } from '../../lib/reasoningLabels';
 import { SettingsDetails } from './SettingsDetails';
-import { type Ref, useEffect, useId, useState } from 'react';
+import { type Ref, useEffect, useId, useRef, useState } from 'react';
 import { Description, Input, Label, ListBox, Select, TextField } from '@heroui/react';
 
 import './settings-heroui.css';
@@ -10,7 +10,7 @@ import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
-import { TEST_LABEL, useSettingsStore } from '../../state/settings';
+import { TEST_LABEL, useSettingsStore, type ModelSettings } from '../../state/settings';
 import { McpSettingsPanel } from './McpSettingsPanel';
 import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { WebSearchSettingsPanel } from './WebSearchSettingsPanel';
@@ -158,6 +158,7 @@ export function SettingsPanel({
 
   const [draft, setDraft] = useState({ provider: '', baseUrl: '', model: '', apiKey: '', reasoningEffort: '' });
   const [draftLoaded, setDraftLoaded] = useState(false);
+  const previousSettingsRef = useRef<ModelSettings | null>(null);
   const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [providerCatalog, setProviderCatalog] = useState<{
     kind: 'loading' | 'ready' | 'failed'; providers: ProviderOption[]; message: string;
@@ -199,6 +200,8 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!settings) return;
+    const previous = previousSettingsRef.current;
+    previousSettingsRef.current = settings;
     setContextWindowOverride(
       settings.contextWindowSource === 'manual' && settings.contextWindow !== null
         ? String(settings.contextWindow)
@@ -206,17 +209,23 @@ export function SettingsPanel({
     );
     setDraftLoaded(true);
     setDraft((current) => {
-      const provider = current.provider || settings.provider;
+      const provider = !previous || current.provider === previous.provider
+        ? settings.provider
+        : current.provider;
       const usesBinaryThinkingMode = settings.reasoningEffortOptions.some(
         (option) => option.value === 'enabled',
       );
-      const reasoningEffort = current.reasoningEffort || (
-        usesBinaryThinkingMode ? settings.effectiveReasoningEffort : settings.reasoningEffort
-      );
+      const reasoningEffort = !previous || current.reasoningEffort === previous.reasoningEffort
+        ? (usesBinaryThinkingMode ? settings.effectiveReasoningEffort : settings.reasoningEffort)
+        : current.reasoningEffort;
       return {
         provider,
-        baseUrl: current.baseUrl || settings.baseUrl,
-        model: current.model || settings.model,
+        baseUrl: !previous || current.baseUrl === previous.baseUrl
+          ? settings.baseUrl
+          : current.baseUrl,
+        model: !previous || current.model === previous.model
+          ? settings.model
+          : current.model,
         apiKey: '',
         reasoningEffort: provider === 'command-code'
           ? compatibleReasoningEffort(reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
@@ -412,7 +421,19 @@ export function SettingsPanel({
     if (draft.apiKey) patch.apiKey = draft.apiKey.trim();
     if (Object.keys(patch).length === 0) return;
     const outcome = await save(patch);
-    if (outcome === 'ok') setDraft((current) => ({ ...current, apiKey: '' }));
+    if (outcome === 'ok') {
+      const latest = useSettingsStore.getState().settings;
+      setDraft((current) => ({
+        ...current,
+        ...(latest ? {
+          provider: latest.provider,
+          baseUrl: latest.baseUrl,
+          model: latest.model,
+          reasoningEffort: latest.reasoningEffort,
+        } : {}),
+        apiKey: '',
+      }));
+    }
   };
 
   return (

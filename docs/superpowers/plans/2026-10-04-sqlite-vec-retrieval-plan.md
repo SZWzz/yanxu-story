@@ -8,7 +8,7 @@
 
 **Tech Stack:** 项目 Python 3.12、标准库 sqlite3/struct/hashlib/math、现有 FastAPI/SQLite 与 React/TypeScript；可选原生 extra `sqlite-vec==0.1.9`；pytest/Vitest/Playwright。产品不增加 numpy、独立数据库服务或新的模型循环。
 
-**状态：作者已要求编制详细计划并排期，已排为蓝图主线之后的下一批。SV00–SV09 全部待实施。本轮不执行产品改造。** 方案编制 HEAD 为 `e7ac8e8`；当前蓝图执行与研究 WIP 并存，不能把此 HEAD 或旧 B00 数字当成将来开工基线。
+**状态：作者已要求编制详细计划并排期，已排为蓝图主线之后的下一批。SV00–SV09 全部待实施。本轮不执行产品改造。** 方案编制 HEAD 为 `edc5cfe`；当前蓝图执行与研究 WIP 并存，不能把此 HEAD 或旧 B00 数字当成将来开工基线。
 
 ## Global Constraints
 

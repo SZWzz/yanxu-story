@@ -15,14 +15,12 @@ name: Desktop installers
 # Nothing here publishes a release; artifacts are uploaded per run.
 
 on:
-  push:
-    branches: ['codex/alpha-build-*']
   workflow_dispatch:
     inputs:
       version:
         description: "Version label recorded in the artifact manifest"
         required: false
-        default: "0.6.0a1"
+        default: "0.6.3a2"
 
 env:
   PYTHON_VERSION: "3.12"
@@ -93,7 +91,7 @@ jobs:
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch ${{ matrix.arch }} --platform-name darwin --note "ad-hoc signed internal test build; no Developer ID, not notarized"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -154,7 +152,7 @@ jobs:
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name win32 --note "unsigned internal test build; SmartScreen will warn"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -202,7 +200,7 @@ jobs:
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.0a1' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
       - uses: actions/upload-artifact@v4
         with:
           name: yanxu-story-linux-x64

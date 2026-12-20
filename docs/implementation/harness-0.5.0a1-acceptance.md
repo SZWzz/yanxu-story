@@ -16,7 +16,7 @@
 
 | AC | 必须成立的合同 | 任务 | 当前证据/状态 |
 | --- | --- | --- | --- |
-| 01 | 当前实际源码与 dirty/未跟踪输入有可复现基线；既有修改保留 | 00 | 通过 — HEAD `d36fc83`、471 条 dirty/未跟踪、1 个既有 stash；命令与数字见 [evidence/h50/H50-00-baseline.md](evidence/h50/H50-00-baseline.md) |
+| 01 | 当前实际源码与 dirty/未跟踪输入有可复现基线；既有修改保留 | 00 | 通过 — HEAD `e048c9e`、471 条 dirty/未跟踪、1 个既有 stash；命令与数字见 [evidence/h50/H50-00-baseline.md](evidence/h50/H50-00-baseline.md) |
 | 02 | 旧版本、接口/表/API/worker及全库失败/挂起逐node可对照 | 00 | 通过 — 基线（0.3.0a1）105 passed / agent_core 188 / HA00·HA01 exit 0；换包后逐文件扫描 + 0.3.0a1 逐 node 复现见 [evidence/h50/H50-status-2026-10-30.md](evidence/h50/H50-status-2026-10-30.md) |
 | 03 | 测试隔离真实vault及用户配置；Provider/MCP秘密不进入产物 | 00 | 通过 — 基线门全部用 `-p vaultguard`（临时 vault/临时用户配置）；证据与 vendor 材料无秘密、无机器绝对路径（Release 附件的上游路径除外，属原归属） |
 | 04 | 正式0.5 wheel字节/来源与独立pin、vendor/provenance/SHA256SUMS一致，先RED | 01 | 通过 — RED `tests/test_harness_050_artifact.py` 8 failed；GREEN 同上 9 passed；PyPI+Release SHA256SUMS+tag→commit 三方一致，`shasum -c vendor/harness/SHA256SUMS` 8/8 OK |

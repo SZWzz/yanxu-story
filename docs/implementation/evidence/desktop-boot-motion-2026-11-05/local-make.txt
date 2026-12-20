@@ -33,7 +33,7 @@
 ✔ Packaging application
 ❯ Running postPackage hook
 ❯ Running postPackage hook from forgeConfig
-<REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/Yanxu Story-darwin-arm64/Yanxu Story.app: replacing existing signature
+<REPO>/build/early-access-20261105/boot-motion-d145b25f/desktop/out/Yanxu Story-darwin-arm64/Yanxu Story.app: replacing existing signature
 ✔ Running postPackage hook from forgeConfig
 ✔ Running postPackage hook
 ✔ Running package command
@@ -46,8 +46,8 @@
 ✔ Making a zip distributable for darwin/arm64
 ✔ Making distributables
 ❯ Running postMake hook
-› Artifacts available at: <REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/make
+› Artifacts available at: <REPO>/build/early-access-20261105/boot-motion-d145b25f/desktop/out/make
 ✔ Running postMake hook
 ❯ Saving make results
-› Make results saved to: <REPO>/build/early-access-20261105/boot-motion-27de2780/desktop/out/make-results
+› Make results saved to: <REPO>/build/early-access-20261105/boot-motion-d145b25f/desktop/out/make-results
 ✔ Saving make results

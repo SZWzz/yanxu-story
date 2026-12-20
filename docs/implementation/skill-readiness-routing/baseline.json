@@ -2,7 +2,7 @@
   "captured_at": "2026-10-18T22:28:33.932424+08:00",
   "repository_root": "<REPO>",
   "branch": "main",
-  "head": "bcec821e51ea2471be5c8a2817574012471c8d8a",
+  "head": "a8b341aa26be10b2452f9d34144406454df12b4c",
   "working_tree_diff_sha256": "6e25090bc8eb316f0dbde5d24a4760e94e28d221d7b3d194631ae648f3766217",
   "index_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "dirty_path_count": 312,
@@ -1580,7 +1580,7 @@
     "installed_python_file_count": 92,
     "installed_python_tree_sha256": "ac3e9b8c7fe17945fdaa175962f29f91c028f64cb3a146e291b1a5aa7935158e"
   },
-  "skills_source_commit": "f8145f3cb3780e484b340a8cc25170dfe662af27",
+  "skills_source_commit": "79b02ddd4f1ea67e4a89eba4305d6a486b42ba80",
   "skills_source_file_count": 85,
   "skills_source_directories": [
     "humanized-chinese-prose",

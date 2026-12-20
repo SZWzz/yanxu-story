@@ -36,7 +36,7 @@ LOCK_PATH = Path(__file__).resolve().parent / "vendor_lock.json"
 MANIFEST_NAME = "MANIFEST.json"
 NOTICES_NAME = "THIRD_PARTY_NOTICES.md"
 
-USER_AGENT = "storyide-vendor/1.0 (+https://github.com/gamosoft/StoryIDE)"
+USER_AGENT = "yanxu-story-vendor/1.0 (+https://github.com/SZWzz/yanxu-story)"
 
 HLJS_VERSION = "11.9.0"
 HLJS_BASE = f"https://cdnjs.cloudflare.com/ajax/libs/highlight.js/{HLJS_VERSION}"
@@ -263,9 +263,9 @@ def write_notices(dest, results):
         "# Third-party notices",
         "",
         "The browser libraries below are redistributed unmodified inside this",
-        "directory so that StoryIDE runs without contacting a CDN. Each one",
-        "keeps its own licence text alongside it. StoryIDE itself is MIT",
-        "licensed; these notices cover the vendored files only.",
+        "directory so that Yanxu Story runs without contacting a CDN. Each one",
+        "keeps its own licence text alongside it. Yanxu Story itself is",
+        "AGPL-3.0-or-later licensed; these notices cover the vendored files only.",
         "",
         "| Library | Version | Licence | Licence text |",
         "|---------|---------|---------|--------------|",

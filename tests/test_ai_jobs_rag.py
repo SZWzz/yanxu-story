@@ -678,7 +678,10 @@ def test_enabled_agentic_rag_uses_command_code_model_endpoint_contract(tmp_path,
     assert calls["provider_init"]["base_url"] == "https://api.commandcode.ai/provider/v1"
     assert calls["provider_init"]["model"] == "deepseek/deepseek-v4-flash"
     assert calls["provider_init"]["api_key"] == "command-code-rag-secret"
-    assert calls["provider_init"]["header_builder"] is None
+    builder = calls["provider_init"]["header_builder"]
+    assert callable(builder)
+    planned_headers = builder(calls["request"])
+    assert planned_headers["CommandCode-Session-Id"]
     assert calls["request"].task == "story.agentic_rag.query_plan"
 
 

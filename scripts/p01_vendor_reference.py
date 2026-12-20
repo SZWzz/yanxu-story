@@ -18,12 +18,13 @@
   —— 上游 checkout、网络和 Node 都不该出现在发布链上（作者 2026-10-14 维护政策）。
 
 安全边界：
-- 参考仓库严格只读（只用 `git show`，不 clone、不 fetch、不改 `<UPSTREAM>`）。
+- 参考仓库严格只读（只用 `git show`，不 clone、不 fetch、不改 `YANXU_PI_REPO` 指向的 checkout）。
 - 目标文件若已存在且字节不同，本脚本拒绝覆盖并退出非零（上游内容不可被悄悄改写）。
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +38,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 
 COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
-PI_REPO = Path("<UPSTREAM>")
+PI_REPO = Path(os.environ.get("YANXU_PI_REPO", "/nonexistent/yanxu-pi-upstream"))
 REPO = Path(__file__).resolve().parents[1]
 DEST = REPO / "docs" / "reference" / "pi-0.86.1" / "upstream"
 
@@ -99,7 +100,7 @@ def vendor() -> int:
     lines = [
         "# pi 上游参考源码落盘清单",
         "",
-        f"来源仓库：`{PI_REPO}`（只读）  commit：`{COMMIT}`  包：`@earendil-works/pi-agent-core` 0.86.1",
+        f"来源仓库：`$YANXU_PI_REPO`（只读）  commit：`{COMMIT}`  包：`@earendil-works/pi-agent-core` 0.86.1",
         "",
         "作者 2026-09-22 裁定按固定 commit 取源码对照，**不得**改用远端 HEAD（远端 HEAD 已前进，实测 `4c8eb393c73220c742e75745df210335aedc020e`）"
         "或 npm 编译产物。许可证 MIT / Copyright (c) 2025 Mario Zechner，全文与本目录同级。",
@@ -120,7 +121,7 @@ def vendor() -> int:
         ".venv/bin/python scripts/p01_vendor_reference.py           # 重新落盘（冲突则拒绝）",
         ".venv/bin/python scripts/p01_vendor_reference.py --verify  # 只校验 SHA",
         "# 单文件手工核对：",
-        f"git -C {PI_REPO} cat-file blob {COMMIT}:packages/ai/src/utils/transcript.ts | shasum -a 256",
+        f"git -C $YANXU_PI_REPO cat-file blob {COMMIT}:packages/ai/src/utils/transcript.ts | shasum -a 256",
         "```",
         "",
         "## 为什么是这些文件",

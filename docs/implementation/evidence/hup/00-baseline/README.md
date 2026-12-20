@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| HEAD | `d36fc833accc59bcdcd7f234e6f7118b4e862c7e`（`main`，2026-10-20T07:20:12+08:00） |
+| HEAD | `e048c9ea23ffa625a6d0272f69359bbc62190e14`（`main`，2026-10-20T07:20:12+08:00） |
 | tracked 变更 | 294 modified / 3 deleted |
 | untracked | 261 |
 | 受跟踪差异规模 | 297 files, +27064 / −9910（`git diff --stat`） |
@@ -24,7 +24,7 @@
 复算：
 
 ```sh
-git rev-parse HEAD        # 必须仍是 d36fc83…（本批不提交）
+git rev-parse HEAD        # 必须仍是 e048c9e…（本批不提交）
 shasum -a 256 docs/implementation/evidence/hup/00-baseline/sha256-manifest.txt
 ```
 

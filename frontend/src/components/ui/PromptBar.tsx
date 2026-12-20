@@ -486,6 +486,7 @@ export function PromptBar({
               aria-haspopup="dialog"
               aria-expanded={modelPickerOpen}
               aria-hidden={modelPickerPopoverOpen || undefined}
+              inert={modelPickerPopoverOpen || undefined}
               tabIndex={modelPickerPopoverOpen ? -1 : undefined}
               aria-label={`选择模型，当前模型 ${modelSummary.fullLabel ?? modelSummary.label}`}
               title={modelSummary.fullLabel ?? modelSummary.label}

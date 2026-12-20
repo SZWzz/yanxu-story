@@ -1,6 +1,6 @@
 # pi 上游参考源码落盘清单
 
-来源仓库：`<UPSTREAM>`（只读）  commit：`c7cdb460aa8a0cebef3446c4166729b8a0d97ead`  包：`@earendil-works/pi-agent-core` 0.86.1
+来源仓库：`$YANXU_PI_REPO`（只读）  commit：`c7cdb460aa8a0cebef3446c4166729b8a0d97ead`  包：`@earendil-works/pi-agent-core` 0.86.1
 
 作者 2026-09-22 裁定按固定 commit 取源码对照，**不得**改用远端 HEAD（远端 HEAD 已前进，实测 `4c8eb393c73220c742e75745df210335aedc020e`）或 npm 编译产物。许可证 MIT / Copyright (c) 2025 Mario Zechner，全文与本目录同级。
 
@@ -28,7 +28,7 @@
 .venv/bin/python scripts/p01_vendor_reference.py           # 重新落盘（冲突则拒绝）
 .venv/bin/python scripts/p01_vendor_reference.py --verify  # 只校验 SHA
 # 单文件手工核对：
-git -C <UPSTREAM> cat-file blob c7cdb460aa8a0cebef3446c4166729b8a0d97ead:packages/ai/src/utils/transcript.ts | shasum -a 256
+git -C $YANXU_PI_REPO cat-file blob c7cdb460aa8a0cebef3446c4166729b8a0d97ead:packages/ai/src/utils/transcript.ts | shasum -a 256
 ```
 
 ## 为什么是这些文件

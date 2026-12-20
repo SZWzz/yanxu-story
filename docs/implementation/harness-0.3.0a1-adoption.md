@@ -50,7 +50,7 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard \
 ```
 
 测试数据均由测试夹具构造，未迁移真实 vault；跳过项保留为跳过，
-未替换为真实 Provider 通过结论。该次有一条 Starlette/AnyIO 的废弃 API 警告。本轮在 `bcec821` 加既有未提交工作的宿主工作树上验证，
+未替换为真实 Provider 通过结论。该次有一条 Starlette/AnyIO 的废弃 API 警告。本轮在 `a8b341a` 加既有未提交工作的宿主工作树上验证，
 不声明这是一次干净宿主源码树构建。升级前已有的无关文件逐文件哈希一致；
 `pyproject.toml` 的技能打包改动和既有进度记录采用局部暂存，未混入本次升级提交。
 

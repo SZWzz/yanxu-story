@@ -1,7 +1,7 @@
 # 2026-11-03 复验 R-HUP-R1/R2 修复记录
 
 对应复验：[2026-11-03 DeepSeek 修复独立复验](2026-11-03-hup-fix-recheck.md)。
-对象仍是 HEAD `d36fc833accc59bcdcd7f234e6f7118b4e862c7e` 上的 dirty 工作树；本轮只修
+对象仍是 HEAD `e048c9ea23ffa625a6d0272f69359bbc62190e14` 上的 dirty 工作树；本轮只修
 R1（恢复失败的生命周期收敛）与 R2（已 applied 回执读取），并补齐跨进程审批夹具与文档状态。
 未操作真实 vault/作者服务，未提交/推送。
 

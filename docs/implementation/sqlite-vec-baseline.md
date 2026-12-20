@@ -4,9 +4,9 @@
 
 ## 1. 基线 HEAD、工作树与 B14 交接
 
-- HEAD：`4dfbec5`（`docs(sqlite-vec): publish retrieval research and plan`）。计划文本里写的编制基线 `e7ac8e8` 已是历史，不能当开工基线。
+- HEAD：`32fcf83`（`docs(sqlite-vec): publish retrieval research and plan`）。计划文本里写的编制基线 `edc5cfe` 已是历史，不能当开工基线。
 - `git status --short` 只有 5 项 **untracked**，没有 tracked 改动：`.pi/`、`.planning/2026-10-03-ai-novel-writer-review/`、`.planning/2026-10-03-world-rule-profile/`、`.planning/2026-10-04-story-material-type-profiles/`、`.scratch/`。均为同期 WIP，本轮不动、不暂存。
-- B14 交接记录 [blueprint-acceptance](../implementation/blueprint-acceptance.md) 已入库（提交链 `eecdfb7` 合并 `45ac982`），其「截止状态」与退出条件均在。该档案的全量失败集合（12 failed / 2820 passed）采集于 macOS 机器；本机 Windows 未复跑全量，SV09 重新采集，不自称已通过。
+- B14 交接记录 [blueprint-acceptance](../implementation/blueprint-acceptance.md) 已入库（提交链 `c373853` 合并 `a83dd9b`），其「截止状态」与退出条件均在。该档案的全量失败集合（12 failed / 2820 passed）采集于 macOS 机器；本机 Windows 未复跑全量，SV09 重新采集，不自称已通过。
 - `scripts/sqlite_vec_benefit_probe.py` 与 `docs/implementation/sqlite-vec-evaluation/*` 已在 HEAD 中入库（不是 untracked）。
 
 ## 2. 执行环境

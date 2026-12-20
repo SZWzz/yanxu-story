@@ -1,6 +1,6 @@
 {
-  "baseline": "27de27809242d884592f991c09f8ae165d3d2f39",
-  "probe_commit": "ed5163fcabbfcdc5cb42c8ec49d90fec117b00c0",
+  "baseline": "d145b25f613bd6735ecfb0b029d4be105fb715bb",
+  "probe_commit": "27b08f753faafa66344bff2c3ffde66becb05895",
   "branch": "codex/windows-startup-20261105",
   "author_index_sha256": "649d6d52037d97555c1539f8e2ac20e648d32acf6612a49e57f4fc52120ddf2d",
   "before_fix": "<TMPDIR>",
@@ -14,7 +14,7 @@
     "desktop/scripts/smoke-agent-turn.py",
     ".github/workflows/desktop-installers.yml"
   ],
-  "release_branch": "codex/alpha-build-20261104-3ae95c28",
+  "release_branch": "codex/alpha-build-20261104-bbdb38b0",
   "probe_run": 42031302549,
   "run_id": 42031950375,
   "run_url": "https://github.com/SZWzz/yanxu-story/actions/runs/42031950375",

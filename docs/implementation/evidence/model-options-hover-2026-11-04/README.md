@@ -2,9 +2,9 @@
 
 [实施记录与命令](../../reviews/2026-11-04-model-options-hover.md)、[本轮差异](task.patch)、[源码摘要](source-changes.json)、[门禁结果](gate-results.txt)。全部截图为隔离临时 vault 的合成界面。
 
-- [初开仅模型列表](model-list-initial.png)
-- [鼠标悬停显示二级设置](model-options-hover.png)
-- [390px 触屏点击后二级设置保持](model-options-touch.png)
+- 初开仅模型列表
+- 鼠标悬停显示二级设置
+- 390px 触屏点击后二级设置保持
 
 本机原始日志：`/tmp/yanxu-model-hover-red.log`、`/tmp/yanxu-model-hover-unit-final.log`、`/tmp/yanxu-model-hover-build.log`、`/tmp/yanxu-model-hover-browser-check.log`（触屏激活失败证据）、`/tmp/yanxu-model-hover-browser-check-final.log`、`/tmp/yanxu-model-hover-browser-final.log`。
 

@@ -224,7 +224,7 @@ def test_plan_roundtrips_through_the_real_parser():
 - [x] **Step 4: 加 receipt 专属状态 CAS。** —— 2026-10-03：`backend/document_store.py#begin_rule_receipt` / `#update_operation_state` / `#recover_operation_state`；`#test_unknown_is_never_overwritten_by_a_routine_completion` 钉住「普通 CAS 不覆盖 unknown」、`#test_the_conditional_terminal_write_is_pinned_to_this_attempts_args_hash` 钉住身份绑定；既有 `finish_operation` 一字未动。 只允许 running→终态，unknown 保持未知，恢复必须有子操作 applied 与完整 bindings 的证据。领取并发、finish 冲突、损坏 result_json 都单测；读操作不 mutates。复用既有 journal 的备份/删除覆盖，不引入第二个未被纳入项目生命周期的存储。
 - [x] **Step 5: 写故障窗口测试。** —— 2026-10-03：replay / intent 重启 / 子操作 running / unknown / finalize 丢失五条；每条用 monkeypatch 数 `DocumentService.save_path` 调用并断言 `calls == []`（成功子写最多一次、unknown 不盲重试）。 原响应丢失后的同 author_operation_id 重试；子操作成功而 final receipt 失败；intent 后重启；子操作 running/unknown；文件已被随后保存修改；两个同父操作并发。断言成功子写最多一次，unknown 不盲重试、父操作绑定不改变。
 - [x] **Step 6: 运行 GREEN。** —— 2026-10-03：`tests/test_story_marker_promotion_api.py tests/test_story_marker_promotion.py` → **49 passed**；干净 HEAD 导出 + 本任务改动（14 个文件）→ **162 passed**；工作树（含并行会话 WIP）→ **153 passed**。 `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_story_rule_identity_sync.py tests/test_story_knowledge_cas.py tests/test_document_workspace.py`。临时 vault 的原始文件字节和 journal 记录均断言，不只看 HTTP 200。
-- [x] **Step 7: 记录/审查。** —— 2026-10-03：记录在 `DEV-20261003-023`；两处偏离如实记（父→receipt 的 args hash 落在已落盘 receipt 行上而不扩父 journal schema；「两个同父操作真并发」只做到串行等价证明）。提交 `e35d4c4`。 检查 chapter-bound root path 仍产生对应 revision；不以“原写成功”冒充“promotion 成功”。
+- [x] **Step 7: 记录/审查。** —— 2026-10-03：记录在 `DEV-20261003-023`；两处偏离如实记（父→receipt 的 args hash 落在已落盘 receipt 行上而不扩父 journal schema；「两个同父操作真并发」只做到串行等价证明）。提交 `dea80e3`。 检查 chapter-bound root path 仍产生对应 revision；不以“原写成功”冒充“promotion 成功”。
 
 ### Task 4: HTTP transport、旧保存路径与公开安全投影
 
@@ -238,7 +238,7 @@ def test_plan_roundtrips_through_the_real_parser():
 - [x] **Step 4: 运行 GREEN。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_document_workspace.py tests/test_http_documents_router.py tests/test_project_entry.py tests/test_backend_bootstrap.py`。
 - [x] **Step 5: vaultguard 与记录。** 独立 PowerShell 会话运行 `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_backend_bootstrap.py`；保存确切结果和环境阻塞。
 
-> **2026-10-03 完成。** 两条路径都接了：编辑器（`2f268f7`）与 `/api/notes` 的 information 模式（`b8575b2`，含经授权的 `#_parent_operation_problem` 收窄——`save_path` 的 journal 行合法地没有 document id）。RED 是行为红，GREEN：transport 文件 9 passed；回归只余两条已知 WinError 1314。证据与未闭合见 `DEV-20261003-024`/`DEV-20261003-025`。**未做**：`save_path` 让 journal 记上文档身份这层更深修正（另行立项）。
+> **2026-10-03 完成。** 两条路径都接了：编辑器（`846c943`）与 `/api/notes` 的 information 模式（`46dcf2d`，含经授权的 `#_parent_operation_problem` 收窄——`save_path` 的 journal 行合法地没有 document id）。RED 是行为红，GREEN：transport 文件 9 passed；回归只余两条已知 WinError 1314。证据与未闭合见 `DEV-20261003-024`/`DEV-20261003-025`。**未做**：`save_path` 让 journal 记上文档身份这层更深修正（另行立项）。
 
 ### Task 5: 前端完整 DTO、ChangeSet 与可验证合并
 
@@ -291,7 +291,7 @@ export function mergeMappedChanges(sent: string, local: ChangeSet, server: Chang
 - [x] **Step 5: 原子 store 更新 RED/GREEN。** source 等于 current 时 clean；current 含更新时 merged 保持 dirty；conflict/IME pending 不清草稿。一次 set 同时更新 baseContent、draft、baseFingerprint、editor request、receipt 去重状态，不能先 set value 后发 request 导致整篇 effect 抢跑。
 - [x] **Step 6: 运行。** `npm --prefix frontend test -- src/domain/markerInsertions.test.ts src/services/documents.test.ts src/state/documents.test.ts`。测试必须断言 baseContent 是服务端已保存的 promotedSent，不是尚未保存的最新 draft。
 
-> **2026-10-03 完成（前端接线）。** `fdfe0bf`：唯一映射点 `storySyncReceipt.ts`、有界通知 `state/storySync.ts`、`StorySyncNotice`、`markerInsertions.ts` 223 行纯新增、`SaveResult.ok` 四字段、一次 set 的原子结算、共用保存执行器（保存按钮与 Ctrl+S 同一入口）。父会话复核：typecheck exit 0、聚焦 7 文件 177 passed、全量 9 failed 与基线同名同数；六处突变全部咬住并已还原。**未闭合**：① Step 6 的**真浏览器门未过**——`browser-tests/marker-promotion.spec.ts` 不存在（属 Task 7 交付物），且 `browser-tests/pythonCommand.ts#backendPython` 默认 POSIX 路径需 `STORYIDE_PYTHON` 覆盖；带该覆盖时既有两条 spec 真浏览器 7 passed，**没有**声称 marker-promotion 通过；② `receiptPhase` 由客户端推导（线上 GET 无 `phase`）；③ `clearSyncHold` 无 UI 调用者。
+> **2026-10-03 完成（前端接线）。** `c5a13a8`：唯一映射点 `storySyncReceipt.ts`、有界通知 `state/storySync.ts`、`StorySyncNotice`、`markerInsertions.ts` 223 行纯新增、`SaveResult.ok` 四字段、一次 set 的原子结算、共用保存执行器（保存按钮与 Ctrl+S 同一入口）。父会话复核：typecheck exit 0、聚焦 7 文件 177 passed、全量 9 failed 与基线同名同数；六处突变全部咬住并已还原。**未闭合**：① Step 6 的**真浏览器门未过**——`browser-tests/marker-promotion.spec.ts` 不存在（属 Task 7 交付物），且 `browser-tests/pythonCommand.ts#backendPython` 默认 POSIX 路径需 `STORYIDE_PYTHON` 覆盖；带该覆盖时既有两条 spec 真浏览器 7 passed，**没有**声称 marker-promotion 通过；② `receiptPhase` 由客户端推导（线上 GET 无 `phase`）；③ `clearSyncHold` 无 UI 调用者。
 
 ### Task 6: autosave、手动保存、unknown 恢复共用链路
 

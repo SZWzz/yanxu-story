@@ -1422,6 +1422,7 @@ def prepare_task_context(
     include_agent_memory_candidates: bool = False,
     include_agent_working_memory_candidates: bool = False,
     agent_memory_sources_override: list[dict[str, Any]] | None = None,
+    provider_session_id: str = "",
 ) -> dict[str, Any]:
     """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。
 
@@ -1508,6 +1509,7 @@ def prepare_task_context(
         ),
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
         agent_memory_sources_override=agent_memory_sources_override,
+        provider_session_id=provider_session_id,
     )
     rows: list[dict[str, Any]] = []
     rows += _current_text_candidates(

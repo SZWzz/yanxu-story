@@ -185,10 +185,10 @@ python -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 npm --prefix frontend ci
 npm --prefix frontend run build
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8765/>. The default configuration is local-first and sign-in free: `identity.url` and `marketplace.url` are empty and `authentication.enabled` is `false`, so a fresh checkout opens directly into local writing.
+Open <http://127.0.0.1:8000/> (matching `server.port` in `config.yaml`). The default configuration is local-first and sign-in free: `identity.url` and `marketplace.url` are empty and `authentication.enabled` is `false`, so a fresh checkout opens directly into local writing.
 
 > You can also run `run.py` to start the app and prepare offline vendor assets; `python scripts/vendor_assets.py` builds the offline libraries used by the share page and print preview.
 

@@ -1,4 +1,4 @@
-# StoryIDE 开发档案
+# Yanxu Story 开发档案
 
 更新：2026-10-09。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
@@ -53,7 +53,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 限制 / 交付：尚未在浏览器中复核弹窗的实际定位与悬停跨卡片行为；使用现有推理能力目录，未自行推断服务商不支持的档位。Vite 的 bundle size 提示仍存在，未在本次拆包。
 
-提交状态：实现提交 `da85778` 已推送至 `origin/main`；本记录补记构建、服务重启与推送结果。
+提交状态：实现提交 `2d9f9f2` 已推送至 `origin/main`；本记录补记构建、服务重启与推送结果。
 
 ### DEV-20261009-011 — 蓝图提案卡直接采用与历史折叠
 
@@ -81,7 +81,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 恢复兼容修正：聚焦测试先复现两项旧 vault 问题——无章节绑定的历史项目回合被误判为 POV 任务；旧审批预览没有新版完整性摘要，批准恢复时被误判过期。历史项目回合继续使用作者范围，章节绑定的无 scope 回合仍严格要求 POV；旧预览仅在保存的参数哈希匹配后从持久化预览补建完整性摘要。另补 `TextContent` 导入，确保恢复中被拒的工具操作转为已配对的工具错误结果。
 
-旧 vault 对照：用 `fb2e21e` 旧树创建的只读副本在旧/新读者各打开一次，均读出 2 个会话并保留待审审批卡；批准后各落 1 个 `tool_finished`，工具调用配对无孤儿/重复，长期记忆保持 1 条 candidate、0 条 active。跨树比较为 **0 项意外差异**；明确允许的只有引擎摘要字段、流式/预算事件、checkpoint 恢复不重发同一工具请求，以及新引擎不附加旧 `artifact_staged` 事件（答复结果形状一致）。
+旧 vault 对照：用 `640cfb4` 旧树创建的只读副本在旧/新读者各打开一次，均读出 2 个会话并保留待审审批卡；批准后各落 1 个 `tool_finished`，工具调用配对无孤儿/重复，长期记忆保持 1 条 candidate、0 条 active。跨树比较为 **0 项意外差异**；明确允许的只有引擎摘要字段、流式/预算事件、checkpoint 恢复不重发同一工具请求，以及新引擎不附加旧 `artifact_staged` 事件（答复结果形状一致）。
 
 验证 / 结果：
 
@@ -115,7 +115,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 验证 / 结果：变更前新增专项测试先红 **12 failed / 32 passed**。工具路由与审批定向集合 **99 passed**，完整 `tests/agent_runtime` 与相邻合同集第一轮 **404 passed / 1 failed**；按新候选合同修复后最终复跑 **406 passed**。`.venv/bin/python scripts/measure_agent_tool_routing.py` → 快照 65 个正例 / 63 个反例 smoke，profile 自检遗漏 0、误匹配 0；ask 65 工具 / 46,346 bytes / 11,587 tokens，full 66 / 47,256 bytes / 11,814 tokens，正例路由 schema tokens 中位数减少 92.24%。`.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-08-agent-tool-routing-plan.md` → **18 anchors / 18 OK**；相关 Python 文件 `compileall` 通过，最终 `git diff --check` exit0。这些是静态声明与本地微基准，不是 provider 质量/成本结论。
 
-限制 / 交付：同树 hash 与 profile/声明指纹见[最终路由快照](implementation/tool-routing-final-snapshot-2026-10-08.json)，摘要源码树 SHA-256 为 `7d357e8852285d9e6ce2ca39b17a223c9faaa268c0f5c95fb72f0e2708190d92`。Manifest v2 明确拒绝旧 v1 恢复，要求新 turn；Git HEAD 93fa648f，本轮及同期既有 WIP 均未提交，未调用真实模型。
+限制 / 交付：同树 hash 与 profile/声明指纹见[最终路由快照](implementation/tool-routing-final-snapshot-2026-10-08.json)，摘要源码树 SHA-256 为 `7d357e8852285d9e6ce2ca39b17a223c9faaa268c0f5c95fb72f0e2708190d92`。Manifest v2 明确拒绝旧 v1 恢复，要求新 turn；Git HEAD 2d7d9c7e，本轮及同期既有 WIP 均未提交，未调用真实模型。
 
 工具路由目录纠偏（2026-10-08）：实施目标锁定当前 main 源码树，三树实际导出为 79/64/48 与两份 81/66/50（注册/ask 可见/novel）；run_bash 三树均注册。四档 phase 与禁止绕过组合已入方案；main 的 stage_material_change 自动采用元数据差异作为 TR00 前置缺口。源码/schema 和 diff 见[核对报告](implementation/tool-routing-audit-2026-10-08/README.md)，最新事实见 DEV-20261008-004。
 
@@ -125,7 +125,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 依据 / 范围：作者指出 64/66、48/46、命令注册与三档 phase 缺口，要求确认实际树、导出差分及接受四档。作者随后要求忽略目录草案文件定位，因此未使用那份未提供清单或声称已验证其六个 profile。
 
-事实 / 决策：当前会话与方案目标固定 `<REPO>`，main HEAD 93fa648，保留 WIP。独立进程实测 main 79 registered / 14 legacy / ask+auto 64 / full 65 / novel 48；story-graph-canvas HEAD 758076d 与 agent-author-workflow HEAD 777107b 均 81/14/66/67/50。三树都有 run_bash，ask/auto 不可见；B 比 A 多 get_material_detail、get_material_schema，没有删除，stage_material_change 授权/自动采用/schema 和 write_chapter schema 另有差异。未提供的 novel=46 清单不能从已知 diff 猜解释。
+事实 / 决策：当前会话与方案目标固定 `<REPO>`，main HEAD 2d7d9c7，保留 WIP。独立进程实测 main 79 registered / 14 legacy / ask+auto 64 / full 65 / novel 48；story-graph-canvas HEAD 931e623 与 agent-author-workflow HEAD 7b9772f 均 81/14/66/67/50。三树都有 run_bash，ask/auto 不可见；B 比 A 多 get_material_detail、get_material_schema，没有删除，stage_material_change 授权/自动采用/schema 和 write_chapter schema 另有差异。未提供的 novel=46 清单不能从已知 diff 猜解释。
 
 方案修订：目标根/HEAD/source hash 冻结，不跨树搬目录或收益表；百分比表明确为 current-main 历史人工组合，不作为 TR01 实际 profile 或其他树验收。接受 read/propose/generate/apply 四档，显式效果字段含批准后自动路径，不按 stage_ 前缀；否定按本体/候选/全写作用域区分。main 的 stage_material_change auto_commit_on_approval=True 不满足纯提案，列为 TR00 前置合同缺口；stage_blueprint_proposal 没有该自动采用标记。增加 available/absence_reason、mutation_domains/forbidden_substitutes、上下文读取互斥和七项目录门。main 现已有未跟踪的 request_budget.py/tool_exposure.py，改正初轮不存在的旧事实，要求核对复用同期 WIP，不宣称已验收。
 
@@ -163,7 +163,7 @@ Agent 工具路由（2026-10-08）：完成[最终方案 v1](superpowers/plans/2
 
 日期 / 实施者：2026-10-08 / Codex。
 
-依据 / 范围：作者提供工具声明开销调研并要求设计方案。核对当前 HEAD `93fa648` 与同期 WIP，保留所有已有修改；本轮新增方案、计划索引入口和本记录，没有改运行时代码。
+依据 / 范围：作者提供工具声明开销调研并要求设计方案。核对当前 HEAD `2d7d9c7` 与同期 WIP，保留所有已有修改；本轮新增方案、计划索引入口和本记录，没有改运行时代码。
 
 决策 / 发现：采用规则预路由、细粒度能力目录和有界 request_tool_capabilities 发现申请，仍由唯一 core 循环选择工具，现有网关授权执行。每次请求与 checkpoint 绑定实际声明清单及合同指纹。当前树 79 个工具、14 个 legacy、普通可见 64 个；与作者引用工作树的 81/66 不同，且本树没有 AW07 的 request_budget.py，方案将完整请求预算列为实施前提。分六阶段 TR00–TR05，均待实施。
 
@@ -175,7 +175,7 @@ Agent 工具路由（2026-10-08）：完成[最终方案 v1](superpowers/plans/2
 
 Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选择隔离 worktree 后完成全部计划阶段；AW11 修复叙事/设定子任务快照被父 Agent 自动更新的 working memory 立刻判 stale。定向后端集 **125 passed / 1 warning**；全量 Python **3380 passed / 12 failed / 19 skipped**（vaultguard clean），Vitest **1502 passed / 7 failed**，前端 typecheck/build 与 Docker 配置通过。全量浏览器 **164 passed / 6 failed**；修复后目标跨会话浏览器走过 V1/O1 真实 stub 输入、候选审阅和修稿断言，最后停在旧测试第 1276 行分组标题定位器。完整逐名分类见 [AW11 验收](implementation/agent-author-workflow-acceptance.md)。552 个 backend/frontend/src 源摘要在全量 Python 门前后相同；真实 Provider 与真实 vault 未运行，未暂存/提交/推送。详见 DEV-20261008-001。
 
-图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `c2b0876` 已快进推送 GitHub `main`；新前端已构建，服务从隔离 worktree 在 `127.0.0.1:8765` 运行并复用现有 vault。
+图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `ac0d672` 已快进推送 GitHub `main`；新前端已构建，服务从隔离 worktree 在 `127.0.0.1:8765` 运行并复用现有 vault。
 
 Agent 运行活动区（2026-10-08）：借鉴 beautiful-ui 的 ThinkingState / ToolChips 呈现方式，在真实运行回合中显示当前 Agent 状态与最近三个工具步骤，保留取消入口；工具参数和调用 ID 不显示，历史记录仍可展开。Timeline **38 passed**、typecheck/build 通过。全量浏览器门观察到 `agent-workspace` 的 context preview 返回 409（测试期望 202），运行约 3 分 40 秒后仍无可见进展而中断，未形成全量结论；详见 DEV-20261008-003。
 
@@ -299,7 +299,7 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 退出条件逐项结论：前端类型检查与构建通过；默认值作为输入框显示值、来源标签单独显示，未编辑状态仍不会生成手动覆盖补丁。浏览器已加载新 bundle；未在设置页内实际触发保存或恢复默认交互。
 
-提交或未提交状态：界面改动提交 `6d72892` 已推送到 `origin/main`；本记录随后单独补记并推送。四张既有截图修改与 `.figwright/` 未纳入提交。
+提交或未提交状态：界面改动提交 `83950ab` 已推送到 `origin/main`；本记录随后单独补记并推送。四张既有截图修改与 `.figwright/` 未纳入提交。
 
 下一步：刷新本地设置页即可看到输入框中的服务商默认上下文长度。
 
@@ -317,7 +317,7 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 退出条件逐项结论：真实 Provider 下被指出的常驻说明已从源码和构建产物移除；按钮旁的连接结果以及模拟/离线分支说明保留。构建、静态检查和本地服务健康检查通过。
 
-提交或未提交状态：本项代码与记录已在提交 `09bac51` 中单独提交并推送至 `origin/main`；四张既有截图修改与 `.figwright/` 未纳入。
+提交或未提交状态：本项代码与记录已在提交 `ec13ead` 中单独提交并推送至 `origin/main`；四张既有截图修改与 `.figwright/` 未纳入。
 
 下一步：刷新设置页即可看到简化后的连接测试区域。
 
@@ -373,7 +373,7 @@ P2 导航与复核——沿用 `ComposerAutocomplete` 的分组搜索和键盘�
 
 未做 / 风险 / 阻塞：全前端套件仍有上述 5 个非图谱失败；React Flow 增加约 1.98 MB 未压缩 chunk，构建已发出 chunk size 提示。未运行整个浏览器套件或真实 Provider。浏览器回归使用 throwaway vault；运行中的本地服务以 `<REPO>/data` 为 notes dir，按配置复用其 `.storyide` 状态目录和 `default` 项目，插件路径复用源 checkout `plugins/`，认证关闭。首次启动时将状态目录误作 notes dir，随即停止并清理本次创建的空嵌套状态库后按 `config.yaml` 重启；原项目页恢复为“示例作品”，图谱 API 返回 2 个节点。
 
-提交或未提交状态：`c2b0876 feat(graph): add interactive React Flow canvas` 已推送至 GitHub `main`；本交付档案随后作为跟进提交同步。源 checkout 的本地 `main` 因存在大量未提交改动而保留在原位；服务直接从已推送的隔离 worktree 启动。
+提交或未提交状态：`ac0d672 feat(graph): add interactive React Flow canvas` 已推送至 GitHub `main`；本交付档案随后作为跟进提交同步。源 checkout 的本地 `main` 因存在大量未提交改动而保留在原位；服务直接从已推送的隔离 worktree 启动。
 
 下一步：服务已在 `127.0.0.1:8765` 运行，可在浏览器切到图谱工作面检视；若需要全绿，再单独处理 DEVELOPMENT 当前所列的前端守卫与故事资料测试失败。
 
@@ -838,7 +838,7 @@ settings-memory / reading-column / editor）→ **57 passed（1.5m）**。
 
 同轮修掉两个**既有**缺陷（非本轮引入，证据见下）：`frontend/src/features/story/entity-timeline/EntityTimelineSection.tsx` 两处 `text-amber` —— 色板无 `--color-amber`、Tailwind v4 也没有裸 `amber`，所以这个类名不生成任何规则，那两行警示文字一直是继承色（静默失效，正是颜色守卫存在的理由）；按色板的警示色改为 `text-orange`。
 
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/design/` → exit0 **37 passed / 1 skipped**；`npm --prefix frontend run build` → exit0，产物 `frontend/dist/assets/index-Yj9GXan8.css` 内实测 `.text-ui{font-size:13px;line-height:var(--tw-leading,1.5)}` 与 `.numeric{font-variant-numeric:tabular-nums}`；`npm --prefix frontend test` → **136 files / 1456 passed / 1 failed / 1 skipped**。两处 `text-amber` 与 `divide-y` 的既有性可核对：本轮的 `token-guard` 改动**只新增 `continue`**（只增加接受项），因此不可能新增违规项；`git log` 显示该文件来自 `759c652`。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend test -- --run src/design/` → exit0 **37 passed / 1 skipped**；`npm --prefix frontend run build` → exit0，产物 `frontend/dist/assets/index-Yj9GXan8.css` 内实测 `.text-ui{font-size:13px;line-height:var(--tw-leading,1.5)}` 与 `.numeric{font-variant-numeric:tabular-nums}`；`npm --prefix frontend test` → **136 files / 1456 passed / 1 failed / 1 skipped**。两处 `text-amber` 与 `divide-y` 的既有性可核对：本轮的 `token-guard` 改动**只新增 `continue`**（只增加接受项），因此不可能新增违规项；`git log` 显示该文件来自 `6595ee1`。
 
 未做 / 风险 / 阻塞：**唯一那条红是既有的、且不属于本专项** —— `frontend/src/features/story/StoryPanel.test.tsx:1262` 查 `getByLabelText('类型')`，而同一工作树里被改过的 `StoryPanel.tsx:1117` 现在是 `aria-label="按资料类型筛选"`；两个文件都属于同期未提交的材料库工作，互相不一致。按计划 U10 迁移该面时一并核对标签与用例。U02（12px→13px，454 处 / 73 文件，分批）未开始。
 
@@ -1211,13 +1211,13 @@ settings-memory / reading-column / editor）→ **57 passed（1.5m）**。
 下一步：SV02 —— 普通表 schema、仓储与旧 JSON 索引迁移。
 
 ### DEV-20261005-003 — SQLite + sqlite-vec SV00：冻结改造前基线与测量仪器
-日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：作者要求按 [SQLite + sqlite-vec 检索优化实施计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) 开启目标模式顺序实施 SV00–SV09；SV00 退出条件见该计划 §4。计划文本写的编制基线 `e7ac8e8` 已是历史，实际开工 HEAD 为 `4dfbec5`。
+日期 / 实施者：2026-10-05 / pi（本会话）。依据 / 决策 ID：作者要求按 [SQLite + sqlite-vec 检索优化实施计划](../superpowers/plans/2026-10-04-sqlite-vec-retrieval-plan.md) 开启目标模式顺序实施 SV00–SV09；SV00 退出条件见该计划 §4。计划文本写的编制基线 `edc5cfe` 已是历史，实际开工 HEAD 为 `32fcf83`。
 
 改动范围与原因：新增 `scripts/sqlite_vec_retrieval_gate.py`、`tests/test_sqlite_vec_retrieval_gate.py`、`docs/implementation/sqlite-vec-baseline.md`、`docs/implementation/sqlite-vec-evaluation/product-baseline.json`；只更新本文。未改任何生产文件、数据库结构、`pyproject.toml`、前端或 dist。
 
 验证命令 / 环境 / 结果 / 证据：
 
-* 工作树：HEAD `4dfbec5`；`git status --short` 仅 5 项 **untracked**（`.pi/`、`.planning/2026-10-03-ai-novel-writer-review/`、`.planning/2026-10-03-world-rule-profile/`、`.planning/2026-10-04-story-material-type-profiles/`、`.scratch/`），无 tracked 改动、无 staged 改动；同期 WIP 未动。B14 交接档案 [blueprint-acceptance](implementation/blueprint-acceptance.md) 已在 HEAD 入库。
+* 工作树：HEAD `32fcf83`；`git status --short` 仅 5 项 **untracked**（`.pi/`、`.planning/2026-10-03-ai-novel-writer-review/`、`.planning/2026-10-03-world-rule-profile/`、`.planning/2026-10-04-story-material-type-profiles/`、`.scratch/`），无 tracked 改动、无 staged 改动；同期 WIP 未动。B14 交接档案 [blueprint-acceptance](implementation/blueprint-acceptance.md) 已在 HEAD 入库。
 * 解释器差异（记录，不改全局解释器）：计划书写 `.venv/bin/python`；本机为 Windows venv 布局 `.venv/Scripts/python.exe`（**同一个 venv**，不存在 `.venv/bin/`）。Python 3.12.14、SQLite 3.53.1、`enable_load_extension=True`；项目 venv 无 `sqlite-vec`（`ModuleNotFoundError`）、无 `pip`（uv 管理）。
 * 既有聚焦套件 `.venv/Scripts/python.exe -m pytest -q tests/test_story_rag_invalidation.py tests/test_ai_jobs_rag.py tests/test_story_context_connection_scope.py tests/test_job_late_result.py` → **53 passed**，exit 0。
 * 生命周期门 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -s -p vaultguard tests/test_backup_restore_gates.py tests/test_project_deletion_gates.py tests/test_installation_settings_lifecycle.py` → **4 failed / 37 passed**；vaultguard 输出 `clean: no test touched <REPO>\data\.storyide`。4 项失败均为 Windows 符号链接权限 `OSError [WinError 1314] 客户端没有所需的特权`，非产品缺陷；名称见基线文档 §4，SV08/SV09 复跑时按同一环境阻塞登记。
@@ -1453,7 +1453,7 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 | 任务 | 记录 | 结果 |
 | --- | --- | --- |
-| B00 | DEV-041 + [基线](implementation/blueprint-baseline.md) | HEAD `e7ac8e8`、7 个 M + 2 个 ?? 全部登记；聚焦后端 68 passed、前端 4 文件 54 passed、`tsc` exit 0 |
+| B00 | DEV-041 + [基线](implementation/blueprint-baseline.md) | HEAD `edc5cfe`、7 个 M + 2 个 ?? 全部登记；聚焦后端 68 passed、前端 4 文件 54 passed、`tsc` exit 0 |
 | B01 | DEV-043 | RED 4 failed（人工合并稿/正文采用/章读取保护）→ GREEN 87 passed |
 | B02 | DEV-044 | RED 7 failed（mutation：临时停用新入口）→ GREEN 116 passed |
 | B03 | DEV-046 | RED 19 failed（heads 索引引用不存在列）→ GREEN 26 passed |
@@ -1496,7 +1496,7 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 2026-10-04 蓝图 B13 收口（DEV-20261004-069）：文稿侧三支就近动作齐了。`state/agent.ts` 新增 `composerRequest`/`prefillComposer`：**预填通道不是发送通道**——只把一句话落到当前草稿槽（有会话落该会话草稿、没会话落未绑定草稿等会话落地），发不发由发送键决定。`Composer` 消费它并透传 `focusToken`，`PromptBar` 按递增 token 聚焦输入框（连点同一动作也能再聚焦）。`DocumentDock` 除「本章蓝图」外新增「讨论本章」「审阅已保存正文」：章身份仍按服务端目录的 `note_path` 映射（不用文件名/标题猜）；审阅动作带上**已保存版本 id**（`current_revision_id`）写进 aria-label，草稿脏时按钮自己写「（不含未保存修改）」——未保存内容提示所审保存版本，不靠作者猜。没有回调就不取目录也不画按钮。`ProjectShell` 把两个动作接到 `prefillComposer` 并切到 agent 面。**RED→GREEN**：新增测试先跑出 **6 failed / 22 passed**（3 例找不到按钮、2 例预填没落地、2 例旧调用点因助手改写而找不到「打开本章蓝图」），补齐实现后 **60 passed（3 files）**。受影响回归：`features/agent`+`features/delivery`+`features/blueprint`+`shell`+`state`+`components/ui` = **511 passed（43 files）**，`tsc --noEmit` exit 0。plan 勾选：B13「文稿提供打开本章蓝图/讨论本章/审阅已保存正文的就近动作…preflight反向定位…」一条（四支均有测试：`DocumentDock.test.tsx`、`Composer.test.tsx`、`ProjectShell.test.tsx`、`DeliveryPanel.test.tsx`）。仍未做：`PRODUCT.md` 真实状态补充（B13 Files 里的文档项）。
 
-2026-10-04 蓝图 B14 修复（DEV-20261004-068）：修掉本方案自己撞出来的锚点门红。新增 `frontend/src/features/blueprint/types.ts`（方案 B06/B07 点名的路径）后，`scripts/docs_anchor_check.py` 的**裸文件名**解析把这批 0.6.0 P01 文档里裸写文件名（`types.ts`）后面跟 `:341-348` 那类引用认成了我这个 280 行的同名文件（解析顺序：本地精确路径 → 上游/vendored → 上游不可核对 → **本地裸名**），报出 19 条假「越界」。先在 detached worktree（HEAD `e7ac8e8`）复现：把新文件放回去，越界 19 条、缺陷全指向该文档与我的文件；同一棵树里 `docs_anchor_check.py` 在 HEAD 上是 exit 0 —— 即这红确由本方案引入，不是既有漂移。修法是把那些**上游**引用写全成包内路径 `` `packages/agent/src/types.ts:...` ``（vendored 副本 `docs/reference/pi-0.86.1/upstream/packages/agent/src/types.ts` 共 463 行、按 commit c7cdb46 逐字节核过）。**不**改检查器、不放宽档位。**证据**：`scripts/docs_anchor_check.py` **exit 0**（锚点 2873：OK 778、无从判断 419、上游不可核对 1676；越界/行号已漂移/文件不存在/符号不存在各 0）；`tests/test_docs_anchor_check.py` **44 passed / 12 skipped**。副作用是**更好的**：OK 由 736 升到 778，那 40 格以前落到「无从判断」，现在真按 vendored 字节核过了（`types.ts` 数字原本是量 c7cdb46 那棵树得来的，所以核得上）。
+2026-10-04 蓝图 B14 修复（DEV-20261004-068）：修掉本方案自己撞出来的锚点门红。新增 `frontend/src/features/blueprint/types.ts`（方案 B06/B07 点名的路径）后，`scripts/docs_anchor_check.py` 的**裸文件名**解析把这批 0.6.0 P01 文档里裸写文件名（`types.ts`）后面跟 `:341-348` 那类引用认成了我这个 280 行的同名文件（解析顺序：本地精确路径 → 上游/vendored → 上游不可核对 → **本地裸名**），报出 19 条假「越界」。先在 detached worktree（HEAD `edc5cfe`）复现：把新文件放回去，越界 19 条、缺陷全指向该文档与我的文件；同一棵树里 `docs_anchor_check.py` 在 HEAD 上是 exit 0 —— 即这红确由本方案引入，不是既有漂移。修法是把那些**上游**引用写全成包内路径 `` `packages/agent/src/types.ts:...` ``（vendored 副本 `docs/reference/pi-0.86.1/upstream/packages/agent/src/types.ts` 共 463 行、按 commit c7cdb46 逐字节核过）。**不**改检查器、不放宽档位。**证据**：`scripts/docs_anchor_check.py` **exit 0**（锚点 2873：OK 778、无从判断 419、上游不可核对 1676；越界/行号已漂移/文件不存在/符号不存在各 0）；`tests/test_docs_anchor_check.py` **44 passed / 12 skipped**。副作用是**更好的**：OK 由 736 升到 778，那 40 格以前落到「无从判断」，现在真按 vendored 字节核过了（`types.ts` 数字原本是量 c7cdb46 那棵树得来的，所以核得上）。
 
 2026-10-04 蓝图 B14（进行中，DEV-20261004-067）：全量后端基线与失败分类已采集，浏览器门未做（B14 保持未勾）。命令：`PYTHONPATH=tests python -m pytest -q -p vaultguard` → **92 failed / 2720 passed / 16 skipped**（160s，vaultguard clean）。按文件分组：`agent_runtime/test_provider_openai_compat.py` 51、`test_agent_stub_provider.py` 13、`test_agent_history_scope.py` 3、`agent_runtime/test_provider_registration.py` 3、`agent_runtime/test_core_provider_multiround.py` 3、`test_story_knowledge.py` 3、`test_story_navigation.py` 2、`test_run_turn_phases.py` 2，以及 `test_vault_note_modules/test_story_rule_sync_projection/test_p10_provider_canary/test_http_story_records_router/test_docs_anchor_check/test_ai_jobs_rag/test_agent_tool_scope/test_agent_store_schema_split/test_agent_rebuild/test_agent_p08_checkpoint/test_public_dto_leak/test_extensions_and_flows` 各 1。分类（逐条给依据，不把无关失败算成 GREEN，也不删/skip 换绿）：（a）**环境类 ~82 例**：provider/子进程/子 CLI 一族——`test_agent_history_scope` 的失败正文就是 `PermissionError: [Errno 1] Operation not permitted`（本沙箱禁止子进程写盘），`test_agent_stub_provider`/`test_provider_openai_compat`/`test_provider_registration`/`test_core_provider_multiround`/`test_p10_provider_canary`/`test_run_turn_phases`/`test_agent_rebuild`/`test_ai_jobs_rag`/`test_vault_note_modules`/`test_agent_store_schema_split`/`test_public_dto_leak`/`test_extensions_and_flows` 同族（它们不碰本方案改动的模块：`git status backend/` 里的文件集中在本方案新增/蓝图表与工具接线）。（b）**既有漂移 7 例**：`test_story_navigation`（2，对账守卫，B03 已证 HEAD 上就红）、`test_story_knowledge`（3）+`test_story_rule_sync_projection`（1）+`test_agent_tool_scope`（1）属作者规则文档/投影漂移（相关实现文件 `git diff` 为空）、`test_http_story_records_router` 断言 `len(routes)==72` 而该路由模块现有 97 条（本方案只新增 blueprint 与 workflow 两条到**别的**模块）。（c）**本轮由本方案引起并已修 2 例**：`test_story_api` 的两条审稿投影用例——一条空态断言需要补上 B11 新增的 `source_kind/source_id/source_hash/base_revision_id`（已补，属方案预定的 DTO 变更），另一条暴露**真实缺陷**：`source_review` 有**两份投影**（修稿状态投影与候选投影），我只改了后者，两边形状不一致——已让两处共用同一形状。修后 `tests/test_story_api.py` **54 passed**，全量从 94 failed 降到 92 failed。（d）**1 例需在 B14 收口**：`test_docs_anchor_check` 报 `v0.6.0-p01-p02-contract-scope.md:21 越界 frontend/src/features/blueprint/types.ts 引用了 341-348`。该文档里的引用其实是**裸文件名 `types.ts`**（指上游 agent 的 types.ts），检查器按名字解析时命中了本方案新增的同名文件（280 行）——不是内容缺陷，是解析歧义；B14 需要把那条引用写全路径或重新钉位。未完成（B14 剩余）：新增 `frontend/browser-tests/blueprint-workflow.spec.ts` 与 `blueprint-recovery.spec.ts` 并跑浏览器门（本沙箱未验证 Playwright 浏览器可用性）、`npm run build`、`docker compose config --quiet`、`docs/implementation/blueprint-acceptance.md`（仅在全部退出判据满足时才建）、以及把 (d) 的锚点收口。
 
@@ -1548,7 +1548,7 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 2026-10-04 蓝图 B01（DEV-20261004-043）：人工合并稿/正文采用/章节读取保护已完成。**RED**：`DraftCandidateReview.test.tsx` 新增四例先真实失败（`keeps an unsaved manual merge across 刷新候选和章节 for the same candidate hash`、`keeps an unsaved manual merge and its undo stack when the review is closed and reopened`、`compares instead of silently replacing a dirty local merge when the server candidate changed`、`refuses to write the chapter while the target document has unsaved or unproven local changes`），**4 failed / 4 passed**。**GREEN**：8 份聚焦文件 **87 passed（exit 0）**；`tsc --noEmit` exit 0；前端全量 **1050 passed / 2 failed**，两例均在未修改文件（`design/token-guard.test.ts` 报 `features/story/entity-timeline/EntityTimelineSection.tsx: text-amber`、`features/story/relation-types/RelationTypeManager.tsx: divide-y`；`App.test.tsx` 的 provider 失败渲染），与本任务无关，不修改。实现：新增 `state/candidateReviewDrafts.ts`（按 project/chapter/candidate 身份持有工作副本，`candidateRefreshDecision` 区分 replace-clean/retain-local/compare-remote，回执只结算发出的 generation）、`state/chapterReadVersions.ts`（失效 epoch + project+path→chapter 注册表）、`state/reviewDrafts.ts`（审稿选择与意见按 project/chapter/run 持有）。`DraftCandidateReview` 工作副本移出组件、写正文前穿 `documentWriteBlockers`（dirty/in-flight/unknown/syncHold 阻断，apply HTTP 零次）、成功采用只 invalidate 对应章、未保存副本镜像进 recovery（`kind=candidate`，显式命名空间键）。`domain/recovery.ts` 引入 `kind=document/candidate/blueprint`，旧无 kind 行归一为 document；`services/recovery.ts` 在存储边界规范化。`ChapterTaskPanel` 订阅失效重读并显示「任务绑定章 / 正在查看章」两个身份；`useAutosave` 在 held/settled/markSaved 结算点按路径失效对应章；`ChapterReviewReport` 的作者选择与意见改为 owner 持有（刷新/重挂不再丢）。未做：浏览器级真实文字/undo 验收、生产 build，留待 B14；未跑后端全量（本任务未改后端）。提交状态：全部留在工作树，未暂存/提交/推送。
 
-2026-10-04 蓝图工作区实施开工与基线（DEV-20261004-042）：作者已授权按[统一实施方案](superpowers/plans/2026-10-04-blueprint-workflow-integration-plan.md) B00–B14 顺序实施，并先按复核结论补入 6 项执行约束（复用 `backend/http/story_json_budget.py` 预算 owner、单一 canonical hash helper、章节目录委托 `chapter_sequence` 与真游标、扩展 `SyncHold` 须同步改既有精确断言、HTTP 预算两档语义、baseline 登记全部 WIP）。B00 已执行并写出[实施基线](implementation/blueprint-baseline.md)：HEAD `e7ac8e8`，7 个已跟踪修改 + 方案/设计两份新增全部保留；聚焦基线 `tests/test_narrative_director.py tests/test_draft_apply_race.py tests/test_chapter_sequence.py` **68 passed（exit 0）**，前端 `DraftCandidateReview/ChapterTaskPanel/useAutosave/ProjectShell` **4 files / 54 passed（exit 0）**，`tsc --noEmit` exit 0。环境与 AGENTS/RTK 有偏差并已登记：仓库无 `.venv`，本轮用 `$TMPDIR` 内 CPython 3.12.14 + `requirements.txt`；仓库卷对 shell 只读，前端在 `$TMPDIR` 工作副本内装依赖并运行。另发现已提交的叠加 `@classmethod` 写法在 Python 3.14 下抛 `TypeError`、3.12 下正常，判定为解释器差异，不属本方案修改范围。B00 未改生产行为，未跑全量门与真实 Provider。
+2026-10-04 蓝图工作区实施开工与基线（DEV-20261004-042）：作者已授权按[统一实施方案](superpowers/plans/2026-10-04-blueprint-workflow-integration-plan.md) B00–B14 顺序实施，并先按复核结论补入 6 项执行约束（复用 `backend/http/story_json_budget.py` 预算 owner、单一 canonical hash helper、章节目录委托 `chapter_sequence` 与真游标、扩展 `SyncHold` 须同步改既有精确断言、HTTP 预算两档语义、baseline 登记全部 WIP）。B00 已执行并写出[实施基线](implementation/blueprint-baseline.md)：HEAD `edc5cfe`，7 个已跟踪修改 + 方案/设计两份新增全部保留；聚焦基线 `tests/test_narrative_director.py tests/test_draft_apply_race.py tests/test_chapter_sequence.py` **68 passed（exit 0）**，前端 `DraftCandidateReview/ChapterTaskPanel/useAutosave/ProjectShell` **4 files / 54 passed（exit 0）**，`tsc --noEmit` exit 0。环境与 AGENTS/RTK 有偏差并已登记：仓库无 `.venv`，本轮用 `$TMPDIR` 内 CPython 3.12.14 + `requirements.txt`；仓库卷对 shell 只读，前端在 `$TMPDIR` 工作副本内装依赖并运行。另发现已提交的叠加 `@classmethod` 写法在 Python 3.14 下抛 `TypeError`、3.12 下正常，判定为解释器差异，不属本方案修改范围。B00 未改生产行为，未跑全量门与真实 Provider。
 
 
 2026-10-04 蓝图与创作融合方案（DEV-20261004-039）：作者确定蓝图位于左栏交付上方、随项目切换，固定全书蓝图与真实章节蓝图支持手工编辑、AI提案及作者采用版本。新[设计合同](superpowers/specs/2026-10-04-blueprint-workspace-design.md)和[统一实施方案](superpowers/plans/2026-10-04-blueprint-workflow-integration-plan.md)已吸收旧融合I01–I06和前端F01–F09；旧两份计划不再独立执行。B00–B14全部待实施；本轮只修改文档，未改生产UI/代码、未修复审查缺陷或进行运行时验收。
@@ -1597,9 +1597,9 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 2026-10-02 图谱工作面（DEV-20261002-003）：未选中节点时隐藏详情侧栏并让画布扩展；选中可见或受限节点时显示其详情。
 
-2026-10-01 M01–M07 产品实施已完成，M07 最终验收已执行并记录环境受限项：作者要求以 GitHub 最新 main 为基线按 TODO-001–013 执行 M01–M07；N01–N10 已由 DEV-20261001-098 验收关闭。实施基线为 9f8cab06a40bd594d0463586503fdca8751d842f。M01 盘点/合同见 [M 当前基线](implementation/m-baseline.md) 与 [M 合同](implementation/m-contracts.md)；M 阶段记录见 DEV-20261001-099 至 DEV-20261001-117。M01 仅新增可复现临时夹具脚本与文档；M02-A 将故事资料/交付迁至左侧并保护文稿入口；M02-B/C 完成八类资料卡片、关系/事件卡片及分页；M02-D 修复历史版本说明提前清空和 IME Enter 误提交；M03-A/B 完成材料身份/时点、固定协议与发送前失效复核；M04-A/B/C 完成目标审稿、freshness/证据定位、作者确认快照、durable job 执行与独立修稿候选，不自动应用且无 schema 变化；M05-A/B 完成段落局部接受，以及失败正文的持久恢复候选与受检续写；M05-C 补齐文件回执丢失时的候选恢复与损坏快照的受控待核处理；M06-A 按需复用现有章节目标/人物、Composer 当前参考预览和文档草稿，章节切换新建绑定会话且人工编辑始终可用；M06-B 增加按章节筛选和计划/已发生区分、稿件章节/故事时点双标签、证据版本与引文偏移校验，以及独立项目事件视图；M06-C 让交付预检问题可跳转到对应文稿，并在网络中断、损坏 2xx 回执或可能发生在持久提交后的 5xx/408 时保留原请求快照与 request id 供幂等核对。M04-C 确认回执已收敛为 512 KiB 内的五字段状态投影。M07 已关闭 OPEN-038/039，并经合并前复核补齐 review commit 回执预算；原始实施提交后的全量 Python 为 1,938 passed、12 skipped、15 项 Windows 环境权限失败，DEV-117 后定向 review/workflow 套件 7 项通过（全量未重跑）；前端与生产 Browser 分别 807/111 项通过。安装门与同条件性能差分等未验证限制见 M 验收。OPEN-018 的稿件顺序与故事发生顺序仍分离且未裁定。原 41 个有效日加约 25% 缓冲是估算，不是日历承诺。
+2026-10-01 M01–M07 产品实施已完成，M07 最终验收已执行并记录环境受限项：作者要求以 GitHub 最新 main 为基线按 TODO-001–013 执行 M01–M07；N01–N10 已由 DEV-20261001-098 验收关闭。实施基线为 43aff01f0b02741cb06d9c01fa24f43f739a629d。M01 盘点/合同见 [M 当前基线](implementation/m-baseline.md) 与 [M 合同](implementation/m-contracts.md)；M 阶段记录见 DEV-20261001-099 至 DEV-20261001-117。M01 仅新增可复现临时夹具脚本与文档；M02-A 将故事资料/交付迁至左侧并保护文稿入口；M02-B/C 完成八类资料卡片、关系/事件卡片及分页；M02-D 修复历史版本说明提前清空和 IME Enter 误提交；M03-A/B 完成材料身份/时点、固定协议与发送前失效复核；M04-A/B/C 完成目标审稿、freshness/证据定位、作者确认快照、durable job 执行与独立修稿候选，不自动应用且无 schema 变化；M05-A/B 完成段落局部接受，以及失败正文的持久恢复候选与受检续写；M05-C 补齐文件回执丢失时的候选恢复与损坏快照的受控待核处理；M06-A 按需复用现有章节目标/人物、Composer 当前参考预览和文档草稿，章节切换新建绑定会话且人工编辑始终可用；M06-B 增加按章节筛选和计划/已发生区分、稿件章节/故事时点双标签、证据版本与引文偏移校验，以及独立项目事件视图；M06-C 让交付预检问题可跳转到对应文稿，并在网络中断、损坏 2xx 回执或可能发生在持久提交后的 5xx/408 时保留原请求快照与 request id 供幂等核对。M04-C 确认回执已收敛为 512 KiB 内的五字段状态投影。M07 已关闭 OPEN-038/039，并经合并前复核补齐 review commit 回执预算；原始实施提交后的全量 Python 为 1,938 passed、12 skipped、15 项 Windows 环境权限失败，DEV-117 后定向 review/workflow 套件 7 项通过（全量未重跑）；前端与生产 Browser 分别 807/111 项通过。安装门与同条件性能差分等未验证限制见 M 验收。OPEN-018 的稿件顺序与故事发生顺序仍分离且未裁定。原 41 个有效日加约 25% 缓冲是估算，不是日历承诺。
 
-GitHub 交付状态：M01–M07 实施分支已快进合入并推送至 `main`；代码与 DEV-117 补充修复的合入提交为 `d3f1cd4`。完整测试边界见 [M 验收](implementation/m-acceptance.md)。
+GitHub 交付状态：M01–M07 实施分支已快进合入并推送至 `main`；代码与 DEV-117 补充修复的合入提交为 `a26bead`。完整测试边界见 [M 验收](implementation/m-acceptance.md)。
 
 2026-09-30 N07 durable event retention、快照与游标恢复（DEV-20260930-094）：Agent schema 升至 v9，新增 project-scoped epoch/watermark 与快照表；从 v8 迁移时保留已有事件并按最大 sequence 初始化耐久水位，删除事件后也不复用 sequence。Recovery GET 在一个 SQLite 读事务中返回完整 turn/attempt 投影、epoch、水位、最早可回放 sequence 与不透明 session/project/epoch 绑定 cursor；当前恢复投影硬限为 1,000 回合、10 MiB UTF-8，超限显式冲突而不截断。SSE 新协议优先用 opaque cursor；旧数字游标在清理兼容门开启后被拒绝并要求恢复。清理默认 dry-run、自动清理关闭；只可显式清理可靠投影覆盖的 delta/completed/progress 事件，活动回合、审批、unknown 和操作审计均保留，快照、删除与水位推进在同一事务提交。备份/恢复与项目删除覆盖两张新表，不执行 VACUUM。
 
@@ -1915,7 +1915,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 数据 / 兼容影响：打开旧库会为**已有关系**向新表插入行；不碰任何既有行的字段，
   `valid_from="0003-01-01"` 那类裸 ISO 原样留在关系行上不映射。
 - 验证命令 / 环境 / 结果 / 证据（全部本机 `.venv/Scripts/python.exe -X utf8`，Windows）：
-  - **RED 可复现**：把 `tests/test_story_relationship_phases.py` 原样拷进 HEAD worktree（`3738a55`，
+  - **RED 可复现**：把 `tests/test_story_relationship_phases.py` 原样拷进 HEAD worktree（`f0ff9ea`，
     三张表尚不存在）跑 → **10 failed**，均为
     `AttributeError: 'StoryStateStore' object has no attribute 'create_position'`。判完即清除副本，
     worktree 回到 `git status` 干净。**第 11 条（旧库 `DROP` 三表后升级）是实现后补的，没有"先红"这一段**，
@@ -1986,7 +1986,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   - K 线合跑（`test_story_events_and_threads / test_story_relationship_phases / test_story_navigation /
     test_story_history_gates / test_story_state / test_story_knowledge_cas`）**58 passed**。
   - **全量后端 A/B（按失败名集合）**：**25 failed / 1241 passed / 12 skipped**（207.18s），
-    对 HEAD worktree（`3738a55`）基线 **24 failed / 1199 passed / 16 skipped**。
+    对 HEAD worktree（`f0ff9ea`）基线 **24 failed / 1199 passed / 16 skipped**。
     多出的名字仍然只有 `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`
     （未入库的上一片浏览器门文件，"先不 stage"的后果）；**少的集合为空**。
     `passed` 1233→1241 的 +8 与本轮新增用例数对得上（片 1 之后补的旧库升级 1 条 + 本片 7 条），
@@ -2034,7 +2034,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     （`test_review_api.py::test_review_and_backup_routes_use_the_same_story_project_boundary`）
     **在 HEAD 基线名集合里就在**（本轮另外单独核过一次），不是本片引入。
   - **全量后端 A/B（按失败名集合）**：**25 failed / 1246 passed / 12 skipped**（207.32s），
-    对 HEAD（`3738a55`）**24 failed / 1199 passed / 16 skipped**。多出的名字仍是唯一那条
+    对 HEAD（`f0ff9ea`）**24 failed / 1199 passed / 16 skipped**。多出的名字仍是唯一那条
     `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`，
     报的内容**逐字未变**（还是上一片那两个未入库的 `frontend/browser-tests/*.ts`），
     新增的 `tests/test_story_phases_api.py` 没进它的清单 —— 说明该守卫只看 Dockerfile 实际复制的目录；
@@ -2089,7 +2089,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   - 相邻面：`test_story_cognition_scope / test_story_events_and_threads / test_story_relationship_phases /
     test_story_navigation / test_story_history_gates / test_story_api` 合跑 **67 passed**。
   - **全量后端 A/B（按失败名集合）**：**25 failed / 1254 passed / 12 skipped**（208.50s），
-    对 HEAD（`3738a55`）**24 / 1199 / 16**。多出的名字仍只有那条未入库文件守卫，**少的集合为空**；
+    对 HEAD（`f0ff9ea`）**24 / 1199 / 16**。多出的名字仍只有那条未入库文件守卫，**少的集合为空**；
     `passed` 1246→1254 恰为本片新增 8 条。
   - 真实 vault 守卫：`-p vaultguard` 对 `test_story_cognition_scope / test_story_phases_api /
     test_backend_bootstrap` **34 passed**。
@@ -2134,7 +2134,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     test_story_api / test_backend_bootstrap / test_review_api` **50 passed / 1 failed**，
     那 1 条（`test_review_and_backup_routes_use_the_same_story_project_boundary`）在 HEAD 基线名集合里就在。
   - **全量后端 A/B（失败名集合）**：**25 failed / 1259 passed / 12 skipped**（212.31s），
-    对 HEAD（`3738a55`）**24 / 1199 / 16**：多出的仍只有未入库文件那条守卫，**少的集合为空**；
+    对 HEAD（`f0ff9ea`）**24 / 1199 / 16**：多出的仍只有未入库文件那条守卫，**少的集合为空**；
     `passed` 1254→1259 恰为本片新增 5 条。
   - 前端与浏览器门未跑：本片没动前端代码，`DIFF_COLLECTIONS` 无新增集合。
 - 未做 / 风险 / 阻塞：`GET /story/scope` 的 `viewer` 只有 `author_view` / `pov_generation` 两档，
@@ -2177,7 +2177,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     并在文案里写明：片 2 把旧入口转成适配层之后，它必须翻向断言同一形状已消失。
   - GREEN：`tests/test_context_prep_service.py` **12 passed**。
   - **全量后端 A/B（失败名集合）**：**25 failed / 1271 passed / 12 skipped**（217.48s），
-    对 HEAD（`3738a55`）**24 / 1199 / 16**：**少的集合为空**；
+    对 HEAD（`f0ff9ea`）**24 / 1199 / 16**：**少的集合为空**；
     多出的仍只有 `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`，
     但它报的内容从 2 个变成 **3 个** —— 新增一条 `backend ← backend/context_prep.py`。
     这是那条守卫在正常工作（新运行时代码不在 git 里，干净检出就缺），
@@ -2225,7 +2225,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     （其一是 Windows 路径分隔符 `\\` vs `/` 的断言，与本轮无关）。
   - 抽通道这一步先单独量过一次：`48 passed / 2 failed`，2 条同名于基线。
   - **全量后端 A/B（失败名集合）**：`25 failed / 1271 passed / 12 skipped`（220.87s），
-    对 HEAD（`3738a55`）`24 / 1199 / 16`：多的仍只有未入库文件那条守卫，少的为空；
+    对 HEAD（`f0ff9ea`）`24 / 1199 / 16`：多的仍只有未入库文件那条守卫，少的为空；
     **与本片补记之前的那次全量结果逐名 diff 为空** —— 即"换成一个发现所有者"没有动到任何现有判定。
   - 判据变化：去重那一条从"我的 `dedupe` 计数 == 2"改成断言**整条管线**的性质
     （固定来源与证据通道合并成一行、只付一次预算、`reason` 含"作者固定来源"、`pins.resolved` 点名它）。
@@ -4220,7 +4220,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   取号前重读尾部：最新一条是 DEV-20260927-007。
 - 先把"这一格到底缺什么"量清楚（原来那句"要证多代 `schema_meta` 迁移序列"隐含了一个不存在的前提）：
   `backend/story_state_base.py#SCHEMA_VERSION` 一直是 `1` —— `git log -S "SCHEMA_VERSION = "` 只有一条命中
-  （`67269ee feat: rebuild StoryIDE through 0.3.0`），**从没被加过号**。**这个事实不是本轮新量到的**：
+  （`fb6d8d1 feat: rebuild StoryIDE through 0.3.0`），**从没被加过号**。**这个事实不是本轮新量到的**：
   K01 盘点 §6 早就写着"版本号恒为 1、从未递过"（`docs/implementation/k01-contract-inventory.md`），
   本轮量到的是它的**两个后果**：① 于是"多代迁移序列证明"这句没有对应对象，任务 #9 里"这一格与①的版本
   裁定绑定"那句随之撤回 —— 它讲的是 schema 形状，与 `revision_id` 语义无关；② 前进兼容全靠 `_initialize`
@@ -4468,14 +4468,14 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 - 日期 / 实施者：2026-09-27 / Qoder（接作者 2026-09-25 处理意见：收口 K01 → K02）。取号前重读尾部：最新一条是 DEV-20260927-012。
 - 依据 / 决策 ID：K01 §6 与 §11 里那格"只能实测钉住"的**旧库→新代码真迁移**；DEV-20260927-008 当时留的话 —— 那两处"旧库"都是把现形状**削**出来的形状等价（DROP K03 七表 + 两个后加列 + marker），证的是"缺表缺列能带上来且不丢行"，不是"当年那份代码真写出来的库能带上来"。
-- 改动范围与原因：**只加一把仓外跨树量具** `scripts/k02_old_vault_migration_proof.py`，本轮**没动产码、没动测试文件**。旧树 = `git worktree add --detach <WINDOWS_PATH> 67269ee`；seed 那一趟在**子进程**里用旧树自己的 `StoryStateStore` + `save_note` 写库（3 人物 / 2 事实 / 2 关系 / 2 故事线 / 2 章 / 1 提交），再由现树开**同一个文件**逐条比。守卫四道，全部是这轮踩出来的：① 两棵树必须看同一份 `.storyide/story.sqlite3`（路径不一致或文件不存在 ⇒ exit 2 —— 否则现树**静悄悄新建一个空库**，八条规则全在空集上跑，那比不量更坏）；② 两侧提交号都要取得到且不相等（把脚本抄到别处跑时 `git_rev(current)` 取空，旧写法照样放行并打印出"→ 现树 （空）"）；③ `--work` 指向已有产物的目录 ⇒ exit 2（实测第二趟 seed 在 `create_entity` 就抛 `entity already exists`，报出来像旧树 API 坏了）；④ 量具半路抛了也**要把已量到的读数落进报告**（`_conditions.量具抛了` + 退出码 1）。
-- 八条规则的读数（旧树 `67269ee` → 现树 `3738a55`，exit 0）：R1 旧树 10 张表在现树 20 张里一张没被漏认；R2 四类旧行**一条不少、逐字段值不变**；R3 两条旧关系各补**恰好一段**无时点 episode（`[1, 1]`）；R4 `schema_version` 旧 `"1"` → 新 `"1"`（再次印证 DEV-20260927-008 那句"那个整数自 0.3.0 起没动过"），现树只补一行 `legacy_default_project_marked`；R5 旧提交仍在列表且 `diff_commit` 读得回来（32 个差分集合，有内容的是 facts / relationship_episodes / relationships / threads 四族）；R6 新形状的位置写得进旧库；R7 **两条轴各自单独决定读数**：A 两轴都空 ⇒ 0 可给，B 只挂认知 ⇒ 2 可给，C 再加一条晚披露 ⇒ 1 可给，D 读到披露之后 ⇒ 放开，E 不传阅读时点 ⇒ 挡，且三种原因串互相分得开（`no cognition recorded for this viewer` / `not disclosed to the reader at this position` / `reader disclosure position is unknown`）；R8 **旧库原样对视角读者的默认形状**：11 条送判 / 5 可给（人物 3 + 章 2）/ 6 挡下（事实 2、关系 2、故事线 2 **全空**），挡下原因唯一且 **6/6 自报 `coverage_gap`**；作者档（不传 viewer）11 条全可给。
+- 改动范围与原因：**只加一把仓外跨树量具** `scripts/k02_old_vault_migration_proof.py`，本轮**没动产码、没动测试文件**。旧树 = `git worktree add --detach <WINDOWS_PATH> fb6d8d1`；seed 那一趟在**子进程**里用旧树自己的 `StoryStateStore` + `save_note` 写库（3 人物 / 2 事实 / 2 关系 / 2 故事线 / 2 章 / 1 提交），再由现树开**同一个文件**逐条比。守卫四道，全部是这轮踩出来的：① 两棵树必须看同一份 `.storyide/story.sqlite3`（路径不一致或文件不存在 ⇒ exit 2 —— 否则现树**静悄悄新建一个空库**，八条规则全在空集上跑，那比不量更坏）；② 两侧提交号都要取得到且不相等（把脚本抄到别处跑时 `git_rev(current)` 取空，旧写法照样放行并打印出"→ 现树 （空）"）；③ `--work` 指向已有产物的目录 ⇒ exit 2（实测第二趟 seed 在 `create_entity` 就抛 `entity already exists`，报出来像旧树 API 坏了）；④ 量具半路抛了也**要把已量到的读数落进报告**（`_conditions.量具抛了` + 退出码 1）。
+- 八条规则的读数（旧树 `fb6d8d1` → 现树 `f0ff9ea`，exit 0）：R1 旧树 10 张表在现树 20 张里一张没被漏认；R2 四类旧行**一条不少、逐字段值不变**；R3 两条旧关系各补**恰好一段**无时点 episode（`[1, 1]`）；R4 `schema_version` 旧 `"1"` → 新 `"1"`（再次印证 DEV-20260927-008 那句"那个整数自 0.3.0 起没动过"），现树只补一行 `legacy_default_project_marked`；R5 旧提交仍在列表且 `diff_commit` 读得回来（32 个差分集合，有内容的是 facts / relationship_episodes / relationships / threads 四族）；R6 新形状的位置写得进旧库；R7 **两条轴各自单独决定读数**：A 两轴都空 ⇒ 0 可给，B 只挂认知 ⇒ 2 可给，C 再加一条晚披露 ⇒ 1 可给，D 读到披露之后 ⇒ 放开，E 不传阅读时点 ⇒ 挡，且三种原因串互相分得开（`no cognition recorded for this viewer` / `not disclosed to the reader at this position` / `reader disclosure position is unknown`）；R8 **旧库原样对视角读者的默认形状**：11 条送判 / 5 可给（人物 3 + 章 2）/ 6 挡下（事实 2、关系 2、故事线 2 **全空**），挡下原因唯一且 **6/6 自报 `coverage_gap`**；作者档（不传 viewer）11 条全可给。
 - 反向抽查七处（变异脚本 `<WINDOWS_PATH>`，一次性量具不入册）：V1 seeder 的根多套一层 `data` ⇒ **exit 2 拦下**；V2 改旧行的一个值 ⇒ R2 红；V3 开库前删一行 threads ⇒ R2 红（`旧 2 新 1`）；V4 删掉那条晚披露写入 ⇒ R7-C 红；V5 删掉两条认知写入 ⇒ R7-B 红；V6 开库后清空 `relationship_episodes` ⇒ R3 红（`[0, 0]`）；V7 删掉 R7 会引用的 facts 行 ⇒ 拦下**且 R2 的读数仍落进报告**（守卫④就是为它加的）。七处全部照预期。
 - **本条的主体是我自己那条 R7 被证伪**：第一版只钉"一挡一放"，V4（删掉披露那行）**照样全绿** —— 挡住那条旧事实的从来不是披露，是"没人被记成知道它"（旧树根本写不出认知行）。改法不是把判据调松，而是把混在一格的 R6/R7 拆成 A→E **每步只动一个变量**，并把"旧库原样"那一格（R8）**提到任何写入之前**去读 —— 第一版 R8 排在 R6/R7 之后，`fact` 那一类已被前一步挂上认知，读出来的"默认"是假的。这与本文 DEV-20260926-030 里那句"我自己的反向抽查有一处是空操作"是同一把尺子，只是这次量的是**归因**而不是牙。
 - 三条附带实测（都不是读码推的）：① **缺认知 ⇒ 默认不可给**，但记录会自报 `coverage_gap` ⇒ 迁移之后 POV 档拿到的是"人物 + 章"，断言类（事实/关系/故事线）**全空**，直到认知被写进来。这是作者看得见的第一屏，登记成 **OPEN-023** 等一句裁（迁移时回填？还是首次进 POV 档就明说"这批旧记录没人知道"？）；② `StoryStateStore#record_scope` 对**悬空引用**是响亮失败（`scope reference points at a missing record`）而不是放行，这一条由 V3 的第一次尝试顺带量到；③ 载体类与断言类这个分界在现形状上早有 CI 判据（`tests/test_story_cognition_scope.py#test_a_person_and_a_chapter_are_not_things_a_character_may_not_know`）⇒ R8 是**在真旧数据上复核**它，不是新结论。另记一处计数陷阱：`grep -c "CREATE TABLE IF NOT EXISTS"` 在旧树里数出 11，其中一条是注释里的英文句子（`… does not add columns …`），真表是 10 张。
 - 验证命令 / 环境 / 结果：
-  - `git worktree add --detach <WINDOWS_PATH> 67269ee`（已存在则复用）；
-  - `PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -X utf8 scripts/k02_old_vault_migration_proof.py --work <WINDOWS_PATH> --out <仓外路径>` ⇒ **exit 0**，末行`结果：八条规则全过（旧树 67269ee → 现树 3738a55）`；
+  - `git worktree add --detach <WINDOWS_PATH> fb6d8d1`（已存在则复用）；
+  - `PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -X utf8 scripts/k02_old_vault_migration_proof.py --work <WINDOWS_PATH> --out <仓外路径>` ⇒ **exit 0**，末行`结果：八条规则全过（旧树 fb6d8d1 → 现树 f0ff9ea）`；
   - 同一命令复用旧 `--work` ⇒ exit 2（守卫③，实测打印出目录里已有的 `vault, seed-manifest.json`）；
   - `.venv/Scripts/python.exe -X utf8 /e/tmp/k02_reverse_check.py` ⇒ 七处全按预期；
   - 同一轮稍后补跑全量：`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tests .venv/Scripts/python.exe -X utf8 -m pytest -q` ⇒ **11 failed / 1410 passed / 12 skipped**，失败名集合与已知 Windows 基线逐名相同（POSIX 白名单可执行文件 7 + 符号链接特权 3 + 那三个未入库在制品撑红的 Dockerfile 守卫 1），绿侧数量与本轮之前一致 —— 本轮只加脚本与文档，未动产码/测试文件。
@@ -5757,7 +5757,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   ① `tests/test_story_history_gates.py::test_the_history_client_knows_every_collection_the_server_diffs` ——
   前端 `DIFF_COLLECTIONS` 少 **9** 族（catalogs / catalog_members / positions / position_edges / relationship_episodes /
   events / thread_nodes / cognitions / disclosures）。查 `git show <ref>:frontend/src/services/history.ts`：
-  `fb2e21e`、`9941670`、HEAD 三处这一族**一次都没出现过** ⇒ K02 片 2、K03、K04 各自记的"前端 DIFF_COLLECTIONS 已同步、
+  `640cfb4`、`451a0ff`、HEAD 三处这一族**一次都没出现过** ⇒ K02 片 2、K03、K04 各自记的"前端 DIFF_COLLECTIONS 已同步、
   双向比对通过"与 HEAD 不符（规则 5：不静默改写那三条，在此链回）。另立一片补，不在本片夹带。
   ② `test_the_git_status_face_does_not_name_a_chapter_the_reader_has_not_reached` —— **夹具的前提交设跨平台不成立**：
   `_hidden` 把 `章节/0002.md` 写成 body X，测试 `git commit` 之后又写**同一个 X** ⇒ POSIX 上字节没变，`git status` 只回便签那一行，
@@ -6572,7 +6572,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   - 全量后端：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`：**1,567 passed**，vaultguard clean，1 条 Starlette/AnyIO 弃用警告。
   - 全量前端：`npm --prefix frontend test -- --run`：**53 files / 662 passed**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过，主 JS 1,124.16 kB / gzip 362.79 kB，保留 Vite >500 kB 提示。
   - 全量浏览器：`npm --prefix frontend run test:browser`：**98 passed（2.2 分钟）**；文档打开 P95 164 ms / 300 ms，十万字输入反馈 P95 8.6 ms / 50 ms，1,000 条消息完整打开 650 ms，均未放宽预算。
-  - `scripts/k02_old_vault_migration_proof.py --old-tree <HOME>/.codex/worktrees/k10-legacy-proof/StoryIDE --out <REPO>/docs/implementation/baseline/k10-old-vault-proof-20260928.json`：旧 67269ee → 当前 402820f，8 条迁移/范围规则全过。`scripts/p10_install_start_proof.py` 安装/导入/服务启动与临时 vault 请求全过；脚本没有 `--help` 参数，本轮以 `--help` 调用时实际执行了证明并刷新了被 `.gitignore` 排除的原始 `p10-install-start.json`。文档锚点检查退出码 0：2,800 个锚点中 1,939 OK、769 无从判断、40 upstream-not-vendored、52 duplicate-symbol；无从判断不算通过。`git diff --check` 通过。
+  - `scripts/k02_old_vault_migration_proof.py --old-tree <HOME>/.codex/worktrees/k10-legacy-proof/StoryIDE --out <REPO>/docs/implementation/baseline/k10-old-vault-proof-20260928.json`：旧 fb6d8d1 → 当前 c5fd344，8 条迁移/范围规则全过。`scripts/p10_install_start_proof.py` 安装/导入/服务启动与临时 vault 请求全过；脚本没有 `--help` 参数，本轮以 `--help` 调用时实际执行了证明并刷新了被 `.gitignore` 排除的原始 `p10-install-start.json`。文档锚点检查退出码 0：2,800 个锚点中 1,939 OK、769 无从判断、40 upstream-not-vendored、52 duplicate-symbol；无从判断不算通过。`git diff --check` 通过。
 - 未做 / 风险 / 阻塞：真实 Provider canary 未运行，未读或上传作者真实连载稿；不能从 stub 推断生成质量。浏览器宿主缺 7 个离线 Markdown/highlight vendor 文件，公开分享与打印预览仍返回 503；生产主 JS 保留体积提示。K01 旧性能探针会报告已过时的改写/计划来源 ID 与连续性约束字段，详见 K10 说明；这些字段不用于冒充当前质量通过。OPEN-018 的稿件顺序裁定仍单独开放。
 - 退出条件逐项结论：K10 确定性范围/必需项/预算断言、宿主完整浏览器路径、全量后端和前端门、schema 1 旧库无损升级、备份/Story Commit 恢复与性能阈值均有可复核证据。真实 Provider 质量按 §6 K10 单独等作者授权，未用 stub 替代。**K10 退出复核通过，K01–K10 均已通过。**
 - 提交或未提交状态：未提交、未推送。为通过发布路径“干净构建”门，将 5 个 K09 新前端文件及 2 个新增专项测试文件暂存；其余历史工作区修改保持原样，K10 文档、报告与记录未提交。
@@ -6581,7 +6581,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 ### DEV-20260928-030 — K 计划实施审查：五项上下文契约缺陷
 
 - 日期 / 实施者：2026-09-28 / Codex；用户要求检查 K 计划实施是否有缺陷。
-- 基准与范围：`ab197a7`；对照 K03–K10 退出记录，重点核对范围判定、候选发现、实际输入打包、预览与发送接线，另跑版本/事件/历史/合成夹具相关测试。
+- 基准与范围：`b70cbcc`；对照 K03–K10 退出记录，重点核对范围判定、候选发现、实际输入打包、预览与发送接线，另跑版本/事件/历史/合成夹具相关测试。
 - 交付：[审查报告](implementation/k-plan-review-20260928.md)及可单独运行的失败复现脚本。KR-01 至 KR-04 为 P1，KR-05 为 P2。没有修改运行时代码或默认测试套件。
 - 验证：相关现有测试 **80 passed**（1 条 Starlette/AnyIO 弃用警告）；补充应有行为判据 **5 failed**，两组均 vaultguard clean。命令、复现结果、代码符号与修复建议见报告。文档差异检查通过。
 - 边界：预览 helper 漏检已实测；浏览器展示与发送不绑定部分为静态调用链证据，未声称实跑浏览器。无 POV 扩大读取为既有行为的契约风险，本轮通过实际 model_input 证实，不冒称新引入回归。
@@ -6597,13 +6597,13 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 验证命令 / 环境 / 结果：相关后端、服务、工具、历史、认知、上下文、Bootstrap 与报告复现门：**249 passed**，`-p vaultguard` clean，1 条 Starlette/AnyIO 弃用警告。前端 Agent service/story/state/Composer：**106 passed**；`npm --prefix frontend run typecheck`、相关 Python `py_compile`、`git diff --check` 通过。`docs_anchor_check.py` 退出码 0：2,800 项中 1,939 OK、769 无从判断、40 upstream 未 vendored、52 duplicate-symbol；无从判断和上游缺件不算通过，未发现缺失/漂移/无效锚点。
 - 未做 / 风险 / 阻塞：未运行全量 Python、全量前端、完整 Browser suite、真实 Provider canary 或 mutation battery；宿主缺少离线 Markdown/highlight 依赖的问题仍沿用 K10 历史记录。本轮依据限于上述聚焦用例，不能外推为全仓无其他缺陷。
 - 退出条件逐项结论：五项报告发现均已在最终模型输入、独立时点、实际发送与 runtime、无 POV 安全默认、部分重叠预算路径中有覆盖证据。Composer 新 stale-preview 行为有组件测试。K01–K10 历史读数未改写；报告所述五项不再待修复。
-- 提交或未提交状态：已提交 `dcbe58b` 并推送至 `origin/codex/k-context-contract-repairs`；`docs/implementation/baseline/` 的原始采集 JSON 保留在本地。
+- 提交或未提交状态：已提交 `e17842f` 并推送至 `origin/codex/k-context-contract-repairs`；`docs/implementation/baseline/` 的原始采集 JSON 保留在本地。
 - 下一步：本轮修复与推送已完成。
 
 ### DEV-20260928-032 — 补写 R01–R09 后端整理详细计划
 
 - 日期 / 实施者：2026-09-28 / Codex。作者要求编写 K 后下一期 R 的详细实施计划，本轮只写计划。
-- 依据：R 历史进度的九阶段定义、F → K → R → N → M 排期、AGENTS/RTK/PRODUCT、DEV-029/031 及当前 HEAD `7df5732`。静态核对 main/lifespan、project context、文稿/故事/Agent 入口、CLI 和显式 setuptools 包清单。
+- 依据：R 历史进度的九阶段定义、F → K → R → N → M 排期、AGENTS/RTK/PRODUCT、DEV-029/031 及当前 HEAD `af206ac`。静态核对 main/lifespan、project context、文稿/故事/Agent 入口、CLI 和显式 setuptools 包清单。
 - 交付：[R 详细计划](superpowers/plans/2026-09-25-backend-organization-qwen-handoff-plan.md)。沿用缺失旧文档的路径修复历史引用，但明确是当日重新编写，不声称恢复历史原稿。包含九阶段片序、任务、判据、退出条件，模块依赖方向、事务/资源/授权所有权、合同差分、安装包含性、验证矩阵、回退与 N 移交条件。
 - 状态同步：计划索引补入下一期 R 与后续 N/M；R 历史进度只加入口更正，不追加实施流水。K 审查五项已有修复，不重复登记为未修复；R01 要求从修复后的当前代码复验，不能复用修复前的 K10 通过数字。
 - 验证：专项文档检查通过（新计划本地链接、九阶段顺序、围栏、现存测试/脚本路径与行尾）；本轮文档差异 `git diff --check` 通过。未运行产品测试，计划内所有实施命令均为未来验证要求，不是本轮成绩。
@@ -6614,14 +6614,14 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 - 日期 / 实施者：2026-09-28 / Codex。作者要求按补齐后的 R 计划直接实施。
 - 依据：R01–R09 计划 §1、§3、§4；同日 K 修复后的当前树；R01 合同台账与固定/current 同探针输出。
-- 改动范围与原因：R01 完成 HTTP/OpenAPI、工具 schema、配置/env、数据库/备份/删除、项目隔离、SSE、符号/导入图盘点与迁移归属记录；同一探针在固定 revision `7df5732` 与当前树采集完整报告。采集中发现 8 路并行独立文稿创建会发生 SQLite 读后写锁升级失败，先以 `tests/test_document_workspace.py::test_concurrent_independent_document_creates_are_all_journalled` RED，再将 `DocumentStore.register()` / `begin_operation()` 改为 `BEGIN IMMEDIATE`，相邻聚焦判据 GREEN。另修 vaultguard 的 `pytest.ExitCodes` 无效枚举名，并将 R01 probe test 改为独立 UTF-8 子进程，阻止复用已导入的 `backend.main`。
+- 改动范围与原因：R01 完成 HTTP/OpenAPI、工具 schema、配置/env、数据库/备份/删除、项目隔离、SSE、符号/导入图盘点与迁移归属记录；同一探针在固定 revision `af206ac` 与当前树采集完整报告。采集中发现 8 路并行独立文稿创建会发生 SQLite 读后写锁升级失败，先以 `tests/test_document_workspace.py::test_concurrent_independent_document_creates_are_all_journalled` RED，再将 `DocumentStore.register()` / `begin_operation()` 改为 `BEGIN IMMEDIATE`，相邻聚焦判据 GREEN。另修 vaultguard 的 `pytest.ExitCodes` 无效枚举名，并将 R01 probe test 改为独立 UTF-8 子进程，阻止复用已导入的 `backend.main`。
 - 验证命令 / 环境 / 结果 / 证据：
   - Python 全量：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`，修复后 **1576 passed, 1 skipped, 1 warning in 178.80s**，vaultguard clean；warning 为 Starlette/AnyIO BlockingPortal 弃用。
   - K 复现：`PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard docs/implementation/k-plan-review-repro-20260928.py`，**6 passed**，vaultguard clean。
   - 文稿并发/新建前置判据：**2 passed**；浏览器门修复后 **98 passed**。前端重跑：typecheck 通过；`npm --prefix frontend test` **53 files / 665 passed**；build 通过，主 chunk 1,126.42 kB（gzip 363.26 kB），保留既有 Vite >500 kB 告警。
   - 安装布局 proof **1 passed** + vaultguard clean；`docker compose config --quiet`、`scripts/p01_vendor_reference.py --verify`（11 files）、`compileall -q backend`、`git diff --check` 通过。
   - `scripts/docs_anchor_check.py` exit 0：2800 anchors / 1939 OK / 769 无从判断 / 40 upstream 未 vendored / 52 duplicate-symbol；无从判断与缺上游不计通过，未发现缺失/漂移/无效锚点。`scripts/p02_mutation_proof.py --check-anchors`：382 entries，broken 0；MX9/MX134 为已知重复 literal。完整 mutation battery 未运行。
-  - 固定/current 同一探针比较只出现两项已解释差异：K title 修复增加事件上下文，以及本片修复的文稿注册并发成功率。原始报告与 metrics 见 [R01 合同台账](implementation/backend-organization-contracts.md) 和 `implementation/baseline/r01-{fixed-7df5732,current}-20260928.json`。
+  - 固定/current 同一探针比较只出现两项已解释差异：K title 修复增加事件上下文，以及本片修复的文稿注册并发成功率。原始报告与 metrics 见 [R01 合同台账](implementation/backend-organization-contracts.md) 和 `implementation/baseline/r01-{fixed-af206ac,current}-20260928.json`。
 - 未做 / 风险 / 阻塞：真实 Provider canary 未运行。第一次全量 Python 运行时，R01 probe 在已导入 `backend.main` 的进程内启动了 TestClient，并使用模块先前捕获的真实 vault 配置；vaultguard 记录 `story.sqlite3`、`-wal`、`-shm` 触碰，测试路径可能留下合成 session/turn/event 或启动恢复副作用。没有读取、检查或回滚真实库；修复后聚焦、全量及浏览器测试都使用隔离路径，vaultguard clean。完整事件已在 R01 台账记录，不能声称真实 vault 从未触碰。
 - 退出条件逐项结论：合同覆盖和可复跑差分已完成；K 六项通过；并发 writer-slot 缺陷关闭；R01 全量回归基线完成。R01 作为基线阶段收口，但上述真实 vault 误触保持显式未恢复事项。当前开始 R02；先测配置解析/来源错误与临时 app 运行时资源归属，再做最小实现，不扩展业务或 API 合同。
 - 提交或未提交状态：未暂存、未提交、未推送。工作树原有 K 改动和本轮 R01 文件均保留，不把混合 diff 归属为单次成果。
@@ -7181,14 +7181,14 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 改动范围与原因：完成 R09 的全量代码/安装/迁移/行为复核并准备 `docs/implementation/backend-organization-handoff.md`。同步 R 计划、状态索引、合同台账和本开发档案的当前结论。没有新增或修改运行时代码；R09 的正式验收保持待定，N01 未启动。
 - 验证命令 / 环境 / 结果 / 证据：
   - 在保留 Git 历史的隔离临时源码快照目录运行 `PYTHONPATH=tests <REPO>/.venv/bin/python -m pytest -q -p vaultguard`：**1713 passed, 4 skipped, 1 warning in 179.55s**，vaultguard clean；唯一 warning 为 Starlette/AnyIO `BlockingPortal` 弃用提示。快照本身没有 `.venv`，因此使用共享项目解释器的绝对路径。该快照包含当前 R 源码与 comparator 修复，用于避免共享工作树 25 个未入索引发行模块影响 clean-source 判据，没有更改用户 Git index。
-  - K 审查复现 `PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard docs/implementation/k-plan-review-repro-20260928.py`：**6 passed**，vaultguard clean。遗留 Agent vault 跨树读回对照：旧 `fb2e21e` 造库，26 个字段比对、未分类差异 **0**；schema1 旧树 `67269ee` 到当前 schema2 迁移的 **8 条规则通过**，只用临时 vault。
+  - K 审查复现 `PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard docs/implementation/k-plan-review-repro-20260928.py`：**6 passed**，vaultguard clean。遗留 Agent vault 跨树读回对照：旧 `640cfb4` 造库，26 个字段比对、未分类差异 **0**；schema1 旧树 `fb6d8d1` 到当前 schema2 迁移的 **8 条规则通过**，只用临时 vault。
   - 前端：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend test` **53 files / 665 passed**；`npm --prefix frontend run build` 通过（仍有主 JS chunk >500 kB 提示）；`npm --prefix frontend run test:browser` **98 passed in 2.2m**，生产构建 + throwaway vault，离线资源 7 项齐全。
   - 安装/发行：干净历史快照 `tests/test_release_paths.py` **20 passed**；`scripts/p10_install_start_proof.py` 全部 claims 通过，显式 wheel 包清单 **117/117** Python 源包含、0 遗漏；仓库外 CLI/MCP、HTTP health、临时项目/session 创建和读回、静态根均通过。`docker compose config --quiet` 与 `scripts/p10_core_only_demo.py` 通过。
   - R01 同探针对照仍为 240/240 route core、35/35 环境键集合与行为快照相同；544 个原始结构差异全部分类，唯一公开行为差异是已记录的 SSE media type 更正。合同 hash `e01900c9c3669ac8ce674771c42e4817524cc78ca71fb56ac1157a3da31399db`，behavior hash `35009060f035e417ddd10ebe1aa8d9475902e86f350f836a1bec9c6a503cfeeb`。
   - K01 五轮上下文性能按 K10 约定取中位数，所有预算格通过：续写 **383.6/400 ms**、改写 **344.0/350 ms**、连续性 **98.4/335 ms**、规划 **350.3/355 ms**；100 条建立/探测 **539.6/188.2**（≤650/190 ms），1,000 条 **3501.8/595.3**（≤4300/650 ms），10,000 条 **32920.8/4701.8**（≤40000/5400 ms）。单轮最大值中局部改写 351.8 ms、100 条探测 191.1 ms 略高于数值上限；固定判据按五轮中位数，未把最大值冒充预算口径。报告 `r09-k01-context-20260929.json` 与 `run2`…`run5` 保存在隔离快照的本地 ignored fixture 目录，真实 vault 哈希字段为 null，未触碰 `data/.storyide/`。一次相对 `--out` 采集在报告写完后仅因路径展示抛 `ValueError`；绝对输出路径重跑完整、退出 0。
   - P06 A 当前 R 两份有效安静窗口（4×27 回合、各形状 n=104）：窗口峰值 load1 **1.705 / 1.552**。首事件 P95 短答 **41.680 / 42.223 ms**、长答 **45.062 / 42.999 ms**（固定参考 ≤40 ms）；3,120 字长答整回合 P95 **149.545 / 144.350 ms**（固定 ≤80 ms）；帧间隔 P95 **0.097 / 0.094 ms**（≤12 ms）。A 的交付延迟因 `STUB_DELAY=0` 明确不具预算判定资格。
   - P06 B 当前 R 有效安静窗口：峰值 load1 **1.712**，`STUB_DELAY=0.25`，漂移 **0.095 ms**，104 回合 / 416 个进度事件配对，ID 错配和时钟异常均为 0；进度交付 P95 **63.284 ms**、worst **66.005 ms**，超过作者已批准的 P95 ≤50 ms。
-  - 同条件 R 前固定树 `7df5732` 对照：A 两次有效窗口峰值 load1 **1.691 / 1.468**，短/长首事件 P95 为 **39.284/40.065 ms** 与 **39.836/39.863 ms**，长答整回合 P95 **140.815/144.485 ms**；B 有效窗口峰值 load1 **1.431**，进度交付 P95 **63.769 ms**。因此整回合和 B 的预算超限在 R 前已出现；R 当前 A 首事件 P95 相较固定树高约 **2.4–5.0 ms**，POST 段高约 **2.0–2.6 ms**，来源尚未定位。所有 P06 样本的 quiet 条件合格；工具退出 0 只表示采集成功，不表示预算通过。A/B 当前 R 样本输出在忽略目录 `docs/implementation/fixtures/p01-perf/`，R 前原始对照在基线工作树的同名 ignored 目录。
+  - 同条件 R 前固定树 `af206ac` 对照：A 两次有效窗口峰值 load1 **1.691 / 1.468**，短/长首事件 P95 为 **39.284/40.065 ms** 与 **39.836/39.863 ms**，长答整回合 P95 **140.815/144.485 ms**；B 有效窗口峰值 load1 **1.431**，进度交付 P95 **63.769 ms**。因此整回合和 B 的预算超限在 R 前已出现；R 当前 A 首事件 P95 相较固定树高约 **2.4–5.0 ms**，POST 段高约 **2.0–2.6 ms**，来源尚未定位。所有 P06 样本的 quiet 条件合格；工具退出 0 只表示采集成功，不表示预算通过。A/B 当前 R 样本输出在忽略目录 `docs/implementation/fixtures/p01-perf/`，R 前原始对照在基线工作树的同名 ignored 目录。
   - 最终静态门：`.venv/bin/python scripts/docs_anchor_check.py` exit 0，**2830 anchors**（OK 1976、无从判断 762、上游未 vendored 40、上游多处同名 52）；无从判断不算通过。`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors`：382 项，stale 0，保留既有重复锚点 MX9/MX134；`git diff --check` 与 `docker compose config --quiet` 均退出 0。未运行会改写生产文件的 mutation battery。
 - 未做 / 风险 / 阻塞：P06 A 的老指标与 B 的正式预算有效采样均不达标，不能当作环境阻塞或通过；固定树对照显示多数超限并非本次 R 引入，但首事件 POST 段仍有约 2–3 ms 的增量待归因。没有根据单样本扩大或修改阈值。真实 Provider canary 未运行，Windows 未验证，未读写真实 vault。旧 K01 探针的改写/计划必需来源缺口按 K10 既有裁定属于历史探针与当前任务契约不一致，不作为新的 R 缺陷或质量通过证据。
 - 退出条件逐项结论：行为合同、K 修复复现、Agent 跨树恢复、旧 schema 迁移、全量 Python/前端/browser、干净发行物/安装、Docker 和 core-only demo 均有通过证据；K01 性能中位数通过。P06 固定性能预算未通过且首事件 POST 差异未解释，故 R09 **未验收**，handoff 文件仅供复核，N01 不得视作已开始。
@@ -7202,9 +7202,9 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - RED/GREEN：`test_recording_assistant_delta_reuses_one_store_connection` 初始观察到 4 次连接打开、目标为 1；改后 1 次打开且进度与事件均持久化。`test_tool_state_diff_normalizes_each_declaration_once` 初始 13 次归一化，目标为 6；改后为 6。`test_tool_change_projection_does_not_normalize_current_tools_twice` 初始 15 次归一化，目标为 9；改后为 9。Provider 唤醒/批量、schema 缓存及 worker 上下文共享由新增聚焦测试锁定；聚焦 Agent/core/runtime/story suite 最终 **239 passed, 1 warning in 36.59s**，vaultguard clean。
 - 验证命令 / 环境 / 结果 / 证据：
   - 在隔离的当前源码快照 `dafbc4f`（保留 Git 历史，117 个发行源码均纳入快照，真实 vault、虚拟环境和原始 ignored fixtures 不复制；复用项目 `.venv`）运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`：**1728 passed, 1 skipped, 1 warning in 184.32s**，vaultguard clean。唯一 warning 为 Starlette/AnyIO `BlockingPortal` 弃用。原共享树直接运行安装证明时只因 25 个既有未入索引模块/混合改动触发 clean-worktree 守卫；在该同内容干净快照 `scripts/p10_install_start_proof.py` 全项通过，wheel 纳入 **117/117** 个发行 Python 文件，仓库外 CLI/MCP/HTTP/临时项目与会话读写均通过。
-  - K 审查复现 `PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard docs/implementation/k-plan-review-repro-20260928.py`：**6 passed**，vaultguard clean。Schema 1 真旧树迁移命令 `scripts/k02_old_vault_migration_proof.py --old-tree <HOME>/.codex/worktrees/r09-k02-legacy/StoryIDE`：八条规则全过，旧表/数据/提交保留并可写入新形状。当前代码重跑 Agent 遗留 vault 跨树回放：旧 `fb2e21e` 造库，当前树读回审批卡并续跑，**26 格参与比对、未分类差异 0**；范围审计与流式增量差异按已登记规则解释。
+  - K 审查复现 `PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard docs/implementation/k-plan-review-repro-20260928.py`：**6 passed**，vaultguard clean。Schema 1 真旧树迁移命令 `scripts/k02_old_vault_migration_proof.py --old-tree <HOME>/.codex/worktrees/r09-k02-legacy/StoryIDE`：八条规则全过，旧表/数据/提交保留并可写入新形状。当前代码重跑 Agent 遗留 vault 跨树回放：旧 `640cfb4` 造库，当前树读回审批卡并续跑，**26 格参与比对、未分类差异 0**；范围审计与流式增量差异按已登记规则解释。
   - 前端 `npm --prefix frontend run typecheck` 通过；Vitest **53 files / 665 passed**；`npm --prefix frontend run build` 通过（主 JS chunk 1,126.42 kB，Vite 的 500 kB 提示仍在）；`npm --prefix frontend run test:browser` **98 passed in 2.3m**，生产构建与 throwaway vault，7 个离线库齐全。
-  - 同一份 `scripts/r01_contract_probe.py` 字节副本在固定树 `7df5732` 与当前工作树顺序采集。240/240 route core、76/76 工具定义、35/35 环境键集合、数据库/schema/backup shape 相同；依赖归属、环境键所属模块、import graph、symbol inventory 与 lifespan 调用名变化均是 R 模块迁移。OpenAPI 仅有已登记的 Agent SSE media type 更正（`application/json` → `text/event-stream`）。行为快照中的最终模型输入包含 K 修复要求的事件细节；并发文稿写入样本当前 8/8 落盘，固定树样本会受 SQLite 争用影响，作为并发观察值单列，不拿单次结果判合同。当前 hash：contract `a9bc9478aa9d9cadc2bab217fea15d59ff8b50caccd6df0ef7da46ca4d14c4ab`，behavior `35009060f035e417ddd10ebe1aa8d9475902e86f350f836a1bec9c6a503cfeeb`。原始报告：`r09-final-r01-fixed-20260929.json`、`r09-final-r01-current-20260929.json`。
+  - 同一份 `scripts/r01_contract_probe.py` 字节副本在固定树 `af206ac` 与当前工作树顺序采集。240/240 route core、76/76 工具定义、35/35 环境键集合、数据库/schema/backup shape 相同；依赖归属、环境键所属模块、import graph、symbol inventory 与 lifespan 调用名变化均是 R 模块迁移。OpenAPI 仅有已登记的 Agent SSE media type 更正（`application/json` → `text/event-stream`）。行为快照中的最终模型输入包含 K 修复要求的事件细节；并发文稿写入样本当前 8/8 落盘，固定树样本会受 SQLite 争用影响，作为并发观察值单列，不拿单次结果判合同。当前 hash：contract `a9bc9478aa9d9cadc2bab217fea15d59ff8b50caccd6df0ef7da46ca4d14c4ab`，behavior `35009060f035e417ddd10ebe1aa8d9475902e86f350f836a1bec9c6a503cfeeb`。原始报告：`r09-final-r01-fixed-20260929.json`、`r09-final-r01-current-20260929.json`。
   - P06 正式 A：`P06_PROCESSES=4 P06_TURNS=27 P06_DROP_FIRST=1 P06_STUB_DELAY=0 P06_SHAPES=short,long`，每形状 n=104，quiet peak load1 **1.711/2.0**；首事件 P95 短/长 **25.676/25.542 ms**（≤40），整回合 P95 短/长 **64.188/74.282 ms**（长答≤80），长答最慢 **75.336 ms**，帧间隔 P95 **0.096 ms**（≤12）。零延迟窗口按仪器规则不判生成→交付预算。正式 B：`P06_PROCESSES=4 P06_TURNS=27 P06_DROP_FIRST=1 P06_STUB_DELAY=0.25 P06_SHAPES=short`，n=104，quiet peak load1 **1.398/2.0**、漂移 **0.104 ms**，416 个进度事件配对、ID 错配/时钟异常均为 0，进度交付 P95 **24.033 ms**、worst **25.200 ms**（≤50）。报告：`r09-final-formalA-20260929.json`、`r09-final-deliveryB-20260929.json`。
   - `scripts/p10_core_only_demo.py`、`docker compose config --quiet`、`.venv/bin/python -m compileall -q backend`、`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors` 均通过；anchor preflight 为 382 项、stale 0，保留既有重复 MX9/MX134（未运行会改写源码的完整 battery）。`.venv/bin/python scripts/docs_anchor_check.py`：2830 anchors，OK 1976、无从判断 762、上游未 vendored 40、上游多处同名 52，无坏引用；清理夹具自检/自核和 `tests/test_commit_fixture_integrity.py` **12 passed**。
 - 未做 / 风险 / 阻塞：真实 Provider canary 未运行，Windows 未验证，`data/.storyide/` 未读取/变更；P02 完整 mutation battery 未运行。P06 使用本地 StubProvider 与本机临时 vault，不能证明真实模型质量或其他机器性能。保留原始 mixed index/worktree 与 25 个未跟踪 backend 文件；没有 stage、commit 或 push。
@@ -7213,9 +7213,9 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20260929-079 — R 实施独立复核：隔离、删除恢复与慢流缺口
 
-- 日期 / 实施者：2026-09-29 / Codex。用户将当前审查目标从 K 改为 R；基准 HEAD `78ef620`，读取 R 计划、合同台账、交接及 DEV-078。
+- 日期 / 实施者：2026-09-29 / Codex。用户将当前审查目标从 K 改为 R；基准 HEAD `792ffd1`，读取 R 计划、合同台账、交接及 DEV-078。
 - 交付：[R 实施审查报告](implementation/r-plan-review-20260929.md)与[独立复现脚本](implementation/r-plan-review-repro-20260929.py)。RR-01/P1 为默认 app 启动后 factory 继承插件 handler；RR-02/P1 为文件删除失败后 DB 已删且操作不可重试；RR-03/P2 为新增 Provider 批量层缺最大刷新时间。
-- 归因：RR-01 为 R 的 app factory 隔离缺口；RR-02 在 `7df5732` 已存在，是 R07 恢复验收漏项，不误报为新回归；RR-03 的 Provider 层是 R09 新增，但旧宿主层已有批量，未把所有浏览器慢流体验归因于 R。
+- 归因：RR-01 为 R 的 app factory 隔离缺口；RR-02 在 `af206ac` 已存在，是 R07 恢复验收漏项，不误报为新回归；RR-03 的 Provider 层是 R09 新增，但旧宿主层已有批量，未把所有浏览器慢流体验归因于 R。
 - 验证：独立应有行为判据 **3 failed**，vaultguard clean；复现命令在报告中。常规七文件回归首次被沙箱禁止 localhost socket.bind，**62 passed / 51 failed** 的环境失败不算产品缺陷；获得回环监听授权后原命令重跑 **113 passed, 1 warning in 33.88s**，vaultguard clean。只有本地模拟 Provider，无真实模型调用。
 - 修改范围：仅审查报告、复现脚本和本档案；产品代码未改。文档本地链接、Python 语法与 `git diff --check` 通过。
 - 未做：未跑全量、浏览器、安装或 P06 正式性能门，未触碰真实 vault；未暂存、提交或推送。插件复现子进程显式使用临时配置/vault，禁用了归档全局扫描 hook。
@@ -7234,7 +7234,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20260930-082 — N01 当前树盘点、合同冻结与隔离基线
 
-- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求开始 N 计划；N01–N10 计划 §4 N01；基准 HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`。
+- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求开始 N 计划；N01–N10 计划 §4 N01；基准 HEAD `792ffd12934536b269593f098005f744c677b9ee`，分支 `codex/k-context-contract-repairs`。
 - 改动范围与原因：新增 [N 合同与去重台账](implementation/n-contracts.md)，基于当前符号逐项核对 B05，冻结 task/item/session、summary/decision、状态、API、错误、事务、schema、owner、RET 保留边界；新增 [N 基线与合成场景](implementation/n-baseline.md)，记录当前隔离回归及后续规模/量法。更新计划索引、项目规划和本档案的当前状态。产品 Python/前端、schema、真实 vault 均未修改。
 - 工作树保护：开工时 HEAD 为上述 hash，已有 19 个 tracked path 变更及未跟踪的 K/R baseline、审查文件和计划材料。没有 stage、commit、reset、checkout、清理或覆盖这些材料；基线代表既有 R 变更叠加的 dirty working tree，不冒充 HEAD 基线。
 - 验证命令 / 环境 / 结果：聚焦命令 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py tests/test_agent_artifacts.py tests/test_agent_p08_checkpoint.py tests/test_agent_stream_recovery.py tests/agent_runtime tests/test_agent_authorization.py tests/test_project_backup_service.py tests/test_backup_restore_gates.py tests/test_agent_release_hardening.py tests/test_release_paths.py tests/test_backend_bootstrap.py tests/test_bootstrap_runtime.py tests/test_story_api.py tests/test_story_knowledge.py tests/test_agent_context_scope.py tests/test_agent_memory.py`，loopback 获批后 **531 passed, 1 warning in 75.86s**；vaultguard clean。首次沙箱内执行因 `PermissionError: [Errno 1] Operation not permitted` 阻止 provider fixture 绑定 `127.0.0.1`，58 项失败均在 socket bind；同命令获批重跑通过。唯一 warning 是现有 Starlette/AnyIO `BlockingPortal` 弃用提示。环境为 macOS 27.0.1 arm64、Python 3.12.13、SQLite 3.54.0。
@@ -7246,7 +7246,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20260930-097 — N10 全链路验收与 M 交接准备
 
-- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求启动 N 计划目标；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10；承接 DEV-20260930-096。HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`；共享树已有大量 tracked 修改和 untracked 实施文件，全部保留。
+- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求启动 N 计划目标；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10；承接 DEV-20260930-096。HEAD `792ffd12934536b269593f098005f744c677b9ee`，分支 `codex/k-context-contract-repairs`；共享树已有大量 tracked 修改和 untracked 实施文件，全部保留。
 - 改动范围与原因：P06 桩增加可选逐帧 SSE 写出/flush，P06 量测脚本启用该模式，新增“首个正文帧先于尾部序列化”测试；添加三目标 batch 的 pause/restart/显式 resume/review/作者 apply/ZIP restore 链接验收测试。创建 [N10 验收](implementation/n-acceptance.md) 与 [N→M 交接草案](implementation/n-handoff.md)，同步 N 合同、升级证明、N/M 计划头部与计划索引。更新 MX105 变异锚点，使其钉住当前 cursor sequence 校验逻辑。
 - RED/GREEN 与聚焦验证：逐帧桩判据先在旧桩上失败，再随可选 flush 实现通过；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_stub_provider.py::test_streaming_stub_sends_the_first_text_frame_before_serializing_the_tail tests/test_p06_quiet_window.py --tb=short` 为 **20 passed，vaultguard clean**；完整 `tests/test_agent_stub_provider.py` 获准 loopback 后 **22 passed，vaultguard clean**。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_core_service_flow.py tests/test_agent_artifacts_apply.py tests/test_backup_restore_gates.py --tb=short` 为 **70 passed，vaultguard clean**。
 - N10 差分 / 全量门：P10 合同差分 **431 格、11 个命名豁免、0 个未预期差异**；旧库恢复差分 **26 格、0 个未预期差异**。完整临时 Git/源码快照 `/tmp/storyide-n10-clean-snapshot-20260930-v3` 中 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 为 **1847 passed, 4 skipped, 1 warning in 190.43s**，vaultguard clean；skip 来自快照不含被忽略的 raw reports。共享树 release clean-checkout 守卫看到 9 个未跟踪发行源码/测试文件，因此未改共享索引，也未把共享树那一轮判作全量通过。前端 typecheck 通过、Vitest 54 files/**695 passed**、build 通过、browser **99 passed**；Docker config 通过；外部 wheel 7/7 claims；fixture `--check`、`--verify-pinned` 与完整性测试 **12 passed**。
@@ -7259,7 +7259,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-098 — N10 固定性能门与全链路验收关闭
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：接续 DEV-20260930-097，按 N10 未关闭门继续；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10。基准 HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`；保留共享树已有修改。
+- 日期 / 实施者：2026-10-01 / Codex。依据：接续 DEV-20260930-097，按 N10 未关闭门继续；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10。基准 HEAD `792ffd12934536b269593f098005f744c677b9ee`，分支 `codex/k-context-contract-repairs`；保留共享树已有修改。
 - 改动范围与原因：为减少启动阶段重复 SQLite 提交，新增 `AgentStore.append_event_batch`，在一个 `BEGIN IMMEDIATE` 事务内按序写入同一 attempt 的事件；`AgentService._run_turn` 用它批量持久化 `run_started` 与 `model_started`，事务提交后仍按序发布两个独立事件。补故障注入测试：第二条写入异常时第一条回滚，成功时事件顺序与连续 sequence 不变。N10 末轮同时保留记忆搜索空态快返、上下文来源快照复用、POV 缺失时跳过记忆正文候选读取并继续审计计数、短期记忆在 80% 容量阈值压缩等优化；作者可见数据、scope 审计、事件次序不变。
 - RED/GREEN 与聚焦回归：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py::test_event_batch_rolls_back_atomically_and_assigns_consecutive_sequences --tb=short` 在实现前因 `append_event_batch` 不存在而失败，实现后 **1 passed，vaultguard clean**。随后 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py tests/test_agent_event_recovery.py tests/test_http_agent_router.py --tb=short` 为 **54 passed，1 个既有 Starlette/AnyIO 弃用警告，vaultguard clean**。
 - P06 固定窗口：A 命令为 `P06_PROCESSES=4 P06_TURNS=27 P06_DROP_FIRST=1 P06_STUB_DELAY=0 P06_SHAPES=short,long .venv/bin/python scripts/p06_perf_stream_baseline.py`，最终报告 `n10-p06-A-final-batched-start-events-20260930.json` 与 `n10-p06-A-final-batched-start-events-repeat1-20260930.json`；long 整回合 P95 **79.719 / 78.385 ms**，short P95 **67.477 / 75.351 ms**，每形状 n=104，安静峰值 **1.700 / 1.834**，首事件 P95 short/long 为 **24.903/25.622** 与 **25.413/26.293 ms**，ID 错配和时钟异常均为 0。B 命令使用同样 4×27 参数、`P06_STUB_DELAY=0.25 P06_SHAPES=short`；`n10-p06-B-final-batched-start-events-20260930.json` 峰值 **1.992/2.0**，progress P95 **21.105 ms**、正文 delta P95 **44.669 ms**，416/728 帧、0 ID 错配、0 时钟异常，漂移 0.000143 s。B 的 worst 单帧分别 93.017/88.712 ms；固定门按 P95 判定，没有改成最大值或放宽门。
@@ -7271,7 +7271,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-099 — M01 最新基线、合同与低保真流程
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：作者要求按 GitHub 最新 main 开始实施 M01–M07；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §4。基准 HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，与 `origin/main` 一致。
+- 日期 / 实施者：2026-10-01 / Codex。依据：作者要求按 GitHub 最新 main 开始实施 M01–M07；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §4。基准 HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`，与 `origin/main` 一致。
 - 改动范围与原因：核对 TODO-001–013 与 N10 交接，新增 [M 当前基线与低保真交互稿](implementation/m-baseline.md) 和 [M 数据与交互合同](implementation/m-contracts.md)，创建只依赖标准库的 `scripts/m01_synthetic_fixture.py`。同步计划索引、M 主计划、FUTURE_WORK 与历史进度快照标注。记录主壳层、领域 owner、Story v2 / Agent v9、缓存/页面预算、主题/键盘与 1440×900 / 1024×768 / 390×844 流程；OPEN-018 保持未裁定并限定 M03/M06 的用词，不将故事时点混作稿件顺序。
 - 合成夹具：使用 bundled Python 3.12.14 执行 `python scripts/m01_synthetic_fixture.py`；temporary vault 在进程退出后清除。空数据为 0；典型资料为 8 entities、4 relationships、3 facts、4 events、1 storyline、1 cognition；单页上限场景分别为 200 entities、relationships、facts、events。未读取或写入真实 vault。
 - RED / GREEN 与产品测试：M01 不改变产品行为，未运行产品测试套件。源码盘点发现实体/关系 PATCH 未同步 marker-bound Markdown 且没有文件 operation receipt（OPEN-036），部分故事列表无统一分页硬上限（OPEN-037）；两项转 M02-B/C，并要求先有聚焦失败测试。
@@ -7282,18 +7282,18 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-100 — M02-A 左侧导航与收起轨道
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：作者启动 M 计划；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-A、TODO-001～003。产品代码基于 GitHub `main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`；当前工作树未提交。
+- 日期 / 实施者：2026-10-01 / Codex。依据：作者启动 M 计划；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-A、TODO-001～003。产品代码基于 GitHub `main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`；当前工作树未提交。
 - 改动范围与原因：在 [SidebarNav](../frontend/src/components/ui/SidebarNav.tsx) 加入带图标、选中态、可访问名称与 hover 提示的“故事资料”“交付”；把当前工作区状态提升至 [ProjectShell](../frontend/src/shell/ProjectShell.tsx)，选择任务/新任务回到任务工作区，窄屏抽屉选区后收起；文稿最大化/窄屏单面模式中选择故事区会回到任务工作区并保留打开的文稿 dock。移除 AgentWorkspace 标题行的故事/交付重复按钮，“打开文稿”仍在原标题行右侧，“文稿工作区”侧栏入口仍保留原动作。调整折叠 rail 的项目名布局、文稿/设置动作和焦点环，使其落在 36px 边界内；保留隐藏任务列表退出 Tab 序列的既有规则。
 - RED / GREEN：新增 SidebarNav 折叠态可达测试和 ProjectShell 导航/文稿状态测试。实现前聚焦组 **32 passed / 2 failed**，两个新增判据因缺少“创作工作区”左栏而红；实现后 **36 passed**。扩充真实浏览器边界测试又发现旧“展开任务侧栏”框为 x=12, width=28，在 36px rail 外多 4px，旧文稿/设置按钮只有 20px 点击宽度。根因是 rail 收至 36px 时 header/footer 横向 padding 与隐藏标签仍参与 flex 排布；修复为折叠时项目名改用 sr-only、不参与布局，固定动作居中并保留可访问名称/标题，焦点环绘于按钮内。
 - 文稿保留判据：最大化文稿时切到故事资料，文稿文本、选区、180px scrollTop、未保存状态都保留；CodeMirror undo 仍能撤销回原始文稿。原“打开文稿”标题行按钮仍打开 dock，侧栏“文稿工作区”仍执行原入口。
-- 验证命令 / 环境 / 结果：`npm --prefix frontend test`：**54 files / 699 passed**；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，主 JS **1,171.05 KB**，Vite 保留已有的 >500 KB chunk 提示。`STORYIDE_PYTHON=.venv/Scripts/python.exe npm --prefix frontend run test:browser -- browser-tests/sidebar-state.spec.ts` 在 throwaway vault 上 **4 passed**；截图门专测 **1 passed**。真实视口为 1440×900、1024×768、390×844；折叠 rail 为 36px，故事/交付目标为 36×36，折叠展开、新建、故事、交付、文稿、设置各动作均实测 ≥24px 且边界不越轨；焦点环可见，键盘 Enter 可打开故事资料。截图见 [改动前（GitHub HEAD 布局的临时 DOM 基线重建）](implementation/evidence/m02-a/before.png) 与 [改动后](implementation/evidence/m02-a/after.png)。基线图仅在 Playwright 页面中按 HEAD 既有 header 按钮复原，没有 checkout 或改写产品文件。浏览器运行使用项目 Windows venv，并限定 NOTES_DIR 在系统临时 vault；真实 vault 未访问。
+- 验证命令 / 环境 / 结果：`npm --prefix frontend test`：**54 files / 699 passed**；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 通过，主 JS **1,171.05 KB**，Vite 保留已有的 >500 KB chunk 提示。`STORYIDE_PYTHON=.venv/Scripts/python.exe npm --prefix frontend run test:browser -- browser-tests/sidebar-state.spec.ts` 在 throwaway vault 上 **4 passed**；截图门专测 **1 passed**。真实视口为 1440×900、1024×768、390×844；折叠 rail 为 36px，故事/交付目标为 36×36，折叠展开、新建、故事、交付、文稿、设置各动作均实测 ≥24px 且边界不越轨；焦点环可见，键盘 Enter 可打开故事资料。截图见 改动前（GitHub HEAD 布局的临时 DOM 基线重建） 与 改动后。基线图仅在 Playwright 页面中按 HEAD 既有 header 按钮复原，没有 checkout 或改写产品文件。浏览器运行使用项目 Windows venv，并限定 NOTES_DIR 在系统临时 vault；真实 vault 未访问。
 - 未做 / 风险 / 阻塞：未运行全量 Python 或全量 Browser suite；M02-A 不改后端/API/schema。全量前端测试、类型与生产构建已覆盖本切片。真实 Provider、RET 和真实 vault 均未运行。
 - 退出条件逐项结论：故事/交付入口从左侧可达，折叠/窄屏/键盘选区通过；任务选择可回到任务视图；标题行“打开文稿”和侧栏“文稿工作区”原位、文案、动作保留；文稿 dock、草稿、undo、选区与滚动均通过。**M02-A 完成，开始 M02-B 人物/地点统一资料卡样板。**
 - 提交或未提交状态：未暂存、未提交、未推送；用户共享索引未改动。
 
 ### DEV-20261001-101 — M02-B 人物/地点资料卡样板与共同编辑合同
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：作者启动 M 计划；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-B、TODO-004/005；基于 GitHub `main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，工作树保留此前 M01/M02-A 修改。
+- 日期 / 实施者：2026-10-01 / Codex。依据：作者启动 M 计划；[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-B、TODO-004/005；基于 GitHub `main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`，工作树保留此前 M01/M02-A 修改。
 - 改动范围与原因：人物与地点共用可保存/取消的资料卡；实体详情有/无来源文档均可编辑，CAS 冲突保留草稿并显式读取最新版本、作者选择 rebase；来源 marker-bound entity PATCH 返回 `document_sync` receipt，无来源结构化实体明确不伪造文档回执。添加关系时固定一端、按项目 independently search/paginate 另一端；类型遵循服务端端点 kind 合同。认知摘要按人物 knower 或非人物 record 查询，显示服务端解析的 knower 名称，并支持分页；未登记与显式 `unaware` 分开。扩展 query project scope、status=all 搜索与空页状态。未新增 schema。
 - RED / GREEN：实体 PATCH receipt、stale draft 恢复、无来源资料编辑、关系 counterpart 独立搜索、非人物认知摘要与分页均有先红后绿的聚焦判据。前端全量中额外发现认知下一页桩重复返回旧 ID，以及冲突卡用了设计 token 不支持的颜色类；修正 fixture 与 token 后完成最终回归。
 - 验证命令 / 环境 / 结果：`npm --prefix frontend test -- --reporter=dot`：**54 files / 712 passed**；`npm --prefix frontend run build`（含 typecheck）：通过，Vite 对约 **1,185.28 KB** 主 chunk 发出既有 >500 KB 建议警告；`PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_story_api.py tests/test_story_state.py tests/test_story_knowledge.py --tb=short`：**60 passed, 1 existing StarletteDeprecationWarning，vaultguard clean**；`$env:STORYIDE_PYTHON='<REPO>\.venv\Scripts\python.exe'; npm --prefix frontend run test:browser -- browser-tests/story-face.spec.ts`：**16 passed**，使用 Playwright throwaway vault。浏览器覆盖实体取消/保存与 marker、旧 revision rebase 保留并发字段、地点的非人物认知、按类型注册双向端点兼容的关系；未触碰真实 `data/.storyide/`。
@@ -7304,7 +7304,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-102 — M02-C 其余资料类型、关系和事件卡
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-C、TODO-004/005；以 GitHub `main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f` 为基线，保留 M01/M02-A/B 的共享工作树修改，未暂存或提交。
+- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §5 M02-C、TODO-004/005；以 GitHub `main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d` 为基线，保留 M01/M02-A/B 的共享工作树修改，未暂存或提交。
 - 改动范围与原因：在既有实体 owner 上加入组织/势力、世界/规则、物件/物品、术语的类型字段和摘要提示；补齐 story records 列表的 project scope、默认 50 / 最大 200、offset 与 `has_more`；增加精确事件 ID 读取 API。故事线面板现展示当前线关联事件卡片，含概要、故事时点、发生状态和按需展开的依据；引用落在首屏事件页之外时按稳定 ID 取详情，不再在每条故事线下渲染全项目事件维护表。关系 PATCH 使用 revision/更新时间 CAS，并通过既有 marker-bound 文档同步 owner 返回 `document_sync` receipt；无来源文档明确返回 `null`，未知结果保留可核对状态。没有新增数据库 schema。
 - RED / GREEN：新增关系冲突/文档同步、关系与事件项目隔离、非人物资料类型字段、事件稳定 ID 读取及分页合同测试；浏览器判据覆盖事件卡只展示当前故事线引用项、首屏外事件精确读取和四类非人物资料创建。新增用例先在实现前红，再随对应 owner/界面实现转绿；具体判据及响应见[阶段证据](implementation/evidence/m02-c/DEV-102.md)。
 - 验证命令 / 环境 / 结果：`$env:PYTHONPATH='tests'; .\.venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_api.py tests/test_story_state.py tests/test_story_knowledge.py --tb=short`：**67 passed**，vaultguard clean，1 条既有 Starlette/httpx deprecation warning；`npm --prefix frontend test -- --run src/features/story/StoryPanel.test.tsx src/state/story.test.ts src/services/story.test.ts`：**111 passed**；`npm --prefix frontend run build`：成功（主 JS 1,202.74 KB，Vite >500 KB 提示）；`$env:STORYIDE_PYTHON='<REPO>\.venv\Scripts\python.exe'; npm --prefix frontend run test:browser -- browser-tests/story-face.spec.ts`：throwaway vault **17 passed**。未访问真实 vault。
@@ -7396,7 +7396,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-110 — M05-A 段落级对比和局部接受
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §8 M05-A、TODO-008；基于 GitHub `origin/main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，保留 M01–M04 共享工作树的未提交改动。
+- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §8 M05-A、TODO-008；基于 GitHub `origin/main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`，保留 M01–M04 共享工作树的未提交改动。
 - 改动范围与原因：在 [diff domain](../frontend/src/domain/diff.ts) 加入段落对比/组合，保留 Markdown raw slices，按有限 LCS hunk 支持拆分、合并和唯一移动，重复段落不自动配对；超 4,000,000 格或 512 KiB 比较预算时显式退回全文手工编辑，桌面并列、窄屏切换、每页最多 50 项。新 [DraftCandidateReview](../frontend/src/features/agent/DraftCandidateReview.tsx) 提供默认保留原稿、局部接受、手工编辑、撤销、候选刷新恢复、保存预览和作者显式应用。后端 PATCH 工作副本使用候选 content hash + chapter revision CAS；apply 使用相同 hash/revision 再核对并复用既有章节 adapter/Story Commit。正文 hash 不变的全选结果通过 staged candidate `updated_at != created_at` 派生 `has_working_copy`；没有新增 schema。PATCH/apply JSON 均受 512 KiB 限制，过大返回 413；全局 GET 响应与页面 DOM 预算仍登记 OPEN-038/039，由 M07 收口。详细合同、RED/GREEN 与运行证据见[阶段附件](implementation/evidence/m05-a/DEV-110.md)。
 - RED / GREEN：刷新恢复用例先发现“选择结果正文等于生成原文”时保存按钮被禁用；UI 以初始混合稿作为未保存候选基线后可同值 PATCH 并恢复 checkbox/preview。后端 `has_working_copy` API/store 判据先以 KeyError 红；实现后项目限定同值保存恢复。CJK 超限 API 判据发现原 NarrativeError 统一映射为 400；新 `request_too_large` 明确映射 413，原 M04-C 的超项数状态保持不变。段落层 RED/GREEN 与具体边界见[阶段附件](implementation/evidence/m05-a/DEV-110.md)。 只读复核发现的 fenced marker、超大 PATCH 附加字段、空候选默认正文和已保存 preview 恢复回归均先 RED 后 GREEN；最终复核未发现阻断项。
 - 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test`：**57 files / 774 passed**；`npm --prefix frontend run typecheck`：通过；`npm --prefix frontend run build`：通过，主 JS **1,251.10 kB**，有 Vite >500 kB advisory。PowerShell 设置 `$env:PYTHONPATH='tests'`、`$env:PYTHONIOENCODING='utf-8'` 后，项目 `.venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_api.py tests/test_narrative_director.py tests/test_draft_apply_race.py --tb=short`：**112 passed**，vaultguard clean，1 个既有 Starlette/httpx TestClient deprecation warning。设置 `$env:STORYIDE_PYTHON='<REPO>\.venv\Scripts\python.exe'` 后运行 `npm --prefix frontend run test:browser -- browser-tests/chapter-review-revision.spec.ts`：throwaway vault **1 passed**，覆盖局部接受、保存 preview、刷新恢复同值候选、显式应用和正文读回。修改文档集合锚点检查退出 0：397 anchors = **383 OK、5 无从判断、9 上游不可核对、0 缺陷**；默认全量扫描退出 1，2,838 anchors 中有 **2 条既有 P01 历史文档 `backend/ai.py` 行号漂移**，不在本阶段变更范围；`git diff --check` 退出 0，Git 提示工作树 LF→CRLF 转换。浏览器/pytest 首次 sandbox 拒绝项目 venv 子进程；browser 默认 POSIX interpreter path 在 Windows 也需按 `pythonCommand.ts` 合同用 `STORYIDE_PYTHON` 覆盖。使用项目 venv 获准执行后通过，没有用系统 Python替代。详见[阶段附件](implementation/evidence/m05-a/DEV-110.md)。
@@ -7419,18 +7419,18 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 ### DEV-20261001-117 — M07 审稿提交 JSON 回执预算
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §10 M07；合并前复核 M 分支提交 `e3aea583` 后发现 `/story/review/commit` 尚未使用 OPEN-039 的统一 JSON 预算。
+- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §10 M07；合并前复核 M 分支提交 `cdd5adbf` 后发现 `/story/review/commit` 尚未使用 OPEN-039 的统一 JSON 预算。
 - 改动范围与原因：review commit 会返回完整 Story Commit snapshot，项目增长时可能超过 512 KiB。路由现在先将请求体限制在 480 KiB，超限在 `ReviewService.commit` 前拒绝；提交成功后，对过大或无法序列化的回执返回 `503 outcome_unknown`，尽可能附嵌套 commit id 供作者核对。不截断数据，无 schema、migration、备份格式或版本变化。
 - RED / GREEN：新增大请求预检和大回执用例，旧代码先以 **2 failed** 暴露出仍返回 200 的问题；针对持久旧数据中可能出现的 NaN，又新增不可序列化回执测试，旧代码以 **1 failed** 返回 400。最终 review/workflow API 聚焦套件 **7 passed**，vaultguard clean。
 - 验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests; PYTHONIOENCODING=utf-8; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_review_api.py tests/test_http_story_workflows_router.py --tb=short`：**7 passed, 1 existing Starlette/httpx deprecation warning**，vaultguard clean。更新前的提交态全量 Python 为 **1,938 passed、12 skipped、15 failed、1 warning，410.59s**，vaultguard clean；提交后 Docker release-path 索引失败已消失。15 项余下环境权限失败及分类见 [M 验收](implementation/m-acceptance.md)。详细 RED/GREEN 见[阶段证据](implementation/evidence/m07/DEV-117.md)。
 - 未做 / 风险 / 阻塞：完整 Python 全套没有在这个小范围回执修复后再次运行；针对性 review/workflow suite 已覆盖变更。wheel 安装、vendor 对照、M01 条件性能差分和分享/打印独立流程仍未验证；真实 Provider canary 和真实 vault 仍未运行/访问。
 - 迁移 / 恢复影响：没有 schema 或 migration 变化；超限/不可序列化回执的 idempotency key 与现有 commit 核对流程保持不变，作者先按 `outcome_unknown` 核对，不会自动重放成新提交。
-- 提交或未提交状态：补充改动已提交为 `d3f1cd4`、推送至 `codex/m01-m07-implementation`，并快进合入 GitHub `main`。
+- 提交或未提交状态：补充改动已提交为 `a26bead`、推送至 `codex/m01-m07-implementation`，并快进合入 GitHub `main`。
 - 下一步：在受限 PATH、Windows 符号链接与临时密钥 ACL 环境条件可用时，重跑全量 Python suite 并更新验收记录；当前没有新的产品阶段授权。
 
 ### DEV-20261001-116 — M07 规模预算与整体验收
 
-- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §10 M07；基线为 GitHub `origin/main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，承接 M01–M06-C 共享工作树。
+- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §10 M07；基线为 GitHub `origin/main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`，承接 M01–M06-C 共享工作树。
 - 改动范围与原因：关闭 OPEN-038/039。新增共享 `StoryResultPagination`，让故事资料结果视图每页最多渲染 50 张卡片并保留翻页、折叠及返回路径；新增 `backend/http/story_json_budget.py`，将故事 JSON 响应限制为 512 KiB、通用结构写请求限制为 480 KiB并保留回执空间，超过请求/响应上限不截断数据，可能已提交的过大成功回执按 `outcome_unknown` 返回。修复 Windows 文本读取的 CRLF→LF 规范化、提交夹具/R01 临时路径分隔符以及动态文档锚点测试。未新增 schema、migration、备份格式或产品版本；M04-C 按已确认方案复用 `narrative_runs.input_json`、durable job 和 `draft_candidates`。
 - RED / GREEN：分页返回路径与故事线焦点恢复问题经生产 Browser 用例复现并修正；容量边界、请求副作用前拒绝、未知写回执、Windows CRLF 文件读写和文档锚点行为均纳入定向回归。此前整套 Browser 的 102/105 结果在本轮修复后重跑为 111/111；详见[阶段证据](implementation/evidence/m07/DEV-116.md)。
 - 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test`：**59 files / 807 passed**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过（1,799 modules，主 JS 1,284.56 kB，保留 Vite >500 kB advisory）。项目 venv + throwaway vault 的生产 Browser：**111 passed（3.6 分钟）**；文稿打开 P95 183 ms、10 万字打开 P95 166 ms、输入反馈 P95 0.8 ms、1,000 条历史完整打开 914 ms。`docker compose config --quiet` 与 scripted `scripts/p10_core_only_demo.py` 通过。全量 Python：**1,937 passed、12 skipped、16 failed、1 warning**，vaultguard clean；16 项分别由受限 PATH 缺 POSIX 命令、Windows symlink/ACL 权限、以及未暂存文件未进入 Git 索引导致，逐项分类见 [M 验收](implementation/m-acceptance.md)。`scripts/docs_anchor_check.py` exit 0：2,837 anchors，701 OK、408 无从判断、1,728 上游不可核对；后两类不算通过。最终文档编辑后的 `git diff --check` exit 0，仅报告 Git LF→CRLF 转换提示。安装证明因项目 venv 缺 `pip` 未开始 wheel 构建；vendor 对照因固定 `<UPSTREAM>` 上游树不存在而未验证。详细命令与边界见[阶段证据](implementation/evidence/m07/DEV-116.md)。
@@ -7838,7 +7838,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 - **D5 调用点零改动**：生产 importer 一行未改（story_state/story_backup/upgrade 仍按老形状调用）；后端 diff 只有 `backend/agent_store.py` 一个被改文件 + 2 个新模块。
 - **D6 打包/锚点/变异**：`docs_anchor_check.py` **exit 0**（2841 项，facade 同名成员让原锚点继续成立）；变异电池预检里 **K9** 的锚点（`UNIQUE(project_id, session_id), FOREIGN KEY(...) ON DELETE CASCADE`）随 DDL 搬进 schema 模块并**缩进由 20 格变 16 格**，已改指新常量 `AGENT_STORE_SCHEMA` 并按新缩进重写锚点与替换文本；`p02_mutation_proof.py K9` 实跑 **KILLED（1 failed），全部文件已按快照还原 True**，证明搬移后的 DDL 仍在电池覆盖内。
 
-顺带修掉的第 3 步余波（本步 D6 才暴露）：`tests/test_docs_anchor_check.py` 用 `backend/ai.py` 当“真实模块 + 真实行号”的夹具，而 `update_model_settings` 已随 step 3 搬进 `model_settings.py`，于是该文件在**收集期**就断言失败（`_worktree_ai_line` 找到 0 处），并连带把变异预检里的“收集测试本身就失败”那条噪声点亮。修法：工作树那部分夹具改指 `backend/model_settings.py`（helper 更名 `_worktree_settings_line`），而声明历史基准 `fb2e21e` 的那几格**保持 `backend/ai.py` 的第 1500 行**（那个 commit 里符号就在那儿），硬编码的 1500/1627/1591 就地改成 1252 行内的 1200/1150。现该文件 **44 passed, 12 skipped**，变异预检的收集噪声随之消失（只剩既有的 MX129 与并发写入者删掉的 P9 节点两条）。
+顺带修掉的第 3 步余波（本步 D6 才暴露）：`tests/test_docs_anchor_check.py` 用 `backend/ai.py` 当“真实模块 + 真实行号”的夹具，而 `update_model_settings` 已随 step 3 搬进 `model_settings.py`，于是该文件在**收集期**就断言失败（`_worktree_ai_line` 找到 0 处），并连带把变异预检里的“收集测试本身就失败”那条噪声点亮。修法：工作树那部分夹具改指 `backend/model_settings.py`（helper 更名 `_worktree_settings_line`），而声明历史基准 `640cfb4` 的那几格**保持 `backend/ai.py` 的第 1500 行**（那个 commit 里符号就在那儿），硬编码的 1500/1627/1591 就地改成 1252 行内的 1200/1150。现该文件 **44 passed, 12 skipped**，变异预检的收集噪声随之消失（只剩既有的 MX129 与并发写入者删掉的 P9 节点两条）。
 
 验证命令 / 环境 / 结果 / 证据：
 
@@ -8231,12 +8231,12 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 ### DEV-20261003-016 — 手写规则条目身份分配器（Plan A Task 1）
 
 日期 / 实施者：2026-10-03 / DeepSeek Harness agent
-依据 / 决策 ID：按 [修订 Plan A](../superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md) §1.1/§1.2/§3 Task 1 与 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md)（`b0e334d`）实施；本阶段只做纯分配器，不含任何接入。
+依据 / 决策 ID：按 [修订 Plan A](../superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md) §1.1/§1.2/§3 Task 1 与 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md)（`11b2bfe`）实施；本阶段只做纯分配器，不含任何接入。
 改动范围与原因：新增 `backend/story_entry_identity.py` —— `EntryDecision`（`matched`/`created`/`stale` 一律是 `records` 下标；`needs_decision` 非空时清空 `created`/`stale`，交调用方冻结模块）、`AppliedRuleEntry`、`assign_entries_to_records(entries, records, *, owned_record_ids, record_type, stored_key, entry_natural_key, record_natural_key)`。趟次按 §1.2：显式 marker（原块要求 `source_entry_key == '<type>:<id>'`；marker 类型不符 / 记录不在本项目快照 / 同一条记录被两块认领，三种都进 `needs_decision`）→ 复制块按**完整** `:copy:N` 来源键认领自己的副本 → 唯一自然键（**早于**任何位置匹配）→ 重名存量按文档序 × 解析出的**数值**位置确定性配对并 warning → 干净的一对一改名（完整位置键相同、非复制块、空键不许命中）→ 未被认领条目新建 / 未被认领 owned 记录进清场候选。所有权按 §1.1：自然键兼容匹配与清场只作用于 `owned_record_ids`；显式 marker 在整个项目快照里找记录，来源 metadata 被作者替换也照样认领、不新建第二条。来源键为空的存量记录只 warning、绝不进清场。新增 `tests/test_story_entry_identity.py` 16 条（含修订计划原样给出的 `test_rename_plus_insert_has_no_executable_create_or_delete`）。未触碰任何既有生产模块。
-验证命令 / 环境 / 结果 / 证据：RED `.venv\Scripts\python.exe -m pytest -q tests/test_story_entry_identity.py` → `ModuleNotFoundError: No module named 'backend.story_entry_identity'`（本任务的目标红是“缺少分配器”，不是夹具或编码错误）。GREEN 同命令 → **16 passed**。定点突变：把重名配对的排序键从 `parsed_position(...)` 换成原始字符串 → **1 failed / 15 passed**（红的正是数值位置那条），还原后 **16 passed** —— 证明“`:10` 不得按字典序排在 `:2` 之前”由测试咬住，而非实现自述。拆分重构与 PR #3 合并入库后（`759c652` → `612392e`；`git diff --stat 759c652 main` 为空，即合并未改动任何文件内容），在 `main` 上重新采集全量开工基线：`.venv\Scripts\python.exe -m pytest -q` → **18 failed / 2526 passed / 12 skipped**（486.62s）。与拆分前那次 19 条相比，唯一差异是 `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 随 49 个未跟踪模块入库而转绿，其余失败**逐条同名**：Windows symlink 家族（attachment_service / document_workspace / project_backup_service / project_deletion_gates / k01_context_baseline）、`test_agent_bash_safety` 2 条、`test_agent_rebuild` 2 条、`test_agent_store_schema_split` 1 条、`test_http_story_records_router` 路由计数 1 条、`test_story_navigation` 2 条（备份清单缺 `project_relation_types` / `story_entity_profiles` / `story_world_rule_owners` 三张新表）。**这 18 条是 Task 2 的允许失败集合**；计划里更早的历史数字不再适用。
-未做 / 风险 / 阻塞：本任务**没有**产生接入、清场或 promotion 代码。（1）**门 1 已闭合**：拆分重构经 `759c652` 入库、`612392e` 合并进 `main`，`git status --porcelain -- backend/` 已无 `??` 也无 `M`，Task 2 的接入前置满足；`story_record_markdown.py`（1869 行）里计划要用的 `_sync_result` / `process_entity` / `process_relationship` / `process_fact` / `can_reconcile` / `source_belongs_to` / `entity_natural_key` / `remove_stale_record` / `_sync_write` / `_record_source_key` 全部在位，`_write_story_document` 在 `story_rule_documents.py`（与设计一致），待接入的旧判据 `current_source_keys` / `current_natural_keys` 与重复块跳过逻辑也都还在，而 `apply_document_decision` / `applied_entries` / `prepared` / `needs_decision` 命中 0 处，即新协调器机制尚待 Task 2/3/4 落地。**副作用须记**：该提交是 `git add -A` 式的，把本记录作者此前**未提交**的写路径修复（`backend/http/routers/documents.py`、`backend/http/routers/workspace.py`、`tests/test_document_workspace.py`）与本文这条记录一并卷进了 `759c652`；文件内容经核对完好（`backend/http/routers/documents.py#sync_saved_story_rule_document` 仍在，`PUT /api/documents/{id}/content` 里仍把 `story_sync` 放进回执），但“谁提交的、何时提交的”与本次任务无关，按规则在此如实分开记录。（2）**门 2 仍待定**：修订 Plan A §0.1 的删除语义属**作者裁定**；**作者 2026-10-03 明确选择"先不裁定，标为待定并修订设计承诺"**，故按此把 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) 的 §2 目标 2、§4.1 表第 4 行、§4.2、§6 测试 3、§7 第 1 步改为"只产出清场候选、不执行物理删除，是否物理删除待裁定"（`481f68d`），并在 §3 决策表登记第五行"删除语义：待定"。Task 4、删除验收与 Plan A 完整交付保持未完成。另记一处待作者与评审复核的保守行为：作者把某条记录的 `story_rule_source` metadata 换掉后其来源键为空，本实现把它计入“名字消失的剩余 owned 记录”，因而**冻结该模块**（同时报 warning 且不清场）；这是按 §1.2 规则 6“缺省空键不许命中”加规则 7 推出的，不是新语义。
+验证命令 / 环境 / 结果 / 证据：RED `.venv\Scripts\python.exe -m pytest -q tests/test_story_entry_identity.py` → `ModuleNotFoundError: No module named 'backend.story_entry_identity'`（本任务的目标红是“缺少分配器”，不是夹具或编码错误）。GREEN 同命令 → **16 passed**。定点突变：把重名配对的排序键从 `parsed_position(...)` 换成原始字符串 → **1 failed / 15 passed**（红的正是数值位置那条），还原后 **16 passed** —— 证明“`:10` 不得按字典序排在 `:2` 之前”由测试咬住，而非实现自述。拆分重构与 PR #3 合并入库后（`6595ee1` → `ba69c7b`；`git diff --stat 6595ee1 main` 为空，即合并未改动任何文件内容），在 `main` 上重新采集全量开工基线：`.venv\Scripts\python.exe -m pytest -q` → **18 failed / 2526 passed / 12 skipped**（486.62s）。与拆分前那次 19 条相比，唯一差异是 `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 随 49 个未跟踪模块入库而转绿，其余失败**逐条同名**：Windows symlink 家族（attachment_service / document_workspace / project_backup_service / project_deletion_gates / k01_context_baseline）、`test_agent_bash_safety` 2 条、`test_agent_rebuild` 2 条、`test_agent_store_schema_split` 1 条、`test_http_story_records_router` 路由计数 1 条、`test_story_navigation` 2 条（备份清单缺 `project_relation_types` / `story_entity_profiles` / `story_world_rule_owners` 三张新表）。**这 18 条是 Task 2 的允许失败集合**；计划里更早的历史数字不再适用。
+未做 / 风险 / 阻塞：本任务**没有**产生接入、清场或 promotion 代码。（1）**门 1 已闭合**：拆分重构经 `6595ee1` 入库、`ba69c7b` 合并进 `main`，`git status --porcelain -- backend/` 已无 `??` 也无 `M`，Task 2 的接入前置满足；`story_record_markdown.py`（1869 行）里计划要用的 `_sync_result` / `process_entity` / `process_relationship` / `process_fact` / `can_reconcile` / `source_belongs_to` / `entity_natural_key` / `remove_stale_record` / `_sync_write` / `_record_source_key` 全部在位，`_write_story_document` 在 `story_rule_documents.py`（与设计一致），待接入的旧判据 `current_source_keys` / `current_natural_keys` 与重复块跳过逻辑也都还在，而 `apply_document_decision` / `applied_entries` / `prepared` / `needs_decision` 命中 0 处，即新协调器机制尚待 Task 2/3/4 落地。**副作用须记**：该提交是 `git add -A` 式的，把本记录作者此前**未提交**的写路径修复（`backend/http/routers/documents.py`、`backend/http/routers/workspace.py`、`tests/test_document_workspace.py`）与本文这条记录一并卷进了 `6595ee1`；文件内容经核对完好（`backend/http/routers/documents.py#sync_saved_story_rule_document` 仍在，`PUT /api/documents/{id}/content` 里仍把 `story_sync` 放进回执），但“谁提交的、何时提交的”与本次任务无关，按规则在此如实分开记录。（2）**门 2 仍待定**：修订 Plan A §0.1 的删除语义属**作者裁定**；**作者 2026-10-03 明确选择"先不裁定，标为待定并修订设计承诺"**，故按此把 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) 的 §2 目标 2、§4.1 表第 4 行、§4.2、§6 测试 3、§7 第 1 步改为"只产出清场候选、不执行物理删除，是否物理删除待裁定"（`fe77dc0`），并在 §3 决策表登记第五行"删除语义：待定"。Task 4、删除验收与 Plan A 完整交付保持未完成。另记一处待作者与评审复核的保守行为：作者把某条记录的 `story_rule_source` metadata 换掉后其来源键为空，本实现把它计入“名字消失的剩余 owned 记录”，因而**冻结该模块**（同时报 warning 且不清场）；这是按 §1.2 规则 6“缺省空键不许命中”加规则 7 推出的，不是新语义。
 退出条件逐项结论：Task 1 的退出条件（纯分配器落地、边界单测全绿、阶段差异只含新模块与新测试）满足；Plan A 整体验收**未完成**（两道门未闭合），Plan B 未开始。不得据此宣称“手写条目稳定身份已交付”。
-提交或未提交状态：`dd36c69`（分配器 + 单测）与 `481f68d`（设计承诺按待定口径修订）已提交；本文这条记录随后被 `759c652` 一并提交（见上"副作用"）。本文后续的基线与门 1 状态更新在 `main` 工作树上尚未提交。
+提交或未提交状态：`ba15768`（分配器 + 单测）与 `fe77dc0`（设计承诺按待定口径修订）已提交；本文这条记录随后被 `6595ee1` 一并提交（见上"副作用"）。本文后续的基线与门 1 状态更新在 `main` 工作树上尚未提交。
 下一步：门 1 已闭合，可按修订 Plan A Task 2 开始实体/世界接入（Task 4 仍需门 2 的删除语义裁定）。
 
 ### DEV-20261003-017 — 当前工作树 GitHub 快照交付
@@ -8261,15 +8261,15 @@ $env:PYTHONPATH = 'tests'
 ### DEV-20261003-018 — Plan A Task 2：实体/世界接入与模块执行门
 
 日期 / 实施者：2026-10-03 / DeepSeek Harness agent
-依据 / 决策 ID：按 [修订 Plan A](../superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md) §1.1/§1.3/§3 Task 2 与 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) §0.2/§1.2 实施。作者 2026-10-03 已明确：门 1（拆分重构先入库）走"等入库后再接入"——`759c652` / `612392e` 已闭合该门；门 2（删除语义）保持**待定**。
+依据 / 决策 ID：按 [修订 Plan A](../superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md) §1.1/§1.3/§3 Task 2 与 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) §0.2/§1.2 实施。作者 2026-10-03 已明确：门 1（拆分重构先入库）走"等入库后再接入"——`6595ee1` / `ba69c7b` 已闭合该门；门 2（删除语义）保持**待定**。
 改动范围与原因：按 §1.3 落地**模块执行门**：新增 `_UNASSIGNED` 哨兵（`process_entity` 未传分配参数就沿用既有查表；明确传 `None` 表示算法批准新建，禁止再查一次）、`PreparedEntry` / `PreparedDocumentEntries` / `_prepare_entity_entries`（预检：未知类型、缺名字 ⇒ 模块冻结，放在任何 mutation 之前）、`_report_module_blocked`（把裁决候选与预检错误放进有界的 `needs_decision`）、`_module_has_application_error`、`apply_document_decision`（§1.3 的控制流：冻结时连 `decision.matched` 都不执行）与 `_reconcile_stale_candidates_incumbent`。世界/人物循环改成"预检 → 分配 → 执行门"，删掉按 `(kind,name)` 无条件跳过第二块的旧逻辑；`process_entity` 三种成功（created/updated/unchanged）返回**真实记录 ID** 与动作，失败返回 `None`（promotion 回执里不会出现假 ID）；`_sync_result` 增加内部 `applied_entries`（关系/事实/世界/故事线分别编号）与 `needs_decision`。**显式 marker 在整个项目快照里找记录**、自然键匹配与清场只作用于 `source_belongs_to` 确认的 owned 记录（§1.1）；补上跨文档重复认领检查。新增 `tests/story_identity_fixtures.py`（临时 vault + LF 文档 + 立绘/认知/pov 夹具）与 `tests/test_story_rule_identity_sync.py`（7 条）。
 验证命令 / 环境 / 结果 / 证据：RED（先写测试）`pytest -q tests/test_story_rule_identity_sync.py -k 'entity or world or ambiguous'` → 6 failed / 1 passed，红的都是**行为**：插到最上面时立绘跟着位置跑到「丁」身上、一次保存内搬移后三个 id 全旋、歧义态仍然写库（`ambiguous module reached a writer`）、`applied_entries` 契约缺失。GREEN 同命令 → **7 passed**。兼容回归 `pytest -q tests/test_story_rule_identity_sync.py tests/test_story_entry_identity.py tests/test_project_entry.py tests/test_story_knowledge.py tests/test_story_knowledge_cas.py tests/test_story_rule_sync_projection.py` → **74 passed**（**GOLDEN 逐字不变**，因为它那份夹具顺序稳定且无裁决；per-module 新字段只在真的发生时写入，避免"多一个恒为 0 的键"改变投影）。更宽的相关集（world_rule_ownership / world_rule_markdown / character_profile_markdown / relation_type_markdown / document_workspace / http_documents_router / story_state / story_api / split_contract）→ **333 passed**，仅剩 2 条 Windows symlink 环境失败。全量 `pytest -q` → **19 failed / 2540 passed / 12 skipped**；相对开工基线 18 条，多出的唯一一条是 `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`，原因是本任务两个新测试文件**尚未入库**（Dockerfile COPY 检查会点名未跟踪文件），与本任务行为无关；`test_story_navigation` 的失败列表多出 `story_world_rule_profiles`，那是并行会话的在途新表。**未引入任何新的行为失败。**
 未做 / 风险 / 阻塞：**接线未提交**。`backend/story_record_markdown.py` 里本任务的 hunk 与并行会话的在途改动（world_rule_profile：`_story_entity_document_block`、`_replace_story_entity_block`、`sync_story_record`、`update_story_entity_record`，以及 `process_entity` 内与我的哨兵逻辑**同处一个 hunk** 的 `apply_world_rule_profile` 三行）交错，hunk 级无法干净切割；Global Constraints 明令"禁止整文件暂存混入他人改动"，故本轮只提交能整文件归因的部分。两处**需要复核的解释性决定**：（1）§1.2 规则 7 的字面读法（"旧名字消失 + 需要新建"一律交裁决）会把"作者整篇重写 `人物.md`"也冻住，与 §3 Task 2 Step 4 要求 `test_story_knowledge.py::test_story_rule_documents_use_chinese_values_and_accept_chinese_manual_values`（消失两条 GUI 记录 + 新增一条手写条目 ⇒ 期望 `created==1`）保持绿相冲突；两者只有"**改名解释是否可得**（两侧条数相同，或某新条目的位置键等于某消失记录的存储键）"这一读法能同时满足，已按该读法实现并写明理由（`_rename_is_plausible`）。（2）清场的**判据与时机**保持原样（`_reconcile_stale_candidates_incumbent`）：换成按 `decision.stale` 判定等于替作者选"立即清场"、并且实测**提前到模块门内会改变与关系/故事线的写入次序**，让并发加进故事线的成员被抹掉（`test_story_knowledge_cas.py::test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_added_thread_member`）——因此改为"门内只登记放行、删除仍在原位置执行"，判据替换留待 Task 4 与门 2。- Task 4（清场判据、存量 warning、读入口边界）仍被门 2 挡住；promotion（Plan B）未开始。
 退出条件逐项结论：Task 2 的 Step 1-4 满足（行为红测、按 §1.3 接入、聚焦 GREEN、兼容回归与 GOLDEN 不变）；Step 5 的"更新开发档案"已完成，"阶段交付"只完成到可归因的部分 —— 接线与两个新测试仍在工作树，不宣称 Task 2 已整体交付，也不宣称 Plan A 完成。
-提交或未提交状态：`b735b65` 已提交，只含 `backend/story_entry_identity.py`（规则 7 窄化）。**未提交**：`backend/story_record_markdown.py`（与并行会话 WIP 同 hunk 交错）、`tests/story_identity_fixtures.py`、`tests/test_story_rule_identity_sync.py`（两者都会在提交后让 `test_release_paths` 的那条失败转绿，但单独提交会让 HEAD 处的这两条集成测试变红，因为接线不在 HEAD）。
+提交或未提交状态：`c8d6bcc` 已提交，只含 `backend/story_entry_identity.py`（规则 7 窄化）。**未提交**：`backend/story_record_markdown.py`（与并行会话 WIP 同 hunk 交错）、`tests/story_identity_fixtures.py`、`tests/test_story_rule_identity_sync.py`（两者都会在提交后让 `test_release_paths` 的那条失败转绿，但单独提交会让 HEAD 处的这两条集成测试变红，因为接线不在 HEAD）。
 下一步：等并行会话把 world_rule_profile 那批改动入库（或作者授权按行分离/合并提交）后，提交接线与两个测试文件；随后按修订 Plan A Task 3 接关系/事实/故事线（Task 4 仍需门 2 裁定）。
-补充（同日 · 先行件，作者选择"做能安全提交的先行件"）：落地修订 Plan B Task 2 的**纯计划器** `backend/story_marker_promotion.py`（`BoundRuleEntry` / `DocumentPromotionPlan` / `plan_marker_edits` / `apply_marker_edits` / 唯一共享的 `marker_line_text`）+ `tests/test_story_marker_promotion.py` 8 条，已提交 `864014c`（两个全新文件、整文件可归因、零交错）。RED `ModuleNotFoundError` → GREEN **8 passed**；过程中修掉的是**测试脚手架自身**的三处错（`entry_index` 指错条目、marker 用例的文本没带 marker 行、桩解析器 `rstrip(">")` 残留 ` --`），不是实现问题。一次定点突变**没有**让测试变红，查证后确认是**注释写错**而非测试缺口：`apply_marker_edits` 是"替换整行"（把 marker 拼到行首），不往行列表插入，因此应用顺序天然不影响结果；已把该性质改写成成立的表述。边界如实标注：真解析器往返测试依赖 Plan B Task 1 的 `source_line` / `parse_story_rule_content`（改 `backend/story_rule_documents.py`，仍在并行会话手中）；默认入口取不到真解析器时返回 `self_check_unavailable` 并**拒绝出计划**，不静默跳过自检。本条与 `DEV-20261003-019` 同处本文，故同样不整文件暂存。
-补充之二（同日 · 先行件）：落地修订 Plan B Task 5 的**前端纯逻辑** `frontend/src/domain/markerInsertions.ts`（`ServerEdit` / `PromotionReceipt` / `EditPlan`、`planServerEdits`、`applyChanges`）+ `frontend/src/domain/markerInsertions.test.ts` 20 条，已提交 `3d5abd7`（两个全新文件、零交错）。行为按 §1.4 前四步与 §3 Task 5 Step 1-2：校验回执形状 → 公开预算（默认 64 KiB，超限 `receipt_too_large` 且**不截断**） → 按 `promotionId` 去重 → `source_fingerprint` 不符即 `source_mismatch` → **行契约**（凡 Python `splitlines` 会断而 LF 扫描不断的字符一律 `line_contract_violation` 整体拒绝，CRLF 安全、插入行尾跟随正文） → 逐笔校验（非整数/NaN/越界 `invalid_line`、缺换行或非 marker `invalid_marker`、同行为两笔 `duplicate_line`、`removeText` 与实存行不符 `remove_text_mismatch`） → 一次构建、**全部相对原正文**的 ChangeSet。RED（模块缺失）→ GREEN **20 passed**；实现期被测试逼出一个真 bug：整行替换时 `to` 只指到本行内容末尾，旧行尾会多留一个空行，改为覆盖到**下一行行首**。`npm --prefix frontend run typecheck` → exit 0；前端全量 `npm --prefix frontend test` → **9 failed / 910 passed / 3 failed files / 10 errors**，与 `DEV-20261003-019` 记录的 9 条失败逐项同名（token-guard 1、App 1、StoryPanel 7），**本任务未新增失败**。边界：它是纯逻辑，尚未接线到 service/store/编辑器（那些依赖 Plan B Task 3/4 的回执契约）。
+补充（同日 · 先行件，作者选择"做能安全提交的先行件"）：落地修订 Plan B Task 2 的**纯计划器** `backend/story_marker_promotion.py`（`BoundRuleEntry` / `DocumentPromotionPlan` / `plan_marker_edits` / `apply_marker_edits` / 唯一共享的 `marker_line_text`）+ `tests/test_story_marker_promotion.py` 8 条，已提交 `32bde2b`（两个全新文件、整文件可归因、零交错）。RED `ModuleNotFoundError` → GREEN **8 passed**；过程中修掉的是**测试脚手架自身**的三处错（`entry_index` 指错条目、marker 用例的文本没带 marker 行、桩解析器 `rstrip(">")` 残留 ` --`），不是实现问题。一次定点突变**没有**让测试变红，查证后确认是**注释写错**而非测试缺口：`apply_marker_edits` 是"替换整行"（把 marker 拼到行首），不往行列表插入，因此应用顺序天然不影响结果；已把该性质改写成成立的表述。边界如实标注：真解析器往返测试依赖 Plan B Task 1 的 `source_line` / `parse_story_rule_content`（改 `backend/story_rule_documents.py`，仍在并行会话手中）；默认入口取不到真解析器时返回 `self_check_unavailable` 并**拒绝出计划**，不静默跳过自检。本条与 `DEV-20261003-019` 同处本文，故同样不整文件暂存。
+补充之二（同日 · 先行件）：落地修订 Plan B Task 5 的**前端纯逻辑** `frontend/src/domain/markerInsertions.ts`（`ServerEdit` / `PromotionReceipt` / `EditPlan`、`planServerEdits`、`applyChanges`）+ `frontend/src/domain/markerInsertions.test.ts` 20 条，已提交 `5902d58`（两个全新文件、零交错）。行为按 §1.4 前四步与 §3 Task 5 Step 1-2：校验回执形状 → 公开预算（默认 64 KiB，超限 `receipt_too_large` 且**不截断**） → 按 `promotionId` 去重 → `source_fingerprint` 不符即 `source_mismatch` → **行契约**（凡 Python `splitlines` 会断而 LF 扫描不断的字符一律 `line_contract_violation` 整体拒绝，CRLF 安全、插入行尾跟随正文） → 逐笔校验（非整数/NaN/越界 `invalid_line`、缺换行或非 marker `invalid_marker`、同行为两笔 `duplicate_line`、`removeText` 与实存行不符 `remove_text_mismatch`） → 一次构建、**全部相对原正文**的 ChangeSet。RED（模块缺失）→ GREEN **20 passed**；实现期被测试逼出一个真 bug：整行替换时 `to` 只指到本行内容末尾，旧行尾会多留一个空行，改为覆盖到**下一行行首**。`npm --prefix frontend run typecheck` → exit 0；前端全量 `npm --prefix frontend test` → **9 failed / 910 passed / 3 failed files / 10 errors**，与 `DEV-20261003-019` 记录的 9 条失败逐项同名（token-guard 1、App 1、StoryPanel 7），**本任务未新增失败**。边界：它是纯逻辑，尚未接线到 service/store/编辑器（那些依赖 Plan B Task 3/4 的回执契约）。
 
 ### DEV-20261003-020 — Plan A Task 3：关系/事实/故事线接入与依赖阻塞
 日期 / 实施者：2026-10-03 / DeepSeek Harness agent
@@ -8321,7 +8321,7 @@ $env:PYTHONPATH = 'tests'
 验证命令 / 环境 / 结果 / 证据：RED（先写判据、未实现）`.venv\Scripts\python.exe -m pytest -q tests/test_story_entry_recovery.py` → **2 failed**，两条都是行为红：① 带 marker 的块剪下保存时 `deleted["entities"] == 1`（**物理删除**，粘回拿不回原 ID）；② 手写条目剪下后仍是活表里的幽灵（`ids_by_name` 里还有「甲」）。`scripts/docs_anchor_check.py` 对三份改动文档 → **exit 0（30 锚点全部 OK、无从判断 0）**。**顺带量到一处既有红**：`.venv\Scripts\python.exe -m pytest -q tests/test_story_navigation.py::test_every_project_scoped_table_is_backed_up_or_registers_a_reason tests/test_story_navigation.py::test_a_lazily_created_project_table_cannot_stay_off_the_backup_inventory` → **2 failed**，未登记集合 `['project_relation_types', 'story_entity_profiles', 'story_world_rule_owners', 'story_world_rule_profiles']`；其中前三张是 HEAD 上就有的表 ⇒ **`DEV-20261003-021` 把这两条失败全部归因给"并行会话新增 `story_world_rule_profiles`"是不完整的**，本条予以更正：这两条备份守卫在本轮改动之前就是红的。
 未做 / 风险 / 阻塞：可恢复删除的**实现与验收未完成**，故 Plan A Task 4 Step 2-4 未勾、`remove_stale_record`/`delete_entity` 的调用点保持现状；判据替换（按"本轮是否被认领"）与动作替换（落 tombstone）必须**同一次提交**完成，不允许出现"按认领判 + 仍然物理删"的中间态。快照矩阵的反腐烂守卫（用"每个项目作用域表都有一行"的夹具**量出**删除时少行的表集合）尚未落地，是矩阵腐化的唯一风险点。既有红的两条备份守卫**不在本任务范围**：本任务只登记自己的新表，不替并行会话改他们的三张表。
 退出条件逐项结论：门 2 已裁定并落到三处文档（设计 spec 承诺、Plan A 执行口径、独立设计）；实现与验收未完成，A 的完整交付与 Plan B 均不因此条而完成。
-提交或未提交状态：随 `1e937d4` 提交（`docs/DEVELOPMENT.md` 在本条之前**没有**其它会话的未提交改动：`DEV-20261003-019` 已随 `d874138` 入库。提交前仍按行级分离流程核对过，实际是"HEAD + 本条块"的无损拼装，未带上任何非本条内容）。
+提交或未提交状态：随 `1e937d4` 提交（`docs/DEVELOPMENT.md` 在本条之前**没有**其它会话的未提交改动：`DEV-20261003-019` 已随 `df26deb` 入库。提交前仍按行级分离流程核对过，实际是"HEAD + 本条块"的无损拼装，未带上任何非本条内容）。
 下一步：新增 `story_entry_tombstones` 表与 `backend/story_entry_tombstones.py`（`tombstone_record` / `revive_tombstoned_entries` / `revive_tombstone` / `purge_expired_tombstones` / `list_tombstones`）→ 让 `tests/test_story_entry_recovery.py` 由红转绿 → 快照矩阵守卫 → 保留期限与六条恢复冲突。
 
 ### DEV-20261003-023 — A·Task 4：清场改成可恢复删除（tombstone）＋ B·Task 3 后半接线
@@ -8332,8 +8332,8 @@ $env:PYTHONPATH = 'tests'
 实测依据（本轮新量到的两处）：① `backend/story_entry_tombstones.py` 一开始按 `SELECT * FROM story_world_rule_profiles` 快照，而那张表只在**并行会话未入库**的 schema 里 —— 干净 HEAD 上 `OperationalError: no such table`，11 条判据红。改成「只读这个库真的有的表」（`#_existing_tables` + `#_maybe_rows`，表不存在就跳过）后归零；② 快照原先用 repository 解码过的记录映射，**列名对不上**（`aliases` vs `aliases_json`），改成 `#_raw_row` 按表整行读回来。
 验证命令 / 环境 / 结果 / 证据：**干净 HEAD 导出 + 本任务改动**（`git archive HEAD` → 覆盖本任务 10 个文件，并行会话 WIP 不存在）→ `.venv\Scripts\python.exe -m pytest -q`（14 个文件）→ **162 passed**。工作树（含并行会话在途改动）同套件 → **153 passed**。定点突变 3 处**全部咬住**（快照置空 ⇒ 2 failed；粘回只认 marker ⇒ 1 failed/1 passed；清场候选交空 ⇒ 2 failed），第一版突变脚本因为子进程 `PATH` 为空把"环境崩"当成了"测试红"，已改成继承环境并对 `WinError`/`ModuleNotFoundError` 直接判无效。GOLDEN 重采：逐项复核后**唯一差异**是 16 处新增的 `tombstoned` 字段（脚本在写盘前断言"删掉这些字段后与旧 GOLDEN 逐字相等"，不等就中止）。`scripts/docs_anchor_check.py` 对三份改动文档 → exit 0（30 锚点全部 OK、无从判断 0）。
 未做 / 风险 / 阻塞：① 清场判据只把**实体/世界**换成 `decision.stale`；关系/事实/故事线沿用既有的**签名判据**（它们本来就不是位置键判据），只换了动作 —— 这是对计划字面的一处偏离，按 §4.2 的立意（位置键幽灵）给出理由，留在 DEV 里供复核。② `story_world_rule_profiles` 在矩阵里属「尚未入库的表」，表不存在时快照跳过并已登记理由；那张 schema 入库后该登记自然多余。③ 两条备份守卫**在本轮之前就是红的**（`project_relation_types` / `story_entity_profiles` / `story_world_rule_owners` 三张 HEAD 上就有的表没登记），不在本任务范围，未替并行会话改。④ B·Task 3 的"两个同父操作真并发"只做到串行等价证明；父→receipt 的 args hash 绑定落在 receipt 行上而非扩父 journal schema。⑤ `test_document_workspace.py` 的两条 symlink 用例是本机 `os.symlink` 权限阻塞（`WinError 1314`），与改动无关。
-退出条件逐项结论：Plan A Task 4 的 Step 2（清场 RED）/Step 4（后置门与判据-动作替换）/Step 5（运行）/Step 6（本记录）已满足，Step 3（读入口文件副作用边界）此前已由 `f08ee3b` 满足；**可恢复删除的设计与实现验收完成**，清场不再物理删除。Plan B Task 3 的协调器、receipt journal 与五类故障窗口完成；Task 4（HTTP transport）与 Task 5（前端接线）未开始，故 Plan B 整体未完成。
-提交或未提交状态：已提交 `a79adf9`（A·Task 4）与 `e35d4c4`（B·Task 3 后半）。两个共享文件（`backend/story_record_markdown.py`、`backend/story_schema.py`）经 **hunk 级分离**提交：只把本任务的 hunk 用 `git apply --cached` 放进 index（schema 那两处与对方相邻，改成「HEAD + 我的插入」再 diff 构造），提交前用**干净 HEAD 导出**验证了提交态本身；并行会话的 WIP 在提交后原样留在工作树（`git status` 仍是 ` M`）。
+退出条件逐项结论：Plan A Task 4 的 Step 2（清场 RED）/Step 4（后置门与判据-动作替换）/Step 5（运行）/Step 6（本记录）已满足，Step 3（读入口文件副作用边界）此前已由 `8f1291d` 满足；**可恢复删除的设计与实现验收完成**，清场不再物理删除。Plan B Task 3 的协调器、receipt journal 与五类故障窗口完成；Task 4（HTTP transport）与 Task 5（前端接线）未开始，故 Plan B 整体未完成。
+提交或未提交状态：已提交 `03b0160`（A·Task 4）与 `dea80e3`（B·Task 3 后半）。两个共享文件（`backend/story_record_markdown.py`、`backend/story_schema.py`）经 **hunk 级分离**提交：只把本任务的 hunk 用 `git apply --cached` 放进 index（schema 那两处与对方相邻，改成「HEAD + 我的插入」再 diff 构造），提交前用**干净 HEAD 导出**验证了提交态本身；并行会话的 WIP 在提交后原样留在工作树（`git status` 仍是 ` M`）。
 下一步：Plan B Task 4（HTTP transport：editor/information 两模式回执、GET 白名单与 phase、绑定不符同形 404、旧 operation 明确 `legacy_receipt_unavailable`）→ Plan B Task 5（前端 service/store/编辑器接线，纯逻辑 `markerInsertions.ts` 已就绪）。注意 `save_result` 里必须带 `applied_entries` 与 `story_rule_receipt_version`，否则"第二次带完整正文保存"会因 marker 命中而拿不到 binding。
 
 ### DEV-20261003-024 — B·Task 4 第一切片：编辑器保存回执与只读 GET transport
@@ -8345,19 +8345,19 @@ $env:PYTHONPATH = 'tests'
 验证命令 / 环境 / 结果 / 证据：RED（实现前）`.venv\Scripts\python.exe -m pytest -q tests/test_story_receipt_transport.py` → **4 failed**，逐字是 `KeyError: 'story_receipt'`（另外缺失路由回 FastAPI 的字符串 detail、`AttributeError: … coordinate_saved_rule_document`）。GREEN 同命令 → **4 passed**；`+ tests/test_http_documents_router.py` → **5 passed**。父会话独立复核：同两条命令 **5 passed**；回归切片 `tests/test_document_workspace.py tests/test_story_knowledge.py` → **2 failed / 139 passed**，两条均为已知 Windows symlink 环境红（`WinError 1314`），与本次无关。突变（见上）复核后已还原并复跑绿。
 未做 / 风险 / 阻塞：① **`/api/notes` 的 information 路径未接**（`backend/http/routers/workspace.py` 两处调用点仍是原行为）——属 Task 4 的下一切片，尚未完成，故 Task 4 不标完成。② 一处对计划字面的偏离已写进提交信息：计划 §1.3 说 GET 返回"白名单回执与 phase"，本实现**不返回 phase**（`phase` 不在已提交的 `PUBLIC_RECEIPT_KEYS` 里，加它要动 `backend/story_save_receipts.py`，超出切片边界），由前端从回执状态派生；若作者要服务端给 phase，另开一条。③ `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 仍因并行会话未入库的文件而红，与本条无关。④ Plan B Task 5（前端接线）在另一 agent 上下文进行中，本会话已独立量到 `npm --prefix frontend run typecheck` exit 0、聚焦 vitest 144 passed、`src/shell/useAutosave.test.tsx` 由 4 红收成 **15 passed**；**未提交**，不在此条账内。
 退出条件逐项结论：Task 4 的 Step 1（editor 回执指纹/行号/父子 ID）、Step 2（同形 404 与只读）、Step 3 的 editor 一半（薄接线、异常分类不越界、保存不被回执失败拖垮）满足；Step 3 的 notes 一半与 Step 4/5 未完成，Task 4 整体**未完成**。
-提交或未提交状态：已提交 `2f268f7`（4 个文件，+392/−3；均为本任务文件，未触碰并行会话在途文件）。
+提交或未提交状态：已提交 `846c943`（4 个文件，+392/−3；均为本任务文件，未触碰并行会话在途文件）。
 下一步：`/api/notes` information 路径（两处调用点，`response_mode="information"`，计划须按插件后实际落盘正文生成）+ Plan B Task 5 收口（DocumentDock 共用保存执行器、StorySyncNotice 与浏览器门）。
 
 ### DEV-20261003-025 — B·Task 4 第二切片（notes/information）与 B·Task 5（前端接线）收口
 
 日期 / 实施者：2026-10-03 / DeepSeek Harness agent（两个切片各由独立 agent 上下文实现，本会话独立复核、裁决并提交）
 依据 / 决策 ID：修订 Plan B §1.2/§1.3/§1.4 与 §3 Task 4 Step 3、Task 5 Step 1–6；承 `DEV-20261003-023`（回执协调器）与 `DEV-20261003-024`（编辑器切片）。
-改动范围与原因：① **notes 路径**（`b8575b2`）：`backend/http/routers/workspace.py` 两处调用点按 `response_mode="information"` 接回执（声明写进那次保存自己的 `operation_result_extra`，失败只记日志），并按**插件后实际落盘**正文算计划；`backend/story_save_receipts.py#_parent_operation_problem` 做了一处**经授权的收窄**——`/api/notes` 走 `save_path`，journal 里 `document_id` 合法地为 NULL，原判据会把新协议的 note 保存判成 `source_mismatch` 使计划根本算不出来（实测返回的 `source_fingerprint` 是空串）。收窄后：project 一致、path 在父行记了就必须一致、args_hash 不变、`document_id` 只在父行非 NULL 时要求相等；反向判据另加（记了但不同 ⇒ 仍拒；NULL 但 path 不同 ⇒ 仍拒）。未动 `document_service.py#save_path`。② **前端接线**（`fdfe0bf`，19 文件 +2950/−70）：新增 `storySyncReceipt.ts`（snake_case→camelCase 的**唯一**映射点，含相位推导）、`state/storySync.ts`（按 project+document 的有界通知）、`features/story/StorySyncNotice.tsx`（只有"打开文稿"与只读重查）；`markerInsertions.ts` **223 行纯新增**（既有 20 条判据与函数一字未改）提供 ChangeSet 构建/可证明合并/结算判定；`services/documents.ts` 的 `SaveResult.ok` 保留 `authorFingerprint`/`storySync`/`receiptPhase`，`fingerprint` 只由本文档自己的 promotion 抬高，新增只读 `fetchStoryReceipt`；`state/documents.ts` 草稿增 `revision`（缓冲区代际）/`localChanges`/`sentSnapshot` 与**一次 set** 的 `applySyncSettlement`；`shell/useAutosave.ts` promotion **先于**保存状态机结算、receipt hold 冻结排队写入、`manualSave` 每文稿一个 in-flight；`shell/DocumentDock.tsx` 保存按钮与 Ctrl+S 都走 `manualSave`（删掉直接 `markSaved` 最新草稿那条路）并挂载通知；`components/editor/MarkdownEditor.tsx` 上报真实 `update.changes`、程序化整篇替换标 `externalDocumentReplacement`、promotion 以 `addToHistory:false` 施加、`editRequest` effect 排在 value effect 之前。
+改动范围与原因：① **notes 路径**（`46dcf2d`）：`backend/http/routers/workspace.py` 两处调用点按 `response_mode="information"` 接回执（声明写进那次保存自己的 `operation_result_extra`，失败只记日志），并按**插件后实际落盘**正文算计划；`backend/story_save_receipts.py#_parent_operation_problem` 做了一处**经授权的收窄**——`/api/notes` 走 `save_path`，journal 里 `document_id` 合法地为 NULL，原判据会把新协议的 note 保存判成 `source_mismatch` 使计划根本算不出来（实测返回的 `source_fingerprint` 是空串）。收窄后：project 一致、path 在父行记了就必须一致、args_hash 不变、`document_id` 只在父行非 NULL 时要求相等；反向判据另加（记了但不同 ⇒ 仍拒；NULL 但 path 不同 ⇒ 仍拒）。未动 `document_service.py#save_path`。② **前端接线**（`c5a13a8`，19 文件 +2950/−70）：新增 `storySyncReceipt.ts`（snake_case→camelCase 的**唯一**映射点，含相位推导）、`state/storySync.ts`（按 project+document 的有界通知）、`features/story/StorySyncNotice.tsx`（只有"打开文稿"与只读重查）；`markerInsertions.ts` **223 行纯新增**（既有 20 条判据与函数一字未改）提供 ChangeSet 构建/可证明合并/结算判定；`services/documents.ts` 的 `SaveResult.ok` 保留 `authorFingerprint`/`storySync`/`receiptPhase`，`fingerprint` 只由本文档自己的 promotion 抬高，新增只读 `fetchStoryReceipt`；`state/documents.ts` 草稿增 `revision`（缓冲区代际）/`localChanges`/`sentSnapshot` 与**一次 set** 的 `applySyncSettlement`；`shell/useAutosave.ts` promotion **先于**保存状态机结算、receipt hold 冻结排队写入、`manualSave` 每文稿一个 in-flight；`shell/DocumentDock.tsx` 保存按钮与 Ctrl+S 都走 `manualSave`（删掉直接 `markSaved` 最新草稿那条路）并挂载通知；`components/editor/MarkdownEditor.tsx` 上报真实 `update.changes`、程序化整篇替换标 `externalDocumentReplacement`、promotion 以 `addToHistory:false` 施加、`editRequest` effect 排在 value effect 之前。
 验证命令 / 环境 / 结果 / 证据：notes 切片 RED 是行为红（`KeyError: 'story_receipt'`；另两条 `AttributeError: … workspace.py has no attribute 'coordinate_saved_rule_document'`）→ GREEN `-q tests/test_story_receipt_transport.py` → **9 passed**。前端：父会话自己跑 `npm --prefix frontend run typecheck` → **exit 0**、聚焦 7 文件 → **177 passed（177）**；实现方另跑 build → exit 0（1824 modules）、前端全量 → **9 failed / 971 passed**，失败项与 handoff 基线**同名同数**（`token-guard` 1、`App.test.tsx` 1、`StoryPanel.test.tsx` 7），无新增失败。父会话回归跑 `-q tests/test_story_receipt_transport.py tests/test_document_workspace.py` → **2 failed / 134 passed**，两条均为已知 `WinError 1314` symlink 环境红。突变：前端六处全部杀掉具体判据并已还原（去重键 / 用已改动文本重算 offset（杀 7 条）/ 去掉目标行守卫 / 把最新草稿当 baseContent / 把一次 set 拆成两次 / `outcomeOf` 塌回两字段）；后端那处声明位置的突变见 `DEV-20261003-024`。
-父会话在复核中抓到并已修掉的真问题（都记录在案）：① **notes 路径两条既有判据被打红**——`transformed_content` 只在插件分支内绑定，replay 分支 `UnboundLocalError` ⇒ note 路由重试回 500（一个成因、三个症状，含只在合并跑里出现的 `test_timestamped_append_replay_…`）；② 前端 `DocumentDraft.revision` 由可选变必填后，`useDraftRecovery`/`Composer`/`MarkdownEditor` 三处夹具逐个暴露，已要求"先判形状真伪再一次性改齐"，实现方选了保留强类型并说明 `revision` 是**缓冲区代际**（不存在"没有代际的草稿"）；③ typecheck 两度回红（缺 `editRequest` 必填 prop、缺 `Transaction` 导入）都已回到 exit 0。另有一处**经父会话裁决的既有断言更新**：`source_mismatch` 回执的 `source_fingerprint` 从空串改为**那次保存真正落盘那一版**的指纹（空串是"还没走到计划就整份退掉"的旧行为化石），并且替换成更强的形式（同时断言它不等于调用方传入的 body 指纹），`information` 那半边的判据未动——详见 `b8575b2` 的提交信息。
+父会话在复核中抓到并已修掉的真问题（都记录在案）：① **notes 路径两条既有判据被打红**——`transformed_content` 只在插件分支内绑定，replay 分支 `UnboundLocalError` ⇒ note 路由重试回 500（一个成因、三个症状，含只在合并跑里出现的 `test_timestamped_append_replay_…`）；② 前端 `DocumentDraft.revision` 由可选变必填后，`useDraftRecovery`/`Composer`/`MarkdownEditor` 三处夹具逐个暴露，已要求"先判形状真伪再一次性改齐"，实现方选了保留强类型并说明 `revision` 是**缓冲区代际**（不存在"没有代际的草稿"）；③ typecheck 两度回红（缺 `editRequest` 必填 prop、缺 `Transaction` 导入）都已回到 exit 0。另有一处**经父会话裁决的既有断言更新**：`source_mismatch` 回执的 `source_fingerprint` 从空串改为**那次保存真正落盘那一版**的指纹（空串是"还没走到计划就整份退掉"的旧行为化石），并且替换成更强的形式（同时断言它不等于调用方传入的 body 指纹），`information` 那半边的判据未动——详见 `46dcf2d` 的提交信息。
 未做 / 风险 / 阻塞（**均不属本目标枚举范围，但真实存在**）：① **浏览器门未过**：`frontend/browser-tests/marker-promotion.spec.ts` 不存在（属计划 Task 7 交付物），且 `frontend/browser-tests/pythonCommand.ts#backendPython` 默认 POSIX 路径 `.venv/bin/python`，需 `STORYIDE_PYTHON` 覆盖；带该覆盖时既有 `editor-syntax`/`autosave` 两条 spec 在真浏览器 **7 passed**（临时 vault，未触碰 `data/.storyide`），**没有**声称 marker-promotion 通过。② `receiptPhase` 是客户端推导（线上 GET 无 `phase` 字段，见 `DEV-20261003-024` 的偏离记录）。③ `clearSyncHold` 已实现但**没有 UI 调用**（属计划 Task 6 的"比较/恢复入口"），被 hold 的文稿在补上入口前不可写。④ 回执丢失后的 `reconcile` 尚未先读 `fetchStoryReceipt` 再结算（属计划 Task 6 Step 2；服务函数已实现且有测试）。⑤ 前端实现方自述 Step 4 的 RED 偏弱（那段实现与 Step 2 一起写完），补偿是两处突变证明去重与目标行守卫有咬合力。⑥ 实现方自己的探针脚本 `debug_receipt.py`（仓库根目录、未跟踪）在提交时**未**被暂存，提交只含 3 个授权文件；该脚本应删除（证据已转写进本条与提交信息）。
 退出条件逐项结论：Plan B Task 4 的 Step 1–5（编辑器与 notes 两条路径、只读 GET、白名单与 404 形状分离、失败只影响 promotion、聚焦 GREEN）满足；Task 5 的 Step 1–6 满足（service/store/编辑器/通知接线与 typecheck、聚焦 vitest 全绿），**但**浏览器门与 hold 解冻 UI 两项如实记为未闭合，故不宣称"前端整体验收通过"。本目标枚举的 Plan A 全部 + Plan B Task 1/3/4/5 至此**已实施并入库**。
-提交或未提交状态：已提交 `b8575b2`（notes 切片）与 `fdfe0bf`（前端 Task 5）；本条记录随后的文档提交入库。并行会话的 world_rule_profile 在途工作仍未被我触碰（提交均按文件精确暂存）。
+提交或未提交状态：已提交 `46dcf2d`（notes 切片）与 `c5a13a8`（前端 Task 5）；本条记录随后的文档提交入库。并行会话的 world_rule_profile 在途工作仍未被我触碰（提交均按文件精确暂存）。
 下一步：计划 Task 6（hold 的比较/恢复入口、`reconcile` 先读回执）与 Task 7（真浏览器 `marker-promotion` spec + 后端 promotion 夹具），以及把 `save_path` 的 journal 记上文档身份这层更深的修正单独立项。
 
 ### DEV-20261004-026 — 过期 tombstone 不得在写路径复活
@@ -9429,7 +9429,7 @@ RED→GREEN（都是**行为性**失败）：① 服务端三条新用例先跑 
 （功能表、完整/部分/未通过退出门、未验证与已知旧失败、代码与文档范围、待作者 Git 操作、不要破坏的合同、环境坑）；
 同步更新本文件与 `docs/superpowers/plans/README.md` 的进度段。
 
-门（本轮实测，环境：Windows、`.venv/Scripts/python.exe` 3.12.14、Node v24.16.0、`@playwright/test` 1.63.0、HEAD `94d0523`）：
+门（本轮实测，环境：Windows、`.venv/Scripts/python.exe` 3.12.14、Node v24.16.0、`@playwright/test` 1.63.0、HEAD `034173f`）：
 故事核心 76 passed / bootstrap 25 / A–C 43 / D 117 / 范围入口 139 passed+1（失败＝基线 E4 `assert 5 == 4`）/ E 38；
 **全量 `PYTHONPATH=tests … -p vaultguard` → 23 failed / 3236 passed / 12 skipped**，失败名与[基线](implementation/author-materials-baseline.md) §5 **逐名一致（新增 0）**，vaultguard clean；
 前端 `typecheck` 0、`build` 0、全量单测 1377 passed / 1 failed（基线 `token-guard`）；
@@ -9439,7 +9439,7 @@ RED→GREEN（都是**行为性**失败）：① 服务端三条新用例先跑 
 未做 / 风险 / 阻塞：⛔ AM19 仍未达标（检索/笔记层无保护；最小修法与哨兵用例见 [D 阶段验收](implementation/author-materials-d-acceptance.md) §2，待作者裁决）；
 AM15 类型筛选/分组界面、AM16 列表行渲染 `display_values` 与私有→共享影响预览、AM18/AM20 界面与 `MaterialCopyDialog`、
 AM22 的“拒绝候选”按钮与建议逐条建字段仍为收尾项；`browser-tests/blueprint-workflow.spec.ts:117` 单独运行时的严格模式
-脆弱性（全量门通过）已记录，未改该文件；历史 DEV-080…-082 的 `/Users/…` 机器路径属既有记录，未改动。
+脆弱性（全量门通过）已记录，未改该文件；历史 DEV-080…-082 的 `<HOME>` 机器路径属既有记录，未改动。
 
 退出条件逐项结论：计划 AM23 的五条已就地勾选；**Gate**“没有新失败且领域门齐备才标相应阶段通过；全项目失败依旧开放，
 不写‘全量通过’”成立 —— 阶段结论按 A–E 分档写在验收文档里，AM19 明确标为未达标，全项目 23 条既有失败与前端 1 条基线失败原样保留。
@@ -9638,7 +9638,7 @@ RED→GREEN（两处都是**行为性**失败，不是导入错误）：后端�
 - 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend run build` exit0（保留既有大于 500 kB 的 chunk 警告）；`git diff --check` 与 `git diff --cached --check` exit0；重启 `.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`（PID 37489），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`，首页引用 `assets/index-DRQw0CSD.js` / `assets/index-CW7r6wRJ.css`。未运行测试套件。浏览器视觉复核未完成：桌面浏览器策略拒绝重新加载本地页。
 - 未做 / 风险 / 阻塞：模型目录缓存以 project ID 与 provider 为范围；provider 相同但服务商端点或 API Key 改动时，旧清单可能继续使用至 6 小时过期，作者可点“刷新”立即重新查询。浏览器禁用 localStorage 时退回在线读取。视觉浏览器复核受上述本地页重载限制。
 - 退出条件逐项结论：模型目录可跨组件卸载与应用重启复用；旧目录不会阻塞弹层显示；过期目录保留作后台更新失败时的回退；对话模型仍可选择并设置思考选项；build 与本地服务健康检查通过。未以此记录宣称测试套件或浏览器门通过。
-- 提交或未提交状态：实现提交 `b6e0ed7` 已推送 `origin/main`；本进度记录待提交。
+- 提交或未提交状态：实现提交 `fc12ef5` 已推送 `origin/main`；本进度记录待提交。
 - 下一步：无需数据迁移；可在浏览器手动刷新页面后验证弹层与缓存复用。
 
 ## 记录与归档规则

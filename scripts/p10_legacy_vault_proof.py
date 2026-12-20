@@ -5,8 +5,8 @@
 证据：**旧树亲自写一份库，两棵树各自打开同一份库**，比的是作者看得见的事实 —— 会话还在、
 历史还在、挂在半路的审批卡还弹得出来，批准之后只落一次。
 
-    # 旧树（fb2e21e 那棵树）造库：
-    cd /tmp/p10-old-tree && <REPO>/.venv/bin/python \
+    # 旧树（640cfb4 那棵树）造库：
+    cd /tmp/p10-old-tree && <old-tree>/.venv/bin/python \
         scripts/p10_legacy_vault_proof.py --seed /tmp/legacy-vault
     # 两棵树各自读同一份库（读之前复制，绝不拿原库做迁移）：
     ... --read /tmp/legacy-vault --out /tmp/legacy-read-old.json     # 旧树
@@ -425,7 +425,7 @@ def compare(old_path: Path, new_path: Path) -> int:
         print("两侧都不是读完报告，差分无效")
         return 2
     if old.get("tree") == new.get("tree"):
-        # 0.6.0 这套运行时整个还在版本库外，两棵树的 `git rev-parse HEAD` 是同一条 fb2e21e：
+        # 0.6.0 这套运行时整个还在版本库外，两棵树的 `git rev-parse HEAD` 是同一条 640cfb4：
         # 认 HEAD 分不出读者，只有仓库路径能分。同一棵树读两遍，差异恒为零，那不是证据。
         print(f"两侧 reader 是同一棵树（{old.get('tree')}），跨树差分无效")
         return 2

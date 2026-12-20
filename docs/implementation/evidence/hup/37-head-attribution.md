@@ -1,11 +1,11 @@
 # AC37 追加：pre-implementation HEAD 归因（2026-11-02）
 
-为回答“HUP-01–13 是否引入失败”，在 **HEAD `d36fc83`**（HUP 变更之前的提交）建独立 worktree
+为回答“HUP-01–13 是否引入失败”，在 **HEAD `e048c9e`**（HUP 变更之前的提交）建独立 worktree
 `/tmp/hup-head`，用同一解释器和同一 40 个失败 node 运行（38 个 node 在 HEAD 存在，2 个 branding
 node 是后来改名/新增）。
 
 ```sh
-git worktree add --detach /tmp/hup-head d36fc833accc59bcdcd7f234e6f7118b4e862c7e
+git worktree add --detach /tmp/hup-head e048c9ea23ffa625a6d0272f69359bbc62190e14
 cd /tmp/hup-head && PYTHONPATH=tests:. <repo>/.venv/bin/python -m pytest -q \
   $(cat /tmp/head-existing.txt)
 # 32 failed, 5 passed, 1 skipped

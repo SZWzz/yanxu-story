@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ModelPickerDialog } from './ModelPickerDialog';
@@ -58,6 +58,26 @@ function renderPicker(onApply = vi.fn().mockResolvedValue({ ok: true as const })
   return { ...result, anchor, onApply };
 }
 
+function renderPickerWith(
+  settingsOverride: ModelSettings,
+  onApply = vi.fn().mockResolvedValue({ ok: true as const }),
+) {
+  const anchor = document.createElement('button');
+  document.body.append(anchor);
+  const result = render(
+    <ModelPickerDialog
+      projectId="project-1"
+      settings={settingsOverride}
+      saving={false}
+      anchor={anchor}
+      onClose={vi.fn()}
+      onApply={onApply}
+      onEditModels={vi.fn()}
+    />,
+  );
+  return { ...result, anchor, onApply };
+}
+
 describe('ModelPickerDialog HeroUI selection semantics', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -76,11 +96,40 @@ describe('ModelPickerDialog HeroUI selection semantics', () => {
     const customModel = screen.getByRole('option', { name: 'legacy-custom-model' });
     expect(list).not.toBeNull();
     expect(customModel.getAttribute('aria-selected')).toBe('true');
+    expect(within(list).getAllByRole('option')[0].textContent).toBe('legacy-custom-model');
 
     const search = screen.getByRole('searchbox', { name: '搜索模型' });
     fireEvent.change(search, { target: { value: 'second' } });
     expect(screen.getByRole('option', { name: 'second-model' })).not.toBeNull();
     expect(screen.queryByRole('option', { name: 'legacy-custom-model' })).toBeNull();
+  });
+
+  it('pins the currently selected model to the top of the catalog', async () => {
+    renderPickerWith({ ...settings, model: 'second-model' });
+    const list = await screen.findByRole('listbox', { name: '模型' });
+    expect(within(list).getAllByRole('option').map((option) => option.textContent))
+      .toEqual(['second-model', 'catalog-model']);
+  });
+
+  it('syncs the selected model and effort when settings change outside the picker', async () => {
+    const view = renderPicker();
+    await screen.findByRole('listbox', { name: '模型' });
+    expect(screen.getByRole('option', { name: 'legacy-custom-model' }).getAttribute('aria-selected')).toBe('true');
+
+    view.rerender(
+      <ModelPickerDialog
+        projectId="project-1"
+        settings={{ ...settings, model: 'catalog-model', reasoningEffort: 'high', effectiveReasoningEffort: 'high' }}
+        saving={false}
+        anchor={view.anchor}
+        onClose={vi.fn()}
+        onApply={view.onApply}
+        onEditModels={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(
+      screen.getByRole('option', { name: 'catalog-model' }).getAttribute('aria-selected'),
+    ).toBe('true'));
   });
 
   it('exposes thinking as a switch and reasoning strength as a radio group', async () => {

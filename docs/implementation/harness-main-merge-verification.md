@@ -1,7 +1,7 @@
 # Harness 接入：main 合并验证
 
 日期：2026-10-17（Asia/Shanghai）。用户授权将 `codex/heroui-settings-trial` 合并到 main。
-接入阶段提交为 `391dcae`；远端 main 基线为 `3ee8f4f`。本记录只覆盖该阶段及其必要依赖，不启动后续子 Agent 计划。
+接入阶段提交为 `254d3e7`；远端 main 基线为 `543d599`。本记录只覆盖该阶段及其必要依赖，不启动后续子 Agent 计划。
 
 ## 源码依赖与工作树保护
 
@@ -18,7 +18,7 @@
 - 子任务组件、Timeline、事件投影与客户端四文件：**127 passed**（含新增恢复渲染用例）。
 - 前端 typecheck、生产 build：通过。使用候选提交自身的 lockfile 执行 `npm --prefix frontend ci`，未借用原工作树前端源码。
 - 前端全量：**1537 passed / 5 failed / 5 unhandled errors**。同机同依赖从 `origin/main` 导出的前端基线为 **1530 passed / 5 failed / 5 unhandled errors**，失败用例逐项相同：numeric-guard 的尝试用量锚点、scale-guard 的既有半格间距、token-guard 的既有类名、settings 客户端测试、agent state 的 mock 缺失。子任务引入的圆角额外失败已修复；token-guard 的子任务违规也已移除，未改守卫放行规则。
-- 干净提交 `1705e32` 上，源码外安装 `PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py`：**26 成立 / 0 失败**；`scripts/ha01_harness_install_proof.py`：**11/11 PASS**。补充冻结溯源来源后的干净提交 `61e7533` 再次复核：**26 成立 / 0 失败，exit 0**。
+- 干净提交 `293d873` 上，源码外安装 `PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py`：**26 成立 / 0 失败**；`scripts/ha01_harness_install_proof.py`：**11/11 PASS**。补充冻结溯源来源后的干净提交 `1fc0813` 再次复核：**26 成立 / 0 失败，exit 0**。
 
 - 浏览器 `npm --prefix frontend run test:browser -- agent-runtime.spec.ts approval.spec.ts`：**4 passed / exit 0**；覆盖连接恢复、编辑保护、批准恰好一次与拒绝后不能再次批准。审批夹具明确指定 `ask`，符合当前新会话默认 `auto` 的合同。
 - 离线历史来源 `scripts/p01_vendor_reference.py --verify`：**11 文件冻结 digest 一致 / exit 0**，无 pi checkout、无联网。补回合同测试需要的冻结 `packages/agent-harness` 来源/测试/许可证、采集脚本与 `pytest.ini`；运行时仍只有 `vendor/harness` 固定 wheel。

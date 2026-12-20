@@ -19,8 +19,8 @@ test('no settings means first-run: the backend is not started', () => {
 
 test('a recorded workspace starts the engine at that exact absolute path', () => {
   assert.deepEqual(
-    planBoot({ settings: { version: 1, workspaceRoot: '<HOME>/Vault' } }),
-    { kind: 'start', workspaceRoot: '<HOME>/Vault', reason: 'saved-workspace' },
+    planBoot({ settings: { version: 1, workspaceRoot: '/Users/author/Vault' } }),
+    { kind: 'start', workspaceRoot: '/Users/author/Vault', reason: 'saved-workspace' },
   );
 });
 

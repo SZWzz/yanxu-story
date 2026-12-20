@@ -38,7 +38,7 @@ def _report(*, tree: str, reader: str, event_types: list[str], engine: object) -
             "vault": "复制副本后打开；原库只读，不被迁移写脏；data/.storyide 不在射程内",
             "provider": "桩重开在库里记的同一条 base_url（同端口）上",
             "stub": {"tool_plan": [], "text": "夜色压下来，灯塔还在转。"},
-            "seed": {"seeded_head": "fb2e21e", "provider_port": 55999,
+            "seed": {"seeded_head": "640cfb4", "provider_port": 55999,
                      "pending_session": PENDING_SESSION, "quiet_session": QUIET_SESSION,
                      "seed_stub": {"tool_plan": [], "text": "夜色压下来，灯塔还在转。"}},
         },
@@ -97,7 +97,7 @@ def test_a_legitimate_cross_tree_diff_is_green(tmp_path):
     最后那处是眼下最容易咬人的：0.6.0 现在整个在版本库外，两棵树报同一条 commit；等 #32 把它
     提交进去，两棵树就会报两条不同的 head —— 那时读者身份若还在契约面上，门禁会为一件好事变红。
     """
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
     new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
     new = _with(new, {
         "resume.event_types": new["resume"]["event_types"] + ["assistant_message_delta", "memory_scope"],
@@ -115,7 +115,7 @@ def test_a_legitimate_cross_tree_diff_is_green(tmp_path):
 
 
 def test_successful_core_resume_event_surface_change_is_green(tmp_path):
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
     new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
     old["resume"]["event_types"].append("artifact_staged")
     old["resume"]["frame_events"].append("artifact_staged")
@@ -131,7 +131,7 @@ def test_successful_core_resume_event_surface_change_is_green(tmp_path):
 
 def test_legacy_comparator_allowances_reject_unmeasured_additions(tmp_path):
     """R09 实测的三项差异只能按准确形状放行，不能把兼容分支变成通用白名单。"""
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
     new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
 
     unexpected_event = copy.deepcopy(new)
@@ -170,7 +170,7 @@ def test_legacy_comparator_allowances_reject_unmeasured_additions(tmp_path):
 
 def test_same_tree_read_twice_is_refused(tmp_path):
     """两侧 reader 是同一棵树时，差异为零是**恒真**，不是证据。"""
-    both = _report(tree=CURRENT, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    both = _report(tree=CURRENT, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
     result = _compare(tmp_path, copy.deepcopy(both), copy.deepcopy(both))
     assert result.returncode == 2, "同树自比必须拒收：\n" + result.stdout + result.stderr
     assert "同一棵树" in result.stdout
@@ -178,9 +178,9 @@ def test_same_tree_read_twice_is_refused(tmp_path):
 
 def test_old_side_must_be_the_tree_that_wrote_the_vault(tmp_path):
     """「旧数据」三个字的授权来自造库的那棵树：旧侧不是 seeder 时它没资格当基线。"""
-    stranger = _report(tree="/private/tmp/p10-third-tree", reader="fb2e21e", event_types=list(_BASE_EVENTS),
+    stranger = _report(tree="/private/tmp/p10-third-tree", reader="640cfb4", event_types=list(_BASE_EVENTS),
                        engine=None)
-    current = _report(tree=CURRENT, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    current = _report(tree=CURRENT, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
     result = _compare(tmp_path, stranger, current)
     assert result.returncode == 2, result.stdout + result.stderr
     assert "造库" in result.stdout
@@ -188,8 +188,8 @@ def test_old_side_must_be_the_tree_that_wrote_the_vault(tmp_path):
 
 def test_drifted_conditions_are_refused(tmp_path):
     """两棵树跑的桩内容不一样时，比出来的一致什么都说明不了 —— 必须先拒收。"""
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
-    new = _with(_report(tree=CURRENT, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None),
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
+    new = _with(_report(tree=CURRENT, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None),
                 {"conditions.stub.text": "换了一句正文"})
     result = _compare(tmp_path, old, new)
     assert result.returncode == 2, result.stdout + result.stderr
@@ -198,10 +198,10 @@ def test_drifted_conditions_are_refused(tmp_path):
 
 def test_planted_regressions_each_turn_the_diff_red(tmp_path):
     """一条差分门禁若认不出这些形状，它就是在给「不退化」盖章。"""
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
 
     def new_tree(**over):
-        doc = _report(tree=CURRENT, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+        doc = _report(tree=CURRENT, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
         doc = _with(doc, {"resume.event_types": doc["resume"]["event_types"] + ["assistant_message_delta"],
                           "resume.frame_events": doc["resume"]["frame_events"] + ["assistant_message_delta"]})
         return _with(doc, over)
@@ -244,8 +244,8 @@ def test_conditions_block_reports_what_the_reader_actually_did(tmp_path):
 def test_same_vault_is_proved_by_the_seed_block_not_by_wishful_reading(tmp_path):
     """「两棵树读同一份库」这句话要有格能证：库身份记在 conditions.seed 里，端口/会话 id 一旦
     来自两份不同的种子，条件整块就不相等，差分必须先拒收。"""
-    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
-    new = _with(_report(tree=CURRENT, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None),
+    old = _report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None)
+    new = _with(_report(tree=CURRENT, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None),
                 {"conditions.seed.quiet_session": "agent_session_其它那份库"})
     result = _compare(tmp_path, old, new)
     assert result.returncode == 2, result.stdout + result.stderr
@@ -267,7 +267,7 @@ def test_the_rerequest_allowance_only_covers_the_measured_shape(tmp_path):
                 "unanswered_requested": dirty.get("unanswered", []),
                 "finished_twice": dirty.get("twice", [])}
 
-    old = _with(_report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None), {
+    old = _with(_report(tree=SEEDER, reader="640cfb4", event_types=list(_BASE_EVENTS), engine=None), {
         "resume.tool_pairing": pair(["call_legacy_mem", "call_legacy_mem"], ["call_legacy_mem"]),
     })
 

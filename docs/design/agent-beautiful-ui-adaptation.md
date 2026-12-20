@@ -1,8 +1,8 @@
 # StoryIDE Agent Runtime：Beautiful UI 适配记录
 
-日期：2026-09-14  
-参考仓库：[`slev12397/beautiful-ui`](https://github.com/slev12397/beautiful-ui)  
-本地固定参考版本：`<VOLUME>/coding/beautiful-ui`，`ff0f74d`  
+日期：2026-09-14
+参考仓库：[`slev12397/beautiful-ui`](https://github.com/slev12397/beautiful-ui)
+本地固定参考版本：`<VOLUME>/coding/beautiful-ui`，`ff0f74d`
 许可证：参考仓库声明 MIT；本项目只采用交互和视觉启发，不复制商业图标、远程媒体或第二套运行时。
 
 ## 采用的模式

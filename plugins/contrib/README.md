@@ -1,8 +1,6 @@
-> Source of truth for these two plugins:
-> `<REPO>-plugs/note_stats`
-> and `<REPO>-plugs/search_open_tasks`
-> (two independent open-source repositories). The `.yxplugin` files here are local
-> builds for this working copy.
+> Source of truth for these two plugins: the independent open-source repositories
+> for `note_stats` and `search_open_tasks` (outside this repository). The
+> `.yxplugin` files here are local builds for this working copy.
 
 # 🧩 Contributed Plugins
 

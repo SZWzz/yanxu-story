@@ -1,8 +1,8 @@
 # StoryIDE React 前端迁移 Spec
 
-日期：2026-09-19  
-状态：目标模式已完成，0.4.0 可见工作区迁移出口  
-参考 UI：`<VOLUME>/coding/beautiful-ui`，固定版本 `ff0f74d`，MIT 许可证  
+日期：2026-09-19
+状态：目标模式已完成，0.4.0 可见工作区迁移出口
+参考 UI：`<VOLUME>/coding/beautiful-ui`，固定版本 `ff0f74d`，MIT 许可证
 关联计划：`docs/superpowers/plans/2026-09-19-react-frontend-migration-plan.md`
 
 ## 1. 方案结论

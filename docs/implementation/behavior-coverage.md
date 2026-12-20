@@ -84,7 +84,7 @@
 
 **已关闭、不再列入的条目（留痕，避免后来者重新登记）**：
 
-- **原第 7 条：首页统计条与首页空态的「新建」下拉定位** —— 收尾打磨轮 Bundle B 已在 `62dc16f` 落地，
+- **原第 7 条：首页统计条与首页空态的「新建」下拉定位** —— 收尾打磨轮 Bundle B 已在 `5634801` 落地，
   本条自设的两项判据都已满足：① `ui-store.ts:99` 有 `newItemAnchor`（存的是按钮的**矩形快照**，不是 DOM
   元素——跨渲染会失效）、`:411` 有 `setNewItemAnchor`、`resetForTests` 一并清；② 从首页统计条打开的下拉
   贴在按钮下方——`FilePanel.tsx:106`/`:595` 读同一个锚点定位，`WorkspaceMain.tsx:247-249` 让首页统计条与空态
@@ -93,7 +93,7 @@
   （下拉 `y` = 锚点底部 + 4px、`x > 0`、与锚点水平重叠）。上翻逻辑（`DROP_DOWN_ESTIMATED_HEIGHT = 330`）原样保留。
   **编号 7 保留、不复用**（本文件与 `react-rewrite-plan-2.md` 有多处按编号回指，删行后序号出现空洞即此因）。
 - 收藏行的「降级为普通 div」——`FavoritesSection.test.tsx:50-52` 现在有会咬人的断言（加回 `role="button"` 即红）。
-- `rekeyPaths` 撞名守卫、被改键条目的重武装读取、`FilePanel.test.tsx` 的 `resetForTests`、两条不可能失败的断言 —— 收尾打磨轮的 6 项已在 `3feca37`/`36fd187` 等提交落地。
+- `rekeyPaths` 撞名守卫、被改键条目的重武装读取、`FilePanel.test.tsx` 的 `resetForTests`、两条不可能失败的断言 —— 收尾打磨轮的 6 项已在 `01be23f`/`a9dfc54` 等提交落地。
 - 折叠态与旧版 `.sidebar-panel-collapsed` 的差异 —— Task 2 第三轮修复轮改为「始终挂载面板」（旧版折叠同样保留 DOM），已不是差异。
 
 

@@ -7,13 +7,13 @@
 
 | 内容 | 位置 | 复原方法 |
 | --- | --- | --- |
-| 全部已提交的前端（含旧版 `app.js` 15,376 行 / `index.html` 10,914 行、门禁脚本、oracle、新版 `src/` 114 个文件） | tag `archive/pre-frontend-reset-2026-09-20` → commit `e1c7414` | `git checkout archive/pre-frontend-reset-2026-09-20 -- frontend` |
+| 全部已提交的前端（含旧版 `app.js` 15,376 行 / `index.html` 10,914 行、门禁脚本、oracle、新版 `src/` 114 个文件） | tag `archive/pre-frontend-reset-2026-09-20` → commit `4ff78a6` | `git checkout archive/pre-frontend-reset-2026-09-20 -- frontend` |
 | 磁盘上的整个 `frontend/`（486M，含 git 未跟踪的 `vendor/` 215M、`public/` 32M、`node_modules`、`data/` 的本机 sqlite） | `~/.qoder-cn/projects/-Volumes-etx-coding-StoryIDE/backups/2026-09-20-frontend-reset/frontend` | 直接 `mv` 回来（是移出、不是删除） |
 | 未提交的 Task 3 WIP（5 个未跟踪文件 + 5 个改动） | 同目录 `uncommitted-worktree.tar.gz`（11 项） | `tar xzf` |
 | 本机写作数据库 | 同目录 `frontend-data/.storyide`（`integrity_check=ok`，108 个项目目录） | 拷回 `frontend/data/.storyide` |
 | SDD 过程台账（进度账、逐 Task 报告、评审报告、两份自研脚本） | 同目录 `superpowers-sdd.tar.gz`（105 项）；`.superpowers/sdd/` 原件仍在仓库根（gitignored） | 解包或原地取用 |
 
-删除动作本身是 commit `1299b42`（208 个跟踪文件）。**这份归档没有丢任何字节**：
+删除动作本身是 commit `1696b16`（208 个跟踪文件）。**这份归档没有丢任何字节**：
 所有非跟踪内容都在仓库外那份目录里。
 
 ## 仍然值得复用的结论（都不依赖 frontend 是否存在）

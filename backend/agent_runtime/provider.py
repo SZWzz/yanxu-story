@@ -44,7 +44,12 @@ from backend.agent_core.types import (
 )
 
 from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
-from backend.provider_openai import supports_binary_thinking_mode
+from backend.provider_openai import (
+    COMMAND_CODE_SESSION_HEADER,
+    _storyide_session_id,
+    _valid_session_id,
+    supports_binary_thinking_mode,
+)
 from backend.provider_protocols import (
     ANTHROPIC_MESSAGES,
     OPENAI_CHAT_COMPLETIONS,
@@ -703,6 +708,7 @@ class OpenAICompatStreamFn:
         timeout_seconds: float = 30.0,
         endpoint_path: str | None = None,
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
+        session_id: str = "",
         text_delta_batch_chars: int = 0,
         text_delta_batch_max_wait_seconds: float = 0.05,
         context_policy_options: Mapping[str, Any] | None = None,
@@ -730,6 +736,9 @@ class OpenAICompatStreamFn:
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.endpoint_path = endpoint_path_for_kind(self.endpoint_kind)
         self.header_builder = header_builder
+        # Conversation identity is only sent on the wire for brands whose
+        # contract asks for it (Command Code's required session header).
+        self.session_id = _valid_session_id(session_id)
         self.context_policy_options = (
             context_policy_options if isinstance(context_policy_options, Mapping) else {}
         )
@@ -817,6 +826,16 @@ class OpenAICompatStreamFn:
         }
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if self.provider == "command-code":
+            session_id = self.session_id
+            if not session_id and self.header_builder:
+                built = dict(self.header_builder({}))
+                session_id = _valid_session_id(built.get(COMMAND_CODE_SESSION_HEADER))
+            if not session_id:
+                session_id = _storyide_session_id(
+                    f"command-code:{self.base_url}:{self.model_name}"
+                )
+            headers[COMMAND_CODE_SESSION_HEADER] = session_id
         return headers
 
     async def __call__(self, model: Any, context: Any, options: Any = None) -> OpenAICompatStream:

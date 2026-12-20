@@ -15,7 +15,7 @@ const {
 
 test('a settings file only carries the workspace and desktop preferences', () => {
   const document = serializeSettings({
-    workspaceRoot: '<HOME>/Documents/Yanxu Story',
+    workspaceRoot: '/Users/author/Documents/Yanxu Story',
     preferences: { theme: 'dark', providerKey: 'sk-should-not-be-here' },
   });
   const parsed = parseSettingsDocument(document);
@@ -23,7 +23,7 @@ test('a settings file only carries the workspace and desktop preferences', () =>
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.settings, {
     version: SETTINGS_VERSION,
-    workspaceRoot: '<HOME>/Documents/Yanxu Story',
+    workspaceRoot: '/Users/author/Documents/Yanxu Story',
     preferences: { theme: 'dark' },
   });
   assert.equal(document.includes('sk-should-not-be-here'), false);

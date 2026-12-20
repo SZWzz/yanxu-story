@@ -6,7 +6,7 @@
 
 ```
 git rev-parse HEAD
-e7ac8e8af095996ab29eb21b399c137ab83be4db
+edc5cfe75b219101bef97fc12dd6226c81f3e3c2
 
 git status --short
  M AGENTS.md
@@ -20,7 +20,7 @@ git status --short
 ?? docs/superpowers/specs/2026-10-04-blueprint-workspace-design.md
 ```
 
-- HEAD 与方案自称的编制基线 `e7ac8e8` 一致。
+- HEAD 与方案自称的编制基线 `edc5cfe` 一致。
 - 作者未提交修改**全部保留**，未做任何 Git 暂存/提交/推送/回滚。除方案提到的 `AGENTS.md`/`RTK.md` 外，实际还有 `PRODUCT.md`、`docs/DEVELOPMENT.md`、`README.md` 索引和两份旧计划；已按 Global Constraints 逐条登记。
 - 旧融合 I01–I06 与旧前端 F01–F09 的计划文件仍在工作树，但**均未实施**：下方基线套件与 `backend/`、`frontend/src/` 中不存在 `story_blueprint_*`、`agent_tool_blueprints`、`story_chapter_workflow`、`story_workflow_sources`、`features/blueprint/`、`state/candidateReviewDrafts.ts`、`state/chapterReadVersions.ts`、`state/workspaceLocation.ts`、`http/routers/blueprints.py`。本方案的新文件不是既有 API。
 - 本方案与设计合同为本次编制新增（`??`），其余 `M` 为作者既有 WIP。

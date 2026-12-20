@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -245,6 +246,19 @@ class StoryJobWorker:
                 or payload.get("output_protocol") != protocol
             ):
                 raise JobError("narrative output protocol changed; create a new run")
+        request_metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+        if not str(request_metadata.get("provider_session_id") or "").strip():
+            # Legacy/direct jobs predate the explicit conversation metadata. A
+            # retry copies input_fingerprint unchanged, whereas the job row id
+            # changes; seed the fallback from the former so retrying one model
+            # request stays in the same conversation.
+            seed = (
+                job.get("input_fingerprint")
+                or job.get("id")
+                or f"{self.store.project_id}:{task}"
+            )
+            digest = hashlib.sha256(str(seed).encode("utf-8")).hexdigest()[:32]
+            request_metadata["provider_session_id"] = f"story-job-{digest}"
         request = ModelRequest(
             task=task,
             prompt=prompt,
@@ -256,7 +270,7 @@ class StoryJobWorker:
             chapter_revision_id=job.get("chapter_revision_id"),
             story_commit_id=job.get("story_commit_id"),
             max_tokens=input_data.get("max_tokens"),
-            metadata=input_data.get("metadata") or {},
+            metadata=request_metadata,
         )
         return request, task, output_mode
 

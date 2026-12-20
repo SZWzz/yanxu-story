@@ -1146,6 +1146,10 @@ class AgentService:
                 else None
             ),
             reason=str(payload.get("reason") or ""),
+            category=payload.get("category"),
+            category_description=payload.get("category_description"),
+            when_to_use=payload.get("when_to_use"),
+            avoid_when=payload.get("avoid_when"),
         )
         return {"project_id": project_id, **result}
 
@@ -1167,6 +1171,10 @@ class AgentService:
                 else None
             ),
             reason=str(payload.get("reason") or ""),
+            category=payload.get("category"),
+            category_description=payload.get("category_description"),
+            when_to_use=payload.get("when_to_use"),
+            avoid_when=payload.get("avoid_when"),
         )
         return {"project_id": project_id, **result}
 
@@ -2071,6 +2079,7 @@ class AgentService:
                 # Agent memory has its own preview, budget and provenance block;
                 # it must not be mixed into the story/knowledge candidate list.
                 include_agent_memory_sources=False,
+                provider_session_id=str(session.get("id") or ""),
             )
         binding_payload = {
             "project_id": project_id,
@@ -2707,6 +2716,8 @@ class AgentService:
             # Responses output tokens include reasoning tokens. Small limits can
             # leave reasoning-only output and no title for thinking models.
             max_tokens=MAX_AGENT_SESSION_TITLE_OUTPUT_TOKENS,
+            # Naming is another provider request in the same Agent conversation.
+            metadata={"provider_session_id": session_id},
         )
         declared_efforts = config.get("reasoning_effort_options")
         title_reasoning_effort = agent_session_title_reasoning_effort(
@@ -6714,6 +6725,7 @@ class AgentService:
             # 品牌专属请求头（opencode-go 的会话亲和）。身份三件由适配器自己带，这里不抄
             # 第二份 —— 唯一定义见 `ai.CLIENT_IDENTITY_HEADERS`。
             header_builder=lambda _payload: agent_wire_headers(endpoint["provider"], session_id, project_id),
+            session_id=session_id,
             # Provider→core 直接按宿主的 durable delta 批次出口，避免每个 token 都构造整份快照。
             text_delta_batch_chars=ASSISTANT_DELTA_BATCH_CHARS,
             text_delta_batch_max_wait_seconds=ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS,

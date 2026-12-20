@@ -11,7 +11,7 @@
 
 子 Agent 是 HA05 正式交付项。SA-AC01–26 全部有证据通过前，HA05 保持部分完成；不得把独立运行、根预算、单槽等待、取消、孤儿/跨进程恢复、模型入口或 Timeline 挪成“后续扩展”来提前关闭。首版通过不等于后续写权限已开放，也不等于整个 HA/性能/发布面通过。
 
-先读 AGENTS.md、RTK.md、PRODUCT.md、完整计划、HR 交付与验收及现有源码。当前观察为 main/bcec821 + 未提交 HR 修复；本次定向复核六探针及正式范围/终态/准入/量具/入口共 67 passed、vaultguard clean，不是全量验收。保留并复用 HR，不重做修复、不应用旧 stash 覆盖当前代码，不等待过时的 10 月17日目标或旧分支推送。
+先读 AGENTS.md、RTK.md、PRODUCT.md、完整计划、HR 交付与验收及现有源码。当前观察为 main/a8b341a + 未提交 HR 修复；本次定向复核六探针及正式范围/终态/准入/量具/入口共 67 passed、vaultguard clean，不是全量验收。保留并复用 HR，不重做修复、不应用旧 stash 覆盖当前代码，不等待过时的 10 月17日目标或旧分支推送。
 
 SA00 冻结实际 HEAD/dirty/源码及 wheel 摘要，建立 project/session/root/parent/child/run/attempt/call、scope、预算、等待/结果的唯一 owner 映射。检查当前有无并发实施者；每个缺口写明确 RED 和退出条件。已有委派工具、ChildRuns.tsx、原子子关系准入、范围 fact、终态重读和父等待补结算直接复用，不能再说全部未接入。
 

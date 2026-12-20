@@ -1,8 +1,8 @@
 # StoryIDE DeepSeek Harness 风格 Agent 重做计划
 
-日期：2026-09-14  
-状态：待实施  
-参考实现：`<VOLUME>/coding/deepseek-harness`，`master @ c291e79`  
+日期：2026-09-14
+状态：待实施
+参考实现：`<VOLUME>/coding/deepseek-harness`，`master @ c291e79`
 执行底座：`<VOLUME>/coding/pydantic-ai` 与当前 StoryIDE PydanticAI harness
 
 ## 1. 方案结论

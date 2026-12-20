@@ -2,10 +2,10 @@
   "version": "0.6.0a1",
   "build_date": "2026-11-04",
   "fix": "real first-run boot URL and selected workspace handoff",
-  "source_commit": "c85ba622e3b9f76645472a7c6f43f0494a262464",
-  "source_branch": "codex/alpha-build-20261104-3ae95c28",
+  "source_commit": "ed6db43e575defe34e2a84e02dca4beef34b093f",
+  "source_branch": "codex/alpha-build-20261104-bbdb38b0",
   "workflow_run": "https://github.com/SZWzz/yanxu-story/actions/runs/41807532912",
-  "source_archive": "c85ba622-source.tar",
+  "source_archive": "ed6db43e-source.tar",
   "source_archive_sha256": "256d682387ed0b7defe5c1cbf21eba5d3174c0150047690ca50dc18301c147f3",
   "targets": [
     "macOS arm64",

@@ -1,6 +1,6 @@
 # React 重写 · 计划 3A：故事状态与审阅底座
 
-日期：2026-09-20　分支：`rewrite/react-frontend`　基线提交：`cbeb2c8`
+日期：2026-09-20　分支：`rewrite/react-frontend`　基线提交：`27044e9`
 切片设计：[`2026-09-20-react-rewrite-plan-3a-story-state-design.md`](../specs/2026-09-20-react-rewrite-plan-3a-story-state-design.md)
 （本文的 `§x.y` 指**设计文档**；总设计的章节写「总设计 §x.y」，计划 2 的写「计划 2 §x.y」）
 前一份收口记录：[`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)
@@ -171,7 +171,7 @@ frontend/browser-tests/
    `--check`、`npm test` 是每次合并的最低集合，浏览器与基线按 Task 9 与收口集中跑。
 3. 评审发现的 Critical/Important 走同一份 `task-N-report.md` 追加 fix pass，不新开文件。
 4. `.superpowers/sdd/` 永不入库。
-5. **中间提交必须自洽**：不得让测试引用同提交里还不存在的签名（计划 2 的 `29535e0` 就是这么红过一次）。
+5. **中间提交必须自洽**：不得让测试引用同提交里还不存在的签名（计划 2 的 `fd76b97` 就是这么红过一次）。
 6. **实施阶段 Tasks 5–8 串行派发**（Task 1 lane F10 + 设计更正第 13 条）：`src/services/story-service.ts`
    与 `src/features/story/mutations.ts` 会被这四次改动**共同**触碰，「按文件互斥」在这里不成立。
    可并行的只有互不重叠的面（例：Task 2 的 `src/domain/*` 与 Task 3 的壳层/IconRail；
@@ -385,7 +385,7 @@ frontend/browser-tests/
 
 9. 冻结核对 + 提交（一步，逐路径）：
    ```bash
-   git log --oneline cbeb2c8..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
+   git log --oneline 27044e9..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
    git status --short
    git add frontend/src/domain/story-labels.ts frontend/src/domain/story-labels.test.ts \
            frontend/src/domain/story-proposals.ts frontend/src/domain/story-proposals.test.ts \
@@ -565,7 +565,7 @@ frontend/browser-tests/
 
 7. 冻结核对 + 提交（一步）：
    ```bash
-   git log --oneline cbeb2c8..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
+   git log --oneline 27044e9..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
    git status --short
    git add frontend/src/features/story/StoryWorkspace.tsx frontend/src/features/story/StoryWorkspaceHeader.tsx \
            frontend/src/features/story/story-workspace.test.tsx \
@@ -699,7 +699,7 @@ Task 3 的 `StoryWorkspace`；计划 2 的 `useProjectReady`。
    npm --prefix frontend run gate:app
    node frontend/scripts/extract-alpine-inventory.mjs --check
    npm --prefix frontend test
-   git log --oneline cbeb2c8..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
+   git log --oneline 27044e9..HEAD -- frontend/app.js frontend/index.html frontend/react/ 'frontend/editor-*.js' 'frontend/story-*.js'
    git status --short
    git add frontend/src/features/story/StoryOverviewNav.tsx frontend/src/features/story/StoryOverviewHero.tsx \
            frontend/src/features/story/StoryOverviewSummary.tsx frontend/src/features/story/story-overview.test.tsx \
@@ -866,7 +866,7 @@ invalidate（多发 20 条 → 同样红）。§8 偏离 1 已把「整组重取
 - 反向 B：PATCH 返 `400 {detail:'chapter not found'}` → 走**兜底**分支、冲突分支**不**触发。
   只写 A 不写 B，则「任何 400 都算冲突」的实现也能全绿。
 - 机检（作者实测 `story-service.ts` 已无 409）：`grep -rn "409" frontend/src/features/story/ frontend/src/services/story-service.ts` → 空输出。
-- **冲突后的恢复语义 = 与旧版同形，不重载**（`2026-09-20` 改判，见设计「执行期更正」第 15 条 + `12842b4`）。
+- **冲突后的恢复语义 = 与旧版同形，不重载**（`2026-09-20` 改判，见设计「执行期更正」第 15 条 + `0aaa191`）。
   本条**原先**写的是「§2.3/`BC-0123` 要求冲突后必须重载，而旧版只 toast → 按 BC-0123 实现并在报告里
   登记『新版多发 10 条 GET』的偏离」。**那个前提是我的错**：实测 `app.js:5862–5876` 的 `.catch` 只
   `storyError` + 条件 toast 然后原样 `throw`，`finally` 清 `_storyChapterSyncPromise`，**旧版从不因冲突重取**。
@@ -924,7 +924,7 @@ npm --prefix frontend run typecheck:app     # 实测存在：tsc --noEmit -p tsc
 - 「契约」只填既有 `BC-00xx`；要立新的**不要往 `behavior-contracts.md` 写**（G12 改判后：本切片该文件
   只有一个写者 = Task 9），在对照表里写「拟立 `BC-012x`」并把正文与出处放进报告。
   作者实测 `grep -o "BC-[0-9]\{4\}" docs/implementation/behavior-contracts.md | sort | tail -1` →
-  控制器在 `f5cf4ee` 重跑同为 **`BC-0122`**（Task 1–3 全部零回填，符合单一写者裁定）→ 新契约的
+  控制器在 `71855cf` 重跑同为 **`BC-0122`**（Task 1–3 全部零回填，符合单一写者裁定）→ 新契约的
   最终编号由 Task 9 一次性续编，**开工前重跑该 grep 以实测值为准**。
 - 收尾统计（按 0.4 裁定与更正第 16 条重写；原先写的 `72 实现 + 27 移交 + N 消除 = 99` 把「已交付」
   和「行集」混成一谈）：本 Task **`32 实现 + 40 登记未覆盖（归计划 6）= 72`**（若有 `消除` 项，
@@ -936,7 +936,7 @@ npm --prefix frontend run typecheck:app     # 实测存在：tsc --noEmit -p tsc
 npm --prefix frontend run gate:app
 node frontend/scripts/extract-alpine-inventory.mjs --check
 npm --prefix frontend test
-git log 8f7d41f..HEAD -- frontend/app.js frontend/index.html frontend/story-language-service.js
+git log c5d4364..HEAD -- frontend/app.js frontend/index.html frontend/story-language-service.js
 git status --short
 ```
 期望（G10、§7 验收 2/3/9）：`--check` 三数字逐字不变（`2187 / 2255 / plan-3a-story-state 260`），
@@ -1092,7 +1092,7 @@ git commit -m "feat(story): 章节段 React 组件与写动作（CAS 双向判�
 11. **冻结核对 + 一个提交**：
     ```bash
     git status --short
-    git log 8f7d41f..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/
+    git log c5d4364..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/
     ```
     期望：第二条**空输出**（旧版零改动）。然后**逐路径** add（**禁止 `git add -A`**）：
     ```bash
@@ -1227,7 +1227,7 @@ updateRelationship / deleteRelationship`（`story-service.ts:207/205/275/282/292
 11. **冻结核对 + 一个提交**：
     ```bash
     git status --short
-    git log 8f7d41f..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/
+    git log c5d4364..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/
     git add frontend/src/features/story/StoryRelationshipsSection.tsx \
             frontend/src/features/story/story-relationships-section.test.tsx \
             frontend/src/features/story/mutations.ts frontend/src/features/story/hooks.ts \
@@ -1401,10 +1401,10 @@ G8 无前端排序、顺序断言不走 `localeCompare`；G9 无新增键、三�
 9. 冻结核对 + 提交（一个 Task 一个提交）：
    ```bash
    git status --short
-   git log cbeb2c8..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/ \
+   git log 27044e9..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/ \
      frontend/editor-document.js frontend/story-language-service.js
    ```
-   期望第二条**空输出**（`cbeb2c8` 取 constraints 的基线；设计 §7 第 9 条写 `8f7d41f`，是它前一天的
+   期望第二条**空输出**（`27044e9` 取 constraints 的基线；设计 §7 第 9 条写 `c5d4364`，是它前一天的
    重切提交——两份文档差一个提交，本分片按 constraints 走并登记这条不一致）。
    ```bash
    git add frontend/src/domain/story-commits.ts frontend/src/domain/story-commits.test.ts \
@@ -1643,7 +1643,7 @@ Task 8 的 G2 表；`helpers/request-trace.mjs` 的六个导出（`recordRequest
      **不要求 confirm**；出处 `story_state.py:2863–2899`、`:3038–3045`、`main.py:2782–2794`）。
      **编号冲突是这一步原先的错**：本节曾把「交付路由」写成 `BC-0127`、把总数写成 **128（122+6）**，
      漏算了主表第五条 → 与 Task 2 的那条撞号。现为 `BC-0128`/`BC-0129`、总数 **129（122+7）**。
-     机器核对（控制器 `f5cf4ee` 之后在 HEAD 实测重做，**原先那条判据本身是错的**）：
+     机器核对（控制器 `71855cf` 之后在 HEAD 实测重做，**原先那条判据本身是错的**）：
      ```bash
      grep -c '^| BC-' docs/implementation/behavior-contracts.md          # 期望 129（122 + 7）
      grep -o '^| BC-[0-9]*' docs/implementation/behavior-contracts.md | sort -u | wc -l   # 期望 129（防撞号）
@@ -1686,7 +1686,7 @@ Task 8 的 G2 表；`helpers/request-trace.mjs` 的六个导出（`recordRequest
 11. 冻结核对 + 提交（Task 9 一个提交；逐路径 add，绝不 `-A`）：
     ```bash
     git status --short
-    git log cbeb2c8..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/ \
+    git log 27044e9..HEAD --oneline -- frontend/app.js frontend/index.html frontend/react/ \
       frontend/editor-document.js frontend/editor-markdown-continue.js \
       frontend/story-language-service.js frontend/story-entity-picker.js
     git diff --name-only HEAD -- frontend/react/ | head
@@ -1724,7 +1724,7 @@ Task 8 的 G2 表；`helpers/request-trace.mjs` 的六个导出（`recordRequest
 （实施中若发现本文与设计、或设计与代码不一致，按日期追加到此节，写明是谁发现的、file:line、
 以及哪一条被改成了什么。不许只在任务报告里说而不回填本文。）
 
-### 2026-09-20 · 控制器自查本文与派发词（Task 5 派发前，`f23c60a` 起，P7/P8 随 `8442a27` 回填）
+### 2026-09-20 · 控制器自查本文与派发词（Task 5 派发前，`7f75bdb` 起，P7/P8 随 `6383b3b` 回填）
 
 P1–P6 的根因统一：**设计改判之后没有回头扫本文**；P7/P8 的根因是**派发词里的数字与前提没有当场实测**。
 前两条会直接产出回归。
@@ -1734,10 +1734,10 @@ P1–P6 的根因统一：**设计改判之后没有回头扫本文**；P7/P8 �
 | P1 | Task 5 步骤 4 末条仍要求「按 `BC-0123` 冲突后 invalidate 全 10 条 + 在报告里登记『新版多发 10 条 GET』的偏离」，**前提在设计更正第 15 条就作废了**（旧版 `app.js:5862–5876` 的 catch 只 `storyError` + 条件 toast + 原样 `throw`）。同一节第一条判据又写着「正向 PATCH 的 `invalidateQueries` 次数为 0」→ **本文自相矛盾**，实现者读到哪条都可能；照旧那条做会被 oracle 判成「新版发出旧版没有的请求」，且会被误报成「计划要求的偏离」 | Task 5 步骤 4 末条改为：冲突分支**不得** invalidate，也不再登记该偏离 |
 | P2 | Task 5 步骤 **0.4** 写着「三种口径由控制器裁定，实现者不得自选」，**但裁定没在本文出现**（裁定 = 设计更正第 18 条：不渲染语义面板，40 条登记未覆盖归计划 6）→ lane 会把它当未决阻塞重复上报 | 0.4 下补「裁定已下」引用块，并写明 (a)(b) 为何否掉、本 Task 对照表因此是 `32 + 40 = 72` |
 | P3 | **契约撞号**：主表第五条 `BC-0127` 是「实体证据不影响导入噪音」的否定契约（出处 `app.js:6386–6402`），Task 9 步骤 9 又把「交付面只有三条 fetch 路由」也编号成 `BC-0127`——因为那一步把主表数成四条（`BC-0123`…`BC-0126`）。连带总数写成 6 条 | 交付路由 → `BC-0128`、`POST /story/commits` 非幂等 → `BC-0129`；本切片共立 **7** 条（`BC-0123`…`BC-0129`） |
-| P4 | **判据本身算错**：Task 9 的机检写 `grep -c "^| BC-01" … 期望 128`。该模式在 HEAD 实测只匹配 **23** 行（`BC-0001`~`BC-0099` 不以 `BC-01` 开头），**既验不出总数也验不出撞号**；G12 的「现有 122 条」此前只由 `sort \| tail -1` 验过最大值，没验过行数 | 机检换成 `grep -c '^\| BC-'` 期望 **129** + 同模式 `sort -u` 期望 **129**。当前文件实测 **122 行 / 122 唯一 ID / `BC-0001`–`BC-0122`**（控制器在 `f5cf4ee` 之后跑） |
+| P4 | **判据本身算错**：Task 9 的机检写 `grep -c "^| BC-01" … 期望 128`。该模式在 HEAD 实测只匹配 **23** 行（`BC-0001`~`BC-0099` 不以 `BC-01` 开头），**既验不出总数也验不出撞号**；G12 的「现有 122 条」此前只由 `sort \| tail -1` 验过最大值，没验过行数 | 机检换成 `grep -c '^\| BC-'` 期望 **129** + 同模式 `sort -u` 期望 **129**。当前文件实测 **122 行 / 122 唯一 ID / `BC-0001`–`BC-0122`**（控制器在 `71855cf` 之后跑） |
 | P5 | `behavior-contracts.md` 同时出现在 **Task 3 的 Files 清单、Task 3 的 `git add` 行、Task 3 完成判据（写着 `BC-0127` 续编）与 Task 9** 四处 → 多个 Task 往同一文件尾巴追加会互相顶掉行与编号 | 定**单一写者 = Task 9**（已写进 G12）。Task 3 三处全部摘掉，改为「报告里点名 `BC-0125`/`BC-0126` 的新实现落点」；Task 5 步骤 8 的「立新契约」填法同步改。**Task 3 是当时正在跑的 lane**，派发词按旧清单写的 → 若它提交了该文件，合并轮由控制器把那段搬进 Task 9 的输入并拆清提交，**不回滚 lane 的产物** |
 | P6 | Task 5 步骤 8 的取数只按「切片」过滤会捞出整片 **260** 行，而它写着「作者实测 99 行」；收尾统计 `72 + 27 + N = 99` 又把「已交付」与「行集」混为一谈（40 行按 P2 是登记未覆盖，不是实现） | 过滤条件补「且行号 ∈ 5498–5604」，重写为 **`32 实现 + 40 登记未覆盖 = 72`**，27 行归 Task 6。控制器脚本重算七段区间：14 / 43 / 72 / 21+27 / 12 / 36 / 35 = **260** ✓ |
-| P7 | **Task 1 修复派发词里我自己写错两处**（`8442a27` 之后回填）：① 派发词说「30 条测试」，实际 `story-service.test.ts` 单文件是 **24** 条（30 = 24 + `story-store.test.ts` 的 6 条），两个数都对但口径不同，评审 lane 的「插 409 分支 30 条全绿」是**跨两文件**跑的；② 派发词写「`detail` 为 `null` 的分支无测试 = 可能不可达」——**前提错了**：`null` 能通过 `typeof === "object"`，摘掉 `detail !== null` 半边守卫后 `record.message` 会抛 `TypeError`，所以那半边守卫是**承重的**。lane 按实测行为钉住而没有按我的暗示去找冗余，是对的 | ① 今后派发词一律写「单文件 N 条 / 全量 M 条」两个数并注明范围；② `detail:null` 的钉法以实测为准。另记控制器侧的更强核对：`git show 8442a27:…story-service.ts \| git hash-object --stdin` 与 `62aec4b` 同为 `dea71ab8…` → **生产文件逐字节未动** |
-| P8 | 并行 lane 的数字混引第三次出现：修复 lane 报「全量 524/524」，控制器在**干净克隆**的 `8442a27` 上实测 **503**——差的 21 条是当时尚未提交的 Task 3 测试 | 终态数字一律来自干净克隆的某一棵 HEAD（做法已写进收口记录模板要求），报告里必须带「HEAD + 是否含未提交工作树」 |
+| P7 | **Task 1 修复派发词里我自己写错两处**（`6383b3b` 之后回填）：① 派发词说「30 条测试」，实际 `story-service.test.ts` 单文件是 **24** 条（30 = 24 + `story-store.test.ts` 的 6 条），两个数都对但口径不同，评审 lane 的「插 409 分支 30 条全绿」是**跨两文件**跑的；② 派发词写「`detail` 为 `null` 的分支无测试 = 可能不可达」——**前提错了**：`null` 能通过 `typeof === "object"`，摘掉 `detail !== null` 半边守卫后 `record.message` 会抛 `TypeError`，所以那半边守卫是**承重的**。lane 按实测行为钉住而没有按我的暗示去找冗余，是对的 | ① 今后派发词一律写「单文件 N 条 / 全量 M 条」两个数并注明范围；② `detail:null` 的钉法以实测为准。另记控制器侧的更强核对：`git show 6383b3b:…story-service.ts \| git hash-object --stdin` 与 `b8987a1` 同为 `dea71ab8…` → **生产文件逐字节未动** |
+| P8 | 并行 lane 的数字混引第三次出现：修复 lane 报「全量 524/524」，控制器在**干净克隆**的 `6383b3b` 上实测 **503**——差的 21 条是当时尚未提交的 Task 3 测试 | 终态数字一律来自干净克隆的某一棵 HEAD（做法已写进收口记录模板要求），报告里必须带「HEAD + 是否含未提交工作树」 |
 
 

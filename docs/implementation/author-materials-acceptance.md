@@ -2,7 +2,7 @@
 
 原验收：2026-10-05 · 执行会话：goal `muva765m-lf96mk`（DeepSeek 执行会话，单实施者顺序推进）
 AM19 补验：2026-10-06 · DEV-20261006-001（Codex）
-HEAD：`94d0523`（未提交）· 工作区：76 modified + 131 untracked（207 项），**未暂存/未提交/未推送**
+HEAD：`034173f`（未提交）· 工作区：76 modified + 131 untracked（207 项），**未暂存/未提交/未推送**
 环境：Windows · `.venv/Scripts/python.exe` = Python 3.12.14 · Node v24.16.0 · `@playwright/test` 1.63.0 ·
 浏览器后端由 Playwright 自建 `storyide-e2e-*` 临时 vault（未读写 live vault，未调用真实 Provider，未运行 mutation battery）
 
@@ -143,7 +143,7 @@ E5 同期 sqlite-vec WIP 的 Dockerfile ×1。本专项对 E3/E4 只做**指名�
 - **过滤运行的顺序脆弱性**：`browser-tests/blueprint-workflow.spec.ts:117` 在**只跑该文件**时会因
   `getByRole('heading', { name: '全书蓝图' })` 同时匹配「全书蓝图」与「全书蓝图工作副本」（`BlueprintEditor.tsx` 工作副本标题）
   而严格模式报错；全量门两次通过。属该 spec 既有脆弱性，本专项未改该文件。
-- **历史 DEV 记录中的机器路径**：DEV-080…-082 等**既有**记录含 `/Users/…` 的历史命令（非本专项新增），未改动他人记录；
+- **历史 DEV 记录中的机器路径**：DEV-080…-082 等**既有**记录含 `<HOME>` 的历史命令（非本专项新增），未改动他人记录；
   本专项新增记录一律使用相对命令或 `$PWD`。
 - **`.pi/`、`.planning/`、`.scratch/`**：均为未跟踪目录，**未暂存、不进入证据**；`docs/implementation/fixtures/` 为一次性收集输出（含机器路径与 lease 令牌），
   可提交副本走 `docs/implementation/fixtures-for-commit/` 与其完整性锚点。

@@ -2,7 +2,7 @@
   "date": "2026-10-08",
   "root": "<REPO>",
   "branch": "main",
-  "head": "93fa648f70cb92afdcd3e405d3009ea16bfe813d",
+  "head": "2d7d9c7ea773078b0b30fb42ae572886f1181e48",
   "source_sha256": {
     "backend/agent_tool_registry.py": "1e26e4c8219fb797bbbbaf41aa91bc7d5c3a53145a23a4ae900474ed73dad4b0",
     "backend/agent_tool_schemas.py": "f7b380fe932faf8ac650a8f90f1adddbbc2092aaaafe0e118f277ee47c69b5fa",

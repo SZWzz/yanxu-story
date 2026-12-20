@@ -47,7 +47,7 @@
 
 ## 0. 开工环境
 
-- 分支 `codex/heroui-settings-trial`，HEAD `3ee8f4f138a9e3133eb68ad0eac600a571367692`，开工时
+- 分支 `codex/heroui-settings-trial`，HEAD `543d59973f8553127ae6626df7c7269d49bd6212`，开工时
   `git status --porcelain` **515 项**（含 194 未跟踪）—— 一项都没回滚。
 - `.venv/bin/python` = Python 3.12.13（Darwin arm64）；`yanxu-harness==0.2.0a1`
   来自 `build/harness-0.2.0a1/artifacts/yanxu_harness-0.2.0a1-py3-none-any.whl`
@@ -510,7 +510,7 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q \
 
 | 树 | 三次启动后 RSS（KiB） | 中位 | 极差 |
 | --- | --- | --- | --- |
-| 基线（`3ee8f4f` worktree） | 108 528 / 108 544 / 108 592 | **108 544** | 64 |
+| 基线（`543d599` worktree） | 108 528 / 108 544 / 108 592 | **108 544** | 64 |
 | 候选（当前树） | 101 504 / 101 360 / 101 584 | **101 504** | 224 |
 
 **接入降低 6.9 MiB；两棵树都超 97.6 MiB 预算（基线 +8.4 MiB、候选 +1.6 MiB）** ⇒ "超预算"不是接入
@@ -559,7 +559,7 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q \
    逐请求记录。因此"尾部大头是传输/读取延迟、服务端无 CPU 可省"这句**不再作为归因依据**；
    `TCP_NODELAY` 那组对照对比的基线是错值，同样不作为"已排除主因"的证据。
 3. **RSS 的 6.9 MiB 不能归因于本次接入。** 上文的"接入降低 6.9 MiB"是**两棵快照之间**的中位差；
-   基线是干净快照 `3ee8f4f`，而接入起点（HA00）另有 **515 项 dirty 改动**，两侧并非"除目标变更外等价"。
+   基线是干净快照 `543d599`，而接入起点（HA00）另有 **515 项 dirty 改动**，两侧并非"除目标变更外等价"。
    没有等价的旧 dirty 快照就不造因果 A/B，本轮也不造。候选仍超预算约 1.6 MiB、整回合 ≤80 ms 仍**未达**，
    两条原预算与两窗口条件都**不变**。
 4. **80 条是诊断窗口。** 量具的 `MIN_N_FOR_PERCENTILE=100`，所以摘要显式标

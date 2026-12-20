@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -21,7 +22,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-PI_AGENT_SRC = Path("<UPSTREAM>/agent/src")
+PI_AGENT_SRC = Path(os.environ.get("YANXU_PI_REPO", "/nonexistent/yanxu-pi-upstream")) / "agent/src"
 DEFAULT_ENTRIES = ["types.ts", "agent.ts", "agent-loop.ts", "stream-fn.ts"]
 
 REL_IMPORT = re.compile(r'from "((?:\.\.?/)[^"]+)"')

@@ -250,7 +250,7 @@ project-scoped 表。
 - 受影响面 `test_story_state/test_story_api/test_story_knowledge/test_agent_workflows/test_ai_jobs_rag/
   test_agent_context_budget/test_document_workspace/test_review_api`：**194 passed / 6 failed**，
   6 条**逐条核对都在 HEAD 基线的 24 条里**（Windows 的 `os.replace` 目录重命名被拒与符号链接那一族）。
-- **全量后端 A/B**：本片 **25 failed / 1221 passed / 12 skipped**，对 HEAD worktree（`3738a55`，
+- **全量后端 A/B**：本片 **25 failed / 1221 passed / 12 skipped**，对 HEAD worktree（`f0ff9ea`，
   同一把尺子跑的 24 failed / 1199 passed / 16 skipped）按**失败名集合**逐条比：
   多出的只有 1 条 —— `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`，
   报的是本轮未入库的新文件；**少的集合是空的**（没有原本绿的用例被弄坏）。

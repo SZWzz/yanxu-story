@@ -1,9 +1,7 @@
 # Archived plugin sources
 
-The first-party plugins now live in two independent open-source repositories:
-
-    <REPO>-plugs/note_stats
-    <REPO>-plugs/search_open_tasks
+The first-party plugins now live in two independent open-source repositories
+(outside this repository): `note_stats` and `search_open_tasks`.
 
 Each directory is its own Git repository with its own manifest, tests, signing tool,
 CI and release workflow. This directory is kept only as a vendored snapshot for the

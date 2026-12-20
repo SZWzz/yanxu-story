@@ -87,8 +87,14 @@ test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、�
   await currentModel.focus();
   await expect(detailPane).toBeHidden();
   await page.screenshot({ path: info.outputPath('model-list-initial.png'), animations: 'disabled' });
+  const beforeHoverBounds = await pickerSurface.boundingBox();
   await currentModel.hover();
   await expect(detailPane).toBeVisible();
+  const afterHoverBounds = await pickerSurface.boundingBox();
+  expect(afterHoverBounds).not.toBeNull();
+  expect(beforeHoverBounds).not.toBeNull();
+  expect(afterHoverBounds!.y).toBeCloseTo(beforeHoverBounds!.y, 0);
+  expect(afterHoverBounds!.height).toBeCloseTo(beforeHoverBounds!.height, 0);
   const currentModelBounds = await currentModel.boundingBox();
   const listBounds = await pickerSurface.boundingBox();
   const detailBounds = await detailPane.boundingBox();
@@ -205,6 +211,48 @@ test.describe('模型选择器触屏交互', () => {
     await page.screenshot({ path: info.outputPath('model-options-touch.png'), animations: 'disabled' });
     expect(writes).toEqual([]);
   });
+});
+
+test('模型选择器的推理强度单选有明确的选中指示', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(`${backend.origin}/`);
+  await page.locator('[data-model-picker-fallback]').click();
+  const dialog = page.getByRole('dialog', { name: '选择模型' });
+  await expect(dialog).toBeVisible();
+  const row = dialog.getByRole('option', { name: 'stub-writer' });
+  await row.hover();
+  const detail = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
+  await expect(detail).toBeVisible();
+
+  try {
+    await expect(detail.getByRole('switch', { name: '思考开关' })).toBeVisible();
+    await detail.locator('[data-slot="switch-control"]').click();
+    const low = detail.getByRole('radio', { name: '低' });
+    await expect(low).toBeChecked();
+    const controlBackground = (radio: ReturnType<typeof detail.getByRole>) => radio.evaluate((el) => {
+      const control = el.closest('[data-slot="radio"]')?.querySelector('[data-slot="radio-control"]');
+      return control ? getComputedStyle(control).backgroundColor : '';
+    });
+    await expect.poll(async () => controlBackground(low))
+      .not.toBe('rgba(0, 0, 0, 0)');
+    await expect.poll(async () => low.evaluate((el) => {
+      const indicator = el.closest('[data-slot="radio"]')?.querySelector('[data-slot="radio-indicator"]');
+      return indicator ? Number.parseFloat(getComputedStyle(indicator, '::before').scale) : 1;
+    })).toBeLessThan(1);
+
+    const high = detail.getByRole('radio', { name: '高' });
+    await detail.getByText('高', { exact: true }).click();
+    await expect(high).toBeChecked();
+    await expect(low).not.toBeChecked();
+    await expect.poll(async () => controlBackground(high))
+      .not.toBe('rgba(0, 0, 0, 0)');
+    await expect.poll(async () => controlBackground(low))
+      .not.toBe(await controlBackground(high));
+  } finally {
+    await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
+      data: { reasoning_effort: 'none' },
+    });
+  }
 });
 
 test('Agent 授权方式使用非模态单选 Popover，保留说明、草稿并关闭后回焦', async ({ page }) => {

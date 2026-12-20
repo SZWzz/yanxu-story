@@ -4,7 +4,7 @@
 
 ## 1. 当前代码基线
 
-- Git：main，HEAD 与 origin/main 同为 9f8cab06a40bd594d0463586503fdca8751d842f；开工时没有已跟踪或未跟踪工作区改动。未暂存、提交、推送或改写分支历史。
+- Git：main，HEAD 与 origin/main 同为 43aff01f0b02741cb06d9c01fa24f43f739a629d；开工时没有已跟踪或未跟踪工作区改动。未暂存、提交、推送或改写分支历史。
 - 构建入口：唯一 backend.main:app；浏览器工作区为 `frontend/src` 构建到 `frontend/dist`。Story 数据库 schema v2，Agent schema v9（`backend/schema_versions.py`）。
 - 主壳层：`frontend/src/shell/ProjectShell.tsx#ProjectShell` 管理项目/任务侧栏、对话及按需文稿 dock；`frontend/src/shell/AgentWorkspace.tsx#AgentWorkspace` 目前在任务标题行放置“故事资料”“交付”“打开文稿”三个按钮，前两者切换当前主面板，“打开文稿”打开既有右侧文稿工作区。
 - 故事区：`frontend/src/features/story/StoryPanel.tsx#StoryPanel` 主要分为人物与地点、关系、故事线；事实、记忆、历史在“高级资料”下。实体详情显示来源、关系和事实；实体 API 有新建和 PATCH，但详情卡尚无统一编辑闭环。关系列表与实体选项加载路径不同。

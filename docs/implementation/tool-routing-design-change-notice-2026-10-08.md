@@ -4,7 +4,7 @@
 
 ## 初始采样状态（历史记录）
 
-共享源码树为 `<REPO>`，main HEAD `93fa648`，有进行中的未提交修改。backend/agent_tool_routing.py 已有能力/profile/规则；agent_runtime/tool_exposure.py 已有清单/双指纹；registry 正在登记 request_tool_capabilities；runner、Provider、checkpoint、envelope 及相应测试已修改。
+共享源码树为 `<REPO>`，main HEAD `2d7d9c7`，有进行中的未提交修改。backend/agent_tool_routing.py 已有能力/profile/规则；agent_runtime/tool_exposure.py 已有清单/双指纹；registry 正在登记 request_tool_capabilities；runner、Provider、checkpoint、envelope 及相应测试已修改。
 
 当前观察到的路由元数据仍用 read/generate/apply 组合；materials.propose 和 blueprint 的候选能力以 generate 等阶段表示。story.context 能力声明同时含 get_current_context 和 preview_story_context；ToolCapability 字段当前没有新增的 available/absence_reason/forbidden_substitutes 结构。以上是采样时的代码事实，不是正在编写代码的最终评审结论。
 
@@ -38,4 +38,4 @@
 
 失败测试先行，初次定向结果为 **12 failed / 32 passed**，覆盖变更前缺口。随后工具路由、发现、目录、清单、runner、注册表及资料提案定向集合 **99 passed**；第一轮完整集暴露一条旧用例仍断言“审批即正典提交”，按新合同更新测试及预览后，最终 `tests/agent_runtime` 和相邻合同集 **406 passed**。manifest schema 提升为 v2，旧 v1 快照会以明确错误拒绝恢复，不按新副作用合同重解释旧审批。
 
-测量是声明 schema 与本地路由微基准，不调用真实 Provider、handler 或项目数据库；正反例 smoke 不是人工质量评估，也不证明生产级路由质量、实际账单或端到端延迟。最终快照取当前工作树源码 hash；Git HEAD 仍为 `93fa648f70cb92afdcd3e405d3009ea16bfe813d`，源码改动尚未提交。早期 `79/64/48` 是先前采样值；当前快照 `80 registered / 14 legacy / 65 ask-visible / 66 full-visible` 取代其现状用途，旧审计保留为历史参考。
+测量是声明 schema 与本地路由微基准，不调用真实 Provider、handler 或项目数据库；正反例 smoke 不是人工质量评估，也不证明生产级路由质量、实际账单或端到端延迟。最终快照取当前工作树源码 hash；Git HEAD 仍为 `2d7d9c7ea773078b0b30fb42ae572886f1181e48`，源码改动尚未提交。早期 `79/64/48` 是先前采样值；当前快照 `80 registered / 14 legacy / 65 ask-visible / 66 full-visible` 取代其现状用途，旧审计保留为历史参考。

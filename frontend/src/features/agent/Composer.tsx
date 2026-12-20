@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Filter } from 'iconoir-react';
-
 import { PromptBar } from '../../components/ui/PromptBar';
 import { ComposerFooter } from './ComposerFooter';
 import { Button } from '../../components/ui/Button';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
 import { modelSummaryOf } from './modelSummary';
+import { useModelCatalogPrefetch } from './useModelCatalogPrefetch';
 import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import { KnowledgeScopePicker } from './KnowledgeScopePicker';
 import { ChapterTaskPanelGate as ChapterTaskPanel } from './ChapterTaskPanelGate';
@@ -213,6 +213,7 @@ export function Composer({
     && settings !== null
     && settings.status !== 'offline'
     && settings.model.trim() !== '';
+  useModelCatalogPrefetch(projectId, settingsStatus, settings);
   const openModelPicker = useCallback((trigger: HTMLButtonElement) => {
     if (!modelPickerAvailable) {
       onOpenSettings();

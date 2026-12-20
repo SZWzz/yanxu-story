@@ -1,7 +1,7 @@
 # RB00 基线事实（生成本文件的命令即本节各条）
 date: 2026-10-19T03:25:08Z
 branch: main
-head: bcec821e51ea2471be5c8a2817574012471c8d8a
+head: a8b341aa26be10b2452f9d34144406454df12b4c
 dirty_files: 331
 dirty_modified: 212 dirty_untracked: 119
 dirty_modified_by_top: [["frontend", 157], ["backend", 24], ["tests", 14], ["docs", 11], ["scripts", 2], ["ackend", 1], ["config.yaml", 1], ["pyproject.toml", 1], ["skills", 1]]

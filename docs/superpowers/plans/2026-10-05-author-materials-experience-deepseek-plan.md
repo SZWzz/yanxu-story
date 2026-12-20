@@ -12,7 +12,7 @@
 
 ## 0. DeepSeek开工协议
 
-1. 先读根目录AGENTS.md、RTK.md、docs/DEVELOPMENT.md、设计与本文，再检查当前分支、HEAD、WIP和服务；2026-10-05编制时HEAD为`94d0523`，它是定位快照，不是开工必须回退的提交。
+1. 先读根目录AGENTS.md、RTK.md、docs/DEVELOPMENT.md、设计与本文，再检查当前分支、HEAD、WIP和服务；2026-10-05编制时HEAD为`034173f`，它是定位快照，不是开工必须回退的提交。
 2. 当前共享树有其他运行时/文档WIP。禁止reset、checkout恢复、clean、批量暂存或覆盖。使用已有适合的隔离checkout；需要新worktree时按平台原生机制创建，以包含本计划的准确来源为基线。未提交的设计/计划不会自动进入worktree，必须将作者指定的文档精确复制并核对摘要；不能从另一树自行猜补其运行时WIP。
 3. 只执行本文AM00–AM23。本文不授权真实Provider、生产vault写入、提交、推送或合并；这些由作者明确交付指令的Git范围决定。没有Git授权时留可审查差异。
 4. `.codegraph/`存在时先CodeGraph定位/读取代码；图缺少某处或标记陈旧时才对该处直接读取。不要索引用户未索引的项目。
@@ -906,7 +906,7 @@ assert store.get_entity(entity_id)["summary"] == "候选简介"
 > AM19 的最后一支随后于 2026-10-06 由 DEV-20261006-001 闭合。续验全量 Python 为 24 failed / 3257 passed / 12 skipped：
 > 23 个冻结基线失败仍在，另有 1 条 Windows 临时凭据 DACL 夹具环境失败；领域门通过不代表全项目门通过。
 
-- [x] 执行第8节完整门并记录命令/环境/exit/失败集合（环境：Windows、`.venv/Scripts/python.exe` 3.12.14、Node v24.16.0、`@playwright/test` 1.63.0、HEAD `94d0523`；结果见验收 §3：核心 76 / bootstrap 25 / A–C 43 / D 117 / 范围 139+1 基线失败 / E 38 / **全量 Python 23 failed·3236 passed**（失败名与基线 §5 逐名一致）/ 前端 1377 passed·1 基线失败 / typecheck 0 / build 0 / **浏览器 151 passed** / docker 0 / docs_anchor 0 / diff-check 0）；`cargo` 门按仓库规定不适用（无 `frontend/src-tauri`）。
+- [x] 执行第8节完整门并记录命令/环境/exit/失败集合（环境：Windows、`.venv/Scripts/python.exe` 3.12.14、Node v24.16.0、`@playwright/test` 1.63.0、HEAD `034173f`；结果见验收 §3：核心 76 / bootstrap 25 / A–C 43 / D 117 / 范围 139+1 基线失败 / E 38 / **全量 Python 23 failed·3236 passed**（失败名与基线 §5 逐名一致）/ 前端 1377 passed·1 基线失败 / typecheck 0 / build 0 / **浏览器 151 passed** / docker 0 / docs_anchor 0 / diff-check 0）；`cargo` 门按仓库规定不适用（无 `frontend/src-tauri`）。
 - [x] 逐项核对设计18节验收场景（26 条均有结论；原有 2 条因 AM19 检索层缺口部分成立，现由 DEV-20261006-001 闭合），以及新增 custom 类型（`test_story_material_type_creation.py` + `MaterialTypeManager.test.tsx`）、参考属性删除（`test_story_material_reference_fields.py` 的 `reference_in_use` 拒绝与派生 `suspended`）、AI 候选（`test_story_material_candidates.py`/`test_agent_material_proposals.py`/`test_story_material_candidate_apply.py` + 浏览器 `material-candidates.spec.ts` 2 条真路径）的完整真实路径。
 - [x] 更新 scope 入口清单（验收 §5：`record_scope` → `material_model_decision` → `agent_tool_scope` → `story_rag._note_is_excluded`；作者资料文档检索保护由 DEV-20261006-001 闭合）和新表生命周期矩阵（指向 D 阶段验收 §1–§2，11 张表；`STORY_SCHEMA_VERSION`=7、`AGENT_SCHEMA_VERSION`=10；`story_material_operations` 是回执行，刻意不进快照域）；模型可见性、SQL 正确性、视觉与全项目测试分别下结论。全项目 Python 最新门 24 failed / 3257 passed / 12 skipped，其中 23 项属冻结基线，另有 1 条 Windows 临时凭据 DACL 夹具环境失败。
 - [x] scoped git diff检查：AM19 仅向同期已修改的 `story_rag.py` 加入材料资格 import 与 `_note_is_excluded` 来源判断，SV 索引/任务 hunks 与未跟踪模块保留；其余变化只含本专项测试/文档。证据与代码中无 Provider 秘密、无新增机器绝对路径、无临时 lease；`.pi/`、`.planning/`、`.scratch/` 均未暂存。补验后工作区 207 项（76 modified + 131 untracked），全部未暂存、未提交。

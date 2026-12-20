@@ -2,7 +2,7 @@
 
 已完成 Mac Intel、Windows x64、Linux x64，并将 Apple Silicon 一并改为同次 CI 原生构建的统一产物。7 份文件已下载、校验并更新今天的下载目录。
 
-源码 `27de27809242d884592f991c09f8ae165d3d2f39` 与上轮动画版本一致；相对 B2 只有启动页 HTML/CSS/JS 和两份测试变化。本轮不新增生产行为，不混入当前工作树其他改动，main、HEAD、作者 index 均保持原样。通过既有专用分支触发 [原生构建 41984817407](https://github.com/SZWzz/yanxu-story/actions/runs/41984817407)，四个 job 全部 success。
+源码 `d145b25f613bd6735ecfb0b029d4be105fb715bb` 与上轮动画版本一致；相对 B2 只有启动页 HTML/CSS/JS 和两份测试变化。本轮不新增生产行为，不混入当前工作树其他改动，main、HEAD、作者 index 均保持原样。通过既有专用分支触发 [原生构建 41984817407](https://github.com/SZWzz/yanxu-story/actions/runs/41984817407)，四个 job 全部 success。
 
 ## 验证
 

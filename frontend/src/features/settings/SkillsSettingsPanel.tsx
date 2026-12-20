@@ -33,8 +33,8 @@ type ViewState =
   | { kind: 'failed'; detail: string };
 
 type EditorState =
-  | { mode: 'create'; name: string; content: string }
-  | { mode: 'edit'; name: string; content: string; expectedHash: string };
+  | { mode: 'create'; name: string; content: string; category: string; whenToUse: string; avoidWhen: string }
+  | { mode: 'edit'; name: string; content: string; expectedHash: string; category: string; whenToUse: string; avoidWhen: string };
 
 type PreviewState = {
   payload: SkillManagePayload;
@@ -68,6 +68,22 @@ function splitCues(value: string): string[] {
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 6);
+}
+
+function cuesFromMetadata(value: unknown): string {
+  return Array.isArray(value) ? value.filter((cue): cue is string => typeof cue === 'string').join('\n') : '';
+}
+
+function buildManagePayload(editor: EditorState): SkillManagePayload {
+  const common: SkillManagePayload = {
+    action: editor.mode === 'create' ? 'create' : 'update',
+    name: editor.name.trim(),
+    content: editor.content,
+    category: editor.category || 'unclassified',
+    when_to_use: splitCues(editor.whenToUse),
+    avoid_when: splitCues(editor.avoidWhen),
+  };
+  return editor.mode === 'edit' ? { ...common, expected_hash: editor.expectedHash } : common;
 }
 
 const NEW_SKILL_TEMPLATE = `---
@@ -110,6 +126,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const [viewState, setViewState] = useState<ViewState>({ kind: 'idle' });
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewStale, setPreviewStale] = useState(false);
   const [installArchive, setInstallArchive] = useState<SkillArchiveUpload | null>(null);
   const [installPreview, setInstallPreview] = useState<InstallPreviewState | null>(null);
   const [installPreviewStale, setInstallPreviewStale] = useState(false);
@@ -142,6 +159,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setSelectedName(name);
     setEditor(null);
     setPreview(null);
+    setPreviewStale(false);
     setInstallArchive(null);
     setInstallPreview(null);
     setUninstallTarget(null);
@@ -161,6 +179,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setViewState({ kind: 'idle' });
     setEditor(null);
     setPreview(null);
+    setPreviewStale(false);
     setUninstallTarget(null);
     setUninstallError(null);
     setError(null);
@@ -171,57 +190,78 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setSelectedName(null);
     setViewState({ kind: 'idle' });
     setPreview(null);
+    setPreviewStale(false);
     setInstallArchive(null);
     setInstallPreview(null);
     setUninstallTarget(null);
     setUninstallError(null);
     setError(null);
     setNotice(null);
-    setEditor({ mode: 'create', name: '', content: NEW_SKILL_TEMPLATE });
+    setEditor({
+      mode: 'create',
+      name: '',
+      content: NEW_SKILL_TEMPLATE,
+      category: 'unclassified',
+      whenToUse: '',
+      avoidWhen: '',
+    });
   };
 
   const startEdit = (skill: SkillView) => {
     setPreview(null);
+    setPreviewStale(false);
     setUninstallTarget(null);
     setUninstallError(null);
     setError(null);
     setNotice(null);
+    const metadata = skill.metadata;
     setEditor({
       mode: 'edit',
       name: skill.name,
       content: skill.content,
       expectedHash: skill.fingerprint,
+      category: (typeof metadata?.category === 'string' && metadata.category) || 'unclassified',
+      whenToUse: cuesFromMetadata(metadata?.when_to_use),
+      avoidWhen: cuesFromMetadata(metadata?.avoid_when),
     });
   };
 
   const cancelEditor = () => {
     setEditor(null);
     setPreview(null);
+    setPreviewStale(false);
     setError(null);
+  };
+
+  const updateEditor = (patch: Partial<Pick<EditorState, 'name' | 'content' | 'category' | 'whenToUse' | 'avoidWhen'>>) => {
+    if (!editor) return;
+    setEditor({ ...editor, ...patch });
+    if (preview) setPreviewStale(true);
   };
 
   const previewSave = async () => {
     if (!editor || busy) return;
-    const name = editor.name.trim();
+    const payload = buildManagePayload(editor);
+    const name = payload.name;
     if (!name) {
       setError('请填写技能名称（小写 kebab-case）。');
       return;
     }
-    const payload: SkillManagePayload = editor.mode === 'create'
-      ? { action: 'create', name, content: editor.content }
-      : { action: 'update', name, content: editor.content, expected_hash: editor.expectedHash };
     setBusy(true);
     setError(null);
     setNotice(null);
     const result = await previewSettingsSkillManage(projectId, payload);
     setBusy(false);
-    if (result.kind === 'ok') setPreview({ payload, preview: result.preview });
+    if (result.kind === 'ok') {
+      setPreview({ payload, preview: result.preview });
+      setPreviewStale(false);
+    }
     else if (result.kind === 'unauthorized') setError('需要登录。');
     else setError(result.detail);
   };
 
   const applyPreview = async () => {
-    if (!preview || busy) return;
+    if (!preview || previewStale || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -237,6 +277,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     }
     const applied = result.result;
     setPreview(null);
+    setPreviewStale(false);
     setEditor(null);
     await loadCatalog();
     await selectSkill(applied.skill_name);
@@ -305,6 +346,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       setViewState({ kind: 'idle' });
       setEditor(null);
       setPreview(null);
+      setPreviewStale(false);
     }
     setNotice(`已卸载技能 ${applied.skill_name}。`);
   };
@@ -349,6 +391,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setNotice(null);
     setEditor(null);
     setPreview(null);
+    setPreviewStale(false);
     setUninstallTarget(null);
     setUninstallError(null);
     setInstallPreview(null);
@@ -422,6 +465,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       }
       if (preview) {
         setPreview(null);
+        setPreviewStale(false);
         return;
       }
       backToList();
@@ -438,6 +482,10 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
 
   const catalog = catalogState.kind === 'ready' ? catalogState.catalog : null;
   const staleNames = new Set((catalog?.audit.stale ?? []).map((item) => item.name));
+  const categoryOptions = editor && editor.category && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === editor.category)
+    ? [...SKILL_CATEGORY_OPTIONS, { id: editor.category, label: `自定义：${editor.category}` }]
+    : SKILL_CATEGORY_OPTIONS;
+  const previewClassification = preview?.preview.classification;
 
   const editorPanel = editor ? (
     <section aria-label="编辑技能" className="space-y-3 rounded-card border border-line bg-surface p-4">
@@ -446,7 +494,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         label="技能名称"
         ariaLabel="技能名称"
         value={editor.name}
-        onChange={(value) => setEditor({ ...editor, name: value })}
+        onChange={(value) => updateEditor({ name: value })}
         description="小写 kebab-case"
         disabled={editor.mode === 'edit'}
         placeholder="chapter-review"
@@ -459,9 +507,42 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         aria-label="SKILL.md 内容"
         className="min-h-[320px] w-full rounded-control border border-line bg-field p-3 font-mono text-meta text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         value={editor.content}
-        onChange={(event) => setEditor({ ...editor, content: event.target.value })}
+        onChange={(event) => updateEditor({ content: event.target.value })}
         spellCheck={false}
       />
+      <div className="grid gap-3 @3xl:grid-cols-2">
+        <div className="space-y-2">
+          <ProjectSelect
+            id="skill-editor-category"
+            label="技能分类"
+            ariaLabel="技能分类"
+            value={editor.category}
+            options={categoryOptions}
+            onChange={(value) => updateEditor({ category: value ?? 'unclassified' })}
+            placeholder="选择分类"
+          />
+        </div>
+        <div className="space-y-2">
+          <label htmlFor="skill-editor-when" className="block text-meta font-medium text-ink-2">什么时候使用（可选）</label>
+          <textarea
+            id="skill-editor-when"
+            aria-label="什么时候使用"
+            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            value={editor.whenToUse}
+            onChange={(event) => updateEditor({ whenToUse: event.target.value })}
+          />
+        </div>
+        <div className="space-y-2">
+          <label htmlFor="skill-editor-avoid" className="block text-meta font-medium text-ink-2">什么时候不用（可选）</label>
+          <textarea
+            id="skill-editor-avoid"
+            aria-label="什么时候不用"
+            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            value={editor.avoidWhen}
+            onChange={(event) => updateEditor({ avoidWhen: event.target.value })}
+          />
+        </div>
+      </div>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={busy} onClick={() => void previewSave()}>
           {busy ? '正在生成预览…' : '预览变更'}
@@ -476,6 +557,21 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       <h3 className="text-ui font-semibold text-ink">确认变更</h3>
       <p className="text-ui text-ink-2">{preview.preview.summary}</p>
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-meta">
+        {previewClassification ? (
+          <>
+            <dt className="text-ink-3">分类</dt>
+            <dd className="text-ink-2">
+              <span>{categoryLabel(previewClassification.category)}</span>
+              {previewClassification.category !== 'unclassified' && categoryLabel(previewClassification.category) !== previewClassification.category ? (
+                <span className="ml-1 font-mono text-meta text-ink-3">{previewClassification.category}</span>
+              ) : null}
+            </dd>
+            <dt className="text-ink-3">什么时候使用</dt>
+            <dd className="text-ink-2">{previewClassification.when_to_use.length ? previewClassification.when_to_use.join('；') : '未设置'}</dd>
+            <dt className="text-ink-3">什么时候不用</dt>
+            <dd className="text-ink-2">{previewClassification.avoid_when.length ? previewClassification.avoid_when.join('；') : '未设置'}</dd>
+          </>
+        ) : null}
         <dt className="text-ink-3">目标</dt>
         <dd className="break-all font-mono text-ink-2">{preview.preview.target}</dd>
         <dt className="text-ink-3">风险</dt>
@@ -484,11 +580,12 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         <dd className="text-ink-2">{preview.preview.reversible ? '是' : '否'}</dd>
       </dl>
       <pre aria-label="变更预览" className="max-h-[320px] overflow-auto whitespace-pre-wrap rounded-control border border-line bg-field p-3 font-mono text-meta text-ink-2">{preview.preview.diff || '（无文本差异）'}</pre>
+      {previewStale ? <p role="status" className="text-meta text-orange">分类、提示或内容已修改，请更新预览后再保存。</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void applyPreview()}>
+        <Button size="sm" variant="primary" disabled={busy || previewStale} onClick={() => void applyPreview()}>
           {busy ? '正在应用…' : '确认应用'}
         </Button>
-        <Button size="sm" variant="quiet" disabled={busy} onClick={() => setPreview(null)}>取消</Button>
+        <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setPreview(null); setPreviewStale(false); }}>取消</Button>
       </div>
     </section>
   ) : null;

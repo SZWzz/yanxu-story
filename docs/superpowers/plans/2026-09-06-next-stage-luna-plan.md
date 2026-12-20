@@ -30,7 +30,7 @@
 
 ## 2. 本轮基线与验证
 
-- HEAD：`5cee9e8`，已合并此前 UI 修复。评估对象是 **HEAD 加现有未提交工作树**，不是单独 HEAD。
+- HEAD：`46c10ed`，已合并此前 UI 修复。评估对象是 **HEAD 加现有未提交工作树**，不是单独 HEAD。
 - 开始核查时已有 21 个 tracked 文件修改以及 RAG、配置、评测和测试等 untracked 文件；全部保留。后续不得从 HEAD 新建空基线而漏掉这些功能。
 - 已读 `AGENTS.md` 和 `RTK.md`。RTK 的“typed tasks 尚未接入 Worker”已过时；它的架构/安全约束继续有效。
 - 原计划、README、acceptance、progress 含不同时间点的完成声明，须建立唯一状态表；旧记录保留为历史证据。

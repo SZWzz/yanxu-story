@@ -10,11 +10,11 @@
 
 27张截图均在[screenshots](screenshots)目录，代表性结果：
 
-- [低高度深色侧栏](screenshots/sidebar-short-dark.png)
-- [触屏浅色蓝图](screenshots/touch-blueprint-light.png)
-- [触屏深色高级设置](screenshots/touch-advanced-dark.png)
-- [浅色搜索焦点](screenshots/search-focus-light.png)
-- [深色搜索焦点](screenshots/search-focus-dark.png)
-- [390px交付布局](screenshots/delivery-dark-390.png)
+- 低高度深色侧栏
+- 触屏浅色蓝图
+- 触屏深色高级设置
+- 浅色搜索焦点
+- 深色搜索焦点
+- 390px交付布局
 
 性能结果为本机M4/Chromium/生产构建/临时vault实测，详见最终浏览器原始日志。没有替代真实模型或桌面安装包验收。

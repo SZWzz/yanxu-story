@@ -12,7 +12,7 @@ vi.mock('../../services/projects', () => ({ fetchProjectCatalog: vi.fn() }));
 const config: AppConfig = {
   name: 'Yanxu Story',
   version: '0.6.3a2',
-  workspaceRoot: '<HOME>/Documents/Yanxu Story',
+  workspaceRoot: '/Users/author/Documents/Yanxu Story',
   searchEnabled: true,
   demoMode: false,
   alreadyDonated: false,
@@ -29,8 +29,8 @@ function desktopStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
     phase: 'ready',
     isPackaged: true,
     platform: 'darwin',
-    workspaceRoot: '<HOME>/Documents/Yanxu Story',
-    defaultWorkspaceRoot: '<HOME>/Documents/Yanxu Story',
+    workspaceRoot: '/Users/author/Documents/Yanxu Story',
+    defaultWorkspaceRoot: '/Users/author/Documents/Yanxu Story',
     hadExistingVault: true,
     serverOrigin: 'http://127.0.0.1:45001',
     port: 45001,
@@ -122,7 +122,7 @@ describe('WorkspacePanel', () => {
     render(<WorkspacePanel />);
 
     expect((await screen.findByTestId('workspace-root')).textContent).toContain(
-      '<HOME>/Documents/Yanxu Story',
+      '/Users/author/Documents/Yanxu Story',
     );
     expect(screen.getByTestId('workspace-browser-note').textContent).toContain('NOTES_DIR');
     expect(screen.queryByTestId('workspace-switch')).toBeNull();

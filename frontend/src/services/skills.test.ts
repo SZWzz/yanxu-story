@@ -117,6 +117,67 @@ describe('settings skill client', () => {
       detail: 'skill name must be lowercase kebab-case',
     });
   });
+
+  it('sends manage classification and routing cues through preview and apply', async () => {
+    const classification = {
+      category: 'story-review',
+      category_description: '审阅与校对',
+      when_to_use: ['检查正文', '核对事实'],
+      avoid_when: ['改写正文'],
+    };
+    const payload = {
+      action: 'update' as const,
+      name: 'story-review',
+      content: '---\nname: story-review\ndescription: 审阅\n---\n',
+      expected_hash: FINGERPRINT,
+      category: 'story-review',
+      category_description: '审阅与校对',
+      when_to_use: ['检查正文', '核对事实'],
+      avoid_when: ['改写正文'],
+    };
+    const preview = {
+      project_id: 'alpha',
+      operation: 'manage_skill',
+      summary: 'update Skill story-review',
+      target: '.storyide/skills/story-review/SKILL.md',
+      skill_name: 'story-review',
+      action: 'update',
+      risk: 'high',
+      before_hash: FINGERPRINT,
+      after_hash: 'c'.repeat(64),
+      diff: '-old\n+new\n',
+      reason: '',
+      reversible: true,
+      classification,
+    };
+    respond(200, preview);
+    await expect(previewSettingsSkillManage('alpha', payload)).resolves.toEqual({
+      kind: 'ok',
+      preview,
+    });
+    expect(vi.mocked(fetch)).toHaveBeenLastCalledWith(
+      '/api/agent/skills/manage/preview?project_id=alpha',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      }),
+    );
+
+    respond(200, { ...preview, status: 'applied' });
+    await expect(applySettingsSkillManage('alpha', payload)).resolves.toMatchObject({
+      kind: 'ok',
+      result: { status: 'applied', classification },
+    });
+    expect(vi.mocked(fetch)).toHaveBeenLastCalledWith(
+      '/api/agent/skills/manage/apply?project_id=alpha',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      }),
+    );
+  });
 });
 
 

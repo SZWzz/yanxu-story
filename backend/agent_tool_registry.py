@@ -120,6 +120,10 @@ MAX_STORY_RULES_TOOL_RESULT_CHARS = 80_000
 _TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
     "manage_skill": ("project_skill_write",),
     "install_attached_skill_archive": ("project_skill_write",),
+    # 会话目标三件套是受批准边界约束的写能力，不能因为注册表重建被清空副作用。
+    "get_goal": (),
+    "create_goal": ("agent_goal_write",),
+    "update_goal": ("agent_goal_write",),
     "write_file": ("workspace_write",),
     "apply_patch": ("workspace_write",),
     "run_bash": ("external_process", "workspace_mutation"),
@@ -187,8 +191,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="get_goal",
             description=(
-                "Read the one persisted goal for this Agent session: objective, phase, rounds, "
-                "last blocker/summary, and recent round ledger. No goal returns goal=null."
+                "Read this session's goal: objective, phase, rounds, blocker/summary, "
+                "and round ledger. No goal returns goal=null."
             ),
             args_model=GetGoalArgs,
             category="agent.goal",
@@ -200,8 +204,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="create_goal",
             description=(
-                "Create the session's single persisted goal. Use only for a long objective that "
-                "needs bounded rounds; ordinary one-turn work must not create one."
+                "Create the session's only persisted goal for a long objective needing bounded rounds, "
+                "not one-turn."
             ),
             args_model=CreateGoalArgs,
             category="agent.goal",
@@ -215,8 +219,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="update_goal",
             description=(
-                "Control the current goal: edit its objective, pause, resume, complete with a "
-                "summary, or block with a concrete reason. Completion needs evidence."
+                "Control the goal: edit, pause, resume, complete with summary, or block with a "
+                "reason; complete needs evidence."
             ),
             args_model=UpdateGoalArgs,
             category="agent.goal",
@@ -240,9 +244,9 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="list_skills",
             description=(
-                "List available project-scoped Agent Skills and their category definitions, use/avoid cues, and compact metadata. "
-                "Use categories to reuse an existing classification when installing a Skill. Full SKILL.md content "
-                "is loaded only with view_skill when the workflow needs it."
+                "List Agent Skills with category definitions, use/avoid cues, and compact metadata. "
+                "Use the categories to reuse an existing classification when installing a Skill. Full SKILL.md content "
+                "is loaded only with view_skill when the workflow needs it. "
             ),
             args_model=ListSkillsArgs,
             category="skills.catalog",
@@ -283,9 +287,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="manage_skill",
             description=(
-                "Create, update, delete, or maintain a project Skill under .storyide/skills. "
-                "Ask and auto modes require an explicit approval for this high-risk write; full mode uses the "
-                "session grant. Scripts are stored but never auto-executed."
+                "Manage project Skills in .storyide/skills; writes need approval; scripts never run."
             ),
             args_model=ManageSkillArgs,
             category="skills.write",
@@ -301,10 +303,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="install_attached_skill_archive",
             description=(
-                "Inspect and install the single Skill ZIP attached to the author's current message. "
-                "Inspect its SKILL.md and available category definitions first. Reuse a matching category; create a "
-                "short, clearly defined category only when none fits, then add concise use/avoid cues. Validate the "
-                "package before approval, install it under .storyide/skills, and never execute its scripts."
+                "Inspect and install the single Skill ZIP attached to this message. Read its SKILL.md, "
+                "reuse/define a category with use/avoid cues, then install in .storyide/skills; never execute."
             ),
             args_model=InstallAttachedSkillArchiveArgs,
             category="skills.write",

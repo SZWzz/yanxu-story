@@ -1,9 +1,9 @@
 # StoryIDE DeepSeek Harness 风格 Agent 六阶段实施 Spec
 
-日期：2026-09-14  
-状态：首轮六阶段实施完成；真实 provider canary 与旧兼容路径清理由发布前单独安排  
-实现计划：`docs/superpowers/plans/2026-09-14-deepseek-harness-style-agent-rebuild-plan.md`  
-参考交互：`<VOLUME>/coding/deepseek-harness @ c291e79`  
+日期：2026-09-14
+状态：首轮六阶段实施完成；真实 provider canary 与旧兼容路径清理由发布前单独安排
+实现计划：`docs/superpowers/plans/2026-09-14-deepseek-harness-style-agent-rebuild-plan.md`
+参考交互：`<VOLUME>/coding/deepseek-harness @ c291e79`
 执行底座：`<VOLUME>/coding/pydantic-ai` 与 `backend/agent_harness.py`
 
 ## 0.3 本轮实施记录

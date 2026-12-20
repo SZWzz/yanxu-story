@@ -13,7 +13,7 @@
 
 | 项 | 冻结值 |
 | --- | --- |
-| 分支 / HEAD | `main` / `bcec821e51ea2471be5c8a2817574012471c8d8a` |
+| 分支 / HEAD | `main` / `a8b341aa26be10b2452f9d34144406454df12b4c` |
 | 工作树 | 28 个已跟踪文件修改（+1197 / −147），16 项未跟踪；`git diff \| sha256` = `30f338c5d4ce11fbcb78f7157002bd6642b6ce440028cb14b4acfdd1360aa4bb` |
 | HR 修复状态 | 作为未提交工作树改动存在（不重做、不应用旧 stash：`stash@{0}`「codex: preserve work…」保持不动） |
 | 未跟踪关键文件 | `backend/agent_child_scope.py`、`scripts/summarize_turn_timeline.py`、`tests/agent_runtime/test_child_{material_scope,terminal_state,delegation_admission}.py`、`tests/test_{rss_controlled_probe,turn_timeline_summary,ha06_story_eval_entry}.py`、`docs/implementation/{harness-adoption-repair-acceptance,harness-adoption-repair-progress,story-subagent-deepseek-handoff}.md`、`docs/implementation/reviews/` |

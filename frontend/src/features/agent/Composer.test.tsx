@@ -11,6 +11,10 @@ import { useTreeStore } from '../../state/tree';
 import { useSettingsStore, type ModelSettings } from '../../state/settings';
 import { cancelTurn, fetchLatestAgentContextCompression, sendMessage } from '../../services/agent';
 
+vi.mock('../../services/retrieval', () => ({
+  fetchProviderModels: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
+}));
+
 vi.mock('../../services/story', async () => {
   const actual = await vi.importActual<typeof import('../../services/story')>('../../services/story');
   return {
@@ -773,17 +777,17 @@ describe('composer project context mentions', () => {
         context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
       }],
     });
-    useAgentStore.getState().setDraft('s1', '读取 @沈');
+    useAgentStore.getState().setDraft('s1', '读取 @示例');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
     await waitFor(() => expect(vi.mocked(fetchAgentContextSuggestions)).toHaveBeenCalled());
     expect(vi.mocked(fetchAgentContextSuggestions).mock.calls).toEqual([
-      ['alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) })],
+      ['alpha', '示例', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) })],
     ]);
     fireEvent.click(await screen.findByRole('option', { name: /^示例人物\s+角色$/ }));
     expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
     expect(vi.mocked(fetchAgentContextSuggestions)).toHaveBeenCalledWith(
-      'alpha', '沈', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) }),
+      'alpha', '示例', expect.objectContaining({ limit: 50, signal: expect.any(AbortSignal) }),
     );
 
     vi.mocked(fetchAgentContextSuggestions).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
@@ -875,7 +879,7 @@ describe('composer project context mentions', () => {
         context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
       }],
     });
-    useAgentStore.getState().setDraft('s1', '读取 @沈');
+    useAgentStore.getState().setDraft('s1', '读取 @示例');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('option', { name: /^示例人物/ }));
@@ -891,7 +895,7 @@ describe('composer project context mentions', () => {
     expect(screen.getByTestId('pov-status').textContent).toContain('示例人物');
     expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
 
-    fireEvent.change(composerInput(), { target: { value: '读取 @沈' } });
+    fireEvent.change(composerInput(), { target: { value: '读取 @示例' } });
     const mentionInput = composerInput();
     mentionInput.setSelectionRange(mentionInput.value.length, mentionInput.value.length);
     fireEvent.select(mentionInput);
@@ -1224,6 +1228,24 @@ describe('composer 模型摘要（F03 / U03）', () => {
     expect(summary().textContent).toBe('glm-5.3-flash');
     expect(summary().textContent).not.toContain('openai');
     expect(summary().textContent).not.toContain('未配置模型');
+  });
+
+  it('模型配置就绪后预取模型目录，首次打开选择器无需再等远端请求', async () => {
+    const { fetchProviderModels } = await import('../../services/retrieval');
+    vi.mocked(fetchProviderModels).mockClear();
+    localStorage.clear();
+    useSettingsStore.setState({
+      status: 'ready',
+      settings: settings({
+        provider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'glm-5.3-flash',
+        status: 'configured',
+        hasApiKey: true,
+      }),
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(fetchProviderModels).toHaveBeenCalledWith('alpha'));
   });
 
   it('没配模型时明说没配，并给出设置入口', () => {

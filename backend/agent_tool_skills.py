@@ -104,6 +104,10 @@ def preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mappin
         file_content=args.file_content,
         expected_hash=args.expected_hash,
         reason=args.reason,
+        category=args.category,
+        category_description=args.category_description,
+        when_to_use=args.when_to_use,
+        avoid_when=args.avoid_when,
     )
 
 
@@ -116,6 +120,10 @@ def manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> dict[str, Any]
         file_content=args.file_content,
         expected_hash=args.expected_hash,
         reason=args.reason,
+        category=args.category,
+        category_description=args.category_description,
+        when_to_use=args.when_to_use,
+        avoid_when=args.avoid_when,
     )
     return {"project_id": ctx.project_id, **result}
 

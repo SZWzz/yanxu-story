@@ -147,7 +147,7 @@ PYTHONPATH=tests:. .venv/bin/python scripts/hup_shape_perf_probe.py --out /tmp/h
 
 `docs/implementation/evidence/hup/snapshots/`：`git stash create` 的悬空提交
 `e41bbedc…`（tracked 差异）+ `untracked-sources-20261101.tar.gz`（549 文件，sha256 `af33cd0f…`）。
-它让失败可逐 node 归因；2026-11-02 又用 HEAD `d36fc83` 做 pre-implementation 对照（32 既有/5 发布资产差异/1 fixture/2 新 node），见 `37-head-attribution.md`。
+它让失败可逐 node 归因；2026-11-02 又用 HEAD `e048c9e` 做 pre-implementation 对照（32 既有/5 发布资产差异/1 fixture/2 新 node），见 `37-head-attribution.md`。
 
 ## 5. 视觉证据
 

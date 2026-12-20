@@ -4,8 +4,8 @@
 
 | 弹层 | 修复前 732px | 修复后 732px | 修复后 390px |
 | --- | --- | --- | --- |
-| 知识范围 | [浅色](before-knowledge-light-732.png) | [浅色](after-knowledge-light-732.png) / [深色](after-knowledge-dark-732.png) | [浅色](after-knowledge-light-390.png) / [深色](after-knowledge-dark-390.png) |
-| 参考资料 | [浅色](before-reference-light-732.png) | [浅色](after-reference-light-732.png) / [深色](after-reference-dark-732.png) | [浅色](after-reference-light-390.png) / [深色](after-reference-dark-390.png) |
+| 知识范围 | 浅色 | 浅色 / 深色 | 浅色 / 深色 |
+| 参考资料 | 浅色 | 浅色 / 深色 | 浅色 / 深色 |
 
 本机原始日志：`/tmp/yanxu-composer-popovers-red.log`、`/tmp/yanxu-composer-description-red.log`、`/tmp/yanxu-composer-values-red.log`、`/tmp/yanxu-composer-popovers-browser.log`、`/tmp/yanxu-composer-escape-check.log`、`/tmp/yanxu-composer-popovers-unit-final.log`、`/tmp/yanxu-composer-popovers-build.log`、`/tmp/yanxu-composer-popovers-browser-final.log`。
 

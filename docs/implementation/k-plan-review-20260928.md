@@ -1,6 +1,6 @@
 # K 计划实施审查（2026-09-28）
 
-审查基准：`ab197a7`（Complete K story knowledge and context plan）。结论：发现五项可复现的上下文契约缺陷；现有 K01–K10 通过记录不能证明这些场景已闭合。此为范围有限的代码审查，不是整个仓库无其他缺陷的保证。
+审查基准：`b70cbcc`（Complete K story knowledge and context plan）。结论：发现五项可复现的上下文契约缺陷；现有 K01–K10 通过记录不能证明这些场景已闭合。此为范围有限的代码审查，不是整个仓库无其他缺陷的保证。
 
 本轮未改运行时代码。复现仅用临时合成 vault，不启动 Provider、不读真实稿件、不执行 mutation battery。
 

@@ -126,5 +126,13 @@ def test_third_party_notices_survive_the_license_change() -> None:
     assert (ROOT / "vendor" / "harness" / "THIRD_PARTY_NOTICES.md").is_file()
 
 
+def test_vendor_asset_notices_use_the_current_project_license_and_name() -> None:
+    text = (ROOT / "scripts" / "vendor_assets.py").read_text(encoding="utf-8")
+    assert "Yanxu Story itself is" in text
+    assert "AGPL-3.0-or-later" in text
+    assert "StoryIDE itself is MIT" not in text
+    assert "gamosoft/StoryIDE" not in text
+
+
 def at_least_one_notice(directory: Path) -> bool:
     return any(path.is_file() for path in directory.iterdir())

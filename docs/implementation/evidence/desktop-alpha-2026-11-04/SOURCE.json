@@ -1,10 +1,10 @@
 {
   "version": "0.6.0a1",
   "build_date": "2026-11-04",
-  "source_commit": "9a1369cb6adc5d67e22a6f032737219ef968a8f3",
-  "source_branch": "codex/alpha-build-20261104-3ae95c28",
+  "source_commit": "a148e81352232afd0881516401b2bc95ef7dcf2c",
+  "source_branch": "codex/alpha-build-20261104-bbdb38b0",
   "workflow_run": "https://github.com/SZWzz/yanxu-story/actions/runs/41802535189",
-  "source_archive": "9a1369cb-source.tar",
+  "source_archive": "a148e813-source.tar",
   "source_archive_sha256": "8a4a10af214d5fa455872ee364bd4cc334d1cc60ed59befc78c96261f50fdc0f",
   "targets": [
     "macOS arm64",

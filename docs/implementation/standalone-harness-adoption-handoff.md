@@ -191,8 +191,8 @@ npm --prefix frontend run test:browser > /tmp/gate.log 2>&1
 
 | 项 | 值 |
 | --- | --- |
-| 提交 | `3fb5d31`（125 个文件，+42,657 / −3,617） |
-| 分支 | `codex/heroui-settings-trial` → **新建远端同名分支**（`origin/main` 未动，仍是 `3ee8f4f`） |
+| 提交 | `4f007f8`（125 个文件，+42,657 / −3,617） |
+| 分支 | `codex/heroui-settings-trial` → **新建远端同名分支**（`origin/main` 未动，仍是 `543d599`） |
 | 推送方式 | 普通 `git push -u`（新分支，非 force、未打 tag、未改 `main`、未发布任何索引） |
 | 留在原状 | 工作树另有 **776 项**已暂存改动**不属于本目标**（`.figwright/` 截图、`.playwright-mcp/` 采集、前端其他在建页面等），按"保护现有未提交改动"的约束**原样保留、未提交** |
 | 范围自证 | 提交内容里 `.figwright/`、`.playwright-mcp/` 各 **0** 个文件；`frontend/` 只有 `ChildRuns.tsx` 与其用例（父子任务 Timeline） |

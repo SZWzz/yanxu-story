@@ -4,7 +4,7 @@
 根因不是下载路由写错了，是 `artifact_path` 存的是**这台机器这一刻的绝对路径**：
 
     <REPO>/data/.storyide/deliveries/default/delivery_x.md
-    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 旧 vault 根，文件其实在 yanxu-story/data 下
+    ^^^^^^ 旧 vault 根，文件其实在 yanxu-story/data 下
 
 vault 一旦搬家（换目录、升级副本、恢复到别处），记录就指向一个不存在的地方，
 而文件好好躺在新的 `.storyide/deliveries/<project>/` 里。于是同一个根因长出三个出口：

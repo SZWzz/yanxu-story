@@ -26,7 +26,7 @@
 
 ## 已在隔离分支试过 (a)
 
-分支 `h50/ac51-frontend`（worktree `../yanxu-h50-frontend`，基于 `d36fc83`），把作者工作树的
+分支 `h50/ac51-frontend`（worktree `../yanxu-h50-frontend`，基于 `e048c9e`），把作者工作树的
 `frontend/src` 与 `frontend/browser-tests` 镜像进去后，对 11 个 spec 做机械替换：
 
 ```

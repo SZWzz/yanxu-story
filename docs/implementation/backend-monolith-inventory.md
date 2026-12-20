@@ -4,7 +4,7 @@
 
 - 依据：AST 结构统计 + 逐模块静态 import 图 + 方法级外部调用面（`.name(` 在 `backend/`、`tests/`、`scripts/`、`mcp_server/` 源码语料中的出现次数）+ 关键词职责分类（近似，见 §7）。
 - 工具（未提交、未纳入任何门）：`.scratch/monolith_inventory.py`、`.scratch/monolith_methods.py`、`.scratch/classify_contexts.py`、`.scratch/importers.py`。
-- 树状态：HEAD `9927f0e`，工作树带既有未提交改动。分析对象按下表 sha256 前 12 位锁定；分析期间检测到并发写入者（见 §7）。
+- 树状态：HEAD `bc8c5f3`，工作树带既有未提交改动。分析对象按下表 sha256 前 12 位锁定；分析期间检测到并发写入者（见 §7）。
 
 | 文件 | 行数 | sha256[:12] | 类/主类型 | 方法数 | 表 |
 | --- | --- | --- | --- | --- | --- |

@@ -12,8 +12,8 @@
 
 | 阶段 | 状态 | 结果与证据 |
 | --- | --- | --- |
-| SR00 基线 | 完成 | 操作开始时为 `main` / `bcec821e51ea2471be5c8a2817574012471c8d8a`，312 条已有脏路径；Harness 0.2.0a1 wheel 与 pin 相同。逐路径快照见 [baseline.json](skill-readiness-routing/baseline.json)。 |
-| SR01 资源 | 完成 | 从固定 `f8145f3cb3780e484b340a8cc25170dfe662af27` 按路径取回 15 个技能、85 个来源文件；逐文件哈希和保留的两项当前差异见 [skills-reconciliation.json](skill-readiness-routing/skills-reconciliation.json)。离线 webnovel 测试 22 passed；临时 wheel 安装 15/15 技能可列出、可加载，见 [package proof](skill-readiness-routing/skill-package-install-proof.json)。 |
+| SR00 基线 | 完成 | 操作开始时为 `main` / `a8b341aa26be10b2452f9d34144406454df12b4c`，312 条已有脏路径；Harness 0.2.0a1 wheel 与 pin 相同。逐路径快照见 [baseline.json](skill-readiness-routing/baseline.json)。 |
+| SR01 资源 | 完成 | 从固定 `79b02ddd4f1ea67e4a89eba4305d6a486b42ba80` 按路径取回 15 个技能、85 个来源文件；逐文件哈希和保留的两项当前差异见 [skills-reconciliation.json](skill-readiness-routing/skills-reconciliation.json)。离线 webnovel 测试 22 passed；临时 wheel 安装 15/15 技能可列出、可加载，见 [package proof](skill-readiness-routing/skill-package-install-proof.json)。 |
 | SR02 资格与正文链 | 完成 | `available_tool_names` 保持当前批次含义，新增的部署可用集合经宿主过滤、序列化及恢复保守处理；读正文指导不要求正文写授权。资格回归 6 项和 AgentService E2E 4 项通过。 |
 | SR03 授权说明 | 完成 | ask/auto/full 对 115 个工具的 `allowed`、`requires_user_approval`、`reason` 全部与 SR00 相同；四个定义元数据变化另列在 [SR05 矩阵](skill-readiness-routing/authorization-matrix-sr05.json)，没有权限决策差异。 |
 | SR04 首批与发现 | 完成 | 必需读取能力及其依赖先于可选组；不增加 schema 预算。12k/10k 和实际完整请求结果见 [small-window-readiness.json](skill-readiness-routing/small-window-readiness.json)。AgentService 实测 1 次作者输入、2 次模型请求、2 次只读工具执行、0 次发现、0 次审批。 |

@@ -1,6 +1,6 @@
 # AC51 追加：pre-HUP HEAD 浏览器基线（2026-11-02）
 
-为判断 21 条浏览器失败是否“既有”，在 HEAD `d36fc83`（HUP 前）worktree 用同一 Playwright
+为判断 21 条浏览器失败是否“既有”，在 HEAD `e048c9e`（HUP 前）worktree 用同一 Playwright
 跑受影响 15 个 spec（HEAD 源码 + `vite build` + `record-src-digest`）：
 
 ```sh

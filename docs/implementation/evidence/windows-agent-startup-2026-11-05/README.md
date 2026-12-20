@@ -8,7 +8,7 @@
 
 ## 最小修复 GREEN
 
-`task.patch`：相对固定 27de2780 仅四文件变化；唯一生产修改是 ensure_agent_database 的 staged.open(rb) → r+b，保留真实 fsync、错误传播、原子替换、迁移标记和项目隔离。其余是新回归/冻结回合量具和各平台永久 CI gate。
+`task.patch`：相对固定 d145b25f 仅四文件变化；唯一生产修改是 ensure_agent_database 的 staged.open(rb) → r+b，保留真实 fsync、错误传播、原子替换、迁移标记和项目隔离。其余是新回归/冻结回合量具和各平台永久 CI gate。
 
 `regression-green.txt`：PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_database_windows.py tests/test_agent_database_isolation.py tests/test_agent_store_schema_split.py tests/test_desktop_workspace_contract.py tests/test_backend_bootstrap.py tests/test_desktop_artifacts.py，56 passed，vaultguard clean。
 
@@ -22,6 +22,6 @@
 
 `fixture-initial-terminal-mismatch.txt`：初版普通回合量具错误等待 completed，Mac 实际已 succeeded 而超时；修正为既有产品 succeeded 后 `fixture-macos-green.txt` 通过。没有修改生产终态或屏蔽失败回合。
 
-最终 7 份包已放回 build/early-access-20261105/packages/；旧包完整保留在 packages-before-windows-agent-fix-27de2780。单独修复安装器 windows-agent-fixed/YanxuStorySetup.exe 与最终 Setup.exe 哈希相同。
+最终 7 份包已放回 build/early-access-20261105/packages/；旧包完整保留在 packages-before-windows-agent-fix-d145b25f。单独修复安装器 windows-agent-fixed/YanxuStorySetup.exe 与最终 Setup.exe 哈希相同。
 
 作者正在运行的 App/工作区/凭据、main/HEAD/index 均保持原样。所有模型请求仅到临时本机协议夹具，不代表真实 Provider 或文学质量验收；未覆盖 Windows Setup 安装/升级/卸载交互或签名公证。没有要求删除、重建用户工作区。

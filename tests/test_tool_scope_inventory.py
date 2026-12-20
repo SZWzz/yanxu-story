@@ -474,6 +474,9 @@ INCONCLUSIVE: dict[str, str] = {
     # 但扫不出**被挡**材料 —— 它既不属于「与库无关」，也不属于「有闸门但能问出」。
     # 补测条件：夹具里造一个被挡的位置，看它挡不挡。
     "get_story_time_model": "两档都回位置表（含库内 id），但夹具里没有被挡的位置可验",
+    # 2026-12-20：会话目标读工具（get_goal）读的是应用级 goal 存储，不是项目故事材料。
+    # 夹具的 AgentToolContext 没有配置 AppRuntime，调用如实报 runtime 未配置 ⇒ 量不动。
+    "get_goal": "夹具没有配置应用 runtime 的会话目标存储，无法读取会话目标（与项目故事材料无关）",
 }
 # 控制流工具：本身不读一条记录，产出的是「下一步」（提问、申请声明、把孩子带回来的结论）。
 # 委派工具落这一堆：它自己不读记录；孩子的读走孩子那套只读工具，各自在自己的桶里被判。
@@ -1183,11 +1186,12 @@ def test_a_private_record_never_enters_model_input_in_either_tier(tmp_path):
                 # 与 `test_pinned_gated_tools…` 同一句口径：拒答就是"这一趟没带材料"。
                 # 两档各问一遍以后这一支更容易碰到（`view_skill` 在 POV 档就是拒答）。
                 continue
-            except (ToolArgsInvalid, ToolRejected, StoryEngineQueryError):
+            except (ToolArgsInvalid, ToolRejected, StoryEngineQueryError, RuntimeError):
                 # 2026-11-27：这些是「量不动」（`INCONCLUSIVE` 里已记名），
                 # 不是「带出了材料」：
                 # * `artifact.read` 需要 `operation_journal`，夹具没有；
                 # * `web_search` / `web_fetch` 在离线夹具里按设计拒绝。
+                # * `get_goal` 需要应用 runtime 的会话目标存储，夹具没有配置。
                 # 这条判据遍历**所有**工具，所以必须容忍它们。
                 continue
         if name == "get_story_relationship":

@@ -43,7 +43,7 @@ def main():
             result.update(platform=data['platform'], arch=data['arch'])
             results.append(result)
     assert len(results) == 4
-    output = {'ok': True, 'targets': results, 'source': 'frozen 27de2780 snapshot'}
+    output = {'ok': True, 'targets': results, 'source': 'frozen d145b25f snapshot'}
     (EVIDENCE / 'packaged-ui-validation.json').write_text(json.dumps(output, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(output, indent=2))
 

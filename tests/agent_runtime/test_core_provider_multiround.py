@@ -1,6 +1,6 @@
 """真 Provider Adapter ×「先调工具、再答正文」的回合 —— P10 差分量具查出来的那条接缝。
 
-`scripts/p10_engine_contract_probe.py` 把 `fb2e21e` 与当前树对着同一个桩（sha256 钉死）各跑一遍，
+`scripts/p10_engine_contract_probe.py` 把 `640cfb4` 与当前树对着同一个桩（sha256 钉死）各跑一遍，
 量出：带 ≥1 次工具调用的回合在新引擎上一律 `run_failed(invalid_model_output)`，旧引擎能答出正文。
 服务端的来源是 `agent_service.py` 那句 `raise ValueError("assistant output is empty")` ——
 三个正文来源 `result.output / completion_payload["text"] / assistant_text` 同时为空。

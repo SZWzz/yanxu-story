@@ -13,7 +13,7 @@
 
 用法：
     .venv/bin/python scripts/p01_rss_controlled.py \
-        --baseline /tmp/baseline-3ee8f4f \
+        --baseline /tmp/baseline-543d599 \
         --candidate . \
         --runs 3 --out /tmp/rss-controlled.json
 """

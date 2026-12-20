@@ -456,7 +456,7 @@ Run: `npm --prefix frontend run build`
 Expected: 构建成功，`frontend/agent-react.js` 的 mtime 更新
 
 Run: `npm --prefix frontend run test:browser:app -- --project=legacy --reporter=line`
-Expected: **74 passed，0 failed**（2026-09-19 在 `d1d5d14` 上用干净 `.playwright-data` 实测）。若数量不符，说明冻结的源码状态与记录不符——**这是必须上报的基线漂移，不要靠调整测试来让它通过**。
+Expected: **74 passed，0 failed**（2026-09-19 在 `a55df5c` 上用干净 `.playwright-data` 实测）。若数量不符，说明冻结的源码状态与记录不符——**这是必须上报的基线漂移，不要靠调整测试来让它通过**。
 
 注意：测量前必须删掉 `.playwright-data/`。残留的半截测试库会造成测试间污染，产生假的失败（本次实测中曾出现「1 failed」，清库后复测全绿）。
 

@@ -16,15 +16,15 @@
 
 ## 2. 基线及分支差异
 
-**本方案的实施目标锁定为 `<REPO>`（main，HEAD `93fa648`）的当前源码快照。** 本会话在这棵树工作，不据此推断某个已启动服务的导入路径。其他工作树的工具/schema 不能拷入 TR01；如以后切换目标，先重做 TR00，更新目录和同树 token 基线再继续。
+**本方案的实施目标锁定为 `<REPO>`（main，HEAD `2d7d9c7`）的当前源码快照。** 本会话在这棵树工作，不据此推断某个已启动服务的导入路径。其他工作树的工具/schema 不能拷入 TR01；如以后切换目标，先重做 TR00，更新目录和同树 token 基线再继续。
 
 2026-10-08 再次从三棵树分别调用目录构造和实际 visible_definitions 导出，结果如下。JSON 含工具名、分类、原生 schema、授权元数据、路径/HEAD 与关键源文件 SHA-256，见 [导出与差分](../../implementation/tool-routing-audit-2026-10-08/README.md)。导出不执行 handler、不启动 app、不读项目库。
 
 | 源树 | 注册 | ask/auto 可见 | full 可见 | novel 扩展可见 | run_bash 注册 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| current-main（93fa648） | 79 | 64 | 65 | 48 | 是；仅 full 可见 |
-| story-graph-canvas（758076d） | 81 | 66 | 67 | 50 | 是；仅 full 可见 |
-| agent-author-workflow（777107b） | 81 | 66 | 67 | 50 | 是；仅 full 可见 |
+| current-main（2d7d9c7） | 79 | 64 | 65 | 48 | 是；仅 full 可见 |
+| story-graph-canvas（931e623） | 81 | 66 | 67 | 50 | 是；仅 full 可见 |
+| agent-author-workflow（7b9772f） | 81 | 66 | 67 | 50 | 是；仅 full 可见 |
 
 实施后的同树测量见 [tool-routing-baseline-2026-10-08.json](../../implementation/tool-routing-baseline-2026-10-08.json)：80 个注册工具（14 个 legacy）、ask 可见 65 个、full 可见 66 个。它记录当前未提交工作树的关键源 hash、schema 估算及 63 条正例/61 条负例烟雾结果，不取代人工标注评测。
 
@@ -33,7 +33,7 @@
 
 用户给出的 `story-graph-canvas` 工作树基线：81 个注册工具，普通授权模式可见 66 个，估算 12,135 tokens；小说工具 50 个，估算 9,261 tokens。该工作树已有统一请求预算模块。
 
-本方案在当前 `<REPO>` 工作树核验，HEAD 为 `93fa648`，存在同期未提交修改。当前目录是 **79 个注册工具 / 14 个 legacy / 普通模式可见 64 个 / full 可额外开放 run_bash**。模型可见 JSON 声明紧凑序列化后为 **47,156 UTF-8 字节 / 估算 11,829 tokens**；小说部分 **48 个 / 35,657 字节 / 估算 8,954 tokens**。这是名称、描述、参数 schema 的测量，不包含工具实现与项目内容。
+本方案在当前 `<REPO>` 工作树核验，HEAD 为 `2d7d9c7`，存在同期未提交修改。当前目录是 **79 个注册工具 / 14 个 legacy / 普通模式可见 64 个 / full 可额外开放 run_bash**。模型可见 JSON 声明紧凑序列化后为 **47,156 UTF-8 字节 / 估算 11,829 tokens**；小说部分 **48 个 / 35,657 字节 / 估算 8,954 tokens**。这是名称、描述、参数 schema 的测量，不包含工具实现与项目内容。
 
 测量只导入工具目录，用不会执行的 stub handler 构建定义；按 OpenAI function 包装序列化，`ensure_ascii=False, separators=(",", ":")`；复用当前 `backend/context_builder.py#estimate_context_tokens` 的函数体。估算不是真实 tokenizer 或账单数据；不同包装格式的结果不可直接相减。
 

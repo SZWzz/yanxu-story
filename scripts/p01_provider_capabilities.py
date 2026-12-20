@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-PI_REPO = Path("<UPSTREAM>")
+PI_REPO = Path(os.environ.get("YANXU_PI_REPO", "/nonexistent/yanxu-pi-upstream"))
 COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
 AI_TYPES = "packages/ai/src/types.ts"
 

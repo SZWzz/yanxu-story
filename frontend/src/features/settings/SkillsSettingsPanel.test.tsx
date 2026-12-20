@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -317,6 +317,254 @@ describe('SkillsSettingsPanel', () => {
     vi.mocked(fetchSettingsSkills).mockResolvedValue({ kind: 'failed', detail: '目录不可读' });
     render(<SkillsSettingsPanel projectId="alpha" />);
     expect((await screen.findByRole('alert')).textContent).toContain('目录不可读');
+  });
+});
+
+function editorCategoryTrigger(): HTMLElement {
+  const trigger = screen
+    .getAllByRole('button', { name: /技能分类/ })
+    .find((candidate) => candidate.getAttribute('aria-haspopup') === 'listbox');
+  if (!trigger) throw new Error('No category listbox trigger found');
+  return trigger;
+}
+
+async function chooseEditorCategory(optionLabel: string) {
+  fireEvent.click(editorCategoryTrigger());
+  fireEvent.click(await screen.findByRole('option', { name: optionLabel }));
+}
+
+describe('SkillsSettingsPanel manage classification', () => {
+  it('creates a skill with a category and routing cues, and applies the previewed payload', async () => {
+    vi.mocked(previewSettingsSkillManage).mockImplementation(async (_projectId, payload) => ({
+      kind: 'ok',
+      preview: {
+        ...PREVIEW,
+        action: payload.action,
+        skill_name: payload.name,
+        summary: `${payload.action} Skill ${payload.name}`,
+        target: `.storyide/skills/${payload.name}/SKILL.md`,
+        classification: {
+          category: payload.category ?? 'unclassified',
+          category_description: '审阅与校对',
+          when_to_use: payload.when_to_use ?? [],
+          avoid_when: payload.avoid_when ?? [],
+        },
+      },
+    }));
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    fireEvent.click(screen.getByRole('button', { name: '新建技能' }));
+    const content = '---\nname: chapter-check\ndescription: 逐步检查正文\n---\n\n正文\n';
+    fireEvent.change(screen.getByLabelText('技能名称'), { target: { value: 'chapter-check' } });
+    fireEvent.change(screen.getByLabelText('SKILL.md 内容'), { target: { value: content } });
+    await chooseEditorCategory('审阅与校对');
+    fireEvent.change(screen.getByLabelText('什么时候使用'), {
+      target: { value: '检查正文\n核对事实，检查人物' },
+    });
+    fireEvent.change(screen.getByLabelText('什么时候不用'), {
+      target: { value: '改写正文、润色全文' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+
+    expect(await screen.findByText('create Skill chapter-check')).toBeTruthy();
+    const payload = {
+      action: 'create',
+      name: 'chapter-check',
+      content,
+      category: 'story-review',
+      when_to_use: ['检查正文', '核对事实', '检查人物'],
+      avoid_when: ['改写正文', '润色全文'],
+    };
+    expect(previewSettingsSkillManage).toHaveBeenCalledWith('alpha', payload);
+    const previewSection = screen.getByRole('region', { name: '技能变更预览' });
+    expect(within(previewSection).getByText('审阅与校对')).toBeTruthy();
+    expect(within(previewSection).getByText('检查正文；核对事实；检查人物')).toBeTruthy();
+    expect(within(previewSection).getByText('改写正文；润色全文')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认应用' }));
+    await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith('alpha', payload));
+  });
+
+  it('previews and applies unclassified defaults for a new skill without routing cues', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    fireEvent.click(screen.getByRole('button', { name: '新建技能' }));
+    const content = '---\nname: plain-skill\ndescription: 默认分类\n---\n\n正文\n';
+    fireEvent.change(screen.getByLabelText('技能名称'), { target: { value: 'plain-skill' } });
+    fireEvent.change(screen.getByLabelText('SKILL.md 内容'), { target: { value: content } });
+    expect(editorCategoryTrigger().textContent).toContain('未归类');
+    expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('什么时候不用') as HTMLTextAreaElement).value).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+    expect(await screen.findByText('create Skill plain-skill')).toBeTruthy();
+    const payload = {
+      action: 'create',
+      name: 'plain-skill',
+      content,
+      category: 'unclassified',
+      when_to_use: [],
+      avoid_when: [],
+    };
+    expect(previewSettingsSkillManage).toHaveBeenCalledWith('alpha', payload);
+
+    fireEvent.click(screen.getByRole('button', { name: '确认应用' }));
+    await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith('alpha', payload));
+  });
+
+  it('loads existing classification when editing and previews updated values', async () => {
+    const existingContent = '---\nname: story-review\ndescription: 审阅正文\n---\n\n# Review\n\n保持作者声音。\n';
+    vi.mocked(viewSettingsSkill).mockResolvedValue({
+      kind: 'ok',
+      skill: {
+        ...PROJECT_VIEW,
+        content: existingContent,
+        metadata: {
+          ...PROJECT_VIEW.metadata,
+          category: 'story-review',
+          when_to_use: ['检查正文'],
+          avoid_when: ['改写正文'],
+        },
+      },
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看技能 story-review' }));
+    expect(await screen.findByRole('heading', { name: 'story-review' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+
+    expect(editorCategoryTrigger().textContent).toContain('审阅与校对');
+    expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('检查正文');
+    expect((screen.getByLabelText('什么时候不用') as HTMLTextAreaElement).value).toBe('改写正文');
+
+    await chooseEditorCategory('正文写作');
+    fireEvent.change(screen.getByLabelText('什么时候使用'), {
+      target: { value: '核对事实、检查正文\n校对错字' },
+    });
+    fireEvent.change(screen.getByLabelText('什么时候不用'), {
+      target: { value: '改写正文\n代写全文' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+
+    expect(await screen.findByText('update Skill story-review')).toBeTruthy();
+    const payload = {
+      action: 'update',
+      name: 'story-review',
+      content: existingContent,
+      expected_hash: FINGERPRINT,
+      category: 'story-writing',
+      when_to_use: ['核对事实', '检查正文', '校对错字'],
+      avoid_when: ['改写正文', '代写全文'],
+    };
+    expect(previewSettingsSkillManage).toHaveBeenCalledWith('alpha', payload);
+
+    fireEvent.click(screen.getByRole('button', { name: '确认应用' }));
+    await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith('alpha', payload));
+  });
+
+  it('offers a dynamic option when editing a skill with a custom category', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看技能 story-review' }));
+    expect(await screen.findByRole('heading', { name: 'story-review' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+
+    const trigger = editorCategoryTrigger();
+    expect(trigger.textContent).toContain('自定义：review');
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('option', { name: '自定义：review' })).toBeTruthy();
+    expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('什么时候不用') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('falls back to unclassified and empty hints when the viewed skill has no metadata', async () => {
+    vi.mocked(viewSettingsSkill).mockResolvedValue({
+      kind: 'ok',
+      skill: { ...PROJECT_VIEW, metadata: undefined },
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看技能 story-review' }));
+    expect(await screen.findByRole('heading', { name: 'story-review' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+
+    expect(editorCategoryTrigger().textContent).toContain('未归类');
+    expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('什么时候不用') as HTMLTextAreaElement).value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+    expect(await screen.findByText('update Skill story-review')).toBeTruthy();
+    expect(previewSettingsSkillManage).toHaveBeenCalledWith('alpha', {
+      action: 'update',
+      name: 'story-review',
+      content: PROJECT_VIEW.content,
+      expected_hash: FINGERPRINT,
+      category: 'unclassified',
+      when_to_use: [],
+      avoid_when: [],
+    });
+  });
+
+  it('keeps a preview stale through any field edit until the change is re-previewed', async () => {
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    fireEvent.click(screen.getByRole('button', { name: '新建技能' }));
+    const firstContent = '---\nname: stale-skill\ndescription: v1\n---\n\n正文一\n';
+    fireEvent.change(screen.getByLabelText('技能名称'), { target: { value: 'stale-skill' } });
+    fireEvent.change(screen.getByLabelText('SKILL.md 内容'), { target: { value: firstContent } });
+    fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+    expect(await screen.findByText('create Skill stale-skill')).toBeTruthy();
+
+    const confirm = () => screen.getByRole('button', { name: '确认应用' }) as HTMLButtonElement;
+    const staleText = '分类、提示或内容已修改，请更新预览后再保存。';
+    expect(confirm().disabled).toBe(false);
+    expect(screen.queryByText(staleText)).toBeNull();
+
+    let previewCalls = 1;
+    const repreview = async () => {
+      fireEvent.click(screen.getByRole('button', { name: '预览变更' }));
+      previewCalls += 1;
+      await waitFor(() => expect(previewSettingsSkillManage).toHaveBeenCalledTimes(previewCalls));
+      await waitFor(() => expect(confirm().disabled).toBe(false));
+      expect(screen.queryByText(staleText)).toBeNull();
+    };
+    const expectStale = async () => {
+      expect(await screen.findByText(staleText)).toBeTruthy();
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(confirm());
+      expect(applySettingsSkillManage).not.toHaveBeenCalled();
+    };
+
+    await chooseEditorCategory('正文写作');
+    await expectStale();
+    await repreview();
+
+    fireEvent.change(screen.getByLabelText('什么时候使用'), { target: { value: '检查正文' } });
+    await expectStale();
+    await repreview();
+
+    fireEvent.change(screen.getByLabelText('什么时候不用'), { target: { value: '改写正文' } });
+    await expectStale();
+    await repreview();
+
+    const secondContent = '---\nname: stale-skill\ndescription: v2\n---\n\n正文二\n';
+    fireEvent.change(screen.getByLabelText('SKILL.md 内容'), { target: { value: secondContent } });
+    await expectStale();
+    await repreview();
+
+    fireEvent.change(screen.getByLabelText('技能名称'), { target: { value: 'stale-skill-2' } });
+    await expectStale();
+    await repreview();
+    expect(await screen.findByText('create Skill stale-skill-2')).toBeTruthy();
+
+    fireEvent.click(confirm());
+    await waitFor(() => expect(applySettingsSkillManage).toHaveBeenCalledWith('alpha', {
+      action: 'create',
+      name: 'stale-skill-2',
+      content: secondContent,
+      category: 'story-writing',
+      when_to_use: ['检查正文'],
+      avoid_when: ['改写正文'],
+    }));
   });
 });
 

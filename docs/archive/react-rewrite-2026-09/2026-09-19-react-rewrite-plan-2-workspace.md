@@ -12,7 +12,7 @@
 
 > **文中 `§x.y` 的指代：** 未加书名号或路径限定的 `§x.y` 一律指**上面那份切片设计文档**的章节（例如「§5.2」= 切片设计的 oracle 汇合机制一节，「§7」= 切片设计的验收与停止条件一节）。指向总设计文档时会写全「总设计 §x.y」。
 >
-> **计划起点提交：** `1ad9486`（分支 `rewrite/react-frontend` 在本计划开始时的头部）。收口的冻结核对以它为起点。
+> **计划起点提交：** `4b1ed3a`（分支 `rewrite/react-frontend` 在本计划开始时的头部）。收口的冻结核对以它为起点。
 **上游设计（总）：** [`2026-09-19-react-rewrite-design.md`](../specs/2026-09-19-react-rewrite-design.md)
 **计划 1 收口（开工前必读 §3、§5、§6）：** [`../../implementation/react-rewrite-plan-1.md`](../../implementation/react-rewrite-plan-1.md)
 
@@ -67,7 +67,7 @@
 
 **开工前的两条工作区前置项（由所有者处置，不在任何 Task 内）**
 
-1. `docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md` 在当前工作区处于**已删除未暂存**状态（该文件已在 `1ad9486` 提交）。本计划引用它，且收口的 `git status --short` 判据要求工作区干净。
+1. `docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md` 在当前工作区处于**已删除未暂存**状态（该文件已在 `4b1ed3a` 提交）。本计划引用它，且收口的 `git status --short` 判据要求工作区干净。
 2. `frontend/.bin` 是一个指向 `/tmp/zustest/node_modules/.bin` 的悬空符号链接（未跟踪）。它会让 `git status --short` 非空。
 
 ---
@@ -5373,7 +5373,7 @@ Expected: 输出表格 + 判定。**把这张表逐字抄进收口记录**（它
 在 `oracle-workspace.spec.mjs` 顶部注释与收口记录里都写清：
 
 > **CI 覆盖范围（实测更正，务必读全）**：`.github/workflows/quality.yml` 会**缓存或生成字体载荷**（字体缓存键取自 `fetch-cjk-font.py`），随后跑 `gate:app`（含 `build:app`）并**不加 project 过滤**地跑 `test:browser` —— 该 workflow 的注释明确写着「载荷已就绪，故两个 project 全跑：legacy 与 next（新版 shell / 设计守卫 / **oracle 对照**）」。**因此 oracle 在 CI 里会跑，且「CI 绿」包含它的通过**；CI 里 oracle 变红是**真实信号**，不得当成基础设施噪声。
-> **本地例外**：本机或任何**没有**字体载荷的环境里，`hasFontPayload` 守卫会跳过 next 的 dev server，此时 next/oracle 根本不会启动 → 那种情况下的「绿」**不**包含 oracle，必须显式说明。本计划早期版本曾沿用「CI 不覆盖 next」的旧结论，那句已随字体缓存上线失效（`d13d164`）。
+> **本地例外**：本机或任何**没有**字体载荷的环境里，`hasFontPayload` 守卫会跳过 next 的 dev server，此时 next/oracle 根本不会启动 → 那种情况下的「绿」**不**包含 oracle，必须显式说明。本计划早期版本曾沿用「CI 不覆盖 next」的旧结论，那句已随字体缓存上线失效（`dac8b12`）。
 
 - [ ] **Step 5: 提交**
 
@@ -5553,7 +5553,7 @@ Run: `git diff --stat docs/implementation/behavior-inventory.md` → 只增了�
 
 Run:
 ```bash
-git log --oneline 1ad9486..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js
+git log --oneline 4b1ed3a..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js
 ```
 Expected: **空输出**（冻结路径在本计划期间零提交）
 
@@ -5573,7 +5573,7 @@ Expected: **空输出**（`docs/superpowers/specs/2026-09-19-react-rewrite-plan-
 > **这一行的两处更正是收口时改的**（原文写 `../../plans/…` 与「2026-09-19」）。本节 snippet 住在
 > `docs/superpowers/plans/` 里，`../../plans/` 会解析到不存在的 `docs/plans/`；落地目标是**设计文档**
 > （`docs/superpowers/specs/`），从那里出发正确的是 `../plans/…`。Task 11 Fix pass 1 已经按实测把
-> 设计文档里的那一行改对（`8b5b9c4`），这里同步——否则照抄本节会把那条死链接再种回去。
+> 设计文档里的那一行改对（`978f34b`），这里同步——否则照抄本节会把那条死链接再种回去。
 > 完成日期同理：收口发生在 2026-09-20。
 
 - [ ] **Step 7: 最终全量门禁**

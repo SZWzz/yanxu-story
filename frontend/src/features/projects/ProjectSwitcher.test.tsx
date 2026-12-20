@@ -31,7 +31,7 @@ const catalog: ProjectCatalog = {
     { id: 'rainy-letters', name: '雨夜的三封信', description: '', isImplicit: false, conversations: 12, documents: 31 },
   ],
   unclaimed: [{ id: 'legacy', hasStoryData: true, conversations: 4, documents: 0 }],
-  workspaceRoot: '<HOME>/Documents/Yanxu Story',
+  workspaceRoot: '/Users/author/Documents/Yanxu Story',
 };
 
 beforeEach(() => {
@@ -94,7 +94,7 @@ describe('ProjectSwitcher', () => {
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
 
     const line = await screen.findByTestId('new-project-workspace');
-    expect(line.textContent).toContain('<HOME>/Documents/Yanxu Story');
+    expect(line.textContent).toContain('/Users/author/Documents/Yanxu Story');
     // 项目隔离的保证说在上面那句正文里，不再在小字里重复一遍。
     expect(screen.getByText(/和当前项目完全分开/)).toBeTruthy();
   });

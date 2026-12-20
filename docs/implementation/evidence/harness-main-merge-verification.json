@@ -1,7 +1,7 @@
 {
   "date": "2026-10-17",
-  "baseline_main": "3ee8f4f138a9e3133eb68ad0eac600a571367692",
-  "adoption_head": "391dcaef2150b31f5fc706b2bdc371982a659c94",
+  "baseline_main": "543d59973f8553127ae6626df7c7269d49bd6212",
+  "adoption_head": "254d3e7bd5c8486e78e490bcea3fd164664ab9dc",
   "full_python": {
     "passed": 4601,
     "failed": 37,
@@ -114,7 +114,7 @@
     {
       "name": "final_install",
       "command": "PYTHONPATH=tests .venv/bin/python scripts/p10_install_start_proof.py",
-      "source_commit": "61e7533",
+      "source_commit": "1fc0813",
       "exit_code": 0,
       "filename": "storyide-merge-install-final.log",
       "sha256": "a412b913621b245eefc39ccc46e6b671ef664bf2cf207604823a9d67e9bb2758"

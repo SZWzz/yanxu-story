@@ -137,7 +137,7 @@ describe('StoryGraphWorkspace', () => {
   it('locates a search result with its relationship context restored', async () => {
     renderWorkspace();
     await screen.findByRole('button', { name: '示例人物' });
-    fireEvent.change(screen.getByRole('searchbox', { name: '搜索节点' }), { target: { value: '沈' } });
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索节点' }), { target: { value: '示例' } });
     const results = await screen.findByRole('region', { name: '节点搜索结果' });
     fireEvent.click(within(results).getByRole('button', { name: '定位示例人物' }));
     expect(screen.getByRole('searchbox', { name: '搜索节点' })).toHaveProperty('value', '');
@@ -728,7 +728,7 @@ describe('图谱搜索', () => {
         nodes: [
           {
             id: 'ent_1', type: 'entity', kind: 'character', label: '示例人物', status: 'active', level: 0,
-            aliases: ['示例人物'], summary: '守灯人，右手有旧伤。',
+            aliases: ['示例人物别名'], summary: '守灯人，右手有旧伤。',
           },
           { id: 'ent_2', type: 'entity', kind: 'place', label: '城北驿站', status: 'active', level: 0 },
         ],
@@ -740,11 +740,11 @@ describe('图谱搜索', () => {
     renderWorkspace();
     await screen.findByRole('button', { name: '示例人物' });
 
-    fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: '示例人物' } });
+    fireEvent.change(screen.getByLabelText('搜索节点'), { target: { value: '示例人物别名' } });
 
     const results = await screen.findByRole('region', { name: '节点搜索结果' });
     expect(within(results).getByRole('button', { name: '定位示例人物' })).toBeTruthy();
-    expect(within(results).getByTestId('graph-search-why').textContent).toContain('别名：示例人物');
+    expect(within(results).getByTestId('graph-search-why').textContent).toContain('别名：示例人物别名');
   });
 
   it('按简介搜到资料', async () => {

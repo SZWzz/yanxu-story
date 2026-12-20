@@ -11,7 +11,7 @@
 | 项 | 实测值 |
 | --- | --- |
 | 分支 | `main` |
-| HEAD | `94d0523ec121571d77e68558ba2ef095652f869f`（`feat(agent): restructure composer interaction`, 2026-10-05） |
+| HEAD | `034173f83beb92c7518d2d7148afc4965a444ebb`（`feat(agent): restructure composer interaction`, 2026-10-05） |
 | 已跟踪修改 | 34 个文件（未暂存） |
 | 未跟踪 | 54 条（含本专项新增 2 个测试文件） |
 | 项目解释器 | `.venv\Scripts\python.exe` → Python 3.12.14（MSC v.1944 64 bit）；裸 `python` 不是项目环境 |

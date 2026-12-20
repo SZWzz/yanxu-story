@@ -17,7 +17,7 @@
  },
  "python": "<REPO>/.venv/bin/python",
  "trees": {
-  "baseline": "/private/tmp/baseline-3ee8f4f",
+  "baseline": "/private/tmp/baseline-543d599",
   "candidate": "<REPO>"
  },
  "attempts": {
@@ -67,7 +67,7 @@
  "records": [
   {
    "tree": "baseline",
-   "root": "/private/tmp/baseline-3ee8f4f",
+   "root": "/private/tmp/baseline-543d599",
    "run": 1,
    "load1_before": 1.6,
    "load1_after": 1.6,
@@ -77,7 +77,7 @@
    "rss_after_import_kib": 98928,
    "rss_after_startup_kib": 108608,
    "health_status": 200,
-   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "main_file": "/private/tmp/baseline-543d599/backend/main.py",
    "valid": true
   },
   {
@@ -112,7 +112,7 @@
   },
   {
    "tree": "baseline",
-   "root": "/private/tmp/baseline-3ee8f4f",
+   "root": "/private/tmp/baseline-543d599",
    "run": 2,
    "load1_before": 1.6,
    "load1_after": 1.79,
@@ -122,12 +122,12 @@
    "rss_after_import_kib": 99232,
    "rss_after_startup_kib": 108912,
    "health_status": 200,
-   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "main_file": "/private/tmp/baseline-543d599/backend/main.py",
    "valid": true
   },
   {
    "tree": "baseline",
-   "root": "/private/tmp/baseline-3ee8f4f",
+   "root": "/private/tmp/baseline-543d599",
    "run": 3,
    "load1_before": 1.79,
    "load1_after": 1.79,
@@ -137,7 +137,7 @@
    "rss_after_import_kib": 98912,
    "rss_after_startup_kib": 108576,
    "health_status": 200,
-   "main_file": "/private/tmp/baseline-3ee8f4f/backend/main.py",
+   "main_file": "/private/tmp/baseline-543d599/backend/main.py",
    "valid": true
   },
   {

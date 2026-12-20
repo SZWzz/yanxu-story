@@ -8,7 +8,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| HEAD | `d36fc83` |
+| HEAD | `e048c9e` |
 | 开工时 tracked 修改 | 见 §1.1（保留原状，未 reset/未恢复整树） |
 | 解释器 | `.venv/bin/python`（3.12）；`pip` 的 shebang 指向已删除的旧路径，只能用 `python -m pip` |
 | 旧 MCP Server | `mcp_server/`（外部 AI 操作 Yanxu），本轮不动 |

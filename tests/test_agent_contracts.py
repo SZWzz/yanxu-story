@@ -485,7 +485,67 @@ def test_command_code_uses_its_own_endpoint_and_namespaced_model(tmp_path):
         store, _live_snapshot(store), provider="command-code", model=endpoint["model"],
         session_id="agent-session-9",
     )
-    assert stream_fn.header_builder({}) == {}, "别家品牌不该收到一个没声明过的会话头"
+    assert stream_fn.header_builder({}) == {"CommandCode-Session-Id": "agent-session-9"}, (
+        "Command Code 的每一条 Provider 推理请求都要求带会话头"
+    )
+    headers = {key.lower(): value for key, value in stream_fn.build_headers("command-code-secret").items()}
+    assert headers["commandcode-session-id"] == "agent-session-9"
+    assert "x-opencode-session" not in headers
+
+
+def test_command_code_session_title_request_reuses_the_agent_conversation_identity(tmp_path, monkeypatch):
+    """会话标题算同一段对话里的请求，不能另开一个会话身份。"""
+    import backend.agent_service as agent_service_module
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(store, provider="command-code", api_key="secret")
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kw: core_script(output_text="ok"),
+    )
+    captured = {}
+
+    class TitleProvider:
+        def generate(self, request):
+            captured["request"] = request
+            return ai_module.ModelResult(
+                status="succeeded",
+                text="一个短标题",
+                output="一个短标题",
+                provider="command-code",
+                model=request.model or "deepseek/deepseek-v4-flash",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    async def exercise():
+        session = service.create_session("alpha")
+        session_id = session["id"]
+        await service.submit_message(
+            "alpha", session_id, request_id="title-request-1", content="你好"
+        )
+        for _ in range(300):
+            turn = service.timeline("alpha", session_id)["turns"][0]
+            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("turn did not finish")
+        original = agent_service_module.provider_for
+        monkeypatch.setattr(agent_service_module, "provider_for", lambda *_a, **_kw: TitleProvider())
+        try:
+            await service.auto_title_session("alpha", session_id)
+        finally:
+            monkeypatch.setattr(agent_service_module, "provider_for", original)
+        return session_id
+
+    session_id = _run(exercise())
+    request = captured["request"]
+    assert request.task == "agent_session_title"
+    assert request.metadata == {"provider_session_id": session_id}
+    headers = {key.lower(): value for key, value in ai_module._command_code_headers(request).items()}
+    assert headers["commandcode-session-id"] == session_id
 
 
 def test_public_timeline_excludes_message_history_and_internal_protocol_fields(tmp_path):

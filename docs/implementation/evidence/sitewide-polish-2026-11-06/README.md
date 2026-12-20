@@ -4,14 +4,14 @@
 
 ## 精修结果
 
-- [深色桌面图谱详情](graph-detail-dark-1440.png)
-- [浅色桌面图谱详情](graph-detail-light-1440.png)
-- [深色手机图谱详情](graph-detail-dark-390.png)
-- [浅色手机图谱详情](graph-detail-light-390.png)
-- [深色手机交付列表](delivery-dark-390.png)
-- [浅色手机交付列表](delivery-light-390.png)
-- [深色桌面交付列表](delivery-dark-1440.png)
-- [浅色桌面交付列表](delivery-light-1440.png)
+- 深色桌面图谱详情
+- 浅色桌面图谱详情
+- 深色手机图谱详情
+- 浅色手机图谱详情
+- 深色手机交付列表
+- 浅色手机交付列表
+- 深色桌面交付列表
+- 浅色桌面交付列表
 
 ## 全站检查
 
@@ -19,11 +19,11 @@
 
 - [初始主面指标](before/metrics.json)
 - [补查指标](survey/metrics.json)
-- [手机知识检索设置](survey/settings-知识检索-dark-390.png)
-- [手机外观设置](survey/settings-外观-dark-390.png)
-- [手机资料事实面](survey/materials-事实-dark-390.png)
-- [手机资料记忆面](survey/materials-记忆-dark-390.png)
-- [手机蓝图](survey/blueprint-dark-390.png)
+- 手机知识检索设置
+- 手机外观设置
+- 手机资料事实面
+- 手机资料记忆面
+- 手机蓝图
 
 ## 验证记录
 

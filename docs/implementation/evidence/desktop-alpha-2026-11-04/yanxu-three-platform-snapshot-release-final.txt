@@ -1,5 +1,5 @@
 .....................                                                    [100%]
-[vaultguard] clean: no test touched <repo>/build/early-access-20261104/3ae95c28/data/.storyide
+[vaultguard] clean: no test touched <repo>/build/early-access-20261104/bbdb38b0/data/.storyide
 
 =============================== warnings summary ===============================
 ../../../.venv/lib/python3.12/site-packages/starlette/testclient.py:53

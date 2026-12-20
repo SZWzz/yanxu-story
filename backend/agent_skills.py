@@ -30,6 +30,7 @@ import yaml
 from .agent_limits import bounded_value
 from .resource_paths import resource_root
 from .agent_skill_routing import (
+    MAX_SKILL_ROUTING_CUES,
     SKILL_CATEGORIES,
     SKILL_CATEGORY_DEFINITIONS,
     SKILL_UNCLASSIFIED_DESCRIPTION,
@@ -349,28 +350,79 @@ class SkillRuntime:
         except ValueError:
             return f"builtin/{path.name}"
 
-    def _routing_metadata(self, directory: Path, skill_fingerprint: str) -> dict[str, Any]:
-        """Read classification only while it is bound to the current SKILL.md bytes."""
+    def _legacy_routing_metadata(self, frontmatter: Mapping[str, Any]) -> dict[str, Any]:
+        """Read pre-sidecar routing hints from SKILL.md metadata.
 
-        fallback = {
-            "category": "unclassified",
-            "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
-            "when_to_use": [],
-            "avoid_when": [],
-        }
+        Older hand-authored Skills stored ``metadata.category`` / ``when_to_use`` /
+        ``avoid_when`` directly. They remain hints only; malformed values must
+        not hide the Skill itself, so any invalid field falls back to the
+        unclassified shape rather than raising.
+        """
+
+        metadata = frontmatter.get("metadata")
+        if not isinstance(metadata, Mapping):
+            return {
+                "category": "unclassified",
+                "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
+                "when_to_use": [],
+                "avoid_when": [],
+            }
+        category = metadata.get("category")
+        when_to_use = metadata.get("when_to_use")
+        avoid_when = metadata.get("avoid_when")
+        if category is None and when_to_use is None and avoid_when is None:
+            return {
+                "category": "unclassified",
+                "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
+                "when_to_use": [],
+                "avoid_when": [],
+            }
+        try:
+            normalized_category = normalize_category_id(category, allow_unclassified=True)
+        except ValueError:
+            return {
+                "category": "unclassified",
+                "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
+                "when_to_use": [],
+                "avoid_when": [],
+            }
+        description = metadata.get("category_description")
+        if not isinstance(description, str):
+            description = ""
+        try:
+            return normalize_skill_routing(
+                normalized_category,
+                description,
+                when_to_use if when_to_use is not None else [],
+                avoid_when if avoid_when is not None else [],
+                allow_unclassified=True,
+            )
+        except (ValueError, TypeError):
+            return {
+                "category": "unclassified",
+                "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
+                "when_to_use": [],
+                "avoid_when": [],
+            }
+
+    def _read_bound_sidecar_routing(
+        self, directory: Path, skill_fingerprint: str
+    ) -> dict[str, Any] | None:
+        """Return a valid, current sidecar classification; ``None`` if unusable."""
+
         sidecar = directory / SKILL_ROUTING_SIDECAR
         try:
             if sidecar.is_symlink() or not sidecar.is_file():
-                return fallback
+                return None
             with sidecar.open("rb") as handle:
                 raw = handle.read(8_193)
             if len(raw) > 8_192:
-                return fallback
+                return None
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, Mapping):
-                return fallback
+                return None
             if payload.get("schema_version") != 1 or payload.get("skill_fingerprint") != skill_fingerprint:
-                return fallback
+                return None
             return normalize_skill_routing(
                 payload.get("category"),
                 payload.get("category_description"),
@@ -379,7 +431,26 @@ class SkillRuntime:
                 allow_unclassified=True,
             )
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
-            return fallback
+            return None
+
+    def _routing_metadata(
+        self,
+        directory: Path,
+        skill_fingerprint: str,
+        frontmatter: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Read classification only while it is bound to the current SKILL.md bytes."""
+
+        return self._read_bound_sidecar_routing(directory, skill_fingerprint) or (
+            self._legacy_routing_metadata(frontmatter)
+            if frontmatter is not None
+            else {
+                "category": "unclassified",
+                "category_description": SKILL_UNCLASSIFIED_DESCRIPTION,
+                "when_to_use": [],
+                "avoid_when": [],
+            }
+        )
 
     def _load_record(
         self,
@@ -425,7 +496,7 @@ class SkillRuntime:
             allowed_tools=_as_string_list(frontmatter.get("allowed-tools"), field_name="allowed-tools"),
             platforms=normalized_platforms,
             requires_tools=requires_tools,
-            routing=self._routing_metadata(directory, fingerprint),
+            routing=self._routing_metadata(directory, fingerprint, frontmatter),
         )
 
     def _records(
@@ -671,6 +742,19 @@ class SkillRuntime:
         except ValueError as exc:
             raise SkillError("canonical skill path must stay inside the project workspace") from exc
         return directory
+
+    def _canonical_skills_root(self, name: str) -> Path:
+        self._canonical_directory(name)
+        root = self.workspace_root / ".storyide" / "skills"
+        if root.is_symlink():
+            raise SkillError("canonical Skill directory cannot be a symbolic link")
+        return root
+
+    def _ensure_sidecar_path_safe(self, directory: Path) -> Path:
+        sidecar = directory / SKILL_ROUTING_SIDECAR
+        if sidecar.is_symlink() or (sidecar.exists() and not sidecar.is_file()):
+            raise SkillError("Skill routing sidecar must be a regular file")
+        return sidecar
 
     def _canonical_target(self, name: str, relative_path: str) -> Path:
         directory = self._canonical_directory(name)
@@ -1012,6 +1096,223 @@ class SkillRuntime:
                 shutil.rmtree(stage, ignore_errors=True)
         return {**preview, "status": "installed", "after_hash": package["archive_hash"]}
 
+    def _existing_skill_categories(self, *, exclude_name: str | None = None) -> dict[str, set[str]]:
+        """Map defined custom categories to the descriptions already used by Skills."""
+
+        definitions: dict[str, set[str]] = {}
+        for record in self._records(require_available_tools=False)[0]:
+            if exclude_name is not None and record.name == exclude_name:
+                continue
+            category = str(record.routing.get("category") or "unclassified")
+            if category in SKILL_CATEGORY_DEFINITIONS or category == "unclassified":
+                continue
+            description = str(record.routing.get("category_description") or "").strip()
+            if description:
+                definitions.setdefault(category, set()).add(description)
+        return definitions
+
+    def _routing_classification(
+        self,
+        *,
+        operation: str,
+        directory: Path,
+        name: str,
+        skill_content: str,
+        before_content: str | None,
+        category: Any,
+        category_description: Any,
+        when_to_use: Any,
+        avoid_when: Any,
+    ) -> dict[str, Any] | None:
+        """Resolve and validate classification for create/update.
+
+        ``None`` fields mean "not supplied". On create they inherit from the
+        new SKILL.md metadata; on update they retain the currently effective
+        classification (valid sidecar first, legacy frontmatter otherwise).
+        An explicitly supplied value always wins.
+        """
+
+        frontmatter, _body = _parse_frontmatter(skill_content, directory_name=name)
+        supplied = any(value is not None for value in (category, category_description, when_to_use, avoid_when))
+        if operation == "create":
+            if not supplied:
+                return self._legacy_routing_metadata(frontmatter)
+            baseline = self._legacy_routing_metadata(frontmatter)
+        else:
+            if before_content is None:
+                raise SkillError("canonical skill does not exist")
+            before_frontmatter, _before_body = _parse_frontmatter(before_content, directory_name=name)
+            fingerprint = _sha256_text(before_content)
+            bound_sidecar = self._read_bound_sidecar_routing(directory, fingerprint)
+            new_metadata = frontmatter.get("metadata")
+            new_has_routing = isinstance(new_metadata, Mapping) and any(
+                new_metadata.get(key) is not None for key in ("category", "when_to_use", "avoid_when")
+            )
+            if bound_sidecar is not None:
+                baseline = bound_sidecar
+            elif new_has_routing:
+                baseline = self._legacy_routing_metadata(frontmatter)
+            else:
+                baseline = self._legacy_routing_metadata(before_frontmatter)
+        effective_category = baseline["category"] if category is None else category
+        if category_description is not None:
+            effective_description = category_description
+        elif category is not None:
+            # An explicit category change must not inherit the previous
+            # category's description (e.g. unclassified -> story-review).
+            effective_description = (
+                baseline["category_description"]
+                if str(category).strip().lower() == baseline["category"]
+                else ""
+            )
+        else:
+            effective_description = baseline["category_description"]
+        effective_when = baseline["when_to_use"] if when_to_use is None else when_to_use
+        effective_avoid = baseline["avoid_when"] if avoid_when is None else avoid_when
+        try:
+            normalized_category = normalize_category_id(effective_category, allow_unclassified=True)
+        except ValueError as exc:
+            raise SkillError(str(exc)) from exc
+        normalized_description = " ".join(str(effective_description or "").split())
+        if normalized_category in SKILL_CATEGORY_DEFINITIONS:
+            canonical = SKILL_CATEGORY_DEFINITIONS[normalized_category]
+            if normalized_description and normalized_description != canonical:
+                raise SkillError("built-in Skill category descriptions cannot be changed")
+            normalized_description = canonical
+        elif normalized_category == "unclassified":
+            if normalized_description and normalized_description != SKILL_UNCLASSIFIED_DESCRIPTION:
+                raise SkillError("built-in Skill category descriptions cannot be changed")
+            normalized_description = SKILL_UNCLASSIFIED_DESCRIPTION
+        else:
+            existing = self._existing_skill_categories(exclude_name=name)
+            definitions = existing.get(normalized_category, set())
+            if len(definitions) > 1:
+                raise SkillError(
+                    "Existing Skill category has conflicting definitions; repair its routing metadata first"
+                )
+            if definitions:
+                existing_description = next(iter(definitions))
+                if normalized_description and normalized_description != existing_description:
+                    raise SkillError(
+                        "Skill category already exists with a different definition; reuse its existing definition"
+                    )
+                normalized_description = existing_description
+            elif not normalized_description or len(normalized_description) > 240:
+                raise SkillError("a new Skill category needs a concise definition")
+        try:
+            count_when = len(effective_when) if isinstance(effective_when, (list, tuple)) else 0
+            count_avoid = len(effective_avoid) if isinstance(effective_avoid, (list, tuple)) else 0
+        except TypeError:
+            count_when = count_avoid = 0
+        if count_when > MAX_SKILL_ROUTING_CUES or count_avoid > MAX_SKILL_ROUTING_CUES:
+            raise SkillError("too many Skill routing cues")
+        if isinstance(effective_when, str) or isinstance(effective_avoid, str):
+            raise SkillError("Skill routing cues must be a list")
+        try:
+            normalized = normalize_skill_routing(
+                normalized_category,
+                normalized_description,
+                list(effective_when) if isinstance(effective_when, (list, tuple)) else effective_when,
+                list(effective_avoid) if isinstance(effective_avoid, (list, tuple)) else effective_avoid,
+                allow_unclassified=True,
+            )
+            if normalized_category == "unclassified" and (
+                normalized["when_to_use"] or normalized["avoid_when"]
+            ):
+                raise SkillError("unclassified Skills cannot carry routing cues")
+            return normalized
+        except SkillError:
+            raise
+        except (ValueError, TypeError) as exc:
+            raise SkillError(str(exc)) from exc
+
+    @staticmethod
+    def _sidecar_text(skill_content: str, classification: Mapping[str, Any]) -> str:
+        payload = {
+            "schema_version": 1,
+            "skill_fingerprint": _sha256_text(skill_content),
+            **dict(classification),
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+    @staticmethod
+    def _write_sidecar_atomic(sidecar: Path, text: str) -> None:
+        """Replace one sidecar without exposing a partially written file."""
+
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=sidecar.parent,
+                prefix=f".{sidecar.name}.",
+                suffix=".skill-tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, sidecar)
+            temporary = None
+        except OSError as exc:
+            raise SkillError("skill routing sidecar could not be written") from exc
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _stage_text_atomic(parent: Path, prefix: str, text: str) -> Path:
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=parent,
+                prefix=prefix,
+                suffix=".skill-tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return temporary
+        except OSError as exc:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+            raise SkillError("skill file could not be written") from exc
+
+    @staticmethod
+    def _stage_bytes_atomic(parent: Path, prefix: str, payload: bytes) -> Path:
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=parent,
+                prefix=prefix,
+                suffix=".skill-tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return temporary
+        except OSError as exc:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+            raise SkillError("skill file could not be written") from exc
+
     def preview_manage(
         self,
         *,
@@ -1022,9 +1323,17 @@ class SkillRuntime:
         file_content: str = "",
         expected_hash: str | None = None,
         reason: str = "",
+        category: Any = None,
+        category_description: Any = None,
+        when_to_use: Any = None,
+        avoid_when: Any = None,
     ) -> dict[str, Any]:
         operation = str(action or "").strip().casefold()
         directory = self._canonical_directory(name)
+        route_operations = {"create", "update", "edit"}
+        route_supplied = any(value is not None for value in (category, category_description, when_to_use, avoid_when))
+        if route_supplied and operation not in route_operations:
+            raise SkillError("Skill classification can only be changed by create or update")
         if operation == "delete":
             if not directory.is_dir() or directory.is_symlink():
                 raise SkillError("canonical skill does not exist")
@@ -1033,7 +1342,7 @@ class SkillRuntime:
             skill_file = directory / "SKILL.md"
             before = _read_text(skill_file, max_chars=self.max_skill_chars) if skill_file.is_file() else None
         else:
-            target_relative = "SKILL.md" if operation in {"create", "update", "edit"} else relative_path
+            target_relative = "SKILL.md" if operation in route_operations else relative_path
             target = self._canonical_target(name, target_relative or "")
             before = _read_text(target, max_chars=self.max_resource_chars) if target.is_file() else None
         if expected_hash is not None:
@@ -1042,9 +1351,45 @@ class SkillRuntime:
                 raise SkillError("skill changed since preview (hash mismatch)")
         if operation == "create" and directory.exists():
             raise SkillError("canonical skill already exists")
-        if operation in {"create", "update", "edit"}:
+        classification: dict[str, Any] | None = None
+        routing_diff = ""
+        routing_before: str | None = None
+        routing_after: str | None = None
+        sidecar = directory / SKILL_ROUTING_SIDECAR
+        if operation in route_operations:
             self._validate_skill_content(name, content)
             after = content
+            if operation in {"update", "edit"}:
+                if directory.is_symlink():
+                    raise SkillError("canonical Skill directory cannot be a symbolic link")
+                sidecar = self._ensure_sidecar_path_safe(directory)
+                if sidecar.is_file():
+                    try:
+                        routing_before = sidecar.read_text(encoding="utf-8")
+                    except OSError as exc:
+                        raise SkillError("skill routing sidecar could not be read") from exc
+            else:
+                self._canonical_skills_root(name)
+            classification = self._routing_classification(
+                operation=operation,
+                directory=directory,
+                name=name,
+                skill_content=content,
+                before_content=before if operation in {"update", "edit"} else None,
+                category=category,
+                category_description=category_description,
+                when_to_use=when_to_use,
+                avoid_when=avoid_when,
+            )
+            if classification is None:
+                raise SkillError("Skill classification could not be resolved")
+            routing_after = self._sidecar_text(content, classification)
+            routing_diff = "".join(unified_diff(
+                routing_before.splitlines(keepends=True) if routing_before is not None else [],
+                routing_after.splitlines(keepends=True),
+                fromfile=f".storyide-routing.json (before)" if routing_before is not None else "/dev/null",
+                tofile=".storyide-routing.json (after)",
+            ))
         elif operation == "write_file":
             if target_relative == "SKILL.md":
                 raise SkillError("use update to replace SKILL.md")
@@ -1071,7 +1416,11 @@ class SkillRuntime:
             diff = "".join(unified_diff([], after.splitlines(keepends=True), fromfile="/dev/null", tofile=target_relative))[:12_000]
         elif before is not None:
             diff = "".join(unified_diff(before.splitlines(keepends=True), [], fromfile=target_relative, tofile="/dev/null"))[:12_000]
-        return {
+        if routing_diff:
+            remaining = max(0, 12_000 - len(diff))
+            if remaining:
+                diff += routing_diff[:remaining]
+        result: dict[str, Any] = {
             "operation": "manage_skill",
             "summary": f"{operation} Skill {name}",
             "target": f".storyide/skills/{name}/{target_relative}".rstrip("/"),
@@ -1085,6 +1434,9 @@ class SkillRuntime:
             "reason": str(reason or "").strip()[:400],
             "reversible": True,
         }
+        if classification is not None:
+            result["classification"] = classification
+        return result
 
     def apply_manage(
         self,
@@ -1096,6 +1448,10 @@ class SkillRuntime:
         file_content: str = "",
         expected_hash: str | None = None,
         reason: str = "",
+        category: Any = None,
+        category_description: Any = None,
+        when_to_use: Any = None,
+        avoid_when: Any = None,
     ) -> dict[str, Any]:
         preview = self.preview_manage(
             action=action,
@@ -1105,6 +1461,10 @@ class SkillRuntime:
             file_content=file_content,
             expected_hash=expected_hash,
             reason=reason,
+            category=category,
+            category_description=category_description,
+            when_to_use=when_to_use,
+            avoid_when=avoid_when,
         )
         operation = preview["action"]
         directory = self._canonical_directory(name)
@@ -1133,28 +1493,113 @@ class SkillRuntime:
             target.unlink()
             return {**preview, "status": "deleted", "after_hash": None}
         next_content = content if operation in {"create", "update", "edit"} else file_content
+        if operation in {"create", "update", "edit"}:
+            classification = preview.get("classification")
+            if not isinstance(classification, Mapping):
+                raise SkillError("Skill classification could not be resolved")
+            sidecar = directory / SKILL_ROUTING_SIDECAR
+            sidecar_text = self._sidecar_text(next_content, classification)
+            if operation == "create":
+                self._write_new_skill(name, directory, next_content, sidecar_text)
+                return {
+                    **preview,
+                    "status": "applied",
+                    "after_hash": _sha256_text(next_content),
+                    "classification": dict(classification),
+                }
+            self._ensure_sidecar_path_safe(directory)
+            previous_skill_bytes = target.read_bytes()
+            skill_temp = self._stage_text_atomic(target.parent, f".{target.name}.", next_content)
+            sidecar_temp: Path | None = None
+            committed_skill = False
+            try:
+                sidecar_temp = self._stage_text_atomic(
+                    target.parent, f".{SKILL_ROUTING_SIDECAR}.", sidecar_text
+                )
+                os.replace(skill_temp, target)
+                skill_temp = None
+                committed_skill = True
+                try:
+                    os.replace(sidecar_temp, sidecar)
+                    sidecar_temp = None
+                except OSError as exc:
+                    # Never leave new SKILL.md bytes paired with a stale sidecar
+                    # fingerprint: restore the previous body before reporting the
+                    # failed write so readers still see the old, consistent Skill.
+                    try:
+                        rollback = self._stage_bytes_atomic(
+                            target.parent, f".{target.name}.rollback.", previous_skill_bytes
+                        )
+                        os.replace(rollback, target)
+                        committed_skill = False
+                    except (OSError, SkillError) as rollback_error:
+                        raise SkillError(
+                            "skill routing sidecar could not be written and SKILL.md rollback failed"
+                        ) from rollback_error
+                    raise SkillError("skill routing sidecar could not be written") from exc
+            except OSError as exc:
+                if committed_skill:
+                    try:
+                        rollback = self._stage_bytes_atomic(
+                            target.parent, f".{target.name}.rollback.", previous_skill_bytes
+                        )
+                        os.replace(rollback, target)
+                    except (OSError, SkillError):
+                        pass
+                raise SkillError("skill file could not be written") from exc
+            finally:
+                for temporary in (skill_temp, sidecar_temp):
+                    if temporary is not None:
+                        try:
+                            temporary.unlink()
+                        except OSError:
+                            pass
+            return {
+                **preview,
+                "status": "applied",
+                "after_hash": _sha256_text(next_content),
+                "classification": dict(classification),
+            }
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary: Path | None = None
+        temporary = self._stage_text_atomic(target.parent, f".{target.name}.", next_content)
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=target.parent,
-                prefix=f".{target.name}.",
-                suffix=".skill-tmp",
-                delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                handle.write(next_content)
-                handle.flush()
-                os.fsync(handle.fileno())
             os.replace(temporary, target)
+            temporary = None
         except OSError as exc:
             raise SkillError("skill file could not be written") from exc
         finally:
-            if temporary is not None and temporary.exists():
+            if temporary is not None:
                 try:
                     temporary.unlink()
                 except OSError:
                     pass
         return {**preview, "status": "applied", "after_hash": _sha256_text(next_content)}
+
+    def _write_new_skill(
+        self, name: str, directory: Path, skill_content: str, sidecar_text: str
+    ) -> None:
+        skills_root = self._canonical_skills_root(name)
+        skills_root.mkdir(parents=True, exist_ok=True)
+        if skills_root.is_symlink():
+            raise SkillError("canonical Skill directory cannot be a symbolic link")
+        stage = Path(tempfile.mkdtemp(prefix=".skill-manage-", dir=skills_root))
+        try:
+            staged_skill = stage / "SKILL.md"
+            with staged_skill.open("xb") as handle:
+                handle.write(skill_content.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            staged_sidecar = stage / SKILL_ROUTING_SIDECAR
+            with staged_sidecar.open("xb") as handle:
+                handle.write(sidecar_text.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            if directory.exists() or directory.is_symlink():
+                raise SkillError(f"Skill already exists: {name}")
+            os.rename(stage, directory)
+            stage = None
+        except OSError as exc:
+            raise SkillError("skill file could not be written") from exc
+        finally:
+            if stage is not None and stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)

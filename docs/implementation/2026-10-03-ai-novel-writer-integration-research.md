@@ -138,7 +138,7 @@ flowchart LR
 
 - StoryIDE：`RTK.md`、`PRODUCT.md`、`docs/DEVELOPMENT.md` 当前状态、`docs/FUTURE_WORK.md` TODO-006—012；上述当前源码通过 CodeGraph 读取。
 - 参考项目：`<WINDOWS_PATH>`、`src/services/workflows/chapter-materials.ts`、`src/services/workflows/commands/generate-draft.command.ts`、`src/services/agent/writing-skill-bindings.ts` 及此前阅读的审稿、恢复、定稿实现。
-- StoryIDE 工作树在研究时存在其他任务的修改；记录时 HEAD 为 `acbe5cef418445ec64641e3fad34ca746e9e8ff6`，结论针对当前文件，不能冒充该提交的干净快照。所有既有修改保留，未暂存或提交。
+- StoryIDE 工作树在研究时存在其他任务的修改；记录时 HEAD 为 `05a9f8466437a27ac29052b1866c73e6343ed9d4`，结论针对当前文件，不能冒充该提交的干净快照。所有既有修改保留，未暂存或提交。
 - 参考 package 声明 1.1.0；Git 元数据读取返回 `fatal: cannot change to '<WINDOWS_PATH>': Permission denied`。源码可读，但未核实参考仓库 HEAD、安装包运行效果或生成质量。
 
 本报告完成融合研究与范围建议；设计批准、实施、验收与 Git 交付是后续独立步骤。

@@ -133,6 +133,10 @@ class _RoutingRule:
     id: str
     profile_id: str
     phrases: tuple[str, ...]
+    # 具体短语仍是主要证据；带实体名/口语量词的表述（例如「把 story-review
+    # 这个技能改一下」）无法穷举，用有边界的正则补充，命中后仍走同一套
+    # 否定/历史/假设/问法守卫。
+    patterns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -260,7 +264,42 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("skills.use.v1", "skill_use",
                  ("找一个技能", "找一个 figma", "查找技能", "读取技能", "skill.md", "技能说明")),
     _RoutingRule("skills.maintenance.v1", "skill_maintenance",
-                 ("创建一个新的技能", "创建一个新的项目技能", "创建技能文件", "更新项目技能", "更新项目的 figma-codegen", "维护这个技能", "安装技能", "安装这个 skill", "安装这个skill", "skill 压缩包", "skill zip", "上传 skill")),
+                 ("创建一个新的技能", "创建一个新的项目技能", "创建技能文件", "更新项目技能", "更新项目的 figma-codegen", "维护这个技能", "安装技能", "安装这个 skill", "安装这个skill", "skill 压缩包", "skill zip", "上传 skill", "修改技能说明", "更新技能说明")),
+    _RoutingRule("skills.maintenance.verbs.v1", "skill_maintenance", (), patterns=(
+        # 创建：帮我写个技能 / 新建一个技能 / 创建一个 skill / 撰写一个技能
+        r"(?:新建|创建|新增|撰写|写)\s*(?:一个|个|一份|份)?\s*(?:新的?|项目)?\s*(?:skill|技能)",
+        # 安装/上传：帮我安装这个技能 / 上传一个技能 zip / 上传一个 skill
+        r"(?:安装|上传|导入|装入)\s*(?:一个|个|一份|份|这个|那个)?\s*(?:新的?|项目)?\s*(?:skill|技能)",
+        # 更新/修改：修改技能说明 / 更新技能 / 修改这个技能（不误伤游戏里的技能树）
+        r"(?:更新|修改|编辑|修订|完善|调整|改写)\s*(?:一下)?\s*(?:这个|那个|当前|项目)?\s*(?:skill|技能)(?!树|点|栏|面板|系统|等级|值)(?:\s*(?:说明|文件|内容|提示))?",
+        # 具名技能的更新：更新 story-long-write 技能 / 修改 story-review 技能
+        r"(?:更新|修改|编辑|修订|调整|改一下|改写)\s*(?:一下)?\s*[a-z0-9][a-z0-9_.\-/]{0,63}\s*(?:这个|那个)?\s*技能",
+        # 把字句：把 story-review 这个技能改一下 / 把技能 story-review 更新了
+        r"把\s*(?:技能\s*)?[a-z0-9][a-z0-9_.\-/]{0,63}\s*(?:这个|那个)?\s*技能\s*(?:更新|修改|改一下|改改|改|编辑|修订|调整)",
+        r"把\s*(?:技能\s*)?[a-z0-9][a-z0-9_.\-/]{0,63}\s*(?:更新|修改|改一下|改改|改|编辑|修订|调整)(?:了|一下)?",
+    )),
+    _RoutingRule("skills.maintenance.edits.v1", "skill_maintenance", (), patterns=(
+        # 无具名的口语：你帮我改一下技能吧 / 把技能改一下 / 更新一下技能（「技能树/技能栏」等不是）。
+        r"(?:帮我|请你|你帮我|请帮我|麻烦)?\s*(?:把|将)?\s*(?:这个|那个|当前|项目)?\s*(?:skill|技能)(?!树|点|栏|面板|系统|等级|值)(?:说明|文件|内容)?\s*(?:更新|修改|改一下|改改|改|编辑|修订|调整)(?:一下|了|吧)?",
+        r"(?:帮我|请你|你帮我|请帮我|麻烦)\s*(?:更新|修改|改一下|改改|改|编辑|修订|调整)\s*(?:一下|一个|个)?\s*(?:这个|那个|当前|项目)?\s*(?:skill|技能)(?!树|点|栏|面板|系统|等级|值)",
+    )),
+    # 附件存在时由 analyze 直接追加；phrases 为空，不参与文本匹配。
+    _RoutingRule("skills.maintenance.attachment.v1", "skill_maintenance", ()),
+    _RoutingRule("goal.read.v1", "goal_read",
+                 ("查看当前会话目标", "查看当前目标", "读取当前目标", "读取会话目标", "查看会话目标",
+                  "当前目标状态", "目标进度", "get_goal", "persistent goal"),
+                 patterns=(
+                     r"(?:查看|读取|看(?:一下|看看)?|检查|显示|了解)\s*(?:一下)?\s*(?:这个|当前|本)?\s*(?:会话的?|持久目标|会话目标)?\s*(?:目标(?:状态|进度|详情|情况|是什么)?|goal)",
+                 )),
+    _RoutingRule("goal.control.v1", "goal_control",
+                 ("创建一个会话目标", "新建一个会话目标", "新建一个会话目标", "新建一个目标", "创建一个目标",
+                  "更新会话目标", "修改会话目标", "更新当前目标", "修改当前目标", "暂停当前目标", "恢复当前目标",
+                  "完成当前目标", "取消当前目标", "把当前目标", "暂停目标", "恢复目标", "完成目标", "取消目标",
+                  "更新目标", "修改目标", "创建目标", "新建目标", "update_goal", "create_goal"),
+                 patterns=(
+                     r"(?:创建|新建|建立|设定|开启|开始)\s*(?:一个|个|一份|份)?\s*(?:新的?|长期的?|持久的?|会话的?|当前的?)?\s*(?:会话|持久|长期)?\s*目标",
+                     r"(?:更新|修改|编辑|调整|暂停|恢复|继续|推进|完成|结束|取消|清除|标记)[^，,。；;！？!?\n]{0,12}?(?:会话目标|持久目标|长期目标|当前目标|目标模式|目标状态|目标进度)",
+                 )),
 )
 
 _NEGATIONS = ("不要", "不需要", "无需", "暂不", "先不", "不必", "不用", "别", "不是", "取消")
@@ -500,6 +539,13 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    ("manage_skill", "install_attached_skill_archive"), phases=("apply",), context_priority=72,
                    effect_tags=("project_skill_write",), requires=("skills.read",),
                    mutation_domains=("project.skills",),
+                   forbidden_substitutes=("workspace.command", "workspace.write")),
+    ToolCapability("goal.read", "会话目标读取", "读取当前会话的持久目标、阶段与轮次记录。",
+                   ("get_goal",), context_priority=63),
+    ToolCapability("goal.control", "会话目标控制", "创建或控制当前会话的持久目标；仍按写工具审批边界执行。",
+                   ("create_goal", "update_goal"), phases=("apply",), context_priority=73,
+                   effect_tags=("agent_goal_write",), requires=("goal.read",),
+                   mutation_domains=("agent.goal",),
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("conversation", "对话控制", "向作者提出一个澄清问题。",
                    ("ask_user_question",), phases=("read", "generate"), context_priority=2,
@@ -784,6 +830,21 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         effect_tags=("project_skill_write", "explicit_author_apply"),
     ),
     WorkflowProfile(
+        "goal_read", "查看会话目标", "读取当前会话的持久目标、阶段与轮次记录。",
+        ("查看当前会话目标", "读取当前目标状态"),
+        ("为第二章提出一个目标与冲突", "规划这一章的目标"), "read", ("goal.read",),
+        memory_subjects=("session_goal",), source_pipeline=("goal_snapshot",),
+        context_priority=63,
+    ),
+    WorkflowProfile(
+        "goal_control", "控制会话目标", "创建、暂停、恢复、更新或完成当前会话的持久目标；仍受写工具审批边界约束。",
+        ("新建一个会话目标", "更新会话目标"),
+        ("为第二章提出一个目标与冲突", "规划这一章的目标", "把顾宁的目标和经历加入人物资料"), "apply", ("goal.control",),
+        optional_capabilities=("goal.read",), memory_subjects=("session_goal",),
+        source_pipeline=("goal_snapshot", "goal_create", "goal_update"),
+        context_priority=73, effect_tags=("agent_goal_write", "explicit_author_apply"),
+    ),
+    WorkflowProfile(
         "author_clarification", "向作者澄清", "必要时提出简短问题，不能把提问工具当作通用执行工具。",
         ("目标章节不明确，需要先问作者",),
         ("直接完成明确任务", "查一下当前章节"), "generate", ("conversation",),
@@ -835,6 +896,8 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "memory_forget": ("project.memory",),
     "skill_use": ("project.skills",),
     "skill_maintenance": ("project.skills",),
+    "goal_read": ("agent.goal",),
+    "goal_control": ("agent.goal",),
     "author_clarification": ("story.chapter.canon",),
     "context_compare": ("story.context",),
 }
@@ -1041,6 +1104,13 @@ _OBJECT_DOMAIN_CUES: dict[str, tuple[str, ...]] = {
     "workspace.process": ("pytest", "npm", "bash", "运行 python", "执行 python", "运行命令", "执行命令"),
     "project.memory": ("记忆", "偏好", "写作约定"),
     "project.skills": ("技能", "skill", "skill.md"),
+    # 只认会话/持久目标及目标工具名，不把「章节目标」「人物目标」当作会话目标。
+    "agent.goal": (
+        "会话目标", "持久目标", "长期目标", "当前目标", "目标进度", "目标状态", "目标模式",
+        "get_goal", "create_goal", "update_goal", "persistent goal",
+        "创建一个目标", "新建一个目标", "建立目标", "更新目标", "修改目标", "查看目标", "读取目标",
+        "暂停目标", "恢复目标", "完成目标", "取消目标",
+    ),
     "story.context": ("上下文", "pov"),
 }
 _CHAPTER_NUMBER_CUE = re.compile(
@@ -1220,30 +1290,66 @@ def _intent_action_rejection(clause: str, start: int, *, question: bool = False)
     return ""
 
 
-def _rule_matches_current_instruction(text: str, rule: _RoutingRule) -> bool:
-    profile = _PROFILE_BY_ID[rule.profile_id]
+def _rule_match_spans(text: str, rule: _RoutingRule) -> Iterable[tuple[int, int]]:
+    """Yield bounded match spans from literal phrases and optional patterns."""
+
     for phrase in rule.phrases:
         for match in re.finditer(re.escape(phrase.casefold()), text):
-            separators = "，,。；;！？!?\n"
-            left = max((text.rfind(separator, 0, match.start()) for separator in separators), default=-1) + 1
-            right_candidates = [text.find(separator, match.end()) for separator in separators]
-            right = min((position for position in right_candidates if position >= 0), default=len(text))
-            clause = text[left:right]
-            local_start = match.start() - left
-            if _intent_action_rejection(clause, local_start):
+            yield match.start(), match.end()
+    for pattern in rule.patterns:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            if match.end() > match.start():
+                yield match.start(), match.end()
+
+
+def _asks_how_to_or_definition(clause: str) -> bool:
+    """A how-to/what-is question asks for explanation, not a write operation."""
+
+    stripped = clause.strip()
+    probe = re.sub(
+        r"^(?:请问|请|我想问一下|我想问|我想知道|想请教一下|请教一下|麻烦问一下|麻烦问下|问一下|问下)\s*",
+        "", stripped,
+    )
+    if re.match(r"^(?:(?:我|我们|你)?\s*(?:应该|该|要|需要)?\s*)?(?:怎么|如何|怎样|为什么|为何)", probe):
+        return True
+    return any(
+        cue in clause
+        for cue in (
+            "是什么意思", "是什么含义", "是什么", "什么区别", "有什么区别", "有何区别",
+            "有什么不同", "有哪些步骤", "有哪些方法", "有什么方法", "有何方法", "哪些步骤",
+        )
+    )
+
+
+def _rule_matches_current_instruction(text: str, rule: _RoutingRule) -> bool:
+    profile = _PROFILE_BY_ID[rule.profile_id]
+    for start, end in _rule_match_spans(text, rule):
+        separators = "，,。；;！？!?\n"
+        left = max((text.rfind(separator, 0, start) for separator in separators), default=-1) + 1
+        right_candidates = [text.find(separator, end) for separator in separators]
+        right = min((position for position in right_candidates if position >= 0), default=len(text))
+        clause = text[left:right]
+        local_start = start - left
+        if _intent_action_rejection(clause, local_start):
+            continue
+        if (
+            rule.profile_id in {"skill_maintenance", "goal_control", "goal_read"}
+            and _asks_how_to_or_definition(clause)
+        ):
+            continue
+        if profile.id != "story_direction" and (
+            profile.phase in {"propose", "generate", "apply"}
+            or "reviewable_candidate" in profile.effect_tags
+        ):
+            if re.match(r"^\s*(?:请)?(?:解释|说明|总结|讨论|假设|如果|假如|若)", clause):
                 continue
-            if profile.id != "story_direction" and (
-                profile.phase in {"propose", "generate", "apply"}
-                or "reviewable_candidate" in profile.effect_tags
-            ):
-                if re.match(r"^\s*(?:请)?(?:解释|说明|总结|讨论|假设|如果|假如|若)", clause):
-                    continue
-                if (profile.phase in {"propose", "apply"} or "reviewable_candidate" in profile.effect_tags) and (
+            if profile.phase in {"propose", "apply"} or "reviewable_candidate" in profile.effect_tags:
+                if (
                     clause.rstrip().endswith(("吗", "么", "呢", "?", "？"))
                     or any(cue in clause for cue in ("是否", "能不能", "可不可以", "会不会", "要不要", "该不该", "会怎样"))
                 ):
                     continue
-            return True
+        return True
     return False
 
 
@@ -1551,18 +1657,53 @@ _ROUTING_ACTION_CUES = (
 )
 
 
-def analyze_agent_tool_routing(prompt: str) -> RoutingRuleAnalysis:
-    """Normalize and analyze current author intent once for route scheduling/merge."""
+_ATTACHMENT_INSTALL_NEGATIONS = (
+    "不要安装", "别安装", "不安装", "不需要安装", "不用安装", "暂不安装", "先不安装",
+    "不要导入", "别导入", "不导入", "不要上传", "不上传",
+    "不要更新技能", "不要修改技能", "不要创建技能", "不更新技能", "不修改技能", "不创建技能",
+)
+_ATTACHMENT_RULE = next(rule for rule in _ROUTING_RULES if rule.id == "skills.maintenance.attachment.v1")
+
+
+def analyze_agent_tool_routing(
+    prompt: str, *, skill_archive_attached: bool = False
+) -> RoutingRuleAnalysis:
+    """Normalize and analyze current author intent once for route scheduling/merge.
+
+    ``skill_archive_attached`` is a server-side fact from the current message's
+    validated attachment snapshot. An attached Skill archive is itself an
+    installation intent, so it adds the maintenance route even when the author's
+    caption does not repeat the word "技能". Explicit refusal to install keeps
+    the write tools closed.
+    """
 
     text = _author_intent_text(prompt)
     intent_profile_ids, intent_rules, rule_match_evidence, object_domains = _analyze_author_intents(text)
     context_reader_slot = "compare" if _contains_any(text, _COMPARE_CONTEXT_CUES) else (
         "preview" if _contains_any(text, _PREVIEW_CONTEXT_CUES) else "current"
     )
-    matched_rules = tuple(
+    text_rules = tuple(
         rule for rule in _ROUTING_RULES
-        if rule.profile_id not in _MANAGED_INTENT_PROFILES and _rule_matches_current_instruction(text, rule)
-    ) + intent_rules
+        if rule.id != _ATTACHMENT_RULE.id
+        and rule.profile_id not in _MANAGED_INTENT_PROFILES
+        and _rule_matches_current_instruction(text, rule)
+    )
+    attachment_rules: tuple[_RoutingRule, ...] = ()
+    attachment_evidence: tuple[RoutingRuleEvidence, ...] = ()
+    if skill_archive_attached and not any(cue in text for cue in _ATTACHMENT_INSTALL_NEGATIONS):
+        attachment_rules = (_ATTACHMENT_RULE,)
+        attachment_evidence = (
+            RoutingRuleEvidence(
+                rule_id=_ATTACHMENT_RULE.id,
+                profile_id=_ATTACHMENT_RULE.profile_id,
+                clause_index=0,
+                object_domain="project.skills",
+                operation="install_attached_skill_archive",
+                evidence_level="explicit",
+            ),
+        )
+    matched_rules = text_rules + intent_rules + attachment_rules
+    rule_match_evidence = (*rule_match_evidence, *attachment_evidence)
     profile_by_id = _PROFILE_BY_ID
     profile_ids = tuple(
         profile.id
@@ -1656,6 +1797,7 @@ def route_agent_tools(
     rule_analysis: RoutingRuleAnalysis | None = None,
     registered_definitions: Iterable[ToolDefinition] | None = None,
     visible_tool_names: Iterable[str] | None = None,
+    skill_archive_attached: bool = False,
 ) -> RoutingDecision:
     """Select workflow capabilities from author text, never from model output.
 
@@ -1671,7 +1813,9 @@ def route_agent_tools(
         raise ValueError("semantic priority must be supplement, rules_first, or decision_first")
     definition_rows = tuple(definitions)
     authorization = str(authorization_mode or "auto").strip().lower()
-    analysis = rule_analysis or analyze_agent_tool_routing(prompt)
+    analysis = rule_analysis or analyze_agent_tool_routing(
+        prompt, skill_archive_attached=skill_archive_attached
+    )
     if analysis.text != _author_intent_text(prompt):
         raise ValueError("routing rule analysis does not match the author prompt")
     text = analysis.text

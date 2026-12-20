@@ -1,6 +1,6 @@
 # M01–M07 交接
 
-更新：2026-10-01。M01–M07 产品实施完成，M07 的完整证据和环境边界见 [M 验收](m-acceptance.md)、[DEV-116](evidence/m07/DEV-116.md) 与 [DEV-117](evidence/m07/DEV-117.md)。本次工作基于 GitHub `origin/main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，实施分支 `codex/m01-m07-implementation` 已推送并快进合入 GitHub `main`，实现提交为 `d3f1cd4`。
+更新：2026-10-01。M01–M07 产品实施完成，M07 的完整证据和环境边界见 [M 验收](m-acceptance.md)、[DEV-116](evidence/m07/DEV-116.md) 与 [DEV-117](evidence/m07/DEV-117.md)。本次工作基于 GitHub `origin/main` HEAD `43aff01f0b02741cb06d9c01fa24f43f739a629d`，实施分支 `codex/m01-m07-implementation` 已推送并快进合入 GitHub `main`，实现提交为 `a26bead`。
 
 ## 已交付
 

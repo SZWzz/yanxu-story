@@ -12,7 +12,7 @@
 2. 模型收到的授权说明与服务端决策一致，不要求模型猜高风险，不增加第二次审批。
 3. 常见只读任务首批获得够用的最小读取工具；漏选时同一作者任务内发现并继续，小窗口放不下时明确收敛。
 
-编制时观察为 `main` / HEAD `bcec821` 加未提交 HR/SA 修复和刚恢复的 UI。**不能切到干净 HEAD 开始覆盖这些成果，也不能整份应用旧 stash。** 唯一运行时仍为安装的 Harness 0.2.0a1，wheel/pin 不变。
+编制时观察为 `main` / HEAD `a8b341a` 加未提交 HR/SA 修复和刚恢复的 UI。**不能切到干净 HEAD 开始覆盖这些成果，也不能整份应用旧 stash。** 唯一运行时仍为安装的 Harness 0.2.0a1，wheel/pin 不变。
 
 ### 1.1 已实测的缺陷与需校准的反馈
 
@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | 技能列表为 0 | 临时目录中以四个已声明工具调用 SkillRuntime，humanized 被 `required_tool_unavailable` 跳过，webnovel 被 `invalid_skill` 跳过；传全部已注册工具则 humanized 可见，count=1 | 问题不只是文件，也有“本批声明”被当成“部署可用全集” |
 | 正文技能文件 | humanized 主文件和参考存在；`get_current_context` / `read_chapter` / `write_chapter` 均已注册；路由 sidecar 缺失 | 不把全文缺失当根因，也不能只恢复 sidecar 便结项 |
-| 内置资源缺失 | HEAD 的 skills 树只有 2 个文件；保存的 `f8145f3cb3780e484b340a8cc25170dfe662af27` 含 15 个技能目录、85 个文件；webnovel 主文件仍只在该快照 | 必须逐路径盘点和受控恢复资源，不以减少清单/删除目录解决发现故障 |
+| 内置资源缺失 | HEAD 的 skills 树只有 2 个文件；保存的 `79b02ddd4f1ea67e4a89eba4305d6a486b42ba80` 含 15 个技能目录、85 个文件；webnovel 主文件仍只在该快照 | 必须逐路径盘点和受控恢复资源，不以减少清单/删除目录解决发现故障 |
 | 提示词承诺 | `instructions_for` 写的是 humanized “when available”，且系统索引也使用本批名字过滤 | 保留条件表达，修实际可用链路，不以删掉正文路由规避 |
 | 高风险 | `decide_tool_authorization` 已有服务端决策；auto 的模型说明仍只说 high-risk may request approval | 修说明与决策的对应，不另发明模型侧批准逻辑 |
 | discovered 下一批 | 当前合同为下一次模型动作生效，不是要求作者再发一句话 | 衡量模型请求与工具往返，不把协议顺序本身判错 |
@@ -69,7 +69,7 @@ list/view/系统索引/作者选中技能/工作流自动匹配应使用一致�
 
 ### 3.2 内置资源恢复合同
 
-以固定 SHA `f8145f3cb3780e484b340a8cc25170dfe662af27` 作取回来源，**只提取 skills 路径**，三方比较当前内容；不使用 stash pop/apply 或检出整个旧树。15 个目录为 humanized-chinese-prose、webnovel-corpus、story、story-setup、story-import、story-cover、story-deslop、story-review、story-web-research、story-long-write/analyze/scan、story-short-write/analyze/scan。
+以固定 SHA `79b02ddd4f1ea67e4a89eba4305d6a486b42ba80` 作取回来源，**只提取 skills 路径**，三方比较当前内容；不使用 stash pop/apply 或检出整个旧树。15 个目录为 humanized-chinese-prose、webnovel-corpus、story、story-setup、story-import、story-cover、story-deslop、story-review、story-web-research、story-long-write/analyze/scan、story-short-write/analyze/scan。
 
 逐文件记录来源/当前/最终 SHA256，恢复 SKILL.md、参考、脚本、测试、许可证与分类 sidecar。内容如需为当前接口做调整，记录差异与测试；sidecar 必须绑定最终主文件指纹，不能保留失效旧指纹。webnovel 资源引用与脚本离线 smoke 必须闭环；默认工作流引用的 story-long-write 等不能继续缺失。
 

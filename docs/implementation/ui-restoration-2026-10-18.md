@@ -1,10 +1,10 @@
 # 将切换 main 时保存的 UI 合回当前工作树
 
-2026-10-18（Asia/Shanghai）。按作者“合回来”指示，已将旧工作树 UI 恢复并合入当前 `main` 工作区，重新构建唯一的 `frontend/dist`。HEAD 仍为 `bcec821`，未提交、推送或切换分支。
+2026-10-18（Asia/Shanghai）。按作者“合回来”指示，已将旧工作树 UI 恢复并合入当前 `main` 工作区，重新构建唯一的 `frontend/dist`。HEAD 仍为 `a8b341a`，未提交、推送或切换分支。
 
 ## 来源与保护
 
-- UI 来源为 `f8145f3cb3780e484b340a8cc25170dfe662af27`，即切换 main 前保存的 stash；父基线为 `391dcae`。旧分支的已提交内容不等于当时完整工作树，UI 在未提交内容中，这正是此前遗漏的原因。
+- UI 来源为 `79b02ddd4f1ea67e4a89eba4305d6a486b42ba80`，即切换 main 前保存的 stash；父基线为 `254d3e7`。旧分支的已提交内容不等于当时完整工作树，UI 在未提交内容中，这正是此前遗漏的原因。
 - 操作前备份位于 `.git/codex-backups/ui-restore-20261018-215635/`：93 个已修改/未跟踪文件的归档、SHA256 manifest、暂存区与工作区 binary patch。原 stash 保留，暂存区不变。
 - 仅恢复 `frontend/` 的 216 条 stash 变更：209 个文件字节与 stash 相同，7 个文件保留当前修复并适配。原本存在的 `ChildRuns.tsx` / 子任务测试未被旧版替换；另调整新子任务浏览器用例的搜索定位器。
 - 操作前后核对受保护的 50 个 backend/tests/scripts 文件，SHA256 全部一致。Harness wheel、预算、取消、POV、持久化及项目数据没有被旧 stash 覆盖。

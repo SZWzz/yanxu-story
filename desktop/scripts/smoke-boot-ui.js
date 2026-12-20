@@ -94,7 +94,7 @@ async function main() {
         assert.equal(await logo.evaluate((img) => img.getAnimations().length), 1, 'retry resumes loading feedback');
         assert.equal(await page.locator('[data-role="detail"]').isVisible(), false);
 
-        await page.evaluate(() => window.bootTest.render({ phase: 'first-run', defaultWorkspaceRoot: '<HOME>/我的故事' }));
+        await page.evaluate(() => window.bootTest.render({ phase: 'first-run', defaultWorkspaceRoot: '/Users/author/我的故事' }));
         assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0);
         const contrast = await page.evaluate(() => {
           const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;

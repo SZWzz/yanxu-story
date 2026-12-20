@@ -4,24 +4,24 @@
 
 ## 1. 采集来源与复跑
 
-- 固定基准：`7df57322925292a6d5df128540d6a4cd6d2861f2`，分支 `codex/k-context-contract-repairs`；固定工作树 checkout 与当前 HEAD 一致。
+- 固定基准：`af206accd8ea2a1d4a6674443a7c8dc79a22bbe1`，分支 `codex/k-context-contract-repairs`；固定工作树 checkout 与当前 HEAD 一致。
 - 当前树：HEAD 仍为上述 revision，工作树有 K 修复/报告的既有改动；R01 新增并发文稿写入修复、探针与验证记录。没有将当前工作树误称为干净 checkout。
 - 环境：macOS 27.0，arm64，Python 3.12.13，Node v22.23.1，npm 10.9.8。
 - 固定树和当前树使用逐字节相同的 `scripts/r01_contract_probe.py` 与 `tests/test_r01_contract_probe.py`：probe SHA-256 `d37d9c34f3e35b52e4962aaf716dfe342a5eba9553c4f78d4d255f3ea13d3817`；test SHA-256 `d996bcd6739570b834e48197f7183e45ddd39052230f80ca8baf64409b8d438f`。
-- 固定报告：[r01-fixed-7df5732-20260928.json](baseline/r01-fixed-7df5732-20260928.json)，SHA-256 `eea7c72f28c569c63f70423d2063ec473ba181ada2918a92541a85c563a9094ff`。
+- 固定报告：[r01-fixed-af206ac-20260928.json](baseline/r01-fixed-af206ac-20260928.json)，SHA-256 `eea7c72f28c569c63f70423d2063ec473ba181ada2918a92541a85c563a9094ff`。
 - 当前报告：[r01-current-20260928.json](baseline/r01-current-20260928.json)，SHA-256 `78165a0ef3a6f212dff204037a7da04284f3686316b7ca6f6c742cdbf289a12d`。两个 JSON 只含合成临时 vault；临时路径归一为 `<temporary-root>`；无 Provider、没有读写真实 `data/.storyide/`。
 
 复跑命令（固定工作树先复制相同 probe/test 文件，再分别执行）：
 
 ```sh
-R01_OUT=<REPO>/docs/implementation/baseline/r01-fixed-7df5732-20260928.json \
+R01_OUT=<REPO>/docs/implementation/baseline/r01-fixed-af206ac-20260928.json \
 PYTHONPATH=tests:. <REPO>/.venv/bin/python -m pytest -q -p vaultguard tests/test_r01_contract_probe.py
 
 R01_OUT=<REPO>/docs/implementation/baseline/r01-current-20260928.json \
 PYTHONPATH=tests:. .venv/bin/python -m pytest -q -p vaultguard tests/test_r01_contract_probe.py
 
 .venv/bin/python scripts/r01_contract_probe.py --compare \
-  docs/implementation/baseline/r01-fixed-7df5732-20260928.json \
+  docs/implementation/baseline/r01-fixed-af206ac-20260928.json \
   docs/implementation/baseline/r01-current-20260928.json
 ```
 

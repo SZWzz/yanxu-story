@@ -7,10 +7,10 @@
 
 | 来源 | 本地路径 | 固定 commit | 许可 | 引入方式 |
 | --- | --- | --- | --- | --- |
-| beautiful-ui | `<VOLUME>/coding/beautiful-ui` | `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc` | MIT（Copyright (c) 2026 Shane Levine；全文见 [`beautiful-ui-MIT.txt`](beautiful-ui-MIT.txt)） | 少量原语源码复制并改写；Agent 工作流模式按真实数据契约适配 |
-| react-bits | `<VOLUME>/coding/react-bits` | `fcf6679d19cb012bc3ab0888bbae315ef2bd298c` | **MIT + Commons Clause License Condition v1.0**（上游 `LICENSE.md` 第 1 行，Copyright (c) 2026 David Haz） | 源码改写为一个受控组件 |
+| beautiful-ui | `/Volumes/etx/coding/beautiful-ui` | `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc` | MIT（Copyright (c) 2026 Shane Levine；全文见 [`beautiful-ui-MIT.txt`](beautiful-ui-MIT.txt)） | 少量原语源码复制并改写；Agent 工作流模式按真实数据契约适配 |
+| react-bits | `/Volumes/etx/coding/react-bits` | `fcf6679d19cb012bc3ab0888bbae315ef2bd298c` | **MIT + Commons Clause License Condition v1.0**（上游 `LICENSE.md` 第 1 行，Copyright (c) 2026 David Haz） | 源码改写为一个受控组件 |
 
-两个库在本机只作只读来源。StoryIDE 的运行与 CI 不依赖 `<VOLUME>/coding/` 路径；所选源码已进入 StoryIDE 自身版本管理。
+两个库在本机只作只读来源。StoryIDE 的运行与 CI 不依赖 `/Volumes/etx/coding/` 路径；所选源码已进入 StoryIDE 自身版本管理。
 
 ## 2. react-bits 的 Commons Clause 边界（不得写成纯 MIT）
 

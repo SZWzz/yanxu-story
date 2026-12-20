@@ -68,7 +68,7 @@ K10 在 K01 合成小说上增加单独的阶段化入口 `tests/synthetic_novel
 - K10 确定性/范围/关系/备份聚焦集（含 `test_k10_acceptance_fixture.py`）：**150 passed**，vaultguard clean，同一条弃用警告。
 - `npm --prefix frontend test -- --run`：**53 files / 662 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`：通过。构建有上述 chunk 提示。
 - `npm --prefix frontend run test:browser`：**98 passed**，2.2 分钟。宿主缺少 7 个离线 Markdown/highlight vendor 文件，公开分享页与打印预览仍会返回 503；这些未覆盖项按环境限制记录。
-- `scripts/k02_old_vault_migration_proof.py`：旧树 `67269ee` → 当前 `402820f`，八项通过；旧表/行/ID/提交可读，新故事位置、认知与披露可写，真实 vault 未触碰。
+- `scripts/k02_old_vault_migration_proof.py`：旧树 `fb6d8d1` → 当前 `c5fd344`，八项通过；旧表/行/ID/提交可读，新故事位置、认知与披露可写，真实 vault 未触碰。
 - `scripts/p10_install_start_proof.py`：6 步安装布局、console scripts、仓库外导入、`/health` 与临时 vault 会话读写均通过。脚本没有 `--help` 解析；本轮带 `--help` 的调用实际执行了该证明，并刷新了被 `.gitignore` 排除的 `docs/implementation/fixtures/p01-perf/p10-install-start.json` 原始报告。
 - `docker compose config --quiet`、`git diff --check` 通过。`.venv/bin/python scripts/docs_anchor_check.py` 退出码 0：2,800 个锚点中 1,939 OK、769 无从判断、40 upstream-not-vendored、52 duplicate-symbol；“无从判断”不计为通过。
 

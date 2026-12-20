@@ -266,10 +266,10 @@ Alpine 指令的**机械提取结果**与从 `test_story_ui.py` 断言 / `app.js
 计划 1 的硬约束是「不改旧版」。收口时核对：
 
 - `frontend/app.js`、`frontend/index.html`、`frontend/react/` 的 git 状态与本计划开始时一致，
-  无任何修改。可复核（`d1d5d14` 是冻结提交，也是本计划全部提交的父线）：
+  无任何修改。可复核（`a55df5c` 是冻结提交，也是本计划全部提交的父线）：
 
   ```bash
-  git log --oneline d1d5d14..HEAD -- frontend/app.js frontend/index.html frontend/react/
+  git log --oneline a55df5c..HEAD -- frontend/app.js frontend/index.html frontend/react/
   # 空输出 = 冻结三路径在计划 1 期间零提交
   ```
 

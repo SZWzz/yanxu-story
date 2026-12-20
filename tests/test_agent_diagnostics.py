@@ -151,10 +151,10 @@ def test_running_cancel_request_is_persisted_once_without_the_author_reason(tmp_
     assert attempt is not None
 
     first = store.cancel_attempt(
-        attempt["id"], reason="sk-live-secret <HOME>/private/story.md"
+        attempt["id"], reason="sk-live-secret /Users/alice/private/story.md"
     )
     second = store.cancel_attempt(
-        attempt["id"], reason="sk-another-secret <HOME>/other.md"
+        attempt["id"], reason="sk-another-secret /Users/alice/other.md"
     )
 
     assert first["requested"] is True
@@ -166,7 +166,7 @@ def test_running_cancel_request_is_persisted_once_without_the_author_reason(tmp_
     assert len(requests) == 1
     assert requests[0]["payload"] == {}
     assert "sk-live-secret" not in str(requests)
-    assert "<HOME>" not in str(requests)
+    assert "/Users/alice" not in str(requests)
 
 
 def _insert_event(
@@ -204,7 +204,7 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
     store = AgentStore(story)
     session = store.create_session()
     turn = store.create_turn(
-        session["id"], request_id="diagnostic-safe", prompt="sk-prompt-secret <HOME>/draft.md"
+        session["id"], request_id="diagnostic-safe", prompt="sk-prompt-secret /Users/alice/draft.md"
     )
     attempt = store.claim_attempt(turn["current_attempt_id"], worker_id="diagnostic-worker")
     assert attempt is not None
@@ -215,7 +215,7 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
         tool_call_id="call-1",
         tool_name="write_chapter",
         args_hash="hash",
-        preview={"nested": {"token": "sk-preview-secret", "path": "<HOME>/private.md"}},
+        preview={"nested": {"token": "sk-preview-secret", "path": "/Users/alice/private.md"}},
     )
     start = datetime(2026, 9, 30, 0, 0, tzinfo=timezone.utc)
     stamp = lambda delta: (start + delta).isoformat(timespec="microseconds")
@@ -245,10 +245,10 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
         event_type="assistant_message_delta",
         status="running",
         created_at=stamp(timedelta(seconds=1, milliseconds=500)),
-        payload={"text_delta": "sk-event-secret <HOME>/answer.md"},
+        payload={"text_delta": "sk-event-secret /Users/alice/answer.md"},
     )
     store.cancel_attempt(
-        attempt["id"], reason="sk-cancel-secret <HOME>/cancelled.md"
+        attempt["id"], reason="sk-cancel-secret /Users/alice/cancelled.md"
     )
     store.finalize_terminal(
         attempt_id=attempt["id"],
@@ -256,7 +256,7 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
         worker_id="diagnostic-worker",
         lease_token=attempt["lease_token"],
         error_code="canceled",
-        error_message="sk-error-secret <HOME>/failure.md",
+        error_message="sk-error-secret /Users/alice/failure.md",
     )
     with store._lock, store._connect() as connection:
         connection.execute(
@@ -266,7 +266,7 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
                 stamp(timedelta(0)),
                 stamp(timedelta(seconds=1)),
                 stamp(timedelta(seconds=3)),
-                "sk-attempt-secret <HOME>/attempt.md",
+                "sk-attempt-secret /Users/alice/attempt.md",
                 attempt["id"],
                 story.project_id,
             ),
@@ -275,10 +275,10 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
             "UPDATE agent_v2_turns SET prompt = ?, assistant_text = ?, context_json = ?, "
             "error_message = ? WHERE id = ? AND project_id = ?",
             (
-                "sk-turn-secret <HOME>/prompt.md",
-                "sk-answer-secret <HOME>/answer.md",
-                json.dumps({"nested": {"key": "sk-context-secret", "path": "<HOME>/context.md"}}),
-                "sk-turn-error-secret <HOME>/turn.md",
+                "sk-turn-secret /Users/alice/prompt.md",
+                "sk-answer-secret /Users/alice/answer.md",
+                json.dumps({"nested": {"key": "sk-context-secret", "path": "/Users/alice/context.md"}}),
+                "sk-turn-error-secret /Users/alice/turn.md",
                 turn["id"],
                 story.project_id,
             ),
@@ -295,9 +295,9 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
             "UPDATE agent_v2_operations SET preview_json = ?, result_json = ?, error_json = ? "
             "WHERE operation_id = ? AND project_id = ?",
             (
-                json.dumps({"nested": {"token": "sk-op-secret", "path": "<HOME>/preview.md"}}),
-                json.dumps({"token": "sk-result-secret", "path": "<HOME>/result.md"}),
-                json.dumps({"message": "sk-operation-error <HOME>/error.md"}),
+                json.dumps({"nested": {"token": "sk-op-secret", "path": "/Users/alice/preview.md"}}),
+                json.dumps({"token": "sk-result-secret", "path": "/Users/alice/result.md"}),
+                json.dumps({"message": "sk-operation-error /Users/alice/error.md"}),
                 operation["operation_id"],
                 story.project_id,
             ),
@@ -339,7 +339,7 @@ def test_session_report_is_bounded_to_safe_milestones_and_keeps_unknown_usage_un
         "sk-op-secret",
         "sk-result-secret",
         "sk-operation-error",
-        "<HOME>",
+        "/Users/alice",
     ):
         assert sensitive not in serialized
 

@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .agent_limits import serialized_size
 from .story_state_base import THREAD_STATUSES
-from .agent_skill_routing import normalize_category_id
+from .agent_skill_routing import (
+    MAX_SKILL_CATEGORY_CHARS,
+    MAX_SKILL_ROUTING_CUES,
+    MAX_SKILL_ROUTING_CUE_CHARS,
+    normalize_category_id,
+)
 
 
 class StrictToolArgs(BaseModel):
@@ -138,31 +143,22 @@ class InstallAttachedSkillArchiveArgs(StrictToolArgs):
     category: str = Field(
         min_length=1,
         max_length=48,
-        description=(
-            "先检查附件中的 SKILL.md，并查看现有 Skill 分类；优先复用语义最贴合的分类。内置分类定义固定："
-            "story-planning=章节蓝图、剧情结构、目标与推进计划；story-writing=中文正文起草、改写、叙事表达与场景写作；"
-            "story-review=连贯性、事实一致性、逻辑、校对与文稿质量审阅；research=外部资料检索、事实核查与来源整理；"
-            "workspace=项目文件、代码、文档与本地工作区操作；general=确实跨领域且不适合以上分类的通用流程。"
-            "只有没有合适的内置或已有自定义分类时才创建分类：使用简短的小写 kebab-case ID，并为新分类写清 category_description。"
-        )
+        description="先看附件 SKILL.md 并 list_skills 复用分类；新建自定义分类需写清 category_description。小写 kebab-case。",
     )
     category_description: str | None = Field(
         default=None,
         max_length=240,
-        description=(
-            "仅新建自定义分类时必填；复用已有自定义分类时省略或逐字复用其定义。"
-            "定义要说明该分类涵盖的任务边界，最多 240 字；不可与同名已有分类定义冲突。"
-        ),
+        description="仅新建自定义分类时必填；已有分类省略或逐字复用定义，不可冲突。",
     )
     when_to_use: list[str] = Field(
         min_length=1,
         max_length=6,
-        description="写 1–6 条具体、可区分的任务触发条件，供渐进式 Skill 路由使用；不要重复分类定义。",
+        description="1–6 条具体触发条件，不要重复分类定义。",
     )
     avoid_when: list[str] = Field(
         default_factory=list,
         max_length=6,
-        description="可写最多 6 条容易误加载的相邻任务，说明何时不应加载此 Skill。",
+        description="最多 6 条不应加载此 Skill 的相邻任务。",
     )
 
     @field_validator("when_to_use", "avoid_when")
@@ -195,16 +191,65 @@ class ViewSkillArgs(StrictToolArgs):
 
 class ManageSkillArgs(StrictToolArgs):
     action: Literal["create", "update", "edit", "delete", "write_file", "remove_file"]
-    name: str = Field(min_length=1, max_length=64, description="Lowercase kebab-case Agent Skill name")
-    content: str = Field(default="", max_length=200_000, description="Complete SKILL.md for create/update/edit")
-    path: str = Field(default="", max_length=400, description="Relative supporting file path")
-    file_content: str = Field(default="", max_length=100_000, description="Supporting text file content")
-    expected_hash: str | None = Field(default=None, min_length=64, max_length=64, description="Expected hash from the approval preview")
-    reason: str = Field(
-        default="",
-        max_length=400,
-        description="Why this Skill is being proposed now; shown in the approval preview",
+    name: str = Field(min_length=1, max_length=64, description="Skill name")
+    content: str = Field(default="", max_length=200_000, description="SKILL.md content")
+    path: str = Field(default="", max_length=400, description="Support path")
+    file_content: str = Field(default="", max_length=100_000, description="Support content")
+    expected_hash: str | None = Field(default=None, min_length=64, max_length=64, description="Preview hash")
+    reason: str = Field(default="", max_length=400, description="Reason")
+    category: str | None = Field(
+        default=None,
+        max_length=MAX_SKILL_CATEGORY_CHARS,
+        description="Optional category; inherits metadata/sidecar",
     )
+    category_description: str | None = Field(
+        default=None,
+        max_length=240,
+        description="New categories",
+    )
+    when_to_use: list[str] | None = Field(
+        default=None,
+        max_length=MAX_SKILL_ROUTING_CUES,
+        description="1-6 cues unless unclassified",
+    )
+    avoid_when: list[str] | None = Field(
+        default=None,
+        max_length=MAX_SKILL_ROUTING_CUES,
+        description="Up to 6 tasks to avoid",
+    )
+
+    @field_validator("category", "category_description")
+    @classmethod
+    def validate_manage_classification_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return " ".join(value.split())
+
+    @field_validator("category")
+    @classmethod
+    def validate_manage_category(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_category_id(value, allow_unclassified=True)
+
+    @field_validator("when_to_use", "avoid_when")
+    @classmethod
+    def validate_manage_routing_cues(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [" ".join(item.split()) for item in value]
+        if any(not item or len(item) > MAX_SKILL_ROUTING_CUE_CHARS for item in normalized):
+            raise ValueError("Skill routing cues must be 1 to 240 characters")
+        return list(dict.fromkeys(normalized))
+
+    @model_validator(mode="after")
+    def validate_manage_classification(self) -> "ManageSkillArgs":
+        if self.category_description is not None and not self.category_description:
+            self.category_description = None
+        if self.category is not None and self.category != "unclassified" and self.when_to_use is not None:
+            if not self.when_to_use:
+                raise ValueError("when_to_use must include at least one routing cue")
+        return self
 
 
 class GitStatusArgs(StrictToolArgs):
@@ -464,6 +509,8 @@ ToolCapabilityId = Literal[
     "memory.forget",
     "skills.read",
     "skills.write",
+    "goal.read",
+    "goal.control",
     "conversation",
     "math.calculate",
     "web.search",
@@ -1033,56 +1080,37 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
     instruction: str = Field(
         min_length=1,
         max_length=2_000,
-        description=(
-            "One read-only analysis task, stated in a single sentence or two. Keep it small enough for the "
-            "budget below: the child gets few model requests, so say what to read first and prefer batched "
-            "reads and structured queries over a first-turn scan of everything. When the budget is not enough "
-            "the child returns a sourced partial result plus the gaps it could not check instead of guessing."
-        ),
+        description="One or two sentences for the read-only analysis; name what to read first and prefer batched reads.",
     )
     material_refs: list[str] = Field(
         default_factory=list,
         max_length=32,
-        description="Material or document ids the child may read; anything outside the current task scope is refused.",
+        description="Material or document ids within the current task scope.",
     )
     tools: list[str] = Field(
         default_factory=list,
         max_length=32,
-        description=(
-            "Optional subset of read-only tools; the server intersects this with what this task may read. "
-            "The server also adds the read-only result-readback dependency when a tool result is shown to the "
-            "child in bounded form, so the child can always fetch the original it was given a reference to."
-        ),
+        description="Optional read-only tools; server intersects task read access and adds readback dependencies.",
     )
     budget: float = Field(
         default=4.0,
         ge=0.5,
         le=32.0,
         description=(
-            "Model requests requested for the child out of this task's own allowance. The server grants "
-            "min(requested, the deployment policy cap) and reports requested/granted/charged separately; every "
-            "real dispatch (including a retry) is charged before it is sent. The last granted request is the "
-            "child's finalization slot: it must deliver a conclusion with sources or the gaps it could not "
-            "cover, and it cannot start new reads there."
+            "Requested model requests from this task's allowance; server grants min(requested, policy cap) and "
+            "reports requested/granted/charged. Dispatches including retries are charged; the last grant is for "
+            "a sourced conclusion or gaps, with no new reads."
         ),
     )
     story_position_id: str = Field(
         default="",
         max_length=200,
-        description=(
-            "Optional knowledge time for a narrowed viewpoint: the story position the child's view is taken at. "
-            "Required when narrowing to a viewpoint from an omniscient task; when the task already has a "
-            "knowledge time it must match that one (a child never sees further than its task)."
-        ),
+        description="Optional knowledge time for a narrowed viewpoint; required when narrowing from omniscient, must match any existing task time.",
     )
     viewer_entity_id: str = Field(
         default="",
         max_length=200,
-        description=(
-            "Optional narrower viewpoint for the child: the entity whose knowledge and knowledge time the child "
-            "should use. Narrowing from a omniscient (author) task to one viewpoint is allowed; switching to a "
-            "different viewpoint than the task's own, or widening back to the author view, is refused."
-        ),
+        description="Optional narrower viewpoint entity for the child; only narrowing from omniscient is allowed, not switching or widening.",
     )
 
 

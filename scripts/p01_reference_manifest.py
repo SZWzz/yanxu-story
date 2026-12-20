@@ -3,6 +3,7 @@
 只读参考仓库，不写入任何参考文件；输出 markdown 表格到 stdout。
 """
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-ROOT = Path("<UPSTREAM>")
+ROOT = Path(os.environ.get("YANXU_PI_REPO", "/nonexistent/yanxu-pi-upstream"))
 HEAD = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
 PREFIX = "packages/agent"
 LOCAL = ROOT / "agent"

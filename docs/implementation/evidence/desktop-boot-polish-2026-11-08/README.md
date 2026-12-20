@@ -15,6 +15,6 @@
 
 代表截图：
 
-[浅色加载](screenshots/loading-light-1280.png) · [深色加载](screenshots/loading-dark-1280.png) · [小窗口长等待](screenshots/waiting-dark-440.png) · [小窗口错误恢复](screenshots/error-collapsed-dark-440.png) · [真实Electron启动](screenshots/native-restored-dark-boot.png) · [原生选择后直接作品信息](screenshots/native-project-step.png)。
+浅色加载 · 深色加载 · 小窗口长等待 · 小窗口错误恢复 · 真实Electron启动 · 原生选择后直接作品信息。
 
 共24张截图，人工查看代表状态。未修改作者应用或工作区，未调用真实Provider；安装包未重打。

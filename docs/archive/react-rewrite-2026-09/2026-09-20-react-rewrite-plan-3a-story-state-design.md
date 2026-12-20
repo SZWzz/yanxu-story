@@ -1,6 +1,6 @@
 # 计划 3A 切片设计：故事状态与审阅底座
 
-日期：2026-09-20　分支：`rewrite/react-frontend`　基线提交：`8f7d41f`
+日期：2026-09-20　分支：`rewrite/react-frontend`　基线提交：`c5d4364`
 上游设计：[`2026-09-19-react-rewrite-design.md`](2026-09-19-react-rewrite-design.md) §8（状态架构）、§9（验收三件套）、§10（推进顺序，2026-09-20 已把原「计划 3」拆成 3A/3B）
 前一切片：[`…plan-2-workspace-design.md`](2026-09-19-react-rewrite-plan-2-workspace-design.md) 与收口记录 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)
 状态：**待评审**
@@ -428,7 +428,7 @@ next project 的 `testMatch` 是 `["**/next-*.spec.mjs", "**/oracle-*.spec.mjs",
 **Task 9 不需要改 `playwright.config.mjs`**。
 （顺带更正一处会误导人的说法：计划 2 的冻结条款原文是
 「…、`frontend/playwright.config.mjs` **之外**的旧版构建入口」，那个 config **不在**冻结集合里，
-本重写期间它自己就有两次提交（`4959531`、`5419da6`，正是加这两个 project 规则的那两次）。
+本重写期间它自己就有两次提交（`ade20c7`、`67b681a`，正是加这两个 project 规则的那两次）。
 改它是允许的，只是本切片用不着。）
 但前提是实现者按 `oracle-*.spec.mjs` 命名：写成 `story-oracle.spec.mjs` 就会被 legacy 收进去，
 两条腿同时打 4173、产出两条相同 trace 与一个空 diff——那正是计划 2 在 :61-62 的注释里
@@ -536,7 +536,7 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 6. `verify:legacy-baseline` 判定通过，收口记录抄**全部 attempt**（含失败的），不只抄绿的那次；
 7. `GET /story/project` 的写副作用有判别性测试（去掉 `enabled` 守卫时必须红）；
 8. CAS 冲突在两侧都是 400 + 同一 detail，新版的恢复路径有测试，且**没有** 409 分支；
-9. 冻结核对：`git log 8f7d41f..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js frontend/story-language-service.js` 空输出；
+9. 冻结核对：`git log c5d4364..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js frontend/story-language-service.js` 空输出；
    `git status --short` 空输出；
 10. `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` 与计划 2 基线一致（**354 passed**；
     若不等，必须先解释是哪条后端测试受影响，而后端本切片零改动）。
@@ -627,7 +627,7 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 | 11 | G4 的判别观测**不能只数 fetch 次数**（还有第二道就绪守卫）→ 必须数**服务层方法调用次数**（实测红：`expected 10 to be +0`） | Task 1 lane F7 |
 | 12 | §4.2「消除」与 Task 1 Step 1 第 6 条（搬手写 in-flight map）**自相矛盾** → 以 §4.2 为准，不搬 map，去重在 query 层证（两个订阅者 = 1 条请求） | Task 1 lane F4 |
 | 13 | **`story-service.ts` 横跨 Task 5/6/7/8/9** → 「lane 按文件互斥」对实施阶段不成立：Tasks 5–8 **串行派发**，并行只留给互不重叠的表面 | Task 1 lane F10 |
-| 14 | 基线提交号在 constraints.md(`cbeb2c8`) 与本文件抬头(`8f7d41f`) 不一致 → 派发时一律现取 `git rev-parse --short HEAD`，两份文件的抬头由控制器在合并时刷新 | Tasks 8–9 分片 |
+| 14 | 基线提交号在 constraints.md(`27044e9`) 与本文件抬头(`c5d4364`) 不一致 → 派发时一律现取 `git rev-parse --short HEAD`，两份文件的抬头由控制器在合并时刷新 | Tasks 8–9 分片 |
 
 **给 Task 2–9 实现者的共同要求**：以上每一条都改了判据或可达性。brief 必须带上对应条目；
 若你的任务里还引用了被划掉的说法（例如「两侧 body 的 CAS 字段」），**先按本节改再开工**，不要将错就错。
@@ -645,7 +645,7 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 登记文件每行 `BI-xxxx | 原因 | 归属`）。
 **刻意不接进 `gate:app`**：它读的是收口时点的台账快照，接进 CI 会把「实施中途」变成必须绿的门槛
 （与计划 2 §4.2 第 6 条同一口径的判定）。它也不新增 `scripts/*.test.mjs`，所以 `npm test` 仍是 44。
-实测输出（`1eda672` 之后的树）：行集 260、被认领 260、按 Task 14/43/72/48/12/36/35。
+实测输出（`bf3ddc0` 之后的树）：行集 260、被认领 260、按 Task 14/43/72/48/12/36/35。
 未覆盖登记为空时它会**明印一行警告**说百分比不可信——「还没登记」不等于「全都实现了」。
 
 按这条规则把 §6.1 的两行改细（脚本重算，仍等于 260）：
@@ -678,7 +678,7 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 | 23 | **G3「映射层不得按状态码分支」立了规则却没立证据**：Task 1 的 30 条测试里**没有任何一条投喂过非 400 的错误码**，评审 lane 实测「往 `storyFailure` 里插 `if (error.status === 409) {…}` → 30 条全绿」。判据写的是「G3 有测试」，实际咬住的只有「400 的 detail 原样进 message」。补法：409 带 `revision conflict` detail 时行为与 400 **逐字同形**（同一个 `Error`、同一个 message），并附「插入 409 分支必须红」的变异证据 | 评审 lane 变异；控制器读 `story-service.test.ts:209–220` 确认唯一用例是 400 |
 | 24 | **`signal` 转发零覆盖，根因是夹具盲区而不是漏写断言**：`recording()`/`gated()` 记录的 `Call` 形状只有 `{method,url,pathname,search,body}`（`frontend/src/services/story-service.test.ts:21`），**结构上就看不见 `init.signal`** → 摘掉 `frontend/src/services/story-service.ts:185` 的 `signal: options.signal` 或 `:374` 的 `({ signal })` 全绿。AGENTS.md 把「取消」列为显式状态，这条必须有测试。补法：扩 `Call` 形状，断言①传给 `fetchImpl` 的是 react-query 传入的**同一个 `AbortSignal` 对象**（身份，不是「非空」）、②fetch 抛 `AbortError` 时上抛 `RequestCanceledError` 而非被 detail 文案吞掉。⚠️ **写引用时的坑**：`frontend/react/`（**冻结层**，§7 第 9 条冻结核对与 oracle 的 beforeAll 排除都覆盖它）里也有 `services/story-service.ts` 与 `api-client.ts`，它的 `:185` 恰好**也是一个 `signal`** → 只写 basename 会把人引到那个同名文件上去，本文之后凡引新层一律带 `frontend/src/` 全路径 | 评审 lane 变异；控制器读夹具与 `src/services/api-client.ts:99–107` |
 | 25 | `story-service.test.ts:111–113` 的 `beforeEach` 注释**说过头了**：写的是「本文件所有文案断言因此都走 `t(...)` 同一来源」，实测全文件走 `t()` 的断言只有 **`story.project_required` 一个键的 3 处**（`:169`/`:170`/`:172`），其余文案断言钉的是后端 detail 字面量与 `Story request failed (NNN)` 常量。注释改准，不改行为 | 控制器 `grep -n 't("story' src/services/story-service.test.ts` |
-| 26 | 评审点名的三条**弱断言**登记备查（本切片不修，避免与 Task 5–8 的改写撞车）。控制器在 `62aec4b` 上逐条复核过，三条都成立：`test:277`（「⑥ 同一 query key 的两个订阅者只发一条」）钉的是 react-query 自带的同 key 去重，**删掉本层任何代码它都不会红**；`test:383`（`retry` 那条的第二行 `expect(createQueryClient().getDefaultOptions()…retry).toBe(false)`）钉的是计划 2 的 `src/app/query-client.ts`；`test:218` 断言的 `status` 在 `Error` 上从不存在（真判据由 23 的新用例补上） | 评审 lane 点名；控制器自己读三处原文 |
+| 26 | 评审点名的三条**弱断言**登记备查（本切片不修，避免与 Task 5–8 的改写撞车）。控制器在 `b8987a1` 上逐条复核过，三条都成立：`test:277`（「⑥ 同一 query key 的两个订阅者只发一条」）钉的是 react-query 自带的同 key 去重，**删掉本层任何代码它都不会红**；`test:383`（`retry` 那条的第二行 `expect(createQueryClient().getDefaultOptions()…retry).toBe(false)`）钉的是计划 2 的 `src/app/query-client.ts`；`test:218` 断言的 `status` 在 `Error` 上从不存在（真判据由 23 的新用例补上） | 评审 lane 点名；控制器自己读三处原文 |
 
 | 27 | **§4.1 的「依赖闭包」漏了一类：不是被别的标签函数调用、而是被 3A 区间直接引用的标签**。`storyDiagnosticSeverityLabel`（`app.js:2361–2365`）既不在原表 10 个符号里、也不在闭包 7 个里，但它被 `index.html:5735`（Task 8 的 diagnostics 区间内）直接 `x-text` 调用 → 不搬它那一行就没有落点。Task 2 的 lane 按「区间内实际引用」补齐了它，是对的。同时按这条口径实测并**确认不搬**两个近邻：`storyDiagnosticMessage` 与 `storySourceLabel` 在 `5379–5845` 内**各 0 次引用**（前者只出现在 3B 的 `:6804–6807`）。教训：这类缺口只有拿区间去 grep 才看得见，读调用图看不见 | Task 2 lane 上报；控制器按区间逐符号点数 |
 

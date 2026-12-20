@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchProviderModels, fetchProviderOptions } from '../../services/retrieval';
@@ -105,6 +105,26 @@ describe('settings panel', () => {
     view.unmount();
     expect(useSettingsStore.getState().projectId).toBe('alpha');
     expect(useSettingsStore.getState().settings?.model).toBe('gpt-x');
+  });
+  it('syncs the model draft when settings change outside the panel', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    const model = await screen.findByRole('textbox', { name: /模型/ });
+    expect(model).toHaveProperty('value', 'gpt-x');
+
+    act(() => {
+      useSettingsStore.setState({ settings: { ...settings, model: 'gpt-y' }, status: 'ready' });
+    });
+    await waitFor(() => expect(model).toHaveProperty('value', 'gpt-y'));
+  });
+  it('keeps an unsaved model draft when settings change outside the panel', async () => {
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    const model = await screen.findByRole('textbox', { name: /模型/ });
+    fireEvent.change(model, { target: { value: 'draft-model' } });
+
+    act(() => {
+      useSettingsStore.setState({ settings: { ...settings, model: 'gpt-y' }, status: 'ready' });
+    });
+    await waitFor(() => expect(model).toHaveProperty('value', 'draft-model'));
   });
   it('keeps technical connection overrides folded without discarding their draft', async () => {
     render(<SettingsPanel projectId="alpha" onClose={() => {}} />);

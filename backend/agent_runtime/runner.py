@@ -1711,7 +1711,12 @@ class CoreHarness:
             route_started = time.monotonic()
             semantic_outcome: Any = None
             semantic_called = False
-            rule_analysis = analyze_agent_tool_routing(prompt)
+            skill_archive_attachments = context.context_snapshot.get("skill_archive_attachments")
+            rule_analysis = analyze_agent_tool_routing(
+                prompt,
+                skill_archive_attached=isinstance(skill_archive_attachments, (list, tuple))
+                and bool(skill_archive_attachments),
+            )
             if self.routing_mode != "off":
                 semantic_dispatch_reason = "rules_strategy"
                 if self.routing_strategy == "hybrid":

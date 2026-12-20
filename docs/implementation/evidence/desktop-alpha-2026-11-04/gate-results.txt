@@ -1,5 +1,5 @@
 2026-11-04 three-platform alpha packaging
-Source commit: 9a1369cb6adc5d67e22a6f032737219ef968a8f3
+Source commit: a148e81352232afd0881516401b2bc95ef7dcf2c
 Actions: https://github.com/SZWzz/yanxu-story/actions/runs/41802535189
 Native jobs: macOS arm64/x64, Windows x64, Linux x64: 4/4 success.
 Desktop node suite: 73 passed.

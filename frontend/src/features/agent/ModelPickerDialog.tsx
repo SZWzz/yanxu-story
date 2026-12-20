@@ -2,12 +2,14 @@ import { reasoningOptionLabel } from '../../lib/reasoningLabels';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, ListBox, Radio, RadioGroup, SearchField, Switch } from '@heroui/react';
 
-import { fetchProviderModels, type ModelCatalog } from '../../services/retrieval';
+import './model-picker.css';
+import type { ModelCatalog } from '../../services/retrieval';
 import type { ModelSettings } from '../../services/settings';
 import {
   MODEL_CATALOG_CACHE_TTL_MS,
+  requestModelCatalog,
   readModelCatalogCache,
-  writeModelCatalogCache,
+  type ModelCatalogResult,
 } from './modelCatalogCache';
 
 type ReasoningOption = { value: string; label?: string };
@@ -39,11 +41,13 @@ const LIST_WIDTH = 336;
 const OPTIONS_WIDTH = 264;
 const MIN_OPTIONS_WIDTH = 256;
 const PANEL_MAX_HEIGHT = 560;
+const DETAIL_RESERVE_HEIGHT = 320;
 
 type PickerPosition = {
   detailLeft: number;
   detailTop: number;
   detailWidth: number;
+  detailInline: boolean;
   popoverHeight: number;
   maxHeight: number;
   detailMaxHeight: number;
@@ -55,7 +59,7 @@ function defaultEffort(options: ReasoningOption[], preferred: string): string {
 }
 
 
-function requestErrorMessage(result: Exclude<Awaited<ReturnType<typeof fetchProviderModels>>, { kind: 'ok' }>): string {
+function requestErrorMessage(result: Exclude<ModelCatalogResult, { kind: 'ok' }>): string {
   if (result.kind === 'unauthorized') return '需要登录才能读取服务商模型清单。';
   if (result.kind === 'refused') return result.message;
   return result.detail;
@@ -71,7 +75,7 @@ function savedTimeLabel(savedAt: number): string {
   const date = new Date(savedAt);
   return Number.isNaN(date.getTime())
     ? ''
-    : `已保存 · ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    : `已保存 · ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
 }
 
 function readyState(
@@ -107,6 +111,7 @@ export function ModelPickerDialog({
   const interactionRef = useRef<'mouse' | 'keyboard' | 'touch'>('mouse');
   const searchRef = useRef<HTMLInputElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerInDetailRef = useRef(false);
   const busyRef = useRef(saving);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
@@ -123,6 +128,7 @@ export function ModelPickerDialog({
     detailLeft: EDGE,
     detailTop: EDGE,
     detailWidth: OPTIONS_WIDTH,
+    detailInline: false,
     popoverHeight: 0,
     maxHeight: 480,
     detailMaxHeight: 480,
@@ -134,7 +140,7 @@ export function ModelPickerDialog({
 
   useEffect(() => {
     let live = true;
-    const cached = readModelCatalogCache(projectId, settings.provider);
+    const cached = readModelCatalogCache(projectId, settings.provider, settings.baseUrl);
     if (cached) setCatalogState(readyState(cached.catalog, cached.savedAt, false));
     else setCatalogState({ kind: 'loading' });
 
@@ -145,7 +151,7 @@ export function ModelPickerDialog({
 
     if (cached) setCatalogState(readyState(cached.catalog, cached.savedAt, true));
     // The server uses its saved provider connection. No provider URL or credential is sent here.
-    void fetchProviderModels(projectId).then((result) => {
+    void requestModelCatalog(projectId, settings.provider, settings.baseUrl).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
         if (cached) {
@@ -160,7 +166,6 @@ export function ModelPickerDialog({
         }
         return;
       }
-      writeModelCatalogCache(projectId, settings.provider, result.catalog);
       setCatalogState(readyState(result.catalog, Date.now(), false));
     }).catch(() => {
       if (!live) return;
@@ -173,12 +178,19 @@ export function ModelPickerDialog({
     return () => {
       live = false;
     };
-  }, [projectId, settings.provider, refreshVersion]);
+  }, [projectId, settings.provider, settings.baseUrl, refreshVersion]);
+
+  useEffect(() => {
+    setSelectedModel(settings.model);
+    setSelectedEffort(settings.reasoningEffort || settings.effectiveReasoningEffort || 'none');
+  }, [settings.model, settings.reasoningEffort, settings.effectiveReasoningEffort]);
 
   const catalog = catalogState.kind === 'ready' ? catalogState.catalog : null;
   const models = useMemo(() => {
     const available = catalog?.models ?? [];
-    return [...new Set([settings.model, ...available].filter((model) => model.trim() !== ''))];
+    const saved = settings.model.trim();
+    if (!saved) return available;
+    return [saved, ...available.filter((model) => model !== saved)];
   }, [catalog?.models, settings.model]);
   const filteredModels = useMemo(() => {
     const query = searchTerm.trim().toLocaleLowerCase();
@@ -218,11 +230,12 @@ export function ModelPickerDialog({
     if (interactionRef.current === 'touch') return;
     clearHideTimer();
     hideTimerRef.current = setTimeout(() => {
+      if (pointerInDetailRef.current) return;
       const active = document.activeElement;
-      if (interactionRef.current !== 'keyboard' || (!detailRowRef.current?.contains(active) && !optionsRef.current?.contains(active))) {
-        setDetailModel(null);
-      }
-    }, 180);
+      if (optionsRef.current?.contains(active)) return;
+      if (interactionRef.current === 'keyboard' && detailRowRef.current?.contains(active)) return;
+      setDetailModel(null);
+    }, 220);
   }
 
   function showOptions(model: string, row = modelRowsRef.current.get(model) ?? null) {
@@ -300,31 +313,36 @@ export function ModelPickerDialog({
       const listRect = listPanel.getBoundingClientRect();
       const rowRect = detailRowRef.current?.getBoundingClientRect();
       const detailHeight = Math.min(optionsRef.current?.offsetHeight || 320, maxHeight);
-      const rowOffset = rowRect ? Math.max(0, rowRect.top - listRect.top) : 0;
-      const popoverHeight = detailModel && rowRect
-        ? Math.min(maxHeight, Math.max(listRect.height, rowOffset + detailHeight))
-        : listRect.height;
       const roomLeft = listRect.left - EDGE - GAP;
       const roomRight = viewportWidth - EDGE - listRect.right - GAP;
       const sideRoom = Math.max(roomLeft, roomRight);
       const canFitBesideList = sideRoom >= MIN_OPTIONS_WIDTH;
+      const detailInline = Boolean(detailModel) && !canFitBesideList;
+      // Keep the popover's box stable while the detail pane opens. Growing it
+      // from the hovered row's height made the list jump under the pointer,
+      // which fired pointerleave/enter in a loop and made the pane flicker.
+      const popoverHeight = Math.min(
+        viewportHeight - EDGE * 2,
+        maxHeight + GAP + DETAIL_RESERVE_HEIGHT,
+      );
       const detailWidth = canFitBesideList
         ? Math.min(OPTIONS_WIDTH, sideRoom)
         : Math.min(OPTIONS_WIDTH, viewportWidth - EDGE * 2);
       const detailOnLeft = roomLeft >= detailWidth || roomLeft >= roomRight;
       const detailX = canFitBesideList
         ? detailOnLeft ? listRect.left - detailWidth - GAP : listRect.right + GAP
-        : EDGE;
-      const desiredTop = rowRect?.top ?? listRect.top;
+        : listRect.left;
+      const desiredTop = canFitBesideList ? (rowRect?.top ?? listRect.top) : listRect.bottom + GAP;
       const detailY = Math.max(EDGE, Math.min(desiredTop, viewportHeight - detailHeight - EDGE));
       const rootRect = dialogRef.current?.getBoundingClientRect() ?? listRect;
       const next = {
         detailLeft: detailX - rootRect.left,
         detailTop: detailY - rootRect.top,
         detailWidth,
+        detailInline,
         popoverHeight,
         maxHeight,
-        detailMaxHeight: maxHeight,
+        detailMaxHeight: detailInline ? Math.min(320, Math.max(160, maxHeight - 160)) : maxHeight,
       };
       setPosition((current) => Object.keys(next).every((key) => (
         current[key as keyof PickerPosition] === next[key as keyof PickerPosition]
@@ -341,6 +359,7 @@ export function ModelPickerDialog({
     const resizeObserver = typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(updatePosition);
+    if (listPanelRef.current) resizeObserver?.observe(listPanelRef.current);
     if (optionsRef.current) resizeObserver?.observe(optionsRef.current);
     window.addEventListener('resize', updateAfterPopoverReposition);
     window.addEventListener('scroll', updateAfterPopoverReposition, true);
@@ -357,6 +376,10 @@ export function ModelPickerDialog({
   }, []);
 
   useEffect(() => {
+    if (!detailModel) pointerInDetailRef.current = false;
+  }, [detailModel]);
+
+  useEffect(() => {
     if (detailModel && !filteredModels.includes(detailModel)) setDetailModel(null);
   }, [detailModel, filteredModels]);
 
@@ -366,7 +389,7 @@ export function ModelPickerDialog({
     ? '正在读取…'
     : catalogState.kind === 'ready'
       ? catalogState.refreshing ? '正在刷新…' : savedTimeLabel(catalogState.savedAt)
-      : '';
+      : '读取失败';
 
   return (
     <div
@@ -374,9 +397,12 @@ export function ModelPickerDialog({
       data-testid="model-picker-dialog"
       style={{
         width: `min(${LIST_WIDTH}px, calc(100vw - ${EDGE * 2}px))`,
-        minHeight: detailModel ? `${position.popoverHeight}px` : undefined,
+        minHeight: `${position.popoverHeight}px`,
       }}
       className="relative inline-block text-ink"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
       onKeyDownCapture={(event) => {
         if (['Tab', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'ArrowRight'].includes(event.key)) interactionRef.current = 'keyboard';
       }}
@@ -395,8 +421,16 @@ export function ModelPickerDialog({
       <div
         ref={listPanelRef}
         style={{ maxHeight: `${position.maxHeight}px` }}
-        className="flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
-        onPointerLeave={scheduleHideOptions}
+        className="pointer-events-auto flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
+        onPointerLeave={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && optionsRef.current?.contains(next)) return;
+          const under = typeof document.elementFromPoint === 'function'
+            ? document.elementFromPoint(event.clientX, event.clientY)
+            : null;
+          if (under && dialogRef.current?.contains(under)) return;
+          scheduleHideOptions();
+        }}
       >
         <div className="border-b border-line p-3 pb-2">
           <SearchField aria-label="搜索模型" value={searchTerm} onChange={setSearchTerm} variant="secondary">
@@ -453,7 +487,7 @@ export function ModelPickerDialog({
             const [model] = Array.from(keys);
             if (typeof model === 'string') selectModel(model);
           }}
-          style={{ maxHeight: `${Math.max(96, position.maxHeight - 200)}px` }}
+          style={{ maxHeight: `${Math.max(96, position.maxHeight - (position.detailInline ? 360 : 200))}px` }}
           className="min-h-0 flex-1 overflow-y-auto p-2"
         >
           {filteredModels.map((model) => {
@@ -526,15 +560,21 @@ export function ModelPickerDialog({
           ref={optionsRef}
           tabIndex={-1}
           aria-label={`${detailModel} 的思考设置`}
-          className="absolute z-10 min-h-0 overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-card"
+          className="pointer-events-auto absolute z-10 min-h-0 overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-card"
           style={{
             left: position.detailLeft,
             top: position.detailTop,
             width: position.detailWidth,
             maxHeight: position.detailMaxHeight,
           } as CSSProperties}
-          onPointerEnter={clearHideTimer}
-          onPointerLeave={scheduleHideOptions}
+          onPointerEnter={() => {
+            pointerInDetailRef.current = true;
+            clearHideTimer();
+          }}
+          onPointerLeave={() => {
+            pointerInDetailRef.current = false;
+            scheduleHideOptions();
+          }}
           onBlur={scheduleHideOptions}
         >
           <h3 className="text-ui font-medium text-ink">选项</h3>
@@ -577,8 +617,8 @@ export function ModelPickerDialog({
                 {strengthOptions.map((option) => (
                   <Radio key={option.value} value={option.value} className="min-w-0">
                     <Radio.Content className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-ui text-ink-2 transition-colors data-[selected=true]:bg-inset data-[selected=true]:text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-45">
-                      <Radio.Control className="size-4 shrink-0 rounded-full border border-line-strong bg-surface">
-                        <Radio.Indicator className="size-2 rounded-full bg-accent" />
+                      <Radio.Control>
+                        <Radio.Indicator />
                       </Radio.Control>
                       {reasoningOptionLabel(option)}
                     </Radio.Content>

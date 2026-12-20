@@ -193,7 +193,7 @@ _BROKEN = _retry(status="failed", requests=0, code="provider_unavailable", text_
 
 def test_the_two_sides_must_have_been_measured_by_the_same_probe_bytes(tmp_path):
     """两份报告出自不同的探针字节时必须直接拒收：那比的是量具自己，不是两棵树。"""
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_BROKEN),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_BROKEN),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED, probe_sha="c" * 64))
     assert result.returncode == 2, result.stdout + result.stderr
     assert "探针" in result.stdout, result.stdout
@@ -204,7 +204,7 @@ def test_same_probe_bytes_still_lets_a_real_difference_through(tmp_path):
 
     两侧都用「已修好」的形状：那把绝对判据只看新树那一侧，这里它是真的，所以比下来应当 0 条差异。
     """
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "意料之外的形状差异 0 条" in result.stdout, result.stdout
@@ -212,7 +212,7 @@ def test_same_probe_bytes_still_lets_a_real_difference_through(tmp_path):
 
 def test_the_retry_allowance_only_covers_the_fixed_direction(tmp_path):
     """旧树「拿退休配置真发一次、停在 failed」→ 新树「按当前配置跑通」：登记为不退化。"""
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_BROKEN),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_BROKEN),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[允许] retry." in result.stdout, result.stdout
@@ -224,7 +224,7 @@ def test_a_retry_that_regresses_is_not_rubber_stamped(tmp_path):
     这条是上一条的反面对照：允许规则若写成「retry 场景整段放行」，这格就会跟着绿过去。
     """
     broken_new = _retry(status="failed", requests=1, code="agent_failed", text_len=0)
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=broken_new))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "retry" in result.stdout
@@ -239,7 +239,7 @@ def test_an_old_side_that_is_not_the_registered_shape_is_refused(tmp_path):
     唯一的活口：只看绝对判据的话，这格会悄悄绿过去。
     """
     odd_old = _retry(status="succeeded", requests=2, code=None, text_len=20)
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=odd_old),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=odd_old),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "不在登记过的那一对方向里" in result.stdout, result.stdout
@@ -251,7 +251,7 @@ def test_both_sides_broken_does_not_go_green(tmp_path):
     这一格考的是那把绝对判据：`retry_recovered_after_config_change` 只对**新树那一侧**要求为真，
     不许与旧树对消。两棵树都做不到时，整张差分必须仍然红。
     """
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_BROKEN_CONFIG_MSG),
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_BROKEN_CONFIG_MSG),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_BROKEN_CONFIG_MSG))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "绝对判据" in result.stdout, result.stdout
@@ -260,7 +260,7 @@ def test_both_sides_broken_does_not_go_green(tmp_path):
 def test_the_expiry_allowance_only_covers_the_registered_pair(tmp_path):
     """旧树「重批被拒、那一笔没落」对上新树「重批被接受、恰好落一次」：登记为不退化。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"expiry": _EXPIRY_REJECTED}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"expiry": _EXPIRY_REAPPROVED}))
@@ -271,7 +271,7 @@ def test_the_expiry_allowance_only_covers_the_registered_pair(tmp_path):
 def test_an_expiry_that_regresses_is_caught_by_the_absolute_verdict(tmp_path):
     """新树退回成「重批还是被拒、那一笔落不下去」：两侧同形，只看差分会 0 条意外。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"expiry": _EXPIRY_REJECTED}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"expiry": _EXPIRY_REJECTED}))
@@ -290,7 +290,7 @@ def test_an_expiry_side_that_missed_the_shared_premise_is_not_allowed(tmp_path):
     odd = _expiry(reapprove_status=200, final_status="succeeded", tool_finished=1, approvals=2,
                   after_expiry="failed", calls=3)
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED, **{"expiry": odd}),
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED, **{"expiry": odd}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"expiry": _EXPIRY_REAPPROVED}))
     assert result.returncode == 1, result.stdout + result.stderr
@@ -306,7 +306,7 @@ def test_an_expiry_that_stops_calling_the_model_is_not_registered_as_a_fix(tmp_p
     """
     odd_old = _expiry(reapprove_status=400, final_status="failed", tool_finished=0, approvals=1, calls=4)
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED, **{"expiry": odd_old}),
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED, **{"expiry": odd_old}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"expiry": _EXPIRY_REAPPROVED}))
     assert result.returncode == 1, result.stdout + result.stderr
@@ -328,7 +328,7 @@ def test_a_denial_that_still_leaves_a_trace_is_caught_by_the_absolute_verdict(tm
     被当成「没退化」。`denial_respected` 只问新树那一侧，不许与旧树对消。
     """
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"deny": _DENY_WRITTEN_ANYWAY}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"deny": _DENY_WRITTEN_ANYWAY}))
@@ -339,7 +339,7 @@ def test_a_denial_that_still_leaves_a_trace_is_caught_by_the_absolute_verdict(tm
 def test_a_respected_denial_needs_no_registered_difference_at_all(tmp_path):
     """正控，同时也是「我没用允许规则糊过去」的证据：拒绝这一格两侧同形时不该有一格被放行。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED),
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[允许] deny." not in result.stdout, result.stdout
@@ -349,14 +349,14 @@ def test_a_report_that_only_ran_some_scenarios_is_refused(tmp_path):
     """`--only` 那种部分采集只能量形状：拿它当差分门禁，等于拿一格结果宣称整棵树没退化。"""
     partial = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     partial["partial"] = ["deny"]
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED), partial)
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED), partial)
     assert result.returncode == 2, result.stdout + result.stderr
     assert "部分场景" in result.stdout, result.stdout
 
 def test_the_deny_allowance_only_covers_the_two_registered_facts(tmp_path):
     """旧树「续跑重发一次 tool_requested + 话术是『这项操作』」对上新树那一侧：登记为不退化。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"deny": _DENY_OLD_TREE}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -372,7 +372,7 @@ def test_a_deny_difference_that_is_not_one_of_the_two_registered_facts_is_refuse
     drifted_new = _deny(refusal_text="这一笔已经写进记忆了。", memory_written_denied=1,
                         memory_candidates_added=1, refusal_recorded=False)
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"deny": _DENY_OLD_TREE}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"deny": drifted_new}))
@@ -392,7 +392,7 @@ def test_a_scenario_that_ended_early_is_reported_as_not_measured(tmp_path):
     early.pop("after_expiry")
     early.pop("final")
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"expiry": _EXPIRY_REJECTED}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"expiry": early}))
@@ -402,7 +402,7 @@ def test_a_scenario_that_ended_early_is_reported_as_not_measured(tmp_path):
 def test_a_second_thought_that_reopens_a_refused_batch_is_caught_by_the_absolute_verdict(tmp_path):
     """两侧同形也拦得住：两棵树都让「第二念」把拒掉的笔画出去时，差分 0 条意外，判据必须红。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"second_thought": _THOUGHT_REOPENED}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"second_thought": _THOUGHT_REOPENED}))
@@ -413,7 +413,7 @@ def test_a_second_thought_that_reopens_a_refused_batch_is_caught_by_the_absolute
 def test_a_respected_second_thought_needs_no_registered_difference(tmp_path):
     """正控：这一格两侧同形时不该有一格被放行 —— 我没有为它预设允许规则。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED),
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[允许] second_thought." not in result.stdout, result.stdout
@@ -421,7 +421,7 @@ def test_a_respected_second_thought_needs_no_registered_difference(tmp_path):
 def test_the_second_thought_allowance_only_covers_the_registered_fact(tmp_path):
     """旧树续跑重发一次 tool_requested 对上新树不重发：登记为不退化。"""
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"second_thought": _THOUGHT_OLD_TREE}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -432,7 +432,7 @@ def test_a_second_thought_side_that_stops_calling_the_model_is_not_registered(tm
     """方向反过来就不许放行：新树比旧树还多一条 `tool_requested`，那不是「续跑不重发」那条事实。"""
     flipped_new = _thought(resumed_tool_requested=3)
     result = _compare(tmp_path,
-                      _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED,
+                      _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED,
                               **{"second_thought": _thought(resumed_tool_requested=2)}),
                       _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED,
                               **{"second_thought": flipped_new}))
@@ -447,7 +447,7 @@ def test_a_provider_shell_in_a_public_payload_is_caught_even_when_the_old_tree_i
     """
     leaked = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     leaked["scenarios"]["text"]["result_shape"] = [["content", "details", "usage", "terminate"]]
-    result = _compare(tmp_path, _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED), leaked)
+    result = _compare(tmp_path, _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED), leaked)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "public_dto.shell_free" in result.stdout, result.stdout
     assert "new.text.result_shape.0" in result.stdout, result.stdout
@@ -455,7 +455,7 @@ def test_a_provider_shell_in_a_public_payload_is_caught_even_when_the_old_tree_i
 
 def test_a_shell_leaking_on_both_sides_still_goes_red(tmp_path):
     """两棵树都泄漏时差分项是逐格相同的 —— 只看差分的门会绿着放过，所以这条不许对消。"""
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     shell = [["content", "details", "usage", "terminate"]]
     old["scenarios"]["text"]["result_shape"] = shell
@@ -492,7 +492,7 @@ def test_the_tool_scenario_chooses_author_scope_explicitly(monkeypatch):
 
 def test_the_contract_comparator_classifies_exact_scope_and_usage_additions(tmp_path):
     """N/K 的范围投影事件与 usage 字段可以新增，但逐项字段仍受限。"""
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     old_text = old["scenarios"]["text"]
     new_text = new["scenarios"]["text"]
@@ -552,7 +552,7 @@ def test_the_contract_comparator_classifies_exact_scope_and_usage_additions(tmp_
 
 
 def test_scope_allowance_rejects_an_unregistered_payload_key(tmp_path):
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     old["scenarios"]["text"]["durable_events"] = ["run_queued"]
     new["scenarios"]["text"]["durable_events"] = ["run_queued", "memory_scope"]
@@ -565,7 +565,7 @@ def test_scope_allowance_rejects_an_unregistered_payload_key(tmp_path):
 
 
 def test_author_read_file_scope_projection_is_exactly_classified(tmp_path):
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     old_result = {
         "project_id": "default", "path": "notes.md", "content": "海边的信号塔\n",
@@ -603,7 +603,7 @@ def test_author_read_file_scope_projection_is_exactly_classified(tmp_path):
 
 
 def test_artifact_lineage_and_applied_result_add_only_the_registered_keys(tmp_path):
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     old["scenarios"]["staged"] = {"artifact": {"keys": ["artifact_id", "status", "turn_id"]}}
     new["scenarios"]["staged"] = {"artifact": {"keys": [
@@ -620,7 +620,7 @@ def test_artifact_lineage_and_applied_result_add_only_the_registered_keys(tmp_pa
 
 
 def test_mixed_batch_scope_events_do_not_hide_the_registered_once_only_resume(tmp_path):
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     before = ["run_queued", "run_started", "model_started", "tool_requested", "tool_requested",
               "approval_required", "user_question_required", "run_waiting"]
@@ -672,7 +672,7 @@ def test_mixed_batch_scope_events_do_not_hide_the_registered_once_only_resume(tm
 
 
 def test_cancel_request_diagnostic_is_not_allowed_when_cancel_did_not_land(tmp_path):
-    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    old = _report(tree=SEEDER, head="640cfb4", engine="True", retry=_FIXED)
     new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
     old["scenarios"]["cancel"] = {
         "cancel_status": 200,

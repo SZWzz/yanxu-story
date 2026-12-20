@@ -1,12 +1,12 @@
 # 工具目录跨树核对（2026-10-08）
 
-本会话与路由方案目标树为 `<REPO>`，main，HEAD `93fa648`。这是源码工作树身份，不代表已核实某个启动中的服务。TR01 只能使用同树定义；切换工作树后先重跑 TR00。
+本会话与路由方案目标树为 `<REPO>`，main，HEAD `2d7d9c7`。这是源码工作树身份，不代表已核实某个启动中的服务。TR01 只能使用同树定义；切换工作树后先重跑 TR00。
 
 | 文件 | 源树 / HEAD | 注册 | ask/auto 可见 | full 可见 | novel 可见 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [current-main.json](current-main.json) | StoryIDE / 93fa648 | 79 | 64 | 65 | 48 |
-| [story-graph-canvas.json](story-graph-canvas.json) | story-graph-canvas / 758076d | 81 | 66 | 67 | 50 |
-| [agent-author-workflow.json](agent-author-workflow.json) | agent-author-workflow / 777107b | 81 | 66 | 67 | 50 |
+| [current-main.json](current-main.json) | StoryIDE / 2d7d9c7 | 79 | 64 | 65 | 48 |
+| [story-graph-canvas.json](story-graph-canvas.json) | story-graph-canvas / 931e623 | 81 | 66 | 67 | 50 |
+| [agent-author-workflow.json](agent-author-workflow.json) | agent-author-workflow / 7b9772f | 81 | 66 | 67 | 50 |
 
 每个 JSON 包含绝对源根、完整 HEAD、关键源码 SHA-256、各授权模式实际可见名称、原生描述/schema 及注册/授权元数据。分类按真实 extension_of 计算，不按人工大类相加。工具 handler 为不执行 stub，不启动 app、不打开项目库、不调 Provider；仅写本目录的核对证据。
 

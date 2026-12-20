@@ -2,7 +2,7 @@
 
 `story-ui.legacy.py`（原 `tests/test_story_ui.py`，27 项）断言的是**已被删除的旧 SPA 实现**：
 `frontend/app.js`、`frontend/story-entity-picker.js`，以及旧 `frontend/index.html` 里的 Alpine 模板
-（`id="…"`、`x-show`、`x-model`、`:aria-label="t('…')"`）。`1299b42` 随「React 重写计划作废」删掉了整棵
+（`id="…"`、`x-show`、`x-model`、`:aria-label="t('…')"`）。`1696b16` 随「React 重写计划作废」删掉了整棵
 `frontend/`，此后这 26 项一直在 Python 基线里红着（分布 `26/6/1`，18 个任务全程带着跑）。
 
 0.4.0 的门禁写着「发布无旧前端文件依赖」，所以这些断言不能继续当"基线红"带着：**逐条给出处置**（下表），

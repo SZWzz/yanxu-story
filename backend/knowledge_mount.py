@@ -78,6 +78,7 @@ class KnowledgeMount:
         limit: int = 10,
         include_story_data: bool = False,
         exclude_paths: Iterable[Path] = (),
+        provider_session_id: str = "",
     ) -> dict[str, Any]:
         self._require("search")
         text = str(query or "").strip()
@@ -92,6 +93,7 @@ class KnowledgeMount:
             limit=limit,
             include_story_data=bool(include_story_data),
             exclude_paths=exclude_paths,
+            provider_session_id=provider_session_id,
         )
         if str(result.get("project_id") or "") != self.project_id:
             raise StoryStateError("knowledge search returned a different project")

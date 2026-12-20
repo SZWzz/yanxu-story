@@ -19,15 +19,15 @@ function tempDir(prefix = 'yanxu-workspace-') {
 
 test('the suggested first-run location is <home>/Documents/Yanxu Story', () => {
   assert.equal(
-    defaultWorkspaceRoot('<HOME>'),
-    path.join('<HOME>', 'Documents', 'Yanxu Story'),
+    defaultWorkspaceRoot('/Users/author'),
+    path.join('/Users/author', 'Documents', 'Yanxu Story'),
   );
 });
 
 test('only ~, ~/ and ~\\ expand; other tildes stay literal', () => {
-  assert.equal(expandHome('~', '<HOME>'), '<HOME>');
-  assert.equal(expandHome('~/vault', '<HOME>'), path.join('<HOME>', 'vault'));
-  assert.equal(expandHome('~other/vault', '<HOME>'), '~other/vault');
+  assert.equal(expandHome('~', '/Users/author'), '/Users/author');
+  assert.equal(expandHome('~/vault', '/Users/author'), path.join('/Users/author', 'vault'));
+  assert.equal(expandHome('~other/vault', '/Users/author'), '~other/vault');
 });
 
 test('a missing folder is created and reported as new', () => {

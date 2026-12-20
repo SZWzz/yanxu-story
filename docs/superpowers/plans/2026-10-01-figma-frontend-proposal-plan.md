@@ -4,7 +4,7 @@
 
 实施状态（2026-10-01）：V01–V05、V08 已落地，V06/V07 复核确认已在 M01–M07 期间落地；逐片证据、实测命令、未做项（`dockSide`）与环境阻塞见 [V 实施进度](../../implementation/figma-frontend-proposal-progress.md)。
 
-前置事实：M01–M07 已实施并合入 `main`（`07208a4`），OPEN-038/039 已关闭（[M 验收](../../implementation/m-acceptance.md)）。本计划不改 schema 以外的既有契约；唯一需要后端新增的是 V08 的 `story_assets`。
+前置事实：M01–M07 已实施并合入 `main`（`1711ec5`），OPEN-038/039 已关闭（[M 验收](../../implementation/m-acceptance.md)）。本计划不改 schema 以外的既有契约；唯一需要后端新增的是 V08 的 `story_assets`。
 
 ## 1. 范围与硬边界
 

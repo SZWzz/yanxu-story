@@ -43,6 +43,21 @@ assert _SPEC and _SPEC.loader
 sys.modules["prepare_commit_fixtures"] = FIX
 _SPEC.loader.exec_module(FIX)
 
+# The original captures are intentionally not committed. When they are present
+# locally, derive the legacy checkout roots from their contents instead of
+# hard-coding an author machine path in the public test suite.
+if not FIX.LEGACY_REPO_ROOTS and ORIGINALS.is_dir():
+    _legacy_roots: set[str] = set()
+    for _original in ORIGINALS.rglob("*"):
+        if not _original.is_file():
+            continue
+        try:
+            _text = _original.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        _legacy_roots.update(re.findall(r"<VOLUME>/coding/[A-Za-z0-9_-]+", _text))
+    FIX.LEGACY_REPO_ROOTS = tuple(sorted(_legacy_roots))
+
 # 每个清理版文件的 sha256。**改样本就必须同时改这张表**，两笔改动落在同一个 diff 里，评审看得见；
 # 不改进守卫就动不了任何一个字节（反例见 test_tampering_business_data_...）。
 # 重新生成：`.venv/bin/python scripts/prepare_commit_fixtures.py` 之后跑

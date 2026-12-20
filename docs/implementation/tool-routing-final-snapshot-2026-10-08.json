@@ -2,7 +2,7 @@
   "date": "2026-10-08",
   "root": "<REPO>",
   "branch": "main",
-  "head": "93fa648f70cb92afdcd3e405d3009ea16bfe813d",
+  "head": "2d7d9c7ea773078b0b30fb42ae572886f1181e48",
   "working_tree_source_sha256": {
     "backend/agent_tool_registry.py": "cb95fa8ba1370462008f9dd532066c65855b96343c213b46e84e680473cd3e43",
     "backend/agent_tool_contracts.py": "dc9be6c86864e190d9e7a7e1a40ec42e7f4326f2b470bba526128ff79534f96f",

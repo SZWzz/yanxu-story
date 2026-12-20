@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
@@ -68,7 +69,9 @@ IGNORED_ORIGINAL_PREFIXES = ("p01-perf/docs/implementation/fixtures/",)
 #: 所以要把它也归一成 `<REPO>` —— 否则"重跑变换"只在旧目录名下成立，仓库一改名这条
 #: 确定性判据就假红。这不是放水：原件与清理版都还在，pin 仍在树外；
 #: 实测把 REPO 指到该路径时，113 份带 provenance 的原件逐份变换与清理版**完全一致**。
-LEGACY_REPO_ROOTS = ("<REPO>",)
+LEGACY_REPO_ROOTS = tuple(
+    root for root in os.environ.get("YANXU_LEGACY_REPO_ROOTS", "").split(os.pathsep) if root
+)
 
 
 def _token(value: str) -> str:
@@ -86,7 +89,7 @@ def _pathify(text: str) -> tuple[str, int]:
     if HOME and HOME in text:
         text = text.replace(HOME, "<HOME>")
         hits += 1
-    for pattern in (r"<TMPDIR>", r"<TMPDIR>", r"/tmp/\S+"):
+    for pattern in (r"/private/var/folders/\S+", r"/var/folders/\S+", r"/tmp/\S+"):
         text, n = re.subn(pattern, "<TMPDIR>", text)
         hits += n
     if hits:

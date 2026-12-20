@@ -69,7 +69,7 @@ PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard \
 
 ## 追加：pre-implementation HEAD 对照（2026-11-02）
 
-见 [37-head-attribution.md](37-head-attribution.md)：HEAD `d36fc83` 的 38 个 node 中 32 失败、5 通过、
+见 [37-head-attribution.md](37-head-attribution.md)：HEAD `e048c9e` 的 38 个 node 中 32 失败、5 通过、
 1 skip；5 条通过是因为未提交的 0.6.0a1 发布/品牌资产差异，1 条是 fixture 绝对路径缺陷，
 2 条是后来新增/改名的 node。40 个当前失败均有明确归因，未发现无法归因的运行时回归。
 

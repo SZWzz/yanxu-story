@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import sys
 from pathlib import Path
@@ -25,10 +26,12 @@ assert SPEC and SPEC.loader
 sys.modules["docs_anchor_check"] = CHECKER
 SPEC.loader.exec_module(CHECKER)
 
-PI_REPO = Path("<UPSTREAM>")
-HAS_PI = PI_REPO.is_dir()
-# `update_model_settings` 在 fb2e21e 的第 1500 行；工作树位置由当前定义动态读取，避免测试自身随实现漂移。
-AS_OF = "fb2e21e"
+PI_REPO = Path(os.environ.get("YANXU_PI_REPO", ""))
+HAS_PI = bool(PI_REPO) and PI_REPO.is_dir()
+if HAS_PI:
+    CHECKER.UPSTREAM_CANDIDATES = [PI_REPO]
+# `update_model_settings` 在 640cfb4 的第 1500 行；工作树位置由当前定义动态读取，避免测试自身随实现漂移。
+AS_OF = "640cfb4"
 
 
 def _worktree_settings_line(symbol: str) -> int:
@@ -99,7 +102,7 @@ def test_upstream_cites_are_not_judged_against_a_same_named_local_file(tmp_path)
     本地 vendored 的同名文件只有 463 行 —— 拿它量会报一条根本不存在的「越界」。"""
     if not HAS_PI:
         import pytest
-        pytest.skip("上游参考树不在（<UPSTREAM>）：这一格是环境阻塞，不用别的树顶测")
+        pytest.skip("上游参考树不在（YANXU_PI_REPO）：这一格是环境阻塞，不用别的树顶测")
     body = ("| `SessionMetadata` | type | `src/harness/session/types.ts:473` | 不适用 |\n")
     status, note = _scan(tmp_path, body)[0][:2]
     assert status == "OK", f"上游整包里的这一行明明对，实得 {status} / {note}"
@@ -155,20 +158,20 @@ def test_a_per_cite_commit_prefix_overrides_the_worktree(tmp_path):
     """活文档（进度记录）里也得能写「这句话讲的是当时那棵树的第几行」，而且只对这**一格**生效。
 
     `agent_harness.py` 在 P10 被砍到 420 行，历史段落里 808 行的引用在工作树上必然「越界」，
-    但那段事实本身没错 —— 前缀 `fb2e21e:` 把它交给那一棵树量，同时不放过写错的历史行号。
+    但那段事实本身没错 —— 前缀 `640cfb4:` 把它交给那一棵树量，同时不放过写错的历史行号。
     """
     ok = _scan(tmp_path, "> `agent_harness.py:149` 的 `build_execution_plan` 在 P07 移出小说策略。\n"
-               .replace("agent_harness.py", "fb2e21e:backend/agent_harness.py"))[0]
+               .replace("agent_harness.py", "640cfb4:backend/agent_harness.py"))[0]
     assert ok[0] == "OK", ok
-    assert "fb2e21e" in ok[1]
-    bad = _scan(tmp_path, "> 见 `fb2e21e:backend/agent_harness.py:808-815` 的 `build_execution_plan`。\n")[0]
+    assert "640cfb4" in ok[1]
+    bad = _scan(tmp_path, "> 见 `640cfb4:backend/agent_harness.py:808-815` 的 `build_execution_plan`。\n")[0]
     assert bad[0] == "行号已漂移", bad
-    assert "基准 fb2e21e" in bad[1]
+    assert "基准 640cfb4" in bad[1]
 
 
 def test_a_document_cite_ignores_the_declared_code_basis(tmp_path):
     """文档引文档：`.md` 那一格讲的是另一篇**文档**在第几行，跟「本文讲的是哪棵代码树」无关。"""
-    body = ("> 锚点基准：`fb2e21e`\n\n"
+    body = ("> 锚点基准：`640cfb4`\n\n"
             "契约文档自己：`docs/implementation/v0.4.0-agent-workspace-contracts.md:186` 引着 `main.py:3006`\n")
     rows = _scan(tmp_path, body)
     doc_row = next(row for row in rows if "contracts" in row[1])
@@ -190,7 +193,7 @@ def test_an_agent_prefixed_upstream_cite_is_folded_onto_the_pinned_commit(tmp_pa
 def test_a_bare_document_name_resolves_inside_docs_implementation(tmp_path):
     """`contracts.md:186` 这种写法是「同一批文档里的那一篇」—— 裸文件名要在 `docs/implementation/`
     里折得出来，否则文档引文档那一格永远报「文件不存在」。"""
-    body = "> 锚点基准：`fb2e21e`\n\n契约文档自己：`v0.4.0-agent-workspace-contracts.md:186` 引着 `main.py:3006`\n"
+    body = "> 锚点基准：`640cfb4`\n\n契约文档自己：`v0.4.0-agent-workspace-contracts.md:186` 引着 `main.py:3006`\n"
     row = next(r for r in _scan(tmp_path, body) if "contracts" in r[1])
     assert row[0] != "文件不存在", row
     assert "docs/implementation" in row[1], row
@@ -697,7 +700,7 @@ def test_a_symbol_cite_prints_the_live_line_instead_of_a_rotted_one(tmp_path):
 
 def test_a_symbol_cite_is_measured_against_the_tree_the_doc_declares(tmp_path):
     """同一句 `backend/ai.py#update_model_settings` 在两棵树上各自成立：工作树实时解析、
-    `fb2e21e` 为 1500。换的是**尺子**，不是通行证 —— 声明了基准就按那一棵树解析。"""
+    `640cfb4` 为 1500。换的是**尺子**，不是通行证 —— 声明了基准就按那一棵树解析。"""
     worktree = _scan(tmp_path, "见 `backend/model_settings.py#update_model_settings`。\n")[0]
     assert worktree[0] == "OK", worktree
     assert str(_live_lines("backend/model_settings.py", "update_model_settings")[0]) in worktree[1], worktree[1]
@@ -840,7 +843,7 @@ def test_the_cause_bucket_uses_the_same_tree_path_as_the_verdict():
 
 
 def test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing_file():
-    """浅克隆里 `git show fb2e21e:…` 全都失败 —— 那不是「记录写错了」，是这棵树没法回答。
+    """浅克隆里 `git show 640cfb4:…` 全都失败 —— 那不是「记录写错了」，是这棵树没法回答。
 
     评审 astra 第 2 条：CI 的默认 checkout 是 depth 1，锚点门在浅克隆里报了 221 处
     「文件不存在」并以退出码 1 失败。那种红会把人送去改**好端端的引用**。所以基准提交

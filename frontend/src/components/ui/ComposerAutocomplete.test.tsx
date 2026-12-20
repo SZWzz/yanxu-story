@@ -36,8 +36,8 @@ describe('ComposerAutocomplete', () => {
       },
     ];
 
-    expect(matchComposerTrigger('/视角示例人物', 5, false, slashItems)).toEqual({
-      trigger: '/', start: 0, end: 5, query: '视角示例人物',
+    expect(matchComposerTrigger('/视角示例人物', 7, false, slashItems)).toEqual({
+      trigger: '/', start: 0, end: 7, query: '视角示例人物',
     });
     expect(matchComposerTrigger('/tmp', 4, false, slashItems)).toBeNull();
     const character = {

@@ -12,7 +12,7 @@ B14 的功能与浏览器退出条件均满足。DEV-080 原列 22 个全量浏�
 
 | 阶段 | 结果 | 验收证据 |
 | --- | --- | --- |
-| B00 | 完成：基线与 WIP 清单冻结 | [blueprint-baseline.md](blueprint-baseline.md)：基线 HEAD `e7ac8e8`、WIP 路径、后端聚焦结果与 typecheck。 |
+| B00 | 完成：基线与 WIP 清单冻结 | [blueprint-baseline.md](blueprint-baseline.md)：基线 HEAD `edc5cfe`、WIP 路径、后端聚焦结果与 typecheck。 |
 | B01 | 完成：人工合并稿、正文采用与章节读取受保护 | DEV-041…；脏稿/保存回执/revision/CAS 相关 RED→GREEN 记录。 |
 | B02 | 完成：同步暂停、恢复路径与 marker/IME 保留 | DEV-041…082；蓝图恢复 spec 覆盖刷新、关页、切章/项目、冲突、迟到 ack 与 unknown；深色键盘路线实测。 |
 | B03 | 完成：规则、schema、repository 与只读投影 | DEV-046：蓝图四表、规则/hash、项目隔离、只读路径；规则/schema/repository/service 26 passed。 |

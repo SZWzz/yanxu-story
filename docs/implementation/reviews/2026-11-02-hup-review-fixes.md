@@ -1,7 +1,7 @@
 # 2026-11-02 HUP 独立复核修复记录（R-HUP-01…05 + 布局合同）
 
 对应审查：[2026-11-02 HUP 实施独立复核](2026-11-02-hup-independent-review.md)。
-基线是 HEAD `d36fc833accc59bcdcd7f234e6f7118b4e862c7e` 上的 dirty 工作树；本轮只改与
+基线是 HEAD `e048c9ea23ffa625a6d0272f69359bbc62190e14` 上的 dirty 工作树；本轮只改与
 复核发现相关的生产路径、反例、浏览器判据与文档，未操作真实 vault/作者服务，未提交/推送。
 
 ## 一、修复前的 RED
@@ -168,7 +168,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q --tb=short -p vaultguard \
 
 - 失败 node 覆盖品牌版本（0.6.0 vs 0.6.0a1）、fixture 绝对路径、上游参考样本缺失、路由清单、
   docs anchor、事件序列新增 `context_dispatched` 等历史 drift；
-- 抽样 12 个失败 node 在 HEAD `d36fc83` 的干净 worktree 上同样失败（`git worktree add /tmp/head-check HEAD`，
+- 抽样 12 个失败 node 在 HEAD `e048c9e` 的干净 worktree 上同样失败（`git worktree add /tmp/head-check HEAD`，
   使用同一 venv 与全新 `PYTHONPYCACHEPREFIX`）；H50/HUP 相关 228 项在本轮改动后全绿；
 - 另外发现 `tests/**/__pycache__` 里有指向旧 checkout `<REPO>` 的 **stale pyc**
   （源文件 mtime/size 与旧树相同会被误用）。改用全新 `PYTHONPYCACHEPREFIX` 复跑后，失败从
@@ -184,7 +184,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q --tb=short -p vaultguard \
 220/33/2，而该日志尾与 `evidence/hup/51-browser-disposition.md` 为 232/21/2。保留历史条目原文，
 不再改写；**当前口径**以本文件为准：
 
-- 日期：2026-11-03；HEAD：`d36fc833accc59bcdcd7f234e6f7118b4e862c7e` + 本工作树；
+- 日期：2026-11-03；HEAD：`e048c9ea23ffa625a6d0272f69359bbc62190e14` + 本工作树；
 - 浏览器：7 spec **30 passed / 0 failed**（本轮日志为本机临时目录，不提交凭据/lease token）；
 - Python：复核反例 7、本轮回归 14、H50/HUP+历史反例 228、lease/1M 2、共享准入 20；
 - 全量 Python 40 条失败（fresh pycache）：HEAD 可复现的既有基线，逐 node 归因仍按原

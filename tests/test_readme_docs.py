@@ -156,6 +156,30 @@ def test_readme_mentions_agent_skills_settings():
         assert "卸载" in text or "uninstall" in text, relative
 
 
+def test_source_run_port_in_user_docs_matches_config():
+    """源码运行示例/入口 URL 必须跟 config.yaml 的 server.port 一致。
+
+    README 的 ``--port 8765`` 曾与 ``config.yaml`` 的 ``server.port: 8000`` 漂移，
+    导致照文档启动后浏览器打开的是错误端口；这里从配置读取真值，禁止再手写旧端口。
+    """
+
+    config = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    port = str(config["server"]["port"])
+    docs = (
+        "README.md",
+        "README.en.md",
+        "CONTRIBUTING.md",
+        "docs/guide/installation.md",
+        "docs/guide/troubleshooting.md",
+    )
+    for relative in docs:
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        for match in re.finditer(r"--port\s+(\d+)", text):
+            assert match.group(1) == port, f"{relative}: --port {match.group(1)} != config {port}"
+        for match in re.finditer(r"http://127\.0\.0\.1:(\d+)/>", text):
+            assert match.group(1) == port, f"{relative}: URL port {match.group(1)} != config {port}"
+
+
 def test_issue_templates_are_valid_yaml():
     for relative in ISSUE_TEMPLATES:
         path = ROOT / relative

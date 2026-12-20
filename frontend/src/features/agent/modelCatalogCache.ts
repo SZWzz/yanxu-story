@@ -1,7 +1,7 @@
-import type { ModelCatalog, ModelMetadata } from '../../services/retrieval';
+import { fetchProviderModels, type ModelCatalog, type ModelMetadata } from '../../services/retrieval';
 
-const CACHE_VERSION = 1;
-const CACHE_PREFIX = 'storyide.model-catalog.v1';
+const CACHE_VERSION = 2;
+const CACHE_PREFIX = 'storyide.model-catalog.v2';
 const MAX_CACHE_CHARS = 512_000;
 
 export const MODEL_CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
@@ -11,8 +11,12 @@ export interface CachedModelCatalog {
   savedAt: number;
 }
 
-function keyFor(projectId: string, provider: string): string {
-  return `${CACHE_PREFIX}:${encodeURIComponent(projectId)}:${encodeURIComponent(provider)}`;
+function normalizeBaseUrl(baseUrl: string): string {
+  return String(baseUrl || '').trim().replace(/\/+$/, '');
+}
+
+function keyFor(projectId: string, provider: string, baseUrl: string): string {
+  return `${CACHE_PREFIX}:${encodeURIComponent(projectId)}:${encodeURIComponent(provider)}:${encodeURIComponent(normalizeBaseUrl(baseUrl))}`;
 }
 
 function storage(): Storage | null {
@@ -89,10 +93,14 @@ function catalogOf(value: unknown): ModelCatalog | null {
   };
 }
 
-export function readModelCatalogCache(projectId: string, provider: string): CachedModelCatalog | null {
+export function readModelCatalogCache(
+  projectId: string,
+  provider: string,
+  baseUrl = '',
+): CachedModelCatalog | null {
   const target = storage();
   if (!target) return null;
-  const key = keyFor(projectId, provider);
+  const key = keyFor(projectId, provider, baseUrl);
   try {
     const raw = target.getItem(key);
     if (!raw || raw.length > MAX_CACHE_CHARS) return null;
@@ -106,7 +114,12 @@ export function readModelCatalogCache(projectId: string, provider: string): Cach
   }
 }
 
-export function writeModelCatalogCache(projectId: string, provider: string, catalog: ModelCatalog): void {
+export function writeModelCatalogCache(
+  projectId: string,
+  provider: string,
+  baseUrl: string,
+  catalog: ModelCatalog,
+): void {
   const target = storage();
   if (!target || catalog.provider !== provider) return;
   try {
@@ -116,12 +129,58 @@ export function writeModelCatalogCache(projectId: string, provider: string, cata
       models: catalog.models,
       source: '',
       metadataSource: '',
+      modelMetadata: catalog.modelMetadata,
       reasoningEffortOptionsByModel: catalog.reasoningEffortOptionsByModel,
     };
     const value = JSON.stringify({ version: CACHE_VERSION, savedAt: Date.now(), catalog: safeCatalog });
     if (value.length > MAX_CACHE_CHARS) return;
-    target.setItem(keyFor(projectId, provider), value);
+    target.setItem(keyFor(projectId, provider, baseUrl), value);
   } catch {
     // Browsers may disable or fill local storage. The picker remains usable without its cache.
   }
+}
+
+export type ModelCatalogResult = Awaited<ReturnType<typeof fetchProviderModels>>;
+
+const inFlight = new Map<string, Promise<ModelCatalogResult>>();
+
+/**
+ * Fetch the saved provider's catalog once per (project, provider, base URL).
+ *
+ * The picker and the composer's background prefetch share this promise, so opening
+ * the picker while a prefetch is in flight never starts a second provider request.
+ */
+export function requestModelCatalog(
+  projectId: string,
+  provider: string,
+  baseUrl: string,
+): Promise<ModelCatalogResult> {
+  const key = keyFor(projectId, provider, baseUrl);
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const task = fetchProviderModels(projectId)
+    .then((result) => {
+      if (result.kind === 'ok') writeModelCatalogCache(projectId, provider, baseUrl, result.catalog);
+      return result;
+    })
+    .finally(() => {
+      inFlight.delete(key);
+    });
+  inFlight.set(key, task);
+  return task;
+}
+
+/** Warm the picker's cache after settings load so the first open is instant. */
+export function prefetchModelCatalog(projectId: string, provider: string, baseUrl: string): void {
+  const cached = readModelCatalogCache(projectId, provider, baseUrl);
+  if (
+    cached
+    && cached.catalog.status !== 'failed'
+    && Date.now() - cached.savedAt < MODEL_CATALOG_CACHE_TTL_MS
+  ) {
+    return;
+  }
+  void requestModelCatalog(projectId, provider, baseUrl).catch(() => {
+    // Prefetch is best-effort; the picker reports its own failures when opened.
+  });
 }

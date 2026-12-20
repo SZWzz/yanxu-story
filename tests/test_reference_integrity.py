@@ -256,7 +256,7 @@ def test_no_production_source_reads_the_upstream_checkout() -> None:
     """生产代码不得把作者机器上的 pi checkout 写死成路径。
 
     注释里引 `docs/reference/pi-0.86.1/...` 是**出处**，不算依赖；写死
-    `<UPSTREAM>` 才算 —— 前者是历史证据，后者是一台机器。
+    `YANXU_PI_REPO` 指向的 checkout 才算 —— 前者是历史证据，后者是一台机器。
     """
     offenders: list[str] = []
     for root in PRODUCTION_ROOTS:

@@ -19,10 +19,10 @@ python -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 npm --prefix frontend ci
 npm --prefix frontend run build
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 <http://127.0.0.1:8765/>。默认配置本地优先、免登录：`identity.url` 与 `marketplace.url` 为空，`authentication.enabled` 为 `false`，新 checkout 直接进入本地写作。
+打开 <http://127.0.0.1:8000/>（与 `config.yaml` 的 `server.port` 一致）。默认配置本地优先、免登录：`identity.url` 与 `marketplace.url` 为空，`authentication.enabled` 为 `false`，新 checkout 直接进入本地写作。
 
 也可以运行 `run.py` 启动应用并准备离线 vendor 资源；分享页与打印预览的离线库可用 `python scripts/vendor_assets.py` 生成。
 

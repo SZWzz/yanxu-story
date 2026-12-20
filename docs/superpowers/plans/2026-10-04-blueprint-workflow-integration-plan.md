@@ -8,7 +8,7 @@
 
 **Tech Stack:** 项目 Python 3.12、标准库/现有 FastAPI/SQLite；既有 React/TypeScript/Zustand/CodeMirror；pytest/Vitest/Testing Library/Playwright，不增运行时依赖。
 
-**状态：方案已编制，并经复核补齐 6 项执行约束；作者已授权开始实施，B00–B14 待逐任务执行。** 作者已明确蓝图入口及手工/AI/采用语义。目标接口、类型、文件和表不是现有功能。编制基线 HEAD=`e7ac8e8`；未提交修改含 `AGENTS.md`、`RTK.md`、`PRODUCT.md`、`docs/DEVELOPMENT.md` 及两份旧计划，已读取并须保留。设计合同见[蓝图设计](../specs/2026-10-04-blueprint-workspace-design.md)。
+**状态：方案已编制，并经复核补齐 6 项执行约束；作者已授权开始实施，B00–B14 待逐任务执行。** 作者已明确蓝图入口及手工/AI/采用语义。目标接口、类型、文件和表不是现有功能。编制基线 HEAD=`edc5cfe`；未提交修改含 `AGENTS.md`、`RTK.md`、`PRODUCT.md`、`docs/DEVELOPMENT.md` 及两份旧计划，已读取并须保留。设计合同见[蓝图设计](../specs/2026-10-04-blueprint-workspace-design.md)。
 
 ## Global Constraints
 

@@ -64,6 +64,7 @@ from .provider_openai import (
     FakeProvider,
     OpenAICompatibleProvider,
     _REASONING_EFFORT_LADDER,
+    _command_code_headers,
     _opencode_go_headers,
     _supports_chat_completions,
     _validate_base_url,
@@ -1642,7 +1643,13 @@ def provider_for(
             api_key=api_key,
             timeout_seconds=float(values.get("timeout_seconds") or 30),
             provider_name=provider,
-            header_builder=_opencode_go_headers if provider == "opencode-go" else None,
+            header_builder=(
+                _opencode_go_headers
+                if provider == "opencode-go"
+                else _command_code_headers
+                if provider == "command-code"
+                else None
+            ),
             context_window=manual_context_window or model_metadata.get("context_window") or _positive_int(values.get("context_window")),
             max_output_tokens=model_metadata.get("max_output_tokens") or _positive_int(values.get("max_output_tokens")),
             reasoning_effort=str(values.get("reasoning_effort") or "none"),

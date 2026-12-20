@@ -1,7 +1,7 @@
 {
   "label": "agent-author-workflow",
   "root": "<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE",
-  "head": "777107b1af31aae0eec30168399d0e796a33b3b1",
+  "head": "7b9772ff7d3d38591bdde6b1b87226b5f3e9f8d6",
   "branch": "codex/author-workflow-and-figma-20261008",
   "registered_count": 81,
   "legacy_count": 14,

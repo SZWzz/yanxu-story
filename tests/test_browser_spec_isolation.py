@@ -163,7 +163,7 @@ def test_the_global_timeout_leaves_room_for_the_slowest_specs():
 def test_the_browser_gate_never_inherits_the_repository_identity_config():
     """浏览器门必须显式关掉账号服务，否则仓库 `config.yaml` 一改就全红。
 
-    2026-12-03 的 `bfdfa757` 把 `identity.url` 写进 `config.yaml`（作者本机要登录），
+    2026-12-03 的 `ec3913a7` 把 `identity.url` 写进 `config.yaml`（作者本机要登录），
     而 `playwright.config.ts` 只设了 `AUTHENTICATION_ENABLED=false`。引擎在
     `identity.url` 非空时要求账号会话，于是临时 vault 里每个 `/api/*` 都回 401：
     实测 **283 failed / 5 passed**，失败信息全是

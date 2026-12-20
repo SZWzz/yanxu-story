@@ -1,5 +1,5 @@
 {
-  "head": "d36fc833accc59bcdcd7f234e6f7118b4e862c7e",
+  "head": "e048c9ea23ffa625a6d0272f69359bbc62190e14",
   "source_sha256": {
     "backend/agent_service.py": "1710b07634571d01baf8e166931896bb036ad36fe535e7ed0ff5d84c768e2a8c",
     "backend/agent_runtime/plan_execution.py": "04ff135d781b7021c16241f07a1e21de19c733bcdc54de0d06bbd6ae5c0d1fda",

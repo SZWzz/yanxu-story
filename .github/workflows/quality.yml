@@ -1,4 +1,4 @@
-name: StoryIDE quality
+name: Yanxu Story quality
 
 on:
   push:
@@ -9,7 +9,7 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
-      # 锚点门要读**历史树**（记录里 `基准 fb2e21e:` 那一类引用），而 actions/checkout 默认
+      # 锚点门要读**历史树**（记录里 `基准 640cfb4:` 那一类引用），而 actions/checkout 默认
       # 是 depth 1 —— 浅克隆里那些基准提交根本不在，221 格会被读成「文件不存在」并以退出码 1
       # 失败（评审 astra 2026-09-24 第 2 条实测）。取全历史，不跳过检查。
       # 上一版这里写着「只有这个 job 需要：跑套件的 python-floor / frontend 都不读历史
@@ -53,7 +53,7 @@ jobs:
       # 这两步量的是**量具**，不是产品：文档锚点尺子（记录里每条 path:line / path#symbol
       # 都必须在那棵该用的树上成立）与变异电池的只读前置体检（锚点文字还在不在、目标用例还收不收得起来）。
       # 电池本身**不进 CI**：它逐条改写生产文件再还原，属于本地仪表，跑一次约 8 分钟。
-      # 为什么带条件而不是直接跑：这两道门依赖仓库里的量具脚本。0.6.0 起它们已入库（`284c325`），
+      # 为什么带条件而不是直接跑：这两道门依赖仓库里的量具脚本。0.6.0 起它们已入库（`3710e1a`），
       # 所以「文件不在」现在只可能是这次 checkout 缺了东西 —— 那种时候「跳过并且绿」比红更坏，
       # 一道会自己跳过的门等于没有门，所以这里仍然指名道姓地失败。
       - name: instrument gates (doc anchors + mutation preflight)

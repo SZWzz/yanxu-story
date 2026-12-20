@@ -13,7 +13,7 @@
 
 ## 2026-11-03 R1/R2 修复（实施方记录，已完成上方独立复核）
 
-**当前源码摘要**：HEAD `d36fc833accc59bcdcd7f234e6f7118b4e862c7e` + 本工作树；本轮 6 个代码/
+**当前源码摘要**：HEAD `e048c9ea23ffa625a6d0272f69359bbc62190e14` + 本工作树；本轮 6 个代码/
 夹具文件（`agent_service.py`、`plan_execution.py`、`harness_gateway.py`、两个新回归/子进程夹具、
 改名后的上轮回归）逐文件 sha256 汇总 `sha256:2cc5063d916a8831d93c7cc0ff7e5ed450e55f16234923550b49de938a6b8e18`。
 
@@ -80,7 +80,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q --tb=short -p vaultguard \
 
 | 任务 | 内容 | 补充AC | 状态 | RED/GREEN与证据 |
 | --- | --- | --- | --- | --- |
-| HUP-00 | 同源基线与能力盘点 | 01–02 | 已验证 | HEAD `d36fc83`；297 tracked 变更/261 untracked 的内容寻址快照（2078 文件，清单 sha256 `da0ab87a…62ce`），未改 index。原反例 **8 passed/2 failed**、H50 35 文件 **137 passed**（vaultguard clean）、前端 **1720 passed/21 failed**。证据：[evidence/hup/00-baseline](evidence/hup/00-baseline/README.md) |
+| HUP-00 | 同源基线与能力盘点 | 01–02 | 已验证 | HEAD `e048c9e`；297 tracked 变更/261 untracked 的内容寻址快照（2078 文件，清单 sha256 `da0ab87a…62ce`），未改 index。原反例 **8 passed/2 failed**、H50 35 文件 **137 passed**（vaultguard clean）、前端 **1720 passed/21 failed**。证据：[evidence/hup/00-baseline](evidence/hup/00-baseline/README.md) |
 | HUP-01 | 跨工作面未保存输入保护 | 03–04 | 已验证 | RED：新增 5 条浏览器 node 在旧实现 5/5 失败（无确认直接卸载）。GREEN：`npm --prefix frontend run test:browser -- material-navigation-guard.spec.ts material-acceptance.spec.ts` 11 passed；相关 Vitest 10 files/190 passed。实现：`materialEditCoordinator#hasDirtyActiveSection` + `ProjectShell#withMaterialGuard` 统一 5 条导航路径。证据：[01-02-summary](evidence/hup/01-02-summary.md) |
 | HUP-02 | 显式渲染上限 | 05–06 | AC05已验证（2026-11-02定向复核） | 原separator测试由审查方纠正：10字节精确拒绝、12字节完整返回；原始归档不变。RED 1 failed/10 passed → GREEN 三份反例+完整review regression **38 passed**，vaultguard clean；未改生产或H50测试。见[更正记录](reviews/2026-11-02-hup-ac05-test-contract-correction.md) |
 | HUP-03 | 生产身份/装配合同 | 07–08 | 已验证 | ADR 增 §9 生产装配挂载表 + §10 能力状态机；新增 `backend/agent_plan_capability.py` 与 `GET …/plans/capability`（只读、不迁移）。合同测试 `tests/test_hup_plan_contracts.py` 3 passed：关闭态 200 能力事实 + 409 控制面 + 普通会话照常 + 无 `plan_*` 表；schema 999 → `schema_unsupported`。H50 计划 HTTP/control 12 passed。**项目级开启入口仍在 HUP-08**（AC08 部分） |
@@ -98,7 +98,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q --tb=short -p vaultguard \
 | HUP-15 | child/旧根/辅助retry统一计量 | 31–32 | 已验证 | 路线 A 收紧版：typed 预算为宿主基础能力、Plan 开关独立；普通主请求/摘要/transport retry 共用 async `_RootRequestBudgetGuard`，普通工具按 `dispatches` 计量，语义路由决策绑同一根账（额度用尽零请求），child 划拨为 typed reservation 并按实际结算。10 项新 node + 1M 重启节点 + 16 个 H50 预算节点通过；广域 1499 passed/4 已知失败。租约回归先修复（提前 heartbeat + 30s 窗口），并修复“父挂起前取消的孩子永不唤醒”与“终态补结算把释放记成 settled”两处真实缺口。证据：[15-unified-budget](evidence/hup/15-unified-budget.md) |
 | HUP-16 | 完整跨进程故障矩阵 | 33–34 | 已验证 | 既有 61 passed + 本轮真实进程窗口：Run 提交/Task 结算前、manifest 提交前、预算 settle 前、**A settled/B unknown/C unstarted**（`test_hup_plan_recovery.py` 4 passed）；远端写-receipt/outbox 投递由 H50 既有 outbox/entered 节点覆盖 |
 | HUP-17 | 数据生命周期/安装/桌面 | 35–36 | 已验证（本机；安装器外部未跑） | 生命周期 **62 passed**；wheel verify + ha00/ha01/ymc + docker config + desktop **69 passed**；frozen sidecar **Plan 短闭环通过**（并修复 dist-info 缺失缺陷）。macOS/Windows 安装器与 Docker 实机未跑，单列外部条件 |
-| HUP-18 | 完整回归/性能/视觉验收 | 37–38 | 已验证（AC37 归因到 2026-11-01 检查点） | Python **5277/40/19/0 deselected**（`18-gates/python-full-final-nodeselect.log`；40 = 已知 41 条减去 1 条已修的字段契约 node，0 条新增；skills 挂起 node 已通过，全量不再 deselect）；前端 **1730/20**（基线同集 + 新增 node 全绿）；浏览器全量 **232/21/2**（`18-gates/browser-full-final6.log`；本轮 7 spec 全绿，21 条逐 node 见 [51-browser-disposition](evidence/hup/51-browser-disposition.md)）；desktop 69；P06 **两窗口安静门有效**；6 张视觉截图 + 窄屏帧率截图；`accessibility` 6 + `contrast-tiers` 1。AC38 补 child 批次形状与两视口帧率（p95 16.8ms），JSON 留证；AC37 用 HEAD `d36fc83` 逐 node 对照：32 条实施前既有、5 条 HEAD 通过（未提交发布/品牌资产差异）、1 条 fixture skip/缺陷、2 条后来新增；无无法归因的运行时回归。证据：[38-child-shape-frame-rate](evidence/hup/38-child-shape-frame-rate.md)、[37-attribution](evidence/hup/37-attribution.md) |
+| HUP-18 | 完整回归/性能/视觉验收 | 37–38 | 已验证（AC37 归因到 2026-11-01 检查点） | Python **5277/40/19/0 deselected**（`18-gates/python-full-final-nodeselect.log`；40 = 已知 41 条减去 1 条已修的字段契约 node，0 条新增；skills 挂起 node 已通过，全量不再 deselect）；前端 **1730/20**（基线同集 + 新增 node 全绿）；浏览器全量 **232/21/2**（`18-gates/browser-full-final6.log`；本轮 7 spec 全绿，21 条逐 node 见 [51-browser-disposition](evidence/hup/51-browser-disposition.md)）；desktop 69；P06 **两窗口安静门有效**；6 张视觉截图 + 窄屏帧率截图；`accessibility` 6 + `contrast-tiers` 1。AC38 补 child 批次形状与两视口帧率（p95 16.8ms），JSON 留证；AC37 用 HEAD `e048c9e` 逐 node 对照：32 条实施前既有、5 条 HEAD 通过（未提交发布/品牌资产差异）、1 条 fixture skip/缺陷、2 条后来新增；无无法归因的运行时回归。证据：[38-child-shape-frame-rate](evidence/hup/38-child-shape-frame-rate.md)、[37-attribution](evidence/hup/37-attribution.md) |
 | HUP-19 | 文档与作者交付 | 39–40 | 已验证 | 新增 [作者操作说明](hup-author-guide.md) 与 [HUP-18 门禁/失败分类](evidence/hup/18-gates/README.md)；计划/交接/索引/progress/AC/rebuild-progress 已同步；最终分项结论见交付报告 |
 
 ## 最终收口（2026-11-02实施记录，相关项已由上方复核重新打开）
@@ -155,7 +155,7 @@ PYTHONPATH=tests:. .venv/bin/python -m pytest -q --tb=short -p vaultguard \
 
 ## 2026-11-03 独立复核 5 项缺陷收口（R-HUP-01…05 + 布局合同，未提交）
 
-**当前源码摘要**：HEAD `d36fc833accc59bcdcd7f234e6f7118b4e862c7e` + 本工作树；本次改动的
+**当前源码摘要**：HEAD `e048c9ea23ffa625a6d0272f69359bbc62190e14` + 本工作树；本次改动的
 8 个文件（6 生产 + 1 回归 + 1 浏览器判据）逐文件 sha256 汇总
 `sha256:62bd1ca20c24c53477bf381bd0e400784cd391a94e3eba7e4bd4d22ae3867b8f`。完整记录见
 [复核修复记录](reviews/2026-11-02-hup-review-fixes.md)。

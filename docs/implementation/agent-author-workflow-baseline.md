@@ -4,7 +4,7 @@
 
 ## 环境与证据
 
-- BASE：`93fa648f70cb92afdcd3e405d3009ea16bfe813d`
+- BASE：`2d7d9c7ea773078b0b30fb42ae572886f1181e48`
 - 工作区：`<HOME>/.codex/worktrees/agent-author-workflow/StoryIDE`
 - 来源工作区：`<REPO>`（保持原样）
 - 本地 WIP 快照：66 个已跟踪文件的差异和 27 个未跟踪路径已复制；patch SHA-256：`5889383abdde3fe2b919cb5ac6987db024f72ab44aeffab1ad83239f8aef031e`。复制后已校验差异摘要及未跟踪文件哈希。

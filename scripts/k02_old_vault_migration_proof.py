@@ -7,7 +7,7 @@
 新的故事位置/认知/披露写得进去，而且**范围判定对旧库里的老记录逐条起作用、并且归因分得开**。
 
     # 旧树（0.3.0 那次重建的提交）当工作树挂在旁边：
-    git worktree add --detach <WINDOWS_PATH> 67269ee
+    git worktree add --detach <WINDOWS_PATH> fb6d8d1
     # 跑（默认就是这个路径；也可 --old-tree 指到别处）：
     .venv/Scripts/python.exe -X utf8 scripts/k02_old_vault_migration_proof.py
 
@@ -397,7 +397,7 @@ def main() -> int:
     old_tree = args.old_tree.expanduser().resolve()
     current = Path(__file__).resolve().parents[1]
     if not (old_tree / "backend" / "story_state.py").exists():
-        print(f"2 旧树不可用：{old_tree} 里没有 backend/story_state.py（先 `git worktree add --detach {old_tree} 67269ee`）")
+        print(f"2 旧树不可用：{old_tree} 里没有 backend/story_state.py（先 `git worktree add --detach {old_tree} fb6d8d1`）")
         return 2
     old_rev, now_rev = git_rev(old_tree), git_rev(current)
     # 两侧都要取到提交号才算"两棵树"：现树那侧为空时旧版守卫照样放行，
