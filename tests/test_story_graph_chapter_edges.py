@@ -13,7 +13,7 @@ from backend.story_state import StoryStateStore
 def _store(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     shen = store.create_entity(kind="character", name="示例人物")
-    lin = store.create_entity(kind="character", name="林川")
+    lin = store.create_entity(kind="character", name="甲示例")
     chapter = store.create_chapter(
         note_path="chapters/one.md",
         title="第一章",

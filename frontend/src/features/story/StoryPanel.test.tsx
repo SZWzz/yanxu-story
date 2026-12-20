@@ -305,7 +305,7 @@ describe('story panel', () => {
   it('资料空态列出最近三条，点一条才打开（不自动选中）', async () => {
     const listed = [
       entity(),
-      entity({ id: 'ent_2', name: '沈二' }),
+      entity({ id: 'ent_2', name: '乙示例' }),
       entity({ id: 'ent_3', name: '顾宁' }),
       entity({ id: 'ent_4', name: '陆三' }),
     ];
@@ -313,7 +313,7 @@ describe('story panel', () => {
     useMaterialRecents.setState({ byProject: { alpha: [
       { id: 'ent_4', project_id: 'alpha', name: '陆三', kind: 'character' },
       { id: 'ent_3', project_id: 'alpha', name: '顾宁', kind: 'character' },
-      { id: 'ent_2', project_id: 'alpha', name: '沈二', kind: 'character' },
+      { id: 'ent_2', project_id: 'alpha', name: '乙示例', kind: 'character' },
       { id: 'ent_1', project_id: 'alpha', name: '林九', kind: 'character' },
     ] } });
     vi.mocked(fetchEntity).mockResolvedValue({ kind: 'ok', entity: entity({ id: 'ent_4', name: '陆三' }) });
@@ -552,10 +552,10 @@ describe('story panel', () => {
   });
 
   it('打开过的资料可从最近查看返回，入口不改写资料', async () => {
-    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity(), entity({ id: 'ent_2', name: '沈二' })], options: [] });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity(), entity({ id: 'ent_2', name: '乙示例' })], options: [] });
     await mount();
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
-    fireEvent.click(screen.getByRole('treeitem', { name: '沈二' }));
+    fireEvent.click(screen.getByRole('treeitem', { name: '乙示例' }));
     fireEvent.click(screen.getByRole('button', { name: '最近查看 林九' }));
     expect(await screen.findByRole('complementary', { name: '林九详情' })).toBeTruthy();
     expect(updateEntity).not.toHaveBeenCalled();
@@ -892,7 +892,7 @@ describe('story panel', () => {
   it('loads the selected entity relationships and facts by stable ID and shows server evidence', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({
       kind: 'ok',
-      entities: [entity(), entity({ id: 'ent_2', name: '沈二', summary: '同伴' })],
+      entities: [entity(), entity({ id: 'ent_2', name: '乙示例', summary: '同伴' })],
       options: [],
     });
     vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow()] });
@@ -906,7 +906,7 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
     const detail = screen.getByRole('complementary', { name: '林九详情' });
 
-    await waitFor(() => expect(detail.textContent).toContain('沈二'));
+    await waitFor(() => expect(detail.textContent).toContain('乙示例'));
     expect(fetchRelationships).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1', limit: 50, offset: 0 });
     expect(fetchFacts).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1', limit: 50, offset: 0 });
     expect(detail.textContent).toContain('朋友');
@@ -1006,7 +1006,7 @@ describe('story panel', () => {
     const original = relationshipRow({ status: 'active', notes: '仍有往来' });
     const updated = relationshipRow({ status: 'ended', notes: '已经分道扬镳', revision_id: 'rev_rel_2' });
     vi.mocked(fetchEntities).mockResolvedValueOnce({
-      kind: 'ok', entities: [entity(), entity({ id: 'ent_2', name: '沈二' })], options: [],
+      kind: 'ok', entities: [entity(), entity({ id: 'ent_2', name: '乙示例' })], options: [],
     });
     vi.mocked(fetchRelationships)
       .mockResolvedValueOnce({ kind: 'ok', relationships: [original] })
@@ -1120,7 +1120,7 @@ describe('story panel', () => {
       cognitions: [
         cognitionRow({ id: 'cog_unaware', stance: 'unaware', content: '她不知道账簿被调换。' }),
         cognitionRow({ id: 'cog_misbelief', stance: 'misbelieves', content: '她误以为钥匙已经交还。' }),
-        cognitionRow({ id: 'cog_doubt', stance: 'doubts', content: '她怀疑沈二说了谎。' }),
+        cognitionRow({ id: 'cog_doubt', stance: 'doubts', content: '她怀疑乙示例说了谎。' }),
       ],
       hasMore: false,
     });
@@ -1216,7 +1216,7 @@ describe('story panel', () => {
 
   it('searches relationship counterparts independently and fixes the selected entity as one endpoint', async () => {
     const current = entity();
-    const counterpart = entity({ id: 'ent_2', name: '沈二' });
+    const counterpart = entity({ id: 'ent_2', name: '乙示例' });
     vi.mocked(fetchEntities)
       .mockResolvedValueOnce({ kind: 'ok', entities: [current], options: [] })
       .mockResolvedValueOnce({ kind: 'ok', entities: [counterpart], options: [], hasMore: true })
@@ -1233,16 +1233,16 @@ describe('story panel', () => {
 
     fireEvent.click(within(detail).getByRole('button', { name: '登记一条关系' }));
     fireEvent.change(within(detail).getByRole('textbox', { name: '搜索另一端资料' }), {
-      target: { value: '沈二' },
+      target: { value: '乙示例' },
     });
     fireEvent.click(within(detail).getByRole('button', { name: '搜索另一端' }));
     await waitFor(() => expect(fetchEntities).toHaveBeenLastCalledWith('alpha', {
-      q: '沈二', status: 'all', limit: 50, offset: 0,
+      q: '乙示例', status: 'all', limit: 50, offset: 0,
     }));
-    await chooseProjectOption('关系另一端', '沈二 · 人物', detail);
+    await chooseProjectOption('关系另一端', '乙示例 · 人物', detail);
     fireEvent.click(within(detail).getByRole('button', { name: '加载更多候选' }));
     await waitFor(() => expect(fetchEntities).toHaveBeenLastCalledWith('alpha', {
-      q: '沈二', status: 'all', limit: 50, offset: 1,
+      q: '乙示例', status: 'all', limit: 50, offset: 1,
     }));
     await chooseProjectOption('关系另一端', '周闻 · 人物', detail);
 
@@ -1291,7 +1291,7 @@ describe('story panel', () => {
       id: 'episode_1', project_id: 'alpha', relationship_id: 'rel_1',
       start_position_id: 'pos_1', end_position_id: null, status: 'active',
       occurrence: 'occurred', origin: 'authored', overlap_accepted: false,
-      notes: '她把钥匙交给了沈二', evidence: [{ source: '第一章.md', quote: '钥匙放进她掌心' }],
+      notes: '她把钥匙交给了乙示例', evidence: [{ source: '第一章.md', quote: '钥匙放进她掌心' }],
       metadata: {}, revision_id: 'rev_episode_1', created_at: '', updated_at: '',
     };
     const position: StoryPositionRow = {
@@ -1464,18 +1464,18 @@ describe('story panel', () => {
     await mount();
     vi.mocked(createEntity).mockResolvedValueOnce({
       kind: 'ok',
-      row: entity({ id: 'ent_new', name: '沈二' }),
+      row: entity({ id: 'ent_new', name: '乙示例' }),
       sync: { path: '人物.md', changed: true, operationId: 'op-1', chapterRevisionId: null },
     });
 
     fireEvent.click(screen.getByRole('button', { name: '新建资料' }));
-    fireEvent.change(screen.getByLabelText('资料名称'), { target: { value: '沈二' } });
+    fireEvent.change(screen.getByLabelText('资料名称'), { target: { value: '乙示例' } });
     fireEvent.click(screen.getByRole('button', { name: '创建资料' }));
 
-    await waitFor(() => expect(useStoryStore.getState().entities.some((row) => row.name === '沈二')).toBe(true));
+    await waitFor(() => expect(useStoryStore.getState().entities.some((row) => row.name === '乙示例')).toBe(true));
     // 两栏常驻（Figma 204）：建完列表还在原地，新那一条就在里面，右侧换成了它的卡。
     expect(screen.getAllByTestId('story-entity-row').length).toBeGreaterThan(0);
-    expect(await screen.findByRole('complementary', { name: '沈二详情' })).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: '乙示例详情' })).toBeTruthy();
     expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('人物.md'))).toBe(true);
   });
 });
@@ -1748,8 +1748,8 @@ describe('事实与伏笔的写面', () => {
     ] });
     vi.mocked(fetchEntities).mockImplementation(async (_projectId, args) => ({
       kind: 'ok',
-      entities: args.q === '沈二' && args.status === 'active'
-        ? [entity({ id: 'ent_2', name: '沈二', summary: '搭档' })]
+      entities: args.q === '乙示例' && args.status === 'active'
+        ? [entity({ id: 'ent_2', name: '乙示例', summary: '搭档' })]
         : [],
       options: [],
     }));
@@ -1767,9 +1767,9 @@ describe('事实与伏笔的写面', () => {
     expect(screen.getByRole('button', { name: '移除关联 ent_old' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '移除章节关联 旧章节' })).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('搜索可关联人物与地点'), { target: { value: '沈二' } });
+    fireEvent.change(screen.getByLabelText('搜索可关联人物与地点'), { target: { value: '乙示例' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索人物与地点' }));
-    fireEvent.click(await screen.findByRole('button', { name: '关联 沈二' }));
+    fireEvent.click(await screen.findByRole('button', { name: '关联 乙示例' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '关联章节 第二章' }));
     fireEvent.change(screen.getByLabelText('本次修改说明'), { target: { value: '关联人物与章节' } });
     fireEvent.click(screen.getByRole('button', { name: '保存故事线' }));

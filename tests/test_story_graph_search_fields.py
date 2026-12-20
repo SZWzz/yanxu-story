@@ -15,7 +15,7 @@ def _store(tmp_path):
         kind="character",
         name="示例人物",
         summary="守灯人，右手有旧伤。",
-        aliases=["示例人物", "灯下客"],
+        aliases=["示例人物", "示例别名"],
     )
     chapter = store.create_chapter(note_path="chapters/one.md", title="第一章", status="drafting")
     return store, {"shen": shen["id"], "chapter": chapter["id"]}
@@ -26,7 +26,7 @@ def test_an_entity_node_carries_aliases_and_summary(tmp_path):
 
     node = next(item for item in store.story_graph()["nodes"] if item["id"] == ids["shen"])
 
-    assert node["aliases"] == ["示例人物", "灯下客"]
+    assert node["aliases"] == ["示例人物", "示例别名"]
     assert node["summary"] == "守灯人，右手有旧伤。"
 
 

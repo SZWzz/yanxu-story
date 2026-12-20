@@ -110,7 +110,7 @@ def _scrub(value: Any) -> Any:
 def _scenario(tmp_path: Path) -> dict[str, Any]:
     store = StoryStateStore(tmp_path, project_id="alpha")
     shen = store.create_entity(kind="character", name="示例人物")
-    lin = store.create_entity(kind="character", name="林川")
+    lin = store.create_entity(kind="character", name="甲示例")
     chapter = store.create_chapter(note_path="chapters/one.md", title="第一章", status="drafting")
     thread = store.create_thread(title="失踪的灯", entity_ids=[shen["id"]], chapter_ids=[chapter["id"]])
     fact = store.create_fact(subject_entity_id=shen["id"], predicate="witnessed", object_value="灯标被挪过")
@@ -174,8 +174,7 @@ def test_owner_modules_do_not_import_the_store_back(module_name: str) -> None:
 
 
 GOLDEN: dict[str, Any] = json.loads(
-    r"""
-{
+    r"""{
  "catalog": {
   "created_at": "<ts>",
   "id": "cat_id12",
@@ -265,7 +264,7 @@ GOLDEN: dict[str, Any] = json.loads(
    "id": "ent_id3",
    "kind": "character",
    "metadata": {},
-   "name": "\u6797\u5ddd",
+   "name": "\u7532\u793a\u4f8b",
    "project_id": "alpha",
    "revision_id": "rev_id4",
    "source_stamp": null,
@@ -294,7 +293,7 @@ GOLDEN: dict[str, Any] = json.loads(
    "definition": "",
    "id": "ent_id3",
    "kind": "character",
-   "label": "\u6797\u5ddd",
+   "label": "\u7532\u793a\u4f8b",
    "matched_by": "definition",
    "project_id": "alpha",
    "status": "active"
@@ -403,6 +402,5 @@ GOLDEN: dict[str, Any] = json.loads(
    "updated_at": "<ts>"
   }
  ]
-}
-"""
+}"""
 )

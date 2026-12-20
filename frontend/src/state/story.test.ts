@@ -126,7 +126,7 @@ describe('story store', () => {
   it('does not apply an entity patch answer after the author switches projects', async () => {
     vi.mocked(fetchEntities)
       .mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] })
-      .mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'ent_beta', project_id: 'beta', name: '沈二' })], options: [] });
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'ent_beta', project_id: 'beta', name: '乙示例' })], options: [] });
     await useStoryStore.getState().load('alpha');
 
     let release: (value: unknown) => void = () => {};

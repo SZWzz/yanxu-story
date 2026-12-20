@@ -63,7 +63,7 @@ def _scenario(tmp_path: Path) -> dict[str, Any]:
     store.record_cognition(knower_entity_id=shen["id"], record_type="chapter", record_id=chapter["id"], stance="knows")
     before = store.create_commit(message="checkpoint")
 
-    store.create_entity(kind="character", name="林川")
+    store.create_entity(kind="character", name="甲示例")
     store.update_chapter(chapter["id"], expected_revision_id=store.get_chapter(chapter["id"])["current_revision_id"], title="改过的标题")
     store.remove_catalog_member(member["id"])
     store.create_catalog(name="临时目录")
@@ -131,8 +131,7 @@ def test_owner_module_does_not_import_the_store_back() -> None:
 #: `catalogs_after_restore`、`cognitions_after_restore`、`restored_from` 逐字未变 ——
 #: 也就是说恢复语义没变，只是快照多记了两类事实。
 GOLDEN: dict[str, Any] = json.loads(
-    r"""
-{
+    r"""{
  "catalogs_after_restore": [
   "\u89d2\u8272\u8868"
  ],
@@ -181,13 +180,12 @@ GOLDEN: dict[str, Any] = json.loads(
   "waivers"
  ],
  "entity_names_after_mutation": [
-  "\u6797\u5ddd",
+  "\u7532\u793a\u4f8b",
   "\u793a\u4f8b\u4eba\u7269"
  ],
  "entity_names_after_restore": [
   "\u793a\u4f8b\u4eba\u7269"
  ],
  "restored_from": "commit_id8"
-}
-"""
+}"""
 )

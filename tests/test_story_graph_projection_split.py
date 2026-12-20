@@ -47,7 +47,7 @@ def deterministic_ids(monkeypatch):
 def _store(tmp_path: Path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     shen = store.create_entity(kind="character", name="示例人物")
-    lin = store.create_entity(kind="character", name="林川")
+    lin = store.create_entity(kind="character", name="甲示例")
     light = store.create_entity(kind="location", name="灯塔")
     chapter = store.create_chapter(note_path="chapters/one.md", title="第一章", status="drafting")
     thread = store.create_thread(
@@ -181,18 +181,18 @@ GOLDEN: dict[str, Any] = json.loads(
   "nodes": [
    {
     "aliases": [],
-    "id": "ent_id3",
-    "kind": "character",
-    "label": "\u6797\u5ddd",
+    "id": "ent_id5",
+    "kind": "location",
+    "label": "\u706f\u5854",
     "status": "active",
     "summary": "",
     "type": "entity"
    },
    {
     "aliases": [],
-    "id": "ent_id5",
-    "kind": "location",
-    "label": "\u706f\u5854",
+    "id": "ent_id3",
+    "kind": "character",
+    "label": "\u7532\u793a\u4f8b",
     "status": "active",
     "summary": "",
     "type": "entity"
@@ -271,7 +271,7 @@ GOLDEN: dict[str, Any] = json.loads(
    {
     "id": "ent_id3",
     "kind": "character",
-    "label": "\u6797\u5ddd",
+    "label": "\u7532\u793a\u4f8b",
     "level": 1,
     "status": "active",
     "type": "entity"
@@ -385,7 +385,7 @@ GOLDEN: dict[str, Any] = json.loads(
    {
     "id": "ent_id3",
     "kind": "character",
-    "label": "\u6797\u5ddd",
+    "label": "\u7532\u793a\u4f8b",
     "level": 1,
     "status": "active",
     "type": "entity"
@@ -609,36 +609,6 @@ GOLDEN: dict[str, Any] = json.loads(
   "nodes": [
    {
     "aliases": [],
-    "id": "ent_id3",
-    "kind": "character",
-    "label": "\u6797\u5ddd",
-    "scope": {
-     "allowed": true,
-     "asset_count": 0,
-     "at_position_id": null,
-     "coverage_gap": false,
-     "degraded": false,
-     "disclosed_at_position_id": null,
-     "epistemic": "canon",
-     "evidence_state": "none",
-     "occurred_at_position_id": null,
-     "pov_grant_count": 0,
-     "purpose": "author_view",
-     "reader_position_id": null,
-     "reason": "",
-     "reasons": [],
-     "record_id": "ent_id3",
-     "record_type": "entity",
-     "viewer_beliefs": [],
-     "viewer_entity_id": null,
-     "visibility": ""
-    },
-    "status": "active",
-    "summary": "",
-    "type": "entity"
-   },
-   {
-    "aliases": [],
     "id": "ent_id5",
     "kind": "location",
     "label": "\u706f\u5854",
@@ -658,6 +628,36 @@ GOLDEN: dict[str, Any] = json.loads(
      "reason": "",
      "reasons": [],
      "record_id": "ent_id5",
+     "record_type": "entity",
+     "viewer_beliefs": [],
+     "viewer_entity_id": null,
+     "visibility": ""
+    },
+    "status": "active",
+    "summary": "",
+    "type": "entity"
+   },
+   {
+    "aliases": [],
+    "id": "ent_id3",
+    "kind": "character",
+    "label": "\u7532\u793a\u4f8b",
+    "scope": {
+     "allowed": true,
+     "asset_count": 0,
+     "at_position_id": null,
+     "coverage_gap": false,
+     "degraded": false,
+     "disclosed_at_position_id": null,
+     "epistemic": "canon",
+     "evidence_state": "none",
+     "occurred_at_position_id": null,
+     "pov_grant_count": 0,
+     "purpose": "author_view",
+     "reader_position_id": null,
+     "reason": "",
+     "reasons": [],
+     "record_id": "ent_id3",
      "record_type": "entity",
      "viewer_beliefs": [],
      "viewer_entity_id": null,
@@ -766,36 +766,6 @@ GOLDEN: dict[str, Any] = json.loads(
   "nodes": [
    {
     "aliases": [],
-    "id": "ent_id3",
-    "kind": "character",
-    "label": "\u6797\u5ddd",
-    "scope": {
-     "allowed": true,
-     "asset_count": 0,
-     "at_position_id": null,
-     "believed_content": "",
-     "coverage_gap": false,
-     "degraded": false,
-     "disclosed_at_position_id": null,
-     "epistemic": "canon",
-     "evidence_state": "none",
-     "occurred_at_position_id": null,
-     "pov_grant_count": 0,
-     "purpose": "pov_generation",
-     "reader_position_id": null,
-     "reason": "",
-     "reasons": [],
-     "record_id": "ent_id3",
-     "record_type": "entity",
-     "viewer_entity_id": "ent_id1",
-     "visibility": ""
-    },
-    "status": "active",
-    "summary": "",
-    "type": "entity"
-   },
-   {
-    "aliases": [],
     "id": "ent_id5",
     "kind": "location",
     "label": "\u706f\u5854",
@@ -816,6 +786,36 @@ GOLDEN: dict[str, Any] = json.loads(
      "reason": "",
      "reasons": [],
      "record_id": "ent_id5",
+     "record_type": "entity",
+     "viewer_entity_id": "ent_id1",
+     "visibility": ""
+    },
+    "status": "active",
+    "summary": "",
+    "type": "entity"
+   },
+   {
+    "aliases": [],
+    "id": "ent_id3",
+    "kind": "character",
+    "label": "\u7532\u793a\u4f8b",
+    "scope": {
+     "allowed": true,
+     "asset_count": 0,
+     "at_position_id": null,
+     "believed_content": "",
+     "coverage_gap": false,
+     "degraded": false,
+     "disclosed_at_position_id": null,
+     "epistemic": "canon",
+     "evidence_state": "none",
+     "occurred_at_position_id": null,
+     "pov_grant_count": 0,
+     "purpose": "pov_generation",
+     "reader_position_id": null,
+     "reason": "",
+     "reasons": [],
+     "record_id": "ent_id3",
      "record_type": "entity",
      "viewer_entity_id": "ent_id1",
      "visibility": ""
