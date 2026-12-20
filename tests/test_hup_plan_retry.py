@@ -78,7 +78,7 @@ def test_a_declared_criterion_rejection_becomes_a_retryable_step(tmp_path: Path)
         core_script(output_text="太短。"),
         core_script(
             output_text=(
-                "重写后的候选正文：雨落在旧站台，沈遥没有撑伞，"
+                "重写后的候选正文：雨落在旧站台，示例人物遥没有撑伞，"
                 "远处的灯在水面上碎成一片，像有人把夜色轻轻翻开。"
             )
         ),

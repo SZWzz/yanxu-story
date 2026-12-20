@@ -182,10 +182,10 @@ GOLDEN: dict[str, Any] = json.loads(
  ],
  "entity_names_after_mutation": [
   "\u6797\u5ddd",
-  "\u6c88\u781a"
+  "\u793a\u4f8b\u4eba\u7269"
  ],
  "entity_names_after_restore": [
-  "\u6c88\u781a"
+  "\u793a\u4f8b\u4eba\u7269"
  ],
  "restored_from": "commit_id8"
 }

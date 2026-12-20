@@ -53,7 +53,7 @@ def _scenario(tmp_path: Path) -> dict[str, Any]:
     updated = store.update_entity(
         created["id"], expected_revision_id=created["revision_id"], summary="改过"
     )
-    listed_query = store.list_entities(kind="character", query="沈")
+    listed_query = store.list_entities(kind="character", query="示例")
     deleted = store.delete_entity(created["id"], expected_revision_id=updated["revision_id"])
     return {
         "created": created,
@@ -110,13 +110,13 @@ GOLDEN: dict[str, Any] = json.loads(
  "after_delete": null,
  "created": {
   "aliases": [
-   "\u963f\u781a"
+   "\u793a\u4f8b\u4eba\u7269"
   ],
   "created_at": "<ts>",
   "id": "ent_id1",
   "kind": "character",
   "metadata": {},
-  "name": "\u6c88\u781a",
+  "name": "\u793a\u4f8b\u4eba\u7269",
   "project_id": "alpha",
   "revision_id": "rev_id2",
   "source_stamp": null,
@@ -126,13 +126,13 @@ GOLDEN: dict[str, Any] = json.loads(
  },
  "deleted": {
   "aliases": [
-   "\u963f\u781a"
+   "\u793a\u4f8b\u4eba\u7269"
   ],
   "created_at": "<ts>",
   "id": "ent_id1",
   "kind": "character",
   "metadata": {},
-  "name": "\u6c88\u781a",
+  "name": "\u793a\u4f8b\u4eba\u7269",
   "project_id": "alpha",
   "revision_id": "rev_id3",
   "source_stamp": null,
@@ -142,13 +142,13 @@ GOLDEN: dict[str, Any] = json.loads(
  },
  "got": {
   "aliases": [
-   "\u963f\u781a"
+   "\u793a\u4f8b\u4eba\u7269"
   ],
   "created_at": "<ts>",
   "id": "ent_id1",
   "kind": "character",
   "metadata": {},
-  "name": "\u6c88\u781a",
+  "name": "\u793a\u4f8b\u4eba\u7269",
   "project_id": "alpha",
   "revision_id": "rev_id2",
   "source_stamp": null,
@@ -159,13 +159,13 @@ GOLDEN: dict[str, Any] = json.loads(
  "listed": [
   {
    "aliases": [
-    "\u963f\u781a"
+    "\u793a\u4f8b\u4eba\u7269"
    ],
    "created_at": "<ts>",
    "id": "ent_id1",
    "kind": "character",
    "metadata": {},
-   "name": "\u6c88\u781a",
+   "name": "\u793a\u4f8b\u4eba\u7269",
    "project_id": "alpha",
    "revision_id": "rev_id2",
    "source_stamp": null,
@@ -177,13 +177,13 @@ GOLDEN: dict[str, Any] = json.loads(
  "listed_query": [
   {
    "aliases": [
-    "\u963f\u781a"
+    "\u793a\u4f8b\u4eba\u7269"
    ],
    "created_at": "<ts>",
    "id": "ent_id1",
    "kind": "character",
    "metadata": {},
-   "name": "\u6c88\u781a",
+   "name": "\u793a\u4f8b\u4eba\u7269",
    "project_id": "alpha",
    "revision_id": "rev_id3",
    "source_stamp": null,
@@ -195,12 +195,12 @@ GOLDEN: dict[str, Any] = json.loads(
  "options": [
   {
    "aliases": [
-    "\u963f\u781a"
+    "\u793a\u4f8b\u4eba\u7269"
    ],
    "definition": "\u5200\u5ba2",
    "id": "ent_id1",
    "kind": "character",
-   "label": "\u6c88\u781a",
+   "label": "\u793a\u4f8b\u4eba\u7269",
    "matched_by": "definition",
    "project_id": "alpha",
    "status": "active"
@@ -208,13 +208,13 @@ GOLDEN: dict[str, Any] = json.loads(
  ],
  "updated": {
   "aliases": [
-   "\u963f\u781a"
+   "\u793a\u4f8b\u4eba\u7269"
   ],
   "created_at": "<ts>",
   "id": "ent_id1",
   "kind": "character",
   "metadata": {},
-  "name": "\u6c88\u781a",
+  "name": "\u793a\u4f8b\u4eba\u7269",
   "project_id": "alpha",
   "revision_id": "rev_id3",
   "source_stamp": null,

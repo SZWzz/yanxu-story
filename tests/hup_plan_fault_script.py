@@ -41,7 +41,7 @@ from yanxu_harness.plans.types import (  # noqa: E402
 )
 
 PLAN_ID = "plan-hup07"
-CHAPTER_TEXT = "雨落在旧站台，沈遥没有撑伞。"
+CHAPTER_TEXT = "雨落在旧站台，示例人物遥没有撑伞。"
 
 
 def _plan3(

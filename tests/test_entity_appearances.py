@@ -35,7 +35,7 @@ def test_a_relationship_episode_places_the_entity_in_a_chapter(tmp_path):
     chapter = make_chapter(store)
     position = store.create_position(label="第一幕", ordinal=10, chapter_id=chapter["id"])
     first = store.create_entity(kind="character", name="林九")
-    second = store.create_entity(kind="character", name="沈二")
+    second = store.create_entity(kind="character", name="示例人物二")
     relationship = store.create_relationship(
         source_entity_id=first["id"], target_entity_id=second["id"], relation_type="friend",
     )

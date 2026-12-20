@@ -36,7 +36,7 @@ from yanxu_harness.plans.types import (  # noqa: E402
 )
 from yanxu_harness.tasks.budgets import BudgetOwnerRef  # noqa: E402
 
-CHAPTER_TEXT = "雨落在旧站台，沈遥没有撑伞。"
+CHAPTER_TEXT = "雨落在旧站台，示例人物遥没有撑伞。"
 
 
 def _acceptance(criterion: str = "candidate") -> tuple[AcceptanceCriterion, ...]:
@@ -147,7 +147,7 @@ def test_a_three_step_plan_runs_through_the_host_service_and_is_finalized(tmp_pa
     (vault / "chapters" / "ch-1.md").write_text(CHAPTER_TEXT, encoding="utf-8")
 
     scripts = [
-        core_script(output_text="资料要点：雨夜，旧站台，沈遥未撑伞。"),
+        core_script(output_text="资料要点：雨夜，旧站台，示例人物遥未撑伞。"),
         core_script(output_text="提纲：一、雨夜；二、旧站台；三、来客。"),
         core_script(output_text="核对：来源一致；结构可把来客提前。"),
     ]

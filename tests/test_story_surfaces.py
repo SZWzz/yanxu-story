@@ -381,7 +381,7 @@ def test_a_rollback_never_touches_a_document_it_did_not_write(tmp_path, monkeypa
         content_hash=content_fingerprint(hand), content_length=len(hand),
     )
     a = _character(store)
-    b = store.create_entity(kind="character", name="沈二", summary="船夫")
+    b = store.create_entity(kind="character", name="示例人物二", summary="船夫")
     rel = store.create_relationship(source_entity_id=a["id"], target_entity_id=b["id"], relation_type="friend")
     sync_story_record(root, store, "entity", a)
     sync_story_record(root, store, "entity", b)

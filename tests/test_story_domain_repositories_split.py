@@ -279,7 +279,7 @@ GOLDEN: dict[str, Any] = json.loads(
    "id": "ent_id1",
    "kind": "character",
    "metadata": {},
-   "name": "\u6c88\u781a",
+   "name": "\u793a\u4f8b\u4eba\u7269",
    "project_id": "alpha",
    "revision_id": "rev_id2",
    "source_stamp": null,
@@ -304,7 +304,7 @@ GOLDEN: dict[str, Any] = json.loads(
    "definition": "",
    "id": "ent_id1",
    "kind": "character",
-   "label": "\u6c88\u781a",
+   "label": "\u793a\u4f8b\u4eba\u7269",
    "matched_by": "definition",
    "project_id": "alpha",
    "status": "active"
