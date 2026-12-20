@@ -75,7 +75,7 @@ def test_history_search_handles_unsegmented_chinese_mixed_text_and_project_scope
     )
     assert alpha.search_history("PRIVATE_PROJECT_ANSWER")["results"] == []
 
-    opened = alpha.open_history(alpha_session["id"], turn["id"], speaker="assistant", max_chars=5)
+    opened = alpha.open_history(alpha_session["id"], turn["id"], speaker="assistant", max_chars=7)
     assert opened["status"] == "ok"
     assert opened["content"] == "示例人物把车票"
     assert opened["truncated"] is True

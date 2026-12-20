@@ -583,7 +583,7 @@ def test_the_live_entry_now_reports_what_it_cut_and_what_it_kept(vault):
     from backend.context_builder import build_context
 
     store, notes = vault
-    wen = store.create_entity(kind="character", name="示例人物")["id"]
+    wen = store.create_entity(kind="character", name="示例")["id"]
     chapter = _chapter(store, notes, 44, body="灯塔的钥匙不见了。" * 90, pov=wen)
     # 4 条命中查询 + 12 条不命中，同优先级同一头实体：这样"留下谁"只能由相关度决定
     relevant_ids = []

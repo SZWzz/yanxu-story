@@ -26,8 +26,9 @@ assert SPEC and SPEC.loader
 sys.modules["docs_anchor_check"] = CHECKER
 SPEC.loader.exec_module(CHECKER)
 
-PI_REPO = Path(os.environ.get("YANXU_PI_REPO", ""))
-HAS_PI = bool(PI_REPO) and PI_REPO.is_dir()
+_PI_ENV = os.environ.get("YANXU_PI_REPO", "")
+PI_REPO = Path(_PI_ENV) if _PI_ENV else None
+HAS_PI = PI_REPO is not None and PI_REPO.is_dir()
 if HAS_PI:
     CHECKER.UPSTREAM_CANDIDATES = [PI_REPO]
 # `update_model_settings` 在 640cfb4 的第 1500 行；工作树位置由当前定义动态读取，避免测试自身随实现漂移。
