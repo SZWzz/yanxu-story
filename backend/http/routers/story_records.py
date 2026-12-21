@@ -1014,6 +1014,61 @@ async def update_story_fact(
         raise story_http_error(exc) from exc
 
 
+@api_router.get("/story/entities/{entity_id}/resources", tags=["Story"])
+async def list_story_entity_resources(
+    entity_id: str,
+    up_to_chapter_id: str | None = None,
+    project_id: str | None = None,
+):
+    """Project character dynamic resources and pending changeset proposals up to a chapter."""
+    try:
+        return get_story_store(project_id).project_entity_resources(
+            entity_id=entity_id,
+            up_to_chapter_id=up_to_chapter_id,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/entities/{entity_id}/resources/deltas", tags=["Story"])
+async def record_story_entity_resource_delta(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    """Record an explicit author-confirmed resource/status delta and create a Story Commit."""
+    try:
+        if data.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "resource updates require explicit author confirmation",
+            )
+        message = str(data.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            delta = store.record_resource_delta(
+                entity_id=entity_id,
+                name=data.get("name", ""),
+                category=data.get("category", "item"),
+                unit=data.get("unit", ""),
+                chapter_id=data.get("chapter_id"),
+                position_id=data.get("position_id"),
+                delta_type=data.get("delta_type", "set"),
+                value_after=data.get("value_after", ""),
+                quantity_after=data.get("quantity_after"),
+                quantity_delta=data.get("quantity_delta"),
+                status_badge=data.get("status_badge"),
+                evidence_paragraph=data.get("evidence_paragraph"),
+                note=data.get("note", ""),
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**delta, "story_commit": commit}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.get("/story/threads", tags=["Story"])
 async def list_story_threads(
     status: str | None = None,
@@ -1040,6 +1095,10 @@ async def create_story_thread(data: dict, project_id: str | None = None):
             status=data.get("status", "open"),
             entity_ids=data.get("entity_ids", []),
             chapter_ids=data.get("chapter_ids", []),
+            payoff_min_chapter=data.get("payoff_min_chapter"),
+            payoff_max_chapter=data.get("payoff_max_chapter"),
+            payoff_priority=data.get("payoff_priority", "normal"),
+            thread_kind=data.get("thread_kind", "plot"),
             source_stamp=data.get("source_stamp"),
         )
         thread["document_sync"] = sync_story_record(
@@ -1049,6 +1108,21 @@ async def create_story_thread(data: dict, project_id: str | None = None):
             thread,
         )
         return thread
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/threads/payoff-status", tags=["Story"])
+async def list_story_thread_payoff_status(
+    chapter_id: str | None = None,
+    current_chapter_order: int | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_store(project_id).evaluate_thread_payoff_windows(
+            chapter_id=chapter_id,
+            current_chapter_order=current_chapter_order,
+        )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

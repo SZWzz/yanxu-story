@@ -1,0 +1,219 @@
+import { useEffect, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { newOperationId } from '../../lib/operationId';
+import { cn } from '../../lib/utils';
+import {
+  adoptBranchSandbox,
+  fetchChapterContextManifest,
+  generateBranchSandbox,
+} from './services';
+import type { BranchContextManifest, BranchSandboxResponse } from './types';
+
+export function BranchSandboxPanel({
+  projectId,
+  chapterId,
+  onAdoptedDraft,
+}: {
+  projectId: string;
+  chapterId: string;
+  onAdoptedDraft?: () => void;
+}) {
+  const [manifest, setManifest] = useState<BranchContextManifest | null>(null);
+  const [sandbox, setSandbox] = useState<BranchSandboxResponse | null>(null);
+  const [promptHint, setPromptHint] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [available, setAvailable] = useState(false);
+
+  useEffect(() => {
+    setSandbox(null);
+    setNotice(null);
+    let loader: typeof fetchChapterContextManifest | undefined;
+    try {
+      loader = fetchChapterContextManifest;
+    } catch {
+      loader = undefined;
+    }
+    if (typeof loader !== 'function') {
+      setAvailable(false);
+      setManifest(null);
+      return;
+    }
+    setAvailable(true);
+    const controller = new AbortController();
+    void loader(projectId, chapterId, '', controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.kind === 'ok') setManifest(res.value);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [projectId, chapterId]);
+
+  const runSandbox = async () => {
+    let fn: typeof generateBranchSandbox | undefined;
+    try {
+      fn = generateBranchSandbox;
+    } catch {
+      fn = undefined;
+    }
+    if (typeof fn !== 'function' || generating) return;
+    setGenerating(true);
+    setNotice(null);
+    const res = await fn(projectId, chapterId, {
+      promptHint: promptHint.trim(),
+    });
+    setGenerating(false);
+    if (res.kind === 'ok') {
+      setSandbox(res.value);
+      setManifest(res.value.context_manifest);
+    } else {
+      setNotice(res.kind === 'refused' ? `平行推演失败：${res.message}` : '平行推演暂不可用。');
+    }
+  };
+
+  const adoptBranch = async (branchId: string) => {
+    let fn: typeof adoptBranchSandbox | undefined;
+    try {
+      fn = adoptBranchSandbox;
+    } catch {
+      fn = undefined;
+    }
+    if (!sandbox || typeof fn !== 'function' || adoptingId) return;
+    setAdoptingId(branchId);
+    setNotice(null);
+    const res = await fn(projectId, chapterId, sandbox.sandbox_id, {
+      branchId,
+      operationId: newOperationId(),
+    });
+    setAdoptingId(null);
+    if (res.kind === 'ok') {
+      setSandbox((prev) => (prev ? { ...prev, adopted_branch_id: branchId } : prev));
+      setNotice(`已选定分支生成章节蓝图草案（draft ${res.value.draft.draft_id}）；请在上方审阅并采用，正典未直接改写。`);
+      onAdoptedDraft?.();
+    } else {
+      setNotice(res.kind === 'refused' ? `生成蓝图草案失败：${res.message}` : '生成蓝图草案未完成，请核对后重试。');
+    }
+  };
+
+  if (!manifest && !available) return null;
+
+  const activeManifest = sandbox?.context_manifest ?? manifest;
+  const unsettledCount = (activeManifest?.overdue_thread_count ?? 0) + (activeManifest?.approaching_thread_count ?? 0);
+
+  return (
+    <details
+      className="rounded-card border border-line bg-inset p-3"
+      data-testid="branch-sandbox-panel"
+    >
+      <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-ui font-semibold text-ink">
+        <span>平行分支推演对比（What-If Sandbox）</span>
+        <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-meta font-normal text-accent">
+          只读推演态
+        </span>
+        {activeManifest ? (
+          <span className="ml-auto text-meta font-normal text-ink-3">
+            未兑现伏笔 {unsettledCount} · 资源快照 {activeManifest.resource_snapshot_count} · 认知差 {activeManifest.cognition_gap_count} ·{' '}
+            {activeManifest.style_scene_label} {activeManifest.style_estimated_tokens} tok
+          </span>
+        ) : null}
+      </summary>
+
+      <div className="mt-3 grid gap-3">
+        {activeManifest ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-2 text-meta" data-testid="context-manifest-bar">
+            <strong className="mr-1 text-ink-2">本轮写前装配证据（Context Manifest）：</strong>
+            <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-orange">
+              未兑现伏笔 {unsettledCount} 条
+            </span>
+            <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-green">
+              角色资源快照 {activeManifest.resource_snapshot_count} 项
+            </span>
+            <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-accent">
+              在场认知差 {activeManifest.cognition_gap_count} 条
+            </span>
+            <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-ink-2">
+              {activeManifest.style_scene_label}子集 {activeManifest.style_estimated_tokens} tok
+            </span>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-end gap-2">
+          <ProjectTextField
+            label="本轮推演冲突焦点（选填）"
+            ariaLabel="本轮推演冲突焦点"
+            className="min-w-0 flex-1"
+            value={promptHint}
+            disabled={generating}
+            placeholder="例如：茶棚试探后是否亮出印信"
+            onChange={setPromptHint}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={generating}
+            onClick={() => { void runSandbox(); }}
+          >
+            {generating ? '推演中…' : '生成平行分支对比'}
+          </Button>
+        </div>
+
+        {notice ? <p role="status" className="text-meta text-ink-2">{notice}</p> : null}
+
+        {sandbox && sandbox.branches.length > 0 ? (
+          <div className="grid gap-2 md:grid-cols-2" data-testid="branch-sandbox-options">
+            {sandbox.branches.map((branch) => {
+              const recommended = branch.status_tag === 'recommended';
+              const adopted = sandbox.adopted_branch_id === branch.id;
+              return (
+                <article
+                  key={branch.id}
+                  className={cn(
+                    'flex flex-col gap-2 rounded-control border bg-surface p-3 text-meta',
+                    recommended ? 'border-accent' : 'border-line',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h5 className="text-ui font-semibold text-ink">{branch.title}</h5>
+                    <span
+                      className={cn(
+                        'shrink-0 rounded-full px-2 py-0.5 font-medium',
+                        recommended ? 'bg-accent-tint text-accent' : 'bg-inset text-orange',
+                      )}
+                    >
+                      {recommended ? '推荐' : '高冲突'}
+                    </span>
+                  </div>
+                  <p className="text-ink-2">{branch.summary}</p>
+                  <div>
+                    <p className="font-medium text-ink">后续连锁影响：</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-ink-2">
+                      {branch.downstream_impact.map((line, i) => <li key={i}>{line}</li>)}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="font-medium text-ink">一致性校验：</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-ink-2">
+                      {branch.consistency_risks.map((line, i) => <li key={i}>{line}</li>)}
+                    </ul>
+                  </div>
+                  <Button
+                    size="xs"
+                    className="mt-auto"
+                    variant={recommended ? 'primary' : 'secondary'}
+                    disabled={adoptingId !== null}
+                    onClick={() => { void adoptBranch(branch.id); }}
+                  >
+                    {adopted ? '已生成蓝图草案' : adoptingId === branch.id ? '生成草案中…' : '选定此分支生成蓝图草案'}
+                  </Button>
+                </article>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+}

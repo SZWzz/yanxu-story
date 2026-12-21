@@ -39,6 +39,21 @@ TEXT_MAX = 20_000
 GOALS_MAX = 32
 OUTLINE_MAX = 64
 REFERENCE_COUNT_MAX = 128
+STYLE_CUSTOM_PHRASES_MAX = 64
+STYLE_POV_DISTANCES = ("unspecified", "close_third", "first_person", "omniscient")
+STYLE_SENTENCE_RHYTHMS = ("unspecified", "action_short", "balanced", "atmospheric_long", "dialogue_driven")
+STYLE_SCENE_TYPES = ("auto", "confrontation", "action", "daily", "investigation", "general")
+STYLE_ANTI_AI_STRICTNESS = ("strict", "standard", "off")
+FORBIDDEN_PROPER_NOUNS_MAX = 128
+REPLACEMENT_HINTS_MAX = 128
+SCENE_BEATS_MAX = 16
+SCENE_BEAT_KINDS = ("opening", "conflict", "reveal", "hook")
+SCENE_BEAT_KIND_LABELS = {
+    "opening": "开篇切入",
+    "conflict": "冲突交锋",
+    "reveal": "信息投喂",
+    "hook": "章末钩子",
+}
 CONTENT_BYTES_MAX = 256 * 1024
 PROPOSAL_BYTES_MAX = 30_000
 BLUEPRINT_SCHEMA_VERSION = 1
@@ -217,6 +232,100 @@ def empty_book_content() -> dict[str, Any]:
     }
 
 
+def normalize_style_profile(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("style_profile_invalid", "文风参数必须是对象。")
+    pov = str(raw.get("pov_distance") or "unspecified").strip().lower()
+    if pov not in STYLE_POV_DISTANCES:
+        raise BlueprintValidationError("style_profile_invalid", "不支持的叙事视角距离选项。")
+    rhythm = str(raw.get("sentence_rhythm") or "unspecified").strip().lower()
+    if rhythm not in STYLE_SENTENCE_RHYTHMS:
+        raise BlueprintValidationError("style_profile_invalid", "不支持的句式节奏选项。")
+    scene_type = str(raw.get("default_scene_type") or "auto").strip().lower()
+    if scene_type not in STYLE_SCENE_TYPES:
+        raise BlueprintValidationError("style_profile_invalid", "不支持的场景子集选项。")
+    strictness = str(raw.get("anti_ai_strictness") or "standard").strip().lower()
+    if strictness not in STYLE_ANTI_AI_STRICTNESS:
+        raise BlueprintValidationError("style_profile_invalid", "不支持的 AI 腔抑制强度选项。")
+    ratio_hint = str(raw.get("dialogue_ratio_hint") or "").strip()
+    if len(ratio_hint) > 120:
+        raise BlueprintValidationError("field_too_long", "dialogue_ratio_hint 最多 120 字。")
+    raw_phrases = raw.get("custom_banned_phrases")
+    phrases: list[str] = []
+    if raw_phrases is not None:
+        if not isinstance(raw_phrases, list):
+            raise BlueprintValidationError("style_profile_invalid", "custom_banned_phrases 必须是数组。")
+        if len(raw_phrases) > STYLE_CUSTOM_PHRASES_MAX:
+            raise BlueprintValidationError("field_too_long", f"custom_banned_phrases 最多 {STYLE_CUSTOM_PHRASES_MAX} 项。")
+        seen: set[str] = set()
+        for item in raw_phrases:
+            if not isinstance(item, str):
+                raise BlueprintValidationError("style_profile_invalid", "自定义禁用词必须是字符串。")
+            clean = item.strip()
+            if not clean:
+                continue
+            if len(clean) > 80:
+                raise BlueprintValidationError("field_too_long", "单条自定义禁用词最多 80 字。")
+            if clean not in seen:
+                seen.add(clean)
+                phrases.append(clean)
+    return {
+        "pov_distance": pov,
+        "sentence_rhythm": rhythm,
+        "default_scene_type": scene_type,
+        "anti_ai_strictness": strictness,
+        "dialogue_ratio_hint": ratio_hint,
+        "custom_banned_phrases": phrases,
+    }
+
+
+def normalize_reference_isolation(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("reference_isolation_invalid", "参考隔离配置必须是对象。")
+    source_path = _text(raw.get("source_analysis_path") or "", "reference_isolation.source_analysis_path", limit=500)
+    template_name = _text(raw.get("template_name") or "", "reference_isolation.template_name", limit=160)
+    raw_nouns = raw.get("forbidden_proper_nouns")
+    nouns: list[str] = []
+    if raw_nouns is not None:
+        if not isinstance(raw_nouns, list):
+            raise BlueprintValidationError("reference_isolation_invalid", "forbidden_proper_nouns 必须是数组。")
+        if len(raw_nouns) > FORBIDDEN_PROPER_NOUNS_MAX:
+            raise BlueprintValidationError("field_too_long", f"forbidden_proper_nouns 最多 {FORBIDDEN_PROPER_NOUNS_MAX} 项。")
+        seen: set[str] = set()
+        for item in raw_nouns:
+            if not isinstance(item, str):
+                raise BlueprintValidationError("reference_isolation_invalid", "参考隔离专名必须是字符串。")
+            clean = item.strip()
+            if not clean:
+                continue
+            if len(clean) > 80:
+                raise BlueprintValidationError("field_too_long", "单条隔离专名最多 80 字。")
+            if clean not in seen:
+                seen.add(clean)
+                nouns.append(clean)
+    raw_hints = raw.get("local_replacement_hints")
+    hints: dict[str, str] = {}
+    if raw_hints is not None:
+        if not isinstance(raw_hints, Mapping):
+            raise BlueprintValidationError("reference_isolation_invalid", "local_replacement_hints 必须是对象。")
+        if len(raw_hints) > REPLACEMENT_HINTS_MAX:
+            raise BlueprintValidationError("field_too_long", f"local_replacement_hints 最多 {REPLACEMENT_HINTS_MAX} 项。")
+        for key, value in raw_hints.items():
+            clean_key = str(key or "").strip()
+            clean_val = str(value or "").strip()
+            if not clean_key or not clean_val:
+                continue
+            if len(clean_key) > 80 or len(clean_val) > 80:
+                raise BlueprintValidationError("field_too_long", "参考替换映射键/值最多 80 字。")
+            hints[clean_key] = clean_val
+    return {
+        "source_analysis_path": source_path,
+        "template_name": template_name,
+        "forbidden_proper_nouns": nouns,
+        "local_replacement_hints": hints,
+    }
+
+
 def normalize_book_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if raw is None:
         return empty_book_content()
@@ -238,7 +347,36 @@ def normalize_book_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
             }
         )
     content["chapter_notes"] = chapter_notes
+    if raw.get("style_profile") is not None:
+        content["style_profile"] = normalize_style_profile(raw.get("style_profile"))
+    if raw.get("reference_isolation") is not None:
+        content["reference_isolation"] = normalize_reference_isolation(raw.get("reference_isolation"))
     return _within_budget(content)
+
+
+def normalize_scene_beats(raw: Any) -> list[dict[str, Any]]:
+    beats: list[dict[str, Any]] = []
+    for index, item in enumerate(_records(raw, "scene_beats", count_max=SCENE_BEATS_MAX)):
+        if not isinstance(item, Mapping):
+            raise BlueprintValidationError("field_invalid", f"scene_beats 第 {index + 1} 项形状不对。")
+        beat_kind = str(item.get("beat_kind") or "conflict").strip().lower()
+        if beat_kind not in SCENE_BEAT_KINDS:
+            raise BlueprintValidationError("field_invalid", f"scene_beats[{index}].beat_kind 不受支持。")
+        active = item.get("active_entity_id")
+        node_ref = item.get("thread_node_id")
+        hook = str(item.get("hook_label") or "").strip()
+        if len(hook) > 120:
+            raise BlueprintValidationError("field_too_long", f"scene_beats[{index}].hook_label 最多 120 字。")
+        beats.append({
+            "id": _identifier(item.get("id"), f"scene_beats[{index}].id", limit=GOAL_ID_MAX),
+            "title": _text(item.get("title") or "", f"scene_beats[{index}].title", limit=160),
+            "beat_kind": beat_kind,
+            "active_entity_id": None if active in (None, "") else _identifier(active, f"scene_beats[{index}].active_entity_id"),
+            "subtext": _text(item.get("subtext") or "", f"scene_beats[{index}].subtext", limit=2000),
+            "thread_node_id": None if node_ref in (None, "") else _identifier(node_ref, f"scene_beats[{index}].thread_node_id"),
+            "hook_label": hook,
+        })
+    return beats
 
 
 def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -264,6 +402,8 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     ]
     content["references"] = _references(raw.get("references"))
     content["thread_plans"] = _thread_plans(raw.get("thread_plans"))
+    if raw.get("scene_beats") is not None:
+        content["scene_beats"] = normalize_scene_beats(raw.get("scene_beats"))
     return _within_budget(content)
 
 
@@ -393,6 +533,11 @@ def chapter_blueprint_projection(
         "references": _tolerant(_references, "references"),
         "thread_plans": _tolerant(_thread_plans, "thread_plans"),
     }
+    if blueprint.get("scene_beats") is not None:
+        try:
+            content["scene_beats"] = normalize_scene_beats(blueprint.get("scene_beats"))
+        except BlueprintValidationError as exc:
+            diagnostics.append({"code": "invalid_scene_beats", "detail": exc.message})
     return content, diagnostics
 
 
@@ -408,18 +553,21 @@ def chapter_adopted_revision_id(chapter: Mapping[str, Any]) -> str | None:
 def chapter_contract_patch(content: Mapping[str, Any]) -> dict[str, Any]:
     """The contract half of an adoption: goals + the planning block, nothing else."""
 
+    blueprint_block: dict[str, Any] = {
+        "schema_version": BLUEPRINT_SCHEMA_VERSION,
+        "purpose": content.get("purpose", ""),
+        "direction": content.get("direction", ""),
+        "outline": [dict(beat) for beat in content.get("outline", [])],
+        "conflict_and_emotion": content.get("conflict_and_emotion", ""),
+        "author_notes": content.get("author_notes", ""),
+        "references": [dict(reference) for reference in content.get("references", [])],
+        "thread_plans": [dict(plan) for plan in content.get("thread_plans", [])],
+    }
+    if "scene_beats" in content:
+        blueprint_block["scene_beats"] = [dict(beat) for beat in content.get("scene_beats", [])]
     return {
         "goals": [dict(goal) for goal in content.get("goals", [])],
-        "blueprint": {
-            "schema_version": BLUEPRINT_SCHEMA_VERSION,
-            "purpose": content.get("purpose", ""),
-            "direction": content.get("direction", ""),
-            "outline": [dict(beat) for beat in content.get("outline", [])],
-            "conflict_and_emotion": content.get("conflict_and_emotion", ""),
-            "author_notes": content.get("author_notes", ""),
-            "references": [dict(reference) for reference in content.get("references", [])],
-            "thread_plans": [dict(plan) for plan in content.get("thread_plans", [])],
-        },
+        "blueprint": blueprint_block,
     }
 
 

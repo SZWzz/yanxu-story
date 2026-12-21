@@ -438,6 +438,22 @@ CREATE INDEX IF NOT EXISTS idx_story_entry_tombstones_natural
     ON story_entry_tombstones(project_id, module, natural_key);
 """
 
+BRANCH_SANDBOX_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_branch_sandboxes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    read_only INTEGER NOT NULL DEFAULT 1,
+    prompt_hint TEXT NOT NULL DEFAULT '',
+    context_manifest_json TEXT NOT NULL,
+    branches_json TEXT NOT NULL,
+    adopted_branch_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_story_branch_sandboxes_project_chapter
+    ON story_branch_sandboxes(project_id, chapter_id, created_at DESC);
+"""
+
 
 def _add_column_if_missing(connection: Any, table: str, column: str, definition: str) -> None:
     columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
@@ -461,6 +477,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(TERM_PROFILE_SCHEMA)
     connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
+    connection.executescript(BRANCH_SANDBOX_SCHEMA)
     # AM04：重点/标签/列表字段偏好。三张表都由本初始 owner 建立，服务构造与读取都不建表。
     connection.executescript(MATERIAL_PREFERENCES_SCHEMA)
     # AM10：作者类型目录与条目绑定。

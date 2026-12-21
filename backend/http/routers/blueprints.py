@@ -120,6 +120,30 @@ class ProposalFromSourceBody(_Body):
     operation_id: str
 
 
+class StylePreviewBody(_Body):
+    style_profile: dict[str, Any] | None = None
+    style_requirements: str = ""
+    scene_type: str = "general"
+    viewer_name: str = ""
+    temporary_override: str = ""
+    forbidden_proper_nouns: list[str] = []
+
+
+class ImportAnalysisBody(_Body):
+    source_path: str = ""
+    markdown_text: str = ""
+
+
+class BranchSandboxBody(_Body):
+    prompt_hint: str = ""
+    custom_scenarios: list[str] | None = None
+
+
+class BranchAdoptBody(_Body):
+    branch_id: str
+    operation_id: str
+
+
 @api_router.get("/current")
 async def blueprint_current(scope_key: str = Query(...), project_id: str | None = None):
     try:
@@ -379,6 +403,150 @@ async def blueprint_restore(body: RestoreBody, project_id: str | None = None):
         StoryStateError,
         StoryRevisionError,
     ) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/cognition-gaps")
+async def blueprint_cognition_gaps(
+    chapter_id: str | None = None,
+    entity_ids: str = "",
+    position_id: str | None = None,
+    project_id: str | None = None,
+):
+    """Compute read-only onstage character cognition asymmetry hints for blueprint/pre-write views."""
+
+    try:
+        store = get_project_context(project_id).story_store
+        from ...story_cognition_hints import compute_onstage_cognition_gaps
+
+        parsed_ids = [item.strip() for item in entity_ids.split(",") if item.strip()] if entity_ids else []
+        return compute_onstage_cognition_gaps(
+            store,
+            chapter_id=chapter_id,
+            onstage_entity_ids=parsed_ids,
+            position_id=position_id,
+        )
+    except StoryStateError as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/style-preview")
+async def blueprint_style_preview(body: StylePreviewBody, project_id: str | None = None):
+    """Compile scene-scoped style instructions deterministically for blueprint/chat preview."""
+
+    try:
+        # Resolve project context so caller project isolation and authorization errors still apply.
+        get_project_context(project_id)
+        from ...story_blueprint_rules import normalize_style_profile
+        from ...story_style_compiler import compile_style_rules
+
+        normalized_profile = (
+            normalize_style_profile(body.style_profile)
+            if body.style_profile is not None
+            else None
+        )
+        book_payload: dict[str, Any] = {"style_requirements": body.style_requirements}
+        if normalized_profile is not None:
+            book_payload["style_profile"] = normalized_profile
+        return compile_style_rules(
+            book_payload,
+            scene_type=body.scene_type,
+            viewer_name=body.viewer_name,
+            temporary_override=body.temporary_override,
+            forbidden_proper_nouns=body.forbidden_proper_nouns,
+        )
+    except (BlueprintValidationError, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/import-analysis")
+async def blueprint_import_analysis(body: ImportAnalysisBody, project_id: str | None = None):
+    """Extract structural pacing skeleton and isolated proper nouns from an analysis note."""
+
+    try:
+        from pathlib import Path
+        from ...story_analysis_import import extract_analysis_template
+
+        context = get_project_context(project_id)
+        notes_root = Path(context.notes_root).resolve()
+        source_path = str(body.source_path or "").strip()
+        markdown_text = str(body.markdown_text or "")
+        if source_path:
+            candidate = (notes_root / source_path).resolve()
+            if not candidate.is_relative_to(notes_root) or candidate.is_dir():
+                raise BlueprintValidationError("invalid_analysis_path", "拆书文件路径不合法或超出项目目录。")
+            if not candidate.exists():
+                raise BlueprintNotFound("analysis_not_found", f"未找到拆书文件：{source_path}")
+            markdown_text = candidate.read_text(encoding="utf-8")
+        elif not markdown_text.strip():
+            raise BlueprintValidationError("analysis_empty", "请提供项目内拆书路径或拆书 Markdown 内容。")
+        return extract_analysis_template(markdown_text, source_analysis_path=source_path)
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError, OSError, UnicodeError) as exc:
+        if isinstance(exc, (OSError, UnicodeError)):
+            raise blueprint_http_error(BlueprintValidationError("analysis_read_failed", "无法读取拆书文件。")) from exc
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/chapters/{chapter_id}/context-manifest")
+async def blueprint_chapter_context_manifest(
+    chapter_id: str,
+    prompt_hint: str = "",
+    project_id: str | None = None,
+):
+    """Assemble the pre-write read-only context manifest for a chapter."""
+
+    try:
+        from ...story_branch_sandbox import build_branch_context_manifest
+
+        store = get_project_context(project_id).story_store
+        return build_branch_context_manifest(store, chapter_id=chapter_id, prompt_hint=prompt_hint)
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/chapters/{chapter_id}/branch-sandbox")
+async def blueprint_branch_sandbox(
+    chapter_id: str,
+    body: BranchSandboxBody,
+    project_id: str | None = None,
+):
+    """Generate 2-3 comparative What-If branches strictly in a read-only sandbox."""
+
+    try:
+        from ...story_branch_sandbox import generate_read_only_branches
+
+        store = get_project_context(project_id).story_store
+        return generate_read_only_branches(
+            store,
+            chapter_id=chapter_id,
+            prompt_hint=body.prompt_hint,
+            custom_scenarios=body.custom_scenarios,
+        )
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/chapters/{chapter_id}/branch-sandbox/{sandbox_id}/adopt")
+async def blueprint_branch_sandbox_adopt(
+    chapter_id: str,
+    sandbox_id: str,
+    body: BranchAdoptBody,
+    project_id: str | None = None,
+):
+    """Convert one selected sandbox branch into a reviewable Blueprint Working Draft."""
+
+    try:
+        from ...story_branch_sandbox import adopt_sandbox_branch
+
+        store = get_project_context(project_id).story_store
+        return adopt_sandbox_branch(
+            store,
+            chapter_id=chapter_id,
+            sandbox_id=sandbox_id,
+            branch_id=body.branch_id,
+            operation_id=body.operation_id,
+        )
+    except (BlueprintValidationError, BlueprintConflict, BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc
 
 

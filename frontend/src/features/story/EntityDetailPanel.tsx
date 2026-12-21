@@ -42,7 +42,7 @@ import {
   saveDraft,
 } from './material-editing/materialDrafts';
 import { WorldRuleOwnershipSummary } from './world-rule/WorldRuleOwnershipSummary';
-import { EntityTimelineSection } from './entity-timeline/EntityTimelineSection';
+import { EntityTimelineSection } from './entity-timeline/EntityTimelineSection'; import { EntityResourceLedger } from './entity-detail/EntityResourceLedger';
 import { EntityDeletionAction } from './entity-deletion/EntityDeletionAction';
 import {
   createFact,
@@ -1985,7 +1985,7 @@ export function EntityDetailPanel({
             </div>
           </details>
         ) : null}
-
+        {entity.kind === 'character' ? <EntityResourceLedger projectId={projectId} entityId={entity.id} entityName={entity.name} /> : null}
       </div>
       </div>
       </div>

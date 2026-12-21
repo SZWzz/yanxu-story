@@ -27,6 +27,39 @@ export interface BlueprintThreadPlan {
   note: string;
 }
 
+export interface BlueprintStyleProfile {
+  pov_distance?: 'unspecified' | 'close_third' | 'first_person' | 'omniscient' | string;
+  sentence_rhythm?: 'unspecified' | 'action_short' | 'balanced' | 'atmospheric_long' | 'dialogue_driven' | string;
+  default_scene_type?: 'auto' | 'confrontation' | 'action' | 'daily' | 'investigation' | 'general' | string;
+  anti_ai_strictness?: 'strict' | 'standard' | 'off' | string;
+  dialogue_ratio_hint?: string;
+  custom_banned_phrases?: string[];
+}
+
+export interface BlueprintStylePreviewResult {
+  compiled_text: string;
+  scene_type: string;
+  scene_label: string;
+  estimated_tokens: number;
+  active_banned_phrases: string[];
+  forbidden_proper_nouns: string[];
+  rule_subset_labels: string[];
+}
+
+export interface BlueprintReferenceIsolation {
+  source_analysis_path: string;
+  template_name: string;
+  forbidden_proper_nouns: string[];
+  local_replacement_hints: Record<string, string>;
+}
+
+export interface BlueprintAnalysisImportResult {
+  source_analysis_path: string;
+  template_name: string;
+  suggested_structure: string;
+  reference_isolation: BlueprintReferenceIsolation;
+}
+
 export interface BookBlueprintContent {
   kind: 'book';
   premise: string;
@@ -34,10 +67,48 @@ export interface BookBlueprintContent {
   synopsis: string;
   structure: string;
   style_requirements: string;
+  style_profile?: BlueprintStyleProfile;
+  reference_isolation?: BlueprintReferenceIsolation;
   author_notes: string;
   references: BlueprintReference[];
   thread_plans: BlueprintThreadPlan[];
   chapter_notes: { chapter_id: string; note: string }[];
+}
+
+export interface BlueprintSceneBeat {
+  id: string;
+  title: string;
+  beat_kind: 'opening' | 'conflict' | 'reveal' | 'hook' | string;
+  active_entity_id?: string | null;
+  subtext: string;
+  thread_node_id?: string | null;
+  hook_label?: string;
+}
+
+export interface ChapterCognitionGapHint {
+  entity_id: string;
+  entity_name: string;
+  stance: 'knows' | 'believes' | 'misbelieves' | 'doubts' | 'unaware' | string;
+  stance_label: string;
+  content: string;
+}
+
+export interface ChapterCognitionGapItem {
+  record_type: string;
+  record_id: string;
+  record_label: string;
+  has_gap: boolean;
+  reader_disclosed: boolean;
+  hints: ChapterCognitionGapHint[];
+}
+
+export interface ChapterCognitionGapsResponse {
+  project_id: string;
+  chapter_id: string | null;
+  onstage_entity_ids: string[];
+  gap_count: number;
+  items: ChapterCognitionGapItem[];
+  prompt_block: string;
 }
 
 export interface ChapterBlueprintContent {
@@ -47,6 +118,7 @@ export interface ChapterBlueprintContent {
   goals: BlueprintGoal[];
   direction: string;
   outline: BlueprintBeat[];
+  scene_beats?: BlueprintSceneBeat[];
   conflict_and_emotion: string;
   author_notes: string;
   pov_entity_id: string | null;
@@ -297,6 +369,49 @@ export interface ChapterWorkflowPage {
   latest_attempt: ChapterWorkflowItem | null;
   next_cursor: string | null;
   has_more: boolean;
+}
+
+export interface BranchContextManifest {
+  project_id: string;
+  chapter_id: string;
+  chapter_title: string;
+  overdue_thread_count: number;
+  approaching_thread_count: number;
+  unsettled_threads: Array<{ thread_id: string; title: string; urgency_status: string }>;
+  resource_snapshot_count: number;
+  depleted_resource_count: number;
+  limited_resource_count: number;
+  cognition_gap_count: number;
+  style_scene_type: string;
+  style_scene_label: string;
+  style_estimated_tokens: number;
+}
+
+export interface BranchSandboxOption {
+  id: string;
+  title: string;
+  summary: string;
+  status_tag: 'recommended' | 'high_conflict' | 'balanced' | string;
+  downstream_impact: string[];
+  consistency_risks: string[];
+  suggested_direction: string;
+}
+
+export interface BranchSandboxResponse {
+  sandbox_id: string;
+  project_id: string;
+  chapter_id: string;
+  read_only: boolean;
+  context_manifest: BranchContextManifest;
+  branches: BranchSandboxOption[];
+  adopted_branch_id: string | null;
+  created_at: string;
+}
+
+export interface BranchAdoptResponse {
+  sandbox_id: string;
+  branch_id: string;
+  draft: { draft_id: string; scope_key: string; revision: number };
 }
 
 export function isBookScope(scopeKey: string): boolean {

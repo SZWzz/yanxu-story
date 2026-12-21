@@ -40,6 +40,9 @@ import type {
   StoryContextPreviewResult,
   StoryEntityDeleteReceipt,
   StoryEntityOption,
+  StoryEntityResourceDeltaWriteResult,
+  StoryEntityResourcesResponse,
+  StoryEntityResourcesResult,
   StoryEntityRow,
   StoryEntityTimelineProjection,
   StoryEntityTimelineResult,
@@ -61,6 +64,7 @@ import type {
   StoryRelationshipEpisodeRow,
   StoryRelationshipRow,
   StoryThreadNodeRow,
+  StoryThreadPayoffStatus,
   StoryThreadRow,
   StoryTimeModel,
   StoryTimeModelResult,
@@ -69,6 +73,7 @@ import type {
   ThreadNodeWriteResult,
   ThreadNodesResult,
   ThreadPatchResult,
+  ThreadPayoffStatusResult,
   ThreadResult,
   ThreadsResult,
   Unauthorized,
@@ -1175,13 +1180,26 @@ export async function patchFact(
 
 export async function createThread(
   projectId: string,
-  args: { title: string; summary?: string; status?: string; entityIds?: string[] },
+  args: {
+    title: string;
+    summary?: string;
+    status?: string;
+    entityIds?: string[];
+    payoffMinChapter?: number | null;
+    payoffMaxChapter?: number | null;
+    payoffPriority?: string;
+    threadKind?: string;
+  },
 ): Promise<WriteResult<StoryThreadRow>> {
   const result = await send('POST', `${ENDPOINT}/threads?${query(projectId, {})}`, {
     title: args.title,
     ...(args.summary ? { summary: args.summary } : {}),
     ...(args.status === undefined ? {} : { status: args.status }),
     ...(args.entityIds && args.entityIds.length > 0 ? { entity_ids: args.entityIds } : {}),
+    ...(args.payoffMinChapter === undefined ? {} : { payoff_min_chapter: args.payoffMinChapter }),
+    ...(args.payoffMaxChapter === undefined ? {} : { payoff_max_chapter: args.payoffMaxChapter }),
+    ...(args.payoffPriority === undefined ? {} : { payoff_priority: args.payoffPriority }),
+    ...(args.threadKind === undefined ? {} : { thread_kind: args.threadKind }),
   });
   return rowResult<StoryThreadRow>(result, 'thread');
 }
@@ -1196,6 +1214,10 @@ export async function patchThread(
     status?: string;
     entityIds?: string[];
     chapterIds?: string[];
+    payoffMinChapter?: number | null;
+    payoffMaxChapter?: number | null;
+    payoffPriority?: string;
+    threadKind?: string;
     sourceStamp?: string | null;
     metadata?: Record<string, unknown>;
   },
@@ -1203,7 +1225,16 @@ export async function patchThread(
   expectedUpdatedAt: string,
   message: string,
 ): Promise<ThreadPatchResult> {
-  const { entityIds, chapterIds, sourceStamp, ...changes } = patch;
+  const {
+    entityIds,
+    chapterIds,
+    payoffMinChapter,
+    payoffMaxChapter,
+    payoffPriority,
+    threadKind,
+    sourceStamp,
+    ...changes
+  } = patch;
   const result = await send(
     'PATCH',
     `${ENDPOINT}/threads/${encodeURIComponent(threadId)}?${query(projectId, {})}`,
@@ -1211,6 +1242,10 @@ export async function patchThread(
       ...changes,
       ...(entityIds === undefined ? {} : { entity_ids: entityIds }),
       ...(chapterIds === undefined ? {} : { chapter_ids: chapterIds }),
+      ...(payoffMinChapter === undefined ? {} : { payoff_min_chapter: payoffMinChapter }),
+      ...(payoffMaxChapter === undefined ? {} : { payoff_max_chapter: payoffMaxChapter }),
+      ...(payoffPriority === undefined ? {} : { payoff_priority: payoffPriority }),
+      ...(threadKind === undefined ? {} : { thread_kind: threadKind }),
       ...(sourceStamp === undefined ? {} : { source_stamp: sourceStamp }),
       confirm: true,
       expected_revision_id: expectedRevisionId,
@@ -1261,6 +1296,99 @@ export async function fetchThreads(
   return { kind: 'ok', threads: page.rows, hasMore: page.hasMore };
 }
 
+export async function fetchEntityResources(
+  projectId: string,
+  entityId: string,
+  upToChapterId?: string,
+): Promise<StoryEntityResourcesResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/resources?${query(projectId, upToChapterId ? { up_to_chapter_id: upToChapterId } : {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryEntityResourcesResponse> | null;
+  if (!payload || !Array.isArray(payload.items)) {
+    return { kind: 'failed', detail: 'resources 响应格式无效' };
+  }
+  return { kind: 'ok', ledger: payload as StoryEntityResourcesResponse };
+}
+
+export async function recordEntityResourceDelta(
+  projectId: string,
+  entityId: string,
+  args: {
+    name: string;
+    category?: string;
+    chapterId?: string;
+    valueAfter?: string;
+    quantityAfter?: number | null;
+    statusBadge?: string;
+    note?: string;
+    message: string;
+  },
+): Promise<StoryEntityResourceDeltaWriteResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/resources/deltas?${query(projectId, {})}`,
+    {
+      confirm: true,
+      name: args.name,
+      category: args.category ?? 'item',
+      ...(args.chapterId ? { chapter_id: args.chapterId } : {}),
+      value_after: args.valueAfter ?? '',
+      ...(args.quantityAfter === undefined ? {} : { quantity_after: args.quantityAfter }),
+      ...(args.statusBadge ? { status_badge: args.statusBadge } : {}),
+      ...(args.note ? { note: args.note } : {}),
+      message: args.message,
+    },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  const payload = (result.payload ?? {}) as Record<string, unknown>;
+  const storyCommit = payload.story_commit as Partial<StoryCommitSummary> | undefined;
+  if (!storyCommit || typeof storyCommit.id !== 'string') {
+    return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  }
+  return { kind: 'ok', delta: payload, storyCommit: storyCommit as StoryCommitSummary };
+}
+
+export async function acceptStoryChangesetProposal(
+  projectId: string,
+  proposalId: string,
+): Promise<{ kind: 'ok' } | Unauthorized | Refused | Failure> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/proposals/${encodeURIComponent(proposalId)}?${query(projectId, {})}`,
+    { status: 'accepted' },
+  );
+  if (isTransport(result)) return result;
+  const refusal = refused(result, [400, 409, 422]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  return { kind: 'ok' };
+}
+
+export async function rejectStoryChangesetProposal(
+  projectId: string,
+  proposalId: string,
+): Promise<{ kind: 'ok' } | Unauthorized | Refused | Failure> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/proposals/${encodeURIComponent(proposalId)}?${query(projectId, {})}`,
+    { status: 'rejected' },
+  );
+  if (isTransport(result)) return result;
+  const refusal = refused(result, [400, 409, 422]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  return { kind: 'ok' };
+}
+
 export async function fetchStoryThread(projectId: string, threadId: string): Promise<ThreadResult> {
   const result = await send(
     'GET',
@@ -1274,4 +1402,21 @@ export async function fetchStoryThread(projectId: string, threadId: string): Pro
     return { kind: 'failed', detail: 'thread 响应缺少 id 或项目范围错误' };
   }
   return { kind: 'ok', thread: thread as StoryThreadRow };
+}
+
+export async function fetchThreadPayoffStatus(
+  projectId: string,
+  chapterId?: string,
+): Promise<ThreadPayoffStatusResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/threads/payoff-status?${query(projectId, chapterId ? { chapter_id: chapterId } : {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryThreadPayoffStatus> | null;
+  if (!payload || !Array.isArray(payload.items)) {
+    return { kind: 'failed', detail: 'payoff-status 响应格式无效' };
+  }
+  return { kind: 'ok', status: payload as StoryThreadPayoffStatus };
 }

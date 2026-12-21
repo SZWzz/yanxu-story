@@ -974,10 +974,30 @@ function FindingRow({
   enabled: boolean;
   onChange: (change: { included?: boolean; note?: string }) => void;
 }) {
+  const source = finding.source as Record<string, unknown> | undefined;
+  const paragraphIndex = typeof source?.paragraph_index === 'number' ? source.paragraph_index : null;
+  const excerpt = typeof source?.excerpt === 'string' ? source.excerpt : '';
+  const suggestedReplacement = typeof source?.suggested_replacement === 'string' ? source.suggested_replacement : '';
+  const severityTone = finding.severity === 'error'
+    ? 'text-red'
+    : finding.severity === 'warning'
+      ? 'text-orange'
+      : 'text-ink-3';
+
   return (
-    <li className="rounded-control bg-inset px-2.5 py-2">
-      <p className="text-ui leading-6 text-ink">{finding.message}</p>
-      <p className="font-mono text-meta text-ink-3">{finding.rule_id} · {finding.severity}</p>
+    <li className="rounded-control border border-line bg-inset px-2.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 text-ui leading-6 text-ink">{finding.message}</p>
+        <span className={cn('shrink-0 font-mono text-meta font-medium', severityTone)}>
+          {finding.rule_id} · {finding.severity}
+        </span>
+      </div>
+      {excerpt ? (
+        <p className="mt-1 border-l-2 border-line-strong pl-2 text-meta text-ink-2">
+          {paragraphIndex ? `第 ${paragraphIndex} 段：` : ''}“{excerpt}”
+          {suggestedReplacement ? `（建议替换：${suggestedReplacement}）` : ''}
+        </p>
+      ) : null}
       <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-ui text-ink-2">
         <input
           type="checkbox"

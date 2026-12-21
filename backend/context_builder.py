@@ -312,6 +312,9 @@ def _story_sources(
     sources: list[dict[str, Any]] = []
     entities = {item["id"]: item for item in store.list_entities(status=None)}
     if chapter:
+        from .story_resource_repository import previous_chapter_id_for, project_entity_resources
+
+        prev_chapter_id = previous_chapter_id_for(store, str(chapter["id"]))
         participant_ids = list(chapter.get("participant_entity_ids") or [])
         if chapter.get("pov_entity_id"):
             participant_ids.insert(0, chapter["pov_entity_id"])
@@ -319,6 +322,32 @@ def _story_sources(
             entity_source = _entity_source(store, entity_id, priority=20, reason="当前章节视角或参与者")
             if entity_source:
                 sources.append(entity_source)
+            if scope != "pov":
+                ledger = project_entity_resources(
+                    store,
+                    entity_id=entity_id,
+                    up_to_chapter_id=prev_chapter_id,
+                )
+                if ledger["items"]:
+                    entity_row = entities.get(entity_id, {})
+                    summary_lines = [
+                        f"{item['name']}：{item['value_after'] or item['status_label']}（{item['status_label']}"
+                        + (f"，{item['latest_chapter_title']}" if item.get("latest_chapter_title") else "")
+                        + "）"
+                        for item in ledger["items"][:12]
+                    ]
+                    sources.append(
+                        _source(
+                            f"resource_ledger:{entity_id}",
+                            "resource_ledger",
+                            f"{entity_row.get('name', entity_id)} 动态资源账本",
+                            "；".join(summary_lines),
+                            priority=17,
+                            reason="在场角色截止上一章末的动态资源与伤病快照",
+                            project_id=store.project_id,
+                            status="active",
+                        )
+                    )
 
     # Author-level context must be able to see the current canon,
     # not only entities explicitly linked to the open chapter. Keep the
@@ -416,16 +445,40 @@ def _story_sources(
             )
         )
 
+    payoff_report = store.evaluate_thread_payoff_windows(
+        chapter_id=str(chapter["id"]) if chapter else None
+    )
+    payoff_by_id = {item["thread_id"]: item for item in payoff_report.get("items", [])}
     for thread in store.list_threads():
         if thread.get("status") in {"open", "active", "proposed"}:
+            payoff_info = payoff_by_id.get(thread["id"], {})
+            urgency = payoff_info.get("urgency_status", "unscheduled")
+            min_ch = payoff_info.get("payoff_min_chapter")
+            max_ch = payoff_info.get("payoff_max_chapter")
+            priority = 40
+            reason = "尚未关闭的故事线或伏笔"
+            summary_text = _text(thread.get("summary", ""))
+            if urgency == "overdue":
+                priority = 12
+                reason = f"超期未兑现伏笔（预期第 {max_ch or min_ch} 章前兑现，已超 {payoff_info.get('overdue_by', 0)} 章）"
+                summary_text = f"{summary_text} [兑现提醒：{reason}]".strip()
+            elif urgency == "approaching":
+                priority = 18
+                window_label = (
+                    f"第 {min_ch}~{max_ch} 章"
+                    if min_ch is not None and max_ch is not None
+                    else f"第 {max_ch or min_ch} 章前后"
+                )
+                reason = f"临近兑现伏笔（预计 {window_label} 兑现）"
+                summary_text = f"{summary_text} [兑现提醒：{reason}]".strip()
             sources.append(
                 _source(
                     f"thread:{thread['id']}",
                     "thread",
                     thread.get("title", "故事线"),
-                    thread.get("summary", ""),
-                    priority=40,
-                    reason="尚未关闭的故事线或伏笔",
+                    summary_text,
+                    priority=priority,
+                    reason=reason,
                     project_id=store.project_id,
                     status=thread.get("status", ""),
                     revision_id=str(thread.get("revision_id") or ""),

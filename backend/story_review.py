@@ -479,6 +479,58 @@ class ReviewService:
                         "source": dict(diagnostic),
                     }
                 )
+        payoff_report = self.store.evaluate_thread_payoff_windows(
+            chapter_id=str(context["chapter_id"])
+        )
+        for item in payoff_report.get("items", []):
+            if item.get("urgency_status") != "overdue":
+                continue
+            target_bound = item.get("payoff_max_chapter") or item.get("payoff_min_chapter")
+            findings.append(
+                {
+                    "rule_id": "thread.payoff_overdue",
+                    "severity": "warning",
+                    "message": (
+                        f"伏笔【{item['title']}】已超期未兑现"
+                        f"（原定第 {target_bound} 章前，当前第 {payoff_report['current_chapter_order']} 章，已超 {item['overdue_by']} 章）"
+                    ),
+                    "source": {
+                        "thread_id": item["thread_id"],
+                        "urgency_status": item["urgency_status"],
+                        "payoff_max_chapter": item.get("payoff_max_chapter"),
+                        "current_chapter_order": payoff_report["current_chapter_order"],
+                    },
+                }
+            )
+        if self.notes_root is not None:
+            chapter = self.store.get_chapter(str(context["chapter_id"]))
+            body = get_note_content(str(self.notes_root), chapter["note_path"]) if chapter else ""
+            if body:
+                from .story_style_compiler import scan_anti_ai_phrases
+                from .story_cognition_hints import (
+                    compute_onstage_cognition_gaps,
+                    scan_unaware_cognition_leaks,
+                )
+
+                book_current = self.store.blueprint_service().current("book")
+                book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+                findings.extend(scan_anti_ai_phrases(str(body), book_content=book_content))
+                from .story_analysis_import import scan_reference_proper_noun_leaks
+
+                findings.extend(scan_reference_proper_noun_leaks(str(body), book_content=book_content))
+                cognition_gaps = compute_onstage_cognition_gaps(
+                    self.store, chapter_id=str(context["chapter_id"])
+                )
+                findings.extend(scan_unaware_cognition_leaks(str(body), cognition_gaps))
+                from .story_resource_repository import scan_depleted_resource_usage
+
+                findings.extend(
+                    scan_depleted_resource_usage(
+                        self.store,
+                        chapter_id=str(context["chapter_id"]),
+                        body=str(body),
+                    )
+                )
         return findings
 
     def create_audit(

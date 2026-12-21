@@ -8,6 +8,7 @@
 
 import type {
   BlueprintAdoptionReceipt,
+  BlueprintAnalysisImportResult,
   BlueprintChapterPage,
   BlueprintCurrent,
   BlueprintDraftDetail,
@@ -18,7 +19,13 @@ import type {
   BlueprintProposalFromSourceReceipt,
   BlueprintResult,
   BlueprintRevisionDetail,
+  BlueprintStylePreviewResult,
+  BlueprintStyleProfile,
   BlueprintWriteResult,
+  BranchAdoptResponse,
+  BranchContextManifest,
+  BranchSandboxResponse,
+  ChapterCognitionGapsResponse,
 } from './types';
 
 import { isTransportFailure, sendJson as send, type HttpTransportResult as Transport } from '../../services/httpClient';
@@ -300,4 +307,115 @@ export async function fetchBlueprintOperation(
   }
   if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
   return { kind: 'ok', value: (result.payload ?? {}) as Record<string, unknown> };
+}
+
+export async function previewBlueprintStyle(
+  projectId: string,
+  payload: {
+    style_profile?: BlueprintStyleProfile;
+    style_requirements?: string;
+    scene_type?: string;
+    viewer_name?: string;
+    temporary_override?: string;
+    forbidden_proper_nouns?: string[];
+  },
+  signal?: AbortSignal,
+): Promise<BlueprintResult<BlueprintStylePreviewResult>> {
+  const result = await send('POST', endpoint('/style-preview', projectId), payload, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as BlueprintStylePreviewResult };
+}
+
+export async function importBlueprintAnalysis(
+  projectId: string,
+  payload: { sourcePath?: string; markdownText?: string },
+  signal?: AbortSignal,
+): Promise<BlueprintResult<BlueprintAnalysisImportResult>> {
+  const result = await send(
+    'POST',
+    endpoint('/import-analysis', projectId),
+    {
+      source_path: payload.sourcePath ?? '',
+      markdown_text: payload.markdownText ?? '',
+    },
+    signal,
+  );
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as BlueprintAnalysisImportResult };
+}
+
+export async function fetchChapterCognitionGaps(
+  projectId: string,
+  args: { chapterId?: string; entityIds?: string[]; positionId?: string } = {},
+  signal?: AbortSignal,
+): Promise<BlueprintResult<ChapterCognitionGapsResponse>> {
+  const url = endpoint('/cognition-gaps', projectId, {
+    chapter_id: args.chapterId,
+    entity_ids: args.entityIds && args.entityIds.length > 0 ? args.entityIds.join(',') : undefined,
+    position_id: args.positionId,
+  });
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as ChapterCognitionGapsResponse };
+}
+
+export async function fetchChapterContextManifest(
+  projectId: string,
+  chapterId: string,
+  promptHint = '',
+  signal?: AbortSignal,
+): Promise<BlueprintResult<BranchContextManifest>> {
+  const url = endpoint(
+    `/chapters/${encodeURIComponent(chapterId)}/context-manifest`,
+    projectId,
+    promptHint ? { prompt_hint: promptHint } : {},
+  );
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as BranchContextManifest };
+}
+
+export async function generateBranchSandbox(
+  projectId: string,
+  chapterId: string,
+  payload: { promptHint?: string; customScenarios?: string[] } = {},
+): Promise<BlueprintWriteResult<BranchSandboxResponse>> {
+  return sendWrite<BranchSandboxResponse>(
+    'POST',
+    `/chapters/${encodeURIComponent(chapterId)}/branch-sandbox`,
+    projectId,
+    {
+      prompt_hint: payload.promptHint ?? '',
+      ...(payload.customScenarios ? { custom_scenarios: payload.customScenarios } : {}),
+    },
+  );
+}
+
+export async function adoptBranchSandbox(
+  projectId: string,
+  chapterId: string,
+  sandboxId: string,
+  payload: { branchId: string; operationId: string },
+): Promise<BlueprintWriteResult<BranchAdoptResponse>> {
+  return sendWrite<BranchAdoptResponse>(
+    'POST',
+    `/chapters/${encodeURIComponent(chapterId)}/branch-sandbox/${encodeURIComponent(sandboxId)}/adopt`,
+    projectId,
+    {
+      branch_id: payload.branchId,
+      operation_id: payload.operationId,
+    },
+  );
 }

@@ -25,6 +25,7 @@ import {
   type StoryEntityRow,
   type StoryThreadRow,
 } from '../../services/story';
+import { ThreadPayoffBadge, ThreadPayoffEditFields, ThreadPayoffSummaryPill, buildThreadPatchPayload, emptyThreadEditForm, useThreadPayoffStatus } from './StoryThreadPayoffControls';
 import { useStoryStore, type StoryFace } from '../../state/story';
 import { HistoryPanel } from './HistoryPanel';
 import { TimeModelPanel } from './TimeModelPanel';
@@ -168,9 +169,7 @@ export function StoryPanel({
   const [threadForm, setThreadForm] = useState({ title: '', summary: '' });
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
   const [openingThreadId, setOpeningThreadId] = useState<string | null>(null);
-  const [threadEditForm, setThreadEditForm] = useState({
-    title: '', summary: '', status: 'open', message: '', entityIds: [] as string[], chapterIds: [] as string[],
-  });
+  const [threadEditForm, setThreadEditForm] = useState(() => emptyThreadEditForm());
   const [threadEntityQuery, setThreadEntityQuery] = useState('');
   const [threadEntityLabels, setThreadEntityLabels] = useState<Record<string, string>>({});
   const [threadEntityOptions, setThreadEntityOptions] = useState<OptionsState<StoryEntityRow>>({ kind: 'idle' });
@@ -566,35 +565,18 @@ export function StoryPanel({
     if (outcome === 'ok') setThreadForm({ title: '', summary: '' });
   };
 
+  const { payoffStatus, byThreadId: payoffByThreadId, reload: reloadPayoffStatus } = useThreadPayoffStatus(projectId, face === 'threads', threads.length);
+
   const submitThreadEdit = async () => {
     if (!editingThreadId || !threadEditForm.title.trim() || !threadEditForm.message.trim() || patchingThread) return;
-    const outcome = await patchThread(
-      editingThreadId,
-      {
-        title: threadEditForm.title.trim(),
-        summary: threadEditForm.summary.trim(),
-        status: threadEditForm.status,
-        entityIds: threadEditForm.entityIds,
-        chapterIds: threadEditForm.chapterIds,
-      },
-      threadEditForm.message,
-    );
-    if (outcome === 'ok') {
-      setEditingThreadId(null);
-      setThreadEditForm({ title: '', summary: '', status: 'open', message: '', entityIds: [], chapterIds: [] });
-    }
+    const patch = buildThreadPatchPayload(threadEditForm, threads.find((row) => row.id === editingThreadId));
+    const outcome = await patchThread(editingThreadId, patch, threadEditForm.message);
+    if (outcome === 'ok') { setEditingThreadId(null); setThreadEditForm(emptyThreadEditForm()); reloadPayoffStatus(); }
   };
 
   const beginThreadEdit = (row: StoryThreadRow) => {
     setEditingThreadId(row.id);
-    setThreadEditForm({
-      title: row.title,
-      summary: row.summary,
-      status: row.status,
-      message: '',
-      entityIds: [...row.entity_ids],
-      chapterIds: [...row.chapter_ids],
-    });
+    setThreadEditForm(emptyThreadEditForm(row));
     setThreadEntityQuery('');
     setThreadEntityOptions({ kind: 'idle' });
     setThreadChapterQuery('');
@@ -1715,6 +1697,7 @@ export function StoryPanel({
                 项目事件
               </Button>
               <span className="text-meta text-ink-3">集中维护跨故事线复用的事件。</span>
+              <ThreadPayoffSummaryPill status={payoffStatus} />
             </div>
           ) : null}
           {!projectEventsOpen ? <ul
@@ -1731,6 +1714,7 @@ export function StoryPanel({
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 truncate font-medium" title={row.title}>{row.title}</span>
+                  <ThreadPayoffBadge item={payoffByThreadId.get(row.id)} row={row} />
                   <span className="min-w-0 flex-1 truncate text-ink-2" title={row.summary}>{row.summary}</span>
                   <span className="shrink-0 text-ink-3" title={storyThreadStatusLabel(row.status)}>
                     {storyThreadStatusLabel(row.status)}
@@ -1769,6 +1753,12 @@ export function StoryPanel({
                       onChange={(status) => setThreadEditForm((current) => ({
                         ...current, status: status ?? current.status,
                       }))}
+                    />
+                    <ThreadPayoffEditFields
+                      payoffMinChapter={threadEditForm.payoffMinChapter}
+                      payoffMaxChapter={threadEditForm.payoffMaxChapter}
+                      payoffPriority={threadEditForm.payoffPriority}
+                      onChange={(patch) => setThreadEditForm((current) => ({ ...current, ...patch }))}
                     />
                     <ProjectTextAreaField
                       label="简介"
@@ -1929,6 +1919,7 @@ export function StoryPanel({
                   key={`${projectId}:${row.id}:${detailRefreshToken}`}
                   projectId={projectId}
                   threadId={row.id}
+                  payoffUrgency={payoffByThreadId.get(row.id)?.urgency_status}
                   refreshToken={detailRefreshToken}
                   eventRefreshToken={eventRefreshToken}
                   expanded={activeThreadNodesId === row.id}

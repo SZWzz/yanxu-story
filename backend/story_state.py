@@ -646,6 +646,10 @@ class StoryStateStore:
                     status TEXT NOT NULL DEFAULT 'open',
                     entity_ids_json TEXT NOT NULL DEFAULT '[]',
                     chapter_ids_json TEXT NOT NULL DEFAULT '[]',
+                    payoff_min_chapter INTEGER,
+                    payoff_max_chapter INTEGER,
+                    payoff_priority TEXT NOT NULL DEFAULT 'normal',
+                    thread_kind TEXT NOT NULL DEFAULT 'plot',
                     revision_id TEXT NOT NULL DEFAULT 'initial',
                     source_stamp TEXT,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
@@ -952,6 +956,42 @@ class StoryStateStore:
                 CREATE INDEX IF NOT EXISTS idx_story_assets_project_record
                     ON story_assets(project_id, record_type, record_id);
 
+                CREATE TABLE IF NOT EXISTS story_entity_resources (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'item',
+                    unit TEXT NOT NULL DEFAULT '',
+                    initial_value TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, entity_id, name),
+                    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS story_resource_deltas (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    chapter_id TEXT,
+                    position_id TEXT,
+                    delta_type TEXT NOT NULL DEFAULT 'set',
+                    value_after TEXT NOT NULL DEFAULT '',
+                    quantity_after INTEGER,
+                    status_badge TEXT NOT NULL DEFAULT 'holding',
+                    evidence_paragraph INTEGER,
+                    note TEXT NOT NULL DEFAULT '',
+                    commit_id TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(resource_id) REFERENCES story_entity_resources(id) ON DELETE CASCADE,
+                    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_story_resource_deltas_entity
+                    ON story_resource_deltas(project_id, entity_id, resource_id, created_at);
+
                 CREATE INDEX IF NOT EXISTS idx_entities_project_kind
                     ON entities(project_id, kind, name);
                 CREATE INDEX IF NOT EXISTS idx_facts_project_subject
@@ -1121,6 +1161,17 @@ class StoryStateStore:
                     connection.execute(
                         f"ALTER TABLE {table} ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{{}}'"
                     )
+            thread_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(threads)")
+            }
+            for column, definition in {
+                "payoff_min_chapter": "INTEGER",
+                "payoff_max_chapter": "INTEGER",
+                "payoff_priority": "TEXT NOT NULL DEFAULT 'normal'",
+                "thread_kind": "TEXT NOT NULL DEFAULT 'plot'",
+            }.items():
+                if column not in thread_columns:
+                    connection.execute(f"ALTER TABLE threads ADD COLUMN {column} {definition}")
             relationship_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(relationships)")
             }
@@ -1741,6 +1792,10 @@ class StoryStateStore:
         item["entity_ids"] = _json_value(item.pop("entity_ids_json"), [])
         item["chapter_ids"] = _json_value(item.pop("chapter_ids_json"), [])
         item["metadata"] = _json_value(item.pop("metadata_json"), {})
+        item.setdefault("payoff_min_chapter", None)
+        item.setdefault("payoff_max_chapter", None)
+        item["payoff_priority"] = str(item.get("payoff_priority") or "normal")
+        item["thread_kind"] = str(item.get("thread_kind") or "plot")
         return item
 
     def _validate_fact_values(
@@ -1874,8 +1929,8 @@ class StoryStateStore:
     def delete_fact(self, fact_id: str, *, expected_revision_id: str | None=None, expected_updated_at: str | None=None) -> dict[str, Any]:
         return story_fact_repository.delete_fact(self, fact_id=fact_id, expected_revision_id=expected_revision_id, expected_updated_at=expected_updated_at)
 
-    def create_thread(self, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
-        return story_thread_repository.create_thread(self, title=title, summary=summary, status=status, entity_ids=entity_ids, chapter_ids=chapter_ids, revision_id=revision_id, source_stamp=source_stamp, metadata=metadata)
+    def create_thread(self, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, payoff_min_chapter: int | None=None, payoff_max_chapter: int | None=None, payoff_priority: str='normal', thread_kind: str='plot', revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
+        return story_thread_repository.create_thread(self, title=title, summary=summary, status=status, entity_ids=entity_ids, chapter_ids=chapter_ids, payoff_min_chapter=payoff_min_chapter, payoff_max_chapter=payoff_max_chapter, payoff_priority=payoff_priority, thread_kind=thread_kind, revision_id=revision_id, source_stamp=source_stamp, metadata=metadata)
 
     def _validate_chapter_ids(self, chapter_ids: Iterable[str] | None) -> None:
         ids = self._normalize_entity_ids(chapter_ids, "chapter_id")
@@ -1901,6 +1956,21 @@ class StoryStateStore:
 
     def list_threads(self, *, status: str | None=None, limit: int | None=None, offset: int=0) -> list[dict[str, Any]]:
         return story_thread_repository.list_threads(self, status=status, limit=limit, offset=offset)
+
+    def record_resource_delta(self, **kwargs: Any) -> dict[str, Any]:
+        from . import story_resource_repository
+
+        return story_resource_repository.record_resource_delta(self, **kwargs)
+
+    def project_entity_resources(self, *, entity_id: str, up_to_chapter_id: str | None = None) -> dict[str, Any]:
+        from . import story_resource_repository
+
+        return story_resource_repository.project_entity_resources(
+            self, entity_id=entity_id, up_to_chapter_id=up_to_chapter_id
+        )
+
+    def evaluate_thread_payoff_windows(self, *, chapter_id: str | None=None, current_chapter_order: int | None=None) -> dict[str, Any]:
+        return story_thread_repository.evaluate_thread_payoff_windows(self, chapter_id=chapter_id, current_chapter_order=current_chapter_order)
 
     def update_thread(self, thread_id: str, *, expected_revision_id: str | None=None, expected_updated_at: str | None=None, **changes: Any) -> dict[str, Any]:
         return story_thread_repository.update_thread(self, thread_id=thread_id, expected_revision_id=expected_revision_id, expected_updated_at=expected_updated_at, **changes)

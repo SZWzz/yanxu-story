@@ -111,7 +111,15 @@ interface StoryState {
     status?: string;
   }) => Promise<StoryWriteOutcome>;
   patchFact: (factId: string, patch: { status: string }) => Promise<StoryWriteOutcome>;
-  addThread: (args: { title: string; summary?: string; entityIds?: string[] }) => Promise<StoryWriteOutcome>;
+  addThread: (args: {
+    title: string;
+    summary?: string;
+    entityIds?: string[];
+    payoffMinChapter?: number | null;
+    payoffMaxChapter?: number | null;
+    payoffPriority?: string;
+    threadKind?: string;
+  }) => Promise<StoryWriteOutcome>;
   patchThread: (
     threadId: string,
     patch: {
@@ -120,6 +128,10 @@ interface StoryState {
       status?: string;
       entityIds?: string[];
       chapterIds?: string[];
+      payoffMinChapter?: number | null;
+      payoffMaxChapter?: number | null;
+      payoffPriority?: string;
+      threadKind?: string;
     },
     message: string,
   ) => Promise<StoryCommitOutcome>;

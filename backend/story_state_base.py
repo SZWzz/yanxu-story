@@ -117,6 +117,10 @@ FACT_STATUSES = {"active", "superseded", "disputed", "archived"}
 
 THREAD_STATUSES = {"open", "resolved", "dormant", "archived"}
 
+THREAD_PAYOFF_PRIORITIES = ("high", "normal", "low")
+
+THREAD_KINDS = ("plot", "mystery", "character_arc", "foreshadowing")
+
 
 SCHEMA_NAME = "storyide-story-state"
 

@@ -13,6 +13,7 @@ import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
+import { BranchSandboxPanel } from './BranchSandboxPanel';
 import { chapterNotePath, chapterTitleFromInput, newOperationId } from './chapterPreparation';
 import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './editorDrafts';
 import { fetchDocumentOperation } from '../../services/documents';
@@ -388,6 +389,13 @@ export function BlueprintWorkspace({
               onPrefill={(text) => {
                 if (sessionId) useAgentStore.getState().setDraft(sessionId, text);
               }}
+            />
+          ) : null}
+          {chapterId ? (
+            <BranchSandboxPanel
+              projectId={projectId}
+              chapterId={chapterId}
+              onAdoptedDraft={() => { void refreshBlueprint(); }}
             />
           ) : null}
           {chapterId ? (

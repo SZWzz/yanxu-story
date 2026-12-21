@@ -58,6 +58,11 @@ _ACTION_FIELDS: dict[str, frozenset[str]] = {
         "action_id", "type", "thread_id", "event_id", "stage", "position_id",
         "occurrence", "note", "evidence",
     }),
+    "record_resource_delta": frozenset({
+        "action_id", "type", "entity_id", "name", "category", "unit", "chapter_id",
+        "position_id", "delta_type", "value_after", "quantity_after", "quantity_delta",
+        "status_badge", "evidence_paragraph", "note", "evidence",
+    }),
 }
 _EVIDENCE_FIELDS = frozenset({
     "source", "locator", "quote", "revision_id", "start", "end", "content_hash", "chapter_id",
@@ -474,6 +479,8 @@ class StoryEngineChangeService:
             return self._record_cognition(action, scope, read_records)
         if action_type == "record_disclosure":
             return self._record_disclosure(action, scope, read_records)
+        if action_type == "record_resource_delta":
+            return self._record_resource_delta(action, scope, read_records)
         return self._link_storyline_event(action, scope, read_records)
 
     def _set_material_fields(
@@ -792,6 +799,65 @@ class StoryEngineChangeService:
                 "knower_entity_id": knower_id, "record_type": record_type, "record_id": record_id,
                 "stance": stance, "content": content.strip(), "from_position_id": start["id"],
                 "until_position_id": until["id"] if until else None, "evidence": evidence,
+            },
+        }, []
+
+    def _record_resource_delta(
+        self, action: Mapping[str, Any], scope: StoryQueryScope, read_records: dict
+    ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        from .story_resource_repository import (
+            RESOURCE_CATEGORIES,
+            RESOURCE_DELTA_TYPES,
+            RESOURCE_STATUS_BADGES,
+        )
+
+        entity_id = self._required_id(action.get("entity_id"), "entity_id")
+        entity = self.store.get_entity(entity_id)
+        if entity is None:
+            raise StoryEngineChangeError("reference_not_found", "resource target entity is not in this project")
+        self._require_visible("entity", entity_id, scope)
+        self._add_version(read_records, "entity", entity)
+
+        name = str(action.get("name") or "").strip()
+        if not name or len(name) > 160:
+            raise StoryEngineChangeError("invalid_request", "resource name must be 1..160 chars")
+        category = str(action.get("category") or "item").strip().lower()
+        if category not in RESOURCE_CATEGORIES:
+            raise StoryEngineChangeError("invalid_request", "unsupported resource category")
+        delta_type = str(action.get("delta_type") or "set").strip().lower()
+        if delta_type not in RESOURCE_DELTA_TYPES:
+            raise StoryEngineChangeError("invalid_request", "unsupported resource delta_type")
+        status_badge = str(action.get("status_badge") or "holding").strip().lower()
+        if status_badge not in RESOURCE_STATUS_BADGES:
+            raise StoryEngineChangeError("invalid_request", "unsupported resource status_badge")
+        chapter_id = str(action.get("chapter_id") or "").strip() or None
+        if chapter_id and self.store.get_chapter(chapter_id) is None:
+            raise StoryEngineChangeError("reference_not_found", "resource chapter is not in this project")
+
+        evidence, evidence_diagnostics = self._verify_evidence(action.get("evidence", []), scope, read_records)
+        if evidence_diagnostics:
+            raise _Diagnostic(evidence_diagnostics[0]["code"], evidence_diagnostics[0]["message"])
+
+        return {
+            "action_id": str(action["action_id"]),
+            "type": "record_resource_delta",
+            "target": {"type": "entity", "id": entity_id},
+            "before": None,
+            "after": {
+                "entity_id": entity_id,
+                "name": name,
+                "category": category,
+                "unit": str(action.get("unit") or "").strip()[:32],
+                "chapter_id": chapter_id,
+                "position_id": str(action.get("position_id") or "").strip() or None,
+                "delta_type": delta_type,
+                "value_after": str(action.get("value_after") or "").strip(),
+                "quantity_after": action.get("quantity_after"),
+                "quantity_delta": action.get("quantity_delta"),
+                "status_badge": status_badge,
+                "evidence_paragraph": action.get("evidence_paragraph"),
+                "note": str(action.get("note") or "").strip(),
+                "evidence": evidence,
             },
         }, []
 

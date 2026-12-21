@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { cn } from '../../lib/utils';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -51,6 +52,7 @@ function occurrenceLabel(occurrence: StoryThreadNodeRow['occurrence']): string {
 export function StoryThreadNodesPanel({
   projectId,
   threadId,
+  payoffUrgency,
   refreshToken,
   eventRefreshToken,
   expanded,
@@ -61,6 +63,7 @@ export function StoryThreadNodesPanel({
 }: {
   projectId: string;
   threadId: string;
+  payoffUrgency?: string;
   refreshToken: number;
   eventRefreshToken: number;
   expanded: boolean;
@@ -486,9 +489,21 @@ export function StoryThreadNodesPanel({
               const eventPosition = !position && event?.position_id ? positionsById.get(event.position_id) : undefined;
               const resolvedPosition = position ?? eventPosition;
               const chapter = resolvedPosition?.chapter_id ? chaptersById.get(resolvedPosition.chapter_id) : undefined;
+              const isOverduePayoffNode =
+                payoffUrgency === 'overdue' && node.stage === 'payoff' && node.occurrence === 'planned';
               return (
-                <li key={node.id} className="rounded-chip border border-line bg-surface p-2 text-meta" data-story-result-card>
-                  <p className="font-medium">{STAGE_LABELS[node.stage]} · {occurrenceLabel(node.occurrence)}</p>
+                <li
+                  key={node.id}
+                  className={cn(
+                    'rounded-chip border bg-surface p-2 text-meta',
+                    isOverduePayoffNode ? 'border-red/40' : 'border-line',
+                  )}
+                  data-story-result-card
+                >
+                  <p className="font-medium">
+                    {STAGE_LABELS[node.stage]} · {occurrenceLabel(node.occurrence)}
+                    {isOverduePayoffNode ? <span className="ml-2 text-red">（已超兑现窗口）</span> : null}
+                  </p>
                   <p className="mt-1 break-words text-ink-2">
                     关联事件：{event ? (
                       <button

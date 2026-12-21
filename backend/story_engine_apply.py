@@ -219,6 +219,23 @@ def apply_story_changeset(
                     evidence=action.get("evidence", []),
                 )
                 result = {"created_id": str(disclosure["id"])}
+            elif action_type == "record_resource_delta":
+                delta = store.record_resource_delta(
+                    entity_id=str(action["entity_id"]),
+                    name=str(action["name"]),
+                    category=str(action.get("category", "item")),
+                    unit=str(action.get("unit", "")),
+                    chapter_id=action.get("chapter_id"),
+                    position_id=action.get("position_id"),
+                    delta_type=str(action.get("delta_type", "set")),
+                    value_after=str(action.get("value_after", "")),
+                    quantity_after=action.get("quantity_after"),
+                    quantity_delta=action.get("quantity_delta"),
+                    status_badge=action.get("status_badge"),
+                    evidence_paragraph=action.get("evidence_paragraph"),
+                    note=str(action.get("note", "")),
+                )
+                result = {"created_id": str(delta["id"])}
             else:
                 node = store.add_thread_node(
                     str(action["thread_id"]),

@@ -92,7 +92,29 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
           <dl className="grid gap-3"><Field label="故事梗概" value={content.synopsis} full={full} /><Field label="整体结构" value={content.structure} full={full} /></dl>
         </BlueprintFieldGroup>
         <BlueprintFieldGroup {...groupProps(2)} name="执行" hint="怎么写">
-          <dl className="grid gap-3 @xl:grid-cols-2"><Field label="风格要求" value={content.style_requirements} full={full} /><Field label="作者备注" value={content.author_notes} full={full} /></dl>
+          <dl className="grid gap-3 @xl:grid-cols-2">
+            <Field label="风格要求" value={content.style_requirements} full={full} />
+            <Field label="作者备注" value={content.author_notes} full={full} />
+            {content.style_profile ? (
+              <Field label="编译文风引擎参数" full={full}>
+                <span className="text-ui text-ink-2">
+                  视角距离：{content.style_profile.pov_distance || '未指定'} · 节奏：
+                  {content.style_profile.sentence_rhythm || '默认'} · 场景子集：
+                  {content.style_profile.default_scene_type || 'auto'} · AI 腔抑制：
+                  {content.style_profile.anti_ai_strictness || 'standard'}
+                </span>
+              </Field>
+            ) : null}
+            {content.reference_isolation && content.reference_isolation.forbidden_proper_nouns.length > 0 ? (
+              <Field label="参考专名隔离词表" full={full}>
+                <span className="text-ui text-ink-2">
+                  {content.reference_isolation.template_name ? `模板「${content.reference_isolation.template_name}」 · ` : ''}
+                  禁混入 {content.reference_isolation.forbidden_proper_nouns.length} 项：
+                  {content.reference_isolation.forbidden_proper_nouns.join('、')}
+                </span>
+              </Field>
+            ) : null}
+          </dl>
         </BlueprintFieldGroup>
       </> : <>
       <BlueprintFieldGroup {...groupProps(0)} name="本章目标" hint="这一章要完成什么">
@@ -106,6 +128,19 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
         <dl className="grid gap-3">
           <Field label="走向说明" value={content.direction} full={full} />
           {content.outline.length ? <Field label="本章大纲" full={full}><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
+          {content.scene_beats?.length ? (
+            <Field label="微观节拍（Scene Beats）" full={full}>
+              <ol className="list-decimal space-y-2 pl-5">
+                {content.scene_beats.map((beat) => (
+                  <li key={beat.id}>
+                    <strong>{beat.title || beat.beat_kind}</strong>
+                    {beat.hook_label ? <span className="ml-2 text-meta text-orange">[{beat.hook_label}]</span> : null}
+                    {beat.subtext ? <div className="text-meta text-ink-2">{beat.subtext}</div> : null}
+                  </li>
+                ))}
+              </ol>
+            </Field>
+          ) : null}
         </dl>
       </BlueprintFieldGroup>
       <BlueprintFieldGroup {...groupProps(2)} name="备注" hint="给自己看的"><dl><Field label="作者备注" value={content.author_notes} full={full} /></dl></BlueprintFieldGroup>

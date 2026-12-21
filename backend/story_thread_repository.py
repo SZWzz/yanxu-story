@@ -34,6 +34,8 @@ from .story_state_base import (
     STORY_ENTITY_NAME_MAX_CHARS,
     STORY_ENTITY_SUMMARY_MAX_CHARS,
     STORY_QUERY_MAX_CHARS,
+    THREAD_KINDS,
+    THREAD_PAYOFF_PRIORITIES,
     THREAD_STATUSES,
     VISIBILITY_CARRIER_TABLES,
     StoryRevisionError,
@@ -57,7 +59,36 @@ from .story_timeline_rules import (
 )
 
 
-def create_thread(store: Any, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
+def _validate_payoff_fields(
+    *,
+    payoff_min_chapter: Any,
+    payoff_max_chapter: Any,
+    payoff_priority: Any,
+    thread_kind: Any,
+) -> tuple[int | None, int | None, str, str]:
+    """Validate optional foreshadowing payoff window and thread classification."""
+
+    def _chapter_bound(value: Any, field: str) -> int | None:
+        if value in (None, ""):
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise StoryStateError(f"{field} must be a positive integer chapter index")
+        return value
+
+    min_ch = _chapter_bound(payoff_min_chapter, "payoff_min_chapter")
+    max_ch = _chapter_bound(payoff_max_chapter, "payoff_max_chapter")
+    if min_ch is not None and max_ch is not None and min_ch > max_ch:
+        raise StoryStateError("payoff_min_chapter cannot exceed payoff_max_chapter")
+    priority = str(payoff_priority or "normal").strip().lower()
+    if priority not in THREAD_PAYOFF_PRIORITIES:
+        raise StoryStateError(f"unsupported payoff_priority: {priority}")
+    kind = str(thread_kind or "plot").strip().lower()
+    if kind not in THREAD_KINDS:
+        raise StoryStateError(f"unsupported thread_kind: {kind}")
+    return min_ch, max_ch, priority, kind
+
+
+def create_thread(store: Any, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, payoff_min_chapter: int | None=None, payoff_max_chapter: int | None=None, payoff_priority: str='normal', thread_kind: str='plot', revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
         if revision_id is not None:
             raise StoryRevisionError(
                 "revision_id_is_server_managed", "revision_id is assigned by the server"
@@ -65,6 +96,12 @@ def create_thread(store: Any, *, title: str, summary: str='', status: str='open'
         title = store._required_text(title, "title")
         if status not in THREAD_STATUSES:
             raise StoryStateError(f"unsupported thread status: {status}")
+        min_ch, max_ch, priority, kind = _validate_payoff_fields(
+            payoff_min_chapter=payoff_min_chapter,
+            payoff_max_chapter=payoff_max_chapter,
+            payoff_priority=payoff_priority,
+            thread_kind=thread_kind,
+        )
         entity_ids = store._normalize_entity_ids(entity_ids, "entity_id")
         chapter_ids = store._normalize_entity_ids(chapter_ids, "chapter_id")
         store._validate_chapter_ids(chapter_ids)
@@ -78,13 +115,16 @@ def create_thread(store: Any, *, title: str, summary: str='', status: str='open'
                 """
                 INSERT INTO threads
                 (id, project_id, title, summary, status, entity_ids_json,
-                 chapter_ids_json, revision_id, source_stamp, metadata_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 chapter_ids_json, payoff_min_chapter, payoff_max_chapter,
+                 payoff_priority, thread_kind, revision_id, source_stamp, metadata_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     thread_id, store.project_id, title, str(summary or "").strip(), status,
                     json.dumps(entity_ids, ensure_ascii=False),
-                    json.dumps(chapter_ids, ensure_ascii=False), revision_id, source_stamp,
+                    json.dumps(chapter_ids, ensure_ascii=False),
+                    min_ch, max_ch, priority, kind,
+                    revision_id, source_stamp,
                     json.dumps(dict(metadata or {}), ensure_ascii=False), now, now,
                 ),
             )
@@ -137,6 +177,10 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
             "status",
             "entity_ids",
             "chapter_ids",
+            "payoff_min_chapter",
+            "payoff_max_chapter",
+            "payoff_priority",
+            "thread_kind",
             "source_stamp",
             "metadata",
         }
@@ -161,6 +205,10 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
             "status": current["status"],
             "entity_ids": current["entity_ids"],
             "chapter_ids": current["chapter_ids"],
+            "payoff_min_chapter": current.get("payoff_min_chapter"),
+            "payoff_max_chapter": current.get("payoff_max_chapter"),
+            "payoff_priority": current.get("payoff_priority", "normal"),
+            "thread_kind": current.get("thread_kind", "plot"),
             "source_stamp": current["source_stamp"],
             "metadata": current["metadata"],
         }
@@ -170,6 +218,12 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
         status = merged["status"]
         if status not in THREAD_STATUSES:
             raise StoryStateError(f"unsupported thread status: {status}")
+        min_ch, max_ch, priority, kind = _validate_payoff_fields(
+            payoff_min_chapter=merged["payoff_min_chapter"],
+            payoff_max_chapter=merged["payoff_max_chapter"],
+            payoff_priority=merged["payoff_priority"],
+            thread_kind=merged["thread_kind"],
+        )
         entity_ids = store._normalize_entity_ids(merged["entity_ids"], "entity_id")
         chapter_ids = store._normalize_entity_ids(merged["chapter_ids"], "chapter_id")
         store._validate_chapter_ids(chapter_ids)
@@ -181,7 +235,10 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
             cursor = connection.execute(
                 """
                 UPDATE threads SET title = ?, summary = ?, status = ?,
-                    entity_ids_json = ?, chapter_ids_json = ?, revision_id = ?, source_stamp = ?,
+                    entity_ids_json = ?, chapter_ids_json = ?,
+                    payoff_min_chapter = ?, payoff_max_chapter = ?,
+                    payoff_priority = ?, thread_kind = ?,
+                    revision_id = ?, source_stamp = ?,
                     metadata_json = ?,
                     updated_at = ?
                 WHERE id = ? AND project_id = ?
@@ -194,6 +251,10 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
                     status,
                     json.dumps(entity_ids, ensure_ascii=False),
                     json.dumps(chapter_ids, ensure_ascii=False),
+                    min_ch,
+                    max_ch,
+                    priority,
+                    kind,
                     revision_id,
                     merged["source_stamp"],
                     json.dumps(dict(merged.get("metadata") or {}), ensure_ascii=False),
@@ -282,3 +343,91 @@ def detach_entity(store: Any, entity_id: str) -> int:
                     break  # 别人已经把它摘掉了，不必再写一次
         detached += 1
     return detached
+
+
+def evaluate_thread_payoff_windows(
+    store: Any,
+    *,
+    chapter_id: str | None = None,
+    current_chapter_order: int | None = None,
+) -> dict[str, Any]:
+    """Compute urgency windows for project threads without mutating story state."""
+
+    sequence = store.chapter_sequence()
+    order_by_id = {str(ch["id"]): idx + 1 for idx, ch in enumerate(sequence)}
+    if current_chapter_order is not None:
+        if isinstance(current_chapter_order, bool) or not isinstance(current_chapter_order, int) or current_chapter_order < 0:
+            raise StoryStateError("current_chapter_order must be a non-negative integer")
+        resolved_order = current_chapter_order
+    elif chapter_id:
+        if chapter_id not in order_by_id:
+            if store.get_chapter(chapter_id) is None:
+                raise StoryStateError("chapter not found")
+            resolved_order = len(sequence)
+        else:
+            resolved_order = order_by_id[chapter_id]
+    else:
+        resolved_order = len(sequence)
+
+    items: list[dict[str, Any]] = []
+    counts = {
+        "overdue": 0,
+        "approaching": 0,
+        "on_track": 0,
+        "settled": 0,
+        "unscheduled": 0,
+    }
+    for thread in store.list_threads():
+        nodes = store.list_thread_nodes(thread["id"])
+        occurred_payoff = sum(
+            1 for node in nodes if node.get("stage") == "payoff" and node.get("occurrence") == "occurred"
+        )
+        planned_payoff = sum(
+            1 for node in nodes if node.get("stage") == "payoff" and node.get("occurrence") != "occurred"
+        )
+        min_ch = thread.get("payoff_min_chapter")
+        max_ch = thread.get("payoff_max_chapter")
+        status = str(thread.get("status") or "open")
+        bound_max = max_ch if max_ch is not None else min_ch
+        overdue_by = 0
+        if status in {"resolved", "archived"} or occurred_payoff > 0:
+            urgency = "settled"
+        elif bound_max is None:
+            urgency = "unscheduled"
+        elif resolved_order > 0 and resolved_order > bound_max:
+            urgency = "overdue"
+            overdue_by = resolved_order - bound_max
+        elif resolved_order > 0 and (
+            (min_ch is not None and resolved_order >= min_ch)
+            or (bound_max - resolved_order <= 2)
+        ):
+            urgency = "approaching"
+        else:
+            urgency = "on_track"
+        counts[urgency] += 1
+        items.append({
+            "thread_id": thread["id"],
+            "title": thread["title"],
+            "status": status,
+            "thread_kind": thread.get("thread_kind", "plot"),
+            "payoff_priority": thread.get("payoff_priority", "normal"),
+            "payoff_min_chapter": min_ch,
+            "payoff_max_chapter": max_ch,
+            "urgency_status": urgency,
+            "overdue_by": overdue_by,
+            "payoff_nodes_occurred": occurred_payoff,
+            "payoff_nodes_planned": planned_payoff,
+            "node_count": len(nodes),
+        })
+
+    return {
+        "project_id": store.project_id,
+        "chapter_id": chapter_id,
+        "current_chapter_order": resolved_order,
+        "overdue_count": counts["overdue"],
+        "approaching_count": counts["approaching"],
+        "on_track_count": counts["on_track"],
+        "settled_count": counts["settled"],
+        "unscheduled_count": counts["unscheduled"],
+        "items": items,
+    }

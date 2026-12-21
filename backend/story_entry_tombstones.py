@@ -54,6 +54,8 @@ _RESTORE_ORDER: dict[str, tuple[str, ...]] = {
         # 2026-12-02：字段变更流水按 entity_id 级联，删记录时会被带走；快照缺了它，
         # 粘回之后作者会看到"这段历史从来没发生过"（矩阵守卫量出了这个缺口）。
         "story_state_changes",
+        "story_entity_resources",
+        "story_resource_deltas",
         "relationships",
         "relationship_episodes",
         "facts",
@@ -343,6 +345,20 @@ def _snapshot(
                 tables,
                 "story_state_changes",
                 "SELECT * FROM story_state_changes WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_entity_resources": _maybe_rows(
+                connection,
+                tables,
+                "story_entity_resources",
+                "SELECT * FROM story_entity_resources WHERE project_id = ? AND entity_id = ?",
+                (project_id, record_id),
+            ),
+            "story_resource_deltas": _maybe_rows(
+                connection,
+                tables,
+                "story_resource_deltas",
+                "SELECT * FROM story_resource_deltas WHERE project_id = ? AND entity_id = ?",
                 (project_id, record_id),
             ),
             "relationships": relationships,

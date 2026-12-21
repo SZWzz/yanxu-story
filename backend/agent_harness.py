@@ -338,6 +338,7 @@ def _instruction_tool_names(context: AgentToolContext) -> frozenset[str] | None:
     return frozenset(str(name) for name in names if str(name).strip())
 
 
+
 def _instruction_is_author_read_only(context: AgentToolContext) -> bool:
     """True for bounded delegated/read-only analysis runs that never brainstorm the author."""
 
@@ -457,6 +458,31 @@ def instructions_for(
             "<prepared-story-context>\n"
             + required_story_context
             + "\n</prepared-story-context>"
+        )
+    compiled_style = snapshot.get("compiled_style_rules")
+    compiled_style_text = ""
+    if isinstance(compiled_style, Mapping):
+        compiled_style_text = str(compiled_style.get("compiled_text") or "").strip()
+    elif isinstance(compiled_style, str):
+        compiled_style_text = compiled_style.strip()
+    if compiled_style_text:
+        base_instructions += (
+            "\nCompiled scene style rules (author-configured book/scene constraints; follow sentence-level "
+            "rhythm, POV distance, and taboo constraints without inventing facts):\n"
+            + compiled_style_text
+        )
+    onstage_cognition_hints = str(snapshot.get("onstage_cognition_hints") or "").strip()
+    if onstage_cognition_hints:
+        base_instructions += (
+            "\nOn-stage character knowledge asymmetry (author canon cognitions; keep unaware characters "
+            "from blurting out secrets unless a disclosure occurs):\n"
+            + onstage_cognition_hints
+        )
+    chapter_beats_prompt = str(snapshot.get("chapter_scene_beats_prompt") or "").strip()
+    if chapter_beats_prompt:
+        base_instructions += (
+            "\nChapter micro scene beats and subtext constraints:\n"
+            + chapter_beats_prompt
         )
     author_profile = str(snapshot.get("agent_author_profile") or "").strip()
     if author_profile:

@@ -363,12 +363,15 @@ export function BlueprintEditor({
         <div className="mt-2">
           {buffer.content.kind === 'book' ? (
             <BookBlueprintFields
+              projectId={projectId}
               content={buffer.content}
               disabled={buffer.inFlight}
               onChange={(next) => edit(identity, next as BlueprintContent)}
             />
           ) : (
             <ChapterBlueprintFields
+              projectId={projectId}
+              chapterId={current.scope.kind === 'chapter' ? current.scope.chapter_id : undefined}
               content={buffer.content}
               disabled={buffer.inFlight}
               onChange={(next) => edit(identity, next as BlueprintContent)}

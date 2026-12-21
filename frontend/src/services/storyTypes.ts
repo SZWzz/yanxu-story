@@ -670,12 +670,99 @@ export interface StoryThreadRow {
   status: string;
   entity_ids: string[];
   chapter_ids: string[];
+  payoff_min_chapter?: number | null;
+  payoff_max_chapter?: number | null;
+  payoff_priority?: 'high' | 'normal' | 'low' | string;
+  thread_kind?: string;
   revision_id: string;
   source_stamp: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
+
+export type ThreadPayoffUrgency = 'overdue' | 'approaching' | 'on_track' | 'settled' | 'unscheduled';
+
+export interface StoryThreadPayoffItem {
+  thread_id: string;
+  title: string;
+  status: string;
+  thread_kind: string;
+  payoff_priority: string;
+  payoff_min_chapter: number | null;
+  payoff_max_chapter: number | null;
+  urgency_status: ThreadPayoffUrgency;
+  overdue_by: number;
+  payoff_nodes_occurred: number;
+  payoff_nodes_planned: number;
+  node_count: number;
+}
+
+export interface StoryThreadPayoffStatus {
+  project_id: string;
+  chapter_id: string | null;
+  current_chapter_order: number;
+  overdue_count: number;
+  approaching_count: number;
+  on_track_count: number;
+  settled_count: number;
+  unscheduled_count: number;
+  items: StoryThreadPayoffItem[];
+}
+
+export interface StoryEntityResourceItem {
+  resource_id: string;
+  name: string;
+  category: string;
+  category_label: string;
+  unit: string;
+  value_after: string;
+  quantity_after: number | null;
+  status_badge: string;
+  status_label: string;
+  latest_chapter_id: string | null;
+  latest_chapter_title: string;
+  latest_evidence_paragraph: number | null;
+  latest_note: string;
+}
+
+export interface StoryEntityResourcePendingAction {
+  name: string;
+  category: string;
+  value_after: string;
+  status_badge: string;
+  evidence_paragraph: number | null;
+  note: string;
+  chapter_id: string | null;
+}
+
+export interface StoryEntityResourcePendingProposal {
+  proposal_id: string;
+  created_at: string;
+  actions: StoryEntityResourcePendingAction[];
+}
+
+export interface StoryEntityResourcesResponse {
+  project_id: string;
+  entity_id: string;
+  up_to_chapter_id: string | null;
+  cutoff_chapter_order: number | null;
+  items: StoryEntityResourceItem[];
+  pending_proposals: StoryEntityResourcePendingProposal[];
+}
+
+export type StoryEntityResourcesResult =
+  | { kind: 'ok'; ledger: StoryEntityResourcesResponse }
+  | Unauthorized
+  | Failure;
+
+export type StoryEntityResourceDeltaWriteResult =
+  | { kind: 'ok'; delta: Record<string, unknown>; storyCommit: StoryCommitSummary }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 
 export interface StoryCommitSummary {
   id: string;
@@ -768,6 +855,7 @@ export type ChapterActivityResult = { kind: 'ok'; activity: StoryChapterActivity
 export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadResult = { kind: 'ok'; thread: StoryThreadRow } | NotFound | Unauthorized | Failure;
+export type ThreadPayoffStatusResult = { kind: 'ok'; status: StoryThreadPayoffStatus } | Unauthorized | Failure;
 export type WriteResult<T> = { kind: 'ok'; row: T; sync: StoryDocumentSync | null } | Refused | NotFound | Unauthorized | Failure | UnknownOutcome;
 export type EntityWriteResult = WriteResult<StoryEntityRow> | UnknownOutcome;
 export interface StoryEntityDeleteReceipt {

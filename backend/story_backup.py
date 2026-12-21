@@ -236,6 +236,11 @@ _OPTIONAL_COUNTED_TABLES = (
     # 不是缓存 —— 恢复后丢了，作者会以为「我明明设过 40 万字」。
     "story_word_count_target",
     "story_chapter_word_targets",
+    # 角色动态资源账本与变动流水（按 entity_id 归属正典时间线）：恢复后缺失会丢失道具/伤病状态轨迹。
+    "story_entity_resources",
+    "story_resource_deltas",
+    # 只读分支沙盒推演记录：作者在采纳前可保留/对比的 What-If 推演卡片，归入可选对账表。
+    "story_branch_sandboxes",
 )
 
 

@@ -7976,6 +7976,61 @@ class AgentService:
             "agent_session_summary": str((session_summary or {}).get("summary") or ""),
             "agent_session_summary_scope_fingerprint": task_policy.policy_fingerprint,
         }
+        compiled_style_rules: dict[str, Any] | None = None
+        if str(turn_context.get("workflow") or "") in {"", "continue_chapter", "rewrite_selection", "continuity_check"}:
+            try:
+                from .story_style_compiler import compile_style_rules, infer_scene_type_from_text
+
+                book_current = store.story_store.blueprint_service().current("book")
+                book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+                style_profile = book_content.get("style_profile") if isinstance(book_content, Mapping) else None
+                if isinstance(style_profile, Mapping) or (
+                    isinstance(book_content, Mapping) and str(book_content.get("style_requirements") or "").strip()
+                ):
+                    default_scene = str((style_profile or {}).get("default_scene_type") or "auto")
+                    turn_prompt = str(turn.get("prompt") or "")
+                    resolved_scene = (
+                        default_scene
+                        if default_scene not in {"", "auto"}
+                        else infer_scene_type_from_text(turn_prompt, default_scene="general")
+                    )
+                    viewer_entity_id = str(
+                        turn_context.get("viewer_entity_id")
+                        or prepared_context_bundle.get("viewer_entity_id")
+                        or ""
+                    )
+                    viewer_entity = store.story_store.get_entity(viewer_entity_id) if viewer_entity_id else None
+                    viewer_name = str(viewer_entity.get("name") or "") if viewer_entity else ""
+                    compiled_style_rules = compile_style_rules(
+                        book_content,
+                        scene_type=resolved_scene,
+                        viewer_name=viewer_name,
+                    )
+            except Exception:
+                compiled_style_rules = None
+
+        onstage_cognition_hints = ""
+        chapter_scene_beats_prompt = ""
+        target_chapter_id = str(turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id") or "").strip()
+        if target_chapter_id and str(turn_context.get("workflow") or "") in {
+            "", "continue_chapter", "rewrite_selection", "continuity_check"
+        }:
+            try:
+                from .story_cognition_hints import (
+                    compute_onstage_cognition_gaps,
+                    format_scene_beats_prompt,
+                )
+
+                ch_bp = store.story_store.blueprint_service().current(f"chapter:{target_chapter_id}")
+                ch_content = ch_bp.get("content") if isinstance(ch_bp, Mapping) else {}
+                chapter_scene_beats_prompt = format_scene_beats_prompt(ch_content)
+                if str(turn_context.get("scope") or "author") != "pov":
+                    gaps = compute_onstage_cognition_gaps(store.story_store, chapter_id=target_chapter_id)
+                    onstage_cognition_hints = str(gaps.get("prompt_block") or "")
+            except Exception:
+                onstage_cognition_hints = ""
+                chapter_scene_beats_prompt = ""
+
         context = AgentToolContext(
             project_id=project_id,
             session_id=session_id,
@@ -7991,6 +8046,9 @@ class AgentService:
             context_snapshot={
                 **turn_context,
                 "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),
+                **({"compiled_style_rules": compiled_style_rules} if compiled_style_rules else {}),
+                **({"onstage_cognition_hints": onstage_cognition_hints} if onstage_cognition_hints else {}),
+                **({"chapter_scene_beats_prompt": chapter_scene_beats_prompt} if chapter_scene_beats_prompt else {}),
                 "context_window": context_window,
                 "context_window_source": str(config.get("context_window_source") or "unknown"),
                 "max_output_tokens": max_output_tokens,
