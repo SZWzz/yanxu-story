@@ -266,3 +266,50 @@ Verification: `.venv/bin/python -m pytest -q tests/test_readme_docs.py
 tests/test_docs_anchor_check.py tests/test_security_defaults.py --tb=short`
 → 61 passed, 12 skipped. `git diff --check` on the touched docs has no
 whitespace errors (LF/CRLF only, matching existing repo state).
+
+## Follow-up (2026-12-22): staging, commits, full gates and push
+
+- Staged all changes present at 00:47 (`git add -A`): 271 files changed,
+  including 55 added modules/tests/Skills, 166 modified and 17 renames.
+  Committed as `2935710 feat: consolidate built-in skills and host SkillHub installs`.
+- Full local gates on that tree:
+  - `.venv/bin/python -m pytest -q` → 12 failed, 6152 passed, 33 skipped,
+    1 xfailed in 793s. Failures were contract drift exposed by the new tools
+    plus pre-existing goal-task/SA05 items.
+  - `npm --prefix desktop test` → 93 pass / 0 fail (local terminal, loopback and
+    sandbox-exec cases included).
+- Follow-up fixes committed as `b411664 fix: align SkillHub install contracts
+  and goal audit gates`:
+  - registered `skills.store` in `ToolCapabilityId`; raised no-window
+    declaration ceiling `MAX_DECLARATION_TOKENS` 24k→30k because the real
+    deployment face is now >24k and routing-off batches were silently dropping
+    goal/install tools;
+  - compressed harness Skill routing prompt (full prose guidance only for
+    author turns, short pinned version for read-only child runs; brainstorm
+    guidance omitted for read-only children), and the compact Skill index now
+    shows one use/avoid cue per Skill (full lists stay in descriptors/view);
+  - compacted the two SkillHub tool descriptions/args help;
+  - added server-owned previews and version baselines for `create_goal` /
+    `update_goal` (TA01 coverage), made `update_goal` reject a model-supplied
+    version differing from the approved baseline;
+  - updated tests for the three new HTTP routes (81→84), history credentials
+    via shared `httpClient.sendJson`, `cache_read_tokens` in task usage
+    assertions, and harness runtime guard coverage for
+    `yanxu_harness.core.outcome` / `yanxu_harness.goals`.
+- `d33a53c test: refresh small-window catalogue token baseline` updates the
+  small-window read-chain schema estimate 3588→3592 (two store declarations
+  joined the catalogue; the 3600 capacity ceiling still holds).
+- Clean committed-HEAD full suite (detached worktree at `b411664`, 01:30–01:43):
+  **5 failed, 6156 passed, 36 skipped, 1 xfailed in 785s**. One failure was the
+  introduced schema estimate baseline (fixed in `d33a53c`); the remaining four
+  are `test_sa05_child_eval_report.py` POV cases failing on the 12000-token
+  window with `request_budget_exceeded` (~9203 input + 2400 reserve + 512
+  protocol > 12000); baseline `81e7778` fails those same POV cases
+  (`/tmp/pov_base.log`), so they are pre-existing and not introduced here.
+- `npm --prefix desktop test` on main checkout → 93 passed / 0 failed.
+- `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`
+  passed on the committed HEAD (it was not in the 5-failure list). In the live
+  working tree after 01:30 another concurrent editor added 14 untracked
+  blueprint/style/branch/resource files (and changed 25 files); that gate now
+  fails again on those *uncommitted concurrent* files. They were deliberately
+  left unstaged/uncommitted, not overwritten or included in this commit chain.
