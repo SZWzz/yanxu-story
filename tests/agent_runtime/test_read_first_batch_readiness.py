@@ -104,7 +104,9 @@ def test_small_window_prioritizes_required_read_chain_over_optional_delegation(r
     assert {"read_chapter", "list_story_relationships", "get_story_relationship"} <= names
     assert "delegate_readonly_analysis" not in names
     assert manifest.discovery_calls == 0
-    assert manifest.schema_estimated_tokens == 3_588
+    # 3_592 (was 3_588 before the two SkillHub store declarations joined the
+    # deployed catalogue); the 3600 ceiling is unchanged and still enforced.
+    assert manifest.schema_estimated_tokens == 3_592
     assert manifest.schema_estimated_tokens <= exposed.context_snapshot[
         "_tool_routing_capacity"
     ]["max_schema_estimated_tokens"] == 3_600
