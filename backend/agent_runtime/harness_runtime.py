@@ -34,6 +34,8 @@ HARNESS_REQUIRED_VERSION = "0.6.0a1"
 #: `backend/**` 里的 `from yanxu_harness…` 与这张表逐项对齐，新增依赖不许悄悄绕过这道门）。
 HARNESS_IMPORT_MODULES: tuple[str, ...] = (
     "yanxu_harness",
+    "yanxu_harness.core.outcome",
+    "yanxu_harness.goals",
     "yanxu_harness.context",
     "yanxu_harness.context.artifacts",
     "yanxu_harness.decisions",

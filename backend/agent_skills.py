@@ -873,10 +873,13 @@ class SkillRuntime:
                 line = f"- {item['name']}: {item['description']}"
                 when = item.get("when_to_use") or []
                 avoid = item.get("avoid_when") or []
+                # The index is routing metadata, not the full author guide: show the
+                # strongest few cues per direction and leave the rest to list_skills /
+                # view_skill, so the system prompt stays bounded as Skills are added.
                 if when:
-                    line += f" | use: {'; '.join(str(value) for value in when)}"
+                    line += f" | use: {'; '.join(str(value) for value in when[:1])}"
                 if avoid:
-                    line += f" | avoid: {'; '.join(str(value) for value in avoid)}"
+                    line += f" | avoid: {'; '.join(str(value) for value in avoid[:1])}"
                 if item.get("requires_tools"):
                     line += f" | requires: {', '.join(item['requires_tools'])}"
                 if not append_bounded(line):

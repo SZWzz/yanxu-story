@@ -338,6 +338,14 @@ def _instruction_tool_names(context: AgentToolContext) -> frozenset[str] | None:
     return frozenset(str(name) for name in names if str(name).strip())
 
 
+def _instruction_is_author_read_only(context: AgentToolContext) -> bool:
+    """True for bounded delegated/read-only analysis runs that never brainstorm the author."""
+
+    snapshot = context.context_snapshot or {}
+    scope = str(snapshot.get("scope") or snapshot.get("knowledge_mode") or "").strip().lower()
+    workflow = str(snapshot.get("workflow") or "").strip()
+    return scope == "pov" or workflow in {"delegate_readonly_analysis", "child_readonly_analysis"} or bool(snapshot.get("child_run_id"))
+
 def instructions_for(
     context: AgentToolContext,
     plan: ExecutionPlan | None = None,
@@ -563,33 +571,34 @@ def instructions_for(
                 + "\n".join(skill_blocks)
                 + "\n</selected-agent-skills>"
             )
-    base_instructions += (
-        "\nSkill routing: Before substantive work, compare the task with the available Agent Skills index. "
-        "When a Skill directly matches the requested work, you must load it with view_skill before acting; "
-        "use list_skills to search when the index is missing or ambiguous, and do not load unrelated Skills. "
-        "For 正文生成或改写, load humanized-chinese-prose when available and apply it "
-        "as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the "
-        "active authorization mode. "
-        "For an ordinary draft, use its daily writing pass and load references/anti-ai-patterns-zh.md "
-        "before drafting — this is the default baseline, not a cleanup applied only when the author complains. "
-        "When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, make that same "
-        "reference the focused diagnostic pass; there is no second tier of rules. "
-        "Keep this prose pass off factual answers, structured story operations, and every Agent message; "
-        "inside dialogue, character voice comes first. "
-        "For an explicit 去 AI 味 diagnostic or local naturalness revision, use the same prose Skill and reference; "
-        "there is no separate deslop Skill. If the author only wants to see where the AI flavor is, report it "
-        "instead of rewriting unasked. "
-        "Brainstorming route: when the author's story idea is still unformed, wants to talk through a new "
-        "volume, new arc, side line or character, is stuck and the direction is unclear, wants to change or "
-        "rework a direction, or brings a premise for an opinion, load story-brainstorm when available and "
-        "follow its situation table. Conversation is the deliverable there: read existing project evidence first, "
-        "ask one open question at a time when intent is unclear, and only offer 2–4 concrete options (with "
-        "costs and the final choice '都不是，我自己说') when the author asks for directions or a choice is "
-        "actually due. Do not brainstorm over a clear single action such as writing, revising, reviewing or "
-        "researching a specified target, and stop asking as soon as the author says to skip discussion or try "
-        "drafting. Brainstorming writes no canon and saves no blueprint; it hands a clear direction to story-plan "
-        "or story-write and live market facts to story-research."
-    )
+    if _instruction_is_author_read_only(context):
+        base_instructions += (
+            "\nSkill routing: match the task to the Agent Skills index; load a matching Skill with view_skill, "
+            "use list_skills if missing/ambiguous. For 正文生成或改写, load humanized-chinese-prose when "
+            "available as voice-preserving guidance only (no fact, permission or authorization change); "
+            "ordinary drafts load references/anti-ai-patterns-zh.md before drafting — the default baseline, "
+            "not a cleanup applied only when the author complains."
+        )
+    else:
+        base_instructions += (
+            "\nSkill routing: match the task to the Agent Skills index; load a matching Skill with view_skill, "
+            "use list_skills if missing/ambiguous. For 正文生成或改写, load humanized-chinese-prose when "
+            "available as voice-preserving guidance only (no fact, permission or authorization change); "
+            "ordinary drafts load references/anti-ai-patterns-zh.md before drafting — the default baseline, "
+            "not a cleanup applied only when the author complains. When the author explicitly asks for "
+            "去 AI 味, 降 AI 味, 像人写的, or 自然一点, that reference is the focused diagnostic pass "
+            "(no second tier/deslop Skill); if only asked where AI flavor is, report without rewriting. "
+            "Keep it off factual answers, structured story operations and Agent messages; character voice "
+            "leads dialogue."
+        )
+    if tool_is_relevant("view_skill", "list_skills") and not _instruction_is_author_read_only(context):
+        base_instructions += (
+            "\nBrainstorm route: unformed idea, new volume/side line, stuck direction, rework, or a premise "
+            "needing opinion -> load story-brainstorm and follow its table: read evidence first, ask one open "
+            "question at a time, offer 2–4 costed options (ending '都不是，我自己说') only for a real choice; "
+            "skip clear single actions, stop when asked, write no canon/blueprint; hand settled direction to "
+            "story-plan/story-write, live market facts to story-research."
+        )
     if tool_is_relevant("manage_skill"):
         # 沉淀那一半：没有这条，模型只会"用"技能，永远不会"提"技能。
         base_instructions += (

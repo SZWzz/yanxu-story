@@ -1618,7 +1618,8 @@ def test_agent_schema_v7_upgrade_adds_attempt_lineage_and_backfills_latest_usage
     assert AgentStore.get_agent_schema_version(story_store) == AGENT_SCHEMA_VERSION
     attempt = upgraded.get_attempt(claimed["id"])
     assert attempt["usage"] == {
-        "requests": 1, "tool_calls": 0, "input_tokens": 13, "max_input_tokens": None, "output_tokens": 5,
+        "requests": 1, "tool_calls": 0, "input_tokens": 13, "max_input_tokens": None,
+        "cache_read_tokens": None, "output_tokens": 5,
         "total_tokens": 18, "duration_ms": 31, "cost": None, "price_version": None,
     }
     assert attempt["retry_of_attempt_id"] is None
@@ -1664,8 +1665,8 @@ def test_batch_usage_sums_each_durable_attempt_once_across_retry(tmp_path):
 
     assert recovered["usage"] == {
         "state": "partial", "attempts": 2, "reported_attempts": 2, "requests": 2,
-        "tool_calls": 1, "input_tokens": 30, "output_tokens": 10, "total_tokens": 40,
-        "cost": None, "price_version": None,
+        "tool_calls": 1, "input_tokens": 30, "cache_read_tokens": None, "output_tokens": 10,
+        "total_tokens": 40, "cost": None, "price_version": None,
     }
     assert recovered["items"][0]["usage"] == recovered["usage"]
     assert recovered["items"][0]["attempts"][1]["retry_of_attempt_id"] == first["id"]

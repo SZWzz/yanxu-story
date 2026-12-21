@@ -32,8 +32,11 @@ MAX_DISCOVERY_COUNTER = 1000
 # Declarations share the per-request input budget with the transcript. This
 # ceiling keeps capability discovery from silently starving the conversation;
 # it is a bounded resource check (TA02 `capacity_limit`), not a call quota, and
-# the pre-dispatch request-budget check stays the hard stop.
-MAX_DECLARATION_TOKENS = 24_000
+# the pre-dispatch request-budget check stays the hard stop. The full deployment
+# face now exceeds the old 24k ceiling after the Skill store tools, which made
+# routing-off batches silently drop goal/install declarations; keep headroom
+# above the real catalogue while still bounding the no-window case.
+MAX_DECLARATION_TOKENS = 30_000
 # TA04/§7: the deployment-policy discovery surface introduced by TA02. Manifests
 # written before this version decode as "profile-gated-v0" and keep that value,
 # so a resumed old turn is never silently widened into the new policy.

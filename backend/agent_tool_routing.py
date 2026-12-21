@@ -543,7 +543,7 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("skills.read", "技能阅读", "按需发现和读取项目级技能说明。",
                    ("list_skills", "view_skill", "inspect_attached_skill_archive"), context_priority=68),
-    ToolCapability("skills.store", "技能商店", "搜索并下载 SkillHub 的候选技能包到私有暂存区供检查安装；下载的脚本不会自动运行，安装另有审批。",
+    ToolCapability("skills.store", "技能商店", "搜索/下载 SkillHub 候选包到私有暂存区供检查，不安装不执行。",
                    ("skill_store_search", "skill_store_inspect"), context_priority=69),
     ToolCapability("skills.write", "技能维护", "维护项目级技能文件，脚本保存后不会自动执行。",
                    ("manage_skill", "install_attached_skill_archive"), phases=("apply",), context_priority=72,

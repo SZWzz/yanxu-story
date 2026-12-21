@@ -54,6 +54,11 @@ async def update_goal(context: AgentToolContext, args: UpdateGoalArgs) -> dict[s
         # in text but cannot close the goal by itself.
         raise ToolRejected("goal_completion_requires_author: use the goal panel to complete or cancel")
     version = args.expected_version if args.expected_version is not None else live.control_version
+    # A model-supplied expected_version is still bound to the approved baseline
+    # when the gateway supplies one; the goal service enforces the live CAS.
+    baseline_version = (getattr(context, "approval_baseline", None) or {}).get("expected_version")
+    if baseline_version is not None and args.expected_version is not None and args.expected_version != int(baseline_version):
+        raise ToolRejected("goal_version_mismatch: approved baseline version changed")
     try:
         record = await service.update_goal(
             context.project_id,
@@ -70,3 +75,55 @@ async def update_goal(context: AgentToolContext, args: UpdateGoalArgs) -> dict[s
     except GoalRefused as exc:
         raise ToolRejected(f"goal_{exc.reason_code}: {exc}") from exc
     return {"goal": goal_payload(record)}
+
+
+def preview_create_goal(ctx: AgentToolContext, args: CreateGoalArgs) -> dict[str, Any]:
+    """Preview the one persisted session goal; no store write happens here."""
+
+    objective = " ".join(str(args.objective or "").split())
+    return {
+        "operation": "create_goal",
+        "summary": f"创建当前会话的持久目标（最多 {args.max_rounds} 轮）：{objective}",
+        "target": f"会话目标：{ctx.session_id}",
+        "risk": "low",
+        "reversible": True,
+        "changed_fields": ["objective", "max_rounds", "status"],
+        "before": None,
+        "after": {"objective": objective, "max_rounds": int(args.max_rounds), "status": "active"},
+        "approval_baseline": {
+            "target_id": f"agent.goal:{ctx.project_id}:{ctx.session_id}",
+            "objective": objective,
+            "max_rounds": int(args.max_rounds),
+            "action": "create",
+        },
+    }
+
+
+def preview_update_goal(ctx: AgentToolContext, args: UpdateGoalArgs) -> dict[str, Any]:
+    """Preview a goal control change and freeze the expected control version."""
+
+    requested_version = args.expected_version
+    baseline: dict[str, Any] = {
+        "target_id": f"agent.goal:{ctx.project_id}:{ctx.session_id}",
+        "action": str(args.action),
+        "expected_version": requested_version if requested_version is not None else 0,
+    }
+    return {
+        "operation": "update_goal",
+        "summary": f"更新当前会话的持久目标（{args.action}）",
+        "target": f"会话目标：{ctx.session_id}",
+        "risk": "low",
+        "reversible": args.action not in {"blocked", "complete", "cancel"},
+        "changed_fields": [
+            key for key in ("action", "objective", "summary", "blocked_reason")
+            if getattr(args, key, None) is not None
+        ],
+        "before": None,
+        "after": {
+            "action": str(args.action),
+            "objective": args.objective,
+            "summary": args.summary,
+            "blocked_reason": args.blocked_reason,
+        },
+        "approval_baseline": baseline,
+    }

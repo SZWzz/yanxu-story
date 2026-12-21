@@ -55,7 +55,13 @@ from .agent_tool_contracts import (
     _agent_idempotency_key,
     validate_tool_arguments,
 )
-from .agent_tool_goals import create_goal as _create_goal_tool, get_goal as _get_goal_tool, update_goal as _update_goal_tool
+from .agent_tool_goals import (
+    create_goal as _create_goal_tool,
+    get_goal as _get_goal_tool,
+    preview_create_goal as _preview_create_goal,
+    preview_update_goal as _preview_update_goal,
+    update_goal as _update_goal_tool,
+)
 from .agent_tool_context import (
     _arg_list_or_turn,
     _arg_or_turn,
@@ -3152,6 +3158,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_get_current_context', _get_current_context),
         ('_create_goal', _create_goal_tool),
         ('_get_goal', _get_goal_tool),
+        ('_preview_create_goal', _preview_create_goal),
+        ('_preview_update_goal', _preview_update_goal),
         ('_update_goal', _update_goal_tool),
         ('_get_story_card_set', _get_story_card_set),
         ('_get_story_delivery', _get_story_delivery),

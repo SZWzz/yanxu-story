@@ -140,15 +140,15 @@ class ListSkillsArgs(StrictToolArgs):
 
 
 class SkillStoreSearchArgs(StrictToolArgs):
-    keyword: str = Field(min_length=1, max_length=80, description="SkillHub 搜索关键词（会用作者的语言搜索，只发送完成任务所需的词）。")
-    limit: int = Field(default=10, ge=1, le=20, description="返回候选数，1–20。")
-    page: int = Field(default=1, ge=1, le=50, description="结果页码。")
+    keyword: str = Field(min_length=1, max_length=80, description="Search keyword, author's language.")
+    limit: int = Field(default=10, ge=1, le=20, description="Max results 1–20.")
+    page: int = Field(default=1, ge=1, le=50, description="Page number.")
 
 
 class SkillStoreInspectArgs(StrictToolArgs):
-    namespace: str = Field(min_length=1, max_length=64, description="SkillHub 发布者 handle；来自 skill_store_search 的 namespace。")
-    slug: str = Field(min_length=1, max_length=64, description="SkillHub 包 slug。")
-    version: str | None = Field(default=None, max_length=64, description="可选版本号；省略时取商店最新版本。")
+    namespace: str = Field(min_length=1, max_length=64, description="Publisher handle from search.")
+    slug: str = Field(min_length=1, max_length=64, description="Package slug.")
+    version: str | None = Field(default=None, max_length=64, description="Optional version; latest if omitted.")
 
 
 class InstallAttachedSkillArchiveArgs(StrictToolArgs):
@@ -570,6 +570,7 @@ ToolCapabilityId = Literal[
     "memory.write",
     "memory.forget",
     "skills.read",
+    "skills.store",
     "skills.write",
     "goal.read",
     "goal.control",

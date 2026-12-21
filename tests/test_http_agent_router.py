@@ -16,7 +16,8 @@ def test_agent_routes_live_in_a_main_independent_router():
     # 2026-12-10 记忆三层新增三条（账户层/项目层的增、改、删），故 69。
     # 2026-12-17 技能设置页新增四条（列表 / 查看 / 预览 / 应用），故 78。
     # 2026-12-17 技能设置页新增安装三条（上传 / 预览 / 安装），故 81。
-    assert len(routes) == 81
+    # 2026-12-21 技能商店宿主接口三条（SkillHub 搜索 / 下载检查 / AI 适配建议），故 84。
+    assert len(routes) == 84
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
@@ -34,6 +35,10 @@ def test_agent_routes_live_in_a_main_independent_router():
     assert "/agent/sessions/{session_id}/turns/{turn_id}/regenerate" in paths
     # HA05：作者取消这一回合的只读子任务（界面 Timeline 的取消入口）。
     assert "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/cancel" in paths
+    # 技能商店与 AI 适配建议（2026-12-21）：搜索、暂存检查与建议均不经 shell。
+    assert "/agent/skills/store/search" in paths
+    assert "/agent/skills/store/inspect" in paths
+    assert "/agent/skills/install/adapt" in paths
     assert "/agent/sessions/{session_id}/turns/{turn_id}/attempts/{attempt_id}/feedback" in paths
     assert all(route.path.startswith("/agent/") for route in routes)
     registrations = [

@@ -144,7 +144,12 @@ def test_every_story_commit_route_has_a_call_in_the_history_client() -> None:
         or (covered[route] is not None and re.search(covered[route], service) is None)
     )
     assert not missing, f"这些提交路由在前端历史服务里没有对应的请求：{missing}"
-    assert "credentials: 'same-origin'" in service
+    # The history service uses the shared same-origin JSON transport; the
+    # credential guarantee lives once in httpClient.sendJson rather than being
+    # duplicated in every caller.
+    assert "from './httpClient'" in service and "sendJson" in service
+    http_client = _read(ROOT / "frontend" / "src" / "services" / "httpClient.ts")
+    assert "credentials: 'same-origin'" in http_client
 
 
 def test_the_history_face_is_reachable_from_the_story_panel() -> None:
